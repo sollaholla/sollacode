@@ -1,5 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
+import {
+  coerceSelectionForChatMode,
+  resolveDraftModelSelection,
+  selectModelWithHighEffort,
+} from "@t3tools/client-runtime/state/model-selection";
 import { parsePerfectSlashCommand, perfectRequestMessage } from "@t3tools/shared/perfect";
 import {
   parseSideChatSlashCommand,
@@ -12,6 +16,7 @@ import type {
   ProviderInteractionMode,
   ProviderOptionSelection,
   RuntimeMode,
+  ServerConfig as T3ServerConfig,
   ServerProviderSkill,
 } from "@t3tools/contracts";
 import {
@@ -147,6 +152,7 @@ type NewTaskFlowContextValue = {
     readonly environmentLabel: string;
   }>;
   readonly selectedProject: EnvironmentProject | null;
+  readonly selectedEnvironmentServerConfig: T3ServerConfig | null;
   readonly modelOptions: ReadonlyArray<ModelOption>;
   readonly selectedModel: ModelSelection | null;
   readonly selectedModelOption: ModelOption | null;
@@ -157,6 +163,7 @@ type NewTaskFlowContextValue = {
   readonly setProject: (project: EnvironmentProject) => void;
   readonly selectEnvironment: (environmentId: EnvironmentId) => void;
   readonly setSelectedModelKey: (key: string | null) => void;
+  readonly setSelectedModelSelection: (selection: ModelSelection) => void;
   readonly setWorkspaceMode: (mode: WorkspaceMode) => void;
   readonly selectBranch: (branch: VcsRef) => void;
   readonly setStartFromOrigin: (value: boolean) => void;
@@ -383,13 +390,33 @@ export function NewTaskFlowProvider(props: React.PropsWithChildren) {
   const runtimeMode = selectedProjectDraft.runtimeMode ?? DEFAULT_RUNTIME_MODE;
   const interactionMode = selectedProjectDraft.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE;
 
+  const resolvedDraftModel = useMemo(
+    () =>
+      resolveDraftModelSelection({
+        draftSelection: selectedProjectDraft.modelSelection,
+        fallbackSelection: selectedProject?.defaultModelSelection,
+        settings: selectedEnvironmentServerConfig?.settings,
+        providers: selectedEnvironmentServerConfig?.providers ?? [],
+      }),
+    [
+      selectedEnvironmentServerConfig?.providers,
+      selectedEnvironmentServerConfig?.settings,
+      selectedProject?.defaultModelSelection,
+      selectedProjectDraft.modelSelection,
+    ],
+  );
+
   const modelOptions = useMemo(
     () =>
       buildModelOptions(
         selectedEnvironmentServerConfig,
-        selectedProjectDraft.modelSelection ?? selectedProject?.defaultModelSelection ?? null,
+        resolvedDraftModel ??
+          selectedProjectDraft.modelSelection ??
+          selectedProject?.defaultModelSelection ??
+          null,
       ),
     [
+      resolvedDraftModel,
       selectedEnvironmentServerConfig,
       selectedProject?.defaultModelSelection,
       selectedProjectDraft.modelSelection,
@@ -397,10 +424,7 @@ export function NewTaskFlowProvider(props: React.PropsWithChildren) {
   );
 
   const selectedModel =
-    selectedProjectDraft.modelSelection ??
-    selectedProject?.defaultModelSelection ??
-    preferredDefaultModelOption(modelOptions)?.selection ??
-    null;
+    resolvedDraftModel ?? preferredDefaultModelOption(modelOptions)?.selection ?? null;
   const selectedModelKey = selectedModel
     ? `${selectedModel.instanceId}:${selectedModel.model}`
     : null;
@@ -419,6 +443,17 @@ export function NewTaskFlowProvider(props: React.PropsWithChildren) {
       )?.skills ?? [],
     [selectedEnvironmentServerConfig, selectedModel?.instanceId],
   );
+  const setSelectedModelSelection = useCallback(
+    (selection: ModelSelection) => {
+      if (!selectedProjectDraftKey) {
+        return;
+      }
+      updateComposerDraftSettings(selectedProjectDraftKey, {
+        modelSelection: selection,
+      });
+    },
+    [selectedProjectDraftKey],
+  );
   const setSelectedModelKey = useCallback(
     (key: string | null) => {
       if (!key || !selectedProjectDraftKey) {
@@ -433,10 +468,16 @@ export function NewTaskFlowProvider(props: React.PropsWithChildren) {
           selectedModel,
           option.selection,
           option.capabilities,
+          selectedEnvironmentServerConfig
+            ? {
+                settings: selectedEnvironmentServerConfig.settings,
+                providers: selectedEnvironmentServerConfig.providers,
+              }
+            : undefined,
         ),
       });
     },
-    [modelOptions, selectedModel, selectedProjectDraftKey],
+    [modelOptions, selectedEnvironmentServerConfig, selectedModel, selectedProjectDraftKey],
   );
   const setSelectedModelOptions = useCallback(
     (options: ReadonlyArray<ProviderOptionSelection> | undefined) => {
@@ -701,7 +742,14 @@ export function NewTaskFlowProvider(props: React.PropsWithChildren) {
       const draft = getComposerDraftSnapshot(selectedProjectDraftKey);
       const overrideText = promptOverride?.trim();
       const rawText = overrideText || draft.text.trim();
-      const draftModelSelection = draft.modelSelection ?? selectedModel;
+      const rawDraftModelSelection = draft.modelSelection ?? selectedModel;
+      const draftModelSelection =
+        rawDraftModelSelection && selectedEnvironmentServerConfig
+          ? coerceSelectionForChatMode(rawDraftModelSelection, {
+              settings: selectedEnvironmentServerConfig.settings,
+              providers: selectedEnvironmentServerConfig.providers,
+            })
+          : rawDraftModelSelection;
       if (rawText.length === 0 || !draftModelSelection) {
         return null;
       }
@@ -760,6 +808,7 @@ export function NewTaskFlowProvider(props: React.PropsWithChildren) {
     [
       editingPendingProject,
       editingPendingTask,
+      selectedEnvironmentServerConfig,
       selectedModel,
       selectedProject,
       selectedProjectDraftKey,
@@ -880,6 +929,7 @@ export function NewTaskFlowProvider(props: React.PropsWithChildren) {
       expandedProvider,
       environments,
       selectedProject,
+      selectedEnvironmentServerConfig,
       modelOptions,
       selectedModel,
       selectedModelOption,
@@ -890,6 +940,7 @@ export function NewTaskFlowProvider(props: React.PropsWithChildren) {
       setProject,
       selectEnvironment,
       setSelectedModelKey,
+      setSelectedModelSelection,
       setWorkspaceMode,
       selectBranch,
       setStartFromOrigin,
@@ -934,12 +985,14 @@ export function NewTaskFlowProvider(props: React.PropsWithChildren) {
       runtimeMode,
       selectedBranchName,
       selectedEnvironmentId,
+      selectedEnvironmentServerConfig,
       selectedModel,
       selectedModelKey,
       selectedModelOption,
       selectedProjectDraftKey,
       selectedProviderSkills,
       setSelectedModelOptions,
+      setSelectedModelSelection,
       selectedProject,
       selectedProjectKey,
       selectedWorktreePath,

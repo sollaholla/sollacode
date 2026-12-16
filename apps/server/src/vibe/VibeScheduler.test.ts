@@ -50,6 +50,7 @@ import {
 import { journalPath } from "./vibeSparse.ts";
 import {
   noRunnerGate,
+  resolveVerificationRunsDirectory,
   type RunnerGate,
   VibeVerification,
 } from "./verification/VibeVerification.ts";
@@ -11952,6 +11953,86 @@ describe("VibeBoards", () => {
             if (prevMaxRelTurns === undefined)
               delete process.env.T3CODE_VIBE_MAX_RELEASE_THREAD_TURNS;
             else process.env.T3CODE_VIBE_MAX_RELEASE_THREAD_TURNS = prevMaxRelTurns;
+            NodeFS.rmSync(scratch, { recursive: true, force: true });
+          }),
+        ),
+        Effect.provide(
+          makeLayer(world, { realGit: true, worktreesDir }).pipe(
+            Layer.provideMerge(testServerConfig),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "cleanupStorage sweeps orphaned verification sandboxes and prunes stale locked review registrations",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-storage-vr-sweep-")),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      const stateDir = NodePath.join(scratch, "state");
+      const worktreesDir = NodePath.join(stateDir, "worktrees");
+      const attachmentsDir = NodePath.join(stateDir, "attachments");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(worktreesDir, { recursive: true });
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir,
+        worktreesDir,
+        stateDir,
+        baseDir: stateDir,
+      } as never);
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+
+        // An abandoned verification sandbox folder from an interrupted run.
+        const runsDir = resolveVerificationRunsDirectory(stateDir, stateDir);
+        const staleRun = NodePath.join(runsDir, "a1b2c3-0");
+        NodeFS.mkdirSync(NodePath.join(staleRun, "w"), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(staleRun, "w", "left.txt"), "leftover\n");
+
+        // An interrupted review checkout: registration locked `initializing`
+        // by Git itself during the add, its folder already gone.
+        const bucket = NodePath.join(worktreesDir, NodePath.basename(repo));
+        NodeFS.mkdirSync(bucket, { recursive: true });
+        const reviewPath = NodePath.join(bucket, "vibe-review-stale123");
+        git(repo, "worktree", "add", "--detach", "--force", reviewPath, "main");
+        git(repo, "worktree", "lock", "--reason", "initializing", reviewPath);
+        NodeFS.rmSync(reviewPath, { recursive: true, force: true });
+        assert.include(git(repo, "worktree", "list"), "vibe-review-stale123");
+
+        const result = yield* boards.cleanupStorage({ projectId });
+        assert.isFalse(NodeFS.existsSync(staleRun));
+        assert.notInclude(git(repo, "worktree", "list"), "vibe-review-stale123");
+        assert.isTrue(
+          result.notes.some((note) => note.includes("verification sandbox")),
+          `notes: ${result.notes.join(" | ")}`,
+        );
+        assert.isTrue(
+          result.notes.some((note) => note.includes("stale locked Git worktree registration")),
+          `notes: ${result.notes.join(" | ")}`,
+        );
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
             NodeFS.rmSync(scratch, { recursive: true, force: true });
           }),
         ),

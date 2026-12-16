@@ -58,6 +58,17 @@ export async function sweepRunsDirectoryEntries(
   const removed: Array<string> = [];
   const failed: Array<string> = [];
   for (const target of targets) {
+    // The active set is live; a run that claimed this folder after the
+    // directory listing was taken must keep it.
+    const key = windows ? target.toLowerCase() : target;
+    let claimed = false;
+    for (const current of options.active ?? []) {
+      if ((windows ? current.toLowerCase() : current) === key) {
+        claimed = true;
+        break;
+      }
+    }
+    if (claimed) continue;
     if (await removeRunFolder(target)) removed.push(target);
     else failed.push(target);
   }

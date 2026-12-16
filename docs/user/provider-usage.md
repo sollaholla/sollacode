@@ -25,7 +25,7 @@ auth.x.ai sign-in or device-code page in your browser on every provider check.
 The compact AGY chip defaults to Gemini usage. Selecting a Claude or GPT model on that AGY
 instance switches its chip to the Claude and GPT pool; switching away returns it to Gemini.
 Both pools remain visible in the details popup and Providers settings. A missing reading shows
-as not reported rather than substituting the other pool's usage.
+as not reported rather than substituting the other pool's usage. When **Shared Backend** Chat Mode is enabled, supporting providers pool warm sessions across chats to maximize prompt-cache reuse and surface live active/queued counts and cache hit rate in **Settings → Chat Mode**; see [Shared Backend Chat Mode](./shared-backend-mode.md).
 
 Claude's bars follow the limits Claude reports. Each live report lists every account-wide limit on
 the account, so a limit it stops listing leaves the card and the chip right away, and one it starts

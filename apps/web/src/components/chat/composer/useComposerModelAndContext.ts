@@ -9,9 +9,17 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import {
+  isProviderSharedBackendSupported,
+  isSharedBackendChatMode,
+  resolveSharedBackendModelSelection,
+  selectInstanceSharedBackendSummary,
+} from "@t3tools/client-runtime/state/shared-backend-selectors";
+import {
+  DEFAULT_SHARED_BACKEND_CONTEXT_ROTATION_TOKENS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ProviderDriverKind,
   type ProviderInstanceId,
+  type SharedBackendConcurrency,
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import {
@@ -44,9 +52,15 @@ import {
 } from "../../../providerInstances";
 import { getProviderDisplayName, getProviderInteractionModeToggle } from "../../../providerModels";
 import type { Thread } from "../../../types";
+import { useSharedBackendCommands, useSharedBackendSnapshot } from "../../../state/sharedBackend";
 import { describeComposerSettingsUpdate } from "../../ChatView.logic";
-import { providerSupportsConfigurableAutoCompaction } from "../ContextWindowMeter";
+import {
+  providerSupportsConfigurableAutoCompaction,
+  type SharedBackendContextMeterInfo,
+} from "../ContextWindowMeter";
 import { canOpenModelPickerForSelection } from "../ProviderModelPicker";
+import type { SharedBackendModelPickerConfig } from "../SharedBackendModelPickerView";
+import type { SharedBackendTraitsScope } from "../TraitsPicker";
 import { useThreadModelPolicy } from "../ThreadModelPolicyDialog";
 import {
   getComposerPromptInjectionState,
@@ -89,6 +103,7 @@ export interface UseComposerModelAndContextParams {
     interactionMode: ProviderInteractionMode | null | undefined,
   ) => void;
   scheduleComposerFocus: () => void;
+  onOpenSharedBackendSettings?: (() => void) | undefined;
 }
 
 export interface UseComposerModelAndContextResult {
@@ -127,6 +142,10 @@ export interface UseComposerModelAndContextResult {
   onAutoCompactionThresholdChange: (
     value: UnifiedSettings["autoCompactionThresholdPercentage"],
   ) => void;
+  sharedBackendPickerConfig: SharedBackendModelPickerConfig | undefined;
+  sharedBackendTraitsScope: SharedBackendTraitsScope | undefined;
+  sharedBackendContext: SharedBackendContextMeterInfo | null;
+  sharedBackendCompactLabel: string | null;
 }
 
 export function useComposerModelAndContext(
@@ -156,10 +175,14 @@ export function useComposerModelAndContext(
     setComposerDraftRuntimeMode,
     setComposerDraftInteractionMode,
     scheduleComposerFocus,
+    onOpenSharedBackendSettings,
   } = params;
 
   const modelPolicy = useThreadModelPolicy(environmentId, isServerThread ? activeThreadId : null);
   const updateEnvironmentSettings = useUpdateEnvironmentSettings(environmentId);
+  const isSharedBackendMode = isSharedBackendChatMode(settings);
+  const sharedBackendSnapshot = useSharedBackendSnapshot(environmentId, isSharedBackendMode);
+  const sharedBackendCommands = useSharedBackendCommands(environmentId);
   const onAutoCompactionThresholdChange = useCallback(
     (value: UnifiedSettings["autoCompactionThresholdPercentage"]) => {
       updateEnvironmentSettings({ autoCompactionThresholdPercentage: value });
@@ -343,23 +366,118 @@ export function useComposerModelAndContext(
     adopt: adoptSwitchedModelSelection,
   });
 
-  const { modelOptions: composerModelOptions, selectedModel } = useEffectiveComposerModelState({
-    threadRef: composerDraftTarget,
-    providers: providerStatuses,
-    selectedProvider,
-    selectedInstanceId,
-    threadModelSelection: activeThreadModelSelection,
-    projectModelSelection: activeProjectDefaultModelSelection,
-    settings,
-  });
+  const { modelOptions: draftComposerModelOptions, selectedModel: draftSelectedModel } =
+    useEffectiveComposerModelState({
+      threadRef: composerDraftTarget,
+      providers: providerStatuses,
+      selectedProvider,
+      selectedInstanceId,
+      threadModelSelection: activeThreadModelSelection,
+      projectModelSelection: activeProjectDefaultModelSelection,
+      settings,
+    });
   const selectedProviderStatus = useMemo(
     () => selectedProviderEntry?.snapshot ?? null,
     [selectedProviderEntry],
   );
+  const activeProviderSupportsSharedBackend =
+    isSharedBackendMode && isProviderSharedBackendSupported(selectedProviderStatus);
+  const activeSharedBackendSelection = useMemo(() => {
+    if (!activeProviderSupportsSharedBackend) return null;
+    return resolveSharedBackendModelSelection(settings, providerStatuses, selectedInstanceId);
+  }, [activeProviderSupportsSharedBackend, providerStatuses, selectedInstanceId, settings]);
+  const selectedModel = activeSharedBackendSelection?.model ?? draftSelectedModel;
+  const composerModelOptions = useMemo(() => {
+    if (!activeSharedBackendSelection) return draftComposerModelOptions;
+    return {
+      ...draftComposerModelOptions,
+      [selectedInstanceId]: activeSharedBackendSelection.options,
+    };
+  }, [activeSharedBackendSelection, draftComposerModelOptions, selectedInstanceId]);
   const selectedProviderModels = useMemo<ReadonlyArray<ServerProvider["models"][number]>>(
     () => selectedProviderEntry?.models ?? [],
     [selectedProviderEntry],
   );
+
+  const activeSharedBackendSummary = useMemo(() => {
+    if (!isSharedBackendMode || !selectedProviderStatus) return null;
+    return selectInstanceSharedBackendSummary(
+      sharedBackendSnapshot,
+      settings,
+      selectedProviderStatus,
+    );
+  }, [isSharedBackendMode, selectedProviderStatus, settings, sharedBackendSnapshot]);
+
+  const sharedBackendPickerConfig = useMemo<SharedBackendModelPickerConfig | undefined>(() => {
+    if (!isSharedBackendMode) return undefined;
+    return {
+      environmentId,
+      settings,
+      snapshot: sharedBackendSnapshot,
+      onUpdateInstanceModel: (instanceId, modelSelection) =>
+        sharedBackendCommands.setInstanceModel({ instanceId, modelSelection }),
+      onSetConcurrency: (maxActiveThreads: SharedBackendConcurrency) =>
+        sharedBackendCommands.setConcurrency({ maxActiveThreads }),
+      ...(onOpenSharedBackendSettings ? { onOpenSettings: onOpenSharedBackendSettings } : {}),
+    };
+  }, [
+    environmentId,
+    isSharedBackendMode,
+    onOpenSharedBackendSettings,
+    settings,
+    sharedBackendCommands,
+    sharedBackendSnapshot,
+  ]);
+
+  const sharedBackendTraitsScope = useMemo<SharedBackendTraitsScope | undefined>(() => {
+    if (!activeProviderSupportsSharedBackend || !selectedProviderEntry) return undefined;
+    return {
+      providerDisplayName: selectedProviderEntry.displayName,
+      onUpdateSharedOptions: (nextOptions) =>
+        sharedBackendCommands.setInstanceModel({
+          instanceId: selectedInstanceId,
+          modelSelection: createModelSelection(selectedInstanceId, selectedModel, nextOptions),
+        }),
+    };
+  }, [
+    activeProviderSupportsSharedBackend,
+    selectedInstanceId,
+    selectedModel,
+    selectedProviderEntry,
+    sharedBackendCommands,
+  ]);
+
+  const sharedBackendContext = useMemo<SharedBackendContextMeterInfo | null>(() => {
+    if (!activeProviderSupportsSharedBackend || !activeSharedBackendSummary) {
+      return null;
+    }
+    return {
+      contextTokens: activeSharedBackendSummary.contextTokens,
+      contextLimitTokens: activeSharedBackendSummary.contextLimitTokens,
+      rotationThresholdTokens:
+        settings.sharedBackend?.contextRotationTokens ??
+        DEFAULT_SHARED_BACKEND_CONTEXT_ROTATION_TOKENS,
+      poolState: activeSharedBackendSummary.poolState,
+      activeWorktreeCount: activeSharedBackendSummary.activeWorktreeCount,
+      cacheHitRate: activeSharedBackendSummary.cacheHitRate,
+      onRotatePool: () =>
+        sharedBackendCommands.rotatePool({
+          instanceId: selectedInstanceId,
+        }),
+    };
+  }, [
+    activeProviderSupportsSharedBackend,
+    activeSharedBackendSummary,
+    selectedInstanceId,
+    settings.sharedBackend?.contextRotationTokens,
+    sharedBackendCommands,
+  ]);
+
+  const sharedBackendCompactLabel = activeSharedBackendSummary
+    ? activeSharedBackendSummary.supported
+      ? `Shared Backend · ${activeSharedBackendSummary.badgeText}`
+      : "Shared Backend · Dedicated session"
+    : null;
 
   const composerPromptInjectionState = useMemo(
     () => getComposerPromptInjectionState(prompt),
@@ -490,7 +608,14 @@ export function useComposerModelAndContext(
   // without the opt-out, so the chip stays visible to press again.
   const nowMinute = useNowMinute();
   const idleCompactionTokens = useMemo(() => {
-    if (!isServerThread || activeThreadId === null || !activeThreadModelSelection) return null;
+    if (
+      activeProviderSupportsSharedBackend ||
+      !isServerThread ||
+      activeThreadId === null ||
+      !activeThreadModelSelection
+    ) {
+      return null;
+    }
     const reading = latestIdleCompactionReading(activeThreadActivities ?? []);
     return compactsBeforeNextMessage({
       driver: providerStatuses.find(
@@ -504,6 +629,7 @@ export function useComposerModelAndContext(
       ? (reading?.usedTokens ?? null)
       : null;
   }, [
+    activeProviderSupportsSharedBackend,
     activeThreadActivities,
     activeThreadId,
     activeThreadModelSelection,
@@ -527,13 +653,13 @@ export function useComposerModelAndContext(
     [activeThreadId, settings.claudeIdleCompactionKeptThreadIds, updateEnvironmentSettings],
   );
   const activeThreadSupportsConfigurableAutoCompaction = useMemo(() => {
-    if (!activeThreadModelSelection) return false;
+    if (activeProviderSupportsSharedBackend || !activeThreadModelSelection) return false;
     return providerSupportsConfigurableAutoCompaction(
       providerStatuses.find(
         (provider) => provider.instanceId === activeThreadModelSelection.instanceId,
       )?.driver,
     );
-  }, [providerStatuses, activeThreadModelSelection]);
+  }, [activeProviderSupportsSharedBackend, providerStatuses, activeThreadModelSelection]);
 
   return {
     modelPolicy,
@@ -567,5 +693,9 @@ export function useComposerModelAndContext(
     setIdleCompactionKept,
     activeThreadSupportsConfigurableAutoCompaction,
     onAutoCompactionThresholdChange,
+    sharedBackendPickerConfig,
+    sharedBackendTraitsScope,
+    sharedBackendContext,
+    sharedBackendCompactLabel,
   };
 }

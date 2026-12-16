@@ -258,3 +258,100 @@ it("sorts the whole result set and selects matching chats beyond the displayed p
     vi.unstubAllGlobals();
   }
 });
+
+it("locks model and effort columns for Shared Backend providers and displays pool-level guidance", async () => {
+  const originalConfig = fixture.configs.get("host")!;
+  const sharedProvider = {
+    instanceId: "antigravity",
+    driver: "antigravity",
+    displayName: "Antigravity",
+    enabled: true,
+    installed: true,
+    status: "ready",
+    auth: { status: "authenticated" },
+    runtimeCapabilities: {
+      taskStop: true,
+      textGeneration: true,
+      threadRollback: true,
+      threadFork: false,
+      modelSwitchRequiresNewThread: false,
+      sharedBackend: true,
+    },
+    models: [
+      {
+        slug: "gemini-4-neon",
+        name: "Gemini 4 Neon",
+        isDefault: true,
+        capabilities: {
+          optionDescriptors: [
+            {
+              id: "effort",
+              label: "Effort",
+              type: "select",
+              options: [
+                { id: "medium", label: "Medium" },
+                { id: "high", label: "High", isDefault: true },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  };
+  const targetThread = fixture.threads[29]!;
+  const originalThreadSelection = targetThread.modelSelection;
+  targetThread.modelSelection = { instanceId: "antigravity", model: "gemini-4-neon" };
+  fixture.configs.set("host", {
+    ...originalConfig,
+    settings: {
+      chatMode: "shared-backend",
+      sharedBackend: {
+        maxActiveThreads: 4,
+        contextRotationTokens: 300_000,
+        defaultInstanceId: null,
+        instances: {
+          antigravity: {
+            modelSelection: {
+              instanceId: "antigravity",
+              model: "gemini-4-neon",
+              options: [{ id: "effort", value: "high" }],
+            },
+          },
+        },
+      },
+    },
+    providers: [
+      sharedProvider as unknown as (typeof originalConfig.providers)[number],
+      ...originalConfig.providers,
+    ],
+  });
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(<ThreadProviderAssignments />);
+    });
+
+    expect(
+      container.querySelector('[data-shared-backend-assignments-banner="true"]'),
+    ).not.toBeNull();
+    expect(container.textContent).toContain("Shared Backend mode is active.");
+    const lockedModelCell = container.querySelector(
+      `[data-shared-backend-locked-model="${targetThread.id}"]`,
+    );
+    expect(lockedModelCell?.textContent).toContain("Gemini 4 Neon");
+    expect(lockedModelCell?.textContent).toContain("Shared");
+    const lockedEffortCell = container.querySelector(
+      `[data-shared-backend-locked-effort="${targetThread.id}"]`,
+    );
+    expect(lockedEffortCell?.textContent).toContain("High");
+    expect(lockedEffortCell?.textContent).toContain("Pool");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    targetThread.modelSelection = originalThreadSelection;
+    fixture.configs.set("host", originalConfig);
+  }
+});

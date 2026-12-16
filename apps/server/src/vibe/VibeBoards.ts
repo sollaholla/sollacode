@@ -8353,15 +8353,21 @@ export const make = Effect.gen(function* () {
         }
         if (Option.isSome(contextOpt) && contextOpt.value.detection.kind === "worktree") {
           const workspaceRoot = contextOpt.value.workspaceRoot;
-          const ownedPrefixes = [...runsDirs].map((dir) =>
-            normalizeWorktreePathKey(dir, hostPlatform),
-          );
-          const reviewBuckets = managedDirsForCleanup.map((dir) =>
-            normalizeWorktreePathKey(worktreeDiskDirectory(dir, workspaceRoot), hostPlatform),
+          // Git prints canonical checkout paths; compare both sides through a
+          // best-effort realpath so a symlinked temp or home never mismatches.
+          const canonicalKey = (target: string) =>
+            Effect.tryPromise(() => NodeFSP.realpath(target)).pipe(
+              Effect.orElseSucceed(() => target),
+              Effect.map((resolved) => normalizeWorktreePathKey(resolved, hostPlatform)),
+            );
+          const ownedPrefixes = yield* Effect.forEach([...runsDirs], canonicalKey);
+          const reviewBuckets = yield* Effect.forEach(
+            managedDirsForCleanup.map((dir) => worktreeDiskDirectory(dir, workspaceRoot)),
+            canonicalKey,
           );
           const ownedPath = (worktreePath: string) =>
-            Effect.sync(() => {
-              const key = normalizeWorktreePathKey(worktreePath, hostPlatform);
+            Effect.gen(function* () {
+              const key = yield* canonicalKey(worktreePath);
               if (ownedPrefixes.some((prefix) => key === prefix || key.startsWith(`${prefix}/`))) {
                 return true;
               }
