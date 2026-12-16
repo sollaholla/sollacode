@@ -108,7 +108,7 @@ const BOUNDARY: ReadonlyArray<readonly [BoundaryReason, ReadonlyArray<RegExp>]> 
       // Any place to put things is a location choice, wherever it is.
       /\b(?:folders?|director(?:y|ies)|dirs?|caches?|cached|scratch|drives?|volumes?|disks?|partitions?|paths?|mounts?|locations?|box(?:es)?|machines?|servers?|hosts?|buckets?|shares?|storage)\b/u,
       /\b(?:instead of|rather than|other than|in place of)\b[^.?!]*\b(?:checkout|worktree|repo|repository|workspace)\b/u,
-      /\b(?:shared|common|team(?:'s)?|global|system-wide)\b[^.?!]*\b(?:folder|director|cache|location|area|space|output|build)/u,
+      /\b(?:shared|common|team(?:'s)?|global|system-wide)\b[^.?!]*\b(?:folder|director|cache|location|area|space|outputs?|artifacts?|build)/u,
     ],
   ],
   [

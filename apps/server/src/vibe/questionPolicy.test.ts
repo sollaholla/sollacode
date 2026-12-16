@@ -139,6 +139,11 @@ describe("vibeQuestionDecision", () => {
       "write-scope",
     ],
     [
+      "Should I store the engine projects with the team artifacts instead?",
+      ["Team artifacts (Recommended)", "The checkout"],
+      "write-scope",
+    ],
+    [
       "Should I clear the shared fixtures cache so the matrix starts fresh?",
       ["Clear it (Recommended)", "Keep it"],
       "destructive",

@@ -168,7 +168,9 @@ function VibeItemQuestionCard({
     if (answers === null || sending) return;
     setStatus("sending");
     setError(null);
-    const attempt = attemptRef.current++;
+    // Read, then store: the React Compiler lowers a postfix `++` on a ref to the new value.
+    const attempt = attemptRef.current;
+    attemptRef.current = attempt + 1;
     const result = await respond({
       environmentId,
       input: {
