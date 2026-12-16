@@ -292,12 +292,12 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
       const isVibeAdvisor = isVibeAdvisorThreadId(threadId);
       const isVibeRelease = isVibeReleaseThreadId(threadId);
       const isVibeDeploy = isVibeDeployThreadId(threadId);
-      const isVibeReadOnly = isVibeReviewer || isVibeAdvisor || isVibeRelease;
-      const isVibeChat = isVibeRelease || isVibeDeploy || isVibeWorkerThreadId(threadId);
+      const isVibeSupportChat = isVibeReviewer || isVibeAdvisor || isVibeRelease || isVibeDeploy;
+      const isVibeChat =
+        isVibeReviewer || isVibeRelease || isVibeDeploy || isVibeWorkerThreadId(threadId);
       const canUpdateDesktopApp =
         !isVmAgent &&
-        !isVibeReadOnly &&
-        !isVibeDeploy &&
+        !isVibeSupportChat &&
         Option.isSome(threadShell) &&
         threadShell.value.runtimeMode === "full-access" &&
         threadShell.value.interactionMode !== "plan";
@@ -322,18 +322,16 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
         ...(managesAgents ? ["agent-builder" as const] : []),
         ...(isVibeChat ? ["vibe" as const] : []),
       ];
-      const baseCapabilities = isVibeReviewer
-        ? McpSessionRegistry.VIBE_REVIEWER_MCP_CAPABILITIES
-        : isVibeReadOnly
-          ? McpSessionRegistry.VIBE_ADVISOR_RELEASE_MCP_CAPABILITIES
-          : isVibeDeploy
-            ? McpSessionRegistry.VIBE_DEPLOY_MCP_CAPABILITIES
-            : McpSessionRegistry.DEFAULT_MCP_CAPABILITIES;
       const credential = yield* McpSessionRegistry.issueActiveMcpCredential({
         threadId,
         providerInstanceId,
-        ...(extraCapabilities.length > 0 || isVibeReadOnly || isVibeDeploy
-          ? { capabilities: new Set([...baseCapabilities, ...extraCapabilities]) }
+        ...(extraCapabilities.length > 0
+          ? {
+              capabilities: new Set([
+                ...McpSessionRegistry.DEFAULT_MCP_CAPABILITIES,
+                ...extraCapabilities,
+              ]),
+            }
           : {}),
       });
       if (credential) {

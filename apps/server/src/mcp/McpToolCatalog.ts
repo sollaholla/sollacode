@@ -1,11 +1,5 @@
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
-import {
-  isVibeAdvisorThreadId,
-  isVibeDeployThreadId,
-  isVibeReleaseThreadId,
-  isVibeReviewThreadId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { isVibeReviewThreadId, type ThreadId } from "@t3tools/contracts";
 import { findSollaFeatureMentions } from "@t3tools/shared/sollaFeatureMentions";
 import { findSollaToolMentions, resolveSollaToolMention } from "@t3tools/shared/sollaToolMentions";
 import { Tool } from "effect/unstable/ai";
@@ -21,7 +15,6 @@ import { ThreadCollaborationToolkit } from "./toolkits/collaboration/tools.ts";
 import { WorkspaceConsultToolkit } from "./toolkits/consult/tools.ts";
 import { ContactsToolkit } from "./toolkits/contacts/tools.ts";
 import { CredentialRequestToolkit } from "./toolkits/credentialRequest/tools.ts";
-import { reviewerTools } from "../vibe/reviewerPolicy.ts";
 import { ThreadHistoryToolkit } from "./toolkits/history/tools.ts";
 import { JevToolkit } from "./toolkits/jev/tools.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit } from "./toolkits/preview/tools.ts";
@@ -160,11 +153,7 @@ const MCP_TOOLKIT_CATALOG_SPECS: ReadonlyArray<McpToolkitCatalogSpec> = [
     category: "t3-vibe",
     toolkit: VibeBoardToolkit,
     isAvailable: (scope) =>
-      !isVibeReviewThreadId(scope.threadId) &&
-      !isVibeAdvisorThreadId(scope.threadId) &&
-      !isVibeReleaseThreadId(scope.threadId) &&
-      !isVibeDeployThreadId(scope.threadId) &&
-      (isOrchestratorThreadId(scope.threadId) || scope.capabilities.has("collaboration")),
+      isOrchestratorThreadId(scope.threadId) || scope.capabilities.has("collaboration"),
   },
   {
     category: "t3-shared-backend-mux",
@@ -229,12 +218,8 @@ export function mcpToolsForThreadScope(
       SHARED_BACKEND_MUX_TOOL_NAMES.has(item.entry.name),
     ).map((item) => item.entry);
   }
-  const reviewer = isVibeReviewThreadId(scope.threadId);
   return COMPILED_CATALOG.filter(
-    (item) =>
-      !SHARED_BACKEND_MUX_TOOL_NAMES.has(item.entry.name) &&
-      (!reviewer || reviewerTools.includes(item.entry.name)) &&
-      item.isAvailable(scope),
+    (item) => !SHARED_BACKEND_MUX_TOOL_NAMES.has(item.entry.name) && item.isAvailable(scope),
   ).map((item) => item.entry);
 }
 

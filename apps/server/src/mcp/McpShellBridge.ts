@@ -159,11 +159,11 @@ function parseCallArguments(action, name, json) {
     platform === "win32" ? `'{\\"action\\":\\"list\\"}'` : `'{"action":"list"}'`;
   if (isVibeReviewThreadId(config.threadId)) {
     return `[Solla host tools]
-You have access to this review thread's MCP tools (vibe_submit_review, vibe_verification, vibe_report_progress, vibe_ci_receipts, thread_history_query, thread_artifact). Prefer the native t3-code tools when present. If your provider does not expose them natively, use your shell tool to run this session-scoped MCP client:
+You have access to this review thread's MCP tools, including review tools (vibe_submit_review, vibe_verification, vibe_report_progress, vibe_ci_receipts), read-only vibe_board inspection, artifacts (thread_artifact list/get), persisted history, workspace consultation, collaboration, terminal and preview tools. Prefer the native t3-code tools when present. If your provider does not expose them natively, use your shell tool to run this session-scoped MCP client:
 ${command} list${windowsSuffix}
 ${command} describe vibe_submit_review${windowsSuffix}
 ${command} call vibe_verification ${verifyCallArg}${windowsSuffix}
-For other tools, describe the tool first, then call it with one JSON object argument.${windowsNote} The client uses your existing thread credential; do not read, copy or print the helper's source.
+For other tools, describe the tool first, then call it with one JSON object argument (run \`instructions\` for Solla's full tool rules).${windowsNote} The client uses your existing thread credential; do not read, copy or print the helper's source.
 [/Solla host tools]`;
   }
   return `[Solla host tools]

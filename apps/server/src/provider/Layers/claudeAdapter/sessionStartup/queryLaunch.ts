@@ -573,7 +573,8 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
   const systemPromptAppend = [
     CLAUDE_INTERRUPTED_REPLY_NOTE,
     CLAUDE_MONITOR_LIFECYCLE_NOTE,
-    ...(reviewer ? [REVIEWER_POLICY] : mcpSession ? [SOLLA_MCP_AGENT_CONTEXT] : []),
+    ...(mcpSession ? [SOLLA_MCP_AGENT_CONTEXT] : []),
+    ...(reviewer ? [REVIEWER_POLICY] : []),
     AGENT_MODE_RULES,
     LOCAL_SERVER_POLICY,
     WORKSPACE_STORAGE_POLICY,

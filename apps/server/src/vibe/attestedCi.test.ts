@@ -2,7 +2,10 @@ import * as NodeCrypto from "node:crypto";
 import { VibeReviewEvidence, VibeReviewId, VibeReviewSubmission } from "@t3tools/contracts";
 import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { reviewerTools, REVIEWER_POLICY } from "./reviewerPolicy.ts";
+import { REVIEWER_POLICY } from "./reviewerPolicy.ts";
+import { DEFAULT_MCP_CAPABILITIES } from "../mcp/McpSessionRegistry.ts";
+import { mcpToolsForThreadScope } from "../mcp/McpToolCatalog.ts";
+import { ThreadId } from "@t3tools/contracts";
 import * as ci from "./attestedCi.ts";
 import {
   attachCi,
@@ -140,7 +143,11 @@ describe("attested CI", () => {
     const prompt = evidencePrompt(item, round);
     expect(prompt).toContain(REVIEWER_POLICY);
     expect(prompt).not.toContain("IDs below, source reviewer");
-    expect(reviewerTools).toContain("vibe_ci_receipts");
+    const reviewerToolNames = mcpToolsForThreadScope({
+      threadId: ThreadId.make("vibe-review:item-1:1"),
+      capabilities: new Set([...DEFAULT_MCP_CAPABILITIES, "vibe"]),
+    }).map((tool) => tool.name);
+    expect(reviewerToolNames).toContain("vibe_ci_receipts");
     expect(prompt).toMatch(/vibe_ci_receipts.*attested-ci.*digest as artifact/);
     expect(prompt).toContain("Visual and graphics verification");
     expect(prompt).toContain("unavailable verification");

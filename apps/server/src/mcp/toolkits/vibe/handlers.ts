@@ -49,11 +49,19 @@ import {
   type VibeVerificationError,
 } from "../../../vibe/verification/VibeVerification.ts";
 
-/** Actions a Vibe worker thread is allowed to call (inspect or file a separate follow-up bug). */
-const VIBE_WORKER_ALLOWED_BOARD_ACTIONS: ReadonlySet<VibeBoardToolAction> = new Set([
+/** Read-only Vibe board inspection actions available to Vibe role threads. */
+const VIBE_ROLE_READONLY_BOARD_ACTIONS: ReadonlySet<VibeBoardToolAction> = new Set([
   "list_boards",
   "get_board",
   "get_item_detail",
+  "provider_usage",
+  "preview_release",
+  "release_history",
+]);
+
+/** Actions a Vibe worker thread is allowed to call (read-only inspection, own durable jobs, or filing a separate follow-up bug). */
+const VIBE_WORKER_ALLOWED_BOARD_ACTIONS: ReadonlySet<VibeBoardToolAction> = new Set([
+  ...VIBE_ROLE_READONLY_BOARD_ACTIONS,
   "durable_jobs",
   "create_item",
 ]);
@@ -464,13 +472,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
 ) {
   const invocation = yield* McpInvocationContext.McpInvocationContext;
   const { threadId } = invocation;
-  if (
-    isVibeReviewThreadId(threadId) ||
-    isVibeAdvisorThreadId(threadId) ||
-    isVibeReleaseThreadId(threadId) ||
-    isVibeDeployThreadId(threadId) ||
-    (!isOrchestratorThreadId(threadId) && !invocation.capabilities.has("collaboration"))
-  ) {
+  if (!isOrchestratorThreadId(threadId) && !invocation.capabilities.has("collaboration")) {
     return yield* new VibeToolError({
       threadId,
       detail: "This chat does not have access to manage Vibe boards.",
@@ -481,6 +483,19 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       threadId,
       detail:
         "Vibe worker chats cannot manage the board workflow, accept items, attest owner criteria, change board settings, or ship releases. Use vibe_report_progress and vibe_submit_work for your assigned item, or create_item only to file a separate follow-up bug.",
+    });
+  }
+  if (
+    (isVibeReviewThreadId(threadId) ||
+      isVibeAdvisorThreadId(threadId) ||
+      isVibeReleaseThreadId(threadId) ||
+      isVibeDeployThreadId(threadId)) &&
+    !VIBE_ROLE_READONLY_BOARD_ACTIONS.has(input.action)
+  ) {
+    return yield* new VibeToolError({
+      threadId,
+      detail:
+        "Vibe reviewer, advisor, release, and deploy chats have read-only access to vibe_board (list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history) and cannot mutate board settings, items, or releases.",
     });
   }
 

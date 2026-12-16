@@ -17,9 +17,7 @@ import {
   HttpServerResponse,
 } from "effect/unstable/http";
 
-import { isVibeReviewThreadId } from "@t3tools/contracts";
 import packageJson from "../../package.json" with { type: "json" };
-import { reviewerTools } from "../vibe/reviewerPolicy.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { mcpServerInstructionsForScope } from "./McpServerInstructions.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
@@ -209,7 +207,6 @@ function findDisallowedToolCallFrame(
   }
   return undefined;
 }
-
 function normalizeMcpJsonResponse(
   response: HttpServerResponse.HttpServerResponse,
   invocation: McpInvocationContext.McpInvocationScope | undefined,
@@ -229,8 +226,6 @@ function normalizeMcpJsonResponse(
       invocation === undefined ? undefined : mcpServerInstructionsForScope(invocation);
     const isPoolCredential =
       invocation !== undefined && invocation.capabilities.has("shared-backend-mux");
-    const isReviewer =
-      !isPoolCredential && invocation !== undefined && isVibeReviewThreadId(invocation.threadId);
     const applyEntryNormalization = (entry: unknown): boolean => {
       let entryChanged = false;
       if (instructions !== undefined) {
@@ -240,12 +235,6 @@ function normalizeMcpJsonResponse(
         entryChanged =
           filterToolListByPredicate(entry, (name) => SHARED_BACKEND_MUX_TOOL_NAMES.has(name)) ||
           entryChanged;
-      } else if (isReviewer) {
-        entryChanged =
-          filterToolListByPredicate(
-            entry,
-            (name) => !SHARED_BACKEND_MUX_TOOL_NAMES.has(name) && reviewerTools.includes(name),
-          ) || entryChanged;
       } else if (invocation !== undefined) {
         entryChanged =
           filterToolListByPredicate(entry, (name) => !SHARED_BACKEND_MUX_TOOL_NAMES.has(name)) ||
