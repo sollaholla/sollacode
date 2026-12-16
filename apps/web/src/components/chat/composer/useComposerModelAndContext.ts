@@ -9,12 +9,15 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import {
+  formatSharedBackendAffectedChatsMessage,
+  formatSharedBackendModelLabel,
   isProviderSharedBackendSupported,
   isSharedBackendChatMode,
   isSharedBackendPoolThread,
   resolveSharedBackendModelSelection,
   sharedBackendSettingsForThread,
   selectInstanceSharedBackendSummary,
+  selectSharedBackendAffectedChats,
 } from "@t3tools/client-runtime/state/shared-backend-selectors";
 import {
   DEFAULT_SHARED_BACKEND_CONTEXT_ROTATION_TOKENS,
@@ -54,7 +57,9 @@ import {
 } from "../../../providerInstances";
 import { getProviderDisplayName, getProviderInteractionModeToggle } from "../../../providerModels";
 import type { Thread } from "../../../types";
+import { readThreadShells } from "../../../state/entities";
 import { useSharedBackendCommands, useSharedBackendSnapshot } from "../../../state/sharedBackend";
+import { confirmInApp } from "../../ui/appConfirm";
 import { describeComposerSettingsUpdate } from "../../ChatView.logic";
 import {
   providerSupportsConfigurableAutoCompaction,
@@ -438,6 +443,22 @@ export function useComposerModelAndContext(
     );
   }, [isSharedBackendMode, selectedProviderStatus, settings, sharedBackendSnapshot]);
 
+  // Read on demand (not subscribed): a shared model change reaches every chat on
+  // the pool, so it is confirmed with the affected count before it is written.
+  const previewSharedBackendAffectedChats = useCallback(
+    (instanceId: ProviderInstanceId, modelSelection: ModelSelection | null) =>
+      selectSharedBackendAffectedChats({
+        threads: readThreadShells(),
+        snapshot: sharedBackendSnapshot,
+        settings,
+        providers: providerStatuses,
+        instanceId,
+        modelSelection,
+        environmentId,
+      }),
+    [environmentId, providerStatuses, settings, sharedBackendSnapshot],
+  );
+
   const sharedBackendPickerConfig = useMemo<SharedBackendModelPickerConfig | undefined>(() => {
     if (!isSharedBackendMode) return undefined;
     return {
@@ -448,12 +469,14 @@ export function useComposerModelAndContext(
         sharedBackendCommands.setInstanceModel({ instanceId, modelSelection }),
       onSetConcurrency: (maxActiveThreads: SharedBackendConcurrency) =>
         sharedBackendCommands.setConcurrency({ maxActiveThreads }),
+      previewAffectedChats: previewSharedBackendAffectedChats,
       ...(onOpenSharedBackendSettings ? { onOpenSettings: onOpenSharedBackendSettings } : {}),
     };
   }, [
     environmentId,
     isSharedBackendMode,
     onOpenSharedBackendSettings,
+    previewSharedBackendAffectedChats,
     settings,
     sharedBackendCommands,
     sharedBackendSnapshot,
@@ -463,17 +486,32 @@ export function useComposerModelAndContext(
     if (!activeProviderSupportsSharedBackend || !selectedProviderEntry) return undefined;
     return {
       providerDisplayName: selectedProviderEntry.displayName,
-      onUpdateSharedOptions: (nextOptions) =>
-        sharedBackendCommands.setInstanceModel({
+      onUpdateSharedOptions: async (nextOptions) => {
+        const modelSelection = createModelSelection(selectedInstanceId, selectedModel, nextOptions);
+        const confirmed = await confirmInApp(
+          formatSharedBackendAffectedChatsMessage(
+            previewSharedBackendAffectedChats(selectedInstanceId, modelSelection),
+            {
+              kind: "model",
+              targetLabel: formatSharedBackendModelLabel(selectedProviderStatus, modelSelection),
+            },
+          ),
+          { confirmLabel: "Apply" },
+        );
+        if (!confirmed) return null;
+        return sharedBackendCommands.setInstanceModel({
           instanceId: selectedInstanceId,
-          modelSelection: createModelSelection(selectedInstanceId, selectedModel, nextOptions),
-        }),
+          modelSelection,
+        });
+      },
     };
   }, [
     activeProviderSupportsSharedBackend,
+    previewSharedBackendAffectedChats,
     selectedInstanceId,
     selectedModel,
     selectedProviderEntry,
+    selectedProviderStatus,
     sharedBackendCommands,
   ]);
 

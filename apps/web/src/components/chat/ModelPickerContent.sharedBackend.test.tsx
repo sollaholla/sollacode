@@ -340,6 +340,17 @@ describe("ProviderModelPicker & ModelPickerContent in Shared Backend mode", () =
       flashOption.click();
     });
 
+    // Picking a model only stages it; the pool changes on Apply.
+    expect(onUpdateInstanceModel).not.toHaveBeenCalled();
+    expect(
+      container.querySelector(`[data-shared-backend-pending-change="${AGY_ID}"]`)?.textContent,
+    ).toContain("Gemini");
+    act(() => {
+      (
+        container.querySelector('[data-shared-backend-apply-model="true"]') as HTMLButtonElement
+      ).click();
+    });
+
     expect(onUpdateInstanceModel).toHaveBeenCalledWith(
       AGY_ID,
       expect.objectContaining({ instanceId: AGY_ID, model: "gemini-4-flash" }),
@@ -394,6 +405,13 @@ describe("ProviderModelPicker & ModelPickerContent in Shared Backend mode", () =
         container.querySelector(
           '[data-shared-backend-model-option="gemini-4-flash"]',
         ) as HTMLButtonElement
+      ).click();
+    });
+    expect(onUpdateInstanceModel).not.toHaveBeenCalled();
+    expect(onInstanceModelChange).not.toHaveBeenCalled();
+    act(() => {
+      (
+        container.querySelector('[data-shared-backend-apply-model="true"]') as HTMLButtonElement
       ).click();
     });
 

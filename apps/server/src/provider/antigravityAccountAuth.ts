@@ -10,6 +10,7 @@ import * as ChildProcess from "effect/unstable/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
 import headless from "@xterm/headless";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import { spawnAndCollect } from "./providerSnapshot.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { PtyAdapter } from "../terminal/PtyAdapter.ts";
@@ -37,6 +38,16 @@ const authError = (message: string) => new AntigravityAccountAuthError({ message
 
 const DEFAULT_AUTH_STATUS_TIMEOUT: Duration.Input = "20 seconds";
 const AUTH_PROMPT_TIMEOUT = "30 seconds";
+/**
+ * How long sign-out may go without AGY's signed-out login picker: after typing
+ * `/logout`, and again in the fresh process that retries an idle terminal. A
+ * fresh process that opens signed in fails at once, so a sign-out that does
+ * not take ends with an error well inside 30 seconds.
+ */
+const SIGNED_OUT_SCREEN_TIMEOUT = "12 seconds";
+/** `agy login --status` (AGY 1.5.28+) reads saved credentials locally: exit 0 signed in, 1 not. */
+const LOGIN_STATUS_MIN_VERSION = "1.5.28";
+const LOGIN_STATUS_TIMEOUT_MS = 8_000;
 const INELIGIBLE_ACCOUNT =
   /your current account is not eligible for Antigravity|account ineligible/i;
 const INELIGIBLE_ACCOUNT_MESSAGE =
@@ -197,11 +208,28 @@ export const terminateAuthPty = (
     signal("SIGKILL");
   });
 
-/** Keep native diagnostics in a disposable file and expose only verified account identity. */
+/**
+ * Older builds have no `login` subcommand and could read its words as a prompt,
+ * so only CLIs that ship `agy login --status` are asked.
+ */
+export function supportsAntigravityLoginStatus(version: string | null | undefined): boolean {
+  return (
+    typeof version === "string" &&
+    parseSemver(version) !== null &&
+    compareSemverVersions(version, LOGIN_STATUS_MIN_VERSION) >= 0
+  );
+}
+
+/**
+ * Keep native diagnostics in a disposable file and expose only verified account identity.
+ * Pass `cliVersion` so a signed-out host is reported from `agy login --status` at once:
+ * signed out, `--print /usage` waits on AGY's own 60-second OAuth prompt instead.
+ */
 export const readAntigravityAuthStatus = Effect.fn("readAntigravityAuthStatus")(function* (config: {
   binaryPath: string;
   environment: NodeJS.ProcessEnv;
   timeout?: Duration.Input;
+  cliVersion?: string | null | undefined;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -212,6 +240,42 @@ export const readAntigravityAuthStatus = Effect.fn("readAntigravityAuthStatus")(
     Effect.gen(function* () {
       const directory = yield* fs.makeTempDirectory({ prefix: "solla-agy-status-" });
       yield* Effect.addFinalizer(() => removeTempDirectoryBestEffort(fs, directory));
+      if (supportsAntigravityLoginStatus(config.cliVersion)) {
+        const loginStatus = yield* resolveSpawnCommand(config.binaryPath, ["login", "--status"], {
+          env: config.environment,
+        }).pipe(
+          Effect.flatMap((command) =>
+            spawnAndCollect(
+              config.binaryPath,
+              ChildProcess.make(command.command, command.args, {
+                env: config.environment,
+                extendEnv: false,
+                shell: command.shell,
+                cwd: directory,
+                stdin: "ignore",
+                forceKillAfter: "2 seconds",
+              }),
+            ),
+          ),
+          Effect.timeout(
+            Duration.millis(
+              Math.min(
+                LOGIN_STATUS_TIMEOUT_MS,
+                Duration.toMillis(Duration.fromInputUnsafe(timeout)),
+              ),
+            ),
+          ),
+          // Anything other than a clear answer falls through to the /usage probe.
+          Effect.option,
+        );
+        if (
+          Option.isSome(loginStatus) &&
+          loginStatus.value.code === 1 &&
+          /not signed in/i.test(loginStatus.value.stdout + loginStatus.value.stderr)
+        ) {
+          return { loggedIn: false, accountLabel: null, unauthenticated: true };
+        }
+      }
       const logPath = path.join(directory, "native.log");
       const command = yield* resolveSpawnCommand(
         config.binaryPath,
@@ -296,7 +360,11 @@ export function antigravityAuthScreen(output: string) {
     authenticated: /Authentication successful!/i.test(text),
     openingBrowser: /Opening browser to authenticate/i.test(text),
     ready: /\? for shortcuts/.test(text),
-    oauthChoice: /Select login method\s*:/i.test(text) && /Google OAuth/.test(text) && !url,
+    // AGY 1.5.32 labels the first choice "Continue with Google"; earlier builds said "Google OAuth".
+    oauthChoice:
+      /Select login method\s*:/i.test(text) &&
+      /Google OAuth|Continue with Google/.test(text) &&
+      !url,
     apiKeyMode: /Gemini API Key Mode/.test(text),
     ineligible: INELIGIBLE_ACCOUNT.test(text),
     failed:
@@ -390,6 +458,7 @@ export function makeAntigravityAccountAuth(config: {
     );
     const done = yield* Deferred.make<void, Error>();
     const authPrompt = yield* Deferred.make<void, Error>();
+    const logoutTyped = yield* Deferred.make<void>();
     let output = "";
     let sawAuthUrl = false;
     let sawBrowserPrompt = false;
@@ -400,6 +469,7 @@ export function makeAntigravityAccountAuth(config: {
     let finished = false;
     let trustedAuthDirectory = false;
     let selectedOAuth = false;
+    let reportedSignedOut = false;
     // The raw PTY has no terminal attached. AGY waits for terminal device
     // attributes before drawing the sign-in screen.
     const terminal = new headless.Terminal({ cols, rows, scrollback: 0 });
@@ -440,6 +510,18 @@ export function makeAntigravityAccountAuth(config: {
         );
         return;
       }
+      if (
+        input.allowLogout &&
+        !reportedSignedOut &&
+        (screen.oauthChoice ||
+          screen.url !== null ||
+          screen.openingBrowser ||
+          screen.waitingForCode)
+      ) {
+        // AGY draws its sign-in screens only once no saved credentials remain.
+        reportedSignedOut = true;
+        input.onSignedOut?.();
+      }
       if (screen.oauthChoice && !selectedOAuth) {
         selectedOAuth = true;
         output = "";
@@ -470,7 +552,7 @@ export function makeAntigravityAccountAuth(config: {
           complete(
             authError(
               input.allowLogout
-                ? "Antigravity kept the previous session open after sign-out. Try signing out in the host CLI."
+                ? "Antigravity is still signed in after /logout. Close other Antigravity sessions on this computer, sign out of agy in a host terminal, then try again."
                 : input.legacyClient
                   ? "Update your Solla Code client before replacing a signed-in account."
                   : "Antigravity did not offer first-time sign-in. Use Switch user to replace an existing login.",
@@ -483,6 +565,7 @@ export function makeAntigravityAccountAuth(config: {
         logoutSent = true;
         output = "";
         child.write("/logout\r");
+        Deferred.doneUnsafe(logoutTyped, Effect.void);
         return;
       }
       if (screen.url && !sawAuthUrl) {
@@ -537,17 +620,33 @@ export function makeAntigravityAccountAuth(config: {
         catch: () => authError("Could not send the authentication code to Antigravity."),
       });
     });
-    const opened = yield* Deferred.await(authPrompt).pipe(
-      Effect.as(true),
-      Effect.timeout(AUTH_PROMPT_TIMEOUT),
-      Effect.catchTag("TimeoutError", () => Effect.succeed(false)),
+    // A fresh process that retries an idle terminal after `/logout` gets the short clock from start.
+    const retryingSignOut = input.allowLogout && !allowLogout;
+    const signedOutScreenDeadline = (
+      retryingSignOut ? Effect.void : Deferred.await(logoutTyped)
+    ).pipe(
+      Effect.andThen(Effect.sleep(SIGNED_OUT_SCREEN_TIMEOUT)),
+      // Once the picker was chosen the account is signed out: the link gets the full wait.
+      Effect.andThen(Effect.suspend(() => (selectedOAuth ? Effect.never : Effect.void))),
+    );
+    const promptDeadline = Effect.raceFirst(
+      Effect.sleep(AUTH_PROMPT_TIMEOUT),
+      signedOutScreenDeadline,
+    );
+    const opened = yield* Effect.raceFirst(
+      Deferred.await(authPrompt).pipe(Effect.as(true)),
+      promptDeadline.pipe(Effect.as(false)),
     );
     if (!opened) {
       // Some AGY versions clear the keychain but leave the old terminal sitting
       // at its chat screen. A fresh process presents the signed-out login picker.
       if (logoutSent && !selectedOAuth && !sawAuthUrl && !sawBrowserPrompt && !sawCodePrompt)
         return null;
-      return yield* authError("Antigravity did not open its sign-in prompt. Try signing in again.");
+      return yield* authError(
+        reportedSignedOut
+          ? "Signed out of Antigravity, but it did not open its sign-in prompt. Sign in again to continue."
+          : "Antigravity did not open its sign-in prompt. Try signing in again.",
+      );
     }
     // Native auth emits a completion receipt. We never infer success from a timer or model listing.
     yield* Deferred.await(done).pipe(

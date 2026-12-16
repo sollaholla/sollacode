@@ -4,25 +4,31 @@ import {
   MAX_SHARED_BACKEND_CONCURRENCY,
   MIN_SHARED_BACKEND_CONCURRENCY,
   ThreadId,
+  type EnvironmentId,
   type ModelAccessPolicy,
   type ModelSelection,
+  type OrchestrationThreadShell,
   type ProviderInstanceId,
   type RuntimeMode,
   type ServerProvider,
   type ServerSettings,
   type SharedBackendConcurrency,
+  type SharedBackendInstanceConfigPatch,
   type SharedBackendPoolId,
   type SharedBackendPoolState,
   type SharedBackendPoolStatus,
+  type SharedBackendSettingsPatch,
   type SharedBackendStatusSnapshot,
   type SharedBackendThreadPhase,
   type SharedBackendThreadQueueState,
 } from "@t3tools/contracts";
 import {
   buildProviderOptionSelectionsFromDescriptors,
+  getProviderOptionCurrentLabel,
   getProviderOptionDescriptors,
 } from "@t3tools/shared/model";
 import { modelAccessPolicyAllows } from "@t3tools/shared/modelAccessPolicy";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import {
   classifySharedBackendSurface,
   DEFAULT_POOLED_SHARED_BACKEND_SURFACES,
@@ -790,4 +796,510 @@ export function findSharedBackendPolicyConflicts(
     inspect(ThreadId.make(threadId), policy);
   }
   return conflicts;
+}
+
+// ── Staged (draft) Shared Backend provider settings ──────────────────────────
+
+/**
+ * One provider's staged Shared Backend edits. An omitted field is unchanged;
+ * `modelSelection: null` returns to the provider default and
+ * `maxActiveThreads: null` follows the global concurrency limit.
+ */
+export interface SharedBackendInstanceDraft {
+  readonly modelSelection?: ModelSelection | null;
+  readonly maxActiveThreads?: SharedBackendConcurrency | null;
+}
+
+/**
+ * Unapplied per-provider edits. Held as overrides on top of saved settings, so a
+ * write from another device is never clobbered: an override that now matches the
+ * saved value simply stops counting as a change.
+ */
+export interface SharedBackendDraft {
+  readonly instances: Readonly<Record<string, SharedBackendInstanceDraft>>;
+}
+
+export const EMPTY_SHARED_BACKEND_DRAFT: SharedBackendDraft = Object.freeze({
+  instances: Object.freeze({}),
+});
+
+/** Merges `change` into `instanceId`'s staged edits. */
+export function stageSharedBackendInstanceDraft(
+  draft: SharedBackendDraft,
+  instanceId: ProviderInstanceId,
+  change: SharedBackendInstanceDraft,
+): SharedBackendDraft {
+  return {
+    instances: {
+      ...draft.instances,
+      [instanceId]: { ...draft.instances[instanceId], ...change },
+    },
+  };
+}
+
+/** Drops one provider's staged edits, or returns `draft` when it has none. */
+export function discardSharedBackendInstanceDraft(
+  draft: SharedBackendDraft,
+  instanceId: ProviderInstanceId,
+): SharedBackendDraft {
+  if (!Object.hasOwn(draft.instances, instanceId)) return draft;
+  const { [instanceId]: _discarded, ...rest } = draft.instances;
+  return { instances: rest };
+}
+
+/**
+ * Stages "back to defaults" for every listed provider: the provider's default
+ * model, written explicitly, and the global slot limit. Nothing is written
+ * until the draft is applied.
+ *
+ * The model is never staged as `null`: the server reads a null shared model as
+ * "each chat keeps its own model" and leaves the live pool alone, so the write
+ * would not match a preview that promises the default model.
+ */
+export function stageSharedBackendDefaults(
+  draft: SharedBackendDraft,
+  providers: ReadonlyArray<Pick<ServerProvider, "instanceId" | "models">>,
+  instanceIds: ReadonlyArray<ProviderInstanceId>,
+): SharedBackendDraft {
+  let next = draft;
+  for (const instanceId of instanceIds) {
+    const defaultModel = resolveSharedBackendModelSelection(null, providers, instanceId);
+    next = stageSharedBackendInstanceDraft(next, instanceId, {
+      ...(defaultModel !== null ? { modelSelection: defaultModel } : {}),
+      maxActiveThreads: null,
+    });
+  }
+  return next;
+}
+
+/** Returns `settings` with the draft overlaid, for controls that preview staged values. */
+export function applySharedBackendDraft<S extends SharedBackendConfigSettingsLike>(
+  settings: S,
+  draft: SharedBackendDraft,
+): S {
+  const staged = Object.entries(draft.instances);
+  if (staged.length === 0) return settings;
+  const instances: Record<
+    string,
+    ServerSettings["sharedBackend"]["instances"][ProviderInstanceId]
+  > = { ...settings.sharedBackend.instances };
+  for (const [instanceId, change] of staged) {
+    const existing = Object.hasOwn(settings.sharedBackend.instances, instanceId)
+      ? settings.sharedBackend.instances[instanceId as ProviderInstanceId]
+      : undefined;
+    const modelSelection =
+      change.modelSelection !== undefined
+        ? change.modelSelection
+        : (existing?.modelSelection ?? null);
+    const maxActiveThreads =
+      change.maxActiveThreads !== undefined ? change.maxActiveThreads : existing?.maxActiveThreads;
+    instances[instanceId] = {
+      modelSelection,
+      ...(maxActiveThreads !== undefined ? { maxActiveThreads } : {}),
+    };
+  }
+  return {
+    ...settings,
+    sharedBackend: {
+      ...settings.sharedBackend,
+      instances: instances as ServerSettings["sharedBackend"]["instances"],
+    },
+  };
+}
+
+/** Order-insensitive identity of a model selection (model plus option values). */
+function sharedModelSelectionKey(selection: ModelSelection | null): string {
+  if (selection === null) return "";
+  const options = [...(selection.options ?? [])]
+    .toSorted((left, right) => left.id.localeCompare(right.id))
+    .map((option) => `${option.id}=${String(option.value)}`)
+    .join("&");
+  return `${selection.instanceId}\u0000${selection.model}\u0000${options}`;
+}
+
+function instanceSlotOverride(
+  settings: SharedBackendConfigSettingsLike,
+  instanceId: ProviderInstanceId,
+): SharedBackendConcurrency | null {
+  const value = Object.hasOwn(settings.sharedBackend.instances, instanceId)
+    ? settings.sharedBackend.instances[instanceId]?.maxActiveThreads
+    : undefined;
+  return typeof value === "number" && Number.isFinite(value)
+    ? clampSharedBackendConcurrency(value)
+    : null;
+}
+
+/** What one provider's staged edits would change once applied. */
+export interface SharedBackendInstanceDraftChange {
+  readonly instanceId: ProviderInstanceId;
+  readonly modelChanged: boolean;
+  readonly slotsChanged: boolean;
+  /** Effective shared model after applying (provider default when reset). */
+  readonly nextModelSelection: ModelSelection | null;
+  /** Effective slot limit after applying. */
+  readonly nextMaxActiveThreads: SharedBackendConcurrency;
+  /** Slot override after applying; `null` follows the global limit. */
+  readonly nextSlotOverride: SharedBackendConcurrency | null;
+}
+
+/**
+ * Lists the providers whose effective shared model or slot override the draft
+ * would change, compared against the saved settings. Providers whose staged
+ * values already match are left out, so "dirty" always means a real change.
+ */
+export function selectSharedBackendDraftChanges(
+  settings: SharedBackendConfigSettingsLike,
+  providers: ReadonlyArray<Pick<ServerProvider, "instanceId" | "models">>,
+  draft: SharedBackendDraft,
+): ReadonlyArray<SharedBackendInstanceDraftChange> {
+  const instanceIds = Object.keys(draft.instances) as ProviderInstanceId[];
+  if (instanceIds.length === 0) return [];
+  const staged = applySharedBackendDraft(settings, draft);
+  const changes: SharedBackendInstanceDraftChange[] = [];
+  for (const instanceId of instanceIds) {
+    const savedModel = resolveSharedBackendModelSelection(settings, providers, instanceId);
+    const nextModel = resolveSharedBackendModelSelection(staged, providers, instanceId);
+    const nextSlotOverride = instanceSlotOverride(staged, instanceId);
+    const modelChanged = sharedModelSelectionKey(savedModel) !== sharedModelSelectionKey(nextModel);
+    const slotsChanged = instanceSlotOverride(settings, instanceId) !== nextSlotOverride;
+    if (!modelChanged && !slotsChanged) continue;
+    changes.push({
+      instanceId,
+      modelChanged,
+      slotsChanged,
+      nextModelSelection: nextModel,
+      nextMaxActiveThreads: resolveSharedBackendConcurrency(staged, instanceId),
+      nextSlotOverride,
+    });
+  }
+  return changes;
+}
+
+/**
+ * Builds the single settings patch that applies every staged change, or `null`
+ * when nothing differs from the saved settings.
+ */
+export function buildSharedBackendDraftPatch(
+  settings: SharedBackendConfigSettingsLike,
+  providers: ReadonlyArray<Pick<ServerProvider, "instanceId" | "models">>,
+  draft: SharedBackendDraft,
+): SharedBackendSettingsPatch | null {
+  const changes = selectSharedBackendDraftChanges(settings, providers, draft);
+  if (changes.length === 0) return null;
+  const instances: Record<ProviderInstanceId, SharedBackendInstanceConfigPatch> = {};
+  for (const change of changes) {
+    const staged = draft.instances[change.instanceId];
+    instances[change.instanceId] = {
+      ...(change.modelChanged ? { modelSelection: staged?.modelSelection ?? null } : {}),
+      ...(change.slotsChanged ? { maxActiveThreads: change.nextSlotOverride } : {}),
+    };
+  }
+  return { instances };
+}
+
+/**
+ * Short label for a shared model, such as "Gemini 4 Neon · High": the model's
+ * display name plus its primary select option (usually effort).
+ */
+export function formatSharedBackendModelLabel(
+  provider: Pick<ServerProvider, "models"> | null | undefined,
+  selection: ModelSelection | null,
+): string {
+  if (selection === null) return "the provider default";
+  const model = provider?.models.find((entry) => entry.slug === selection.model);
+  const name = model?.name ?? selection.model;
+  if (!model?.capabilities) return name;
+  const primary = getProviderOptionDescriptors({
+    caps: model.capabilities,
+    selections: selection.options,
+  }).find((descriptor) => descriptor.type === "select");
+  const optionLabel = primary ? getProviderOptionCurrentLabel(primary) : undefined;
+  return optionLabel ? `${name} · ${optionLabel}` : name;
+}
+
+// ── Chats affected by a Shared Backend change ────────────────────────────────
+
+/** Rows rendered inline before "Show all"; the full list pages in a dialog. */
+export const SHARED_BACKEND_AFFECTED_CHATS_INLINE_LIMIT = 10;
+/** Rows per page in the "Show all" list. */
+export const SHARED_BACKEND_AFFECTED_CHATS_PAGE_SIZE = 50;
+
+/** Shown beside every preview: what the list can and cannot know ahead of a turn. */
+export const SHARED_BACKEND_AFFECTED_CHATS_SCOPE_NOTE =
+  "Lists open chats on this provider that run on the shared pool. A turn with attachments or a slash command still runs on its own session.";
+
+export type SharedBackendAffectedChatState = "working" | "queued" | "idle";
+
+export interface SharedBackendAffectedChat {
+  readonly threadId: ThreadId;
+  /** Chat title with any email, address or home path hidden, safe to render as plain text. */
+  readonly title: string;
+  readonly state: SharedBackendAffectedChatState;
+}
+
+export interface SharedBackendAffectedChats {
+  readonly total: number;
+  readonly workingCount: number;
+  readonly queuedCount: number;
+  readonly idleCount: number;
+  /** Working first, then queued, then most recently updated. Render a bounded slice. */
+  readonly chats: ReadonlyArray<SharedBackendAffectedChat>;
+}
+
+export const EMPTY_SHARED_BACKEND_AFFECTED_CHATS: SharedBackendAffectedChats = Object.freeze({
+  total: 0,
+  workingCount: 0,
+  queuedCount: 0,
+  idleCount: 0,
+  chats: Object.freeze([]),
+});
+
+export type SharedBackendAffectedThreadLike = Pick<
+  OrchestrationThreadShell,
+  | "id"
+  | "projectId"
+  | "isSideChat"
+  | "title"
+  | "modelSelection"
+  | "runtimeMode"
+  | "archivedAt"
+  | "session"
+  | "updatedAt"
+> & { readonly environmentId?: EnvironmentId };
+
+/**
+ * Whether a change to `provider`'s pool reaches this chat ahead of a turn: the
+ * chat pools there ({@link isSharedBackendPoolThread}, the server's own kind and
+ * access-mode rules) and its model restrictions allow the shared model.
+ */
+export function isChatSharedBackendCandidate(
+  thread: Pick<SharedBackendAffectedThreadLike, "id" | "projectId" | "isSideChat" | "runtimeMode">,
+  provider: Pick<ServerProvider, "runtimeCapabilities"> | null | undefined,
+  restriction?: {
+    readonly threadModelPolicies: Readonly<Record<string, ModelAccessPolicy>> | null | undefined;
+    readonly modelSelection: Pick<ModelSelection, "instanceId" | "model"> | null | undefined;
+  },
+): boolean {
+  if (!isSharedBackendPoolThread(thread, provider)) return false;
+  const policy = restriction?.threadModelPolicies?.[String(thread.id)];
+  const selection = restriction?.modelSelection;
+  return !(policy && selection && !modelAccessPolicyAllows(policy, selection));
+}
+
+/** Home-directory paths (`/Users/<name>/…`, `/home/<name>/…`, `C:\\Users\\<name>\\…`). */
+const HOME_PATH_PATTERN = /(?:\/(?:Users|home)\/|\b[A-Za-z]:\\Users\\)[^\s"'`]+/g;
+
+/** A chat title safe to show as plain text: no email, address, or home path. */
+function displaySafeChatTitle(title: string): string {
+  return redactSensitiveTextInline(title).replace(HOME_PATH_PATTERN, "[path hidden]");
+}
+
+const AFFECTED_STATE_ORDER: Readonly<Record<SharedBackendAffectedChatState, number>> = {
+  working: 0,
+  queued: 1,
+  idle: 2,
+};
+
+/**
+ * Selects the open chats a change to one provider's Shared Backend pool
+ * reaches: chats on that provider that may use the pool (see
+ * {@link isChatSharedBackendCandidate}), plus any chat the live snapshot places
+ * on it. Returns nothing in Standard mode or for a provider that only runs
+ * dedicated sessions, because its pool serves no chat.
+ */
+export function selectSharedBackendAffectedChats(input: {
+  readonly threads: ReadonlyArray<SharedBackendAffectedThreadLike>;
+  readonly snapshot: SharedBackendStatusSnapshot | null | undefined;
+  readonly settings:
+    | (SharedBackendChatModeSettingsLike & Partial<Pick<ServerSettings, "threadModelPolicies">>)
+    | null
+    | undefined;
+  readonly providers: ReadonlyArray<Pick<ServerProvider, "instanceId" | "runtimeCapabilities">>;
+  readonly instanceId: ProviderInstanceId;
+  /**
+   * Shared model the change leads to. Chats whose model restrictions block it
+   * fall back to their own session, so they are left out.
+   */
+  readonly modelSelection?: Pick<ModelSelection, "instanceId" | "model"> | null | undefined;
+  /** When set, threads scoped to another environment are skipped. */
+  readonly environmentId?: EnvironmentId | null | undefined;
+}): SharedBackendAffectedChats {
+  if (!isSharedBackendChatMode(input.settings)) return EMPTY_SHARED_BACKEND_AFFECTED_CHATS;
+  const provider = input.providers.find((entry) => entry.instanceId === input.instanceId);
+  if (!isProviderSharedBackendSupported(provider)) return EMPTY_SHARED_BACKEND_AFFECTED_CHATS;
+  const instanceId: string = input.instanceId;
+  const restriction = {
+    threadModelPolicies: input.settings?.threadModelPolicies,
+    modelSelection: input.modelSelection,
+  };
+
+  const livePhase = new Map<string, SharedBackendThreadPhase>();
+  for (const pool of input.snapshot?.pools ?? []) {
+    if (pool.instanceId !== instanceId) continue;
+    for (const id of pool.activeThreadIds) livePhase.set(String(id), "active");
+    for (const id of pool.queuedThreadIds) {
+      if (!livePhase.has(String(id))) livePhase.set(String(id), "queued");
+    }
+  }
+  for (const thread of input.snapshot?.threads ?? []) {
+    if (thread.instanceId === instanceId) livePhase.set(String(thread.threadId), thread.phase);
+  }
+
+  const rows: Array<SharedBackendAffectedChat & { readonly updatedAt: string }> = [];
+  let workingCount = 0;
+  let queuedCount = 0;
+  for (const thread of input.threads) {
+    if (thread.archivedAt !== null) continue;
+    if (
+      input.environmentId != null &&
+      thread.environmentId !== undefined &&
+      thread.environmentId !== input.environmentId
+    ) {
+      continue;
+    }
+    // The live pool is authoritative; otherwise go by the chat's provider and rules.
+    const phase = livePhase.get(String(thread.id));
+    if (
+      phase === undefined &&
+      (thread.modelSelection.instanceId !== instanceId ||
+        !isChatSharedBackendCandidate(thread, provider, restriction))
+    ) {
+      continue;
+    }
+    const state: SharedBackendAffectedChatState =
+      phase === "active" || phase === "draining" || (thread.session?.activeTurnId ?? null) !== null
+        ? "working"
+        : phase === "queued"
+          ? "queued"
+          : "idle";
+    if (state === "working") workingCount += 1;
+    else if (state === "queued") queuedCount += 1;
+    rows.push({
+      threadId: thread.id,
+      title: displaySafeChatTitle(thread.title),
+      state,
+      updatedAt: thread.updatedAt,
+    });
+  }
+  if (rows.length === 0) return EMPTY_SHARED_BACKEND_AFFECTED_CHATS;
+
+  rows.sort(
+    (left, right) =>
+      AFFECTED_STATE_ORDER[left.state] - AFFECTED_STATE_ORDER[right.state] ||
+      (left.updatedAt < right.updatedAt ? 1 : left.updatedAt > right.updatedAt ? -1 : 0) ||
+      left.title.localeCompare(right.title),
+  );
+  return {
+    total: rows.length,
+    workingCount,
+    queuedCount,
+    idleCount: rows.length - workingCount - queuedCount,
+    chats: rows.map(({ threadId, title, state }) => ({ threadId, title, state })),
+  };
+}
+
+/** One page of an affected-chats list. `page` is clamped into range. */
+export function pageSharedBackendAffectedChats(
+  chats: ReadonlyArray<SharedBackendAffectedChat>,
+  page: number,
+  pageSize: number = SHARED_BACKEND_AFFECTED_CHATS_PAGE_SIZE,
+): {
+  readonly chats: ReadonlyArray<SharedBackendAffectedChat>;
+  readonly page: number;
+  readonly pageCount: number;
+  /** 1-based index of the first row on the page, `0` when empty. */
+  readonly firstIndex: number;
+  readonly lastIndex: number;
+} {
+  const size = Math.max(1, Math.trunc(pageSize));
+  const pageCount = Math.max(1, Math.ceil(chats.length / size));
+  const clamped = Math.min(pageCount - 1, Math.max(0, Math.trunc(page)));
+  const start = clamped * size;
+  const slice = chats.slice(start, start + size);
+  return {
+    chats: slice,
+    page: clamped,
+    pageCount,
+    firstIndex: slice.length > 0 ? start + 1 : 0,
+    lastIndex: start + slice.length,
+  };
+}
+
+/** Kind of change a preview describes. */
+export type SharedBackendChangeKind =
+  | { readonly kind: "model"; readonly targetLabel: string; readonly slots?: number | null }
+  | { readonly kind: "slots"; readonly slots: number }
+  | { readonly kind: "rotate" }
+  | { readonly kind: "stop" };
+
+function pluralChats(count: number): string {
+  return `${count} ${count === 1 ? "chat" : "chats"}`;
+}
+
+/**
+ * Plain-language headline and consequence for a pending Shared Backend change,
+ * shared by web and mobile so both say the same thing about working chats.
+ */
+export function describeSharedBackendAffectedChats(
+  affected: Pick<SharedBackendAffectedChats, "total" | "workingCount" | "queuedCount">,
+  change: SharedBackendChangeKind,
+): { readonly headline: string; readonly detail: string | null } {
+  const { total, workingCount, queuedCount } = affected;
+  const working =
+    workingCount > 0
+      ? `${pluralChats(workingCount)} mid-turn ${workingCount === 1 ? "finishes its" : "finish their"} current turn first`
+      : null;
+  switch (change.kind) {
+    case "model": {
+      const slotNote =
+        change.slots != null
+          ? ` The pool also changes to ${change.slots} ${change.slots === 1 ? "slot" : "slots"}.`
+          : "";
+      if (total === 0) {
+        return {
+          headline: `No open chats use this pool. New chats will use ${change.targetLabel}.`,
+          detail: slotNote.trim() || null,
+        };
+      }
+      return {
+        headline: `${pluralChats(total)} will switch to ${change.targetLabel}`,
+        detail: `${working ? `${working}; idle chats` : "Idle chats"} switch on their next turn.${queuedCount > 0 ? ` ${pluralChats(queuedCount)} queued will start on the new model.` : ""}${slotNote}`,
+      };
+    }
+    case "slots":
+      return {
+        headline:
+          total === 0
+            ? `No open chats use this pool. It will run up to ${change.slots} ${change.slots === 1 ? "turn" : "turns"} at once.`
+            : `${pluralChats(total)} will share ${change.slots} ${change.slots === 1 ? "slot" : "slots"}`,
+        detail:
+          "No chat changes model. More slots start queued turns now; fewer slots let working turns finish, then queue the rest.",
+      };
+    case "rotate":
+      return {
+        headline:
+          total === 0
+            ? "No open chats use this pool."
+            : `${pluralChats(total)} will move to a fresh session`,
+        detail: `${working ? `${working} on the current session` : "No turn is running"}; queued and new turns start on the fresh session, which begins without the warm prompt cache.`,
+      };
+    case "stop":
+      return {
+        headline:
+          total === 0
+            ? "No open chats use this pool."
+            : `${pluralChats(total)} will lose this warm pool`,
+        detail: `${working ? `${working}, then the pool stops` : "The pool stops now"}. Queued and later turns start a new pool.`,
+      };
+  }
+}
+
+/** The preview as one sentence pair, for compact confirmations (in-app chooser, mobile alert). */
+export function formatSharedBackendAffectedChatsMessage(
+  affected: Pick<SharedBackendAffectedChats, "total" | "workingCount" | "queuedCount">,
+  change: SharedBackendChangeKind,
+): string {
+  const { headline, detail } = describeSharedBackendAffectedChats(affected, change);
+  const lead = /[.?!]$/.test(headline) ? headline : `${headline}.`;
+  return detail ? `${lead} ${detail}` : lead;
 }

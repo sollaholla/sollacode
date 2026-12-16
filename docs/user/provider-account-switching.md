@@ -13,6 +13,11 @@ login, and shows its status in the app. The provider CLI opens the browser itsel
 open a duplicate browser window. If the window is missing or was closed, choose **Don't see the
 browser? Open sign-in link** to reopen it. The project and thread sidebar remains available.
 
+The panel shows **Signing out** until the provider proves the old login is gone. For Antigravity
+that proof is its own signed-out login screen, and the account card switches to signed out at the
+same moment, before you finish the new sign-in. If Antigravity keeps the old login, the panel
+reports it within about 30 seconds and the account stays signed in, so you can try again.
+
 Claude Code and Antigravity may ask you to copy an authentication code from the browser. When it does, the login
 overlay shows a paste field and sends the code directly to the waiting provider process. The
 code is not saved in account-switch state. You can cancel while authentication is pending.

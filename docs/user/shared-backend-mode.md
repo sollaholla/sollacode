@@ -66,15 +66,34 @@ Chat Mode settings are server-authoritative and scoped per environment (`environ
 
 ### Configuring shared provider models and effort
 
-- Under **Settings → Chat Mode**, pick the **Shared model** and **Effort / configuration** for each supporting provider instance.
+- Under **Settings → Chat Mode**, pick the **Shared model** and **Effort / configuration** for each supporting provider instance. On web and desktop you can also give a provider its own slot limit.
 - All chats routed to that provider instance in Shared Backend mode use that single shared model and effort so the pool's prompt cache stays intact.
 - If any chat has [Model restrictions](./model-restrictions.md) that block the chosen shared model, Settings and the chat composer display a conflict warning so you can either update the restrictions or route that chat to an allowed provider.
+
+### Applying provider changes
+
+Changes to a provider's shared model, effort, or slot limit are **staged**. Nothing changes until you press **Apply**.
+
+- A provider with staged changes shows an **Unapplied** badge, and the changed controls are outlined.
+- Under the card, a preview says who the change reaches, for example **12 chats will switch to Gemini 4 Neon · High**. It also says what happens to working chats: a chat in the middle of a turn finishes that turn on the current model, and idle chats switch on their next turn. A slot-only change moves no chat to a new model; more slots start queued turns right away, and fewer slots let working turns finish before the rest queue.
+- The preview lists up to 10 chats by title, with any email, address or home path in a title hidden. Each title opens that chat. **Show all** pages through the rest, 50 at a time, so the list stays quick with hundreds of chats.
+- The preview counts open chats on that provider that run on the shared pool, plus any chat the pool is serving right now. It leaves out chats that always get their own session: side chats, delegated workers, every Vibe chat, the Orchestrator and agents, chats in an access mode the provider does not pool (Antigravity pools Full access and Auto chats; other providers pool Full access chats only), and chats whose model restrictions block the new model. A single turn with attachments or a slash command still runs on its own session; that is decided turn by turn.
+- **Apply** saves every staged change as one update. **Discard** returns to the saved values. Each provider card also has its own **Discard**.
+- **Reset** next to _Shared Backend providers_ stages the provider defaults (default model, default slot limit). You still apply or discard it.
+- Leaving the Providers settings page with staged changes, including switching to another Settings tab, asks whether to apply them, discard them, or keep editing. Switching Chat Mode to Standard asks the same first. Reloading or quitting the app drops staged changes without applying them.
+- In Standard mode nothing is listed, because no chat runs on a shared pool.
+
+These controls apply right away:
+
+- **Chat Mode** and **Backend concurrency**. Backend concurrency is also in the chat header and the command palette. It changes capacity only, not any chat's model.
+- **Rotate** and **Drain & Stop** act on the live pool. Both ask first and show how many chats they reach, including how many are mid-turn.
+- In the composer model menu, **Change shared model** stages the new model, then shows the affected-chat count and waits for **Apply**. Changing a shared provider's effort from the composer asks for confirmation with the same count. The native mobile composer keeps its existing confirmation.
 
 ### Live pool status and rolling session rotation
 
 - **Live status summary:** Settings displays live active and queued thread counts, active worktree count, context token usage, and prompt-cache hit rate (when reported by the provider) per environment and per provider instance.
 - **Automatic rolling rotation:** When a warm pool's accumulated context crosses the server's `contextRotationTokens` threshold (default `300,000` tokens; configurable from `50,000` to `1,000,000`), or 80% of the model's context window when that is smaller (a 200k-token Claude model rotates at 160k), Solla Code stops admitting new work to the aging pool, migrates queued threads to a fresh successor pool, lets active turns finish cleanly, and closes the old process.
-- **Manual Rotate pool:** Select **Rotate pool** in Settings at any time to trigger the same safe rolling handoff on demand without interrupting running turns.
+- **Manual Rotate pool:** Select **Rotate pool** in Settings at any time to trigger the same safe rolling handoff on demand without interrupting running turns. Settings first shows how many chats the rotation reaches and asks you to confirm.
 
 ## Model selector, Chat assignments, and queue indicators
 

@@ -31,7 +31,14 @@ vi.mock("@tanstack/react-router", () => ({
       {children}
     </a>
   ),
+  useBlocker: () => undefined,
 }));
+vi.mock("../../state/entities", () => ({ useThreadShellsWhen: () => [] }));
+vi.mock("../../state/sharedBackendDraft", async () => {
+  const { EMPTY_SHARED_BACKEND_DRAFT } =
+    await import("@t3tools/client-runtime/state/shared-backend-selectors");
+  return { useSharedBackendDraft: () => [EMPTY_SHARED_BACKEND_DRAFT, () => undefined] };
+});
 vi.mock("../../state/environments", () => ({
   usePrimaryEnvironmentId: () => fixture.environmentId,
 }));

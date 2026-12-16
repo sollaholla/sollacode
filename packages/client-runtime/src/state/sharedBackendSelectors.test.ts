@@ -5,9 +5,11 @@ import {
   DEFAULT_SHARED_BACKEND_CONCURRENCY,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProjectId,
   SharedBackendPoolId,
   ORCHESTRATOR_THREAD_ID,
   ThreadId,
+  TurnId,
   VIBE_ADVISOR_THREAD_ID_PREFIX,
   VIBE_DEPLOY_THREAD_ID_PREFIX,
   VIBE_RELEASE_THREAD_ID_PREFIX,
@@ -15,6 +17,7 @@ import {
   VIBE_WORKER_THREAD_ID_PREFIX,
   type ModelAccessPolicy,
   type ModelCapabilities,
+  type ModelSelection,
   type ServerProvider,
   type ServerSettings,
   type SharedBackendPoolStatus,
@@ -23,7 +26,20 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  applySharedBackendDraft,
+  buildSharedBackendDraftPatch,
+  describeSharedBackendAffectedChats,
+  discardSharedBackendInstanceDraft,
+  EMPTY_SHARED_BACKEND_DRAFT,
   findSharedBackendPolicyConflicts,
+  pageSharedBackendAffectedChats,
+  selectSharedBackendAffectedChats,
+  selectSharedBackendDraftChanges,
+  SHARED_BACKEND_AFFECTED_CHATS_INLINE_LIMIT,
+  SHARED_BACKEND_AFFECTED_CHATS_PAGE_SIZE,
+  stageSharedBackendDefaults,
+  stageSharedBackendInstanceDraft,
+  type SharedBackendAffectedThreadLike,
   describeSharedBackendUnsupportedReason,
   isProviderSharedBackendSupported,
   describeSharedBackendPooledRuntimeModes,
@@ -678,5 +694,355 @@ describe("sharedBackendSelectors", () => {
     expect(describeSharedBackendPooledRuntimeModes(acpPool)).toBe(
       "Pools Full access and Auto chats; other chats keep dedicated sessions.",
     );
+  });
+});
+
+function makeThread(
+  id: string,
+  overrides: Partial<SharedBackendAffectedThreadLike> = {},
+): SharedBackendAffectedThreadLike {
+  return {
+    id: ThreadId.make(id),
+    projectId: ProjectId.make("project-acme"),
+    title: `Chat ${id}`,
+    modelSelection: { instanceId: agyInstance, model: "gemini-pro" },
+    runtimeMode: "full-access",
+    archivedAt: null,
+    session: null,
+    updatedAt: "2026-10-01T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+describe("Shared Backend drafts", () => {
+  const providers = [
+    makeProvider(agyInstance, { sharedBackend: true }),
+    makeProvider(codexInstance, { driver: "codex", sharedBackend: true }),
+  ];
+  const savedSettings = makeSettings({
+    chatMode: "shared-backend",
+    sharedBackend: {
+      ...DEFAULT_SERVER_SETTINGS.sharedBackend,
+      instances: {
+        [agyInstance]: {
+          modelSelection: {
+            instanceId: agyInstance,
+            model: "gemini-pro",
+            options: [{ id: "effort", value: "high" }],
+          },
+        },
+      },
+    },
+  });
+  const flashHigh: ModelSelection = {
+    instanceId: agyInstance,
+    model: "gemini-default",
+    options: [{ id: "effort", value: "high" }],
+  };
+
+  it("stages edits without touching the saved settings and previews them as an overlay", () => {
+    const draft = stageSharedBackendInstanceDraft(
+      stageSharedBackendInstanceDraft(EMPTY_SHARED_BACKEND_DRAFT, agyInstance, {
+        modelSelection: flashHigh,
+      }),
+      agyInstance,
+      { maxActiveThreads: 6 },
+    );
+
+    expect(savedSettings.sharedBackend.instances[agyInstance]?.modelSelection?.model).toBe(
+      "gemini-pro",
+    );
+    const staged = applySharedBackendDraft(savedSettings, draft);
+    expect(resolveSharedBackendModelSelection(staged, providers, agyInstance)?.model).toBe(
+      "gemini-default",
+    );
+    expect(resolveSharedBackendConcurrency(staged, agyInstance)).toBe(6);
+    expect(resolveSharedBackendConcurrency(savedSettings, agyInstance)).toBe(
+      DEFAULT_SHARED_BACKEND_CONCURRENCY,
+    );
+
+    expect(selectSharedBackendDraftChanges(savedSettings, providers, draft)).toEqual([
+      expect.objectContaining({
+        instanceId: agyInstance,
+        modelChanged: true,
+        slotsChanged: true,
+        nextMaxActiveThreads: 6,
+        nextSlotOverride: 6,
+      }),
+    ]);
+    // Apply sends one patch carrying both staged fields.
+    expect(buildSharedBackendDraftPatch(savedSettings, providers, draft)).toEqual({
+      instances: { [agyInstance]: { modelSelection: flashHigh, maxActiveThreads: 6 } },
+    });
+  });
+
+  it("treats an edit back to the saved value, a discard, or an empty draft as no change", () => {
+    const sameModel = stageSharedBackendInstanceDraft(EMPTY_SHARED_BACKEND_DRAFT, agyInstance, {
+      // Same selection with options in another order is not a change.
+      modelSelection: {
+        instanceId: agyInstance,
+        model: "gemini-pro",
+        options: [
+          { id: "serviceTier", value: "standard" },
+          { id: "effort", value: "high" },
+        ],
+      },
+      maxActiveThreads: null,
+    });
+    expect(selectSharedBackendDraftChanges(savedSettings, providers, sameModel)).toEqual([]);
+    expect(buildSharedBackendDraftPatch(savedSettings, providers, sameModel)).toBeNull();
+
+    const edited = stageSharedBackendInstanceDraft(EMPTY_SHARED_BACKEND_DRAFT, agyInstance, {
+      modelSelection: flashHigh,
+    });
+    const discarded = discardSharedBackendInstanceDraft(edited, agyInstance);
+    expect(discarded.instances).toEqual({});
+    expect(buildSharedBackendDraftPatch(savedSettings, providers, discarded)).toBeNull();
+    expect(buildSharedBackendDraftPatch(savedSettings, providers, EMPTY_SHARED_BACKEND_DRAFT)).toBe(
+      null,
+    );
+  });
+
+  it("stages the explicit default model, so the write matches the preview", () => {
+    const draft = stageSharedBackendDefaults(EMPTY_SHARED_BACKEND_DRAFT, providers, [
+      agyInstance,
+      codexInstance,
+    ]);
+    const defaultModel: ModelSelection = {
+      instanceId: agyInstance,
+      model: "gemini-default",
+      options: [
+        { id: "effort", value: "medium" },
+        { id: "serviceTier", value: "standard" },
+      ],
+    };
+    const changes = selectSharedBackendDraftChanges(savedSettings, providers, draft);
+    expect(changes).toEqual([
+      expect.objectContaining({
+        instanceId: agyInstance,
+        modelChanged: true,
+        slotsChanged: false,
+        nextModelSelection: defaultModel,
+      }),
+    ]);
+    // Never `null`: the server would read that as "keep each chat's own model".
+    expect(buildSharedBackendDraftPatch(savedSettings, providers, draft)).toEqual({
+      instances: { [agyInstance]: { modelSelection: defaultModel } },
+    });
+  });
+});
+
+describe("selectSharedBackendAffectedChats", () => {
+  const providers = [
+    makeProvider(agyInstance, { sharedBackend: true }),
+    makeProvider(codexInstance, { driver: "codex", sharedBackend: false }),
+  ];
+  const shared = makeSettings({ chatMode: "shared-backend" });
+
+  it("includes chats on the provider or its live pool and orders working, queued, then idle", () => {
+    const snapshot: SharedBackendStatusSnapshot = {
+      chatMode: "shared-backend",
+      pools: [
+        makePool({
+          activeThreadIds: [ThreadId.make("busy")],
+          queuedThreadIds: [ThreadId.make("waiting")],
+        }),
+      ],
+      threads: [],
+      updatedAt: "2026-10-01T00:05:00.000Z",
+    };
+    const affected = selectSharedBackendAffectedChats({
+      threads: [
+        makeThread("idle-old", { updatedAt: "2026-10-01T00:00:00.000Z" }),
+        makeThread("idle-new", { updatedAt: "2026-10-02T00:00:00.000Z" }),
+        makeThread("waiting"),
+        makeThread("busy"),
+        makeThread("archived", { archivedAt: "2026-10-03T00:00:00.000Z" }),
+        makeThread("other-provider", {
+          modelSelection: { instanceId: codexInstance, model: "gpt" },
+        }),
+        makeThread("turn-running", {
+          session: {
+            threadId: ThreadId.make("turn-running"),
+            status: "running",
+            providerName: "antigravity",
+            runtimeMode: "full-access",
+            activeTurnId: TurnId.make("turn-1"),
+            lastError: null,
+            updatedAt: "2026-10-01T00:00:00.000Z",
+          },
+        }),
+      ],
+      snapshot,
+      settings: shared,
+      providers,
+      instanceId: agyInstance,
+    });
+
+    expect(affected.total).toBe(5);
+    expect(affected.workingCount).toBe(2);
+    expect(affected.queuedCount).toBe(1);
+    expect(affected.idleCount).toBe(2);
+    expect(affected.chats.map((chat) => [String(chat.threadId), chat.state])).toEqual([
+      ["busy", "working"],
+      ["turn-running", "working"],
+      ["waiting", "queued"],
+      ["idle-new", "idle"],
+      ["idle-old", "idle"],
+    ]);
+  });
+
+  it("leaves out chats the server keeps on their own session, unless the pool is serving them", () => {
+    const blockedPolicy: ModelAccessPolicy = {
+      mode: "block",
+      models: [{ instanceId: agyInstance, model: "gemini-default" }],
+    };
+    const affected = selectSharedBackendAffectedChats({
+      threads: [
+        makeThread("plain"),
+        makeThread("approval", { runtimeMode: "approval-required" }),
+        makeThread("edits", { runtimeMode: "auto-accept-edits" }),
+        makeThread("agent", { projectId: ProjectId.make(AGENTS_PROJECT_ID) }),
+        makeThread("restricted"),
+        makeThread("approval-on-pool", { runtimeMode: "approval-required" }),
+      ],
+      snapshot: {
+        chatMode: "shared-backend",
+        pools: [
+          makePool({ activeThreadIds: [ThreadId.make("approval-on-pool")], queuedThreadIds: [] }),
+        ],
+        threads: [],
+        updatedAt: "2026-10-01T00:05:00.000Z",
+      },
+      settings: { ...shared, threadModelPolicies: { restricted: blockedPolicy } },
+      providers,
+      instanceId: agyInstance,
+      modelSelection: { instanceId: agyInstance, model: "gemini-default" },
+    });
+    expect(affected.chats.map((chat) => String(chat.threadId))).toEqual([
+      "approval-on-pool",
+      "plain",
+    ]);
+  });
+
+  it("follows the server's pooling rules: chat kind and the provider's pooled access modes", () => {
+    const threads = [
+      makeThread("main-chat"),
+      makeThread("side-chat", { isSideChat: true }),
+      makeThread(`${VIBE_WORKER_THREAD_ID_PREFIX}item-1`),
+      makeThread("delegation-worker:task-1"),
+      makeThread("auto-chat", { runtimeMode: "auto" }),
+    ];
+    const withModes = (modes: ReadonlyArray<"full-access" | "auto">): ServerProvider => {
+      const provider = makeProvider(agyInstance, { sharedBackend: true });
+      return {
+        ...provider,
+        runtimeCapabilities: { ...provider.runtimeCapabilities!, sharedBackendRuntimeModes: modes },
+      };
+    };
+    const listed = (modes: ReadonlyArray<"full-access" | "auto">) =>
+      selectSharedBackendAffectedChats({
+        threads,
+        snapshot: null,
+        settings: shared,
+        providers: [withModes(modes)],
+        instanceId: agyInstance,
+      }).chats.map((chat) => String(chat.threadId));
+
+    // Side chats, Vibe workers and delegated workers never pool; Auto pools
+    // only where the provider advertises it (Antigravity does, others do not).
+    expect(listed(["full-access"])).toEqual(["main-chat"]);
+    expect(listed(["full-access", "auto"]).toSorted()).toEqual(["auto-chat", "main-chat"]);
+  });
+
+  it("hides emails, addresses and home paths in listed titles", () => {
+    const [chat] = selectSharedBackendAffectedChats({
+      threads: [makeThread("leaky", { title: "Fix /Users/me/acme/app.ts for work@example.com" })],
+      snapshot: null,
+      settings: shared,
+      providers,
+      instanceId: agyInstance,
+    }).chats;
+    expect(chat?.title).toContain("Fix ");
+    expect(chat?.title).not.toContain("/Users/me");
+    expect(chat?.title).not.toContain("work@example.com");
+  });
+
+  it("excludes everything in Standard mode and for dedicated-only providers", () => {
+    const threads = [
+      makeThread("a"),
+      makeThread("b", { modelSelection: { instanceId: codexInstance, model: "gpt" } }),
+    ];
+    expect(
+      selectSharedBackendAffectedChats({
+        threads,
+        snapshot: null,
+        settings: makeSettings({ chatMode: "standard" }),
+        providers,
+        instanceId: agyInstance,
+      }).total,
+    ).toBe(0);
+    expect(
+      selectSharedBackendAffectedChats({
+        threads,
+        snapshot: null,
+        settings: shared,
+        providers,
+        instanceId: codexInstance,
+      }).total,
+    ).toBe(0);
+  });
+
+  it("keeps hundreds of chats bounded: a fixed inline slice and fixed-size pages", () => {
+    const threads = Array.from({ length: 612 }, (_, index) =>
+      makeThread(`bulk-${String(index).padStart(4, "0")}`),
+    );
+    const affected = selectSharedBackendAffectedChats({
+      threads,
+      snapshot: null,
+      settings: shared,
+      providers,
+      instanceId: agyInstance,
+    });
+    expect(affected.total).toBe(612);
+
+    const inline = affected.chats.slice(0, SHARED_BACKEND_AFFECTED_CHATS_INLINE_LIMIT);
+    expect(inline).toHaveLength(SHARED_BACKEND_AFFECTED_CHATS_INLINE_LIMIT);
+
+    const first = pageSharedBackendAffectedChats(affected.chats, 0);
+    expect(first.chats).toHaveLength(SHARED_BACKEND_AFFECTED_CHATS_PAGE_SIZE);
+    expect(first.pageCount).toBe(Math.ceil(612 / SHARED_BACKEND_AFFECTED_CHATS_PAGE_SIZE));
+    expect(first.firstIndex).toBe(1);
+
+    const last = pageSharedBackendAffectedChats(affected.chats, 999);
+    expect(last.page).toBe(first.pageCount - 1);
+    expect(last.chats.length).toBeLessThanOrEqual(SHARED_BACKEND_AFFECTED_CHATS_PAGE_SIZE);
+    expect(last.lastIndex).toBe(612);
+
+    const empty = pageSharedBackendAffectedChats([], 3);
+    expect(empty).toMatchObject({ chats: [], page: 0, pageCount: 1, firstIndex: 0, lastIndex: 0 });
+  });
+
+  it("describes model changes, slot changes and working chats in plain language", () => {
+    const model = describeSharedBackendAffectedChats(
+      { total: 12, workingCount: 3, queuedCount: 0 },
+      { kind: "model", targetLabel: "Gemini 4 Neon · High" },
+    );
+    expect(model.headline).toBe("12 chats will switch to Gemini 4 Neon · High");
+    expect(model.detail).toContain("3 chats mid-turn finish their current turn first");
+
+    const slots = describeSharedBackendAffectedChats(
+      { total: 12, workingCount: 3, queuedCount: 1 },
+      { kind: "slots", slots: 2 },
+    );
+    expect(slots.headline).toBe("12 chats will share 2 slots");
+    expect(slots.detail).toContain("No chat changes model");
+
+    expect(
+      describeSharedBackendAffectedChats(
+        { total: 0, workingCount: 0, queuedCount: 0 },
+        { kind: "model", targetLabel: "Gemini Pro" },
+      ).headline,
+    ).toBe("No open chats use this pool. New chats will use Gemini Pro.");
   });
 });
