@@ -37,6 +37,8 @@ import {
   VibeItemRef,
   VibeItemRetryInput,
   VibeItemStartInput,
+  VibeItemHoldDecisionInput,
+  VibeItemHoldDecisionResult,
   VibeItemSteerInput,
   VibeItemSteerResult,
   VibeItemUpdateInput,
@@ -163,6 +165,13 @@ export const WsVibeItemAttestRpc = Rpc.make(WS_METHODS.vibeItemAttest, {
 export const WsVibeItemStartRpc = Rpc.make(WS_METHODS.vibeItemStart, {
   payload: VibeItemStartInput,
   success: VibeItem,
+  error: VibeRpcError,
+});
+
+/** Owner decision on a deploy-recovery board hold: escalate, cancel, veto or reinstate. */
+export const WsVibeItemHoldDecisionRpc = Rpc.make(WS_METHODS.vibeItemHoldDecision, {
+  payload: VibeItemHoldDecisionInput,
+  success: VibeItemHoldDecisionResult,
   error: VibeRpcError,
 });
 

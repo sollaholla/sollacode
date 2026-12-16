@@ -78,6 +78,7 @@ import {
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldsAgentSlot,
   vibeCanActivate,
+  vibeItemHoldVetoed,
   vibeItemReservesAgentCapacity,
   vibeReviewPasses,
   resolveVibeFastMode,
@@ -6948,6 +6949,8 @@ export const make = Effect.gen(function* () {
         (item) =>
           canReconcileNeedsYou(item) &&
           (!item.deployRecovery?.manual || item.attention?.kind === "owner-question") &&
+          // A vetoed hold is parked until the owner escalates or reinstates it.
+          !vibeItemHoldVetoed(item) &&
           // Answered owner questions already have a live Builder session running, and
           // ordinary low-disk cards can return to the queue behind an exclusive blocker.
           (vibeCanActivate(gate, item.itemId) ||

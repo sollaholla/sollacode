@@ -129,6 +129,7 @@ vi.mock("../../state/vibe", () => ({
     shipRelease: { _tag: "shipRelease" },
     rejectReleaseItem: { _tag: "rejectReleaseItem" },
     autoTag: { _tag: "autoTag" },
+    decideHold: { _tag: "decideHold" },
   },
 }));
 
@@ -3546,6 +3547,57 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       expectUnifiedCompactButtonControl(deployChatLink!);
     } finally {
       await unmount();
+    }
+  });
+
+  it("offers the hold decisions in Deploy recovery and parks a vetoed hold", async () => {
+    const recovery = {
+      releaseId: "release-v1.6.0" as never,
+      targetBranch: "main",
+      deployThreadId: null,
+      failedAt: "2026-12-11T12:05:00.000Z",
+      manual: false,
+    };
+    const held = await renderPanel({
+      item: makeItem({ status: "queued", mergePriority: true, deployRecovery: recovery }),
+      onOpenDeployHistory: () => {},
+    });
+    try {
+      const section = held.container.querySelector<HTMLElement>(
+        'section[aria-label="Deploy recovery"]',
+      );
+      const group = section?.querySelector('[role="group"][aria-label="Board hold decisions"]');
+      expect(
+        Array.from(group?.querySelectorAll("button") ?? []).map((b) => b.textContent?.trim()),
+      ).toEqual(["Escalate", "Veto hold", "Cancel blocker"]);
+    } finally {
+      await held.unmount();
+    }
+
+    const vetoed = await renderPanel({
+      item: makeItem({
+        status: "queued",
+        mergePriority: false,
+        deployRecovery: { ...recovery, holdVetoedAt: "2026-12-11T12:30:00.000Z" },
+      }),
+      onOpenDeployHistory: () => {},
+    });
+    try {
+      const section = vetoed.container.querySelector<HTMLElement>(
+        'section[aria-label="Deploy recovery"]',
+      );
+      expect(section?.textContent).toContain("Hold vetoed by owner");
+      expect(
+        Array.from(section?.querySelectorAll("button") ?? []).map((b) => b.textContent?.trim()),
+      ).toContain("Reinstate hold");
+      // A parked item is resumed through Escalate or Reinstate, never Start now.
+      expect(
+        Array.from(vetoed.container.querySelectorAll("button")).some(
+          (b) => b.textContent?.trim() === "Start now",
+        ),
+      ).toBe(false);
+    } finally {
+      await vetoed.unmount();
     }
   });
 

@@ -50,6 +50,7 @@ import {
   vibeItemHasLegacyTags,
   vibeItemHoldsAgentSlot,
   vibeItemHasBlockedCheckoutCommit,
+  vibeItemHoldVetoed,
   vibeReviewPasses,
 } from "@t3tools/shared/vibe";
 import { Link } from "@tanstack/react-router";
@@ -114,6 +115,7 @@ import { COMPACT_MOBILE_IMAGE_VIEWER_MEDIA_QUERY } from "../chat/mobileImageView
 import ChatMarkdown from "../ChatMarkdown";
 import { KeepWorktreeSwitch } from "./WorktreeStorage";
 import { DurableJobs } from "./DurableJobs";
+import { VibeHoldDecisionControls } from "./VibeHoldDecisionControls";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -1066,7 +1068,9 @@ export function VibeItemDetailPanel({
   }, [imagesResult]);
 
   const canEditBrief = item.status === "queued";
-  const canStartNow = item.status === "queued";
+  // A vetoed hold is parked: Escalate or Reinstate in Deploy recovery resumes it.
+  const holdVetoed = vibeItemHoldVetoed(item);
+  const canStartNow = item.status === "queued" && !holdVetoed;
   const canReturnToQueue =
     item.status === "working" ||
     item.status === "reviewing" ||
@@ -2271,7 +2275,8 @@ export function VibeItemDetailPanel({
               // retry would only queue a prompt behind the open card.
               item.attention.kind !== "owner-question" &&
                 !item.deployRecovery?.capacityHold &&
-                item.deployRecovery?.targetBranch !== null ? (
+                item.deployRecovery?.targetBranch !== null &&
+                !holdVetoed ? (
                 <div className="flex flex-wrap gap-2">
                   <Button
                     type="button"
@@ -2612,6 +2617,14 @@ export function VibeItemDetailPanel({
                   </Button>
                 ) : null}
               </div>
+              <VibeHoldDecisionControls
+                environmentId={environmentId}
+                item={item}
+                variant="panel"
+                slotsFull={slotsFull === true}
+                swappableActiveItems={swappableActiveItems ?? []}
+                buttonClassName={detailActionNeutralClass}
+              />
             </section>
           ) : null}
 

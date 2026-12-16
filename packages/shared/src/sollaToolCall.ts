@@ -916,6 +916,21 @@ export function describeSollaToolCall(
           return described("task", "Retried a Vibe board item");
         case "requeue_item":
           return described("task", "Requeued a Vibe board item");
+        case "decide_hold": {
+          const decision = text(args, "holdDecision");
+          return described(
+            "task",
+            decision === "escalate"
+              ? "Escalated a Vibe board hold"
+              : decision === "cancel"
+                ? "Cancelled a Vibe board hold"
+                : decision === "veto"
+                  ? "Vetoed a Vibe board hold"
+                  : decision === "reinstate"
+                    ? "Reinstated a Vibe board hold"
+                    : "Decided on a Vibe board hold",
+          );
+        }
         case "update_board":
           return described("task", "Updated Vibe board settings");
         case "deploy_release":

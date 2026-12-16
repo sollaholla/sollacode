@@ -902,6 +902,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
     `,
     });
 
+    // An owner-vetoed deploy-recovery hold parks its item: visible, never picked up automatically.
+    const notHoldVetoed = sql.literal(
+      "(CASE WHEN json_valid(deploy_recovery_json) THEN json_extract(deploy_recovery_json, '$.holdVetoedAt') END) IS NULL",
+    );
+
     const nextQueuedItemRow = SqlSchema.findOneOption({
       Request: Schema.Struct({ projectId: ProjectId, nowIso: Schema.String }),
       Result: ItemDbRow,
@@ -909,6 +914,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
       WHERE project_id = ${projectId}
         AND status = 'queued'
+        AND ${notHoldVetoed}
         AND (
           started_at IS NOT NULL
           OR worker_thread_id IS NOT NULL
@@ -2375,6 +2381,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             SELECT item_id FROM vibe_items
             WHERE project_id = ${projectId}
               AND status = 'queued'
+              AND ${notHoldVetoed}
               AND (
                 started_at IS NOT NULL
                 OR worker_thread_id IS NOT NULL

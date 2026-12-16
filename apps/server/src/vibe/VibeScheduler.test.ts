@@ -15491,7 +15491,27 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         const startErr = yield* Effect.flip(boards.startItem(queuedOther.itemId));
         assert.strictEqual(startErr._tag, "VibeInvalidRequestError");
         assert.include(startErr.message, `Fix staging deploy (${recovery.itemId})`);
-        assert.include(startErr.message, "priority deploy recovery item");
+        assert.include(startErr.message, "is a priority deploy recovery and holds this board");
+
+        // The owner cancels the stalled blocker: its changes-requested release must settle.
+        const held = yield* getItem(recovery.itemId);
+        const cancelled = yield* boards.decideHold(
+          {
+            itemId: recovery.itemId,
+            decision: "cancel",
+            expectedFailedAt: held.deployRecovery!.failedAt,
+          },
+          "Owner (Studio Mac, session 12345678)",
+        );
+        assert.strictEqual(cancelled.item?.status, "queued");
+        assert.isUndefined(cancelled.item?.deployRecovery);
+        assert.isNull(yield* store.activationBlocker(projectId));
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(releaseId)).status,
+          "cancelled",
+        );
+        assert.lengthOf(yield* store.listShippingReleases(projectId), 0);
+        assert.strictEqual((yield* boards.startItem(queuedOther.itemId)).status, "working");
       }).pipe(
         Effect.provide(makeLayer(world, { realGit: true })),
         Effect.ensuring(
@@ -20699,4 +20719,418 @@ describe("release gate after the release-prep merge", () => {
       ),
     );
   }
+});
+
+describe("VibeBoards deploy-recovery hold decisions", () => {
+  const OWNER = "Owner (Studio Mac, session 12345678)";
+
+  /** A failed deploy's recovery item, stopped and back in Queue under manual dequeue. */
+  const queuedRecoveryHold = Effect.gen(function* () {
+    const boards = yield* VibeBoards;
+    const scheduler = yield* VibeScheduler;
+    const deploy = yield* launchTestDeploy("v7.0.0");
+    yield* boards.submitDeployResult({
+      threadId: deploy.threadId,
+      status: "failed",
+      summary: "Build broke",
+      error: "Build failed",
+      failureCategory: "build",
+    });
+    yield* scheduler.drain;
+    yield* scheduler.drain;
+    const snapshot = yield* boards.snapshot(projectId);
+    const running = snapshot.items.find((entry) => entry.deployRecovery !== undefined);
+    assert.ok(running?.deployRecovery);
+    yield* boards.moveItem({ itemId: running.itemId, beforeItemId: null, pauseAutoDequeue: true });
+    const recovery = yield* getItem(running.itemId);
+    assert.strictEqual(recovery.status, "queued");
+    assert.isTrue(recovery.mergePriority);
+    assert.ok(recovery.deployRecovery);
+    return { deploy, recovery: { ...recovery, deployRecovery: recovery.deployRecovery } };
+  });
+
+  const decide = (
+    item: { readonly itemId: VibeItemId; readonly deployRecovery: { readonly failedAt: string } },
+    decision: "escalate" | "cancel" | "veto" | "reinstate",
+    replaceItemId?: VibeItemId,
+  ) =>
+    Effect.gen(function* () {
+      const boards = yield* VibeBoards;
+      return yield* boards.decideHold(
+        {
+          itemId: item.itemId,
+          decision,
+          expectedFailedAt: item.deployRecovery.failedAt as never,
+          ...(replaceItemId ? { replaceItemId } : {}),
+        },
+        OWNER,
+      );
+    });
+
+  it.effect("veto lets other work start while the item stays parked; reinstate restores it", () =>
+    deployRecoveryFixture(() =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const store = yield* VibeStore;
+        const { recovery } = yield* queuedRecoveryHold;
+        const other = yield* boards.createItem({
+          projectId,
+          title: "Ordinary work",
+          description: "",
+        });
+
+        const refused = yield* Effect.flip(boards.startItem(other.itemId));
+        assert.include(refused.detail, `${recovery.title} (${recovery.itemId})`);
+        for (const option of ["Escalate", "Cancel blocker", "Veto hold"]) {
+          assert.include(refused.detail, option);
+        }
+
+        const stale = yield* Effect.flip(
+          decide({ ...recovery, deployRecovery: { failedAt: "2020-01-01T00:00:00.000Z" } }, "veto"),
+        );
+        assert.include(stale.detail, "newer deploy failure");
+        assert.isTrue((yield* getItem(recovery.itemId)).mergePriority);
+
+        const vetoed = yield* decide(recovery, "veto");
+        assert.include(vetoed.detail, "Vetoed the hold");
+        const stored = yield* getItem(recovery.itemId);
+        assert.strictEqual(stored.status, "queued");
+        assert.isFalse(stored.mergePriority);
+        assert.ok(stored.deployRecovery?.holdVetoedAt);
+        assert.strictEqual(stored.deployRecovery?.releaseId, recovery.deployRecovery.releaseId);
+        assert.isNull(yield* store.activationBlocker(projectId));
+        assert.lengthOf(yield* store.listDeployHolds(projectId), 1);
+        const notes = yield* store.listItemNotes(recovery.itemId, 20);
+        assert.isTrue(notes.some((note) => note.text.startsWith(`${OWNER} vetoed`)));
+
+        // Repeating is harmless and keeps the original stamp.
+        const again = yield* decide(recovery, "veto");
+        assert.strictEqual(again.detail, "The hold is already vetoed.");
+        assert.strictEqual(
+          (yield* getItem(recovery.itemId)).deployRecovery?.holdVetoedAt,
+          stored.deployRecovery?.holdVetoedAt,
+        );
+
+        // Other work starts; the vetoed item is parked rather than picked up.
+        const started = yield* boards.startItem(other.itemId);
+        assert.strictEqual(started.status, "working");
+        const now = DateTime.formatIso(yield* DateTime.now);
+        assert.isNull(yield* store.nextQueuedItemId(projectId, now));
+        assert.isTrue(Option.isNone(yield* store.nextQueuedItem(projectId, now)));
+        const startRefusal = yield* Effect.flip(boards.startItem(recovery.itemId));
+        assert.include(startRefusal.detail, "vetoed");
+
+        const reinstated = yield* decide(recovery, "reinstate");
+        assert.include(reinstated.detail, "Reinstated the hold");
+        const restored = yield* getItem(recovery.itemId);
+        assert.isTrue(restored.mergePriority);
+        assert.isUndefined(restored.deployRecovery?.holdVetoedAt);
+        assert.strictEqual((yield* store.activationBlocker(projectId))?.itemId, recovery.itemId);
+        // Running work carries on; it is new starts that wait again.
+        assert.strictEqual((yield* getItem(other.itemId)).status, "working");
+        assert.strictEqual(
+          (yield* decide(recovery, "reinstate")).detail,
+          "The hold is already in force.",
+        );
+      }),
+    ),
+  );
+
+  it.effect(
+    "cancel turns the recovery into an ordinary item and settles its release membership",
+    () =>
+      deployRecoveryFixture(() =>
+        Effect.gen(function* () {
+          const store = yield* VibeStore;
+          const boards = yield* VibeBoards;
+          const { deploy, recovery } = yield* queuedRecoveryHold;
+          // An open release still lists the recovery as a member.
+          const now = DateTime.formatIso(yield* DateTime.now);
+          const shippingId = VibeReleaseId.make("release-recovery-merge");
+          yield* store.insertRelease(
+            makeInitialReleaseRecord({
+              releaseId: shippingId,
+              projectId,
+              baseBranch: "main",
+              releaseVersion: null,
+              status: "shipping",
+              autoApproved: false,
+              itemIds: [recovery.itemId],
+              itemTitles: [recovery.title],
+              landedCommits: [],
+              createdAt: now,
+              shippedAt: null,
+            }),
+          );
+          const failedBefore = Option.getOrThrow(yield* store.getRelease(deploy.releaseId));
+
+          const result = yield* decide(recovery, "cancel");
+          assert.include(result.detail, "Cancelled the hold");
+          const cancelled = yield* getItem(recovery.itemId);
+          assert.strictEqual(cancelled.status, "queued");
+          assert.isUndefined(cancelled.deployRecovery);
+          assert.isFalse(cancelled.mergePriority);
+          assert.strictEqual(cancelled.priority, "high");
+          assert.isNotOk(cancelled.acceptedReleaseId);
+          assert.strictEqual(cancelled.worktreePath, recovery.worktreePath);
+          assert.include(cancelled.resumeNote ?? "", "ordinary item");
+          assert.isNull(yield* store.activationBlocker(projectId));
+          assert.lengthOf(yield* store.listDeployHolds(projectId), 0);
+
+          const settled = Option.getOrThrow(yield* store.getRelease(shippingId));
+          assert.strictEqual(settled.status, "cancelled");
+          // The failed deploy record is untouched and still reported.
+          const failedAfter = Option.getOrThrow(yield* store.getRelease(deploy.releaseId));
+          assert.strictEqual(failedAfter.deployStatus, "failed");
+          assert.strictEqual(failedAfter.deployStatus, failedBefore.deployStatus);
+          assert.strictEqual(failedAfter.deployCompletedAt, failedBefore.deployCompletedAt);
+          assert.isNull(failedAfter.deployFailureAcknowledgedAt ?? null);
+          const failures = yield* boards.releaseHistory({ projectId, failuresOnly: true });
+          assert.isTrue(failures.releases.some((entry) => entry.releaseId === deploy.releaseId));
+
+          // Now that it no longer holds the board, a second decision is refused.
+          const refused = yield* Effect.flip(decide(recovery, "veto"));
+          assert.include(refused.detail, "Only deploy-recovery items");
+        }),
+      ),
+  );
+
+  it.effect("escalate refuses without changes when slots are full, then swaps in", () =>
+    deployRecoveryFixture(() =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const { recovery } = yield* queuedRecoveryHold;
+        yield* decide(recovery, "veto");
+        const first = yield* boards.createItem({ projectId, title: "First", description: "" });
+        const second = yield* boards.createItem({ projectId, title: "Second", description: "" });
+        yield* boards.startItem(first.itemId);
+        yield* boards.startItem(second.itemId);
+        const before = yield* getItem(recovery.itemId);
+
+        const full = yield* Effect.flip(decide(recovery, "escalate"));
+        assert.include(full.detail, "slots are currently busy");
+        assert.deepStrictEqual(yield* getItem(recovery.itemId), before);
+
+        const escalated = yield* decide(recovery, "escalate", first.itemId);
+        assert.include(escalated.detail, "the recovery started now");
+        const running = yield* getItem(recovery.itemId);
+        assert.strictEqual(running.status, "working");
+        assert.isTrue(running.mergePriority);
+        assert.isUndefined(running.deployRecovery?.holdVetoedAt);
+        assert.strictEqual((yield* getItem(first.itemId)).status, "queued");
+        assert.strictEqual((yield* getItem(second.itemId)).status, "working");
+        const refused = yield* Effect.flip(decide(running as never, "veto"));
+        assert.include(refused.detail, "Move it back to Queue first.");
+      }),
+    ),
+  );
+
+  it.effect("escalate retries a recovery stopped at its review limit", () =>
+    deployRecoveryFixture(() =>
+      Effect.gen(function* () {
+        const store = yield* VibeStore;
+        const { recovery } = yield* queuedRecoveryHold;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* store.saveItem({
+          ...recovery,
+          status: "needs-you",
+          reviewRound: recovery.reviewRoundLimit,
+          attention: { kind: "review-cap", message: "Reached the review limit.", at: now },
+        } as never);
+        const capped = yield* getItem(recovery.itemId);
+
+        yield* decide(recovery, "escalate");
+        const running = yield* getItem(recovery.itemId);
+        assert.strictEqual(running.status, "working");
+        assert.isNull(running.attention);
+        assert.isTrue(running.mergePriority);
+        assert.isAbove(running.reviewRoundLimit, capped.reviewRoundLimit);
+      }),
+    ),
+  );
+
+  it.effect("a vetoed hold stays parked while automatic pickup starts the next item", () =>
+    deployRecoveryFixture(() =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const { recovery } = yield* queuedRecoveryHold;
+        yield* decide(recovery, "veto");
+        const next = yield* boards.createItem({ projectId, title: "Next up", description: "" });
+        yield* boards.updateBoard({ projectId, autoDequeue: true });
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(recovery.itemId)).status, "queued");
+        assert.notStrictEqual((yield* getItem(next.itemId)).status, "queued");
+      }),
+    ),
+  );
+
+  it.effect("escalate refuses a resume it cannot swap into without lifting the veto", () =>
+    deployRecoveryFixture(() =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const store = yield* VibeStore;
+        const { recovery } = yield* queuedRecoveryHold;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        // A blocked merge resumes straight into Merging, so it cannot take a swapped slot.
+        yield* store.saveItem({
+          ...recovery,
+          status: "needs-you",
+          attention: { kind: "merge-blocked", message: "The merge conflicted.", at: now },
+        } as never);
+        yield* decide(recovery, "veto");
+        const first = yield* boards.createItem({ projectId, title: "First", description: "" });
+        const second = yield* boards.createItem({ projectId, title: "Second", description: "" });
+        yield* boards.startItem(first.itemId);
+        yield* boards.startItem(second.itemId);
+        const before = yield* getItem(recovery.itemId);
+
+        const refused = yield* Effect.flip(decide(recovery, "escalate", first.itemId));
+        assert.include(refused.detail, "slots are currently busy");
+        assert.deepStrictEqual(yield* getItem(recovery.itemId), before);
+        assert.ok(before.deployRecovery?.holdVetoedAt);
+        assert.strictEqual((yield* getItem(first.itemId)).status, "working");
+      }),
+    ),
+  );
+
+  it.effect("a model switch does not revive a vetoed hold waiting in Needs you", () =>
+    deployRecoveryFixture(() =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const store = yield* VibeStore;
+        const { recovery } = yield* queuedRecoveryHold;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* store.saveItem({
+          ...recovery,
+          status: "needs-you",
+          deployRecovery: { ...recovery.deployRecovery, manual: false },
+          attention: { kind: "turn-failed", message: "The builder turn failed.", at: now },
+        } as never);
+        yield* decide(recovery, "veto");
+        yield* boards.updateItem({
+          itemId: recovery.itemId,
+          builderModelSelection: {
+            instanceId: ProviderInstanceId.make("claude_work"),
+            model: "claude-opus-4-6",
+          },
+        });
+        const parked = yield* getItem(recovery.itemId);
+        assert.strictEqual(parked.status, "needs-you");
+        assert.ok(parked.deployRecovery?.holdVetoedAt);
+        const retry = yield* Effect.flip(boards.retryItem(recovery.itemId, "end"));
+        assert.include(retry.detail, "vetoed");
+      }),
+    ),
+  );
+
+  it.effect("a newer failure re-arms a vetoed hold in Needs you, even a non-code one", () =>
+    deployRecoveryFixture(() =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const store = yield* VibeStore;
+        const scheduler = yield* VibeScheduler;
+        const { deploy, recovery } = yield* queuedRecoveryHold;
+        yield* decide(recovery, "veto");
+        assert.isNull(yield* store.activationBlocker(projectId));
+
+        yield* boards.deployRelease({ releaseId: deploy.releaseId });
+        yield* scheduler.drain;
+        const retried = Option.getOrThrow(yield* store.getRelease(deploy.releaseId));
+        assert.ok(retried.deployThreadId);
+        yield* boards.submitDeployResult({
+          threadId: retried.deployThreadId,
+          status: "failed",
+          summary: "Credentials expired",
+          error: "Permission denied",
+          failureCategory: "authentication",
+        });
+
+        const rearmed = yield* getItem(recovery.itemId);
+        assert.strictEqual(rearmed.status, "needs-you");
+        assert.isTrue(rearmed.mergePriority);
+        assert.isUndefined(rearmed.deployRecovery?.holdVetoedAt);
+        assert.strictEqual((yield* store.activationBlocker(projectId))?.itemId, recovery.itemId);
+        const notes = yield* store.listItemNotes(recovery.itemId, 20);
+        assert.isTrue(notes.some((note) => note.text.includes("earlier veto")));
+      }),
+    ),
+  );
+
+  it.effect(
+    "a newer failure of the same deploy re-arms a cancelled recovery on the same item",
+    () =>
+      deployRecoveryFixture(() =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          const scheduler = yield* VibeScheduler;
+          const { deploy, recovery } = yield* queuedRecoveryHold;
+          yield* decide(recovery, "cancel");
+          assert.isNull(yield* store.activationBlocker(projectId));
+
+          yield* boards.deployRelease({ releaseId: deploy.releaseId });
+          yield* scheduler.drain;
+          const retried = Option.getOrThrow(yield* store.getRelease(deploy.releaseId));
+          assert.ok(retried.deployThreadId);
+          yield* boards.submitDeployResult({
+            threadId: retried.deployThreadId,
+            status: "failed",
+            summary: "Build broke again",
+            error: "Build failed",
+            failureCategory: "build",
+          });
+
+          const rearmed = yield* getItem(recovery.itemId);
+          assert.strictEqual(rearmed.deployRecovery?.releaseId, deploy.releaseId);
+          assert.isTrue(rearmed.mergePriority);
+          assert.strictEqual(rearmed.priority, "blocker");
+          assert.strictEqual((yield* store.activationBlocker(projectId))?.itemId, recovery.itemId);
+        }),
+      ),
+  );
+
+  it.effect("cancel removes a capacity hold and leaves its failed release in history", () =>
+    deployRecoveryFixture(() =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const store = yield* VibeStore;
+        const sql = yield* SqlClient.SqlClient;
+        yield* boards.updateBoard({ projectId, autoDequeue: false });
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+          WITH RECURSIVE numbers(n) AS (
+            SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < ${VIBE_MAX_ITEMS_PER_BOARD}
+          )
+          INSERT INTO vibe_items (item_id, project_id, title, description, status, position,
+            review_round_limit, created_at, updated_at)
+          SELECT 'capacity-item-' || n, ${projectId}, 'Queued work', '', 'queued', n, 3,
+            ${now}, ${now} FROM numbers
+        `;
+        const deploy = yield* launchTestDeploy("v8.0.0");
+        yield* boards.submitDeployResult({
+          threadId: deploy.threadId,
+          status: "failed",
+          summary: "Failure at capacity.",
+        });
+        const blocker = yield* store.activationBlocker(projectId);
+        assert.ok(blocker?.isCapacityHold);
+        const hold = yield* getItem(blocker.itemId);
+        assert.ok(hold.deployRecovery);
+        const escalate = yield* Effect.flip(
+          decide({ ...hold, deployRecovery: hold.deployRecovery }, "escalate"),
+        );
+        assert.include(escalate.detail, "capacity hold has no recovery to run");
+
+        const result = yield* decide({ ...hold, deployRecovery: hold.deployRecovery }, "cancel");
+        assert.isNull(result.item);
+        assert.isTrue(Option.isNone(yield* store.getItem(hold.itemId)));
+        assert.isNull(yield* store.activationBlocker(projectId));
+        assert.lengthOf(yield* store.listDeployHolds(projectId), 0);
+        const failures = yield* boards.releaseHistory({ projectId, failuresOnly: true });
+        assert.isTrue(failures.releases.some((entry) => entry.releaseId === deploy.releaseId));
+      }),
+    ),
+  );
 });
