@@ -25,12 +25,14 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { SharedBackendPoolManager } from "../sharedBackend/SharedBackendPoolManager.ts";
 import {
   SharedBackendService,
   type SharedBackendServiceShape,
@@ -85,6 +87,18 @@ function buildConcurrencyPatch(input: ValidatedConcurrencyInput): ServerSettings
 }
 
 export const makeSharedBackendService = Effect.fn("SharedBackendService.make")(function* () {
+  const poolManagerOpt = yield* Effect.serviceOption(SharedBackendPoolManager);
+  if (Option.isSome(poolManagerOpt)) {
+    const poolManager = poolManagerOpt.value;
+    return {
+      getStatus: poolManager.getStatus,
+      subscribe: poolManager.subscribe,
+      setConcurrency: poolManager.setConcurrency,
+      rotatePool: poolManager.rotatePool,
+      stopPool: poolManager.stopPool,
+    } satisfies SharedBackendServiceShape;
+  }
+
   const serverSettings = yield* ServerSettingsService;
   const changesPubSub = yield* Effect.acquireRelease(
     PubSub.unbounded<SharedBackendStatusSnapshot>(),

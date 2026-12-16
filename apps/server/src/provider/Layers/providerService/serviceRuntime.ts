@@ -15,14 +15,17 @@ import {
 import { isAgentBuilderThreadId } from "@t3tools/shared/vmAgents";
 import {
   type MessageId,
+  type ModelAccessPolicy,
   type ModelSelection,
   type ProviderDriverKind,
   type ProviderInstanceId,
+  type ProviderInteractionMode,
   type ProviderPendingContextRecovery,
   type ProviderRuntimeEvent,
   type ProviderSendTurnInput,
   type ProviderSession,
   type ProviderTurnAdeInjection,
+  type RuntimeMode,
   type ThreadId,
   isVibeAdvisorThreadId,
   isVibeDeployThreadId,
@@ -75,6 +78,11 @@ import { SollaSkillsStore } from "../../sollaSkills.ts";
 import type { ProviderAdapterShape } from "../../Services/ProviderAdapter.ts";
 import * as ProviderAdapterRegistry from "../../Services/ProviderAdapterRegistry.ts";
 import * as ProviderSessionDirectory from "../../Services/ProviderSessionDirectory.ts";
+import {
+  SharedBackendPoolManager,
+  type SharedBackendThreadRoutingInput,
+} from "../../sharedBackend/SharedBackendPoolManager.ts";
+import type { SharedMuxHistoryMessage } from "../../sharedBackend/types.ts";
 import * as ProviderEventLoggers from "../ProviderEventLoggers.ts";
 import {
   correlateRuntimeEventWithInstance,
@@ -106,6 +114,9 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
 
   const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistry;
   const directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+  const sharedBackendPoolManager = Option.getOrUndefined(
+    yield* Effect.serviceOption(SharedBackendPoolManager),
+  );
   const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
   const sollaSkillsStore = Option.getOrUndefined(yield* Effect.serviceOption(SollaSkillsStore));
   const vibeStore = Option.getOrUndefined(yield* Effect.serviceOption(VibeStore));
@@ -795,10 +806,195 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
     () => reconcileInstanceSubscriptions,
   ).pipe(Effect.forkScoped);
 
+  if (sharedBackendPoolManager !== undefined) {
+    yield* Stream.runForEach(sharedBackendPoolManager.streamEvents, (event) =>
+      event.providerInstanceId === undefined
+        ? Effect.void
+        : processRuntimeEvent(
+            {
+              instanceId: event.providerInstanceId,
+              provider: event.provider,
+            },
+            event,
+          ),
+    ).pipe(Effect.forkScoped);
+  }
+
+  const resolveSharedBackendRoute = Effect.fn("ProviderService.resolveSharedBackendRoute")(
+    function* (input: {
+      readonly threadId: ThreadId;
+      readonly instanceId: ProviderInstanceId;
+      readonly driverKind: ProviderDriverKind;
+      readonly runtimeMode: RuntimeMode;
+      readonly interactionMode?: ProviderInteractionMode | undefined;
+      readonly modelSelection?: ModelSelection | undefined;
+      readonly cwd?: string | undefined;
+      readonly isSideChat?: boolean | undefined;
+      readonly hasAttachments?: boolean | undefined;
+      readonly isStandaloneSlashCommand?: boolean | undefined;
+      readonly hasLiveSteerTarget?: boolean | undefined;
+      readonly hasPendingContextRecovery?: boolean | undefined;
+    }) {
+      if (sharedBackendPoolManager === undefined) return undefined;
+
+      const snapshotQuery = yield* Effect.serviceOption(ProjectionSnapshotQuery);
+      const threadShell = Option.isSome(snapshotQuery)
+        ? Option.getOrUndefined(
+            yield* snapshotQuery.value
+              .getThreadShellById(input.threadId)
+              .pipe(Effect.orElseSucceed(() => Option.none())),
+          )
+        : undefined;
+      const projectShell =
+        Option.isSome(snapshotQuery) && threadShell !== undefined
+          ? Option.getOrUndefined(
+              yield* snapshotQuery.value
+                .getProjectShellById(threadShell.projectId)
+                .pipe(Effect.orElseSucceed(() => Option.none())),
+            )
+          : undefined;
+
+      const owningVmAgent = yield* Option.match(yield* Effect.serviceOption(VmAgentStore), {
+        onNone: () => Effect.void,
+        onSome: (store) =>
+          resolveOwningVmAgent({
+            threadId: input.threadId,
+            getAgentByThreadId: store.getByThreadId,
+            getThreadShellById: (id) =>
+              Option.match(snapshotQuery, {
+                onNone: () => Effect.succeed(Option.none()),
+                onSome: (query) =>
+                  query.getThreadShellById(id).pipe(Effect.orElseSucceed(() => Option.none())),
+              }),
+          }).pipe(
+            Effect.map(Option.getOrUndefined),
+            Effect.orElseSucceed(() => undefined),
+          ),
+      });
+
+      const settingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+      const threadModelPolicy: ModelAccessPolicy | undefined = Option.isSome(settingsOpt)
+        ? yield* settingsOpt.value.getSettings.pipe(
+            Effect.map((settings) => {
+              const direct = settings.threadModelPolicies[input.threadId];
+              if (direct !== undefined) return direct;
+              if (threadShell?.sideChatParentThreadId) {
+                return settings.threadModelPolicies[threadShell.sideChatParentThreadId];
+              }
+              return undefined;
+            }),
+            Effect.orElseSucceed(() => undefined),
+          )
+        : undefined;
+
+      const serverConfigOpt = yield* Effect.serviceOption(ServerConfig);
+      const fallbackAnchor = Option.isSome(serverConfigOpt)
+        ? serverConfigOpt.value.quickChatWorkspaceDir
+        : process.cwd();
+      const worktreePath = threadShell?.worktreePath ?? null;
+      const projectWorkspaceRoot = projectShell?.workspaceRoot ?? null;
+      const workingDirectory = worktreePath ?? input.cwd ?? projectWorkspaceRoot ?? fallbackAnchor;
+      const modelSelection = input.modelSelection ??
+        threadShell?.modelSelection ?? {
+          instanceId: input.instanceId,
+          model: "default",
+        };
+      const interactionMode =
+        input.interactionMode ?? threadShell?.interactionMode ?? ("default" as const);
+
+      const routingInput: SharedBackendThreadRoutingInput = {
+        threadId: input.threadId,
+        instanceId: input.instanceId,
+        driverKind: input.driverKind,
+        runtimeMode: input.runtimeMode,
+        interactionMode,
+        modelSelection,
+        projectId: threadShell?.projectId ?? null,
+        projectWorkspaceRoot,
+        worktreePath,
+        branch: threadShell?.branch ?? null,
+        workingDirectory,
+        isSideChat: input.isSideChat ?? threadShell?.isSideChat,
+        isDelegatedChat: input.threadId.startsWith("delegation-worker:"),
+        isVmAgent: owningVmAgent !== undefined,
+        vmAgentId: owningVmAgent?.vmAgentId ?? null,
+        threadModelPolicy,
+        hasAttachments: input.hasAttachments,
+        isStandaloneSlashCommand: input.isStandaloneSlashCommand,
+        hasLiveSteerTarget: input.hasLiveSteerTarget,
+        hasPendingContextRecovery: input.hasPendingContextRecovery,
+      };
+
+      const evaluated = yield* sharedBackendPoolManager.evaluateRoute(routingInput);
+      return {
+        ...evaluated,
+        routingInput,
+      } as const;
+    },
+  );
+
+  const MAX_SHARED_BACKEND_HISTORY_MESSAGES = 24;
+  const MAX_SHARED_BACKEND_HISTORY_MESSAGE_CHARS = 8_000;
+
+  const loadSharedBackendPreviousMessages = Effect.fn(
+    "ProviderService.loadSharedBackendPreviousMessages",
+  )(function* (input: {
+    readonly threadId: ThreadId;
+    readonly currentMessageId?: MessageId | undefined;
+    readonly currentPrompt?: string | undefined;
+  }): Effect.fn.Return<ReadonlyArray<SharedMuxHistoryMessage>> {
+    const snapshotQuery = yield* Effect.serviceOption(ProjectionSnapshotQuery);
+    if (Option.isNone(snapshotQuery)) return [];
+
+    const detailOpt = yield* snapshotQuery.value
+      .getThreadDetailById(input.threadId, { messageLimit: 40, activityLimit: 0 })
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+
+    const rawMessages = Option.isSome(detailOpt)
+      ? detailOpt.value.messages
+      : Option.match(
+          yield* snapshotQuery.value
+            .getThreadIngestionContext(input.threadId)
+            .pipe(Effect.orElseSucceed(() => Option.none())),
+          {
+            onNone: () => [],
+            onSome: (ctx) => ctx.messages,
+          },
+        );
+
+    const eligible = rawMessages.filter(
+      (msg): msg is typeof msg & { readonly role: "user" | "assistant" } =>
+        (msg.role === "user" || msg.role === "assistant") &&
+        msg.text.trim().length > 0 &&
+        (input.currentMessageId === undefined || msg.id !== input.currentMessageId),
+    );
+
+    const trimmedCurrentPrompt = input.currentPrompt?.trim();
+    const deduped =
+      input.currentMessageId === undefined &&
+      trimmedCurrentPrompt &&
+      eligible.length > 0 &&
+      eligible[eligible.length - 1]!.role === "user" &&
+      eligible[eligible.length - 1]!.text.trim() === trimmedCurrentPrompt
+        ? eligible.slice(0, -1)
+        : eligible;
+
+    return deduped.slice(-MAX_SHARED_BACKEND_HISTORY_MESSAGES).map((msg) => ({
+      role: msg.role,
+      text:
+        msg.text.length > MAX_SHARED_BACKEND_HISTORY_MESSAGE_CHARS
+          ? `${msg.text.slice(0, MAX_SHARED_BACKEND_HISTORY_MESSAGE_CHARS)}\n[truncated]`
+          : msg.text,
+    }));
+  });
+
   return {
     analytics,
     registry,
     directory,
+    sharedBackendPoolManager,
+    resolveSharedBackendRoute,
+    loadSharedBackendPreviousMessages,
     runtimeEventPubSub,
     nowIso,
     withContextRecoveryLock,

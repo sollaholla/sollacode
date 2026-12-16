@@ -21,6 +21,10 @@ import { PreviewSnapshotToolkit, PreviewStandardToolkit } from "./toolkits/previ
 import { ProjectActionsToolkit } from "./toolkits/projectActions/tools.ts";
 import { ProjectChatToolkit } from "./toolkits/projectChat/tools.ts";
 import { ReplyToolkit } from "./toolkits/reply/tools.ts";
+import {
+  SHARED_BACKEND_MUX_TOOL_NAMES,
+  SharedBackendMuxToolkit,
+} from "./toolkits/sharedBackendMux/tools.ts";
 import { VibeBoardToolkit, VibeToolkit } from "./toolkits/vibe/tools.ts";
 import { ShipItToolkit } from "./toolkits/shipIt/tools.ts";
 import { ThreadTerminalsToolkit } from "./toolkits/terminals/tools.ts";
@@ -151,6 +155,11 @@ const MCP_TOOLKIT_CATALOG_SPECS: ReadonlyArray<McpToolkitCatalogSpec> = [
     isAvailable: (scope) =>
       isOrchestratorThreadId(scope.threadId) || scope.capabilities.has("collaboration"),
   },
+  {
+    category: "t3-shared-backend-mux",
+    toolkit: SharedBackendMuxToolkit,
+    isAvailable: requiresCapability("shared-backend-mux"),
+  },
 ];
 
 const MAX_TOOL_SUMMARY_CHARS = 180;
@@ -204,7 +213,14 @@ export function listAllCatalogMcpTools(): ReadonlyArray<McpToolCatalogEntry> {
 export function mcpToolsForThreadScope(
   scope: McpToolCatalogScope,
 ): ReadonlyArray<McpToolCatalogEntry> {
-  return COMPILED_CATALOG.filter((item) => item.isAvailable(scope)).map((item) => item.entry);
+  if (scope.capabilities.has("shared-backend-mux")) {
+    return COMPILED_CATALOG.filter((item) =>
+      SHARED_BACKEND_MUX_TOOL_NAMES.has(item.entry.name),
+    ).map((item) => item.entry);
+  }
+  return COMPILED_CATALOG.filter(
+    (item) => !SHARED_BACKEND_MUX_TOOL_NAMES.has(item.entry.name) && item.isAvailable(scope),
+  ).map((item) => item.entry);
 }
 
 /**
