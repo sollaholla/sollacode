@@ -18,6 +18,7 @@ import {
   SHARED_BACKEND_AFFECTED_CHATS_SCOPE_NOTE,
   stageSharedBackendInstanceDraft,
   type SharedBackendAffectedChats,
+  type SharedBackendAffectedThreadLike,
   type SharedBackendChangeKind,
   type SharedBackendInstanceDraftChange,
 } from "@t3tools/client-runtime/state/shared-backend-selectors";
@@ -54,7 +55,7 @@ import {
   resolveProviderOptionDescriptors,
 } from "../../lib/providerOptions";
 import { useThemeColor } from "../../lib/useThemeColor";
-import { useThreadShellsWhen } from "../../state/entities";
+import { readThreadShells, useThreadShellsWhen } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { sharedBackendEnvironment } from "../../state/sharedBackend";
 import { useSharedBackendDraft } from "../../state/sharedBackendDraft";
@@ -202,11 +203,17 @@ function SharedBackendEnvironmentCard(props: {
     [draft, props.config.providers, settings, view.sharedBackendEnabled],
   );
   const hasDraftChanges = draftChanges.length > 0;
-  const threadShells = useThreadShellsWhen(view.sharedBackendEnabled);
+  // Every chat's activity changes the shell list, so subscribe only while a
+  // preview is on screen; one-off confirmations read it on demand.
+  const threadShells = useThreadShellsWhen(hasDraftChanges);
   const affectedFor = useCallback(
-    (instanceId: ServerProvider["instanceId"], modelSelection: ModelSelection | null) =>
+    (
+      instanceId: ServerProvider["instanceId"],
+      modelSelection: ModelSelection | null,
+      threads: ReadonlyArray<SharedBackendAffectedThreadLike> = threadShells,
+    ) =>
       selectSharedBackendAffectedChats({
-        threads: threadShells,
+        threads,
         snapshot: sharedBackendState.snapshot,
         settings,
         providers: props.config.providers,
@@ -381,7 +388,7 @@ function SharedBackendEnvironmentCard(props: {
     Alert.alert(
       `Rotate ${providerTitle} pool?`,
       formatSharedBackendAffectedChatsMessage(
-        affectedFor(row.provider.instanceId, row.summary.modelSelection),
+        affectedFor(row.provider.instanceId, row.summary.modelSelection, readThreadShells()),
         {
           kind: "rotate",
         },

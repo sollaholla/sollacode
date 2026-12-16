@@ -71,10 +71,9 @@ describe("SharedBackendAffectedChatsPreview", () => {
     expect(page().querySelectorAll("[data-shared-backend-affected-chat]")).toHaveLength(
       SHARED_BACKEND_AFFECTED_CHATS_PAGE_SIZE,
     );
-    expect(page().textContent).toContain(
+    expect(page().querySelector("[data-shared-backend-affected-chat]")?.textContent).toBe(
       `Acme task ${SHARED_BACKEND_AFFECTED_CHATS_PAGE_SIZE + 1}`,
     );
-    expect(page().textContent).not.toContain("Acme task 1 ");
     // Never the whole list at once, inline or in the dialog.
     expect(document.querySelectorAll("[data-shared-backend-affected-chat]").length).toBeLessThan(
       SHARED_BACKEND_AFFECTED_CHATS_INLINE_LIMIT + SHARED_BACKEND_AFFECTED_CHATS_PAGE_SIZE + 1,

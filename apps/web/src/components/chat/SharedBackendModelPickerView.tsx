@@ -629,7 +629,12 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
         if (target) handleSelectPoolRow(target);
       } else {
         const target = subViewModels[highlightedIndex];
-        if (target) handleSelectSubViewModel(target);
+        // Enter on the staged model applies it; Enter elsewhere stages.
+        if (target && pendingSharedChange?.resolvedSlug === target.slug) {
+          applyPendingSharedChange();
+        } else if (target) {
+          handleSelectSubViewModel(target);
+        }
       }
       return;
     }
@@ -1109,21 +1114,22 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
               fullScreen && "px-4",
             )}
             data-shared-backend-pending-change={subViewEntry.instanceId}
-            role="status"
           >
-            {pendingSummary ? (
-              <>
-                <p className="font-medium text-foreground">{pendingSummary.headline}</p>
-                {pendingSummary.detail ? (
-                  <p className="mt-0.5 text-muted-foreground">{pendingSummary.detail}</p>
-                ) : null}
-              </>
-            ) : (
-              <p className="font-medium text-foreground">
-                Switch every chat on the {subViewEntry.displayName} pool to{" "}
-                {pendingSharedChange.label}? Working chats finish their current turn first.
-              </p>
-            )}
+            <div role="status">
+              {pendingSummary ? (
+                <>
+                  <p className="font-medium text-foreground">{pendingSummary.headline}</p>
+                  {pendingSummary.detail ? (
+                    <p className="mt-0.5 text-muted-foreground">{pendingSummary.detail}</p>
+                  ) : null}
+                </>
+              ) : (
+                <p className="font-medium text-foreground">
+                  Switch every chat on the {subViewEntry.displayName} pool to{" "}
+                  {pendingSharedChange.label}? Working chats finish their current turn first.
+                </p>
+              )}
+            </div>
             <div className="mt-2 flex items-center justify-end gap-1.5">
               <button
                 type="button"

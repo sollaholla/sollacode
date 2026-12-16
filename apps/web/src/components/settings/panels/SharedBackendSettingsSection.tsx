@@ -231,7 +231,9 @@ export function SharedBackendModelsSettings(props: {
   const isSharedBackend = isSharedBackendChatMode(settings);
   const snapshot = useSharedBackendSnapshot(environmentId, isSharedBackend);
   const commands = useSharedBackendCommands(environmentId);
-  const [draft, setDraft] = useSharedBackendDraft(environmentId);
+  // Settings are read and written through the primary environment, so the
+  // draft is keyed to it too; `environmentId` only scopes live pool status.
+  const [draft, setDraft] = useSharedBackendDraft(primaryEnvironmentId);
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
@@ -279,7 +281,7 @@ export function SharedBackendModelsSettings(props: {
       selectSharedBackendDraftChanges(
         stagedSettings,
         providers,
-        stageSharedBackendDefaults(EMPTY_SHARED_BACKEND_DRAFT, sharedInstanceIds),
+        stageSharedBackendDefaults(EMPTY_SHARED_BACKEND_DRAFT, providers, sharedInstanceIds),
       ).length > 0,
     [providers, sharedInstanceIds, stagedSettings],
   );
@@ -351,13 +353,24 @@ export function SharedBackendModelsSettings(props: {
     discard: discardDraft,
   });
 
-  const handleChatModeChange = (value: string | null) => {
+  const handleChatModeChange = async (value: string | null) => {
     if (value !== "standard" && value !== "shared-backend") return;
+    // Standard mode hides the provider cards, so settle staged edits first
+    // rather than leaving them out of sight.
+    if (value === "standard" && hasDraftChanges) {
+      const choice = await chooseInApp(
+        "Switching to Standard hides the Shared Backend providers. Apply or discard their unapplied changes first.",
+        { confirmLabel: "Apply changes", alternateLabel: "Discard changes", cancelLabel: "Cancel" },
+      );
+      if (choice === "cancel") return;
+      if (choice === "confirm" && !(await applyDraft())) return;
+      if (choice === "alternate") discardDraft();
+    }
     if (environmentId !== null) {
       void commands.setChatMode(value);
       return;
     }
-    updateSettings({ chatMode: value });
+    void updateSettings({ chatMode: value });
   };
 
   const handleGlobalConcurrencyChange = async (next: number) => {
@@ -408,12 +421,15 @@ export function SharedBackendModelsSettings(props: {
           settings.chatMode !== DEFAULT_CHAT_MODE ? (
             <SettingResetButton
               label="Chat Mode"
-              onClick={() => handleChatModeChange(DEFAULT_CHAT_MODE)}
+              onClick={() => void handleChatModeChange(DEFAULT_CHAT_MODE)}
             />
           ) : null
         }
         control={
-          <Select value={settings.chatMode} onValueChange={handleChatModeChange}>
+          <Select
+            value={settings.chatMode}
+            onValueChange={(value) => void handleChatModeChange(value)}
+          >
             <SelectTrigger
               className="w-full sm:w-64"
               aria-label="Chat Mode"
@@ -512,7 +528,9 @@ export function SharedBackendModelsSettings(props: {
                 <SettingResetButton
                   label="Shared Backend providers"
                   onClick={() =>
-                    setDraft((current) => stageSharedBackendDefaults(current, sharedInstanceIds))
+                    setDraft((current) =>
+                      stageSharedBackendDefaults(current, providers, sharedInstanceIds),
+                    )
                   }
                 />
               ) : null}

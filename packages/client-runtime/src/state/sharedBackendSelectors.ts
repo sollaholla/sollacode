@@ -738,16 +738,23 @@ export function discardSharedBackendInstanceDraft(
 
 /**
  * Stages "back to defaults" for every listed provider: the provider's default
- * model and the global slot limit. Nothing is written until the draft is applied.
+ * model, written explicitly, and the global slot limit. Nothing is written
+ * until the draft is applied.
+ *
+ * The model is never staged as `null`: the server reads a null shared model as
+ * "each chat keeps its own model" and leaves the live pool alone, so the write
+ * would not match a preview that promises the default model.
  */
 export function stageSharedBackendDefaults(
   draft: SharedBackendDraft,
+  providers: ReadonlyArray<Pick<ServerProvider, "instanceId" | "models">>,
   instanceIds: ReadonlyArray<ProviderInstanceId>,
 ): SharedBackendDraft {
   let next = draft;
   for (const instanceId of instanceIds) {
+    const defaultModel = resolveSharedBackendModelSelection(null, providers, instanceId);
     next = stageSharedBackendInstanceDraft(next, instanceId, {
-      modelSelection: null,
+      ...(defaultModel !== null ? { modelSelection: defaultModel } : {}),
       maxActiveThreads: null,
     });
   }
@@ -914,7 +921,7 @@ export type SharedBackendAffectedChatState = "working" | "queued" | "idle";
 
 export interface SharedBackendAffectedChat {
   readonly threadId: ThreadId;
-  /** Chat title with any email or address in it hidden, safe to render as plain text. */
+  /** Chat title with any email, address or home path hidden, safe to render as plain text. */
   readonly title: string;
   readonly state: SharedBackendAffectedChatState;
 }
@@ -980,6 +987,14 @@ export function isChatSharedBackendCandidate(
   const policy = restriction?.threadModelPolicies?.[id];
   const selection = restriction?.modelSelection;
   return !(policy && selection && !modelAccessPolicyAllows(policy, selection));
+}
+
+/** Home-directory paths (`/Users/<name>/…`, `/home/<name>/…`, `C:\\Users\\<name>\\…`). */
+const HOME_PATH_PATTERN = /(?:\/(?:Users|home)\/|\b[A-Za-z]:\\Users\\)[^\s"'`]+/g;
+
+/** A chat title safe to show as plain text: no email, address, or home path. */
+function displaySafeChatTitle(title: string): string {
+  return redactSensitiveTextInline(title).replace(HOME_PATH_PATTERN, "[path hidden]");
 }
 
 const AFFECTED_STATE_ORDER: Readonly<Record<SharedBackendAffectedChatState, number>> = {
@@ -1064,7 +1079,7 @@ export function selectSharedBackendAffectedChats(input: {
     else if (state === "queued") queuedCount += 1;
     rows.push({
       threadId: thread.id,
-      title: redactSensitiveTextInline(thread.title),
+      title: displaySafeChatTitle(thread.title),
       state,
       updatedAt: thread.updatedAt,
     });

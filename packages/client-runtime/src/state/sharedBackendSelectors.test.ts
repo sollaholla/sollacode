@@ -689,15 +689,31 @@ describe("Shared Backend drafts", () => {
     );
   });
 
-  it("stages defaults only where they differ from what is saved", () => {
-    const draft = stageSharedBackendDefaults(EMPTY_SHARED_BACKEND_DRAFT, [
+  it("stages the explicit default model, so the write matches the preview", () => {
+    const draft = stageSharedBackendDefaults(EMPTY_SHARED_BACKEND_DRAFT, providers, [
       agyInstance,
       codexInstance,
     ]);
+    const defaultModel: ModelSelection = {
+      instanceId: agyInstance,
+      model: "gemini-default",
+      options: [
+        { id: "effort", value: "medium" },
+        { id: "serviceTier", value: "standard" },
+      ],
+    };
     const changes = selectSharedBackendDraftChanges(savedSettings, providers, draft);
-    expect(changes.map((change) => change.instanceId)).toEqual([agyInstance]);
+    expect(changes).toEqual([
+      expect.objectContaining({
+        instanceId: agyInstance,
+        modelChanged: true,
+        slotsChanged: false,
+        nextModelSelection: defaultModel,
+      }),
+    ]);
+    // Never `null`: the server would read that as "keep each chat's own model".
     expect(buildSharedBackendDraftPatch(savedSettings, providers, draft)).toEqual({
-      instances: { [agyInstance]: { modelSelection: null } },
+      instances: { [agyInstance]: { modelSelection: defaultModel } },
     });
   });
 });
@@ -793,6 +809,19 @@ describe("selectSharedBackendAffectedChats", () => {
       "approval-on-pool",
       "plain",
     ]);
+  });
+
+  it("hides emails, addresses and home paths in listed titles", () => {
+    const [chat] = selectSharedBackendAffectedChats({
+      threads: [makeThread("leaky", { title: "Fix /Users/me/acme/app.ts for work@example.com" })],
+      snapshot: null,
+      settings: shared,
+      providers,
+      instanceId: agyInstance,
+    }).chats;
+    expect(chat?.title).toContain("Fix ");
+    expect(chat?.title).not.toContain("/Users/me");
+    expect(chat?.title).not.toContain("work@example.com");
   });
 
   it("excludes everything in Standard mode and for dedicated-only providers", () => {
