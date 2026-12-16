@@ -105,6 +105,7 @@ import {
   vibeColumnForStatus,
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldsAgentSlot,
+  vibeItemHoldVetoed,
   type VibeItemWorkflowChats,
 } from "@t3tools/shared/vibe";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -143,6 +144,7 @@ import {
   RocketIcon,
   RotateCcwIcon,
   ShieldCheckIcon,
+  ShieldOffIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
   SquareIcon,
@@ -250,6 +252,7 @@ import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFi
 import { selectActiveAutoIntakeThreads, VibeAutoIntakeCard } from "./VibeAutoIntakeCard";
 import { VibeBoardProjectControls, vibeBoardTerminalThreadId } from "./VibeBoardProjectControls";
 import { VibeBoardStatusBadge, VibeBoardStatusLight } from "./VibeBoardStatusBadge";
+import { VibeHoldDecisionControls } from "./VibeHoldDecisionControls";
 import {
   resolveEffectiveBoardSteering,
   VibeBoardSteerDialog,
@@ -1279,6 +1282,18 @@ function VibeItemCard({
           >
             <AlertTriangleIcon className="size-2.5 shrink-0" />
             Merge priority
+          </span>
+        ) : vibeItemHoldVetoed(item) && item.status !== "done" ? (
+          <span
+            data-testid={`vibe-item-hold-vetoed-${item.itemId}`}
+            title="The owner vetoed this deploy-recovery hold: other work continues, and this item waits until it is escalated or reinstated."
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "min-w-0 max-w-full border border-amber-500/35 bg-amber-500/12 font-semibold text-amber-800 dark:text-amber-200",
+            )}
+          >
+            <ShieldOffIcon className="size-2.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">Hold vetoed</span>
           </span>
         ) : isConsultingAdvisor ? (
           <span
@@ -4049,7 +4064,12 @@ export function VibeBoardPage({
   const isPriorityMergeBlocker =
     blocker !== undefined && vibeItemHoldsAgentSlot(blocker.status) && !blocker.deployRecovery;
   const canDropDraggedQueuedToInProgress =
-    Boolean(draggingQueuedItem && draggingItem && !heldByBlocker(draggingItem)) &&
+    Boolean(
+      draggingQueuedItem &&
+      draggingItem &&
+      !heldByBlocker(draggingItem) &&
+      !vibeItemHoldVetoed(draggingItem),
+    ) &&
     (!slotsFull || swappableActiveItems.length > 0);
   const inProgressDropHint = !slotsFull
     ? "Drop here to start now"
@@ -6380,6 +6400,16 @@ export function VibeBoardPage({
                           Open blocker
                         </Button>
                       ) : null}
+                      {blocker?.deployRecovery ? (
+                        <VibeHoldDecisionControls
+                          environmentId={environmentId}
+                          item={blocker}
+                          variant="banner"
+                          slotsFull={slotsFull}
+                          swappableActiveItems={swappableActiveItems}
+                          buttonClassName="border-amber-500/40 bg-background/80 text-xs"
+                        />
+                      ) : null}
                     </div>
                   ) : null}
                 </div>
@@ -6862,21 +6892,28 @@ export function VibeBoardPage({
                           },
                         ];
                         const itemHeld = heldByBlocker(item);
+                        // A vetoed hold is parked; Escalate or Reinstate resumes it.
+                        const itemParked = vibeItemHoldVetoed(item);
                         const itemBusy = pendingItemIds.has(item.itemId);
                         const canSwapStart =
-                          !itemHeld && slotsFull && swappableActiveItems.length > 0;
+                          !itemHeld && !itemParked && slotsFull && swappableActiveItems.length > 0;
                         const startDisabled =
-                          itemHeld || itemBusy || (slotsFull && swappableActiveItems.length === 0);
+                          itemHeld ||
+                          itemParked ||
+                          itemBusy ||
+                          (slotsFull && swappableActiveItems.length === 0);
                         const isFutureScheduled = isVibeItemHeldBySchedule(item, scheduleClockMs);
-                        const startTooltip = itemHeld
-                          ? namedHoldMessage
-                          : slotsFull && swappableActiveItems.length === 0
-                            ? "All agent slots are currently busy with items that cannot be swapped."
-                            : slotsFull
-                              ? `Slots full (${capacityLabel}) — click to pause an active item and start now`
-                              : isFutureScheduled
-                                ? "Start immediately ahead of schedule"
-                                : "Start this item now";
+                        const startTooltip = itemParked
+                          ? "The hold is vetoed. Open the item to escalate or reinstate it."
+                          : itemHeld
+                            ? namedHoldMessage
+                            : slotsFull && swappableActiveItems.length === 0
+                              ? "All agent slots are currently busy with items that cannot be swapped."
+                              : slotsFull
+                                ? `Slots full (${capacityLabel}) — click to pause an active item and start now`
+                                : isFutureScheduled
+                                  ? "Start immediately ahead of schedule"
+                                  : "Start this item now";
                         return (
                           <SortableQueuedCard
                             key={item.itemId}

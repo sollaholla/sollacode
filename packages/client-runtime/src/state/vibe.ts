@@ -141,6 +141,11 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeItemAttest,
       scheduler: mutationScheduler,
     }),
+    decideHold: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:item-hold-decision",
+      tag: WS_METHODS.vibeItemHoldDecision,
+      scheduler: mutationScheduler,
+    }),
     startItem: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:item-start",
       tag: WS_METHODS.vibeItemStart,

@@ -593,6 +593,12 @@ export const VibeDeployRecovery = Schema.Struct({
   /** A person must decide whether to retry the recovery or handle the deploy separately. */
   manual: Schema.Boolean,
   capacityHold: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Set when the owner vetoed this recovery's board hold: the item stays visible
+   * but no longer blocks other work (`mergePriority` is false) and nothing starts
+   * it automatically. A newer deploy failure or Reinstate clears it.
+   */
+  holdVetoedAt: Schema.optionalKey(IsoDateTime),
 });
 export type VibeDeployRecovery = typeof VibeDeployRecovery.Type;
 
@@ -1447,6 +1453,33 @@ export const VibeItemStartInput = Schema.Struct({
   replaceItemId: Schema.optional(VibeItemId),
 });
 export type VibeItemStartInput = typeof VibeItemStartInput.Type;
+
+/**
+ * Owner decisions on a deploy-recovery board hold:
+ * - `escalate` starts the recovery now, ahead of everything else;
+ * - `cancel` stops pursuing the recovery (an ordinary queued item, or removes a capacity hold);
+ * - `veto` keeps the item visible but lets other work run;
+ * - `reinstate` restores a vetoed hold.
+ */
+export const VibeHoldDecision = Schema.Literals(["escalate", "cancel", "veto", "reinstate"]);
+export type VibeHoldDecision = typeof VibeHoldDecision.Type;
+
+export const VibeItemHoldDecisionInput = Schema.Struct({
+  itemId: VibeItemId,
+  decision: VibeHoldDecision,
+  /** `deployRecovery.failedAt` the owner saw; a newer failure refuses the decision. */
+  expectedFailedAt: IsoDateTime,
+  /** For `escalate` when agent slots are full: an active item to return to the queue. */
+  replaceItemId: Schema.optionalKey(VibeItemId),
+});
+export type VibeItemHoldDecisionInput = typeof VibeItemHoldDecisionInput.Type;
+
+export const VibeItemHoldDecisionResult = Schema.Struct({
+  /** The item after the decision, or `null` when cancelling removed a capacity hold. */
+  item: Schema.NullOr(VibeItem),
+  detail: Schema.String,
+});
+export type VibeItemHoldDecisionResult = typeof VibeItemHoldDecisionResult.Type;
 
 const VibeSteerAttachments = Schema.Array(UploadChatImageAttachment).check(
   Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS),

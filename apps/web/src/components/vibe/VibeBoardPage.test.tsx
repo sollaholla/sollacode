@@ -508,6 +508,7 @@ vi.mock("../../state/vibe", () => ({
     clearInterruptHold: { _tag: "clearInterruptHold" },
     clearDone: { _tag: "clearDone" },
     cleanupStorage: { _tag: "cleanupStorage" },
+    decideHold: { _tag: "decideHold" },
   },
 }));
 
@@ -4473,6 +4474,63 @@ describe("VibeBoardPage", () => {
       expect(holdRegions[0]?.textContent).toContain(
         "Other board work is paused until the blocker is resolved.",
       );
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("offers Escalate, Veto hold and Cancel blocker on a queued deploy-recovery hold, and marks a vetoed card", async () => {
+    const recovery = {
+      releaseId: "release-fixture" as VibeReleaseHistoryEntry["releaseId"],
+      targetBranch: "release/stable",
+      deployThreadId: null,
+      failedAt: "2026-12-10T11:00:00.000Z",
+      manual: false,
+    };
+    const queuedHold: VibeItem = {
+      ...makeItem("queued-recovery", "queued"),
+      title: "Fix staging deploy",
+      mergePriority: true,
+      deployRecovery: recovery,
+    };
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [queuedHold] }));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const actions = container.querySelector(
+        '[data-testid="vibe-queue-hold-banner"] [data-testid="vibe-queue-hold-actions"]',
+      );
+      expect(
+        Array.from(actions?.querySelectorAll("button") ?? []).map((b) => b.textContent?.trim()),
+      ).toEqual(["Open blocker", "Escalate", "Veto hold", "Cancel blocker"]);
+      expect(
+        container.querySelector('[data-testid="vibe-item-hold-vetoed-queued-recovery"]'),
+      ).toBeNull();
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [
+            {
+              ...queuedHold,
+              mergePriority: false,
+              deployRecovery: { ...recovery, holdVetoedAt: "2026-12-10T11:30:00.000Z" },
+            },
+          ],
+        }),
+      );
+      await render();
+      expect(container.querySelector('[data-testid="vibe-queue-hold-banner"]')).toBeNull();
+      expect(
+        container.querySelector('[data-testid="vibe-item-hold-vetoed-queued-recovery"]')
+          ?.textContent,
+      ).toBe("Hold vetoed");
+      const start = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Start Fix staging deploy"]',
+      );
+      expect(start?.disabled).toBe(true);
     } finally {
       await unmount();
       container.remove();

@@ -123,6 +123,12 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
           thenWake(boards.attestCriterion(input, ownerSessionLabel(ctx.currentSession))),
           { "rpc.aggregate": "vibe-item" },
         ),
+      [WS_METHODS.vibeItemHoldDecision]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.vibeItemHoldDecision,
+          thenWake(boards.decideHold(input, ownerSessionLabel(ctx.currentSession))),
+          { "rpc.aggregate": "vibe-item" },
+        ),
       [WS_METHODS.vibeItemStart]: (input) =>
         observeRpcEffect(
           WS_METHODS.vibeItemStart,

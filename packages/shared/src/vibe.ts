@@ -29,6 +29,7 @@ import {
   type VibeDisciplineGrade,
   type VibeGrade,
   type VibeHostResourceConfig,
+  type VibeHoldDecision,
   type VibeHostResourceName,
   type VibeItem,
   type VibeItemId,
@@ -878,7 +879,7 @@ export function getVibeItemAcceptIneligibilityReason(
       : "Use Retry now to continue from this state.";
   }
   if (item.deployRecovery?.manual || item.deployRecovery?.capacityHold) {
-    return "Retry the recovery item, retry the deploy from Release History, or delete the item with Abandon deploy to release the hold.";
+    return "Retry the recovery item, retry the deploy from Release History, or use Abandon deploy & delete to release the hold.";
   }
   if (item.status === "done") {
     return "This item is already staged.";
@@ -1067,6 +1068,22 @@ export interface VibeActivationBlockerInfo {
   readonly title: string;
   readonly isDeployRecovery?: boolean | undefined;
   readonly isCapacityHold?: boolean | undefined;
+  /** The blocker is running (in progress, in review or merging), so it must return to Queue before the owner can decide on its hold. */
+  readonly isActive?: boolean | undefined;
+}
+
+/**
+ * Names the owner's ways out of a deploy-recovery hold, matching the controls on
+ * the queue-hold banner, the item panel and `vibe_board decide_hold`.
+ */
+function vibeHoldOptions(blocker: VibeActivationBlockerInfo): string {
+  if (blocker.isActive) {
+    return "Wait for it to finish, or move it back to Queue to Cancel blocker or Veto hold.";
+  }
+  if (blocker.isCapacityHold) {
+    return "Investigate the failures in Release History, then Cancel blocker to remove it and leave them open, Abandon deploy & delete to remove it and record them as abandoned, or Veto hold to let other work continue while it stays visible.";
+  }
+  return "Escalate it to start the recovery now, Cancel blocker to turn it into an ordinary item, Abandon deploy & delete to remove it and record the deploy as abandoned, or Veto hold to let other work continue while it stays visible.";
 }
 
 /**
@@ -1082,10 +1099,10 @@ export function formatVibePriorityBlockerRefusal(
   }
   const label = `${blocker.title} (${blocker.itemId})`;
   if (blocker.isCapacityHold) {
-    return `${label} is a deploy recovery capacity hold; investigate the failures in Release History, then delete it with Abandon deploy to release the hold.`;
+    return `${label} is a deploy recovery capacity hold and holds this board. ${vibeHoldOptions(blocker)}`;
   }
   if (blocker.isDeployRecovery) {
-    return `${label} is a priority deploy recovery item and must be resolved first. Fix it, retry the deploy in Release History, or delete it with Abandon deploy to release the hold.`;
+    return `${label} is a priority deploy recovery and holds this board. ${vibeHoldOptions(blocker)}`;
   }
   return `${label} is a priority merge and must land first; move it to the queue to release the hold.`;
 }
@@ -1104,12 +1121,52 @@ export function formatVibeQueuedBehindBlocker(
   }
   const label = `${blocker.title} (${blocker.itemId})`;
   if (blocker.isCapacityHold) {
-    return `Queued to merge into ${targetBranch} automatically once deploy recovery capacity hold ${label} is cleared; investigate the failures in Release History, then delete it with Abandon deploy to release the hold.`;
+    return `Queued to merge into ${targetBranch} automatically once deploy recovery capacity hold ${label} is cleared. ${vibeHoldOptions(blocker)}`;
   }
   if (blocker.isDeployRecovery) {
-    return `Queued to merge into ${targetBranch} automatically once priority deploy recovery ${label} finishes. Fix it, retry the deploy in Release History, or delete it with Abandon deploy to release the hold.`;
+    return `Queued to merge into ${targetBranch} automatically once priority deploy recovery ${label} finishes. ${vibeHoldOptions(blocker)}`;
   }
   return `Queued to merge into ${targetBranch} automatically once priority merge ${label} lands; move it to the queue to release the hold.`;
+}
+
+/** True when the owner vetoed this deploy recovery's board hold. */
+export function vibeItemHoldVetoed(item: Pick<VibeItem, "deployRecovery">): boolean {
+  return item.deployRecovery?.holdVetoedAt !== undefined;
+}
+
+/**
+ * Why the owner cannot take `decision` on this item's deploy-recovery hold right
+ * now, or `null` when the item itself allows it. The server adds board-level
+ * checks (paused board, another blocker, agent capacity) on top. Vetoing a
+ * vetoed hold or reinstating one in force is allowed and changes nothing.
+ */
+export function vibeHoldDecisionRefusal(
+  item: Pick<VibeItem, "status" | "attention" | "mergePriority" | "deployRecovery">,
+  decision: VibeHoldDecision,
+): string | null {
+  const recovery = item.deployRecovery;
+  if (!recovery) return "Only deploy-recovery items hold the board this way.";
+  const vetoed = recovery.holdVetoedAt !== undefined;
+  if (!item.mergePriority && !vetoed) return "This item does not hold the board.";
+  if (item.status === "merging") return "It is landing now. Wait for the merge to finish.";
+  if (item.status !== "queued" && item.status !== "needs-you") {
+    return "Move it back to Queue first.";
+  }
+  if (item.attention?.kind === "owner-question") {
+    return "Answer the question in the agent's chat first.";
+  }
+  if (vibeItemAwaitsReviewerEditDecision(item) || vibeItemHasBlockedCheckoutCommit(item)) {
+    return "Resolve the paused checkout first.";
+  }
+  if (decision === "escalate") {
+    if (recovery.capacityHold) {
+      return "A capacity hold has no recovery to run. Investigate the failures in Release History, then cancel it.";
+    }
+    if (recovery.targetBranch === null) {
+      return "Release History has no Git target for this deploy, so Vibe cannot run the recovery. Cancel or veto the hold instead.";
+    }
+  }
+  return null;
 }
 
 /** True when a release has not yet reached a terminal state (`shipped` or `cancelled`). */
