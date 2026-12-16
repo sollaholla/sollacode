@@ -795,9 +795,15 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     case "cleanup_storage": {
       const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
       const storageCleanup = yield* boards.cleanupStorage(projectId).pipe(Effect.mapError(mapErr));
+      // The notes carry what else the cleanup did (verification sandbox
+      // sweeps, stale lock pruning); without them "Removed 0 worktree(s)"
+      // reads as if nothing happened.
+      const notes = storageCleanup.notes.join(" ").slice(0, 800);
       return {
         action: input.action,
-        detail: `Removed ${storageCleanup.removedWorktrees} worktree(s) and ${storageCleanup.removedBranches} branch(es); ${storageCleanup.keptWorktrees} worktree(s) kept.`,
+        detail:
+          `Removed ${storageCleanup.removedWorktrees} worktree(s) and ${storageCleanup.removedBranches} branch(es); ${storageCleanup.keptWorktrees} worktree(s) kept.` +
+          (notes ? ` ${notes}` : ""),
         storageCleanup,
       };
     }
