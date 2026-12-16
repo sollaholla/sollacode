@@ -599,6 +599,9 @@ it.effect(
                 deployModelSelection: null,
                 autoDequeue: true,
                 reuseChats: true,
+                fastMode: false,
+                fastRelease: false,
+                fastDeploy: false,
                 tagStyles: {},
                 createdAt: "2026-12-10T00:00:00.000Z",
                 updatedAt: "2026-12-10T00:00:00.000Z",
@@ -634,6 +637,9 @@ it.effect(
               deployModelSelection: null,
               autoDequeue: true,
               reuseChats: true,
+              fastMode: false,
+              fastRelease: false,
+              fastDeploy: false,
               tagStyles: {},
               createdAt: "2026-12-10T00:00:00.000Z",
               updatedAt: "2026-12-10T00:00:00.000Z",
@@ -665,6 +671,9 @@ it.effect(
                   deployModelSelection: input.deployModelSelection ?? null,
                   autoDequeue: input.autoDequeue ?? true,
                   reuseChats: input.reuseChats ?? true,
+                  fastMode: input.fastMode ?? false,
+                  fastRelease: input.fastRelease ?? false,
+                  fastDeploy: input.fastDeploy ?? false,
                   tagStyles: {},
                   createdAt: "2026-12-10T00:00:00.000Z",
                   updatedAt: "2026-12-10T00:00:00.000Z",
@@ -953,6 +962,9 @@ it.effect(
         deployModelSelection: null,
         autoDequeue: true,
         reuseChats: true,
+        fastMode: false,
+        fastRelease: false,
+        fastDeploy: false,
         tagStyles: {},
         allowedTags: ["rendering", "shaders"] as ReadonlyArray<
           NonNullable<VibeItem["tags"]>[number]
@@ -1746,6 +1758,9 @@ it.effect(
               deployModelSelection: null,
               autoDequeue: true,
               reuseChats: true,
+              fastMode: false,
+              fastRelease: false,
+              fastDeploy: false,
               tagStyles: {},
               createdAt: "2026-12-15T00:00:00.000Z",
               updatedAt: "2026-12-15T00:00:00.000Z",
@@ -1913,6 +1928,9 @@ it.effect(
         deployModelSelection: null,
         autoDequeue: true,
         reuseChats: true,
+        fastMode: false,
+        fastRelease: false,
+        fastDeploy: false,
         tagStyles: {},
         allowedTags: null,
         createdAt: "2026-12-15T00:00:00.000Z",
@@ -2023,4 +2041,104 @@ it.effect(
       assert.include(cleared.detail, "schedule cleared");
       assert.strictEqual(cleared.item?.schedule, null);
     }),
+);
+
+it.effect("vibe_board passes fast modes through and keeps them out of worker hands", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project-acme");
+    const boardUpdates: Array<Record<string, unknown>> = [];
+    const itemUpdates: Array<Record<string, unknown>> = [];
+    const itemCreates: Array<Record<string, unknown>> = [];
+    const fakeItem = { itemId: VibeItemId.make("item-fast"), title: "Rename a label" } as VibeItem;
+    const callAs = (chat: string, input: Parameters<typeof handleVibeBoard>[0]) =>
+      handleVibeBoard(input).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(McpInvocationContext.McpInvocationContext, {
+              environmentId: EnvironmentId.make("env-test"),
+              threadId: ThreadId.make(chat),
+              providerSessionId: "session-test",
+              providerInstanceId: ProviderInstanceId.make("mock-provider"),
+              capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration", "vibe"]),
+              issuedAt: 1_700_000_000_000,
+            }),
+            Layer.mock(ProjectionSnapshotQuery)({
+              getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+            }),
+            Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+            Layer.mock(VibeBoards)({
+              store: {} as VibeBoardsShape["store"],
+              git: {} as VibeBoardsShape["git"],
+              updateBoard: (input) =>
+                Effect.sync(() => {
+                  boardUpdates.push({ ...input });
+                  return {
+                    board: {
+                      status: "running",
+                      maxConcurrentAgents: 1,
+                      targetGrade: "A",
+                      fastMode: input.fastMode ?? false,
+                      fastRelease: input.fastRelease ?? false,
+                      fastDeploy: input.fastDeploy ?? false,
+                    },
+                    baseBranch: "main",
+                  } as never;
+                }),
+              createItem: (input) =>
+                Effect.sync(() => {
+                  itemCreates.push({ ...input });
+                  return fakeItem;
+                }),
+              updateItem: (input) =>
+                Effect.sync(() => {
+                  itemUpdates.push({ ...input });
+                  return fakeItem;
+                }),
+            }),
+          ),
+        ),
+      );
+
+    const updated = yield* callAs("regular-chat-1", {
+      action: "update_board",
+      fastMode: true,
+      fastRelease: true,
+      fastDeploy: false,
+    });
+    assert.deepStrictEqual(boardUpdates, [
+      { projectId, fastMode: true, fastRelease: true, fastDeploy: false },
+    ]);
+    assert.include(updated.detail, "fastMode=on, fastRelease=on, fastDeploy=off");
+
+    // Null leaves board settings unchanged.
+    yield* callAs("regular-chat-1", { action: "update_board", fastMode: null });
+    assert.deepStrictEqual(boardUpdates[1], { projectId });
+
+    yield* callAs("regular-chat-1", {
+      action: "create_item",
+      title: "Rename a label",
+      fastMode: true,
+    });
+    assert.strictEqual(itemCreates[0]?.fastMode, true);
+
+    // Null on an item clears its override so it inherits the board.
+    yield* callAs("regular-chat-1", {
+      action: "update_item",
+      itemId: fakeItem.itemId,
+      fastMode: null,
+    });
+    assert.deepStrictEqual(itemUpdates, [{ itemId: fakeItem.itemId, fastMode: null }]);
+
+    const refused = yield* callAs("vibe-item:item-1:abcd", {
+      action: "create_item",
+      title: "Follow-up bug",
+      fastMode: true,
+    }).pipe(Effect.flip);
+    assert.include(refused.detail, "cannot set fastMode");
+    assert.strictEqual(itemCreates.length, 1);
+    // A worker may still file a follow-up that inherits the board.
+    yield* callAs("vibe-item:item-1:abcd", { action: "create_item", title: "Follow-up bug" });
+    assert.strictEqual(itemCreates.length, 2);
+    assert.isUndefined(itemCreates[1]?.fastMode);
+  }),
 );

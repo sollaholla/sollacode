@@ -647,6 +647,7 @@ function makeSnapshot(overrides: {
   readonly workspaceRoot?: string;
   readonly deployWorkspaceRoot?: string;
   readonly reuseChats?: boolean;
+  readonly fastMode?: boolean;
   readonly updatedAt?: string;
   readonly items?: ReadonlyArray<VibeItem>;
   readonly reviews?: ReadonlyArray<VibeReview>;
@@ -678,6 +679,9 @@ function makeSnapshot(overrides: {
       autoDequeue: overrides.autoDequeue ?? true,
       keepWorktreeDefault: null,
       reuseChats: overrides.reuseChats ?? true,
+      fastMode: overrides.fastMode ?? false,
+      fastRelease: false,
+      fastDeploy: false,
       tagStyles: {},
       createdAt: "2026-12-10T10:00:00.000Z",
       updatedAt: overrides.updatedAt ?? "2026-12-10T10:00:00.000Z",
@@ -1804,6 +1808,61 @@ describe("VibeBoardPage", () => {
         environmentId: ENV_ID,
         input: { projectId: PROJECT_ID, status: "running" },
       });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("saves the board's fast mode and badges the items that run fast", async () => {
+    const inherits = makeItem("inherits", "queued");
+    const explicit = { ...makeItem("explicit", "queued"), fastMode: true };
+    const standard = { ...makeItem("standard", "queued"), fastMode: false };
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [inherits, explicit, standard] }),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    const badgeLabels = () =>
+      Array.from(container.querySelectorAll('[data-slot="vibe-fast-mode-badge"]')).map((badge) =>
+        badge.getAttribute("aria-label"),
+      );
+    try {
+      await render();
+      expect(badgeLabels()).toEqual(["Fast mode for this item"]);
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+          ?.click();
+      });
+      const setting = container.querySelector('[data-slot="vibe-board-fast-mode-setting"]');
+      const options = Array.from(setting?.querySelectorAll('[role="radio"]') ?? []);
+      expect(options.map((option) => option.textContent)).toEqual(["Standard", "Fast"]);
+      expect(options[0]?.getAttribute("aria-checked")).toBe("true");
+
+      await act(async () => {
+        (options[1] as HTMLButtonElement | undefined)?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, fastMode: true },
+      });
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          fastMode: true,
+          items: [inherits, explicit, standard],
+          updatedAt: "2026-12-10T10:05:00.000Z",
+        }),
+      );
+      await render();
+      expect(options[1]?.getAttribute("aria-checked")).toBe("true");
+      expect(badgeLabels().toSorted()).toEqual([
+        "Fast mode for this item",
+        "Fast mode, from the board default",
+      ]);
     } finally {
       await unmount();
       container.remove();

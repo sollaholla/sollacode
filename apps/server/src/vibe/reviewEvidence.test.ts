@@ -1435,3 +1435,98 @@ describe("cross-platform reviewer verification veto", () => {
     expect(prompt).toContain("Do not fabricate graphics captures for non-visual code");
   });
 });
+
+describe("fast (expedited) review rounds", () => {
+  const brief = {
+    title: "Rename the save button",
+    description:
+      "## Acceptance\n- [execution] The save button reads Save draft\n- Docs mention the new label\n- [owner] Looks right on my phone",
+  };
+  const inspected = (criterion: string) => ({
+    criterion,
+    source: "reviewer" as const,
+    kind: "inspection" as const,
+    status: "passed" as const,
+    steps: "Read the diff and the button component",
+    result: "Label changed in one place, no other references",
+    artifact: "src/SaveButton.tsx:12",
+  });
+  const submission = (fastMode: boolean) => ({
+    ...round,
+    ...(fastMode ? { fastMode: true } : {}),
+    grades: [{ discipline: "Code quality", grade: "A+" as const, findings: "" }],
+    evidence: {
+      revision: reviewRevision(brief, round),
+      checks: [inspected("C1"), inspected("C2")],
+    },
+  });
+  const requiredRunner: RunnerGate = {
+    provenReceipts: new Map(),
+    blockers: ["Required runner check unit-tests has no passed receipt for abc"],
+  };
+
+  it("accepts static inspection for execution criteria and skips required runner commands", () => {
+    expect(reviewBlockers(brief, submission(true), requiredRunner)).toEqual([]);
+    expect(
+      releaseBlockers(brief, { ...submission(true), status: "passed" }, requiredRunner),
+    ).toEqual([]);
+  });
+
+  it("leaves standard rounds gated exactly as before", () => {
+    const issues = reviewBlockers(brief, submission(false), requiredRunner);
+    expect(issues).toContain("Required runner check unit-tests has no passed receipt for abc");
+    expect(issues.join()).toContain("C1 requires independent execution proof");
+  });
+
+  it("still grades normally and refuses owner criteria, missing checks and blocking findings", () => {
+    const fast = submission(true);
+    expect(
+      reviewBlockers(brief, {
+        ...fast,
+        grades: [
+          { discipline: "Code quality", grade: "B" as const, findings: "[Major] Dead code" },
+        ],
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        "Discipline grades are missing or below target",
+        "Code quality has unresolved findings",
+      ]),
+    );
+    expect(
+      reviewBlockers(brief, {
+        ...fast,
+        evidence: { ...fast.evidence, checks: [...fast.evidence.checks, inspected("C3")] },
+      }).join(),
+    ).toContain("C3 is an [owner] criterion");
+    expect(
+      reviewBlockers(brief, {
+        ...fast,
+        evidence: { ...fast.evidence, checks: [inspected("C1")] },
+      }).join(),
+    ).toContain("C2 has no result");
+    expect(
+      reviewBlockers(brief, {
+        ...fast,
+        evidence: { ...fast.evidence, revision: "stale" },
+      }).join(),
+    ).toContain("Missing or stale evidence");
+  });
+
+  it("tells a fast reviewer to review statically and keeps the standard prompt intact", () => {
+    const fastPrompt = evidencePrompt(brief, { ...round, fastMode: true }, "linux");
+    expect(fastPrompt).toContain(
+      "Fast mode: the owner opted this item into fast (expedited) review",
+    );
+    expect(fastPrompt).toContain("Do not run tests, builds, browsers or visual captures");
+    expect(fastPrompt).toContain("source reviewer, kind inspection");
+    expect(fastPrompt).toContain(`evidence.revision = ${reviewRevision(brief, round)}`);
+    expect(fastPrompt).toContain("C3 [awaiting owner attestation]");
+    expect(fastPrompt).not.toContain("C1 [requires execution]");
+
+    const standard = evidencePrompt(brief, round, "linux");
+    expect(standard).not.toContain("Fast mode");
+    expect(standard).toContain("C1 [requires execution]");
+    expect(standard).toContain("Independently verify every acceptance check");
+  });
+});

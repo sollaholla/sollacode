@@ -88,6 +88,7 @@ import {
 } from "../persistence/Services/VibeStore.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { resolveVibeDeployCommit, vibeReviewWorktreePath } from "./vibeGit.ts";
+import { VIBE_FAST_BUILDER_NOTE } from "./vibePrompts.ts";
 import {
   makeInitialReleaseRecord,
   VIBE_SCHEDULER_STALL_MS,
@@ -2976,6 +2977,7 @@ describe("Vibe repository selection", () => {
           [141, "VibeBoardSteering"],
           [142, "VibeItemSchedules"],
           [143, "VibeItemRoleModels"],
+          [144, "VibeFastMode"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -19812,4 +19814,211 @@ describe("automatic finished Vibe worktree lifecycle cleanup", () => {
       );
     },
   );
+});
+
+describe("fast (expedited) mode", () => {
+  it.effect("persists the board defaults, item overrides and per-directory fast deploys", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const initial = yield* boards.snapshot(projectId);
+      assert.deepStrictEqual(
+        [initial.board.fastMode, initial.board.fastRelease, initial.board.fastDeploy],
+        [false, false, false],
+      );
+      const saved = yield* boards.updateBoard({
+        projectId,
+        fastMode: true,
+        fastRelease: true,
+        fastDeploy: true,
+      });
+      assert.deepStrictEqual(
+        [saved.board.fastMode, saved.board.fastRelease, saved.board.fastDeploy],
+        [true, true, true],
+      );
+      const fast = yield* boards.snapshot(projectId);
+      assert.deepStrictEqual(
+        [fast.board.fastMode, fast.board.fastRelease, fast.board.fastDeploy],
+        [true, true, true],
+      );
+      assert.isTrue((yield* boards.releasePreview(projectId)).fastDeploy);
+
+      const inherits = yield* boards.createItem({ projectId, title: "Inherit", description: "" });
+      const standard = yield* boards.createItem({
+        projectId,
+        title: "Standard",
+        description: "",
+        fastMode: false,
+      });
+      assert.isNull((yield* getItem(inherits.itemId)).fastMode);
+      assert.isFalse((yield* getItem(standard.itemId)).fastMode);
+      yield* boards.updateItem({ itemId: standard.itemId, fastMode: null });
+      assert.isNull((yield* getItem(standard.itemId)).fastMode);
+
+      // Turning one setting off leaves the others alone.
+      yield* boards.updateBoard({ projectId, fastDeploy: false });
+      const mixed = yield* boards.snapshot(projectId);
+      assert.deepStrictEqual(
+        [mixed.board.fastMode, mixed.board.fastRelease, mixed.board.fastDeploy],
+        [true, true, false],
+      );
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("runs a fast item statically and keeps the round's mode when the item changes", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const created = yield* boards.createItem({
+        projectId,
+        title: "Rename the save button",
+        description: "## Acceptance\n- [execution] The save button reads Save draft",
+        fastMode: true,
+      });
+      yield* scheduler.drain; // claim + chat
+      yield* scheduler.drain; // first prompt
+      const item = yield* getItem(created.itemId);
+      assert.include(lastTurnStart(world).message.text, VIBE_FAST_BUILDER_NOTE);
+      assert.notInclude(lastTurnStart(world).message.text, "prove behavior with tests");
+
+      const review = yield* handInAndOpenReview(world, item.itemId);
+      assert.isTrue(review.fastMode);
+      const published = (yield* boards.snapshot(projectId)).reviews.find(
+        (entry) => entry.reviewId === review.reviewId,
+      );
+      assert.isTrue(published?.fastMode);
+      const reviewerPrompt = lastTurnStart(world).message.text;
+      assert.include(
+        reviewerPrompt,
+        "Fast mode: the owner opted this item into fast (expedited) review",
+      );
+      assert.notInclude(reviewerPrompt, "C1 [requires execution]");
+
+      // The owner switches the item back mid-review: this round keeps its fast gate.
+      yield* boards.updateItem({ itemId: item.itemId, fastMode: false });
+      const detail = yield* boards.itemDetail(item.itemId);
+      assert.isTrue(
+        detail.notes.some((note) =>
+          note.text.startsWith("Fast mode → standard; the current review keeps its mode"),
+        ),
+      );
+      yield* boards.submitReview({
+        threadId: review.reviewerThreadId,
+        grades: passingGrades,
+        summary: "Reviewed statically.",
+        evidence: yield* passingEvidence(review.reviewerThreadId),
+      });
+      // The fast gate takes a static inspection for an [execution] criterion.
+      const graded = Option.getOrThrow(yield* (yield* VibeStore).getReview(review.reviewId));
+      assert.deepStrictEqual(graded.grades, passingGrades);
+      assert.isTrue(graded.fastMode);
+      assert.isTrue(
+        (yield* boards.itemDetail(item.itemId)).notes.some((note) =>
+          note.text.includes("C1 · Inspection · reviewer · passed"),
+        ),
+      );
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("expedites the Release Agent audit and the Deploy Agent run", () => {
+    const world = newWorld();
+    const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-fast-release-"));
+    const repo = NodePath.join(scratch, "repo");
+    const git = (cwd: string, ...args: Array<string>) => {
+      const result = runGit(cwd, args);
+      if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+      return result.stdout.trim();
+    };
+    NodeFS.mkdirSync(repo);
+    git(repo, "init", "--initial-branch=main");
+    git(repo, "config", "user.name", "Test Author");
+    git(repo, "config", "user.email", "work@example.com");
+    git(repo, "config", "commit.gpgsign", "false");
+    NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "base\n");
+    git(repo, "add", "--all");
+    git(repo, "commit", "--message", "initial");
+    world.workspaceRoot = repo;
+
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      yield* boards.updateBoard({
+        projectId,
+        releaseApproval: "manual",
+        fastRelease: true,
+        deployMode: "auto",
+        deployPrompt: "Run the install script.",
+        fastDeploy: true,
+      });
+      const item = yield* startItem(world, "Ship a fast change");
+      assert.ok(item.worktreePath);
+      NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "base\nfast\n");
+      const review = yield* handInAndOpenReview(world, item.itemId);
+      // fastRelease and fastDeploy leave the item's build and review standard.
+      assert.isUndefined(review.fastMode);
+      yield* gradeAndSettle(world, review, passingGrades);
+
+      yield* boards.shipRelease({ projectId });
+      yield* scheduler.drain;
+      const auditing = yield* getItem(item.itemId);
+      assert.ok(auditing.releaseThreadId);
+      const releasePrompt = lastTurnStart(world).message.text;
+      assert.include(releasePrompt, "3. Fast release:");
+      assert.notInclude(releasePrompt, "Run targeted checks/tests if needed");
+
+      yield* boards.submitReleaseDecision({
+        threadId: auditing.releaseThreadId!,
+        verdict: "approve",
+        summary: "Clean merge.",
+        releaseVersion: "v1.0.1",
+      });
+      yield* scheduler.drain;
+      yield* scheduler.drain;
+      const deployment = (yield* boards.snapshot(projectId)).recentReleases[0];
+      assert.ok(deployment?.deployThreadId, "Deploy Agent launched");
+      const deployPrompt = lastTurnStart(world).message.text;
+      assert.strictEqual(lastTurnStart(world).threadId, deployment.deployThreadId);
+      assert.include(deployPrompt, "- Fast deploy:");
+      assert.include(deployPrompt, "Run the install script.");
+    }).pipe(
+      Effect.provide(makeLayer(world, { realGit: true })),
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true }))),
+    );
+  });
+
+  it.effect("keeps standard items on the standard gate when the board is fast", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      yield* boards.updateBoard({ projectId, fastMode: true });
+      const created = yield* boards.createItem({
+        projectId,
+        title: "Rename the save button",
+        description: "## Acceptance\n- [execution] The save button reads Save draft",
+        fastMode: false,
+      });
+      yield* scheduler.drain;
+      yield* scheduler.drain;
+      assert.notInclude(lastTurnStart(world).message.text, VIBE_FAST_BUILDER_NOTE);
+      const review = yield* handInAndOpenReview(world, created.itemId);
+      assert.isUndefined(review.fastMode);
+      assert.isUndefined(
+        (yield* boards.snapshot(projectId)).reviews.find(
+          (entry) => entry.reviewId === review.reviewId,
+        )?.fastMode,
+      );
+      assert.include(lastTurnStart(world).message.text, "C1 [requires execution]");
+      const refused = yield* boards
+        .submitReview({
+          threadId: review.reviewerThreadId,
+          grades: passingGrades,
+          summary: "Reviewed statically.",
+          evidence: yield* passingEvidence(review.reviewerThreadId),
+        })
+        .pipe(Effect.flip);
+      assert.include(refused.message, "C1 requires independent execution proof");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
 });

@@ -62,6 +62,7 @@ import {
   vibeItemReservesAgentCapacity,
   vibeReleaseDeployScopeKey,
   vibeReviewPasses,
+  resolveVibeFastMode,
 } from "./vibe.ts";
 
 const graded = (...grades: Array<"A+" | "A" | "A-" | "B+" | "B" | "F">) =>
@@ -1494,5 +1495,15 @@ describe("resolveVibeThreadRole board steering support", () => {
       label: "Steering chat",
       shortLabel: "Steer",
     });
+  });
+});
+
+describe("resolveVibeFastMode", () => {
+  it("uses the item override, else the board default, else standard", () => {
+    expect(resolveVibeFastMode({ fastMode: true }, { fastMode: false })).toBe(true);
+    expect(resolveVibeFastMode({ fastMode: false }, { fastMode: true })).toBe(false);
+    expect(resolveVibeFastMode({ fastMode: null }, { fastMode: true })).toBe(true);
+    expect(resolveVibeFastMode({}, { fastMode: false })).toBe(false);
+    expect(resolveVibeFastMode({}, null)).toBe(false);
   });
 });

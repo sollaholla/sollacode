@@ -142,6 +142,8 @@ const BoardDbRow = Schema.Struct({
   deployModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
   autoDequeue: Schema.Number,
   reuseChats: Schema.Number,
+  fastMode: Schema.Number,
+  fastRelease: Schema.Number,
   keepWorktreeDefault: Schema.NullOr(Schema.Number),
   tagStyles: Schema.fromJsonString(VibeTagStylesMap),
   allowedTags: Schema.NullOr(Schema.fromJsonString(Schema.Array(VibeTag))),
@@ -165,6 +167,10 @@ const toBoard = (row: BoardDbRow): VibeStoredBoard => ({
   deployPrompt: nonEmptyOrNull(row.deployPrompt),
   autoDequeue: row.autoDequeue !== 0,
   reuseChats: row.reuseChats !== 0,
+  fastMode: row.fastMode !== 0,
+  fastRelease: row.fastRelease !== 0,
+  // Fast deploys belong to the per-directory deploy settings, like the drain.
+  fastDeploy: false,
   keepWorktreeDefault: row.keepWorktreeDefault == null ? null : row.keepWorktreeDefault !== 0,
   steeringThreadId: row.steeringThreadId,
   steeringStartedAt: row.steeringStartedAt,
@@ -326,6 +332,7 @@ const ItemDbRow = Schema.Struct({
   builderModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
   advisorModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
   reviewerModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
+  fastMode: Schema.NullOr(Schema.Number),
   schedule: Schema.NullOr(Schema.fromJsonString(VibeItemSchedule)),
   schedulePaused: Schema.Number,
   nextRunAt: Schema.NullOr(IsoDateTime),
@@ -353,6 +360,7 @@ const ReviewDbRow = Schema.Struct({
   reviewerThreadId: ThreadId,
   status: VibeReviewStatus,
   targetGrade: VibeGrade,
+  fastMode: Schema.Number,
   evidence: Schema.NullOr(Schema.fromJsonString(VibeReviewEvidence)),
   grades: Schema.fromJsonString(Schema.Array(VibeDisciplineGrade)),
   summary: NullableString,
@@ -417,6 +425,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     builderModelSelection: row.builderModelSelection,
     advisorModelSelection: row.advisorModelSelection,
     reviewerModelSelection: row.reviewerModelSelection,
+    fastMode: row.fastMode === null ? null : row.fastMode !== 0,
     schedule: row.schedule,
     nextRunAt: row.nextRunAt,
     lastTriggeredAt: row.lastTriggeredAt,
@@ -448,8 +457,10 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
   };
 };
 
-const toReviewRecord = (row: ReviewDbRow): VibeReviewRecord => ({
+const toReviewRecord = ({ fastMode, ...row }: ReviewDbRow): VibeReviewRecord => ({
   ...row,
+  // Standard rounds omit the key so their payloads stay unchanged.
+  ...(fastMode !== 0 ? { fastMode: true } : {}),
   reviewedCommit: nonEmptyOrNull(row.reviewedCommit) as VibeReviewRecord["reviewedCommit"],
 });
 
@@ -518,6 +529,7 @@ const ITEM_COLUMNS = `
   builder_model_selection_json AS "builderModelSelection",
   advisor_model_selection_json AS "advisorModelSelection",
   reviewer_model_selection_json AS "reviewerModelSelection",
+  fast_mode AS "fastMode",
   schedule_json AS "schedule",
   schedule_paused AS "schedulePaused",
   next_run_at AS "nextRunAt",
@@ -536,6 +548,7 @@ const REVIEW_COLUMNS = `
   reviewer_thread_id AS "reviewerThreadId",
   status,
   target_grade AS "targetGrade",
+  fast_mode AS "fastMode",
   evidence_json AS evidence,
   grades_json AS "grades",
   summary,
@@ -572,6 +585,8 @@ const BOARD_COLUMNS = `
   deploy_model_selection_json AS "deployModelSelection",
   auto_dequeue AS "autoDequeue",
   reuse_chats AS "reuseChats",
+  fast_mode AS "fastMode",
+  fast_release AS "fastRelease",
   keep_worktree_default AS "keepWorktreeDefault",
   tag_styles_json AS "tagStyles",
   allowed_tags_json AS "allowedTags",
@@ -739,7 +754,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         model_selection_json, advisor_model_selection_json, reviewer_model_selection_json,
         release_model_selection_json, release_approval, target_branch, auto_release_review,
         deploy_queue_policy, auto_deploy_settle_minutes, deploy_mode, deploy_workflow_files_json, deploy_prompt, deploy_model_selection_json,
-        auto_dequeue, reuse_chats, tag_styles_json, allowed_tags_json, host_resources_json, created_at, updated_at
+        auto_dequeue, reuse_chats, fast_mode, fast_release, tag_styles_json, allowed_tags_json, host_resources_json,
+        created_at, updated_at
       ) VALUES (
         ${board.gitRepoPath ?? null}, ${board.projectId}, ${board.status}, ${board.maxConcurrentAgents}, ${board.targetGrade},
         ${board.maxReviewRounds}, ${encodeModel(board.modelSelection)},
@@ -750,7 +766,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         ${board.deployQueuePolicy ?? "every"}, ${board.autoDeploySettleMinutes ?? 0}, ${board.deployMode ?? "manual"}, ${JSON.stringify(board.deployWorkflowFiles ?? [])},
         ${board.deployPrompt ?? null}, ${encodeModel(board.deployModelSelection ?? null)},
         ${board.autoDequeue === false ? 0 : 1},
-        ${board.reuseChats === false ? 0 : 1}, ${JSON.stringify(board.tagStyles ?? {})},
+        ${board.reuseChats === false ? 0 : 1}, ${board.fastMode ? 1 : 0}, ${board.fastRelease ? 1 : 0},
+        ${JSON.stringify(board.tagStyles ?? {})},
         ${board.allowedTags == null ? null : JSON.stringify(board.allowedTags)},
         ${JSON.stringify(board.hostResources ?? [])},
         ${board.createdAt}, ${board.updatedAt}
@@ -781,6 +798,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         deploy_model_selection_json = ${encodeModel(board.deployModelSelection ?? null)},
         auto_dequeue = ${board.autoDequeue === false ? 0 : 1},
         reuse_chats = ${board.reuseChats === false ? 0 : 1},
+        fast_mode = ${board.fastMode ? 1 : 0},
+        fast_release = ${board.fastRelease ? 1 : 0},
         keep_worktree_default = ${board.keepWorktreeDefault == null ? null : Number(board.keepWorktreeDefault)},
         tag_styles_json = ${JSON.stringify(board.tagStyles ?? {})},
         allowed_tags_json = ${board.allowedTags == null ? null : JSON.stringify(board.allowedTags)},
@@ -1361,6 +1380,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         builderModelSelectionJson: encodeModel(item.builderModelSelection ?? null),
         advisorModelSelectionJson: encodeModel(item.advisorModelSelection ?? null),
         reviewerModelSelectionJson: encodeModel(item.reviewerModelSelection ?? null),
+        fastMode: item.fastMode == null ? null : item.fastMode ? 1 : 0,
         scheduleJson: item.schedule ? JSON.stringify(item.schedule) : null,
         schedulePaused: item.schedule != null && item.schedule.enabled === false ? 1 : 0,
         nextRunAt: item.nextRunAt ?? null,
@@ -1386,7 +1406,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             release_prompt_attempts, release_workspace_fingerprint, release_nudged_at,
             release_conflict_files_json, item_type, priority, tags_json, attachments_json,
             builder_model_selection_json, advisor_model_selection_json, reviewer_model_selection_json,
-            schedule_json, schedule_paused, next_run_at, last_triggered_at, schedule_run_count,
+            fast_mode, schedule_json, schedule_paused, next_run_at, last_triggered_at, schedule_run_count,
             created_at, updated_at, started_at, completed_at
           ) VALUES (
             ${item.keepWorktree ? 1 : 0},             ${item.repositoryRoot ?? null}, ${item.releaseTargetBranch ?? null},
@@ -1409,7 +1429,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             ${values.releaseConflictFilesJson},
             ${values.itemType}, ${values.priority}, ${values.tagsJson}, ${values.attachmentsJson},
             ${values.builderModelSelectionJson}, ${values.advisorModelSelectionJson}, ${values.reviewerModelSelectionJson},
-            ${values.scheduleJson}, ${values.schedulePaused}, ${values.nextRunAt}, ${values.lastTriggeredAt}, ${values.scheduleRunCount},
+            ${values.fastMode}, ${values.scheduleJson}, ${values.schedulePaused}, ${values.nextRunAt}, ${values.lastTriggeredAt}, ${values.scheduleRunCount},
             ${item.createdAt}, ${values.updatedAt}, ${values.startedAt}, ${values.completedAt}
           )
         `
@@ -1471,6 +1491,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             builder_model_selection_json = ${values.builderModelSelectionJson},
             advisor_model_selection_json = ${values.advisorModelSelectionJson},
             reviewer_model_selection_json = ${values.reviewerModelSelectionJson},
+            fast_mode = ${values.fastMode},
             schedule_json = ${values.scheduleJson},
             schedule_paused = ${values.schedulePaused},
             next_run_at = ${values.nextRunAt},
@@ -1637,6 +1658,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         reviews.reviewer_thread_id AS "reviewerThreadId",
         reviews.status,
         reviews.target_grade AS "targetGrade",
+        reviews.fast_mode AS "fastMode",
         reviews.evidence_json AS evidence,
         reviews.grades_json AS grades,
         reviews.summary,
@@ -1671,12 +1693,13 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       return mode === "insert"
         ? sql`
           INSERT INTO vibe_reviews (
-            review_id, item_id, round, reviewer_thread_id, status, target_grade, grades_json, evidence_json,
+            review_id, item_id, round, reviewer_thread_id, status, target_grade, fast_mode, grades_json, evidence_json,
             summary, reviewed_commit, workspace_fingerprint, prompt_message_id, prompt_dispatched_at,
             prompt_attempts, nudged_at, created_at, completed_at
           ) VALUES (
             ${review.reviewId}, ${review.itemId}, ${review.round}, ${review.reviewerThreadId},
-            ${review.status}, ${review.targetGrade}, ${grades}, ${evidence}, ${review.summary},
+            ${review.status}, ${review.targetGrade}, ${review.fastMode ? 1 : 0}, ${grades}, ${evidence},
+            ${review.summary},
             ${review.reviewedCommit ?? null},
             ${review.workspaceFingerprint}, ${review.promptMessageId}, ${review.promptDispatchedAt},
             ${review.promptAttempts}, ${review.nudgedAt}, ${review.createdAt}, ${review.completedAt}

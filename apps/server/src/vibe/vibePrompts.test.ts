@@ -18,6 +18,9 @@ import {
   vibeReviewerFollowUpPrompt,
   vibeReviewerPrompt,
   vibeReviewerNudgePrompt,
+  VIBE_FAST_BUILDER_NOTE,
+  vibeWorkerMergeConflictPrompt,
+  vibeWorkerReleaseKickbackPrompt,
   vibeWorkerResumePrompt,
   vibeWorkerRevisionPrompt,
   withVibeWorkerQuestionGuidance,
@@ -533,5 +536,124 @@ describe("queued steering notes prompt helpers", () => {
     const advisorPrompt = vibeAdvisorStartPrompt(sampleItem, note);
     expect(advisorPrompt).toContain("Steering instructions from the owner:");
     expect(advisorPrompt).toContain("- Prefer inline form over modal");
+  });
+});
+
+describe("fast (expedited) prompts", () => {
+  const fastItem: VibeItemBrief = { ...sampleItem, fast: true };
+  const grades = [
+    { discipline: "Code quality", grade: "B" as const, findings: "[Major] Dead code" },
+  ];
+  const releaseInput = {
+    targetBranch: "main",
+    conflictFiles: [],
+    diffStat: "1 file changed",
+    priorReviews: [],
+  };
+  const deployInput = {
+    projectTitle: "Acme",
+    workspaceRoot: "/Users/me/acme",
+    releaseId: "rel-1",
+    releaseVersion: null,
+    targetBranch: "main",
+    itemTitles: ["Rename a label"],
+    landedCommits: ["abcdef1234567890"],
+    workflowFiles: [".agents/workflows/local-install.md"],
+    customPrompt: null,
+  };
+
+  it("leaves every standard prompt unchanged", () => {
+    const standard = [
+      vibeWorkerStartPrompt(sampleItem),
+      vibeWorkerRevisionPrompt({ item: sampleItem, grades, summary: null }),
+      vibeWorkerResumePrompt({ item: sampleItem, note: null, openFindings: [] }),
+      vibeWorkerMergeConflictPrompt({ item: sampleItem, files: ["a.ts"] }),
+      vibeAdvisorStartPrompt(sampleItem),
+      vibeReviewerPrompt({ item: sampleItem, workerSummary: null }),
+      vibeReleaseAgentPrompt({ item: sampleItem, ...releaseInput }),
+      vibeDeployAgentPrompt(deployInput),
+    ];
+    for (const prompt of standard)
+      expect(prompt).not.toMatch(/fast mode|fast \(expedited\)|Fast (release|deploy)/i);
+    expect(standard[0]).toContain(
+      "Visually verify everything that can be visually verified, and prove behavior with tests.",
+    );
+    expect(standard[0]).toContain("- Run targeted tests, typecheck, and lint on touched files");
+    expect(standard[0]).toContain("When the item is fully done and verified");
+  });
+
+  it("tells the Builder to deliver one-shot work without test runs or visual checks", () => {
+    const start = vibeWorkerStartPrompt(fastItem);
+    expect(start).toContain(VIBE_FAST_BUILDER_NOTE);
+    expect(start).not.toContain("prove behavior with tests");
+    expect(start).not.toContain("- Run targeted tests");
+    expect(start).not.toContain("When the item is fully done and verified");
+    expect(start).toContain("what you checked statically");
+    expect(start).toContain("Inspect your own `git diff main..HEAD`");
+
+    for (const prompt of [
+      vibeWorkerRevisionPrompt({ item: fastItem, grades, summary: null }),
+      vibeWorkerResumePrompt({ item: fastItem, note: null, openFindings: [] }),
+    ]) {
+      expect(prompt).toContain(VIBE_FAST_BUILDER_NOTE);
+      expect(prompt).not.toContain("prove it with a screenshot or a test");
+    }
+    expect(vibeWorkerMergeConflictPrompt({ item: fastItem, files: ["a.ts"] })).not.toContain(
+      "run the tests",
+    );
+    expect(
+      vibeWorkerReleaseKickbackPrompt({
+        item: fastItem,
+        targetBranch: "main",
+        summary: "Fix the import.",
+        issues: null,
+        conflictFiles: [],
+        blocker: false,
+      }),
+    ).toContain("fast mode: skip test runs");
+    expect(vibeAdvisorStartPrompt(fastItem)).toContain("the Builder will not run tests");
+  });
+
+  it("asks the Reviewer for a static review that still grades every discipline", () => {
+    const first = vibeReviewerPrompt({
+      item: fastItem,
+      workerSummary: null,
+      reviewWorktreePath: "/tmp/review",
+      reviewedCommit: "abcdef1234567890",
+    });
+    expect(first).toContain("do not run tests, builds, browsers or visual checks");
+    expect(first).toContain(
+      "Grade code quality and every other discipline exactly as in a standard review",
+    );
+    expect(first).not.toContain("Independently run the project's tests");
+    expect(first).not.toContain("build, run tests");
+
+    const followUp = vibeReviewerFollowUpPrompt({
+      item: fastItem,
+      round: 2,
+      workerSummary: null,
+      reviewWorktreePath: "/tmp/review",
+    });
+    expect(followUp).toContain("re-inspect the code statically instead");
+    expect(followUp).toContain("Inspect the code there");
+  });
+
+  it("expedites the release audit and the deploy without relaxing their guards", () => {
+    const release = vibeReleaseAgentPrompt({ item: sampleItem, ...releaseInput, fast: true });
+    expect(release).toContain("3. Fast release:");
+    expect(release).not.toContain("Run targeted checks/tests if needed");
+    expect(release).toContain(
+      "Conflicts, regressions and unresolved review findings still block approval.",
+    );
+
+    const deploy = vibeDeployAgentPrompt({
+      ...deployInput,
+      deployedCommit: "abcdef1234567890",
+      fast: true,
+    });
+    expect(deploy).toContain("- Fast deploy:");
+    expect(deploy).toContain("Deploy only the pinned commit abcdef1234567890");
+    expect(deploy).toContain("confirm the deploy steps you ran succeeded");
+    expect(deploy).toContain("`vibe_submit_deploy_result` exactly once");
   });
 });

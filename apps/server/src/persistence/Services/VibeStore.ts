@@ -131,6 +131,7 @@ export const VibeWorkspaceSettings = Schema.Struct({
   deployWorkflowFiles: VibeBoard.fields.deployWorkflowFiles,
   deployPrompt: VibeBoard.fields.deployPrompt,
   deployModelSelection: VibeBoard.fields.deployModelSelection,
+  fastDeploy: VibeBoard.fields.fastDeploy,
 });
 export type VibeWorkspaceSettings = typeof VibeWorkspaceSettings.Type;
 export type VibeStoredBoard = VibeBoard & {
@@ -165,6 +166,8 @@ export const VibeDeployExecution = Schema.Struct({
   workflowFiles: Schema.Array(VibeDeployWorkflowFile),
   customPrompt: Schema.NullOr(Schema.String),
   modelSelection: ModelSelection,
+  /** Snapshot of the directory's fast-deploy setting when the deploy was approved. */
+  fastDeploy: Schema.optionalKey(Schema.Boolean),
 });
 export type VibeDeployExecution = typeof VibeDeployExecution.Type;
 

@@ -26,7 +26,7 @@ export const evidenceBytes = (evidence: VibeReviewEvidence) =>
 type Brief = Pick<VibeItem, "title" | "description"> & { readonly projectId?: string };
 type Round = Pick<
   VibeReviewRecord,
-  "reviewId" | "reviewedCommit" | "workspaceFingerprint" | "targetGrade"
+  "reviewId" | "reviewedCommit" | "workspaceFingerprint" | "targetGrade" | "fastMode"
 >;
 type Submission = Round & Pick<VibeReview, "grades" | "evidence">;
 
@@ -354,6 +354,7 @@ export function evidencePrompt(
   review: Round,
   hostPlatform: string = HostProcessPlatform.defaultValue(),
 ) {
+  if (review.fastMode === true) return fastEvidencePrompt(item, review);
   const hostLabel = PLATFORM_LABELS[hostPlatform] ?? hostPlatform;
   return [
     REVIEWER_POLICY,
@@ -375,6 +376,25 @@ export function evidencePrompt(
     "Missing, stale, failed, skipped or unavailable verification blocks approval. Submit a below-target grade with exact retest instructions if blocked. Never claim a check you could not perform.",
     `When a criterion's only gap is proof that could not be produced here, mark its check unavailable and write the finding as \`${VERIFICATION_ONLY_TAG} C<n>: …\` followed by retest steps. Anything wrong in the work itself, including bugs in runner, CI or receipt code, stays a plain [Blocker] or [Major].`,
     `Unavailable-environment waiver (last resort): if all code checks pass at or above target grade with zero code defects, zero failed checks, and every locally runnable check green, and a criterion genuinely requires an OS, physical device/hardware, or external environment unavailable from this host (${hostLabel}) with no reachable SSH host, runner, or attested CI, you may waive only that criterion with source reviewer, kind inspection, status waived (explaining in steps and result why execution is unavailable and citing the local verification results in artifact) and pass the review instead of blocking.`,
+  ].join("\n");
+}
+
+/**
+ * Evidence instructions for a round started in fast (expedited) mode. The
+ * Reviewer judges the change statically: it still grades every discipline and
+ * accounts for every criterion, but runs no tests, builds or visual captures.
+ */
+function fastEvidencePrompt(item: Brief, review: Round) {
+  return [
+    REVIEWER_POLICY,
+    "Fast mode: the owner opted this item into fast (expedited) review. This overrides the instruction above to run tests, builds or other checks. Do not run tests, builds, browsers or visual captures, and do not ask for them. Review the change statically: read the diff and the surrounding code, trace the affected code paths, and judge whether each criterion is met.",
+    "Grade every discipline as you would in a standard review: correctness, security, architecture, performance, accessibility, UX and code quality all count. Give concrete feedback on what you think is best. Do not fail the work for missing test runs or screenshots; grade the tests the change adds or should add by reading them.",
+    `Submit evidence.revision = ${reviewRevision(item, review)} and one evidence.checks entry per ID below. Use criterion (the listed ID, e.g. C1), source reviewer, kind inspection, status passed when the code statically satisfies the criterion or failed when it does not, steps (what you inspected), result (what you concluded) and artifact (the file:line references you relied on).`,
+    "Execution markers are relaxed in fast mode: static inspection satisfies a criterion marked [requires execution]. Never claim a test, build or check passed that you did not run.",
+    ...ownerPromptLines(item),
+    ...reviewCriteria(item).map(({ id, text, required }) =>
+      required === "owner" ? `${id} [awaiting owner attestation] ${text}` : `${id} ${text}`,
+    ),
   ].join("\n");
 }
 
@@ -432,7 +452,12 @@ export function reviewBlockers(
       `Missing or stale evidence for ${criteria.map((c) => c.id).join(", ")} at ${reviewRevision(item, review)}`,
     ];
   }
-  const issues: string[] = [...runner.blockers, ...ownerCriterionCitations(item, evidence)];
+  // Fast rounds are reviewed statically, so required runner commands do not gate them.
+  const fast = review.fastMode === true;
+  const issues: string[] = [
+    ...(fast ? [] : runner.blockers),
+    ...ownerCriterionCitations(item, evidence),
+  ];
   if (!vibeReviewPasses(review.grades, review.targetGrade))
     issues.push("Discipline grades are missing or below target");
   // The owner attests [owner] criteria from the item. They take no check here;
@@ -512,7 +537,7 @@ export function reviewBlockers(
         continue;
       }
       if (check.kind !== "execution") block("requires kind execution for attested CI");
-    } else if (criterion.required === "execution") {
+    } else if (criterion.required === "execution" && !fast) {
       if (check.source !== "reviewer" || check.kind !== "execution") {
         issues.push(
           `${criterion.id} requires independent execution proof (inspection alone is insufficient)`,

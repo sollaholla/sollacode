@@ -538,7 +538,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       const allowedTags = resolveVibeAllowedTags(board.board.allowedTags);
       return {
         action: input.action,
-        detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval}, allowedTags=[${allowedTags.join(", ")}]).`,
+        detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval}, fastMode=${board.board.fastMode ? "on" : "off"}, fastRelease=${board.board.fastRelease ? "on" : "off"}, fastDeploy=${board.board.fastDeploy ? "on" : "off"}, allowedTags=[${allowedTags.join(", ")}]).`,
         board,
       };
     }
@@ -607,6 +607,14 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           detail: "title is required for create_item.",
         });
       }
+      if (input.fastMode != null && isVibeWorkerThreadId(threadId)) {
+        // Fast mode lowers the verification bar, so only the owner's chats may choose it.
+        return yield* new VibeToolError({
+          threadId,
+          detail:
+            "Vibe worker chats cannot set fastMode. File the follow-up without it; the owner decides whether an item runs in fast mode.",
+        });
+      }
       let builderModelSelection: ModelSelection | null | undefined;
       let advisorModelSelection: ModelSelection | null | undefined;
       let reviewerModelSelection: ModelSelection | null | undefined;
@@ -660,6 +668,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ...(builderModelSelection !== undefined ? { builderModelSelection } : {}),
             ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
             ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
+            ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
             ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
           },
           { enforceAllowedTags: true, intakeThreadId: threadId },
@@ -737,6 +746,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ...(builderModelSelection !== undefined ? { builderModelSelection } : {}),
             ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
             ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
+            ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
             ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
           },
           { enforceAllowedTags: true },
@@ -1025,6 +1035,9 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           ...(input.deployPrompt !== undefined ? { deployPrompt: input.deployPrompt } : {}),
           ...(input.autoDequeue != null ? { autoDequeue: input.autoDequeue } : {}),
           ...(input.reuseChats != null ? { reuseChats: input.reuseChats } : {}),
+          ...(input.fastMode != null ? { fastMode: input.fastMode } : {}),
+          ...(input.fastRelease != null ? { fastRelease: input.fastRelease } : {}),
+          ...(input.fastDeploy != null ? { fastDeploy: input.fastDeploy } : {}),
           ...(input.allowedTags !== undefined ? { allowedTags: input.allowedTags } : {}),
           ...(input.hostResources !== undefined
             ? { hostResources: input.hostResources ?? [] }
@@ -1039,7 +1052,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       const allowedTags = resolveVibeAllowedTags(board.board.allowedTags);
       return {
         action: input.action,
-        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, releaseApproval=${board.board.releaseApproval}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}, deployQueuePolicy=${board.board.deployQueuePolicy}, autoDeploySettleMinutes=${board.board.autoDeploySettleMinutes}, preInstallDrainMinutes=${board.board.preInstallDrainMinutes}, allowedTags=[${allowedTags.join(", ")}]).`,
+        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, fastMode=${board.board.fastMode ? "on" : "off"}, fastRelease=${board.board.fastRelease ? "on" : "off"}, fastDeploy=${board.board.fastDeploy ? "on" : "off"}, releaseApproval=${board.board.releaseApproval}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}, deployQueuePolicy=${board.board.deployQueuePolicy}, autoDeploySettleMinutes=${board.board.autoDeploySettleMinutes}, preInstallDrainMinutes=${board.board.preInstallDrainMinutes}, allowedTags=[${allowedTags.join(", ")}]).`,
         board,
       };
     }

@@ -407,6 +407,10 @@
       "types": "./src/state/vibeBoardStatus.ts",
       "default": "./src/state/vibeBoardStatus.ts"
     },
+    "./state/vibe-fast-mode": {
+      "types": "./src/state/vibeFastMode.ts",
+      "default": "./src/state/vibeFastMode.ts"
+    },
     "./state/vibe-item-models": {
       "types": "./src/state/vibeItemModels.ts",
       "default": "./src/state/vibeItemModels.ts"

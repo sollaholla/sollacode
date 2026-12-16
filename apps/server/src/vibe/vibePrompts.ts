@@ -39,7 +39,16 @@ export interface VibeItemBrief {
   readonly targetGrade: VibeGrade;
   readonly workspace: VibeWorkspaceBrief;
   readonly hostResources?: ReadonlyArray<VibeHostResourceConfig>;
+  /** Fast (expedited) build and review: no test runs or visual checks, static review. */
+  readonly fast?: boolean;
 }
+
+/** Tells a fast-mode Builder what fast mode changes, in every prompt it receives. */
+export const VIBE_FAST_BUILDER_NOTE =
+  "Fast mode: the owner opted this item into fast (expedited) delivery. Deliver a clean, direct one-shot implementation. Do not run unit tests, test suites, browsers, simulators or visual verification, and do not start dev servers for checking. Quick typecheck or lint runs on touched files are fine. The reviewer grades the change statically against the same standards, so keep it correct, minimal and well structured.";
+
+const fastBuilderLines = (item: VibeItemBrief): ReadonlyArray<string> =>
+  item.fast ? [VIBE_FAST_BUILDER_NOTE, ""] : [];
 
 const TOOLS_FOR_WORKER = [
   builderStorageGuidance,
@@ -48,6 +57,16 @@ const TOOLS_FOR_WORKER = [
   "When the item is fully done and verified, call `vibe_submit_work` once with a summary of what you changed and how you verified it, then end with AGENT_STOP on its own line. An independent reviewer then grades the work.",
   "If only the owner can decide (accept, pause, grant access), ask with your question tool and wait, without calling `vibe_submit_work`. Only the owner answers it: after two minutes the board lists the item under Needs you with your question, and their answer resumes this chat.",
 ];
+
+const FAST_SUBMIT_LINE =
+  "When the item is done, call `vibe_submit_work` once with a summary of what you changed and what you checked statically, then end with AGENT_STOP on its own line. An independent reviewer then grades the work.";
+
+const toolsForWorker = (item: VibeItemBrief): ReadonlyArray<string> =>
+  item.fast
+    ? TOOLS_FOR_WORKER.map((line) =>
+        line.startsWith("When the item is fully done") ? FAST_SUBMIT_LINE : line,
+      )
+    : TOOLS_FOR_WORKER;
 
 const hostResourceLines = (
   resources: ReadonlyArray<VibeHostResourceConfig> | undefined,
@@ -162,26 +181,42 @@ export function vibeWorkerStartPrompt(
     "",
     ...advisorGuidanceBlock(advisorGuidance),
     `Finish the item to the highest standard. An independent expert reviewer grades it and it only counts as done at grade ${item.targetGrade} or better in every discipline the work touches.`,
-    "Visually verify everything that can be visually verified, and prove behavior with tests.",
+    ...(item.fast
+      ? [VIBE_FAST_BUILDER_NOTE]
+      : [
+          "Visually verify everything that can be visually verified, and prove behavior with tests.",
+        ]),
     "For UI work: keep compact buttons, chips, pills, badges, and inline controls visually proportional on mobile and desktop—never inflate visible surfaces to 44px (`min-h-11`/`h-11`/`min-w-11`/`size-11`) to satisfy touch-target heuristics; use non-bloating hit-area techniques when needed.",
     "",
     "Pre-submit self-audit (complete before calling `vibe_submit_work`):",
     "- Confirm every acceptance criterion and obvious edge case (empty/null states, error paths, concurrency/locks, and cross-surface parity across contracts/server/web/mobile/docs where applicable).",
-    item.workspace.kind === "worktree" && item.workspace.baseBranch
-      ? `- Run targeted tests, typecheck, and lint on touched files and confirm all pass cleanly; never submit an unverified fix. If every acceptance criterion is already satisfied on \`${item.workspace.baseBranch}\` with no changes needed, verify that with targeted checks and call \`vibe_submit_work\` explaining the existing commits/files instead of inventing churn edits — Solla will review and close it cleanly without triggering a deploy.`
-      : "- Run targeted tests, typecheck, and lint on touched files and confirm all pass cleanly; never submit an unverified fix. If every acceptance criterion is already satisfied with no changes needed, verify that with targeted checks and call `vibe_submit_work` explaining what already satisfies it instead of inventing churn edits.",
-    "- For UI changes, check light/dark appearance, narrow mobile and desktop widths, and keyboard/screen-reader semantics.",
+    ...(item.fast ? fastSelfAuditLines(item) : standardSelfAuditLines(item)),
     "- Stop any dev servers or background watchers you started, and delete stray untracked temporary files, scratch scripts, or screenshots before calling `vibe_submit_work`.",
     item.workspace.kind === "worktree" && item.workspace.baseBranch
       ? `- Inspect your own \`git diff ${item.workspace.baseBranch}..HEAD\` critically once for regressions or missed cleanup before handing in.`
       : "- Inspect your own diff critically once for regressions or missed cleanup before handing in.",
     "",
-    ...TOOLS_FOR_WORKER,
+    ...toolsForWorker(item),
     ...hostResourceLines(item.hostResources),
     "",
     "Work autonomously until the item is complete.",
   ].join("\n");
 }
+
+const standardSelfAuditLines = (item: VibeItemBrief): ReadonlyArray<string> => [
+  item.workspace.kind === "worktree" && item.workspace.baseBranch
+    ? `- Run targeted tests, typecheck, and lint on touched files and confirm all pass cleanly; never submit an unverified fix. If every acceptance criterion is already satisfied on \`${item.workspace.baseBranch}\` with no changes needed, verify that with targeted checks and call \`vibe_submit_work\` explaining the existing commits/files instead of inventing churn edits — Solla will review and close it cleanly without triggering a deploy.`
+    : "- Run targeted tests, typecheck, and lint on touched files and confirm all pass cleanly; never submit an unverified fix. If every acceptance criterion is already satisfied with no changes needed, verify that with targeted checks and call `vibe_submit_work` explaining what already satisfies it instead of inventing churn edits.",
+  "- For UI changes, check light/dark appearance, narrow mobile and desktop widths, and keyboard/screen-reader semantics.",
+];
+
+const fastSelfAuditLines = (item: VibeItemBrief): ReadonlyArray<string> => [
+  "- Do not run tests or visual checks. Re-read your change against each criterion instead, and run a quick typecheck or lint on touched files when that is cheap.",
+  item.workspace.kind === "worktree" && item.workspace.baseBranch
+    ? `- If every acceptance criterion is already satisfied on \`${item.workspace.baseBranch}\` with no changes needed, call \`vibe_submit_work\` explaining the existing commits/files instead of inventing churn edits — Solla will review and close it cleanly without triggering a deploy.`
+    : "- If every acceptance criterion is already satisfied with no changes needed, call `vibe_submit_work` explaining what already satisfies it instead of inventing churn edits.",
+  "- For UI changes, reason through light/dark appearance, narrow mobile and desktop widths, and keyboard/screen-reader semantics in the code.",
+];
 
 const findingsBlock = (grades: ReadonlyArray<VibeDisciplineGrade>): ReadonlyArray<string> =>
   grades.flatMap((entry) => [
@@ -216,9 +251,12 @@ export function vibeWorkerRevisionPrompt(input: {
         ]
       : []),
     ...advisorGuidanceBlock(input.advisorGuidance),
-    "Where you believe a finding is wrong, prove it with a screenshot or a test rather than arguing it.",
+    ...fastBuilderLines(input.item),
+    input.item.fast
+      ? "Where you believe a finding is wrong, show why with exact file:line references rather than arguing it."
+      : "Where you believe a finding is wrong, prove it with a screenshot or a test rather than arguing it.",
     "",
-    ...TOOLS_FOR_WORKER,
+    ...toolsForWorker(input.item),
     ...hostResourceLines(input.item.hostResources),
   ].join("\n");
 }
@@ -235,9 +273,11 @@ export function vibeWorkerMergeConflictPrompt(input: {
     ...input.files.slice(0, 50).map((file) => `- ${file}`),
     ...(input.files.length > 50 ? [`- …and ${input.files.length - 50} more`] : []),
     "",
-    `Merge \`${base}\` into your branch in your worktree, resolve every conflict so both sides' intent survives, run the tests, and commit. The item is reviewed again afterwards.`,
+    input.item.fast
+      ? `Merge \`${base}\` into your branch in your worktree, resolve every conflict so both sides' intent survives, and commit. Fast mode: skip test runs. The item is reviewed again afterwards.`
+      : `Merge \`${base}\` into your branch in your worktree, resolve every conflict so both sides' intent survives, run the tests, and commit. The item is reviewed again afterwards.`,
     "",
-    ...TOOLS_FOR_WORKER,
+    ...toolsForWorker(input.item),
   ].join("\n");
 }
 
@@ -264,7 +304,8 @@ export function vibeWorkerResumePrompt(input: {
         ]
       : [""]),
     ...advisorGuidanceBlock(input.advisorGuidance),
-    ...TOOLS_FOR_WORKER,
+    ...fastBuilderLines(input.item),
+    ...toolsForWorker(input.item),
     ...hostResourceLines(input.item.hostResources),
   ].join("\n");
 }
@@ -283,7 +324,9 @@ export function vibeAdvisorStartPrompt(item: VibeItemBrief, steeringNote?: strin
     "Focus on:",
     "- Exact files, types, and entry points to update.",
     "- Architectural fit, invariants, and edge cases the Builder could easily miss.",
-    "- What tests and visual/runtime checks will prove the work is complete.",
+    item.fast
+      ? "- Fast mode: the Builder will not run tests or visual checks, so name what to re-read to confirm the work is complete."
+      : "- What tests and visual/runtime checks will prove the work is complete.",
     "",
     "Read only. Do not edit, create, delete, or commit any files.",
     "Write your guidance directly in your final message, then end with AGENT_STOP on its own line.",
@@ -338,7 +381,7 @@ export function vibeReviewerPrompt(input: {
   readonly reviewedCommit?: string | null;
 }): string {
   const reviewCheckoutLine = input.reviewWorktreePath
-    ? `Your disposable review worktree is ${input.reviewWorktreePath}${input.reviewedCommit ? ` (detached at commit \`${input.reviewedCommit.slice(0, 12)}\`)` : ""}. It is deleted automatically when this review completes, so you may freely build, run tests, write temporary files, or run any commands inside it. Compare it with \`${input.item.workspace.baseBranch ?? "main"}\` to see what changed. Never modify the Builder's worktree (${input.item.workspace.directory}) or the main checkout — modifying the Builder's worktree immediately pauses execution for user review.`
+    ? `Your disposable review worktree is ${input.reviewWorktreePath}${input.reviewedCommit ? ` (detached at commit \`${input.reviewedCommit.slice(0, 12)}\`)` : ""}. It is deleted automatically when this review completes, so you may freely ${input.item.fast ? "read files, write temporary notes, or run read-only commands" : "build, run tests, write temporary files, or run any commands"} inside it. Compare it with \`${input.item.workspace.baseBranch ?? "main"}\` to see what changed. Never modify the Builder's worktree (${input.item.workspace.directory}) or the main checkout — modifying the Builder's worktree immediately pauses execution for user review.`
     : `The work is in ${input.item.workspace.directory}${input.item.workspace.kind === "worktree" ? ` on branch \`${input.item.workspace.branch}\`; compare it with \`${input.item.workspace.baseBranch}\` to see what changed` : ""}. Do not modify the project's files.`;
   return [
     "You are an independent reviewer for one item on this project's Vibe board. You did not write this work and owe it nothing.",
@@ -358,7 +401,9 @@ export function vibeReviewerPrompt(input: {
     "- `[Blocker]` / `[Major]`: broken acceptance criteria, logic/runtime bugs, security or data-loss flaws, race conditions, regressions, failing tests, broken responsive layouts, or inaccessible core flows. Any unresolved `[Blocker]` or `[Major]` MUST keep that discipline below the target grade.",
     `- \`[Nit]\`: minor wording preferences, stylistic alternatives, optional extra abstractions, or speculative edge cases when acceptance criteria and verification are solid. Pure \`[Nit]\` items MUST NOT fail a discipline below ${input.item.targetGrade} — note them briefly as optional polish and still award ${input.item.targetGrade} or better.`,
     "",
-    "Grade every discipline from A+ down to F. Independently run the project's tests, builds, scripts, or remote/SSH checks in your review worktree to verify every criterion. Name the exact file, line, and reproduction or code path for every finding.",
+    input.item.fast
+      ? "Grade every discipline from A+ down to F. Fast mode: the owner opted this item into fast (expedited) review, so do not run tests, builds, browsers or visual checks. Review the change statically, trace the affected code paths to verify every criterion, and give concrete feedback on what you think is best. Grade code quality and every other discipline exactly as in a standard review, and do not lower a grade for missing test runs or screenshots. Name the exact file, line, and code path for every finding."
+      : "Grade every discipline from A+ down to F. Independently run the project's tests, builds, scripts, or remote/SSH checks in your review worktree to verify every criterion. Name the exact file, line, and reproduction or code path for every finding.",
     ...(input.item.workspace.kind === "worktree" && input.item.workspace.baseBranch
       ? [
           `If the Builder reports the item is already satisfied on \`${input.item.workspace.baseBranch}\` with zero diff, verify every acceptance criterion against the current checkout. If every criterion genuinely passes as-is, award passing grades so Solla can mark the item Done and skip deployment cleanly.`,
@@ -414,7 +459,7 @@ export function vibeReviewerFollowUpPrompt(input: {
     `Round ${input.round} re-review for "${input.item.title}" (target grade: ${input.item.targetGrade}).`,
     "",
     input.reviewWorktreePath
-      ? `Your disposable review worktree has been updated to ${input.reviewWorktreePath}${input.reviewedCommit ? ` (detached at commit \`${input.reviewedCommit.slice(0, 12)}\`)` : ""} for branch \`${input.item.workspace.branch}\` (base \`${input.item.workspace.baseBranch}\`). Run your verification commands there — never modify the Builder's worktree (${input.item.workspace.directory}) or the main checkout.`
+      ? `Your disposable review worktree has been updated to ${input.reviewWorktreePath}${input.reviewedCommit ? ` (detached at commit \`${input.reviewedCommit.slice(0, 12)}\`)` : ""} for branch \`${input.item.workspace.branch}\` (base \`${input.item.workspace.baseBranch}\`). ${input.item.fast ? "Inspect the code there" : "Run your verification commands there"} — never modify the Builder's worktree (${input.item.workspace.directory}) or the main checkout.`
       : `The Builder revised the work in ${input.item.workspace.directory}${input.item.workspace.kind === "worktree" ? ` on branch \`${input.item.workspace.branch}\` (base \`${input.item.workspace.baseBranch}\`)` : ""}.`,
     ...(input.workerSummary && input.workerSummary.trim().length > 0
       ? ["", "The Builder says:", input.workerSummary.trim()]
@@ -429,6 +474,11 @@ export function vibeReviewerFollowUpPrompt(input: {
             ? `Inspect the revision delta (\`git diff ${diffRef}..HEAD\`), re-run your verification checks, and verify all acceptance criteria, including: (1) whether each prior \`[Blocker]\`/\`[Major]\` finding is genuinely fixed, and (2) whether this revision introduced any new \`[Blocker]\`/\`[Major]\` regression.`
             : "Inspect the revision delta, re-run your verification checks, and verify all acceptance criteria, including: (1) whether each prior `[Blocker]`/`[Major]` finding is genuinely fixed, and (2) whether this revision introduced any new `[Blocker]`/`[Major]` regression.",
         ]),
+    ...(input.item.fast
+      ? [
+          "Fast mode: wherever this prompt says to re-run verification checks, re-inspect the code statically instead. Do not run tests, builds, browsers or visual checks; grade every discipline as in a standard review.",
+        ]
+      : []),
     "Do not move goalposts, invent speculative new requirements, or fail a discipline over `[Nit]`-only polish once all `[Blocker]` and `[Major]` issues are resolved.",
     ...(locked.length > 0
       ? [
@@ -463,6 +513,8 @@ export function vibeReleaseAgentPrompt(input: {
   readonly requestedVersion?: string | null;
   readonly latestShippedVersion?: string | null;
   readonly suggestedNextVersion?: string | null;
+  /** Fast (expedited) release: audit the candidate merge statically without running tests. */
+  readonly fast?: boolean;
 }): string {
   const reviewHistory =
     input.priorReviews.length > 0
@@ -520,7 +572,9 @@ export function vibeReleaseAgentPrompt(input: {
     "Audit checklist:",
     `1. Inspect \`git diff ${input.targetBranch}..HEAD\` and verify the final merge commit is clean, complete, and has no semantic conflicts or regressions against recent changes on \`${input.targetBranch}\`.`,
     "2. Cross-check all prior review findings above to confirm nothing slipped through or regressed after merging with the target branch.",
-    "3. Run targeted checks/tests if needed to confirm the merged state is healthy.",
+    input.fast
+      ? "3. Fast release: the owner opted this board into fast (expedited) release audits. Do not run tests, builds or other checks; confirm the merged state is healthy by reading the merge diff and the code around it. Conflicts, regressions and unresolved review findings still block approval."
+      : "3. Run targeted checks/tests if needed to confirm the merged state is healthy.",
     versionChecklistLine,
     "",
     "Read only. Do not edit, create, delete, or commit any files in the worktree.",
@@ -556,6 +610,8 @@ export function vibeDeployAgentPrompt(input: {
   readonly restartImpact?: ReadonlyArray<string>;
   /** How the pre-install drain ended, for example "waited 30 min, bound reached". */
   readonly drainOutcome?: string | null;
+  /** Fast (expedited) deploy: skip optional test and verification steps. */
+  readonly fast?: boolean;
 }): string {
   const trimmedReleaseVersion = input.releaseVersion?.trim() ?? "";
   const formattedReleaseVersion =
@@ -604,6 +660,11 @@ export function vibeDeployAgentPrompt(input: {
       : []),
     "- Pre-authorized deployment: This deployment was explicitly authorized by the Vibe release workflow. Proceed directly with executing the configured deploy steps without calling `present_ship_it` or asking for another ship-it confirmation, unless a workflow step explicitly requires user credentials, 2FA, or interactive verification.",
     "- Storage hygiene: Check available disk space before large builds or packaging steps, stop any temporary background processes you started, and remove temporary staging files you created outside expected release outputs.",
+    ...(input.fast
+      ? [
+          "- Fast deploy: the owner opted this deploy directory into fast (expedited) deploys. Run only the steps that build, package, install or publish the release. Skip optional test suites, smoke tests, visual checks and extended post-deploy verification, even where the workflow lists them, unless a step cannot proceed without one. Still deploy the exact commit or branch named above and report the real outcome of every step you ran.",
+        ]
+      : []),
     ...(input.workflowFiles.length > 0
       ? [
           "",
@@ -625,7 +686,9 @@ export function vibeDeployAgentPrompt(input: {
       : ["- No Vibe background tasks or detached worker processes were running on this computer."]),
     "- Include this list in your summary if relevant to the deploy. Never wait for these jobs, stop them, or look them up by name.",
     "",
-    "When finished, verify the deployment outcome and call the t3-code MCP tool `vibe_submit_deploy_result` exactly once:",
+    input.fast
+      ? "When finished, confirm the deploy steps you ran succeeded and call the t3-code MCP tool `vibe_submit_deploy_result` exactly once:"
+      : "When finished, verify the deployment outcome and call the t3-code MCP tool `vibe_submit_deploy_result` exactly once:",
     '- On success: `status: "succeeded"` with a concise `summary` of what was deployed and how it was verified.',
     '- On failure: `status: "failed"` with a `failureCategory`, a concise `summary`, and an actionable `error` explaining what failed.',
     "Then end with AGENT_STOP on its own line.",
@@ -697,7 +760,9 @@ export function vibeWorkerReleaseKickbackPrompt(input: {
         ]
       : []),
     "",
-    "Fix every issue above, verify with tests/checks, commit your changes on your branch, and call `vibe_submit_work` when ready, then end with AGENT_STOP on its own line.",
+    input.item.fast
+      ? "Fix every issue above, commit your changes on your branch (fast mode: skip test runs), and call `vibe_submit_work` when ready, then end with AGENT_STOP on its own line."
+      : "Fix every issue above, verify with tests/checks, commit your changes on your branch, and call `vibe_submit_work` when ready, then end with AGENT_STOP on its own line.",
   ].join("\n");
 }
 

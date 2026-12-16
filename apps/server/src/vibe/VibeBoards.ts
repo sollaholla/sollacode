@@ -183,6 +183,7 @@ import {
   normalizeVibeHostResources,
   normalizeVibeHumanTags,
   resolveVibeAllowedTags,
+  resolveVibeFastMode,
   resolveVibeReleaseLegacyFallbackScope,
   sameVibeWorkspacePath,
   validateVibeAgentTags,
@@ -936,6 +937,7 @@ export function toVibeItem(
     builderModelSelection: record.builderModelSelection ?? null,
     advisorModelSelection: record.advisorModelSelection ?? null,
     reviewerModelSelection: record.reviewerModelSelection ?? null,
+    fastMode: record.fastMode ?? null,
     ...(hasScheduleMetadata
       ? {
           schedule: record.schedule ?? null,
@@ -971,6 +973,7 @@ export function toVibeReview(
       : {}),
     status: record.status,
     targetGrade: record.targetGrade,
+    ...(record.fastMode ? { fastMode: true } : {}),
     grades: record.grades,
     summary: record.summary,
     reviewedCommit: record.reviewedCommit ?? null,
@@ -1254,6 +1257,30 @@ const describeItemModelSelection = (selection: ModelSelection | null): string =>
   );
   const label = effort ? `${selection.model} (${String(effort.value)})` : selection.model;
   return `${selection.instanceId}/${label}`;
+};
+
+/** System note recorded when the owner changes an item's fast-mode override. */
+export const vibeFastModeChangeNote = (
+  before: Pick<VibeItemRecord, "fastMode">,
+  after: Pick<VibeItemRecord, "fastMode">,
+  board: Pick<VibeBoard, "fastMode">,
+  status: VibeItemRecord["status"],
+): string => {
+  const choice =
+    after.fastMode == null
+      ? `board default (${board.fastMode ? "fast" : "standard"})`
+      : after.fastMode
+        ? "fast"
+        : "standard";
+  const changed = resolveVibeFastMode(before, board) !== resolveVibeFastMode(after, board);
+  const timing = !changed
+    ? "; effective mode unchanged."
+    : status === "working"
+      ? "; applies to the next Builder prompt and review round."
+      : status === "reviewing"
+        ? "; the current review keeps its mode, the next round uses the new one."
+        : ".";
+  return `Fast mode → ${choice}${timing}`;
 };
 
 const sameNullableModelSelection = (
@@ -2301,6 +2328,9 @@ export const make = Effect.gen(function* () {
         deployModelSelection: null,
         autoDequeue: true,
         reuseChats: true,
+        fastMode: false,
+        fastRelease: false,
+        fastDeploy: false,
         keepWorktreeDefault: null,
         tagStyles: {},
         allowedTags: null,
@@ -2322,6 +2352,7 @@ export const make = Effect.gen(function* () {
     deployWorkflowFiles: [],
     deployPrompt: null,
     deployModelSelection: null,
+    fastDeploy: false,
   };
 
   const alternateWindowsRoot = (root: string): string | null => {
@@ -2359,6 +2390,7 @@ export const make = Effect.gen(function* () {
           deployWorkflowFiles: board.deployWorkflowFiles,
           deployPrompt: board.deployPrompt,
           deployModelSelection: board.deployModelSelection,
+          fastDeploy: board.fastDeploy === true,
           targetBranch: sameVibeWorkspacePath(root, context.workspaceRoot)
             ? board.targetBranch
             : null,
@@ -2423,6 +2455,7 @@ export const make = Effect.gen(function* () {
       autoDeploySettleMinutes: settings.autoDeploySettleMinutes,
       workflowFiles: settings.deployWorkflowFiles,
       customPrompt: settings.deployPrompt,
+      ...(settings.fastDeploy ? { fastDeploy: true } : {}),
     };
   });
 
@@ -3980,6 +4013,8 @@ export const make = Effect.gen(function* () {
             : {}),
           ...(input.autoDequeue !== undefined ? { autoDequeue: input.autoDequeue } : {}),
           ...(input.reuseChats !== undefined ? { reuseChats: input.reuseChats } : {}),
+          ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
+          ...(input.fastRelease !== undefined ? { fastRelease: input.fastRelease } : {}),
           ...(input.keepWorktreeDefault !== undefined
             ? { keepWorktreeDefault: input.keepWorktreeDefault }
             : {}),
@@ -4012,7 +4047,8 @@ export const make = Effect.gen(function* () {
           input.deployMode !== undefined ||
           nextDeployWorkflowFiles !== undefined ||
           nextDeployPrompt !== undefined ||
-          input.deployModelSelection !== undefined
+          input.deployModelSelection !== undefined ||
+          input.fastDeploy !== undefined
         ) {
           const deployIdentity =
             nextDeployWorkflowFiles !== undefined || nextDeployPrompt !== undefined
@@ -4046,6 +4082,7 @@ export const make = Effect.gen(function* () {
             ...(input.deployModelSelection !== undefined
               ? { deployModelSelection: input.deployModelSelection }
               : {}),
+            ...(input.fastDeploy !== undefined ? { fastDeploy: input.fastDeploy } : {}),
           });
         }
         if (input.targetBranch !== undefined) {
@@ -4510,7 +4547,7 @@ export const make = Effect.gen(function* () {
       Partial<
         Pick<
           VibeItemRecord,
-          "builderModelSelection" | "advisorModelSelection" | "reviewerModelSelection"
+          "builderModelSelection" | "advisorModelSelection" | "reviewerModelSelection" | "fastMode"
         >
       >,
   ): VibeItemRecord => ({
@@ -4518,6 +4555,7 @@ export const make = Effect.gen(function* () {
     builderModelSelection: input.builderModelSelection ?? null,
     advisorModelSelection: input.advisorModelSelection ?? null,
     reviewerModelSelection: input.reviewerModelSelection ?? null,
+    fastMode: input.fastMode ?? null,
     schedule: input.schedule ?? null,
     nextRunAt: input.nextRunAt ?? null,
     lastTriggeredAt: input.lastTriggeredAt ?? null,
@@ -4640,6 +4678,7 @@ export const make = Effect.gen(function* () {
           ...(input.reviewerModelSelection !== undefined
             ? { reviewerModelSelection: input.reviewerModelSelection }
             : {}),
+          ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
           schedule: normalizedSchedule,
           nextRunAt: initialNextRunAt,
           lastTriggeredAt: null,
@@ -4768,6 +4807,7 @@ export const make = Effect.gen(function* () {
           ...(input.reviewerModelSelection !== undefined
             ? { reviewerModelSelection: input.reviewerModelSelection }
             : {}),
+          ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
           ...(schedulePatch !== undefined ? schedulePatch : {}),
           attachments: nextAttachments,
           updatedAt: now,
@@ -4957,6 +4997,15 @@ export const make = Effect.gen(function* () {
               text: `Updated ticket role models (${roleParts.join(", ")})${timingSuffix}`,
             });
           }
+        }
+
+        if (input.fastMode !== undefined && (item.fastMode ?? null) !== (next.fastMode ?? null)) {
+          const board = yield* ensureBoard(item.projectId);
+          yield* addNote({
+            item: next,
+            kind: "system",
+            text: vibeFastModeChangeNote(item, next, board, item.status),
+          });
         }
 
         const attachmentsChanged = addedAttachments.length > 0 || removedAttachments.length > 0;
@@ -9065,6 +9114,7 @@ export const make = Effect.gen(function* () {
         availableBranches,
         releaseApproval: board.releaseApproval,
         autoReleaseReview: board.autoReleaseReview !== false,
+        fastRelease: board.fastRelease === true,
         deployMode: board.deployMode ?? "manual",
         deployQueuePolicy: board.deployQueuePolicy,
         autoDeploySettleMinutes: board.autoDeploySettleMinutes,
@@ -9072,6 +9122,7 @@ export const make = Effect.gen(function* () {
         deployWorkflowFiles: board.deployWorkflowFiles ?? [],
         deployPrompt: board.deployPrompt ?? null,
         deployModelSelection: board.deployModelSelection ?? null,
+        fastDeploy: board.fastDeploy === true,
         stagedItems,
         shippingItems,
         overlappingFiles,
@@ -9757,6 +9808,7 @@ export const make = Effect.gen(function* () {
             title: item.title,
             description: item.description,
             targetGrade: board.targetGrade,
+            ...(resolveVibeFastMode(item, board) ? { fast: true } : {}),
             workspace: {
               kind: item.workspaceKind ?? "worktree",
               directory:

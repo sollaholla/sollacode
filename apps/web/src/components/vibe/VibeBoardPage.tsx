@@ -282,6 +282,18 @@ import {
   type VibeDraftAttachment,
 } from "./VibeRequestComposer";
 import {
+  VibeBoardFastModeProvider,
+  VibeBoardFastModeSetting,
+  VibeFastModeBadge,
+  VibeFastModePicker,
+  useVibeBoardFastMode,
+} from "./VibeFastMode";
+import {
+  resolveVibeItemFastMode,
+  vibeFastModeOverrideOf,
+  type VibeFastModeChoice,
+} from "@t3tools/client-runtime/state/vibe-fast-mode";
+import {
   activeVibeTagFilterCount,
   EMPTY_VIBE_TAG_FILTER,
   hasActiveVibeTagFilter,
@@ -1178,7 +1190,10 @@ function VibeItemCard({
   const isConsultingAdvisor = item.status === "working" && (item.advisorThreadId ?? null) !== null;
   const tags = item.tags ?? [];
   const attachmentsCount = item.attachments?.length ?? 0;
-  const hasTagRow = Boolean(item.priority || item.itemType || tags.length > 0);
+  const resolvedFastMode = resolveVibeItemFastMode(item, { fastMode: useVibeBoardFastMode() });
+  // Done items run no more rounds, so a later board default says nothing about them.
+  const fastMode = item.status === "done" ? { ...resolvedFastMode, fast: false } : resolvedFastMode;
+  const hasTagRow = Boolean(item.priority || item.itemType || tags.length > 0 || fastMode.fast);
   const hasMetadataRow = Boolean(
     item.reviewRound > 0 ||
     (lowest && item.status !== "done") ||
@@ -1365,6 +1380,7 @@ function VibeItemCard({
 
       {hasTagRow ? (
         <div className="flex flex-wrap items-center gap-1">
+          <VibeFastModeBadge fast={fastMode.fast} inherited={fastMode.inherited} />
           {item.priority ? (
             <span
               className={cn(
@@ -2724,6 +2740,8 @@ export function VibeBoardPage({
   const [newDescription, setNewDescription] = useState("");
   const [newItemType, setNewItemType] = useState<VibeItemType | null>(null);
   const [newPriority, setNewPriority] = useState<VibeItemPriority | null>(null);
+  const [newFastMode, setNewFastMode] = useState<VibeFastModeChoice>("inherit");
+  const newFastModeLabelId = useId();
   const [newTags, setNewTags] = useState<ReadonlyArray<VibeTag>>([]);
   const [newScheduleOpen, setNewScheduleOpen] = useState(false);
   const [newScheduleDraft, setNewScheduleDraft] = useState<VibeScheduleDraft>(() =>
@@ -3870,6 +3888,7 @@ export function VibeBoardPage({
           description: newDescription,
           ...(newItemType !== null ? { itemType: newItemType } : {}),
           ...(newPriority !== null ? { priority: newPriority } : {}),
+          ...(newFastMode !== "inherit" ? { fastMode: vibeFastModeOverrideOf(newFastMode) } : {}),
           ...(newTags.length > 0 ? { tags: [...newTags] } : {}),
           ...(newAttachments.length > 0
             ? { attachments: newAttachments.map((entry) => entry.upload) }
@@ -3885,6 +3904,7 @@ export function VibeBoardPage({
       setNewDescription("");
       setNewItemType(null);
       setNewPriority(null);
+      setNewFastMode("inherit");
       setNewTags([]);
       setNewScheduleOpen(false);
       setNewScheduleDraft(createDefaultVibeScheduleDraft(Date.now()));
@@ -4924,7 +4944,7 @@ export function VibeBoardPage({
       </Select>
     ) : null;
 
-  return (
+  const page = (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden bg-background">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-md:pb-safe">
         <div
@@ -6090,6 +6110,13 @@ export function VibeBoardPage({
                   onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
                 />
               </div>
+
+              <VibeBoardFastModeSetting
+                key={`fast:${JSON.stringify([environmentId, projectId])}`}
+                board={board}
+                environmentId={environmentId}
+                projectId={projectId}
+              />
 
               <TicketChatModeSetting
                 key={JSON.stringify([environmentId, projectId])}
@@ -8926,6 +8953,19 @@ export function VibeBoardPage({
                 </div>
 
                 <div className="flex flex-col gap-1.5">
+                  <span id={newFastModeLabelId} className="text-xs font-medium text-foreground">
+                    Build &amp; review mode
+                  </span>
+                  <VibeFastModePicker
+                    value={newFastMode}
+                    onChange={setNewFastMode}
+                    board={board}
+                    disabled={creating}
+                    labelId={newFastModeLabelId}
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
                   <span className="text-xs font-medium text-foreground">Tags</span>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {newTags.map((tag) => (
@@ -9119,5 +9159,8 @@ export function VibeBoardPage({
         onSteer={handleSteerBoard}
       />
     </div>
+  );
+  return (
+    <VibeBoardFastModeProvider value={board?.fastMode === true}>{page}</VibeBoardFastModeProvider>
   );
 }

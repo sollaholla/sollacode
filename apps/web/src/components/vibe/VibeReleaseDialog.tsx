@@ -67,6 +67,7 @@ import {
   SparklesIcon,
   Trash2Icon,
   XIcon,
+  ZapIcon,
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
@@ -915,6 +916,10 @@ export function VibeReleaseDialog({
   const settleInputId = `${idPrefix}-settle-minutes`;
   const drainInputId = `${idPrefix}-drain-minutes`;
   const drainHelpId = `${idPrefix}-drain-help`;
+  const fastReleaseLabelId = `${idPrefix}-fast-release`;
+  const fastReleaseHelpId = `${idPrefix}-fast-release-help`;
+  const fastDeployLabelId = `${idPrefix}-fast-deploy`;
+  const fastDeployHelpId = `${idPrefix}-fast-deploy-help`;
   const workflowInputId = `${idPrefix}-workflow-file`;
   const workflowErrorId = `${idPrefix}-workflow-error`;
   const deployPromptId = `${idPrefix}-deploy-prompt`;
@@ -1084,6 +1089,7 @@ export function VibeReleaseDialog({
 
   const effectiveApproval: VibeReleaseApprovalMode = preview?.releaseApproval ?? releaseApproval;
   const effectiveAutoReleaseReview = preview?.autoReleaseReview ?? true;
+  const effectiveFastRelease = preview?.fastRelease ?? currentSnapshot?.board.fastRelease ?? false;
   const effectiveTargetBranch =
     preview && previewMatchesUpdate
       ? (preview.targetBranch ?? preview.baseBranch)
@@ -1152,6 +1158,7 @@ export function VibeReleaseDialog({
       ? scopedPreview?.autoDeploySettleMinutes
       : (autoDeploySettleMinutes ?? scopedPreview?.autoDeploySettleMinutes)) ??
     0;
+  const fastDeploy = scopedSnapshot?.board.fastDeploy ?? scopedPreview?.fastDeploy ?? false;
   const drainMinutes =
     scopedSnapshot?.board.preInstallDrainMinutes ??
     (usePreviewSettings
@@ -1369,6 +1376,31 @@ export function VibeReleaseDialog({
     }
   };
 
+  const handleToggleFastRelease = async (enabled: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await updateBoard({
+        environmentId,
+        input: { projectId, fastRelease: enabled },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: "Could not update the release audit mode",
+          description: redactSensitiveTextInline(
+            failure instanceof Error ? failure.message : String(failure),
+          ),
+        });
+      } else {
+        refreshPreview();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleToggleApproval = async (mode: VibeReleaseApprovalMode) => {
     if (mode === effectiveApproval || busy) return;
     setBusy(true);
@@ -1475,7 +1507,8 @@ export function VibeReleaseDialog({
       | { deployMode: VibeDeployMode }
       | { deployQueuePolicy: VibeDeployQueuePolicy }
       | { autoDeploySettleMinutes: number }
-      | { preInstallDrainMinutes: number },
+      | { preInstallDrainMinutes: number }
+      | { fastDeploy: boolean },
   ) => {
     const mode = "deployMode" in change ? change.deployMode : undefined;
     if (busy || (mode && mode === effectiveDeployMode) || (!mode && !deployRoot)) return;
@@ -1502,26 +1535,34 @@ export function VibeReleaseDialog({
         toastManager.add({
           type: "success",
           title: !mode
-            ? "preInstallDrainMinutes" in change
-              ? change.preInstallDrainMinutes > 0
-                ? `Deploys wait up to ${change.preInstallDrainMinutes} min for running Vibe work`
-                : "Deploys start without waiting"
-              : "autoDeploySettleMinutes" in change
-                ? change.autoDeploySettleMinutes > 0
-                  ? `Auto-deploy delay set to ${change.autoDeploySettleMinutes} min`
-                  : "Auto-deploy delay removed"
-                : "Deploy queue saved"
+            ? "fastDeploy" in change
+              ? change.fastDeploy
+                ? "Fast deploys on"
+                : "Standard deploys on"
+              : "preInstallDrainMinutes" in change
+                ? change.preInstallDrainMinutes > 0
+                  ? `Deploys wait up to ${change.preInstallDrainMinutes} min for running Vibe work`
+                  : "Deploys start without waiting"
+                : "autoDeploySettleMinutes" in change
+                  ? change.autoDeploySettleMinutes > 0
+                    ? `Auto-deploy delay set to ${change.autoDeploySettleMinutes} min`
+                    : "Auto-deploy delay removed"
+                  : "Deploy queue saved"
             : mode === "auto"
               ? "Auto-deploy enabled"
               : "Manual deploy enabled",
           description: !mode
-            ? "autoDeploySettleMinutes" in change
-              ? change.autoDeploySettleMinutes > 0
-                ? "Updated waiting deploys and future auto-deploys in this directory."
-                : "Waiting deploys in this directory can start immediately."
-              : "deployQueuePolicy" in change && change.deployQueuePolicy === "every"
-                ? "Waiting deploys in this directory can start immediately."
-                : "Applies to future approvals in this directory."
+            ? "fastDeploy" in change
+              ? change.fastDeploy
+                ? "The Deploy Agent skips optional tests and verification in this directory."
+                : "The Deploy Agent runs every workflow step, including tests and verification."
+              : "autoDeploySettleMinutes" in change
+                ? change.autoDeploySettleMinutes > 0
+                  ? "Updated waiting deploys and future auto-deploys in this directory."
+                  : "Waiting deploys in this directory can start immediately."
+                : "deployQueuePolicy" in change && change.deployQueuePolicy === "every"
+                  ? "Waiting deploys in this directory can start immediately."
+                  : "Applies to future approvals in this directory."
             : mode === "auto"
               ? "Shipped releases will automatically launch the Deploy Agent when deploy instructions are configured."
               : "Pending auto-deploys for this directory are disarmed while their releases are still shipping.",
@@ -1676,6 +1717,7 @@ export function VibeReleaseDialog({
           deployWorkflowFiles: [],
           deployPrompt: null,
           deployModelSelection: null,
+          fastDeploy: false,
         },
       });
       if (result._tag === "Failure") {
@@ -2479,6 +2521,44 @@ export function VibeReleaseDialog({
                             : `Off: deploys start at once. Running Vibe work is still listed in the deploy summary. Set 1–${VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES} to wait for it first.`}
                         </p>
                       </form>
+                      <div className="flex min-w-0 flex-col gap-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            id={fastDeployLabelId}
+                            className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                          >
+                            Fast deploy
+                          </span>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={fastDeploy}
+                            aria-labelledby={fastDeployLabelId}
+                            aria-describedby={fastDeployHelpId}
+                            disabled={busy || !deployRoot}
+                            onClick={() => void saveDeploySettings({ fastDeploy: !fastDeploy })}
+                            className={cn(
+                              "inline-flex h-5 items-center gap-0.5 rounded-full border px-2 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+                              fastDeploy
+                                ? "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                                : "border-border bg-muted text-muted-foreground",
+                            )}
+                          >
+                            {fastDeploy ? (
+                              <ZapIcon aria-hidden="true" className="size-2.5" />
+                            ) : null}
+                            {fastDeploy ? "Fast" : "Off"}
+                          </button>
+                        </div>
+                        <p
+                          id={fastDeployHelpId}
+                          className="text-[11px] leading-relaxed text-muted-foreground"
+                        >
+                          {fastDeploy
+                            ? "The Deploy Agent runs only build, install and publish steps and skips optional tests, smoke checks and extended verification. It still deploys the exact commit."
+                            : "Off: the Deploy Agent runs every workflow step, including tests and verification."}
+                        </p>
+                      </div>
                     </div>
 
                     {/* Workflow files + custom prompt */}
@@ -3120,6 +3200,48 @@ export function VibeReleaseDialog({
                               ? "Audits merges, checks conflicts, and assigns the release version."
                               : "Merges directly into the target branch without an extra audit pass."}
                           </p>
+                          {effectiveAutoReleaseReview ? (
+                            <div className="flex flex-col gap-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span
+                                  id={fastReleaseLabelId}
+                                  className="text-[11px] font-medium text-foreground"
+                                >
+                                  Fast audit
+                                </span>
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={effectiveFastRelease}
+                                  aria-labelledby={fastReleaseLabelId}
+                                  aria-describedby={fastReleaseHelpId}
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void handleToggleFastRelease(!effectiveFastRelease)
+                                  }
+                                  className={cn(
+                                    "inline-flex h-5 items-center gap-0.5 rounded-full border px-2 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                    effectiveFastRelease
+                                      ? "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                                      : "border-border bg-muted text-muted-foreground",
+                                  )}
+                                >
+                                  {effectiveFastRelease ? (
+                                    <ZapIcon aria-hidden="true" className="size-2.5" />
+                                  ) : null}
+                                  {effectiveFastRelease ? "Fast" : "Off"}
+                                </button>
+                              </div>
+                              <p
+                                id={fastReleaseHelpId}
+                                className="text-[11px] leading-relaxed text-muted-foreground"
+                              >
+                                {effectiveFastRelease
+                                  ? "The Release Agent reads the merge statically and runs no tests. Conflicts and regressions still block."
+                                  : "Off: the Release Agent may run targeted tests on the merged result."}
+                              </p>
+                            </div>
+                          ) : null}
                         </div>
 
                         {/* Target merge branch selector */}

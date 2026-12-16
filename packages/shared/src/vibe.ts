@@ -1732,3 +1732,14 @@ export function resolveVibeReleaseItemChats(input: {
   }
   return result;
 }
+
+/**
+ * Effective fast (expedited) build-and-review mode for an item: its own
+ * override when set, otherwise the board default, otherwise standard.
+ */
+export function resolveVibeFastMode(
+  item: { readonly fastMode?: boolean | null | undefined },
+  board: { readonly fastMode?: boolean | null | undefined } | null | undefined,
+): boolean {
+  return item.fastMode ?? board?.fastMode ?? false;
+}

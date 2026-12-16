@@ -134,6 +134,7 @@ import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeWorkflowChatStrip } from "./VibeWorkflowChatLinks";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
 import { VibeItemRoleModelChip, type VibeItemRoleModelConfig } from "./VibeItemRoleModelChip";
+import { VibeFastModeBadge, VibeItemFastModeSection } from "./VibeFastMode";
 import {
   useVibeItemSteer,
   VibeItemSteerPanel,
@@ -555,6 +556,11 @@ function VibeReviewCard({
         {review.status === "invalid" && !hasGrades ? " (not counted)" : ""}
         {lowest ? ` (min ${lowest} / target ${review.targetGrade})` : ""}
       </span>
+      <VibeFastModeBadge
+        fast={review.fastMode === true}
+        inherited={false}
+        description="Fast review: this round was graded statically, without test runs"
+      />
     </>
   );
 
@@ -2828,6 +2834,13 @@ export function VibeItemDetailPanel({
               </div>
             ) : null}
           </section>
+
+          <VibeItemFastModeSection
+            key={item.itemId}
+            environmentId={environmentId}
+            item={item}
+            disabled={saving}
+          />
 
           {/* Schedule & Recurrence */}
           {(() => {

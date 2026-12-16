@@ -80,6 +80,7 @@ import {
   vibeCanActivate,
   vibeItemReservesAgentCapacity,
   vibeReviewPasses,
+  resolveVibeFastMode,
 } from "@t3tools/shared/vibe";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -1900,6 +1901,7 @@ export const make = Effect.gen(function* () {
     title: item.title,
     description: item.description,
     targetGrade: board.targetGrade,
+    ...(resolveVibeFastMode(item, board) ? { fast: true } : {}),
     workspace: {
       kind: item.workspaceKind === "worktree" ? "worktree" : "folder",
       directory: workingDirectory(item, context),
@@ -2755,6 +2757,8 @@ export const make = Effect.gen(function* () {
         reviewerThreadId,
         status: "running",
         targetGrade: board.targetGrade,
+        // The round keeps the mode it started under so its prompt and gate agree.
+        ...(resolveVibeFastMode(item, board) ? { fastMode: true } : {}),
         grades: [],
         summary: null,
         reviewedCommit,
@@ -4576,7 +4580,11 @@ export const make = Effect.gen(function* () {
     isWarmReusedReviewer: boolean,
     reviewWorktreePath: string | null = null,
   ) {
-    const brief = itemBrief(item, board, context);
+    // The round's recorded mode wins over the item's current one, so the
+    // prompt always matches the gate that grades this round.
+    const { fast: _fast, ...standardBrief } = itemBrief(item, board, context);
+    const brief: VibeItemBrief =
+      review.fastMode === true ? { ...standardBrief, fast: true } : standardBrief;
     if (!isWarmReusedReviewer) {
       return {
         text: vibeReviewerPrompt({
@@ -6183,6 +6191,7 @@ export const make = Effect.gen(function* () {
           requestedVersion: versionContext.requestedVersion,
           latestShippedVersion: versionContext.latestShippedVersion,
           suggestedNextVersion: versionContext.suggestedNextVersion,
+          fast: board.fastRelease === true,
         });
         const now = yield* nowIso;
         const saved = yield* patchItem(item, (latest, ts) =>
@@ -7544,6 +7553,7 @@ export const make = Effect.gen(function* () {
       landedCommits: release.landedCommits,
       workflowFiles: execution.workflowFiles,
       customPrompt: execution.customPrompt,
+      fast: execution.fastDeploy === true,
       restartImpact: (release.deployDrain?.entries ?? []).map((entry) =>
         describeRestartImpactEntry(
           entry,

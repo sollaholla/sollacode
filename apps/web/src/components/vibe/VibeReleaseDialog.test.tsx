@@ -179,6 +179,7 @@ function makePreview(reviewSummary: string): VibeReleasePreviewResult {
     deployWorkspaceRoot: "/Users/me/acme",
     releaseApproval: "manual",
     autoReleaseReview: true,
+    fastRelease: false,
     deployQueuePolicy: "every" as const,
     autoDeploySettleMinutes: 0,
     preInstallDrainMinutes: 0,
@@ -186,6 +187,7 @@ function makePreview(reviewSummary: string): VibeReleasePreviewResult {
     deployWorkflowFiles: [],
     deployPrompt: null,
     deployModelSelection: null,
+    fastDeploy: false,
     stagedItems: [
       {
         itemId: "item-1" as VibeItemId,
@@ -238,6 +240,59 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     if (!inBrowser) document.body.innerHTML = "";
+  });
+
+  it("toggles the fast release audit only while the Release Agent audit is on", async () => {
+    fixture.noopCommand.mockClear();
+    fixture.previewResult = AsyncResult.success({ ...makePreview(""), fastRelease: true });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const render = () =>
+      act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+            />
+          </TooltipProvider>,
+        );
+      });
+    const fastAudit = () =>
+      document.body.querySelector<HTMLButtonElement>(
+        "[role='switch'][aria-labelledby$='-fast-release']",
+      );
+    try {
+      await render();
+      expect(fastAudit()?.getAttribute("aria-checked")).toBe("true");
+      expect(
+        document.getElementById(fastAudit()!.getAttribute("aria-describedby")!)?.textContent,
+      ).toContain("reads the merge statically");
+      await act(async () => {
+        fastAudit()!.click();
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, fastRelease: false },
+      });
+
+      fixture.previewResult = AsyncResult.success({
+        ...makePreview(""),
+        autoReleaseReview: false,
+        fastRelease: true,
+      });
+      await render();
+      expect(fastAudit()).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
   });
 
   it("links a suggested repo, shows host validation, and clears the override from a folder board", async () => {
@@ -786,6 +841,25 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           preInstallDrainMinutes: 30,
         },
       });
+      const fastDeploy = tabPanel!.querySelector<HTMLButtonElement>(
+        "[role='switch'][aria-labelledby$='-fast-deploy']",
+      )!;
+      expect(fastDeploy.getAttribute("aria-checked")).toBe("false");
+      expect(fastDeploy.disabled).toBe(false);
+      expect(
+        document.getElementById(fastDeploy.getAttribute("aria-describedby")!)?.textContent,
+      ).toContain("runs every workflow step");
+      await act(async () => {
+        fastDeploy.click();
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          expectedWorkspaceRoot: "/Users/me/acme",
+          fastDeploy: true,
+        },
+      });
       await act(async () => {
         queue.value = "every";
         queue.dispatchEvent(new Event("change", { bubbles: true }));
@@ -872,6 +946,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           deployWorkflowFiles: [],
           deployPrompt: null,
           deployModelSelection: null,
+          fastDeploy: false,
         },
       });
 
@@ -3227,6 +3302,9 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         deployModelSelection: null,
         autoDequeue: true,
         reuseChats: true,
+        fastMode: false,
+        fastRelease: false,
+        fastDeploy: false,
         createdAt: "2026-12-10T09:00:00.000Z",
         updatedAt: "2026-12-10T09:00:00.000Z",
       },
@@ -3422,6 +3500,9 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           deployModelSelection: null,
           autoDequeue: true,
           reuseChats: true,
+          fastMode: false,
+          fastRelease: false,
+          fastDeploy: false,
           createdAt: "2026-12-10T09:00:00.000Z",
           updatedAt: "2026-12-10T09:00:00.000Z",
         },

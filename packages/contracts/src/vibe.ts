@@ -550,6 +550,16 @@ export const VibeBoard = Schema.Struct({
    * When false, spawns fresh separate top-level chats per round (busts prompt cache).
    */
   reuseChats: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
+   * Board default for fast (expedited) build and review (defaults to false). Fast items skip
+   * test runs and visual checks: the Builder delivers a direct one-shot change and the Reviewer
+   * grades it statically. Items override it with `VibeItem.fastMode`.
+   */
+  fastMode: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Whether the Release Agent audits candidate merges statically without running tests (defaults to false). */
+  fastRelease: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Whether the Deploy Agent skips optional test and verification steps for this deploy directory (defaults to false). */
+  fastDeploy: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Custom display labels and colors keyed by `priority:<p>`, `type:<t>`, or `tag:<lowercase>`. */
   tagStyles: Schema.optionalKey(VibeTagStylesMap),
   /** Board-level curated tag list enforced for agent tagging; `null` uses `VIBE_DEFAULT_TAGS`. */
@@ -645,6 +655,8 @@ export const VibeItem = Schema.Struct({
   advisorModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   /** Optional per-ticket Reviewer model override; `null` or omitted inherits the board default. */
   reviewerModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  /** Per-ticket fast (expedited) build and review override; `null` or omitted inherits `VibeBoard.fastMode`. */
+  fastMode: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   /** Optional one-time or recurring schedule controlling when this item triggers. */
   schedule: Schema.optionalKey(Schema.NullOr(VibeItemSchedule)),
   /** Next scheduled UTC ISO run time (`null` when unscheduled, paused, or one-time already started). */
@@ -812,6 +824,8 @@ export const VibeReview = Schema.Struct({
   reviewerThreadExists: Schema.optionalKey(Schema.Boolean),
   status: VibeReviewStatus,
   targetGrade: VibeGrade,
+  /** True when this round was started in fast (expedited) mode and is gated on static review. */
+  fastMode: Schema.optionalKey(Schema.Boolean),
   grades: Schema.Array(VibeDisciplineGrade),
   summary: Schema.NullOr(Schema.String),
   /** Worktree commit SHA snapshotted when this review round started, enabling rollback on accept. */
@@ -1281,6 +1295,9 @@ export const VibeBoardUpdateInput = Schema.Struct({
   deployModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   autoDequeue: Schema.optional(Schema.Boolean),
   reuseChats: Schema.optional(Schema.Boolean),
+  fastMode: Schema.optional(Schema.Boolean),
+  fastRelease: Schema.optional(Schema.Boolean),
+  fastDeploy: Schema.optional(Schema.Boolean),
   tagStyles: Schema.optional(VibeTagStylesMap),
   allowedTags: Schema.optional(
     Schema.NullOr(Schema.Array(VibeTag).check(Schema.isMaxLength(VIBE_MAX_ALLOWED_TAGS))),
@@ -1314,6 +1331,7 @@ export const VibeItemCreateInput = Schema.Struct({
   builderModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   advisorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  fastMode: Schema.optional(Schema.NullOr(Schema.Boolean)),
   schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)),
 });
 export type VibeItemCreateInput = typeof VibeItemCreateInput.Type;
@@ -1335,6 +1353,7 @@ export const VibeItemUpdateInput = Schema.Struct({
   builderModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   advisorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  fastMode: Schema.optional(Schema.NullOr(Schema.Boolean)),
   schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)),
 });
 export type VibeItemUpdateInput = typeof VibeItemUpdateInput.Type;
@@ -1672,6 +1691,7 @@ export const VibeReleasePreviewResult = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(VIBE_DEFAULT_RELEASE_APPROVAL)),
   ),
   autoReleaseReview: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  fastRelease: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   deployQueuePolicy: VibeDeployQueuePolicy.pipe(
     Schema.withDecodingDefault(Effect.succeed("every" as const)),
   ),
@@ -1691,6 +1711,7 @@ export const VibeReleasePreviewResult = Schema.Struct({
   deployModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  fastDeploy: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   stagedItems: Schema.Array(VibeReleasePreviewItem),
   shippingItems: Schema.Array(VibeReleasePreviewItem),
   /** Files modified by more than one staged/shipping item (auto-conflict resolution handles overlaps). */

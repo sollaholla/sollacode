@@ -15,6 +15,7 @@ import {
   VibeBoardSteeringState,
   VibeBoardStreamItem,
   VibeBoardSummary,
+  VibeBoardUpdateInput,
   VibeItem,
   isVibeReadOnlyThreadId,
   isVibeSteerThreadId,
@@ -700,5 +701,124 @@ describe("Vibe item schedule contracts", () => {
 
     const cleared = decodeUpdate({ itemId: "item-1", schedule: null });
     expect(cleared.schedule).toBeNull();
+  });
+});
+
+const decodeFastItem = Schema.decodeUnknownSync(VibeItem);
+const encodeFastBoard = Schema.encodeSync(VibeBoard);
+const decodeFastBoardUpdate = Schema.decodeUnknownSync(VibeBoardUpdateInput);
+const decodeFastItemCreate = Schema.decodeUnknownSync(VibeItemCreateInput);
+const decodeFastItemUpdate = Schema.decodeUnknownSync(VibeItemUpdateInput);
+const decodeFastReview = Schema.decodeUnknownSync(VibeReview);
+
+describe("Vibe fast (expedited) modes", () => {
+  const baseBoard = {
+    projectId: "proj-acme",
+    status: "running",
+    maxConcurrentAgents: 2,
+    targetGrade: "A",
+    maxReviewRounds: 6,
+    modelSelection: null,
+    createdAt: "2026-12-15T00:00:00.000Z",
+    updatedAt: "2026-12-15T00:00:00.000Z",
+  };
+  const baseItem = {
+    itemId: "item-fast-1",
+    projectId: "proj-acme",
+    title: "Rename a label",
+    description: "Small copy change.",
+    status: "queued",
+    position: 1,
+    workerThreadId: null,
+    workspaceKind: null,
+    branch: null,
+    baseBranch: null,
+    worktreePath: null,
+    reviewRound: 0,
+    reviewRoundLimit: 6,
+    submittedSummary: null,
+    attention: null,
+    mergedCommit: null,
+    createdAt: "2026-12-15T00:00:00.000Z",
+    updatedAt: "2026-12-15T00:00:00.000Z",
+    startedAt: null,
+    completedAt: null,
+  };
+
+  it("defaults legacy boards to standard build, release and deploy", () => {
+    const legacy = decodeVibeBoard(baseBoard);
+    expect([legacy.fastMode, legacy.fastRelease, legacy.fastDeploy]).toEqual([false, false, false]);
+    const fast = decodeVibeBoard({
+      ...baseBoard,
+      fastMode: true,
+      fastRelease: true,
+      fastDeploy: true,
+    });
+    expect([fast.fastMode, fast.fastRelease, fast.fastDeploy]).toEqual([true, true, true]);
+    expect(decodeVibeBoard(encodeFastBoard(fast))).toEqual(fast);
+  });
+
+  it("keeps an item's override distinct from inheriting the board", () => {
+    expect(decodeFastItem(baseItem).fastMode).toBeUndefined();
+    expect(decodeFastItem({ ...baseItem, fastMode: null }).fastMode).toBeNull();
+    expect(decodeFastItem({ ...baseItem, fastMode: true }).fastMode).toBe(true);
+    expect(decodeFastItem({ ...baseItem, fastMode: false }).fastMode).toBe(false);
+    expect(() => decodeFastItem({ ...baseItem, fastMode: "yes" })).toThrow();
+  });
+
+  it("accepts the settings on board and item inputs, with null resetting an item", () => {
+    const board = decodeFastBoardUpdate({
+      projectId: "proj-acme",
+      fastMode: true,
+      fastRelease: false,
+      fastDeploy: true,
+    });
+    expect([board.fastMode, board.fastRelease, board.fastDeploy]).toEqual([true, false, true]);
+    expect(() => decodeFastBoardUpdate({ projectId: "proj-acme", fastMode: null })).toThrow();
+    const created = decodeFastItemCreate({
+      projectId: "proj-acme",
+      title: "Rename a label",
+      description: "",
+      fastMode: true,
+    });
+    expect(created.fastMode).toBe(true);
+    const reset = decodeFastItemUpdate({
+      itemId: "item-fast-1",
+      fastMode: null,
+    });
+    expect(reset.fastMode).toBeNull();
+  });
+
+  it("carries the mode a review round started under", () => {
+    const review = {
+      reviewId: "review-1",
+      itemId: "item-fast-1",
+      round: 1,
+      reviewerThreadId: "thread-review-1",
+      status: "running",
+      targetGrade: "A",
+      grades: [],
+      summary: null,
+      createdAt: "2026-12-15T00:00:00.000Z",
+      completedAt: null,
+    };
+    expect(decodeFastReview(review).fastMode).toBeUndefined();
+    expect(decodeFastReview({ ...review, fastMode: true }).fastMode).toBe(true);
+  });
+
+  it("defaults legacy release previews to standard release and deploy", () => {
+    const preview = decodeVibeReleasePreviewResult({
+      projectId: "proj-acme",
+      usesWorktrees: true,
+      baseBranch: "main",
+      stagedItems: [],
+      shippingItems: [],
+      overlappingFiles: [],
+      totalFiles: 0,
+      totalAdditions: 0,
+      totalDeletions: 0,
+      recentReleases: [],
+    });
+    expect([preview.fastRelease, preview.fastDeploy]).toEqual([false, false]);
   });
 });
