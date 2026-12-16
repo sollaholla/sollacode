@@ -110,6 +110,12 @@ export interface ProviderInteractiveAccountAuthInput {
     message?: string;
   }) => void;
   readonly onSubmitCode: (submit: (code: string) => Effect.Effect<void, Error>) => void;
+  /**
+   * Called when the provider shows proof that the previous account's saved
+   * credentials are gone (for AGY, its signed-out login picker), before the new
+   * sign-in finishes. May be called more than once.
+   */
+  readonly onSignedOut?: (() => void) | undefined;
 }
 
 type InteractiveAuthBaseServices =
