@@ -78,6 +78,16 @@ interface ChatRow {
  * window, then job members whose parent has exited (an orphaned batch run,
  * or a job started detached from a shell that has since exited).
  *
+ * A detached process whose session thread is no longer its item's current
+ * Builder, Advisor or running Reviewer chat is marked `leftover`: a daemon a
+ * tool left behind in a finished review round or a replaced chat. It is
+ * listed for display and never holds a wait (see `holdsDrain`). Only the
+ * thread decides this, never the item's status: the `vibe_process_pause`
+ * trigger retires sessions when an item leaves active work, and keeps the
+ * current worker's session through `waiting-resource`, `waiting-merge` and
+ * owner questions on purpose. Current sessions are read first so leftovers
+ * never push real work past the entry cap.
+ *
  * SQL only and bounded. It reads the process snapshots the registry keeps,
  * so the deploy path never runs a process scan or matches a process name.
  * A chat's own CLI, its MCP servers and its foreground commands have a live
@@ -168,14 +178,23 @@ export const collectRestartImpact = Effect.fn("Vibe.collectRestartImpact")(funct
   }
 
   if (room() <= 0) return entries;
-  const sessions = yield* sql<ChatRow & { readonly snapshot: string }>`
+  const sessions = yield* sql<ChatRow & { readonly snapshot: string; readonly leftover: number }>`
     SELECT session.thread_id AS "threadId", item.item_id AS "itemId",
       item.project_id AS "projectId", substr(item.title, 1, 400) AS "title",
-      substr(session.snapshot, 1, 65536) AS snapshot
+      substr(session.snapshot, 1, 65536) AS snapshot,
+      -- A null worker or advisor id never matches, so its session is leftover.
+      CASE WHEN session.thread_id = item.worker_thread_id
+        OR session.thread_id = item.advisor_thread_id
+        OR EXISTS (
+          SELECT 1 FROM vibe_reviews AS review
+          WHERE review.review_id = item.active_review_id AND review.item_id = item.item_id
+            AND review.reviewer_thread_id = session.thread_id AND review.status = 'running'
+        )
+      THEN 0 ELSE 1 END AS "leftover"
     FROM vibe_process_sessions AS session
     JOIN vibe_items AS item ON item.item_id = session.item_id
     WHERE session.settled = 0 AND session.stopping = 0
-    ORDER BY session.rowid
+    ORDER BY "leftover", session.rowid
     LIMIT ${VIBE_MAX_RESTART_IMPACT_ENTRIES}
   `;
   for (const session of sessions) {
@@ -195,11 +214,19 @@ export const collectRestartImpact = Effect.fn("Vibe.collectRestartImpact")(funct
         label: processLabel(member),
         pid: member.pid,
         startedAt: jobBirthIso(member.started),
+        ...(session.leftover ? { leftover: true as const } : {}),
       });
     }
   }
   return entries;
 });
+
+/**
+ * Whether an entry holds a pre-install wait: everything but a leftover
+ * process. Leftovers are listed, but a wait never starts for, extends for,
+ * notifies or notes them.
+ */
+export const holdsDrain = (entry: VibeRestartImpactEntry) => entry.leftover !== true;
 
 /** Whole minutes from `startedAt` to `nowMs`, or null when the start is unknown. */
 export const runningMinutes = (startedAt: string | null, nowMs: number) => {
@@ -211,7 +238,11 @@ export const runningMinutes = (startedAt: string | null, nowMs: number) => {
 export const describeRestartImpactEntry = (entry: VibeRestartImpactEntry, nowMs: number) => {
   const minutes = runningMinutes(entry.startedAt, nowMs);
   return `${entry.role} chat of "${entry.itemTitle}": ${
-    entry.kind === "process" ? "detached process" : "background task"
+    entry.kind === "background-task"
+      ? "background task"
+      : entry.leftover
+        ? "possibly orphaned detached process"
+        : "detached process"
   } ${entry.label}${minutes === null ? "" : `, running ${minutes} min`}`;
 };
 

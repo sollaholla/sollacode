@@ -2607,6 +2607,14 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         ...(kind === "process" ? { pid: 48_213 } : {}),
         startedAt: "2026-12-14T02:10:00.000Z",
       });
+      // A daemon from a finished review round: listed, never counted as running work.
+      const leftoverEntry = {
+        ...drainEntry("MSBuild.exe (51207)", "process"),
+        threadId: "vibe-review:build:r1" as ThreadId,
+        role: "Reviewer" as const,
+        pid: 51_207,
+        leftover: true as const,
+      };
       const waiting: VibeReleaseHistoryEntry = {
         ...FAILED_RELEASE,
         releaseId: "held" as VibeReleaseId,
@@ -2623,6 +2631,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           entries: [
             drainEntry("Unity batch build of the Windows player", "background-task"),
             drainEntry("Unity.exe (48213)", "process"),
+            leftoverEntry,
           ],
         },
       };
@@ -2660,6 +2669,8 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           "Waiting for 2 running Vibe jobs before deploying (up to 30 min)",
         );
         expect(drain()?.textContent).toContain("detached process Unity.exe (48213)");
+        expect(drain()?.textContent).toContain("possibly orphaned process MSBuild.exe (51207)");
+        expect(drain()?.textContent).not.toContain("detached process MSBuild.exe");
         const deploySettingsToggle = Array.from(
           document.querySelectorAll<HTMLButtonElement>(
             '[data-slot="deploy-settings"] > button[aria-expanded]',
@@ -2713,6 +2724,85 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       }
     },
   );
+
+  defineTest("does not count possibly orphaned processes as running Vibe work", async () => {
+    const leftover = {
+      threadId: "vibe-review:build:r1" as ThreadId,
+      role: "Reviewer" as const,
+      projectId: PROJECT_ID,
+      itemId: "build" as VibeItemId,
+      itemTitle: "Release-blocking Unity build",
+      kind: "process" as const,
+      label: "java (61204)",
+      pid: 61_204,
+      startedAt: "2026-12-14T01:10:00.000Z",
+      leftover: true as const,
+    };
+    const startedWith = (state: "off" | "cleared" | "bound"): VibeReleaseHistoryEntry => ({
+      ...FAILED_RELEASE,
+      releaseId: `leftover-${state}` as VibeReleaseId,
+      releaseVersion: "v2.3.0",
+      deployStatus: "running",
+      deployError: null,
+      deploySummary: null,
+      deployDrain: {
+        state,
+        minutes: state === "off" ? 0 : 20,
+        startedAt: "2026-12-14T02:40:00.000Z",
+        until: state === "off" ? null : "2026-12-14T03:00:00.000Z",
+        notifiedThreadIds: [],
+        entries: [leftover],
+      },
+    });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      for (const [state, headline] of [
+        ["off", "No Vibe work was running when this deploy started."],
+        ["cleared", "Started after running Vibe work finished."],
+        ["bound", "Started after the 20-min wait ran out."],
+      ] as const) {
+        const release = startedWith(state);
+        fixture.previewResult = AsyncResult.success({
+          ...makePreview(""),
+          recentReleases: [release],
+        });
+        await act(async () =>
+          root.render(
+            <TooltipProvider>
+              <VibeReleaseDialog
+                open
+                initialTab="deploy"
+                onOpenChange={() => {}}
+                environmentId={ENV_ID}
+                projectId={PROJECT_ID}
+                projectTitle="Acme"
+                workspaceRoot="/Users/me/acme"
+                releaseApproval="manual"
+                deployQueuePolicy="newest"
+                preInstallDrainMinutes={state === "off" ? 0 : 20}
+                deployPrompt="Run deploy verification."
+                recentReleases={[release]}
+                activeDeployTotal={1}
+              />
+            </TooltipProvider>,
+          ),
+        );
+        const list = document.body.querySelector<HTMLElement>("[aria-label='Running Vibe work']");
+        const block = list?.parentElement;
+        expect(block?.textContent, state).toContain(headline);
+        expect(list?.textContent, state).toContain("possibly orphaned process java (61204)");
+        // A leftover alone never turns a deploy's wait into a warning.
+        expect(block?.className, state).not.toContain("amber");
+      }
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
 
   defineTest(
     "describes off-mode running Vibe jobs without claiming a deploy restarts Solla",

@@ -696,8 +696,12 @@ function DeployDetails({
 
 const DRAIN_ENTRIES_SHOWN = 8;
 
+/** Entries that held or would hold the wait; possibly orphaned processes never do. */
+const holdingCount = (drain: VibeDeployDrain) =>
+  drain.entries.filter((entry) => entry.leftover !== true).length;
+
 const drainHeadline = (drain: VibeDeployDrain) => {
-  const count = drain.entries.length;
+  const count = holdingCount(drain);
   const jobs = `${count} running Vibe ${count === 1 ? "job" : "jobs"}`;
   switch (drain.state) {
     case "waiting":
@@ -705,7 +709,9 @@ const drainHeadline = (drain: VibeDeployDrain) => {
     case "cleared":
       return "Started after running Vibe work finished";
     case "bound":
-      return `Started after the ${drain.minutes}-min wait ran out with ${count} Vibe ${count === 1 ? "job" : "jobs"} still running`;
+      return count > 0
+        ? `Started after the ${drain.minutes}-min wait ran out with ${count} Vibe ${count === 1 ? "job" : "jobs"} still running`
+        : `Started after the ${drain.minutes}-min wait ran out`;
     case "off":
       return count > 0
         ? `${count === 1 ? "1 Vibe job was" : `${count} Vibe jobs were`} running when this deploy started`
@@ -737,7 +743,7 @@ function DeployDrainDetails({
   const shown = drain.entries.slice(0, DRAIN_ENTRIES_SHOWN);
   const hidden = drain.entries.length - shown.length;
   // Only a wait that ran out is a warning; the owner chose not to wait otherwise.
-  const warn = drain.state === "bound" && drain.entries.length > 0;
+  const warn = drain.state === "bound" && holdingCount(drain) > 0;
   return (
     <div
       className={cn(
@@ -779,7 +785,11 @@ function DeployDrainDetails({
               )}
               <span>
                 {" · "}
-                {item.kind === "process" ? "detached process" : "background task"}{" "}
+                {item.kind === "background-task"
+                  ? "background task"
+                  : item.leftover
+                    ? "possibly orphaned process"
+                    : "detached process"}{" "}
                 <RedactedInlineText text={item.label} />
                 {item.startedAt ? (
                   <>
