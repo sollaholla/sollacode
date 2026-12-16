@@ -261,7 +261,7 @@ export const ChatHeader = memo(function ChatHeader({
       <div
         data-chat-header-actions
         className={cn(
-          "flex shrink-0 items-center justify-end gap-[var(--chat-header-actions-gap)] [--chat-header-actions-gap:0.375rem] sm:[--chat-header-actions-gap:0.5rem] @3xl/header-actions:[--chat-header-actions-gap:0.75rem]",
+          "flex shrink-0 items-center justify-end gap-[var(--chat-header-actions-gap)] [--chat-header-actions-gap:0.375rem] sm:[--chat-header-actions-gap:0.5rem] @4xl/header-actions:[--chat-header-actions-gap:0.75rem]",
           // The right-panel toggle is parked absolutely over this row's end
           // while the panel is closed. Stop one ordinary gap before it: its
           // footprint plus this row's gap, less the header's own padding.
@@ -421,7 +421,7 @@ export const ChatHeader = memo(function ChatHeader({
             stays readable. */}
         <HostVitalsChip
           environmentId={activeThreadEnvironmentId}
-          className="hidden @6xl/header-actions:inline-flex"
+          className="hidden @7xl/header-actions:inline-flex"
         />
       </div>
     </div>

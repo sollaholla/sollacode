@@ -14,7 +14,7 @@ import { cn } from "~/lib/utils";
 import { useEnvironment, usePrimaryEnvironmentId } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
 
-import { HEADER_ACTION_LABEL, ToolbarControl } from "../ui/toolbar-control";
+import { ToolbarControl } from "../ui/toolbar-control";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { RemoteControlViewerDialog } from "./RemoteControlViewerDialog";
@@ -136,7 +136,7 @@ export function RemoteConnectionControl(props: {
         <TooltipTrigger
           render={
             <ToolbarControl
-              // Square like the panel toggle beside it until the wide desktop label shows.
+              // Square like the panel toggle beside it until its label shows (`5xl`).
               className={cn(
                 "@max-5xl/header-actions:w-7 @max-5xl/header-actions:px-0 max-sm:w-9",
                 props.className,
@@ -152,7 +152,9 @@ export function RemoteConnectionControl(props: {
           ) : (
             <MonitorSmartphoneIcon className="size-3.5 text-foreground opacity-100" />
           )}
-          <span className={HEADER_ACTION_LABEL}>
+          {/* One step after the other header labels: this one names a computer
+              and is the widest, so it waits until the title has room. */}
+          <span className="sr-only @5xl/header-actions:not-sr-only @5xl/header-actions:ml-0.5">
             {isConnecting ? `Connecting to ${environment.label}` : label}
           </span>
         </TooltipTrigger>

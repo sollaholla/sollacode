@@ -24,7 +24,7 @@ const POPUP_HEADER_GAP_PX = 4;
  * project actions) and covers them; dropping from the header's bottom edge
  * keeps every header control uncovered and clickable.
  */
-export function threadTitlePopupAnchorRect(
+function threadTitlePopupAnchorRect(
   title: { readonly left: number; readonly width: number },
   header: { readonly top: number; readonly bottom: number },
 ): DOMRect {
