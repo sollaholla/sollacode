@@ -3940,24 +3940,29 @@ describe("unregistered shipped checkouts", () => {
     }),
   );
 
-  for (const dotGit of ["keep", "remove"] as const) {
-    it.effect(`keeps a secret deep inside an ignored folder (.git ${dotGit})`, () =>
+  for (const [dotGit, secret] of [
+    ["keep", "local/a/b/.env"],
+    ["remove", "local/a/b/.env"],
+    // Deeper than the interrupted-removal scan reaches, with .git kept.
+    ["keep", "local/a/b/c/d/.env"],
+  ] as const) {
+    it.effect(`keeps ${secret} inside an ignored folder (.git ${dotGit})`, () =>
       Effect.gen(function* () {
         initRepo();
         write(repo, ".git/info/exclude", "local/\n");
-        const { worktree, input } = shipItem(`deep-secret-${dotGit}`);
+        const { worktree, input } = shipItem(`deep-secret-${dotGit}-${secret.length}`);
         forget(worktree, dotGit);
-        NodeFS.mkdirSync(NodePath.join(worktree, "local", "a", "b"), { recursive: true });
-        write(worktree, "local/a/b/.env", "API_TOKEN=keep-me\n");
+        NodeFS.mkdirSync(NodePath.join(worktree, NodePath.dirname(secret)), { recursive: true });
+        write(worktree, secret, "API_TOKEN=keep-me\n");
 
         const inspected = yield* inspect(input);
         expect(inspected.removableCleanly).toBe(false);
         expect(inspected.detail).toContain("Sensitive local files");
-        expect(inspected.dirtyFiles).toContain("local/a/b/.env");
+        expect(inspected.dirtyFiles).toContain(secret);
         const token = inspected.discard?.token;
         expect(token).toBeTruthy();
         expect((yield* cleanUpVibeItemDetailed(runner, input)).worktreeRemoved).toBe(false);
-        expect(read(worktree, "local/a/b/.env")).toBe("API_TOKEN=keep-me\n");
+        expect(read(worktree, secret)).toBe("API_TOKEN=keep-me\n");
 
         // Explicit confirmation still removes it.
         const discarded = yield* forceRemoveVibeWorktreeDetailed(runner, {
@@ -3970,18 +3975,50 @@ describe("unregistered shipped checkouts", () => {
     );
   }
 
-  it.effect("treats an unchanged sensitive file the shipped commit tracks as nothing local", () =>
+  for (const dotGit of ["keep", "remove"] as const) {
+    it.effect(
+      `treats an unchanged key fixture the shipped commit tracks as nothing local (.git ${dotGit})`,
+      () =>
+        Effect.gen(function* () {
+          initRepo();
+          NodeFS.mkdirSync(NodePath.join(repo, "test", "fixtures"), { recursive: true });
+          write(repo, "test/fixtures/server.key", "public test fixture\n");
+          git(repo, "add", "--all");
+          git(repo, "commit", "--message", "tracked fixture");
+          const { branch, worktree, input } = shipItem(`tracked-fixture-${dotGit}`);
+          forget(worktree, dotGit);
+          expect((yield* inspect(input)).removableCleanly).toBe(true);
+          const result = yield* cleanUpVibeItemDetailed(runner, input);
+          expect(result.worktreeRemoved).toBe(true);
+          expect(NodeFS.existsSync(worktree)).toBe(false);
+          expect(git(repo, "branch", "--list", branch)).toBe("");
+        }),
+    );
+  }
+
+  it.effect("re-walks the folder for secrets before finishing an interrupted removal", () =>
     Effect.gen(function* () {
       initRepo();
-      NodeFS.mkdirSync(NodePath.join(repo, "deploy", "keys"), { recursive: true });
-      write(repo, "deploy/keys/service.pem", "public test fixture\n");
-      git(repo, "add", "--all");
-      git(repo, "commit", "--message", "tracked fixture");
-      const { worktree, input } = shipItem("tracked-fixture");
-      forget(worktree, "remove");
-      expect((yield* inspect(input)).removableCleanly).toBe(true);
-      expect((yield* cleanUpVibeItemDetailed(runner, input)).worktreeRemoved).toBe(true);
-      expect(NodeFS.existsSync(worktree)).toBe(false);
+      write(repo, ".git/info/exclude", "local/\n");
+      const { worktree, input } = shipItem("late-secret");
+      forget(worktree, "keep");
+      let checks = 0;
+      const result = yield* cleanUpVibeItemDetailed(runner, {
+        ...input,
+        // Inspection checks inactivity twice; the next check runs under the lock.
+        stillInactive: Effect.sync(() => {
+          checks += 1;
+          if (checks === 3) {
+            NodeFS.mkdirSync(NodePath.join(worktree, "local", "a", "b", "c", "d"), {
+              recursive: true,
+            });
+            write(worktree, "local/a/b/c/d/.env", "API_TOKEN=late\n");
+          }
+          return true;
+        }),
+      });
+      expect(result.worktreeRemoved).toBe(false);
+      expect(read(worktree, "local/a/b/c/d/.env")).toBe("API_TOKEN=late\n");
     }),
   );
 

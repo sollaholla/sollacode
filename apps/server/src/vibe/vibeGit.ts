@@ -3605,6 +3605,9 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
       adminDir: _adminDir,
       initialHead: _initialHead,
       unregisteredRemnant: _unregisteredRemnant,
+      keepBranch: _keepBranch,
+      comparisonCaches: _comparisonCaches,
+      sensitiveRecheck: _sensitiveRecheck,
       ...inspection
     } = yield* prepareVibeWorktreeCleanupStatus(git, input);
     if (
@@ -3638,6 +3641,11 @@ type PreparedCleanup = VibeWorktreeCleanupInspection & {
   };
   /** Cached comparison indexes to drop once the directory is gone. */
   readonly comparisonCaches?: ReadonlyArray<string>;
+  /**
+   * Set by the shipped comparison when its whole-folder walk found no local
+   * sensitive file, with the same walk to repeat under the removal lock.
+   */
+  readonly sensitiveRecheck?: Effect.Effect<boolean, VibeGitError>;
 };
 
 const prepareUnregisteredRemnantCleanup = Effect.fn("vibeGit.prepareUnregisteredRemnantCleanup")(
@@ -4326,6 +4334,16 @@ const prepareUnregisteredShippedCheckout = Effect.fn("vibeGit.prepareUnregistere
           ? { keepBranch: branch }
           : {}),
       comparisonCaches: comparison?.caches ?? [],
+      ...(comparison !== null && sensitive !== null && sensitive.length === 0
+        ? {
+            sensitiveRecheck: Effect.gen(function* () {
+              const again = yield* compare;
+              if (again === null) return false;
+              const latest = yield* scanSensitive(again);
+              return latest !== null && latest.length === 0;
+            }),
+          }
+        : {}),
     };
 
     if (
@@ -4446,14 +4464,29 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
     if (!belongs) {
       // An interrupted removal finishes on its own. Anything else a shipped
       // item left behind is proven against the shipped commit instead.
+      // An interrupted removal finishes on its own, but only once the shipped
+      // comparison's whole-folder walk (the remnant scan stops four levels
+      // down and cannot tell tracked fixtures from local secrets) agrees,
+      // before inspection and again under the removal lock. Anything else
+      // takes the shipped result, which carries a discard when it is kept.
       const remnant = yield* prepareUnregisteredRemnantCleanup(git, input);
-      if (remnant?.removableCleanly) return remnant;
       const shipped = yield* prepareUnregisteredShippedCheckout(git, input);
-      // A remnant refused for sensitive files stays refused, whatever the
-      // shipped comparison concludes. The shipped row only adds a discard.
-      if (shipped?.removableCleanly && remnant?.reason === "uncommitted-changes") return remnant;
-      if (shipped !== null) return shipped;
-      if (remnant !== null) return remnant;
+      if (shipped === null) {
+        if (remnant !== null) return remnant;
+      } else if (remnant?.removableCleanly && shipped.sensitiveRecheck) {
+        const { confirm: remnantConfirm } = remnant;
+        const recheck = shipped.sensitiveRecheck;
+        return {
+          ...remnant,
+          comparisonCaches: shipped.comparisonCaches ?? [],
+          confirm: Effect.gen(function* () {
+            if (!remnantConfirm || !(yield* remnantConfirm)) return false;
+            return yield* recheck;
+          }),
+        };
+      } else {
+        return shipped;
+      }
       return {
         removableCleanly: false,
         reason: "unregistered",
