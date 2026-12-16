@@ -128,6 +128,30 @@ describe("gitStderrExcerpt", () => {
     expect(excerpt).toContain("~/.solla-code/worktrees/Acme/x/index.lock");
   });
 
+  it("redacts a token used as URL userinfo whole, before the bare-token sweep", () => {
+    const token = `glpat-${"b".repeat(20)}`;
+    const excerpt =
+      gitStderrExcerpt(
+        `fatal: unable to access 'https://oauth2:${token}@gitlab.example.com/acme.git/'`,
+      ) ?? "";
+    expect(excerpt).not.toContain(token);
+    expect(excerpt).not.toContain("token]@");
+    expect(excerpt).not.toContain("[redacted token]");
+    expect(excerpt).toMatch(/^fatal: unable to access 'https:\/\/\S+'$/u);
+  });
+
+  it("redacts option values git echoes back from the command line", () => {
+    const secret = "secret-token-value";
+    const excerpt =
+      gitStderrExcerpt(
+        `error: unknown option \`unknown-option=${secret}'\nfatal: bad config value 'hunter2-config' for 'http.x'`,
+        { args: ["-c", "http.x=hunter2-config", "status", `--unknown-option=${secret}`, "--x=%H"] },
+      ) ?? "";
+    expect(excerpt).not.toContain(secret);
+    expect(excerpt).not.toContain("hunter2-config");
+    expect(excerpt).toContain("unknown-option=[redacted]");
+  });
+
   it("caps line length, line count and total size", () => {
     const long = `error: ${"x".repeat(1_000)}`;
     const lines = Array.from(
@@ -194,6 +218,10 @@ describe("describeWorktreeAddFailure", () => {
     expect(reason).toContain("longer than Windows allows by default (260 characters)");
     expect(reason).toContain("`git config core.longpaths true`");
     expect(reason).not.toContain(WINDOWS_HOME);
+  });
+
+  it("doesn't call a ref git won't overwrite a folder", () => {
+    expect(describe_("fatal: 'refs/heads/vibe/x' already exists")).toBeNull();
   });
 
   it("tells a leftover branch apart from one checked out elsewhere", () => {

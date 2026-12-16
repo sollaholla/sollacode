@@ -67,6 +67,27 @@ const TOKEN_RES: ReadonlyArray<readonly [RegExp, string]> = [
 export interface GitStderrExcerptOptions {
   /** Replaced with `~` wherever a path starts with it. */
   readonly homeDir?: string | null | undefined;
+  /** The command's arguments: option values git echoes back (`--opt=value`, `-c key=value`) are redacted. */
+  readonly args?: ReadonlyArray<string> | undefined;
+}
+
+// Shorter values (`--format=%H`, `-c core.quotepath=off`) are noise, not secrets.
+const MIN_REDACTED_ARGUMENT_CHARS = 6;
+
+/** Option values in `args` that git may echo into its errors, longest first. */
+export function gitArgumentValues(args: ReadonlyArray<string> | undefined): ReadonlyArray<string> {
+  const list = args ?? [];
+  const values = new Set<string>();
+  for (const [index, arg] of list.entries()) {
+    const value =
+      list[index - 1] === "-c"
+        ? arg.includes("=")
+          ? arg.slice(arg.indexOf("=") + 1)
+          : null
+        : (/^--?[^=\s]+=(.+)$/su.exec(arg)?.[1] ?? null);
+    if (value !== null && value.length >= MIN_REDACTED_ARGUMENT_CHARS) values.add(value);
+  }
+  return [...values].toSorted((left, right) => right.length - left.length);
 }
 
 /** Strips terminal escapes and control characters, keeping what a terminal would finally show. */
@@ -102,13 +123,25 @@ export function redactHomePath(text: string, homeDir: string | null | undefined)
   );
 }
 
-/** Redacts credentials, tokens, emails, IPs, private hosts and the home folder in one line of git output. */
-export function redactGitOutputLine(line: string, homeDir: string | null | undefined): string {
+/**
+ * Redacts echoed option values, then URL credentials, emails, IPs and private
+ * hosts, then bare tokens, then the home folder, in one line of git output.
+ * URLs go before tokens so a token used as URL userinfo is replaced whole.
+ */
+export function redactGitOutputLine(
+  line: string,
+  homeDir: string | null | undefined,
+  argumentValues: ReadonlyArray<string> = [],
+): string {
   let redacted = line;
+  for (const value of argumentValues) {
+    redacted = redacted.replaceAll(value, "[redacted]");
+  }
+  redacted = redactSensitiveTextInline(redacted);
   for (const [pattern, replacement] of TOKEN_RES) {
     redacted = redacted.replace(pattern, replacement);
   }
-  return redactHomePath(redactSensitiveTextInline(redacted), homeDir);
+  return redactHomePath(redacted, homeDir);
 }
 
 /** Groups lines that differ only in the file they name, e.g. one `Filename too long` per file. */
@@ -170,8 +203,9 @@ export function gitStderrExcerpt(
     collapsed.push({ line: finalFatal, more: 0 });
   }
 
+  const argumentValues = gitArgumentValues(options.args);
   let rendered = collapsed.map(({ line, more }) => {
-    const text = truncateLine(redactGitOutputLine(line, options.homeDir));
+    const text = truncateLine(redactGitOutputLine(line, options.homeDir, argumentValues));
     if (more === 0) return text;
     return `${text} (and ${partial ? "at least " : ""}${more.toLocaleString("en-US")} more like it)`;
   });
@@ -275,12 +309,13 @@ export function describeWorktreeAddFailure(
     return `The branch ${branch} is already checked out in ${where}. Remove that worktree (\`git worktree remove\`) or switch it to another branch, then Retry.`;
   }
   if (/a branch named '[^'\n]+' already exists/iu.test(text)) {
-    return `The branch ${branch} already exists, left by an earlier attempt or made by hand. If it holds nothing you need, delete it with \`git branch -D ${branch}\`, then Retry.`;
+    return `The branch ${branch} already exists, left by an earlier attempt or made by hand. See what's on it with \`git log ${branch}\`. If you don't need it, delete it with \`git branch -D ${branch}\`, then Retry.`;
   }
   if (/is a missing but (?:already registered|locked) worktree/iu.test(text)) {
     return `Git still lists a worktree at ${folder} whose folder is gone. Run \`git worktree prune\` in ${repository}, then Retry.`;
   }
-  if (/'[^'\n]+' already exists/iu.test(text)) {
+  // A ref git refuses to overwrite (`'refs/heads/x' already exists`) is not a folder.
+  if (/'(?!refs\/)[^'\n]+' already exists/iu.test(text)) {
     return `A folder already exists at ${folder}. Move or delete it, then Retry.`;
   }
   if (/invalid path '[^'\n]+'/iu.test(text)) {

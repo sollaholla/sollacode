@@ -20811,7 +20811,7 @@ describe("Vibe worktree setup after a partial attempt", () => {
 
       yield* scheduler.drain;
       const item = yield* getItem(created.itemId);
-      const reason = `Could not create the item's git worktree: The branch ${branch} already exists, left by an earlier attempt or made by hand. If it holds nothing you need, delete it with \`git branch -D ${branch}\`, then Retry.`;
+      const reason = `Could not create the item's git worktree: The branch ${branch} already exists, left by an earlier attempt or made by hand. See what's on it with \`git log ${branch}\`. If you don't need it, delete it with \`git branch -D ${branch}\`, then Retry.`;
       assert.strictEqual(item.status, "needs-you");
       assert.deepInclude(item.attention, {
         kind: "setup-failed",

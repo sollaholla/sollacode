@@ -153,27 +153,61 @@ describe("retrying a Vibe worktree after a partial attempt", () => {
         expect(yield* cleanUp()).toEqual({ cleared: true });
         expect(NodeFS.existsSync(target)).toBe(false);
 
-        // A kept checkout a later run could share a name with: it has changes.
+        // A kept checkout a later run could share a name with. Git reports the
+        // resolved path (`/private/var` on macOS).
+        const shown = NodeFS.realpathSync(NodePath.dirname(target));
+        const localFiles = `The item's branch ${branch} is still checked out at ${NodePath.join(shown, NodePath.basename(target))} with local files (changed, untracked or ignored, such as .env) or a lock, so Vibe left it. Move anything you need, remove that worktree, then Retry.`;
         git(repo, "worktree", "add", "-b", branch, target, "main");
         write(target, "app.txt", "unsaved work\n");
-        const result = yield* cleanUp();
-        expect(result).toEqual({
-          cleared: false,
-          // Git reports the resolved path (`/private/var` on macOS).
-          detail: `The item's branch ${branch} is still checked out at ${NodeFS.realpathSync(target)} with changes or a lock, so Vibe left it. Commit or discard what's there, or remove that worktree (\`git worktree remove\`), then Retry.`,
-        });
+        expect(yield* cleanUp()).toEqual({ cleared: false, detail: localFiles });
         expect(NodeFS.readFileSync(NodePath.join(target, "app.txt"), "utf8")).toBe(
           "unsaved work\n",
         );
         expect(git(repo, "branch", "--list", branch)).not.toBe("");
 
-        // Someone's own lock is respected too.
+        // Clean as far as git status goes, but an ignored `.env` is still someone's.
         git(target, "checkout", "--", "app.txt");
+        NodeFS.appendFileSync(NodePath.join(repo, ".git", "info", "exclude"), ".env\n");
+        write(target, ".env", "SECRET=1\n");
+        expect(yield* cleanUp()).toEqual({ cleared: false, detail: localFiles });
+        expect(NodeFS.readFileSync(NodePath.join(target, ".env"), "utf8")).toBe("SECRET=1\n");
+
+        // Someone's own lock is respected too.
+        NodeFS.rmSync(NodePath.join(target, ".env"));
         git(repo, "worktree", "lock", "--reason", "keep for the demo", target);
-        expect((yield* cleanUp()).cleared).toBe(false);
+        expect(yield* cleanUp()).toEqual({ cleared: false, detail: localFiles });
         expect(NodeFS.existsSync(NodePath.join(target, "app.txt"))).toBe(true);
       }),
     ),
+  );
+
+  it.effect(
+    "keeps a kept checkout whose branch has commits, with its ignored files, and says how to look",
+    () =>
+      withProductionRunner(() =>
+        Effect.gen(function* () {
+          // The reviewer's case: an earlier run of the same item, kept, with work and a `.env`.
+          write(repo, ".gitignore", ".env\n");
+          git(repo, "add", ".gitignore");
+          git(repo, "commit", "--message", "ignore env");
+          git(repo, "worktree", "add", "-b", branch, target, "main");
+          write(target, "feature.txt", "earlier run\n");
+          git(target, "add", "feature.txt");
+          git(target, "commit", "--message", "earlier run's work");
+          write(target, ".env", "SECRET=1\n");
+
+          const result = yield* cleanUp();
+          expect(result).toEqual({
+            cleared: false,
+            detail: `The item's branch ${branch} already has commits, checked out at ${NodePath.join(NodeFS.realpathSync(NodePath.dirname(target)), NodePath.basename(target))} by an earlier run, so Vibe left both. See what's on it with \`git log main..${branch}\`. If you don't need it, remove that worktree and delete the branch (\`git branch -D ${branch}\`), then Retry.`,
+          });
+          expect(NodeFS.readFileSync(NodePath.join(target, ".env"), "utf8")).toBe("SECRET=1\n");
+          expect(NodeFS.readFileSync(NodePath.join(target, "feature.txt"), "utf8")).toBe(
+            "earlier run\n",
+          );
+          expect(git(repo, "branch", "--list", branch)).not.toBe("");
+        }),
+      ),
   );
 
   it.effect("clears a leftover whose .git points into this repository's admin area", () =>

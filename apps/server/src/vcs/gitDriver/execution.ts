@@ -506,7 +506,13 @@ export function makeGitCommandExecutor(deps: GitCommandExecutorDeps) {
         if (!input.allowNonZeroExit && exitCode !== 0) {
           return yield* new GitCommandError({
             ...gitCommandContext(commandInput),
-            detail: "Git command exited with a non-zero status.",
+            detail: formatGitFailureDetail(
+              "Git command exited with a non-zero status.",
+              gitStderrExcerpt(stderr.text, {
+                homeDir: NodeOS.homedir(),
+                args: commandInput.args,
+              }),
+            ),
             exitCode,
             stdoutLength: stdout.text.length,
             stderrLength: stderr.text.length,
@@ -597,7 +603,7 @@ export function makeGitCommandExecutor(deps: GitCommandExecutorDeps) {
               described ??
                 options.fallbackErrorDetail ??
                 "Git command exited with a non-zero status.",
-              gitStderrExcerpt(result.stderr, { homeDir }),
+              gitStderrExcerpt(result.stderr, { homeDir, args }),
             ),
             ...(result.exitCode === null ? {} : { exitCode: result.exitCode }),
             stdoutLength: result.stdout.length,

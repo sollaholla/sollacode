@@ -55,6 +55,12 @@ export interface ExecuteGitResult {
   readonly stdout: string;
   readonly stderr: string;
   readonly stdoutTruncated: boolean;
+  /**
+   * Stderr is always bounded (64 KiB, or `maxOutputBytes` when smaller): it
+   * keeps its first quarter and last three quarters, with a marker line
+   * where the middle was dropped, and never fails the command on volume.
+   * When this is true, don't parse `stderr` as a complete list.
+   */
   readonly stderrTruncated: boolean;
 }
 

@@ -3533,10 +3533,16 @@ describe("stale locked worktree registrations", () => {
       "worktree /wt/gone\0HEAD ddd\0detached\0prunable gitdir file points to non-existent location\0\0",
     ].join("");
     expect(parseWorktreeRegistrations(output)).toEqual([
-      { path: "/repo", lockReason: null, prunable: false, isMain: true },
-      { path: "/vr/a1b2c3-0/w", lockReason: "initializing", prunable: false, isMain: false },
-      { path: "/wt/user", lockReason: "", prunable: false, isMain: false },
-      { path: "/wt/gone", lockReason: null, prunable: true, isMain: false },
+      { path: "/repo", ref: "refs/heads/main", lockReason: null, prunable: false, isMain: true },
+      {
+        path: "/vr/a1b2c3-0/w",
+        ref: null,
+        lockReason: "initializing",
+        prunable: false,
+        isMain: false,
+      },
+      { path: "/wt/user", ref: null, lockReason: "", prunable: false, isMain: false },
+      { path: "/wt/gone", ref: null, lockReason: null, prunable: true, isMain: false },
     ]);
   });
 

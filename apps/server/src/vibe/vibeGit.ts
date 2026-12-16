@@ -322,6 +322,8 @@ export const REVIEW_WORKTREE_REFRESH_TIMEOUT_MS = 10 * 60_000;
 /** One `git worktree list --porcelain -z` registration with its lock state. */
 export interface WorktreeRegistration {
   readonly path: string;
+  /** `refs/heads/<branch>` checked out there, or null when detached or bare. */
+  readonly ref: string | null;
   readonly lockReason: string | null;
   readonly prunable: boolean;
   readonly isMain: boolean;
@@ -336,13 +338,16 @@ export function parseWorktreeRegistrations(stdout: string): ReadonlyArray<Worktr
     if (!first || !first.startsWith("worktree ")) continue;
     let lockReason: string | null = null;
     let prunable = false;
+    let ref: string | null = null;
     for (const field of fields.slice(1)) {
-      if (field === "locked") lockReason = "";
+      if (field.startsWith("branch ")) ref = field.slice("branch ".length);
+      else if (field === "locked") lockReason = "";
       else if (field.startsWith("locked ")) lockReason = field.slice("locked ".length);
       else if (field === "prunable" || field.startsWith("prunable ")) prunable = true;
     }
     entries.push({
       path: first.slice("worktree ".length),
+      ref,
       lockReason,
       prunable,
       isMain: entries.length === 0,
@@ -4622,23 +4627,6 @@ export const cleanUpOrphanedVibeWorktree = Effect.fn("cleanUpOrphanedVibeWorktre
   });
 });
 
-/** Each registration from `git worktree list --porcelain -z` with its checked-out ref. */
-function parseWorktreeBranches(
-  stdout: string,
-): ReadonlyArray<WorktreeRegistration & { readonly ref: string | null }> {
-  const registrations = parseWorktreeRegistrations(stdout);
-  return stdout
-    .split("\0\0")
-    .filter((block) => block.startsWith("worktree "))
-    .map((block, index) => {
-      const branchField = block.split("\0").find((field) => field.startsWith("branch "));
-      return {
-        ...registrations[index]!,
-        ref: branchField ? branchField.slice("branch ".length) : null,
-      };
-    });
-}
-
 /**
  * Whether an unregistered folder can only be what an earlier attempt at this
  * worktree left: no `.git` at all (git or a cleanup removed it mid-way), or a
@@ -4673,9 +4661,12 @@ export type PartialVibeWorktreeCleanup =
 
 /**
  * Clears what an earlier or failed `createWorktree` for this item left, so the
- * next attempt starts clean: its own registration (even locked), an
- * unregistered leftover folder at `worktreePath`, and the branch when it holds
- * no commits beyond `baseBranch`. Run it before an attempt as well as after a
+ * next attempt starts clean: a registration of its branch that git left
+ * locked `initializing` (or whose folder is gone), a checkout of its branch
+ * exactly as a fresh add made it, an unregistered leftover folder at
+ * `worktreePath`, and the branch when it holds no commits beyond `baseBranch`.
+ * A checkout with commits ahead or any local file, even an ignored one, is
+ * kept and reported. Run it before an attempt as well as after a
  * failure: a restart, an install or a killed git skips the after-failure pass.
  *
  * Callers must own the item's claim: nothing of the builder's can live there
@@ -4718,9 +4709,14 @@ export const cleanUpPartialVibeWorktree = Effect.fn("cleanUpPartialVibeWorktree"
   const listed = yield* git
     .run(input.root, ["worktree", "list", "--porcelain", "-z"])
     .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
-  const registrations = listed.exitCode === 0 ? parseWorktreeBranches(listed.stdout) : null;
+  const registrations = listed.exitCode === 0 ? parseWorktreeRegistrations(listed.stdout) : null;
   const targetRef = `refs/heads/${input.branch}`;
   const homeDir = NodeOS.homedir();
+  // Zero commits beyond the base: nothing on the branch is anyone's work.
+  const ahead = yield* git
+    .run(input.root, ["rev-list", "--count", `${input.baseBranch}..${input.branch}`])
+    .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
+  const branchHoldsNothing = ahead.exitCode === 0 && ahead.stdout.trim() === "0";
   let blocked: string | null = null;
   const own = registrations?.find((entry) => entry.ref === targetRef) ?? null;
   const registered = own?.path ?? null;
@@ -4739,14 +4735,32 @@ export const cleanUpPartialVibeWorktree = Effect.fn("cleanUpPartialVibeWorktree"
         .pipe(Effect.ignoreCause({ log: false }));
       yield* removeFolder(own.path);
     } else {
-      // A finished checkout of this branch may hold work (a rerun can reuse a
-      // kept one's name): only git's plain remove, which refuses a locked
-      // checkout or one with changes or untracked files.
-      const removed = yield* git
-        .run(input.root, ["worktree", "remove", "--", own.path])
-        .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
-      if (removed.exitCode !== 0) {
-        blocked = `The item's branch ${input.branch} is still checked out at ${redactHomePath(own.path, homeDir)} with changes or a lock, so Vibe left it. Commit or discard what's there, or remove that worktree (\`git worktree remove\`), then Retry.`;
+      // A finished checkout of this branch may be a kept one from an earlier
+      // run of the same item. Remove it only when it is exactly what a fresh
+      // `worktree add` made: no commits ahead, and no changed, untracked or
+      // ignored files (an ignored `.env` or build cache is still someone's).
+      const shown = redactHomePath(own.path, homeDir);
+      if (!branchHoldsNothing) {
+        blocked = `The item's branch ${input.branch} already has commits, checked out at ${shown} by an earlier run, so Vibe left both. See what's on it with \`git log ${input.baseBranch}..${input.branch}\`. If you don't need it, remove that worktree and delete the branch (\`git branch -D ${input.branch}\`), then Retry.`;
+      } else {
+        const local = yield* git
+          .run(own.path, [
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--ignored=matching",
+          ])
+          .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
+        const pristine =
+          local.exitCode === 0 &&
+          local.stdout.trim() === "" &&
+          (yield* git.run(input.root, ["worktree", "remove", "--", own.path]).pipe(
+            Effect.map((removed) => removed.exitCode === 0),
+            Effect.orElseSucceed(() => false),
+          ));
+        if (!pristine) {
+          blocked = `The item's branch ${input.branch} is still checked out at ${shown} with local files (changed, untracked or ignored, such as .env) or a lock, so Vibe left it. Move anything you need, remove that worktree, then Retry.`;
+        }
       }
     }
   }
@@ -4786,10 +4800,7 @@ export const cleanUpPartialVibeWorktree = Effect.fn("cleanUpPartialVibeWorktree"
     }
   }
 
-  const ahead = yield* git
-    .run(input.root, ["rev-list", "--count", `${input.baseBranch}..${input.branch}`])
-    .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
-  if (ahead.exitCode === 0 && ahead.stdout.trim() === "0") {
+  if (branchHoldsNothing) {
     yield* git
       .run(input.root, ["branch", "-D", "--", input.branch])
       .pipe(Effect.ignoreCause({ log: false }));

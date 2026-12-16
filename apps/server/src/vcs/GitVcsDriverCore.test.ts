@@ -756,35 +756,40 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
       }),
     );
 
-    it.effect("does not retain git arguments or stderr in command failures", () =>
-      Effect.gen(function* () {
-        const cwd = yield* makeTmpDir();
-        const driver = yield* GitVcsDriver.GitVcsDriver;
-        yield* driver.initRepo({ cwd });
+    it.effect(
+      "keeps a redacted stderr excerpt but not git arguments or raw stderr in failures",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          yield* driver.initRepo({ cwd });
 
-        const secret = "secret-token-value";
-        const error = yield* driver
-          .execute({
+          const secret = "secret-token-value";
+          const error = yield* driver
+            .execute({
+              operation: "GitVcsDriver.test.redactedFailure",
+              cwd,
+              args: ["status", `--unknown-option=${secret}`],
+            })
+            .pipe(Effect.flip);
+
+          assert.deepInclude(error, {
+            _tag: "GitCommandError",
             operation: "GitVcsDriver.test.redactedFailure",
+            command: "git",
+            argumentCount: 2,
             cwd,
-            args: ["status", `--unknown-option=${secret}`],
-          })
-          .pipe(Effect.flip);
-
-        assert.deepInclude(error, {
-          _tag: "GitCommandError",
-          operation: "GitVcsDriver.test.redactedFailure",
-          command: "git",
-          argumentCount: 2,
-          cwd,
-        });
-        assert.isNumber(error.exitCode);
-        assert.isAbove(error.stderrLength ?? 0, 0);
-        assert.notInclude(error.detail, secret);
-        assert.notInclude(error.message, secret);
-        assert.notProperty(error, "args");
-        assert.notProperty(error, "stderr");
-      }),
+          });
+          assert.isNumber(error.exitCode);
+          assert.isAbove(error.stderrLength ?? 0, 0);
+          // Git's reason is kept, with the echoed argument value redacted.
+          assert.match(error.detail, /^Git command exited with a non-zero status\.\nGit said: /u);
+          assert.include(error.detail, "unknown-option=[redacted]");
+          assert.notInclude(error.detail, secret);
+          assert.notInclude(error.message, secret);
+          assert.notProperty(error, "args");
+          assert.notProperty(error, "stderr");
+        }),
     );
 
     it.effect("keeps git's redacted reason when a fetch fails", () =>
