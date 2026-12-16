@@ -69,9 +69,24 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
           "rpc.aggregate": "vibe-item",
         }),
       [WS_METHODS.vibeItemDelete]: (input) =>
-        observeRpcEffect(WS_METHODS.vibeItemDelete, thenWake(boards.deleteItem(input.itemId)), {
-          "rpc.aggregate": "vibe-item",
-        }),
+        observeRpcEffect(
+          WS_METHODS.vibeItemDelete,
+          thenWake(
+            boards.deleteItem(
+              input.itemId,
+              input.abandonDeploy ? { abandonDeploy: true } : undefined,
+            ),
+          ),
+          { "rpc.aggregate": "vibe-item" },
+        ),
+      [WS_METHODS.vibeItemCancelMerge]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.vibeItemCancelMerge,
+          thenWake(boards.cancelMerge(input.itemId)),
+          {
+            "rpc.aggregate": "vibe-item",
+          },
+        ),
       [WS_METHODS.vibeReviewerEditDiff]: (input) =>
         observeRpcEffect(WS_METHODS.vibeReviewerEditDiff, boards.inspectReviewerEdit(input), {
           "rpc.aggregate": "vibe-item",

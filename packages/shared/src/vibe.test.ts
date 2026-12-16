@@ -153,7 +153,7 @@ describe("vibe columns", () => {
         isDeployRecovery: true,
       }),
     ).toBe(
-      "Fix staging deploy (item-42) is a priority deploy recovery and holds this board. Escalate it to start the recovery now, Cancel blocker to turn it into an ordinary item, or Veto hold to let other work continue while it stays visible.",
+      "Fix staging deploy (item-42) is a priority deploy recovery and holds this board. Escalate it to start the recovery now, Cancel blocker to turn it into an ordinary item, Abandon deploy & delete to remove it and record the deploy as abandoned, or Veto hold to let other work continue while it stays visible.",
     );
     const capacity = formatVibePriorityBlockerRefusal({
       itemId,

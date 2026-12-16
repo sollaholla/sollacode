@@ -97,6 +97,13 @@ function deployStatusBadge(
         icon: "check",
       };
     case "failed":
+      if (entry.deployAbandonedAt) {
+        return {
+          label: "Deploy abandoned",
+          className: "bg-muted text-muted-foreground",
+          icon: "skip",
+        };
+      }
       if (entry.deployFailureAcknowledgedAt) {
         return {
           label: "Failure acknowledged",
@@ -572,6 +579,8 @@ type DeployDetailsEntry = Pick<
   | "deployError"
   | "deploySummary"
   | "deployDrain"
+  | "deployAbandonedAt"
+  | "deployAbandonNote"
 > & {
   readonly deployApprovalRequired?: boolean | undefined;
 };
@@ -599,8 +608,20 @@ function DeployDetails({
           ? "Interrupted"
           : null;
   const showCompleted = completed !== null && completedLabel !== null;
+  const abandoned =
+    entry.deployStatus === "failed" && entry.deployAbandonedAt
+      ? formatShortTimestamp(entry.deployAbandonedAt)
+      : null;
   return (
     <>
+      {abandoned ? (
+        <p className="text-[11px] leading-snug text-muted-foreground wrap-anywhere">
+          Abandoned {abandoned}
+          {entry.deployAbandonNote
+            ? `: ${redactSensitiveTextInline(entry.deployAbandonNote)}`
+            : ". Nothing was redeployed."}
+        </p>
+      ) : null}
       {entry.deployedCommit ? (
         <div className="text-[11px] text-muted-foreground wrap-anywhere">
           Pinned commit <code>{entry.deployedCommit}</code>
@@ -1036,9 +1057,11 @@ function DeployAttemptPages({
         >
           <p className="text-xs font-medium">
             {attempt.deployStatus === "failed"
-              ? attempt.deployFailureAcknowledgedAt
-                ? "Failure acknowledged"
-                : "Deploy failed"
+              ? attempt.deployAbandonedAt
+                ? "Deploy abandoned"
+                : attempt.deployFailureAcknowledgedAt
+                  ? "Failure acknowledged"
+                  : "Deploy failed"
               : "Deployed"}
           </p>
           <DeployDetails entry={attempt} />
