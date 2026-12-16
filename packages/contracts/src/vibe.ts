@@ -858,6 +858,8 @@ export const VibeReleaseMemberOutcome = Schema.Union([
 ]);
 export type VibeReleaseMemberOutcome = typeof VibeReleaseMemberOutcome.Type;
 
+export const VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH = 500;
+
 export const VibeReleaseHistoryEntry = Schema.Struct({
   deployedCommit: Schema.optionalKey(Schema.NullOr(VibeDeployedCommit)),
   deployNotBefore: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
@@ -917,6 +919,15 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
   deployFailureAcknowledgedAt: Schema.NullOr(IsoDateTime).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /**
+   * When the owner abandoned this failed deploy (deleting its recovery item with
+   * "Abandon deploy"). The failure stays recorded; nothing was redeployed.
+   */
+  deployAbandonedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /** Why the failed deploy was abandoned, as recorded at the time. */
+  deployAbandonNote: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH))),
+  ),
   /** True when a strictly newer release in the same workspace and branch has already deployed successfully. */
   supersededByDeploy: Schema.optionalKey(Schema.Boolean),
   /** True when a strictly newer release in the same workspace and branch is currently queued or running a deploy. */
@@ -954,6 +965,8 @@ export const VibeDeployAttempt = Schema.Struct({
   deployStartedAt: VibeReleaseHistoryEntry.fields.deployStartedAt,
   deployCompletedAt: VibeReleaseHistoryEntry.fields.deployCompletedAt,
   deployFailureAcknowledgedAt: VibeReleaseHistoryEntry.fields.deployFailureAcknowledgedAt,
+  deployAbandonedAt: VibeReleaseHistoryEntry.fields.deployAbandonedAt,
+  deployAbandonNote: VibeReleaseHistoryEntry.fields.deployAbandonNote,
 });
 export type VibeDeployAttempt = typeof VibeDeployAttempt.Type;
 
@@ -1205,6 +1218,18 @@ export type DurableJobSnapshot = typeof DurableJobSnapshot.Type;
 
 export const VibeItemRef = Schema.Struct({ itemId: VibeItemId });
 export type VibeItemRef = typeof VibeItemRef.Type;
+
+export const VibeItemDeleteInput = Schema.Struct({
+  itemId: VibeItemId,
+  /**
+   * Deletes a deploy-recovery item that still holds failed deploys: marks each
+   * held release's failure abandoned and acknowledged in Release History and
+   * releases the hold. Nothing is redeployed. Without it, deleting such an item
+   * is refused.
+   */
+  abandonDeploy: Schema.optionalKey(Schema.Boolean),
+});
+export type VibeItemDeleteInput = typeof VibeItemDeleteInput.Type;
 
 export const VibeItemRetryInput = Schema.Struct({
   itemId: VibeItemId,

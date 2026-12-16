@@ -6,11 +6,16 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import { describe, expect, it } from "vite-plus/test";
+import {
+  RELEASE_SCRATCH_OWNER_FILE,
+  WINDOWS_RELEASE_SCRATCH_PREFIX,
+} from "@t3tools/shared/releaseRetentionPolicy";
 
 import {
   buildWindowsArtifactArgs,
   buildWindowsInstallCommand,
   buildWindowsScpArgs,
+  createWindowsReleaseScratchDirectory,
   parseConfiguredWindowsSshTargets,
   parseTailscaleWindowsHosts,
   resolveResourceMonitorPrebuild,
@@ -352,6 +357,24 @@ describe("windows SSH desktop release", () => {
       );
     } finally {
       NodeFS.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("stamps its release scratch folder with the owning process", () => {
+    const releaseDirectory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-scratch-"));
+    try {
+      const directory = createWindowsReleaseScratchDirectory(releaseDirectory);
+      expect(NodePath.dirname(directory)).toBe(releaseDirectory);
+      expect(NodePath.basename(directory)).toMatch(/^\.windows-release-[A-Za-z0-9]{6}$/);
+      expect(NodePath.basename(directory).startsWith(WINDOWS_RELEASE_SCRATCH_PREFIX)).toBe(true);
+      expect(NodeFS.readdirSync(directory)).toEqual([RELEASE_SCRATCH_OWNER_FILE]);
+      const owner = JSON.parse(
+        NodeFS.readFileSync(NodePath.join(directory, RELEASE_SCRATCH_OWNER_FILE), "utf8"),
+      ) as { readonly pid: unknown; readonly startedAt: unknown };
+      expect(owner.pid).toBe(process.pid);
+      expect(Number.isFinite(Date.parse(String(owner.startedAt)))).toBe(true);
+    } finally {
+      NodeFS.rmSync(releaseDirectory, { force: true, recursive: true });
     }
   });
 });

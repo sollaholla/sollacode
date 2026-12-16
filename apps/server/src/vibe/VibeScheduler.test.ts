@@ -8,6 +8,7 @@ import {
   CommandId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  GitCommandError,
   isVibeDeployThreadId,
   NonNegativeInt,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
@@ -39,6 +40,7 @@ import {
   type VibeDisciplineGrade,
   type VibeTag,
 } from "@t3tools/contracts";
+import { isVibeMergeCancelled } from "@t3tools/shared/vibe";
 import { vi } from "vite-plus/test";
 import * as attestedCi from "./attestedCi.ts";
 import {
@@ -89,7 +91,17 @@ import {
   type VibeReleaseRecord,
 } from "../persistence/Services/VibeStore.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
-import { resolveVibeDeployCommit, vibeReviewWorktreePath } from "./vibeGit.ts";
+import {
+  expectedVibeWorktreePath,
+  resolveVibeDeployCommit,
+  vibeBranchName,
+  vibeReviewWorktreePath,
+} from "./vibeGit.ts";
+import {
+  describeWorktreeAddFailure,
+  formatGitFailureDetail,
+  gitStderrExcerpt,
+} from "../vcs/gitDriver/failureDetail.ts";
 import { VIBE_FAST_BUILDER_NOTE } from "./vibePrompts.ts";
 import {
   makeInitialReleaseRecord,
@@ -99,6 +111,9 @@ import {
 } from "./VibeBoards.ts";
 import {
   VIBE_MAX_RELEASE_THREAD_RECOVERIES,
+  VIBE_MERGE_STALL_MS,
+  VIBE_MERGE_STEP_FAILURE_LIMIT,
+  VIBE_MERGE_WAIT_NOTE_MS,
   VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
   VIBE_MAX_PROMPT_RETRIES,
   VIBE_NO_SUBMIT_GRACE_MS,
@@ -140,6 +155,8 @@ interface World {
   readonly failProviderStops: Set<ThreadId>;
   readonly deferInterrupts: Set<ThreadId>;
   workspaceRoot: string;
+  /** While true, the project is missing from the read model, as if its folder were gone. */
+  hideProject?: boolean;
   onThreadCreate?: ((threadId: ThreadId) => Effect.Effect<void>) | undefined;
   /** Optional activities per thread for `getThreadDetailById` in approval/user-input tests. */
   activities?: Map<ThreadId, ReadonlyArray<unknown>> | undefined;
@@ -262,7 +279,7 @@ const gitLayer = (
         return result as never;
       }),
     createWorktree: (input) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const path =
           input.path ??
           NodePath.join(
@@ -280,7 +297,23 @@ const gitLayer = (
           path,
           String(input.refName),
         ]);
-        if (result.exitCode !== 0) throw new Error(result.stderr);
+        if (result.exitCode !== 0) {
+          // Shaped like the real driver's failure, so the scheduler's wording is tested.
+          return yield* new GitCommandError({
+            operation: "GitVcsDriver.createWorktree",
+            command: "git",
+            cwd: input.cwd,
+            exitCode: result.exitCode,
+            detail: formatGitFailureDetail(
+              describeWorktreeAddFailure(result.stderr, {
+                cwd: input.cwd,
+                worktreePath: path,
+                branch: String(input.newRefName),
+              }) ?? "git worktree add failed",
+              gitStderrExcerpt(result.stderr),
+            ),
+          });
+        }
         return { worktree: { path } } as never;
       }),
   });
@@ -299,7 +332,7 @@ const makeLayer = (
   const projections = Layer.mock(ProjectionSnapshotQuery)({
     getProjectShellById: (id) =>
       Effect.succeed(
-        id === projectId
+        id === projectId && world.hideProject !== true
           ? Option.some({
               id: projectId,
               title: "Vibe project",
@@ -2982,6 +3015,7 @@ describe("Vibe repository selection", () => {
           [143, "VibeItemRoleModels"],
           [144, "VibeItemOwnerAcceptedFingerprint"],
           [145, "VibeFastMode"],
+          [146, "VibeDeployAbandonment"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -3450,8 +3484,8 @@ describe("Vibe repository selection", () => {
         assert.strictEqual(standaloneRecovery.deployRecovery?.manual, true);
         assert.isNull(standaloneRecovery.deployRecovery?.targetBranch);
         assert.strictEqual(standaloneRecovery.repositoryRoot, deployFolder);
-        // Clean up the standalone recovery item so the board is unblocked for Repo A.
-        yield* boards.deleteItem(standaloneRecovery.itemId);
+        // Abandon the standalone failure so the board is unblocked for Repo A.
+        yield* boards.deleteItem(standaloneRecovery.itemId, { abandonDeploy: true });
 
         // 2. Ship a release in Repo A, then switch board to Repo B before Repo A's deploy fails.
         yield* boards.updateBoard({ projectId, deployWorkspacePath: null });
@@ -5274,7 +5308,10 @@ describe("VibeScheduler deploy failure recovery", () => {
 
           const refused = yield* boards.deleteItem(recovery.itemId).pipe(Effect.flip);
           assert.strictEqual(refused._tag, "VibeInvalidRequestError");
-          assert.strictEqual(refused.message, "Resolve the deploy hold before deleting this item.");
+          assert.match(
+            refused.message,
+            /^This item holds the failed deploy of .*v8\.0\.0.*\. Use Abandon deploy and delete to release the hold\. Nothing is redeployed\.$/,
+          );
           assert.strictEqual((yield* getItem(recovery.itemId)).status, "queued");
           assert.deepStrictEqual(yield* store.listDeployHolds(projectId), [
             { releaseId: failed.releaseId, itemId: recovery.itemId },
@@ -16209,23 +16246,34 @@ describe("scheduler stall", () => {
             "second merging item must wait while the stuck merge holds the merge lock",
           );
           assert.strictEqual(maxConcurrentMergeWorktrees, 1);
+          // The hung merge does not sit on Merging…: the owner gets it in Needs you.
+          const hung = yield* getItem(itemA.itemId);
+          assert.strictEqual(hung.status, "needs-you");
+          assert.strictEqual(hung.attention?.kind, "merge-blocked");
+          assert.include(hung.attention?.message ?? "", "did not finish within");
 
           // Release itemA's stuck fiber: its merge lock and in-flight guard release cleanly.
           yield* Deferred.succeed(release, undefined);
           for (let i = 0; i < 6; i++) yield* Effect.yieldNow;
           assert.isNull(yield* boards.schedulerStall);
 
-          // Next drain lands both itemA and itemB sequentially onto main!
+          // The released step sees itemA was stopped and leaves main alone; itemB lands.
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(itemA.itemId)).status, "needs-you");
+          assert.strictEqual((yield* getItem(itemB.itemId)).status, "done");
+          assert.isFalse(NodeFS.existsSync(NodePath.join(world.workspaceRoot, "feature-a.txt")));
+          // Retry merge then lands itemA.
+          yield* boards.retryItem(itemA.itemId, "front");
           yield* scheduler.drain;
           assert.strictEqual((yield* getItem(itemA.itemId)).status, "done");
-          assert.strictEqual((yield* getItem(itemB.itemId)).status, "done");
           assert.strictEqual(maxConcurrentMergeWorktrees, 1);
           assert.isTrue(NodeFS.existsSync(NodePath.join(world.workspaceRoot, "feature-a.txt")));
           assert.isTrue(NodeFS.existsSync(NodePath.join(world.workspaceRoot, "feature-b.txt")));
-          const itemANotes = yield* store.listItemNotes(itemA.itemId, 10);
+          const itemANotes = yield* store.listItemNotes(itemA.itemId, 20);
           assert.isTrue(
             itemANotes.some((entry) => entry.text.includes("Scheduler step timed out")),
           );
+          assert.isTrue(itemANotes.some((entry) => entry.text.includes("did not finish within")));
         }).pipe(Effect.scoped),
       ),
   );
@@ -20788,6 +20836,637 @@ describe("release gate after the release-prep merge", () => {
   }
 });
 
+describe("Vibe worktree setup after a partial attempt", () => {
+  const setUpRepository = (prefix: string) => {
+    const scratch = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), prefix)));
+    const repo = NodePath.join(scratch, "Acme");
+    const stateDir = NodePath.join(scratch, "state");
+    const worktreesDir = NodePath.join(stateDir, "worktrees");
+    NodeFS.mkdirSync(repo, { recursive: true });
+    NodeFS.mkdirSync(worktreesDir, { recursive: true });
+    const git = (cwd: string, ...args: Array<string>) => {
+      const result = runGit(cwd, args);
+      if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+      return result.stdout.trim();
+    };
+    git(repo, "init", "--initial-branch=main");
+    git(repo, "config", "user.name", "Test Author");
+    git(repo, "config", "user.email", "work@example.com");
+    git(repo, "config", "commit.gpgsign", "false");
+    NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "base\n");
+    git(repo, "add", "--all");
+    git(repo, "commit", "--message", "initial");
+    const serverConfig = Layer.succeed(ServerConfig, {
+      attachmentsDir: NodePath.join(stateDir, "attachments"),
+      worktreesDir,
+      stateDir,
+      baseDir: stateDir,
+    } as never);
+    return { scratch, repo, worktreesDir, git, serverConfig };
+  };
+
+  it.effect("clears a leftover checkout at the item's path before creating its worktree", () => {
+    const world = newWorld();
+    const { scratch, repo, worktreesDir, git, serverConfig } = setUpRepository("vibe-leftover-");
+    world.workspaceRoot = repo;
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const created = yield* boards.createItem({
+        projectId,
+        title: "Fix the login timeout",
+        description: "[inspection] Inspect the login form.",
+      });
+      const branch = vibeBranchName(created.title, created.itemId);
+      const expected = expectedVibeWorktreePath({ root: repo, worktreesDir, branch });
+      // What an interrupted first attempt left: files, no `.git`, no registration, no branch.
+      NodeFS.mkdirSync(NodePath.join(expected, "Assets"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(expected, "Assets", "partial.mat"), "partial\n");
+
+      yield* scheduler.drain;
+      const item = yield* getItem(created.itemId);
+      assert.strictEqual(item.attention, null);
+      assert.strictEqual(item.workspaceKind, "worktree");
+      assert.strictEqual(item.worktreePath, expected);
+      assert.isFalse(NodeFS.existsSync(NodePath.join(expected, "Assets", "partial.mat")));
+      assert.strictEqual(git(expected, "branch", "--show-current"), branch);
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true }))),
+      Effect.provide(
+        makeLayer(world, { realGit: true, worktreesDir }).pipe(Layer.provideMerge(serverConfig)),
+      ),
+    );
+  });
+
+  it.effect("leads with the plain reason and keeps git's words fenced in the notes", () => {
+    const world = newWorld();
+    const { scratch, repo, worktreesDir, git, serverConfig } = setUpRepository("vibe-refused-");
+    world.workspaceRoot = repo;
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const created = yield* boards.createItem({
+        projectId,
+        title: "Fix the login timeout",
+        description: "[inspection] Inspect the login form.",
+      });
+      const branch = vibeBranchName(created.title, created.itemId);
+      // A branch that already holds work is never deleted, so git refuses to reuse its name.
+      git(repo, "branch", branch, "main");
+      git(repo, "checkout", "-q", branch);
+      git(repo, "commit", "--allow-empty", "-m", "someone's work");
+      git(repo, "checkout", "-q", "main");
+
+      yield* scheduler.drain;
+      const item = yield* getItem(created.itemId);
+      const reason = `Could not create the item's git worktree: The branch ${branch} already exists, left by an earlier attempt or made by hand. See what's on it with \`git log ${branch}\`. If you don't need it, delete it with \`git branch -D ${branch}\`, then Retry.`;
+      assert.strictEqual(item.status, "needs-you");
+      assert.deepInclude(item.attention, {
+        kind: "setup-failed",
+        message: `${reason}\nGit said: fatal: a branch named '${branch}' already exists`,
+      });
+      const notes = (yield* boards.itemDetail(created.itemId)).notes.filter((note) =>
+        note.text.startsWith("Needs you:"),
+      );
+      assert.deepStrictEqual(
+        notes.map((note) => note.text),
+        [
+          `Needs you: ${reason}\n\nGit said:\n\n\`\`\`text\nfatal: a branch named '${branch}' already exists\n\`\`\``,
+        ],
+      );
+      // The branch with work survives the failed attempt's cleanup.
+      assert.notStrictEqual(git(repo, "branch", "--list", branch), "");
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true }))),
+      Effect.provide(
+        makeLayer(world, { realGit: true, worktreesDir }).pipe(Layer.provideMerge(serverConfig)),
+      ),
+    );
+  });
+});
+
+describe("VibeScheduler stuck merges and abandoned deploys", () => {
+  const git = (cwd: string, ...args: Array<string>) => {
+    const result = runGit(cwd, args);
+    assert.strictEqual(result.exitCode, 0, result.stderr);
+    return result.stdout.trim();
+  };
+
+  /** An owner-accepted item whose merge has started but not yet run a scheduler step. */
+  const mergingItem = Effect.fn("test.mergingItem")(function* (world: World, title: string) {
+    const boards = yield* VibeBoards;
+    const item = yield* startItem(world, title);
+    assert.ok(item.worktreePath);
+    NodeFS.writeFileSync(NodePath.join(item.worktreePath, `${item.itemId}.txt`), `${title}\n`);
+    const review = yield* handInAndOpenReview(world, item.itemId);
+    yield* gradeAndSettle(world, review, failingGrades);
+    const accepted = yield* boards.acceptItem({ itemId: item.itemId });
+    assert.strictEqual(accepted.status, "merging");
+    const merging = yield* getItem(item.itemId);
+    assert.ok(merging.acceptedReleaseId);
+    return { ...merging, worktreePath: item.worktreePath };
+  });
+
+  const noteTexts = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      const store = yield* VibeStore;
+      return (yield* store.listItemNotes(itemId, 50)).map((entry) => entry.text);
+    });
+
+  it.effect(
+    "cancels a merge without touching the target, and Retry merge resumes the owner-approved merge",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const repo = world.workspaceRoot;
+          const item = yield* mergingItem(world, "Add a footer");
+          const mainBefore = git(repo, "rev-parse", "main");
+          const headBefore = git(item.worktreePath, "rev-parse", "HEAD");
+
+          const refusedDelete = yield* Effect.flip(boards.deleteItem(item.itemId));
+          assert.strictEqual(refusedDelete._tag, "VibeInvalidRequestError");
+          assert.include(refusedDelete.detail, "Cancel the merge first");
+
+          const cancelled = yield* boards.cancelMerge(item.itemId);
+          assert.strictEqual(cancelled.status, "needs-you");
+          assert.strictEqual(cancelled.attention?.kind, "merge-blocked");
+          assert.isTrue(isVibeMergeCancelled(cancelled));
+          assert.include(cancelled.attention?.message ?? "", "Nothing landed");
+
+          // The scheduler leaves a cancelled merge alone.
+          yield* scheduler.drain;
+          const after = yield* getItem(item.itemId);
+          assert.strictEqual(after.status, "needs-you");
+          assert.strictEqual(after.acceptedReleaseId, item.acceptedReleaseId);
+          assert.strictEqual(after.ownerAcceptedFingerprint, item.ownerAcceptedFingerprint);
+          assert.strictEqual(after.releaseApprovedAt, item.releaseApprovedAt);
+          assert.strictEqual(git(repo, "rev-parse", "main"), mainBefore);
+          assert.strictEqual(git(item.worktreePath, "rev-parse", "HEAD"), headBefore);
+          assert.isTrue(NodeFS.existsSync(item.worktreePath));
+          const store = yield* VibeStore;
+          const acceptedRelease = () =>
+            store
+              .getRelease(item.acceptedReleaseId as VibeReleaseId)
+              .pipe(Effect.map(Option.getOrThrow));
+          // Its release is parked, not left reading "Shipping…".
+          assert.strictEqual((yield* acceptedRelease()).status, "changes-requested");
+
+          const again = yield* Effect.flip(boards.cancelMerge(item.itemId));
+          assert.strictEqual(again._tag, "VibeInvalidRequestError");
+          assert.include(again.detail, "not merging");
+
+          // Retry merge lands the same accepted work.
+          const retried = yield* boards.retryItem(item.itemId, "front");
+          assert.strictEqual(retried.status, "merging");
+          yield* scheduler.drain;
+          const done = yield* getItem(item.itemId);
+          assert.strictEqual(done.status, "done");
+          assert.ok(done.mergedCommit);
+          assert.strictEqual(git(repo, "rev-parse", "main"), done.mergedCommit);
+          assert.strictEqual((yield* acceptedRelease()).status, "shipped");
+        }),
+      ),
+  );
+
+  it.effect("a cancel that arrives while a merge step is running never moves the target", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const repo = world.workspaceRoot;
+        const item = yield* mergingItem(world, "Add a header");
+        const mainBefore = git(repo, "rev-parse", "main");
+
+        // Hold the merge step on its first Git call in the item's worktree.
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let paused = false;
+        world.onGitExecute = ({ cwd }) =>
+          !paused && NodePath.resolve(cwd) === NodePath.resolve(item.worktreePath)
+            ? Effect.gen(function* () {
+                paused = true;
+                yield* Deferred.succeed(entered, undefined);
+                yield* Deferred.await(release);
+              })
+            : Effect.void;
+        const pass = yield* Effect.forkChild(scheduler.drain);
+        yield* Deferred.await(entered);
+
+        // Cancel does not wait for the merge lock the running step holds.
+        const cancelled = yield* boards.cancelMerge(item.itemId);
+        assert.strictEqual(cancelled.status, "needs-you");
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(pass);
+        world.onGitExecute = undefined;
+
+        const after = yield* getItem(item.itemId);
+        assert.strictEqual(after.status, "needs-you");
+        assert.isTrue(isVibeMergeCancelled(after));
+        assert.strictEqual(git(repo, "rev-parse", "main"), mainBefore);
+      }),
+    ),
+  );
+
+  it.effect("records a merge that landed as the owner cancelled it as landed", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const repo = world.workspaceRoot;
+        const item = yield* mergingItem(world, "Add a sidebar");
+
+        // Hold the step at the final ancestry check, after its last status check.
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let paused = false;
+        world.onGitExecute = ({ args }) =>
+          !paused && args[0] === "merge-base" && args[1] === "--is-ancestor"
+            ? Effect.gen(function* () {
+                paused = true;
+                yield* Deferred.succeed(entered, undefined);
+                yield* Deferred.await(release);
+              })
+            : Effect.void;
+        const pass = yield* Effect.forkChild(scheduler.drain);
+        yield* Deferred.await(entered);
+        yield* boards.cancelMerge(item.itemId);
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(pass);
+        world.onGitExecute = undefined;
+
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.status, "done");
+        assert.isNull(done.attention);
+        assert.ok(done.mergedCommit);
+        assert.strictEqual(git(repo, "rev-parse", "main"), done.mergedCommit);
+        assert.isTrue(
+          (yield* noteTexts(item.itemId)).some((text) =>
+            text.includes("before the cancel took effect"),
+          ),
+        );
+        const releaseRecord = Option.getOrThrow(
+          yield* store.getRelease(item.acceptedReleaseId as VibeReleaseId),
+        );
+        assert.deepInclude(releaseRecord.memberOutcomes ?? [], {
+          itemId: item.itemId,
+          status: "landed",
+          commit: done.mergedCommit,
+        });
+      }),
+    ),
+  );
+
+  it.effect("a merge step that keeps failing goes to Needs you with the error", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const repo = world.workspaceRoot;
+        const item = yield* mergingItem(world, "Add a banner");
+        const mainBefore = git(repo, "rev-parse", "main");
+        world.onGitExecute = ({ cwd }) =>
+          NodePath.resolve(cwd) === NodePath.resolve(item.worktreePath)
+            ? Effect.die(new Error("disk I/O error"))
+            : Effect.void;
+        for (let pass = 1; pass < VIBE_MERGE_STEP_FAILURE_LIMIT; pass++) {
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "merging");
+        }
+        yield* scheduler.drain;
+        world.onGitExecute = undefined;
+        const blocked = yield* getItem(item.itemId);
+        assert.strictEqual(blocked.status, "needs-you");
+        assert.strictEqual(blocked.attention?.kind, "merge-blocked");
+        assert.include(
+          blocked.attention?.message ?? "",
+          `failed ${VIBE_MERGE_STEP_FAILURE_LIMIT} times in a row`,
+        );
+        assert.include(blocked.attention?.message ?? "", "disk I/O error");
+        assert.strictEqual(git(repo, "rev-parse", "main"), mainBefore);
+      }),
+    ),
+  );
+
+  it.effect("a merge that cannot proceed says why, then goes to Needs you", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* mergingItem(world, "Add a toolbar");
+        world.hideProject = true;
+        const waitNote = (texts: ReadonlyArray<string>) =>
+          texts.filter((text) => text.startsWith("Still merging:"));
+
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "merging");
+        assert.deepStrictEqual(waitNote(yield* noteTexts(item.itemId)), []);
+
+        yield* TestClock.adjust(Duration.millis(VIBE_MERGE_WAIT_NOTE_MS));
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const noted = waitNote(yield* noteTexts(item.itemId));
+        assert.strictEqual(noted.length, 1, "one note per wait, not one per pass");
+        assert.include(noted[0], "project folder could not be opened");
+        assert.strictEqual((yield* getItem(item.itemId)).status, "merging");
+
+        yield* TestClock.adjust(Duration.millis(VIBE_MERGE_STALL_MS));
+        yield* scheduler.drain;
+        const blocked = yield* getItem(item.itemId);
+        assert.strictEqual(blocked.status, "needs-you");
+        assert.strictEqual(blocked.attention?.kind, "merge-blocked");
+        assert.include(blocked.attention?.message ?? "", "without progress");
+        assert.include(blocked.attention?.message ?? "", "Retry merge");
+
+        world.hideProject = false;
+        yield* boards.retryItem(item.itemId, "front");
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "done");
+      }),
+    ),
+  );
+
+  it.effect(
+    "a merge step that hangs goes to Needs you, and a retry during the hang is bounded too",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const repo = world.workspaceRoot;
+          const item = yield* mergingItem(world, "Add a footer link");
+          const mainBefore = git(repo, "rev-parse", "main");
+          const entered = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+          let hung = false;
+          world.onGitExecute = ({ cwd }) =>
+            !hung && NodePath.resolve(cwd) === NodePath.resolve(item.worktreePath)
+              ? Effect.gen(function* () {
+                  hung = true;
+                  yield* Deferred.succeed(entered, undefined);
+                  yield* Effect.uninterruptible(Deferred.await(release));
+                })
+              : Effect.void;
+          const pass = yield* Effect.forkChild(scheduler.drain);
+          yield* Deferred.await(entered);
+          yield* TestClock.adjust(Duration.millis(VIBE_SCHEDULER_STEP_TIMEOUT_MS));
+          yield* Fiber.join(pass);
+          const timedOut = yield* getItem(item.itemId);
+          assert.strictEqual(timedOut.status, "needs-you");
+          assert.include(timedOut.attention?.message ?? "", "did not finish within");
+
+          // Retried while the stuck step still runs: the wait is named, then bounded.
+          assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).status, "merging");
+          yield* scheduler.drain;
+          yield* TestClock.adjust(Duration.millis(VIBE_MERGE_WAIT_NOTE_MS));
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          assert.deepStrictEqual(
+            (yield* noteTexts(item.itemId)).filter((text) => text.startsWith("Still merging:")),
+            ["Still merging: its previous merge step has not finished yet."],
+          );
+          assert.strictEqual((yield* getItem(item.itemId)).status, "merging");
+          yield* TestClock.adjust(Duration.millis(VIBE_MERGE_STALL_MS));
+          yield* scheduler.drain;
+          const bounded = yield* getItem(item.itemId);
+          assert.strictEqual(bounded.status, "needs-you");
+          assert.include(bounded.attention?.message ?? "", "without progress");
+          assert.strictEqual(git(repo, "rev-parse", "main"), mainBefore);
+
+          // Once the stuck step ends it sees the item stopped and leaves main alone.
+          yield* Deferred.succeed(release, undefined);
+          for (let i = 0; i < 6; i++) yield* Effect.yieldNow;
+          world.onGitExecute = undefined;
+          yield* scheduler.drain;
+          assert.strictEqual(git(repo, "rev-parse", "main"), mainBefore);
+          assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+        }).pipe(Effect.scoped),
+      ),
+  );
+
+  it.effect(
+    "a merge waiting on the shared Release Agent chat names the item holding it and never times out",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({ projectId, autoReleaseReview: true });
+          const holder = yield* mergingItem(world, "Audit holder");
+          // A moved target needs a real audit rather than a fast-forward.
+          git(world.workspaceRoot, "commit", "--allow-empty", "--message", "target moved");
+          const waiting = yield* mergingItem(world, "Waiting item");
+          // The holder's audit is now running on the shared Release Agent chat.
+          const auditing = yield* getItem(holder.itemId);
+          assert.strictEqual(auditing.status, "merging");
+          assert.ok(auditing.releaseThreadId);
+          const sharedShell = world.shells.get(auditing.releaseThreadId);
+          assert.ok(sharedShell);
+          world.shells.set(auditing.releaseThreadId, {
+            ...sharedShell,
+            latestTurn: { state: "running" } as NonNullable<OrchestrationThreadShell["latestTurn"]>,
+          });
+          git(world.workspaceRoot, "commit", "--allow-empty", "--message", "target moved again");
+
+          yield* scheduler.drain;
+          yield* TestClock.adjust(Duration.millis(VIBE_MERGE_WAIT_NOTE_MS));
+          yield* scheduler.drain;
+          const notes = (yield* noteTexts(waiting.itemId)).filter((text) =>
+            text.startsWith("Still merging:"),
+          );
+          assert.deepStrictEqual(notes, [
+            'Still merging: the shared Release Agent chat is auditing "Audit holder" first.',
+          ]);
+
+          yield* TestClock.adjust(Duration.millis(VIBE_MERGE_STALL_MS + 60_000));
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(waiting.itemId)).status, "merging");
+          assert.strictEqual((yield* getItem(holder.itemId)).status, "merging");
+        }),
+      ),
+  );
+
+  it.effect(
+    "the stuck recovery item from the report can be cancelled, then abandoned and deleted",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const deploy = yield* launchTestDeploy("v1.0.17");
+          yield* boards.submitDeployResult({
+            threadId: deploy.threadId,
+            status: "failed",
+            summary: "Rollout failed.",
+            error: "Exit code 1",
+            failureCategory: "rollout",
+          });
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const created = (yield* boards.snapshot(projectId)).items.find(
+            (entry) => entry.deployRecovery?.releaseId === deploy.releaseId,
+          );
+          assert.ok(created?.worktreePath);
+
+          // As on the reported board: the owner stopped it, retried it at the end of
+          // the queue (dropping merge priority), and accepted a failing round as-is.
+          const running = yield* getItem(created.itemId);
+          yield* store.saveItem({
+            ...running,
+            status: "needs-you",
+            attention: { kind: "stopped", message: "Stopped.", at: running.updatedAt },
+          });
+          yield* boards.retryItem(created.itemId, "end");
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const restarted = yield* getItem(created.itemId);
+          assert.strictEqual(restarted.status, "working");
+          assert.isFalse(restarted.mergePriority);
+          assert.ok(restarted.worktreePath);
+          NodeFS.writeFileSync(NodePath.join(restarted.worktreePath, "fix.txt"), "attempt\n");
+          const review = yield* inspectionRepairReview(world, created.itemId);
+          yield* gradeAndSettle(world, review, failingGrades);
+          const accepted = yield* boards.acceptItem({ itemId: created.itemId });
+          assert.strictEqual(accepted.status, "merging");
+          const acceptedReleaseId = (yield* getItem(created.itemId)).acceptedReleaseId;
+          assert.ok(acceptedReleaseId);
+          const mainBefore = git(world.workspaceRoot, "rev-parse", "main");
+
+          // Way out 1: stop the merge.
+          const cancelled = yield* boards.cancelMerge(created.itemId);
+          assert.strictEqual(cancelled.status, "needs-you");
+          assert.lengthOf(yield* store.listDeployHolds(projectId), 1);
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getRelease(acceptedReleaseId)).status,
+            "changes-requested",
+          );
+          // No longer merging, so nothing counts as shipping on the board.
+          assert.isFalse(
+            (yield* boards.snapshot(projectId)).items.some((entry) => entry.status === "merging"),
+          );
+          yield* scheduler.drain;
+          assert.strictEqual(git(world.workspaceRoot, "rev-parse", "main"), mainBefore);
+
+          // Way out 2: abandon the failed deploy and delete the item.
+          const refused = yield* Effect.flip(boards.deleteItem(created.itemId));
+          assert.include(refused.detail, "v1.0.17");
+          yield* boards.deleteItem(created.itemId, { abandonDeploy: true });
+          assert.deepStrictEqual(yield* store.listDeployHolds(projectId), []);
+          assert.isNull((yield* boards.activationGate(projectId)).blockerId);
+          const acceptedRelease = Option.getOrThrow(yield* store.getRelease(acceptedReleaseId));
+          assert.strictEqual(acceptedRelease.status, "cancelled");
+          assert.isNull(acceptedRelease.deployStatus);
+          const failed = Option.getOrThrow(yield* store.getRelease(deploy.releaseId));
+          assert.strictEqual(failed.deployStatus, "failed");
+          assert.ok(failed.deployAbandonedAt);
+          assert.strictEqual(git(world.workspaceRoot, "rev-parse", "main"), mainBefore);
+
+          // The board is free again: a new item starts.
+          const next = yield* boards.createItem({
+            projectId,
+            title: "Next piece of work",
+            description: "[inspection] Inspect the change.",
+          });
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(next.itemId)).status, "working");
+        }),
+      ),
+  );
+
+  it.effect(
+    "deleting a recovery item that holds a failed deploy needs Abandon deploy, records why, and never redeploys",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const deploy = yield* launchTestDeploy("v1.0.17");
+          yield* boards.submitDeployResult({
+            threadId: deploy.threadId,
+            status: "failed",
+            summary: "Rollout failed.",
+            error: "Exit code 1",
+            failureCategory: "rollout",
+          });
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const recovery = (yield* boards.snapshot(projectId)).items.find(
+            (entry) => entry.deployRecovery?.releaseId === deploy.releaseId,
+          );
+          assert.ok(recovery?.worktreePath);
+          assert.deepStrictEqual(
+            (yield* store.listDeployHolds(projectId)).map((hold) => hold.itemId),
+            [recovery.itemId],
+          );
+
+          // Acknowledging clears the alert but not the hold.
+          const failed = Option.getOrThrow(yield* store.getRelease(deploy.releaseId));
+          const acknowledged = yield* boards.acknowledgeDeployFailure({
+            releaseId: deploy.releaseId,
+            deployThreadId: deploy.threadId,
+            deployCompletedAt: failed.deployCompletedAt,
+          });
+          assert.ok(acknowledged.deployFailureAcknowledgedAt);
+          // Parked behind another item's merge, as the board's second blocker was.
+          const parked = yield* getItem(recovery.itemId);
+          yield* store.saveItem({ ...parked, status: "waiting-merge" });
+
+          const refused = yield* Effect.flip(boards.deleteItem(recovery.itemId));
+          assert.strictEqual(refused._tag, "VibeInvalidRequestError");
+          assert.include(refused.detail, "v1.0.17");
+          assert.include(refused.detail, "Abandon deploy");
+          assert.include(refused.detail, "Nothing is redeployed");
+
+          // A deploy already queued for the held release must finish first.
+          yield* store.saveRelease({ ...failed, deployStatus: "queued" });
+          const busy = yield* Effect.flip(
+            boards.deleteItem(recovery.itemId, { abandonDeploy: true }),
+          );
+          assert.strictEqual(busy._tag, "VibeInvalidRequestError");
+          assert.include(busy.detail, "queued");
+          yield* store.saveRelease({
+            ...failed,
+            deployFailureAcknowledgedAt: acknowledged.deployFailureAcknowledgedAt,
+          });
+          assert.lengthOf(yield* store.listDeployHolds(projectId), 1);
+
+          yield* boards.deleteItem(recovery.itemId, { abandonDeploy: true });
+          yield* scheduler.drain;
+          assert.isTrue(Option.isNone(yield* store.getItem(recovery.itemId)));
+          assert.deepStrictEqual(yield* store.listDeployHolds(projectId), []);
+          assert.isNull((yield* boards.activationGate(projectId)).blockerId);
+          const abandoned = Option.getOrThrow(yield* store.getRelease(deploy.releaseId));
+          assert.strictEqual(abandoned.deployStatus, "failed");
+          assert.strictEqual(abandoned.deployThreadId, deploy.threadId);
+          assert.strictEqual(
+            abandoned.deployFailureAcknowledgedAt,
+            acknowledged.deployFailureAcknowledgedAt,
+          );
+          assert.ok(abandoned.deployAbandonedAt);
+          assert.include(abandoned.deployAbandonNote ?? "", recovery.title);
+          const history = (yield* boards.snapshot(projectId)).recentReleases.find(
+            (entry) => entry.releaseId === deploy.releaseId,
+          );
+          assert.strictEqual(history?.deployAbandonedAt, abandoned.deployAbandonedAt);
+          assert.include(history?.deployAbandonNote ?? "", "Nothing was redeployed");
+          // No new deploy chat was started for the abandoned release.
+          assert.isFalse(
+            world.commands.some(
+              (command) =>
+                command.type === "thread.create" &&
+                command.threadId.startsWith(VIBE_DEPLOY_THREAD_ID_PREFIX) &&
+                command.threadId !== deploy.threadId,
+            ),
+          );
+        }),
+      ),
+  );
+});
+
 describe("VibeBoards deploy-recovery hold decisions", () => {
   const OWNER = "Owner (Studio Mac, session 12345678)";
 
@@ -21189,6 +21868,9 @@ describe("VibeBoards deploy-recovery hold decisions", () => {
           decide({ ...hold, deployRecovery: hold.deployRecovery }, "escalate"),
         );
         assert.include(escalate.detail, "capacity hold has no recovery to run");
+        // Plain Delete is refused (it would hide the failure): Cancel blocker is the way out.
+        const refused = yield* Effect.flip(boards.deleteItem(hold.itemId));
+        assert.include(refused.message, "Use Abandon deploy and delete to release the hold.");
 
         const result = yield* decide({ ...hold, deployRecovery: hold.deployRecovery }, "cancel");
         assert.isNull(result.item);
@@ -21196,7 +21878,11 @@ describe("VibeBoards deploy-recovery hold decisions", () => {
         assert.isNull(yield* store.activationBlocker(projectId));
         assert.lengthOf(yield* store.listDeployHolds(projectId), 0);
         const failures = yield* boards.releaseHistory({ projectId, failuresOnly: true });
-        assert.isTrue(failures.releases.some((entry) => entry.releaseId === deploy.releaseId));
+        const failed = failures.releases.find((entry) => entry.releaseId === deploy.releaseId);
+        assert.ok(failed);
+        // Cancel blocker drops the hold without recording the failure as abandoned.
+        assert.isUndefined(failed.deployAbandonedAt);
+        assert.strictEqual(failed.deployStatus, "failed");
       }),
     ),
   );

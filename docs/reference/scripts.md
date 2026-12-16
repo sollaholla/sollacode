@@ -43,7 +43,26 @@ build that died is taken over automatically: when its process is gone, or after 
   can tighten this progressively to `2` or `1`, as described below. Retention scans direct files in
   `release/` and files under `release/mac/`, `release/win/`, and `release/linux/` plus their 1-level
   child subdirectories; arbitrary subdirectories directly under `release/` are skipped, and installs
-  from outside a verified `release/` root stay confined to the artifact directory.
+  from outside a verified `release/` root stay confined to the artifact directory. A hotfix build
+  in a named folder such as `release/mac/<name>/` is ranked with the top-level artifacts of its
+  architecture/format, so it is kept while it is among the newest five versions and pruned after
+  that; the folder and any logs beside it stay. `.app` bundles are folders, not artifacts: older
+  ones are pruned before each local Mac build (see below), never by retention.
+- The same post-install pass (and each low-disk recovery pass) also runs release housekeeping on
+  the verified `release/` root and reports it as a separate `release housekeeping` JSON line:
+  - **Leaked scratch folders.** The Windows release step works in `release/.windows-release-XXXXXX`
+    and removes it when it finishes; a release killed mid-run (an app restart or install) leaves it
+    behind. A leftover is removed once its newest file is over 24 hours old, no file in it is open,
+    and the process named in its `owner.json` stamp is not running (a stamp older than seven days is
+    ignored, since its pid may have been reused). Folders holding anything but a few flat files, or
+    a link in place of the folder, are reported as kept and never deleted.
+  - **Deploy and build logs.** Deploy runs write their logs to `release/logs/`. Those logs, plus
+    the older `vibe-<id>-*.log`, `windows-release-*.log` and `mac-release-install-*.log` files left
+    directly in `release/`, keep the newest 20; anything older than 30 days goes even within those
+    20, and nothing under 24 hours old is removed. `desktop-release-install.log` and its console
+    log stay in `release/` and are never pruned.
+  - Everything else is left alone: `release/mac/*/` and `release/win/*/` verification folders,
+    `history-backup-*`, `audits/`, `parked/`, `tools/`, and `.native-cache/`.
 - Source edits saved while a build is in its build phase may or may not ship. Edits saved after it
   logs `Build phase done` never do. Finish editing before you start a build.
 - `--skip-build` reuses whatever is in `apps/*/dist` without rebuilding (the release action does

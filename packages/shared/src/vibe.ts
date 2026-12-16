@@ -191,6 +191,20 @@ export function isVibeReleaseRetestPause(
   );
 }
 
+/** Opens the `merge-blocked` pause the owner gets by cancelling a merge. */
+export const VIBE_MERGE_CANCELLED_PREFIX = "You cancelled the merge";
+
+/** True for an item whose merge the owner cancelled; Retry merge resumes the same merge. */
+export function isVibeMergeCancelled(
+  item: Pick<VibeItem, "status" | "attention"> | null | undefined,
+): boolean {
+  return (
+    item?.status === "needs-you" &&
+    item.attention?.kind === "merge-blocked" &&
+    item.attention.message.startsWith(VIBE_MERGE_CANCELLED_PREFIX)
+  );
+}
+
 /**
  * True when a `merge-blocked` attention message indicates the checked-out target
  * workspace has overlapping uncommitted local changes or untracked files that
@@ -865,7 +879,7 @@ export function getVibeItemAcceptIneligibilityReason(
       : "Use Retry now to continue from this state.";
   }
   if (item.deployRecovery?.manual || item.deployRecovery?.capacityHold) {
-    return "Retry the recovery item or handle the deployment from Release History before clearing the hold.";
+    return "Retry the recovery item, retry the deploy from Release History, or use Abandon deploy & delete to release the hold.";
   }
   if (item.status === "done") {
     return "This item is already staged.";
@@ -1067,9 +1081,9 @@ function vibeHoldOptions(blocker: VibeActivationBlockerInfo): string {
     return "Wait for it to finish, or move it back to Queue to Cancel blocker or Veto hold.";
   }
   if (blocker.isCapacityHold) {
-    return "Investigate the failures in Release History, then Cancel blocker to remove it, or Veto hold to let other work continue while it stays visible.";
+    return "Investigate the failures in Release History, then Cancel blocker to remove it and leave them open, Abandon deploy & delete to remove it and record them as abandoned, or Veto hold to let other work continue while it stays visible.";
   }
-  return "Escalate it to start the recovery now, Cancel blocker to turn it into an ordinary item, or Veto hold to let other work continue while it stays visible.";
+  return "Escalate it to start the recovery now, Cancel blocker to turn it into an ordinary item, Abandon deploy & delete to remove it and record the deploy as abandoned, or Veto hold to let other work continue while it stays visible.";
 }
 
 /**
