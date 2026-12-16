@@ -100,7 +100,8 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
   };
 });
 
-vi.mock("@tanstack/react-router", () => ({
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => fixture.navigate,
 }));
 
@@ -1080,23 +1081,38 @@ describe("VibeOverviewPage", () => {
             [1280, 800],
           ] as const) {
             await page.viewport(width, height);
-            for (const state of ["unreachable", "stale"] as const) {
+            for (const state of ["unreachable", "stale", "waiting"] as const) {
               fixture.overviewResult =
-                state === "unreachable"
-                  ? AsyncResult.initial(true)
-                  : AsyncResult.success({
+                state === "stale"
+                  ? AsyncResult.success({
                       boards: [makeBoardSummary("proj-remote", { status: "paused" })],
-                    });
-              fixture.connection = { phase: "reconnecting", lostConnectionAt: Date.now() - 5_000 };
+                    })
+                  : AsyncResult.initial(true);
+              fixture.connection =
+                state === "waiting"
+                  ? { phase: "connected" }
+                  : { phase: "reconnecting", lostConnectionAt: Date.now() - 5_000 };
               const root = createRoot(container);
-              await act(async () =>
-                root.render(
-                  <SidebarProvider className="h-full">
-                    <VibeOverviewPage />
-                  </SidebarProvider>,
-                ),
-              );
-              await act(async () => publishFixture());
+              if (state === "waiting") {
+                vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+              }
+              try {
+                await act(async () =>
+                  root.render(
+                    <SidebarProvider className="h-full">
+                      <VibeOverviewPage />
+                    </SidebarProvider>,
+                  ),
+                );
+                await act(async () => publishFixture());
+                if (state === "waiting") {
+                  await act(async () => {
+                    vi.advanceTimersByTime(10_000);
+                  });
+                }
+              } finally {
+                vi.useRealTimers();
+              }
               const notice = container.querySelector<HTMLElement>(
                 '[data-testid="vibe-connection-notice"]',
               );
@@ -1107,9 +1123,11 @@ describe("VibeOverviewPage", () => {
               expect(retryRect.height).toBeLessThanOrEqual(28);
               expect(retryRect.right).toBeLessThanOrEqual(width);
               const badge = container.querySelector<HTMLElement>(
-                state === "unreachable"
-                  ? '[data-testid="vibe-board-status-unreachable"]'
-                  : '[data-testid="vibe-overview-stale-badge"]',
+                {
+                  unreachable: '[data-testid="vibe-board-status-unreachable"]',
+                  stale: '[data-testid="vibe-overview-stale-badge"]',
+                  waiting: '[data-testid="vibe-board-status-loading"]',
+                }[state],
               );
               expect(badge?.getBoundingClientRect().height).toBeLessThanOrEqual(22);
               expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
@@ -1216,6 +1234,7 @@ describe("VibeOverviewPage", () => {
         await page.advance(100);
         expect(page.notice()?.dataset.status).toBe("unreachable");
         expect(page.notice()?.textContent).toContain("Reconnecting to Studio Mac…");
+        expect(page.notice()?.textContent).not.toContain("….");
         expect(
           page.container.querySelector('[data-testid="vibe-board-status-loading"]'),
         ).toBeNull();

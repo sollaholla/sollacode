@@ -1,10 +1,22 @@
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
-import { CheckIcon, RotateCcwIcon, WifiOffIcon } from "lucide-react";
+import {
+  isAtomCommandInterrupted,
+  type AtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { CheckIcon, HourglassIcon, RotateCcwIcon, WifiOffIcon } from "lucide-react";
+import { useCallback } from "react";
 
+import { environmentCatalog } from "../../connection/catalog";
 import { cn } from "../../lib/utils";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { toastManager } from "../ui/toast";
 import type { VibeLiveDataStatus } from "./useVibeLiveDataStatus";
+
+/** A status that has something to say: not `loading` and not `live`. */
+export type VibeExplainedStatus = Exclude<VibeLiveDataStatus, "loading" | "live">;
 
 export interface VibeConnectionCopy {
   readonly title: string;
@@ -16,7 +28,7 @@ export interface VibeConnectionCopy {
  * Never includes the connection's error text: it can carry host addresses.
  */
 export function vibeConnectionCopy(input: {
-  readonly status: Extract<VibeLiveDataStatus, "unreachable" | "stale" | "updated">;
+  readonly status: VibeExplainedStatus;
   /** `null` when the environment is not registered on this device. */
   readonly phase: EnvironmentConnectionPhase | null;
   readonly hostLabel: string | null;
@@ -31,14 +43,22 @@ export function vibeConnectionCopy(input: {
           loads: "The board loads",
           stale: "Showing the board as it was when the connection dropped. It updates",
           current: "the board is current again",
+          notSent: "hasn't sent the board yet",
         }
       : {
           loads: "Board statuses load",
           stale: "These statuses are from before the connection dropped. They update",
           current: "statuses are current again",
+          notSent: "hasn't sent board statuses yet",
         };
   if (input.status === "updated") {
     return { title: "Up to date", description: `Reconnected to ${host}; ${words.current}.` };
+  }
+  if (input.status === "waiting") {
+    return {
+      title: `Still waiting for ${host}`,
+      description: `${host} ${words.notSent}. Retry asks again.`,
+    };
   }
   const waiting = input.status === "unreachable" ? words.loads : words.stale;
   if (input.phase === "offline") {
@@ -67,19 +87,59 @@ export function vibeConnectionCopy(input: {
   };
 }
 
-/** Replaces the board's "Loading" placeholder when the connection is the reason it is empty. */
-export function VibeUnreachableState(props: {
+/**
+ * Retry for a Vibe view waiting on its environment: asks for the data again,
+ * and reconnects only when the link is not up (reconnecting drops a live
+ * session, which would make a flaky link worse).
+ */
+export function useVibeConnectionRetry(
+  environmentId: EnvironmentId,
+  phase: EnvironmentConnectionPhase | null,
+  refresh: () => void,
+): () => void {
+  const retryEnvironment = useAtomCommand(environmentCatalog.retryNow, { reportFailure: false });
+  return useCallback(() => {
+    refresh();
+    if (phase === "connected") return;
+    void retryEnvironment(environmentId).then((result: AtomCommandResult<void, unknown>) => {
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        toastManager.add({
+          type: "error",
+          title: "Could not reconnect",
+          description: "Try again, or check Connections in Settings.",
+        });
+      }
+    });
+  }, [environmentId, phase, refresh, retryEnvironment]);
+}
+
+/** Replaces the board's "Loading" placeholder once the wait needs explaining. */
+export function VibeConnectionState(props: {
+  readonly status: Extract<VibeLiveDataStatus, "unreachable" | "waiting">;
   readonly copy: VibeConnectionCopy;
   readonly onRetry: () => void;
   readonly onConnections: () => void;
 }) {
+  const waiting = props.status === "waiting";
   return (
     <div
-      data-testid="vibe-board-unreachable"
+      data-testid="vibe-board-connection-state"
+      data-status={props.status}
       className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-center"
     >
-      <div className="flex size-10 items-center justify-center rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400">
-        <WifiOffIcon aria-hidden="true" className="size-5" />
+      <div
+        className={cn(
+          "flex size-10 items-center justify-center rounded-full",
+          waiting
+            ? "bg-muted text-muted-foreground"
+            : "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+        )}
+      >
+        {waiting ? (
+          <HourglassIcon aria-hidden="true" className="size-5" />
+        ) : (
+          <WifiOffIcon aria-hidden="true" className="size-5" />
+        )}
       </div>
       <div role="status" className="w-full min-w-0 max-w-md space-y-1">
         <p className="wrap-anywhere text-sm font-semibold text-foreground">{props.copy.title}</p>
@@ -122,7 +182,8 @@ export function VibeLiveDataChip(props: {
         data-testid="vibe-live-data-chip"
         data-status="updated"
         title={props.copy.description}
-        className={cn(CHIP_CLASS_NAME, "bg-muted text-muted-foreground")}
+        // Shares the phone header's outlined control size with the stale button.
+        className={cn(CHIP_CLASS_NAME, "vibe-project-status bg-muted text-muted-foreground")}
       >
         <CheckIcon aria-hidden="true" className="size-3 shrink-0" />
         <span className={props.iconOnly ? "sr-only" : undefined}>{props.copy.title}</span>
@@ -172,24 +233,27 @@ export function VibeLiveDataChip(props: {
  * missing or may be out of date because its connection dropped.
  */
 export function VibeConnectionNotice(props: {
-  readonly status: Extract<VibeLiveDataStatus, "unreachable" | "stale" | "updated">;
+  readonly status: VibeExplainedStatus;
   readonly copy: VibeConnectionCopy;
   readonly onRetry: () => void;
 }) {
   const updated = props.status === "updated";
+  const neutral = updated || props.status === "waiting";
   return (
     <div
       data-testid="vibe-connection-notice"
       data-status={props.status}
       className={cn(
         "flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-xs md:px-5",
-        updated
+        neutral
           ? "border-border/70 bg-muted/40 text-muted-foreground"
           : "border-amber-500/30 bg-amber-500/8 text-amber-950 dark:text-amber-100",
       )}
     >
       {updated ? (
         <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
+      ) : neutral ? (
+        <HourglassIcon aria-hidden="true" className="size-3.5 shrink-0" />
       ) : (
         <WifiOffIcon
           aria-hidden="true"
@@ -197,11 +261,14 @@ export function VibeConnectionNotice(props: {
         />
       )}
       <div role="status" className="min-w-0 flex-1">
-        <span className="font-medium wrap-anywhere">{props.copy.title}</span>{" "}
+        <span className="font-medium wrap-anywhere">
+          {props.copy.title}
+          {/[.!?…]$/.test(props.copy.title) ? "" : "."}
+        </span>{" "}
         <span
           className={cn(
             "wrap-anywhere",
-            updated ? undefined : "text-amber-900/80 dark:text-amber-200/85",
+            neutral ? undefined : "text-amber-900/80 dark:text-amber-200/85",
           )}
         >
           {props.copy.description}

@@ -44,6 +44,17 @@ describe("vibeConnectionCopy", () => {
     });
   });
 
+  it("says a connected computer has not sent the data yet, without blaming the link", () => {
+    expect(vibeConnectionCopy({ ...base, status: "waiting", phase: "connected" })).toEqual({
+      title: "Still waiting for Windows PC",
+      description: "Windows PC hasn't sent the board yet. Retry asks again.",
+    });
+    expect(
+      vibeConnectionCopy({ ...base, view: "overview", status: "waiting", phase: "connected" })
+        .description,
+    ).toBe("Windows PC hasn't sent board statuses yet. Retry asks again.");
+  });
+
   it("covers offline, failed and unregistered environments", () => {
     expect(vibeConnectionCopy({ ...base, status: "unreachable", phase: "offline" }).title).toBe(
       "You are offline",

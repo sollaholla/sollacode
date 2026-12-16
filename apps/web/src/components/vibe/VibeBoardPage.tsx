@@ -197,7 +197,6 @@ import { requestTerminalGeometryActivation } from "../../terminalGeometryActivat
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../terminalUiStateStore";
 import { DEFAULT_THREAD_TERMINAL_ID } from "../../types";
 import { useVibeNavigationStore } from "../../vibeStore";
-import { environmentCatalog } from "../../connection/catalog";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import {
   buildThreadTurnInterruptInput,
@@ -326,7 +325,12 @@ import {
 import { buildVibeRolePresets } from "./vibePresets";
 import { VibeHostResourcesSettingsSection, VibeHostResourcesStrip } from "./VibeHostResources";
 import { VibeSchedulerStallBanner } from "./VibeSchedulerStallBanner";
-import { VibeLiveDataChip, VibeUnreachableState, vibeConnectionCopy } from "./VibeLiveConnection";
+import {
+  useVibeConnectionRetry,
+  VibeConnectionState,
+  VibeLiveDataChip,
+  vibeConnectionCopy,
+} from "./VibeLiveConnection";
 import { useVibeLiveDataStatus } from "./useVibeLiveDataStatus";
 import { VibeCardWorkflowChatActions } from "./VibeWorkflowChatLinks";
 import {
@@ -2125,11 +2129,11 @@ export function VibeBoardPage({
     value: snapshot,
     connection: boardConnection,
   });
-  const retryEnvironment = useAtomCommand(environmentCatalog.retryNow, { reportFailure: false });
-  const retryBoardConnection = useCallback(() => {
-    void retryEnvironment(environmentId);
-    refreshBoard();
-  }, [environmentId, refreshBoard, retryEnvironment]);
+  const retryBoardConnection = useVibeConnectionRetry(
+    environmentId,
+    boardConnection?.phase ?? null,
+    refreshBoard,
+  );
   const openConnectionSettings = useCallback(() => {
     void navigate({ to: "/settings/connections" });
   }, [navigate]);
@@ -6616,8 +6620,11 @@ export function VibeBoardPage({
                       Retry
                     </Button>
                   </div>
-                ) : boardLiveData.status === "unreachable" && boardConnectionCopy ? (
-                  <VibeUnreachableState
+                ) : (boardLiveData.status === "unreachable" ||
+                    boardLiveData.status === "waiting") &&
+                  boardConnectionCopy ? (
+                  <VibeConnectionState
+                    status={boardLiveData.status}
                     copy={boardConnectionCopy}
                     onRetry={retryBoardConnection}
                     onConnections={openConnectionSettings}

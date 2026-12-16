@@ -41,9 +41,7 @@ import { vibeHeaderLayout } from "./vibeHeaderLayout";
 import { useProjectOverviews } from "../../lib/projectStatisticsState";
 import { cn } from "../../lib/utils";
 import { useActiveEnvironmentId, useProjects } from "../../state/entities";
-import { environmentCatalog } from "../../connection/catalog";
 import { useEnvironment, usePrimaryEnvironmentId } from "../../state/environments";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { vibeEnvironment } from "../../state/vibe";
 import { useVibeNavigationStore } from "../../vibeStore";
@@ -54,7 +52,11 @@ import { Button } from "../ui/button";
 import { SidebarTrigger } from "../ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
-import { VibeConnectionNotice, vibeConnectionCopy } from "./VibeLiveConnection";
+import {
+  useVibeConnectionRetry,
+  VibeConnectionNotice,
+  vibeConnectionCopy,
+} from "./VibeLiveConnection";
 import { useVibeLiveDataStatus, type VibeLiveDataStatus } from "./useVibeLiveDataStatus";
 
 type RefreshAnnouncementPhase = "idle" | "requested" | "refreshing" | "completed";
@@ -179,7 +181,7 @@ function EnvironmentVibeOverviewWatcher({
   const overview = Option.getOrNull(AsyncResult.value(overviewResult));
   const connection = useEnvironment(environmentId)?.connection ?? null;
   const liveData = useVibeLiveDataStatus({ key: environmentId, value: overview, connection });
-  const retryEnvironment = useAtomCommand(environmentCatalog.retryNow, { reportFailure: false });
+  const retry = useVibeConnectionRetry(environmentId, connection?.phase ?? null, refreshOverview);
   const boards = useMemo<ReadonlyMap<ProjectId, VibeBoardSummary> | null>(() => {
     const value = Option.getOrNull(AsyncResult.value(overviewResult));
     if (!value) return null;
@@ -215,16 +217,7 @@ function EnvironmentVibeOverviewWatcher({
     keepsDropping: liveData.keepsDropping,
     view: "overview",
   });
-  return (
-    <VibeConnectionNotice
-      status={liveData.status}
-      copy={copy}
-      onRetry={() => {
-        void retryEnvironment(environmentId);
-        refreshOverview();
-      }}
-    />
-  );
+  return <VibeConnectionNotice status={liveData.status} copy={copy} onRetry={retry} />;
 }
 
 interface OverviewCardEntry {

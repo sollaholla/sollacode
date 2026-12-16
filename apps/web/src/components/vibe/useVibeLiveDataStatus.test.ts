@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   advanceVibeLiveData,
-  VIBE_UNSTEADY_LINK_SHOW_AFTER_MS,
+  VIBE_FIRST_VALUE_WAIT_MS,
   VIBE_UP_TO_DATE_LINGER_MS,
   vibeLiveDataNextChangeAt,
   vibeLiveDataStatus,
@@ -31,59 +31,71 @@ function run(
 
 describe("advanceVibeLiveData before the first value", () => {
   it("keeps loading through a brief drop that recovers before the value arrives", () => {
-    const value = {};
-    const tracker = run([
+    const waiting = run([
       [0, {}],
       [1_000, { down: true }],
       [2_000, {}],
-      [3_000, { value }],
     ]);
-    expect(vibeLiveDataStatus(tracker)).toBe("live");
-    expect(
-      vibeLiveDataStatus(
-        run([
-          [0, {}],
-          [1_000, { down: true }],
-          [2_000, {}],
-        ]),
-      ),
-    ).toBe("loading");
+    expect(vibeLiveDataStatus(waiting)).toBe("loading");
+    expect(vibeLiveDataStatus(run([[3_000, { value: {} }]], waiting))).toBe("live");
   });
 
-  it("shows a link that keeps dropping 10 s after the first drop, even while it is up", () => {
+  it("shows a link that keeps dropping 10 s into the wait, even while it is up", () => {
     const steps: Array<readonly [number, Partial<VibeLiveDataInput>]> = [[0, {}]];
-    for (let at = 1_000; at < 11_000; at += 2_000) {
+    for (let at = 1_000; at < 9_000; at += 2_000) {
       steps.push([at, { down: true }], [at + 1_000, {}]);
     }
-    const beforeMark = run(steps.filter(([at]) => at < 1_000 + VIBE_UNSTEADY_LINK_SHOW_AFTER_MS));
+    const beforeMark = run(steps);
     expect(vibeLiveDataStatus(beforeMark)).toBe("loading");
-    expect(vibeLiveDataNextChangeAt(beforeMark)).toBe(1_000 + VIBE_UNSTEADY_LINK_SHOW_AFTER_MS);
+    expect(vibeLiveDataNextChangeAt(beforeMark)).toBe(VIBE_FIRST_VALUE_WAIT_MS);
 
-    const afterMark = run([[1_000 + VIBE_UNSTEADY_LINK_SHOW_AFTER_MS, {}]], beforeMark);
+    const afterMark = run([[VIBE_FIRST_VALUE_WAIT_MS, {}]], beforeMark);
     expect(vibeLiveDataStatus(afterMark)).toBe("unreachable");
-    expect(afterMark.drops).toBe(5);
+    expect(afterMark.drops).toBe(4);
     expect(vibeLiveDataNextChangeAt(afterMark)).toBeNull();
   });
 
-  it("holds unreachable while the link flaps and clears it when a value arrives", () => {
+  it("shows a first drop at once when the wait is already overdue", () => {
+    const quiet = run([
+      [0, {}],
+      [VIBE_FIRST_VALUE_WAIT_MS, {}],
+    ]);
+    expect(vibeLiveDataStatus(quiet)).toBe("waiting");
+    expect(vibeLiveDataStatus(run([[30_000, { down: true }]], quiet))).toBe("unreachable");
+  });
+
+  it("does not blame the link for a slow first value after a cold start", () => {
+    // Still connecting when the page opens: not a drop.
+    const connected = run([
+      [0, { down: true }],
+      [1_000, {}],
+    ]);
+    expect(connected.drops).toBe(0);
+    const slow = run([[VIBE_FIRST_VALUE_WAIT_MS, {}]], connected);
+    expect(vibeLiveDataStatus(slow)).toBe("waiting");
+  });
+
+  it("never returns to loading once a loss has shown", () => {
     const shown = run([
       [0, { down: true }],
       [3_000, { down: true, lossVisible: true }],
     ]);
     expect(vibeLiveDataStatus(shown)).toBe("unreachable");
+    const recovered = run([[4_000, {}]], shown);
+    expect(vibeLiveDataStatus(recovered)).toBe("waiting");
     const flapped = run(
       [
-        [4_000, {}],
         [5_000, { down: true }],
         [6_000, {}],
+        [VIBE_FIRST_VALUE_WAIT_MS, {}],
       ],
-      shown,
+      recovered,
     );
     expect(vibeLiveDataStatus(flapped)).toBe("unreachable");
-    const loaded = run([[7_000, { value: {} }]], flapped);
+    const loaded = run([[11_000, { value: {} }]], flapped);
     expect(vibeLiveDataStatus(loaded)).toBe("live");
     expect(loaded.drops).toBe(0);
-    expect(loaded.unsteadySince).toBeNull();
+    expect(loaded.waitingSince).toBeNull();
   });
 
   it("starts over for another board", () => {
@@ -137,11 +149,10 @@ describe("advanceVibeLiveData with a value on screen", () => {
     expect(staleAgain.updatedUntil).toBeNull();
   });
 
-  it("returns the same tracker when nothing changed", () => {
-    const value = {};
-    const tracker = run([[0, { value }]]);
+  it("returns the same tracker for an ordinary new value, so it costs no render", () => {
+    const tracker = run([[0, { value: {} }]]);
     expect(
-      advanceVibeLiveData(tracker, { key: KEY, value, down: false, lossVisible: false }, 5_000),
+      advanceVibeLiveData(tracker, { key: KEY, value: {}, down: false, lossVisible: false }, 5_000),
     ).toBe(tracker);
   });
 });

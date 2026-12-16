@@ -1051,7 +1051,7 @@ describe("VibeBoardPage", () => {
 
   describe("connection to the board's environment", () => {
     const unreachableCard = (container: HTMLElement) =>
-      container.querySelector('[data-testid="vibe-board-unreachable"]');
+      container.querySelector('[data-testid="vibe-board-connection-state"]');
     const liveDataChip = (container: HTMLElement) =>
       container.querySelector<HTMLElement>('[data-testid="vibe-live-data-chip"]');
 
@@ -1122,12 +1122,22 @@ describe("VibeBoardPage", () => {
         await link.advance(5_000);
         expect(unreachableCard(container)).not.toBeNull();
 
-        const retry = [...container.querySelectorAll("button")].find(
-          (button) => button.textContent === "Retry",
-        );
-        await act(async () => retry?.click());
-        expect(fixture.retryNow).toHaveBeenCalledWith(ENV_ID);
+        const clickRetry = async () => {
+          const retry = [...container.querySelectorAll("button")].find(
+            (button) => button.textContent === "Retry",
+          );
+          await act(async () => retry?.click());
+        };
+        // While the link is up, Retry only asks for the board again:
+        // reconnecting would drop the live session.
+        await clickRetry();
         expect(fixture.refreshBoard).toHaveBeenCalledOnce();
+        expect(fixture.retryNow).not.toHaveBeenCalled();
+        await link.drop();
+        await clickRetry();
+        expect(fixture.refreshBoard).toHaveBeenCalledTimes(2);
+        expect(fixture.retryNow).toHaveBeenCalledWith(ENV_ID);
+        await link.restore();
 
         fixture.boardResult = AsyncResult.success(
           makeSnapshot({ items: [makeItem("arrived", "queued")] }),
@@ -1136,6 +1146,28 @@ describe("VibeBoardPage", () => {
         expect(unreachableCard(container)).toBeNull();
         expect(container.textContent).toContain("Item arrived");
         expect(liveDataChip(container)).toBeNull();
+      } finally {
+        await board.unmount();
+      }
+    });
+
+    it("says it is still waiting, without blaming the link, when a connected computer is slow", async () => {
+      fixture.boardResult = AsyncResult.initial(true);
+      fixture.connection = { phase: "connecting" };
+      const container = document.createElement("div");
+      const board = renderBoard(container);
+      const link = connectionScript(board);
+      try {
+        await board.render();
+        await link.advance(1_000);
+        await link.restore();
+        await link.advance(8_900);
+        expect(unreachableCard(container)).toBeNull();
+        await link.advance(100);
+        expect(unreachableCard(container)?.getAttribute("data-status")).toBe("waiting");
+        expect(container.textContent).toContain("Still waiting for Studio Mac");
+        expect(container.textContent).toContain("Studio Mac hasn't sent the board yet.");
+        expect(container.textContent).not.toContain("Reconnecting");
       } finally {
         await board.unmount();
       }
@@ -1239,7 +1271,7 @@ describe("VibeBoardPage", () => {
             fixture.connection = { phase: "error" };
             await board.render();
             const card = container.querySelector<HTMLElement>(
-              '[data-testid="vibe-board-unreachable"]',
+              '[data-testid="vibe-board-connection-state"]',
             );
             if (!card) throw new Error("Missing unreachable card");
             expect(card.textContent).toContain("Couldn't connect to Studio Mac");
@@ -1286,7 +1318,56 @@ describe("VibeBoardPage", () => {
             expect(chipRect.right).toBeLessThanOrEqual(width);
             expect(container.textContent).toContain("Item kept");
             expectNoHorizontalOverflow();
+
+            // The details popover fits the viewport and offers Retry.
+            await act(async () => chip.click());
+            await vi.waitFor(() => {
+              if (!document.querySelector('[data-slot="popover-popup"]')) throw new Error("closed");
+            });
+            const popup = document.querySelector<HTMLElement>('[data-slot="popover-popup"]')!;
+            const popupRect = popup.getBoundingClientRect();
+            expect(popupRect.left).toBeGreaterThanOrEqual(0);
+            expect(popupRect.right).toBeLessThanOrEqual(width);
+            expect(popup.textContent).toContain("Reconnecting to Studio Mac…");
+            expect(
+              [...popup.querySelectorAll("button")].map((button) => button.textContent),
+            ).toEqual(["Retry", "Connections"]);
+            await act(async () => chip.click());
+
+            // Fresh data: "Up to date" keeps the chip's size, then leaves.
             fixture.connection = { phase: "connected" };
+            fixture.boardResult = AsyncResult.success(
+              makeSnapshot({ items: [makeItem("kept", "queued"), makeItem("fresh", "queued")] }),
+            );
+            await board.render();
+            const updated = [
+              ...container.querySelectorAll<HTMLElement>('[data-testid="vibe-live-data-chip"]'),
+            ].find((element) => element.getBoundingClientRect().width > 0);
+            if (!updated) throw new Error("Missing visible up-to-date chip");
+            expect(updated.dataset.status).toBe("updated");
+            expect(updated.getBoundingClientRect().height).toBe(chipRect.height);
+            expectNoHorizontalOverflow();
+
+            // A connected computer that has not sent the board: neutral, no blame.
+            await board.unmount();
+            Object.assign(board, renderBoard(container));
+            fixture.boardResult = AsyncResult.initial(true);
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            try {
+              await board.render();
+              fixture.nowMs += 10_000;
+              await act(async () => {
+                vi.advanceTimersByTime(10_000);
+              });
+            } finally {
+              vi.useRealTimers();
+            }
+            const waiting = container.querySelector<HTMLElement>(
+              '[data-testid="vibe-board-connection-state"]',
+            );
+            expect(waiting?.dataset.status).toBe("waiting");
+            expectNoHorizontalOverflow();
+            fixture.nowMs -= 10_000;
             await board.unmount();
             Object.assign(board, renderBoard(container));
           }
