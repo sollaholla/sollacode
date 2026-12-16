@@ -2919,6 +2919,16 @@ export function VibeBoardPage({
     [selectedItemId, snapshot?.items],
   );
 
+  const selectedHeldDeployReleaseIds = useMemo(
+    () =>
+      selectedItemId
+        ? (snapshot?.deployHolds ?? [])
+            .filter((hold) => hold.itemId === selectedItemId)
+            .map((hold) => hold.releaseId)
+        : [],
+    [selectedItemId, snapshot?.deployHolds],
+  );
+
   const blocker = useMemo(() => vibeActivationBlocker(snapshot?.items ?? []), [snapshot?.items]);
   const pendingInterrupts = snapshot?.pendingInterrupts === true;
   const interruptStopUnconfirmed = pendingInterrupts && snapshot?.interruptStopUnconfirmed === true;
@@ -7655,6 +7665,7 @@ export function VibeBoardPage({
           notes={notesByItem.get(selectedItem.itemId) ?? []}
           reviews={reviewsByItem.get(selectedItem.itemId) ?? []}
           recentReleases={recentReleases}
+          heldDeployReleaseIds={selectedHeldDeployReleaseIds}
           tagStyles={board?.tagStyles}
           allowedTags={board?.allowedTags}
           autoTagRunning={autoTagRunning}

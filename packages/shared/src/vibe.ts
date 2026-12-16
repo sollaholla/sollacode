@@ -190,6 +190,20 @@ export function isVibeReleaseRetestPause(
   );
 }
 
+/** Opens the `merge-blocked` pause the owner gets by cancelling a merge. */
+export const VIBE_MERGE_CANCELLED_PREFIX = "You cancelled the merge";
+
+/** True for an item whose merge the owner cancelled; Retry merge resumes the same merge. */
+export function isVibeMergeCancelled(
+  item: Pick<VibeItem, "status" | "attention"> | null | undefined,
+): boolean {
+  return (
+    item?.status === "needs-you" &&
+    item.attention?.kind === "merge-blocked" &&
+    item.attention.message.startsWith(VIBE_MERGE_CANCELLED_PREFIX)
+  );
+}
+
 /**
  * True when a `merge-blocked` attention message indicates the checked-out target
  * workspace has overlapping uncommitted local changes or untracked files that
@@ -864,7 +878,7 @@ export function getVibeItemAcceptIneligibilityReason(
       : "Use Retry now to continue from this state.";
   }
   if (item.deployRecovery?.manual || item.deployRecovery?.capacityHold) {
-    return "Retry the recovery item or handle the deployment from Release History before clearing the hold.";
+    return "Retry the recovery item, retry the deploy from Release History, or delete the item with Abandon deploy to release the hold.";
   }
   if (item.status === "done") {
     return "This item is already staged.";
@@ -1068,10 +1082,10 @@ export function formatVibePriorityBlockerRefusal(
   }
   const label = `${blocker.title} (${blocker.itemId})`;
   if (blocker.isCapacityHold) {
-    return `${label} is a deploy recovery capacity hold; investigate the failures in Release History and delete it to release the hold.`;
+    return `${label} is a deploy recovery capacity hold; investigate the failures in Release History, then delete it with Abandon deploy to release the hold.`;
   }
   if (blocker.isDeployRecovery) {
-    return `${label} is a priority deploy recovery item and must be resolved first; resolve it or acknowledge the failed deploy in Release History to release the hold.`;
+    return `${label} is a priority deploy recovery item and must be resolved first. Fix it, retry the deploy in Release History, or delete it with Abandon deploy to release the hold.`;
   }
   return `${label} is a priority merge and must land first; move it to the queue to release the hold.`;
 }
@@ -1090,10 +1104,10 @@ export function formatVibeQueuedBehindBlocker(
   }
   const label = `${blocker.title} (${blocker.itemId})`;
   if (blocker.isCapacityHold) {
-    return `Queued to merge into ${targetBranch} automatically once deploy recovery capacity hold ${label} is cleared; investigate the failures in Release History and delete it to release the hold.`;
+    return `Queued to merge into ${targetBranch} automatically once deploy recovery capacity hold ${label} is cleared; investigate the failures in Release History, then delete it with Abandon deploy to release the hold.`;
   }
   if (blocker.isDeployRecovery) {
-    return `Queued to merge into ${targetBranch} automatically once priority deploy recovery ${label} finishes; resolve it or acknowledge the failed deploy in Release History to release the hold.`;
+    return `Queued to merge into ${targetBranch} automatically once priority deploy recovery ${label} finishes. Fix it, retry the deploy in Release History, or delete it with Abandon deploy to release the hold.`;
   }
   return `Queued to merge into ${targetBranch} automatically once priority merge ${label} lands; move it to the queue to release the hold.`;
 }

@@ -25,6 +25,7 @@ import {
   VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
   VIBE_DEFAULT_RELEASE_APPROVAL,
   VIBE_DEFAULT_TARGET_GRADE,
+  VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH,
   VIBE_DEPLOY_PROMPT_MAX_LENGTH,
   VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
   VIBE_INTAKE_THREAD_ID_PREFIX,
@@ -196,6 +197,7 @@ import {
   vibeItemHasBlockedCheckoutCommit,
   vibeItemReservesAgentCapacity,
   vibeReleaseDeployScopeKey,
+  VIBE_MERGE_CANCELLED_PREFIX,
   type VibeActivationBlockerInfo,
   type VibeReleaseDeployScopeOptions,
 } from "@t3tools/shared/vibe";
@@ -486,6 +488,26 @@ export const releaseLabel = (release: {
   readonly releaseId: string;
 }) => displayDeployRef((release.releaseVersion ?? release.releaseId).slice(0, 160)) ?? "release";
 
+/** Short owner-facing name of a held release: its version, or `release <id prefix>`. */
+export const heldReleaseLabel = (release: {
+  readonly releaseVersion?: string | null | undefined;
+  readonly releaseId: string;
+}) =>
+  displayDeployRef(release.releaseVersion?.trim() || null) ??
+  `release ${release.releaseId.slice(0, 8)}`;
+
+/** Names held releases in a refusal: "v1.0.17", "v1.0.17 and v1.0.18", or "v1.0.17 and 2 more". */
+export const formatHeldReleaseLabels = (
+  releases: ReadonlyArray<{
+    readonly releaseVersion?: string | null | undefined;
+    readonly releaseId: string;
+  }>,
+) => {
+  const labels = releases.map(heldReleaseLabel);
+  if (labels.length <= 2) return labels.join(" and ");
+  return `${labels[0]} and ${labels.length - 1} more`;
+};
+
 /** Scheduler classification of a queued deploy; `by` is the label to persist when superseded. */
 export type VibeQueuedDeployOrder =
   | { readonly kind: "ready" }
@@ -627,7 +649,20 @@ export interface VibeBoardsShape {
     options?: { readonly enforceAllowedTags?: boolean },
   ) => Effect.Effect<VibeItem, VibeError>;
   readonly moveItem: (input: VibeItemMoveInput) => Effect.Effect<VibeItem, VibeError>;
-  readonly deleteItem: (itemId: VibeItemId) => Effect.Effect<void, VibeError>;
+  /**
+   * Deletes an item that no agent is working on. An item holding failed deploys
+   * is refused unless `abandonDeploy` is set, which records each held failure as
+   * abandoned in Release History and releases the hold without redeploying.
+   */
+  readonly deleteItem: (
+    itemId: VibeItemId,
+    options?: { readonly abandonDeploy?: boolean },
+  ) => Effect.Effect<void, VibeError>;
+  /**
+   * Stops a merging item's merge and returns it to Needs you with Retry merge.
+   * Nothing on the target branch changes; a merge that already landed finishes.
+   */
+  readonly cancelMerge: (itemId: VibeItemId) => Effect.Effect<VibeItem, VibeError>;
   readonly inspectReviewerEdit: (
     input: VibeReviewerEditRef,
   ) => Effect.Effect<VibeReviewerEditDiff, VibeError>;
@@ -1193,6 +1228,13 @@ export function toVibeReleaseHistoryEntry(
     deployStartedAt: record.deployStartedAt ?? null,
     deployCompletedAt: record.deployCompletedAt ?? null,
     deployFailureAcknowledgedAt: record.deployFailureAcknowledgedAt ?? null,
+    // Abandonment describes the failed attempt it was recorded on; a newer attempt clears it.
+    ...(record.deployStatus === "failed" && record.deployAbandonedAt
+      ? {
+          deployAbandonedAt: record.deployAbandonedAt,
+          deployAbandonNote: record.deployAbandonNote ?? null,
+        }
+      : {}),
     ...(options?.supersededByDeploy !== undefined
       ? { supersededByDeploy: options.supersededByDeploy }
       : {}),
@@ -6230,10 +6272,128 @@ export const make = Effect.gen(function* () {
       return toVibeItem(next);
     });
 
-  const deleteItem: VibeBoardsShape["deleteItem"] = (itemId) =>
+  /**
+   * Moves a merging item to Needs you without touching Git. It keeps the owner's
+   * approval (`acceptedReleaseId`, `releaseApprovedAt`, `ownerAcceptedFingerprint`,
+   * `releaseTargetBranch`), so Retry merge resumes the same merge after a fresh
+   * release audit. It never waits on the scheduler's merge lock: a step already
+   * landing finishes, and `finalizeLanded` records it as landed.
+   */
+  const cancelMerge: VibeBoardsShape["cancelMerge"] = (itemId) =>
     withLock(
       Effect.gen(function* () {
         const item = yield* requireItem(itemId);
+        if (item.status !== "merging") {
+          return yield* new VibeInvalidRequestError({
+            detail: `Only a merging item can have its merge cancelled. This item is not merging (status: ${formatVibeItemStatusLabel(item.status)}).`,
+          });
+        }
+        const releaseTurn =
+          item.releaseThreadId !== null && item.releaseDecision === null
+            ? yield* activeReleaseTurn(item)
+            : null;
+        const now = yield* nowIso;
+        const target = item.releaseTargetBranch ?? item.baseBranch ?? "its base branch";
+        const next: VibeItemRecord = {
+          ...item,
+          ...CLEARED_RELEASE_AUDIT_FIELDS,
+          status: "needs-you",
+          attention: {
+            kind: "merge-blocked",
+            message: `${VIBE_MERGE_CANCELLED_PREFIX} into ${target}. Nothing landed. Retry merge to try again, or delete the item.`,
+            at: now,
+          },
+          updatedAt: now,
+        };
+        yield* store
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* store.saveItem(next);
+              // Park its open release like a Release kickback: Retry merge resumes it
+              // (`resumeOpenReleasesForItems`) and deleting the item settles it.
+              for (const release of yield* store.listShippingReleases(item.projectId)) {
+                if (
+                  release.status === "shipping" &&
+                  release.itemIds.includes(item.itemId) &&
+                  !release.memberOutcomes?.some((member) => member.itemId === item.itemId)
+                ) {
+                  yield* store.saveRelease({ ...release, status: "changes-requested" });
+                }
+              }
+              yield* writeNote({
+                item: next,
+                kind: "system",
+                text: `Merge into ${target} cancelled by the owner. Nothing landed. The worktree and its commits are unchanged.`,
+              });
+            }),
+          )
+          .pipe(Effect.mapError(storeFailure("cancelling the merge")));
+        return { next, releaseTurn };
+      }),
+    ).pipe(
+      Effect.tap(({ releaseTurn }) =>
+        releaseTurn === null ? Effect.void : interruptThreadIfRunning(releaseTurn.threadId),
+      ),
+      Effect.tap(({ next }) =>
+        reconcileMergeWaits(next.projectId).pipe(Effect.andThen(finishChange(next.projectId))),
+      ),
+      Effect.map(({ next }) => toVibeItem(next)),
+    );
+
+  /** Releases this item holds as unresolved deploy failures, oldest first. */
+  const deployHeldReleases = (item: VibeItemRecord) =>
+    Effect.gen(function* () {
+      const holds = yield* store.listDeployHolds(item.projectId);
+      const releases: Array<VibeReleaseRecord> = [];
+      for (const hold of holds) {
+        if (hold.itemId !== item.itemId) continue;
+        const release = yield* store.getRelease(hold.releaseId);
+        if (Option.isSome(release)) releases.push(release.value);
+      }
+      return releases.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    }).pipe(Effect.mapError(storeFailure("checking deploy holds")));
+
+  /**
+   * Records each held failure as abandoned (and acknowledged) in Release History
+   * and drops the item's holds. Deploy state is left as it is: nothing is
+   * queued, retried or redeployed. Runs inside the caller's transaction.
+   */
+  const abandonHeldDeploys = (
+    item: VibeItemRecord,
+    releases: ReadonlyArray<VibeReleaseRecord>,
+    now: string,
+  ) =>
+    Effect.gen(function* () {
+      const note = clip(
+        `Abandoned by deleting its recovery item "${redactSensitiveTextInline(item.title)}". Nothing was redeployed.`,
+        VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH,
+      );
+      for (const release of releases) {
+        if (release.deployStatus !== "failed") continue;
+        yield* store.saveRelease({
+          ...release,
+          deployFailureAcknowledgedAt: release.deployFailureAcknowledgedAt ?? now,
+          deployAbandonedAt: now,
+          deployAbandonNote: note,
+        });
+      }
+      yield* store.deleteDeployHoldsForItem(item.itemId);
+      yield* Effect.logInfo("vibe.deploy.abandoned", {
+        itemId: item.itemId,
+        projectId: item.projectId,
+        releaseIds: releases.map((release) => release.releaseId),
+      });
+    });
+
+  const deleteItem: VibeBoardsShape["deleteItem"] = (itemId, options) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(itemId);
+        if (item.status === "merging") {
+          return yield* new VibeInvalidRequestError({
+            detail: `This item is merging into ${item.releaseTargetBranch ?? item.baseBranch ?? "its base branch"}. Cancel the merge first, then delete it.`,
+          });
+        }
         if (
           vibeItemHoldsAgentSlot(item.status) ||
           (reviewerEditPause(item)?.source === "release" &&
@@ -6243,12 +6403,16 @@ export const make = Effect.gen(function* () {
             detail: "An agent is working on this item. Stop it in its chat first.",
           });
         }
-        const holds = yield* store
-          .listDeployHolds(item.projectId)
-          .pipe(Effect.mapError(storeFailure("checking deploy holds")));
-        if (item.worktreePath && holds.some((hold) => hold.itemId === itemId)) {
+        const heldReleases = yield* deployHeldReleases(item);
+        if (heldReleases.length > 0 && options?.abandonDeploy !== true) {
           return yield* new VibeInvalidRequestError({
-            detail: "Resolve the deploy hold before deleting this item.",
+            detail: `This item holds the failed deploy of ${formatHeldReleaseLabels(heldReleases)}. Use Abandon deploy and delete to release the hold. Nothing is redeployed.`,
+          });
+        }
+        const activeDeploy = heldReleases.find(isActiveDeploy);
+        if (activeDeploy) {
+          return yield* new VibeInvalidRequestError({
+            detail: `A deploy of ${heldReleaseLabel(activeDeploy)} is ${activeDeploy.deployStatus}. Wait for it to finish, then abandon the failure.`,
           });
         }
         if ((yield* durableJobHolds(item.projectId)).has(itemId))
@@ -6265,10 +6429,12 @@ export const make = Effect.gen(function* () {
         const reviewerThreadId = yield* store
           .withTransaction(
             Effect.gen(function* () {
+              const now = yield* nowIso;
               const abandoned =
                 vibeItemAwaitsReviewerEditDecision(item) || ownerQuestion
-                  ? yield* abandonActiveReview(item, yield* nowIso)
+                  ? yield* abandonActiveReview(item, now)
                   : null;
+              if (heldReleases.length > 0) yield* abandonHeldDeploys(item, heldReleases, now);
               if (record) yield* store.rememberDeletedWorktree(record);
               yield* store.deleteItem(itemId);
               yield* recordReleaseMember(item, { itemId, status: "removed" }, yield* nowIso);
@@ -6413,7 +6579,7 @@ export const make = Effect.gen(function* () {
         if (item.deployRecovery?.capacityHold === true) {
           return yield* new VibeInvalidRequestError({
             detail:
-              "Investigate the failures in Release History, then delete the capacity hold to resume the board.",
+              "Investigate the failures in Release History, then delete the capacity hold with Abandon deploy to resume the board.",
           });
         }
         const board = yield* ensureBoard(item.projectId);
@@ -10344,6 +10510,8 @@ export const make = Effect.gen(function* () {
           deployStartedAt: null,
           deployCompletedAt: null,
           deployFailureAcknowledgedAt: null,
+          deployAbandonedAt: null,
+          deployAbandonNote: null,
           deployPromptMessageId: null,
           deployPromptDispatchedAt: null,
           deployPromptAttempts: NonNegativeInt.make(0),
@@ -10472,8 +10640,8 @@ export const make = Effect.gen(function* () {
       reason,
       overflow
         ? blocksBoard
-          ? "Review the unresolved releases in Release History. A successful retry clears that release. Delete this board hold after resolving any remaining failures separately."
-          : "Review the unresolved releases in Release History. A successful retry clears that release. Delete this alert after resolving any remaining failures separately; other board work continues uninterrupted."
+          ? "Review the unresolved releases in Release History. A successful retry clears that release. To give up on the remaining failures, delete this board hold with Abandon deploy."
+          : "Review the unresolved releases in Release History. A successful retry clears that release. To give up on the remaining failures, delete this alert with Abandon deploy; other board work continues uninterrupted."
         : [
             release.deployThreadId
               ? "Use the matching Release History entry and Deploy Agent chat to diagnose the failure."
@@ -10561,8 +10729,8 @@ export const make = Effect.gen(function* () {
               kind: "turn-failed" as const,
               message: overflow
                 ? blocksBoard
-                  ? "Handle the failures from Release History, then delete this board hold."
-                  : "Handle the failures from Release History, then delete this alert. Other board work continues uninterrupted."
+                  ? "Handle the failures from Release History, then delete this board hold with Abandon deploy."
+                  : "Handle the failures from Release History, then delete this alert with Abandon deploy. Other board work continues uninterrupted."
                 : recoveryOnly
                   ? "A release containing only recovery work failed to deploy. Inspect Release History and choose whether to retry recovery."
                   : targetBranch === null
@@ -10747,6 +10915,8 @@ export const make = Effect.gen(function* () {
       deployError: result.error,
       deployCompletedAt: now,
       deployFailureAcknowledgedAt: null,
+      deployAbandonedAt: null,
+      deployAbandonNote: null,
     };
     const storedBoard = result.status === "failed" ? yield* ensureBoard(release.projectId) : null;
     const context = storedBoard
@@ -11388,6 +11558,7 @@ export const make = Effect.gen(function* () {
     updateItem,
     moveItem,
     deleteItem,
+    cancelMerge,
     decideReviewerEdit,
     inspectReviewerEdit: inspectPausedEdit,
     recordReleaseMember,

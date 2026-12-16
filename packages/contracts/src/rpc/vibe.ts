@@ -34,6 +34,7 @@ import {
   VibeItemImagesInput,
   VibeItemImagesResult,
   VibeItemMoveInput,
+  VibeItemDeleteInput,
   VibeItemRef,
   VibeItemRetryInput,
   VibeItemStartInput,
@@ -107,7 +108,18 @@ export const WsVibeItemMoveRpc = Rpc.make(WS_METHODS.vibeItemMove, {
 });
 
 export const WsVibeItemDeleteRpc = Rpc.make(WS_METHODS.vibeItemDelete, {
+  payload: VibeItemDeleteInput,
+  error: VibeRpcError,
+});
+
+/**
+ * Stops a merging item's merge before it lands and returns it to Needs you,
+ * where Retry merge resumes the same owner-approved merge. Nothing on the
+ * target branch changes; a merge that already landed still finishes.
+ */
+export const WsVibeItemCancelMergeRpc = Rpc.make(WS_METHODS.vibeItemCancelMerge, {
   payload: VibeItemRef,
+  success: VibeItem,
   error: VibeRpcError,
 });
 

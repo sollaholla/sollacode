@@ -789,10 +789,24 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     }
     case "delete_item": {
       const itemId = yield* requireItemId(threadId, input.itemId, input.action);
-      yield* boards.deleteItem(itemId).pipe(Effect.mapError(mapErr));
+      const abandonDeploy = input.abandonDeploy === true;
+      yield* boards
+        .deleteItem(itemId, abandonDeploy ? { abandonDeploy } : undefined)
+        .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: "Deleted the Vibe board item.",
+        detail: abandonDeploy
+          ? "Deleted the Vibe board item. Any failed deploy it held is recorded as abandoned in Release History; nothing was redeployed. Unless Keep worktree was on, its worktree and branch are removed, including commits that never merged."
+          : "Deleted the Vibe board item.",
+      };
+    }
+    case "cancel_merge": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const item = yield* boards.cancelMerge(itemId).pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Cancelled the merge of "${item.title}". It is in Needs you: Retry merge to try again, or delete it.`,
+        item,
       };
     }
     case "clear_done": {

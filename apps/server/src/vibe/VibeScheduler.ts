@@ -81,6 +81,7 @@ import {
   vibeItemReservesAgentCapacity,
   vibeReviewPasses,
   resolveVibeFastMode,
+  isVibeMergeCancelled,
   VIBE_RELEASE_RETEST_PREFIX,
 } from "@t3tools/shared/vibe";
 import * as Cause from "effect/Cause";
@@ -244,6 +245,36 @@ export const VIBE_SCHEDULER_STALL_RELOG_MS = 10 * 60_000;
  * uninterruptible hangs isolate immediately and still surface on the banner.
  */
 export const VIBE_SCHEDULER_STEP_TIMEOUT_MS = 12 * 60_000;
+/**
+ * A merging item that has waited this long for the same reason writes one note
+ * naming the wait, so the card says why it is still merging.
+ */
+export const VIBE_MERGE_WAIT_NOTE_MS = 60_000;
+/**
+ * A merging item that has waited this long on something that should clear by
+ * itself (the merge lock, its own earlier step, the project folder) goes to
+ * Needs you with Retry merge instead of merging forever. Waiting behind a
+ * priority blocker, an interrupt hold or another item on the shared Release
+ * Agent chat never escalates: each has its own bound or owner control.
+ */
+export const VIBE_MERGE_STALL_MS = 30 * 60_000;
+/** Consecutive failed merge steps before the item goes to Needs you with the error. */
+export const VIBE_MERGE_STEP_FAILURE_LIMIT = 3;
+
+/** Why a merging item's step returned without moving its merge forward. */
+type VibeMergeWaitReason =
+  | "merge-lock-busy"
+  | "step-still-running"
+  | "held-by-blocker"
+  | "pending-interrupts"
+  | "release-thread-busy"
+  | "no-project-context";
+
+const ESCALATING_MERGE_WAITS: ReadonlySet<VibeMergeWaitReason> = new Set([
+  "merge-lock-busy",
+  "step-still-running",
+  "no-project-context",
+]);
 export { VIBE_DEFAULT_MIN_WORKTREE_FREE_DISK_BYTES } from "./vibeStoragePolicy.ts";
 /** Maximum release audits per canonical shared Release Agent chat before rotating to a fresh epoch. */
 export const VIBE_DEFAULT_MAX_RELEASE_THREAD_TURNS = 40;
@@ -811,6 +842,20 @@ export const make = Effect.gen(function* () {
   const summarizedSettledThreads = new Set<string>();
   /** Per merging item: consecutive missing-thread recoveries to bound automatic restarts. */
   const releaseMissingThreadRecoveries = new Map<string, number>();
+  /** Per merging item: what its steps keep waiting on, since when, and whether a note said so. */
+  const mergeWaits = new Map<
+    VibeItemId,
+    {
+      readonly reason: VibeMergeWaitReason;
+      readonly detail: string;
+      readonly sinceMs: number;
+      readonly noted: boolean;
+    }
+  >();
+  /** Merging items whose current step recorded a wait; a step without one made progress. */
+  const mergeWaitedThisStep = new Set<VibeItemId>();
+  /** Per merging item: consecutive failed steps. */
+  const mergeStepFailures = new Map<VibeItemId, number>();
   const MAX_DONE_SETTLE_ATTEMPTS = 5;
   const VIBE_ARCHIVED_CHAT_SUMMARY_MAX_LENGTH = 1_200;
 
@@ -1279,6 +1324,66 @@ export const make = Effect.gen(function* () {
           : null,
       );
       if (saved) yield* note(saved, `Needs you: ${message}`);
+    });
+
+  const mergeTargetLabel = (item: VibeItemRecord) =>
+    item.releaseTargetBranch ?? item.baseBranch ?? "the base branch";
+
+  /**
+   * Records that a merging item's step is waiting instead of merging. One note
+   * names the wait once it has lasted a minute; a wait that should clear by
+   * itself sends the item to Needs you (Retry merge) after `VIBE_MERGE_STALL_MS`.
+   */
+  const waitToMerge = (item: VibeItemRecord, reason: VibeMergeWaitReason, detail: string) =>
+    Effect.gen(function* () {
+      mergeWaitedThisStep.add(item.itemId);
+      const nowMs = yield* Clock.currentTimeMillis;
+      const prior = mergeWaits.get(item.itemId);
+      // A different reason or blocker is a new wait: its own clock and its own note.
+      const entry =
+        prior?.reason === reason && prior.detail === detail
+          ? prior
+          : { reason, detail, sinceMs: nowMs, noted: false as boolean };
+      const waitedMs = nowMs - entry.sinceMs;
+      if (ESCALATING_MERGE_WAITS.has(reason) && waitedMs >= VIBE_MERGE_STALL_MS) {
+        mergeWaits.delete(item.itemId);
+        yield* needsYou(
+          item,
+          "merge-blocked",
+          `Merging into ${mergeTargetLabel(item)} waited ${Math.round(waitedMs / 60_000)} minutes without progress: ${detail}. Nothing landed. Retry merge, or delete the item.`,
+        );
+        return;
+      }
+      const noteNow = !entry.noted && waitedMs >= VIBE_MERGE_WAIT_NOTE_MS;
+      mergeWaits.set(item.itemId, noteNow ? { ...entry, noted: true } : entry);
+      if (noteNow) {
+        yield* note(item, `Still merging: ${detail}.`);
+        yield* boards.changed(item.projectId);
+      }
+    });
+
+  /** A merge step that failed: after `VIBE_MERGE_STEP_FAILURE_LIMIT` in a row, ask the owner. */
+  const mergeStepFailed = (item: VibeItemRecord, cause: Cause.Cause<unknown>) =>
+    Effect.gen(function* () {
+      if (Cause.hasInterruptsOnly(cause)) return;
+      const failures = (mergeStepFailures.get(item.itemId) ?? 0) + 1;
+      if (failures < VIBE_MERGE_STEP_FAILURE_LIMIT) {
+        mergeStepFailures.set(item.itemId, failures);
+        return;
+      }
+      mergeStepFailures.delete(item.itemId);
+      const error = Cause.squash(cause);
+      const detail =
+        typeof error === "object" && error !== null && "detail" in error
+          ? String(error.detail)
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      yield* needsYou(
+        item,
+        "merge-blocked",
+        `Merging into ${mergeTargetLabel(item)} failed ${failures} times in a row: ${detail.replace(/\s+/gu, " ").slice(0, 400)}. Retry merge, or delete the item.`,
+      );
     });
 
   const pauseForReviewerEdit = Effect.fn("VibeScheduler.pauseForReviewerEdit")(function* (
@@ -5353,7 +5458,20 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       if (item.workspaceKind === "worktree") {
         const gate = yield* boards.activationGate(item.projectId);
-        if (!vibeCanActivate(gate, item.itemId)) return;
+        if (!vibeCanActivate(gate, item.itemId)) {
+          yield* gate.pendingInterrupts
+            ? waitToMerge(
+                item,
+                "pending-interrupts",
+                "waiting for interrupted Vibe chats to stop. The board shows the hold until they do",
+              )
+            : waitToMerge(
+                item,
+                "held-by-blocker",
+                `waiting for priority item "${gate.blockerTitle ?? gate.blockerId}" to finish first`,
+              );
+          return;
+        }
       }
       if (
         item.deployRecovery &&
@@ -5369,7 +5487,16 @@ export const make = Effect.gen(function* () {
         return;
       }
       const repositoryRoot = yield* boards.itemRepositoryRoot(item, context);
-      if (!repositoryRoot) return null;
+      if (!repositoryRoot) {
+        if (item.workspaceKind === "worktree") {
+          yield* needsYou(
+            item,
+            "merge-blocked",
+            "The item's repository could not be found. Restore the checkout before retrying, or delete the item.",
+          );
+        }
+        return null;
+      }
       const sameRepo = sameVibeWorkspacePath(repositoryRoot, context.workspaceRoot);
       const targetBranch =
         item.releaseTargetBranch ??
@@ -5511,6 +5638,13 @@ export const make = Effect.gen(function* () {
           }
         }
       }
+      // Cancel merge does not wait for this step. Rechecking right before each
+      // landing keeps a cancelled merge from moving the target branch; a cancel
+      // that arrives after this check is recorded as landed by `finalizeLanded`.
+      const stillMerging = store.getItem(item.itemId).pipe(
+        Effect.map((latest) => Option.isSome(latest) && latest.value.status === "merging"),
+        Effect.orElseSucceed(() => false),
+      );
       const finalizeLanded = (commit: string, options?: { readonly noChanges?: boolean }) =>
         Effect.gen(function* () {
           const noChanges = options?.noChanges === true;
@@ -5520,11 +5654,29 @@ export const make = Effect.gen(function* () {
               store.withTransaction(
                 Effect.gen(function* () {
                   const latest = Option.getOrNull(yield* store.getItem(item.itemId));
-                  if (latest?.status !== "merging") return null;
+                  if (latest === null) {
+                    yield* Effect.logWarning("vibe.merge.landed-after-delete", {
+                      itemId: item.itemId,
+                      projectId: item.projectId,
+                      commit,
+                    });
+                    return null;
+                  }
+                  // Landing is all-or-nothing, so a merge that landed after the item
+                  // was stopped (cancelled, or sent to Needs you by a timeout) is
+                  // recorded as landed: the target already has it.
+                  const landedAfterStop =
+                    !noChanges &&
+                    latest.status === "needs-you" &&
+                    latest.attention?.kind === "merge-blocked" &&
+                    latest.acceptedReleaseId === item.acceptedReleaseId &&
+                    latest.releaseApprovedAt === item.releaseApprovedAt;
+                  if (latest.status !== "merging" && !landedAfterStop) return null;
                   const now = yield* nowIso;
                   const done: VibeItemRecord = {
                     ...latest,
                     status: "done",
+                    attention: null,
                     baseBranch: targetBranch as NonNullable<VibeItemRecord["baseBranch"]>,
                     mergedCommit: commit as NonNullable<VibeItemRecord["mergedCommit"]>,
                     mergePriority: false,
@@ -5550,7 +5702,15 @@ export const make = Effect.gen(function* () {
                     recorded.releaseVersion !== done.releaseVersion
                       ? { ...done, releaseVersion: recorded.releaseVersion }
                       : done;
-                  return { done: finalDone, autoDeployQueued: recorded.autoDeployQueued };
+                  return {
+                    done: finalDone,
+                    autoDeployQueued: recorded.autoDeployQueued,
+                    landedAfterStop: landedAfterStop
+                      ? isVibeMergeCancelled(latest)
+                        ? ("cancel" as const)
+                        : ("stop" as const)
+                      : null,
+                  };
                 }),
               ),
             )
@@ -5559,6 +5719,14 @@ export const make = Effect.gen(function* () {
             yield* boards.reconcileMergeWaits(item.projectId);
             yield* boards.changed(item.projectId);
             if (saved.autoDeployQueued || item.mergePriority) yield* boards.wake;
+          }
+          // An item that left merging before an empty merge finished did not complete.
+          if (saved === null && noChanges) return;
+          if (saved?.landedAfterStop) {
+            yield* note(
+              item,
+              `The merge landed at ${commit.slice(0, 10)} before the ${saved.landedAfterStop} took effect, so the item is done.`,
+            );
           }
           yield* note(
             item,
@@ -5621,6 +5789,7 @@ export const make = Effect.gen(function* () {
         item.releaseDecision !== "approved" &&
         item.releaseAudit == null
       ) {
+        if (!(yield* stillMerging)) return;
         const landed = yield* landVibeItem(boards.git, {
           root: repositoryRoot,
           worktree: worktreePath,
@@ -5715,6 +5884,7 @@ export const make = Effect.gen(function* () {
           yield* restartReleaseAudit(activeItem, targetBranch);
           return;
         }
+        if (!(yield* stillMerging)) return;
         let landed = yield* fastForwardTargetToWorktree(boards.git, {
           root: repositoryRoot,
           worktree: worktreePath,
@@ -5810,6 +5980,7 @@ export const make = Effect.gen(function* () {
               `${targetBranch} moved while landing; merged the latest ${targetBranch} into the item branch cleanly.`,
             );
           }
+          if (!(yield* stillMerging)) return;
           landed = yield* fastForwardTargetToWorktree(boards.git, {
             root: repositoryRoot,
             worktree: worktreePath,
@@ -5913,6 +6084,7 @@ export const make = Effect.gen(function* () {
               reviewedCommit: fastPathCommit,
             }).pipe(Effect.orElseSucceed(() => false));
             if (zeroDrift) {
+              if (!(yield* stillMerging)) return;
               const fastLanded = yield* fastForwardTargetToWorktree(boards.git, {
                 root: repositoryRoot,
                 worktree: worktreePath,
@@ -5948,13 +6120,14 @@ export const make = Effect.gen(function* () {
           const boardItems = yield* store
             .listItems(item.projectId)
             .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => []));
-          const busyOnOtherItem = boardItems.some((other) => {
+          let releaseThreadHolder: string | null = null;
+          for (const other of boardItems) {
             if (
               other.itemId === item.itemId ||
               other.releaseThreadId === null ||
               !isProjectSharedReleaseThread(other.releaseThreadId, item.projectId)
             ) {
-              return false;
+              continue;
             }
             const otherAwaitsReleasePause =
               vibeItemAwaitsReviewerEditDecision(other) &&
@@ -5965,15 +6138,23 @@ export const make = Effect.gen(function* () {
               other.status === "working" &&
               other.releaseDecision === "changes-requested" &&
               other.releaseWorkspaceFingerprint !== null;
-            return (
-              other.status === "merging" ||
-              otherAwaitsReleasePause ||
-              otherAwaitsKickbackVerification ||
-              (other.status === "needs-you" && other.attention?.kind === "release-commit-blocked")
-            );
-          });
-          if (busyOnOtherItem) {
+            const otherCommitBlocked =
+              other.status === "needs-you" && other.attention?.kind === "release-commit-blocked";
+            if (other.status === "merging") {
+              releaseThreadHolder = `the shared Release Agent chat is auditing "${other.title}" first`;
+            } else if (otherAwaitsReleasePause || otherCommitBlocked) {
+              releaseThreadHolder = `the shared Release Agent chat is held by "${other.title}", which is waiting for you`;
+            } else if (otherAwaitsKickbackVerification) {
+              releaseThreadHolder = `the shared Release Agent chat is held by "${other.title}" while its Builder fixes release feedback`;
+            } else {
+              continue;
+            }
+            break;
+          }
+          if (releaseThreadHolder !== null) {
             // Serialize audits on the shared Release Agent chat so prompt cache stays intact.
+            // The holder has its own bounds, so this wait is named but never times out.
+            yield* waitToMerge(item, "release-thread-busy", releaseThreadHolder);
             return;
           }
           const maxTurns = maxReleaseThreadTurns();
@@ -6602,7 +6783,21 @@ export const make = Effect.gen(function* () {
 
   const stepItem = (record: VibeItemRecord) =>
     Effect.gen(function* () {
-      if (record.mergePriority && (yield* store.hasPendingInterrupts(record.projectId))) return;
+      if (record.status !== "merging") {
+        mergeWaits.delete(record.itemId);
+        mergeStepFailures.delete(record.itemId);
+      }
+      mergeWaitedThisStep.delete(record.itemId);
+      if (record.mergePriority && (yield* store.hasPendingInterrupts(record.projectId))) {
+        if (record.status === "merging") {
+          yield* waitToMerge(
+            record,
+            "pending-interrupts",
+            "waiting for interrupted Vibe chats to stop. The board shows the hold until they do",
+          );
+        }
+        return;
+      }
       const state = yield* boards.withLock(
         Effect.gen(function* () {
           const stored = yield* boards.ensureBoard(record.projectId);
@@ -6618,7 +6813,16 @@ export const make = Effect.gen(function* () {
           };
         }),
       );
-      if (!state) return;
+      if (!state) {
+        if (record.status === "merging") {
+          yield* waitToMerge(
+            record,
+            "no-project-context",
+            "the project folder could not be opened on this computer",
+          );
+        }
+        return;
+      }
       const { context, board } = state;
       const repositoryRoot = yield* boards.itemRepositoryRoot(record, context);
       const item = { ...record, repositoryRoot };
@@ -6634,11 +6838,22 @@ export const make = Effect.gen(function* () {
           return yield* stepWorking(item, board, context);
         case "reviewing":
           return yield* stepReviewing(item, board, context);
-        case "merging":
-          return yield* tryWithMergeLock(
+        case "merging": {
+          const ran = yield* tryWithMergeLock(
             mergeLockKeys(item.projectId, repositoryRoot),
             stepMerging(item, board, context),
-          ).pipe(Effect.asVoid);
+          );
+          if (!ran) {
+            yield* waitToMerge(
+              item,
+              "merge-lock-busy",
+              "another merge into this repository is still running",
+            );
+          }
+          mergeStepFailures.delete(item.itemId);
+          if (!mergeWaitedThisStep.has(item.itemId)) mergeWaits.delete(item.itemId);
+          return;
+        }
         default:
           return;
       }
@@ -6651,7 +6866,12 @@ export const make = Effect.gen(function* () {
         },
       }),
       Effect.catchCause((cause) =>
-        Effect.logError("vibe.scheduler.item-step-failed", { itemId: record.itemId, cause }),
+        Effect.logError("vibe.scheduler.item-step-failed", { itemId: record.itemId, cause }).pipe(
+          Effect.andThen(
+            record.status === "merging" ? mergeStepFailed(record, cause) : Effect.void,
+          ),
+          Effect.ignoreCause({ log: true }),
+        ),
       ),
     );
 
@@ -8146,11 +8366,16 @@ export const make = Effect.gen(function* () {
     readonly release: Effect.Effect<void>;
     readonly effect: Effect.Effect<void>;
     readonly onTimeout: Effect.Effect<void>;
+    /** Runs instead of the step while an earlier, detached step still holds its slot. */
+    readonly onBusy?: Effect.Effect<void>;
   }): Effect.Effect<void> =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const admitted = yield* input.tryAcquire;
-        if (!admitted) return;
+        if (!admitted) {
+          if (input.onBusy) yield* restore(input.onBusy);
+          return;
+        }
         let clearStep: Effect.Effect<void> = Effect.void;
         let handedOff = false;
         return yield* Effect.gen(function* () {
@@ -8216,6 +8441,19 @@ export const make = Effect.gen(function* () {
         return next;
       }),
       effect: stepItem(item),
+      ...(item.status === "merging"
+        ? {
+            // Bounded like the timeout note: a wedged store must not stall the drain.
+            onBusy: waitToMerge(
+              item,
+              "step-still-running",
+              "its previous merge step has not finished yet",
+            ).pipe(
+              Effect.timeoutOption(Duration.millis(VIBE_STEP_TIMEOUT_NOTE_TIMEOUT_MS)),
+              Effect.ignoreCause({ log: true }),
+            ),
+          }
+        : {}),
       onTimeout: Effect.gen(function* () {
         const minutes = Math.round(VIBE_SCHEDULER_STEP_TIMEOUT_MS / 60_000);
         yield* Effect.logWarning("vibe.scheduler.item-step-timed-out", {
@@ -8232,6 +8470,18 @@ export const make = Effect.gen(function* () {
           Effect.timeoutOption(Duration.millis(VIBE_STEP_TIMEOUT_NOTE_TIMEOUT_MS)),
           Effect.asVoid,
         );
+        // A merge that hangs must not keep the card on Merging…: hand it to the
+        // owner. If the stuck step still lands, `finalizeLanded` records it.
+        if (item.status === "merging") {
+          yield* needsYou(
+            item,
+            "merge-blocked",
+            `Merging into ${mergeTargetLabel(item)} did not finish within ${minutes} minutes and was stopped. If it had already landed, the item finishes as merged on its own. Retry merge, or delete the item.`,
+          ).pipe(
+            Effect.timeoutOption(Duration.millis(VIBE_STEP_TIMEOUT_NOTE_TIMEOUT_MS)),
+            Effect.ignoreCause({ log: true }),
+          );
+        }
       }),
     });
 
@@ -8410,6 +8660,12 @@ export const make = Effect.gen(function* () {
     }
     for (const itemId of releaseMissingThreadRecoveries.keys()) {
       if (!activeItemIds.has(itemId)) releaseMissingThreadRecoveries.delete(itemId);
+    }
+    for (const itemId of mergeWaits.keys()) {
+      if (!activeItemIds.has(itemId)) mergeWaits.delete(itemId);
+    }
+    for (const itemId of mergeStepFailures.keys()) {
+      if (!activeItemIds.has(itemId)) mergeStepFailures.delete(itemId);
     }
     yield* stepPhaseNow("settle", settleRemainingDoneThreads);
   }).pipe(

@@ -223,6 +223,8 @@ const ReleaseDbRow = Schema.Struct({
   deployStartedAt: Schema.NullOr(IsoDateTime),
   deployCompletedAt: Schema.NullOr(IsoDateTime),
   deployFailureAcknowledgedAt: Schema.NullOr(IsoDateTime),
+  deployAbandonedAt: Schema.NullOr(IsoDateTime),
+  deployAbandonNote: NullableString,
   latestArchivedDeployAttemptId: Schema.NullOr(NonNegativeInt),
   deployPromptMessageId: Schema.NullOr(MessageId),
   deployPromptDispatchedAt: Schema.NullOr(IsoDateTime),
@@ -260,6 +262,12 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   deployStartedAt: row.deployStartedAt,
   deployCompletedAt: row.deployCompletedAt,
   deployFailureAcknowledgedAt: row.deployFailureAcknowledgedAt,
+  ...(row.deployAbandonedAt
+    ? {
+        deployAbandonedAt: row.deployAbandonedAt,
+        deployAbandonNote: nonEmptyOrNull(row.deployAbandonNote),
+      }
+    : {}),
   ...(row.latestArchivedDeployAttemptId === null
     ? {}
     : {
@@ -631,6 +639,8 @@ const RELEASE_COLUMNS = `
   deploy_started_at AS "deployStartedAt",
   deploy_completed_at AS "deployCompletedAt",
   deploy_failure_acknowledged_at AS "deployFailureAcknowledgedAt",
+  deploy_abandoned_at AS "deployAbandonedAt",
+  deploy_abandon_note AS "deployAbandonNote",
   deploy_prompt_message_id AS "deployPromptMessageId",
   deploy_prompt_dispatched_at AS "deployPromptDispatchedAt",
   deploy_prompt_attempts AS "deployPromptAttempts",
@@ -1185,10 +1195,12 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       execute: (releaseId) => sql`
       INSERT INTO vibe_deploy_attempts (
         release_id, deployed_commit, deploy_drain_json, deploy_status, deploy_thread_id, deploy_summary,
-        deploy_error, deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at
+        deploy_error, deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at,
+        deploy_abandoned_at, deploy_abandon_note
       )
       SELECT release_id, deployed_commit, deploy_drain_json, deploy_status, deploy_thread_id, deploy_summary,
-        deploy_error, deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at
+        deploy_error, deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at,
+        deploy_abandoned_at, deploy_abandon_note
       FROM vibe_releases
       WHERE release_id = ${releaseId} AND deploy_status IN ('succeeded', 'failed')
       RETURNING attempt_id AS "attemptId"
@@ -1287,7 +1299,9 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         attempts.deploy_error AS "deployError", attempts.deploy_started_at AS "deployStartedAt",
         attempts.deploy_completed_at AS "deployCompletedAt",
         attempts.deployed_commit AS "deployedCommit", attempts.deploy_drain_json AS "deployDrain",
-        attempts.deploy_failure_acknowledged_at AS "deployFailureAcknowledgedAt"
+        attempts.deploy_failure_acknowledged_at AS "deployFailureAcknowledgedAt",
+        attempts.deploy_abandoned_at AS "deployAbandonedAt",
+        attempts.deploy_abandon_note AS "deployAbandonNote"
       FROM vibe_deploy_attempts AS attempts
       JOIN vibe_releases AS release ON release.release_id = attempts.release_id
       WHERE release.project_id = ${projectId} AND attempts.release_id = ${releaseId}
@@ -3399,7 +3413,13 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       listDeployAttempts: (input, limit) =>
         listDeployAttemptRows({ ...input, limit }).pipe(
           Effect.map((rows) =>
-            rows.map((row) => ({ ...row, deployDrain: deployDrainOrNull(row.deployDrain) })),
+            rows.map(({ deployAbandonedAt, deployAbandonNote, ...row }) => ({
+              ...row,
+              deployDrain: deployDrainOrNull(row.deployDrain),
+              ...(deployAbandonedAt
+                ? { deployAbandonedAt, deployAbandonNote: deployAbandonNote ?? null }
+                : {}),
+            })),
           ),
           Effect.mapError(mapStoreError("VibeStore.listDeployAttempts")),
         ),
@@ -3427,6 +3447,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           item_ids_json, item_titles_json, landed_commits_json, member_outcomes_json, created_at, shipped_at,
           deploy_status, ever_deployed, deploy_thread_id, deploy_summary, deploy_error,
           deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at,
+          deploy_abandoned_at, deploy_abandon_note,
           deploy_prompt_message_id,
           deploy_prompt_dispatched_at, deploy_prompt_attempts, deploy_nudged_at
         ) VALUES (
@@ -3444,6 +3465,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ${release.deploySummary ?? null}, ${release.deployError ?? null},
           ${release.deployStartedAt ?? null}, ${release.deployCompletedAt ?? null},
           ${release.deployFailureAcknowledgedAt ?? null},
+          ${release.deployAbandonedAt ?? null}, ${release.deployAbandonNote ?? null},
           ${release.deployPromptMessageId ?? null}, ${release.deployPromptDispatchedAt ?? null},
           ${release.deployPromptAttempts ?? 0}, ${release.deployNudgedAt ?? null}
         )
@@ -3488,6 +3510,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           deploy_started_at = ${release.deployStartedAt ?? null},
           deploy_completed_at = ${release.deployCompletedAt ?? null},
           deploy_failure_acknowledged_at = ${release.deployFailureAcknowledgedAt ?? null},
+          deploy_abandoned_at = ${release.deployAbandonedAt ?? null},
+          deploy_abandon_note = ${release.deployAbandonNote ?? null},
           deploy_prompt_message_id = ${release.deployPromptMessageId ?? null},
           deploy_prompt_dispatched_at = ${release.deployPromptDispatchedAt ?? null},
           deploy_prompt_attempts = ${release.deployPromptAttempts ?? 0},

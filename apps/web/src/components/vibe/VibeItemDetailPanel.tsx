@@ -38,6 +38,7 @@ import {
   isKnownVibeItemStatus,
   isVibeItemAcceptHeld,
   isVibeMergeBlockedByLocalChanges,
+  isVibeMergeCancelled,
   isVibeReviewAcceptable,
   isVibeReviewInvalidatedForAccept,
   latestAcceptableVibeReview,
@@ -62,6 +63,7 @@ import {
   ArrowLeftToLineIcon,
   CheckCircle2Icon,
   ChevronDownIcon,
+  CircleStopIcon,
   ChevronRightIcon,
   ClockIcon,
   ExternalLinkIcon,
@@ -193,6 +195,22 @@ function VibeDoneItemDetailHydrator({
     });
   }, [itemId, onDetail, value]);
   return null;
+}
+
+/** A refusal from the Vibe board service, as opposed to a transport or protocol failure. */
+function isVibeRpcFailure(failure: unknown): failure is Error {
+  return (
+    failure instanceof Error &&
+    "_tag" in failure &&
+    typeof failure._tag === "string" &&
+    failure._tag.startsWith("Vibe")
+  );
+}
+
+/** "v1.0.17", "v1.0.17 and v1.0.18", or "v1.0.17 and 2 more". */
+export function formatHeldDeployLabels(labels: ReadonlyArray<string>): string {
+  if (labels.length <= 2) return labels.join(" and ");
+  return `${labels[0]} and ${labels.length - 1} more`;
 }
 
 function statusMeta(
@@ -800,6 +818,7 @@ export function VibeItemDetailPanel({
   notes: snapshotNotes,
   reviews: snapshotReviews,
   recentReleases,
+  heldDeployReleaseIds,
   tagStyles,
   allowedTags,
   autoTagRunning,
@@ -832,6 +851,8 @@ export function VibeItemDetailPanel({
   readonly notes: ReadonlyArray<VibeNote>;
   readonly reviews: ReadonlyArray<VibeReview>;
   readonly recentReleases?: ReadonlyArray<VibeReleaseHistoryEntry> | undefined;
+  /** Failed deploys this item holds on the board; deleting it then abandons them. */
+  readonly heldDeployReleaseIds?: ReadonlyArray<VibeReleaseHistoryEntry["releaseId"]> | undefined;
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null | undefined;
   readonly autoTagRunning?: boolean | undefined;
@@ -886,6 +907,8 @@ export function VibeItemDetailPanel({
     readonly stale?: boolean;
   } | null>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
+  /** Set after Cancel merge succeeds; focus moves to Retry merge once the item shows it. */
+  const focusRetryAfterCancel = useRef(false);
   const inspectButton = useRef<HTMLButtonElement>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
   const titleFocus = useRef<HTMLHeadingElement>(null);
@@ -953,6 +976,7 @@ export function VibeItemDetailPanel({
   const mountedRef = useRef(true);
   const [autoTagging, setAutoTagging] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmCancelMerge, setConfirmCancelMerge] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lightboxRef = useRef<VibeLightboxHostHandle | null>(null);
   const panelRef = useRef<HTMLElement>(null);
@@ -1014,6 +1038,7 @@ export function VibeItemDetailPanel({
   const updateItem = useAtomCommand(vibeEnvironment.updateItem, { reportFailure: false });
   const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
   const deleteItem = useAtomCommand(vibeEnvironment.deleteItem, { reportFailure: false });
+  const cancelMerge = useAtomCommand(vibeEnvironment.cancelMerge, { reportFailure: false });
   const decideReviewerEdit = useAtomCommand(vibeEnvironment.decideReviewerEdit, {
     reportFailure: false,
   });
@@ -1209,6 +1234,27 @@ export function VibeItemDetailPanel({
   const canEditAttachments = hasKnownStatus && item.status !== "done";
   const canDelete =
     hasKnownStatus && !vibeItemHoldsAgentSlot(item.status) && !editPause?.cancelling;
+  const canCancelMerge = item.status === "merging";
+  const mergeTarget =
+    item.deployRecovery?.targetBranch ?? targetBranch ?? item.baseBranch ?? "its branch";
+  const heldDeployLabels = useMemo(
+    () =>
+      (heldDeployReleaseIds ?? []).map((releaseId) => {
+        const version = recentReleases?.find(
+          (entry) => entry.releaseId === releaseId,
+        )?.releaseVersion;
+        return version ?? `release ${releaseId.slice(0, 8)}`;
+      }),
+    [heldDeployReleaseIds, recentReleases],
+  );
+  const abandonsDeploy = heldDeployLabels.length > 0;
+  const deleteConsequence = !item.worktreePath
+    ? null
+    : item.keepWorktree
+      ? abandonsDeploy
+        ? "Its worktree and branch are kept."
+        : null
+      : "Its worktree and branch are removed, including commits that never merged.";
   const latestAcceptableReview = useMemo(
     () => latestAcceptableVibeReview(item, reviews),
     [item, reviews],
@@ -1784,22 +1830,58 @@ export function VibeItemDetailPanel({
     }
   }
 
+  async function handleCancelMerge() {
+    setSaving(true);
+    setError(null);
+    focusRetryAfterCancel.current = true;
+    const result = await cancelMerge({ environmentId, input: { itemId: item.itemId } });
+    setSaving(false);
+    setConfirmCancelMerge(false);
+    if (result._tag === "Failure") {
+      focusRetryAfterCancel.current = false;
+      const failure = squashAtomCommandFailure(result);
+      setError(
+        isVibeRpcFailure(failure) && failure.message.trim().length > 0
+          ? failure.message
+          : "Could not cancel the merge. If this board runs on another computer, update Solla Code there and try again.",
+      );
+    }
+  }
+
   async function handleDelete() {
     setSaving(true);
     setError(null);
-    const result = await deleteItem({ environmentId, input: { itemId: item.itemId } });
+    const result = await deleteItem({
+      environmentId,
+      input: { itemId: item.itemId, ...(abandonsDeploy ? { abandonDeploy: true } : {}) },
+    });
     setSaving(false);
     if (result._tag === "Failure") {
       const failure = squashAtomCommandFailure(result);
-      setError(
+      const message =
         failure instanceof Error && failure.message.trim().length > 0
           ? failure.message
-          : "Could not delete this item.",
+          : "Could not delete this item.";
+      // Servers from before Abandon deploy refuse with this and ignore the flag.
+      setError(
+        abandonsDeploy && message.startsWith("Resolve the deploy hold")
+          ? "The computer running this board is on an older Solla Code that cannot abandon a deploy. Update Solla Code there and try again."
+          : message,
       );
       return;
     }
     onClose();
   }
+
+  const mergeCancelled = isVibeMergeCancelled(item);
+  useEffect(() => {
+    if (!mergeCancelled || !focusRetryAfterCancel.current) return;
+    focusRetryAfterCancel.current = false;
+    setDecisionStatus("Merge cancelled. Nothing landed. Retry merge resumes it.");
+    // Retry merge is disabled while a board hold is active; keep focus in the drawer.
+    const retry = retryButton.current;
+    (retry && !retry.disabled ? retry : titleFocus.current)?.focus();
+  }, [mergeCancelled]);
 
   const orderedReviews = useMemo(() => [...reviews].sort((a, b) => b.round - a.round), [reviews]);
 
@@ -3461,12 +3543,83 @@ export function VibeItemDetailPanel({
         </div>
 
         {isMobile ? <MobileDetailFocusTrap panelRef={panelRef} /> : null}
+        {canCancelMerge ? (
+          <div className="flex shrink-0 items-center justify-between border-t border-border/80 px-4 py-3">
+            {confirmCancelMerge ? (
+              <div
+                role="group"
+                aria-label="Confirm cancelling the merge"
+                className="flex w-full flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <span className="min-w-0 flex-1 basis-56 leading-relaxed">
+                  <span className="font-medium text-foreground">
+                    Stop merging into {mergeTarget}?
+                  </span>{" "}
+                  <span className="text-muted-foreground">
+                    If it hasn't landed yet, {mergeTarget} is left as it is. The item moves to Needs
+                    you with Retry merge, and its worktree is kept.
+                  </span>
+                </span>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={saving}
+                    onClick={() => setConfirmCancelMerge(false)}
+                  >
+                    Keep merging
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="destructive"
+                    disabled={saving}
+                    onClick={() => void handleCancelMerge()}
+                  >
+                    Cancel merge
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={saving}
+                className="text-muted-foreground hover:text-destructive"
+                onClick={() => setConfirmCancelMerge(true)}
+              >
+                <CircleStopIcon className="size-3.5" aria-hidden="true" />
+                Cancel merge
+              </Button>
+            )}
+          </div>
+        ) : null}
         {canDelete ? (
           <div className="flex shrink-0 items-center justify-between border-t border-border/80 px-4 py-3">
             {confirmDelete ? (
-              <div className="flex w-full flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-medium text-destructive">
-                  {item.keepWorktree ? "Delete item and keep its worktree?" : "Delete this item?"}
+              <div
+                role="group"
+                aria-label="Confirm deleting this item"
+                className="flex w-full flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <span className="min-w-0 flex-1 basis-56 leading-relaxed">
+                  <span className="font-medium text-destructive">
+                    {abandonsDeploy
+                      ? `Abandon the failed deploy of ${formatHeldDeployLabels(heldDeployLabels)} and delete this item?`
+                      : item.keepWorktree
+                        ? "Delete item and keep its worktree?"
+                        : "Delete this item?"}
+                  </span>
+                  {abandonsDeploy || deleteConsequence ? (
+                    <span className="block text-muted-foreground">
+                      {abandonsDeploy
+                        ? "The board hold is released and Release History records the deploy as abandoned. Nothing is redeployed. "
+                        : ""}
+                      {deleteConsequence}
+                    </span>
+                  ) : null}
                 </span>
                 <div className="flex gap-2">
                   <Button
@@ -3485,7 +3638,7 @@ export function VibeItemDetailPanel({
                     disabled={saving || decisionBusy || savingRetention}
                     onClick={() => void handleDelete()}
                   >
-                    Delete
+                    {abandonsDeploy ? "Abandon deploy & delete" : "Delete"}
                   </Button>
                 </div>
               </div>
@@ -3499,7 +3652,7 @@ export function VibeItemDetailPanel({
                 onClick={() => setConfirmDelete(true)}
               >
                 <Trash2Icon className="size-3.5" />
-                Delete item
+                {abandonsDeploy ? "Abandon deploy & delete" : "Delete item"}
               </Button>
             )}
           </div>

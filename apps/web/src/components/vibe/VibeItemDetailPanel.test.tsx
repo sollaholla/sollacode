@@ -5,7 +5,7 @@ if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !==
   Element.prototype.getAnimations = () => [];
 }
 
-import { VibeReviewerEditStaleError } from "@t3tools/contracts";
+import { VibeInvalidRequestError, VibeReviewerEditStaleError } from "@t3tools/contracts";
 import type {
   AssetResource,
   EnvironmentId,
@@ -43,6 +43,8 @@ const fixture = vi.hoisted(() => ({
   moveItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   clearMergeWait: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  deleteItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  cancelMerge: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   steerItem: vi.fn(
     async (_args?: unknown) =>
       ({
@@ -117,6 +119,7 @@ vi.mock("../../state/vibe", () => ({
     updateItem: { _tag: "updateItem" },
     moveItem: { _tag: "moveItem" },
     deleteItem: { _tag: "deleteItem" },
+    cancelMerge: { _tag: "cancelMerge" },
     retryItem: { _tag: "retryItem" },
     decideReviewerEdit: { _tag: "decideReviewerEdit" },
     inspectReviewerEdit: { _tag: "inspectReviewerEdit" },
@@ -134,27 +137,31 @@ vi.mock("../../state/vibe", () => ({
 
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: { _tag: string }) =>
-    command._tag === "durableJobs"
-      ? fixture.durableJobs
-      : command._tag === "decideReviewerEdit"
-        ? fixture.decideReviewerEdit
-        : command._tag === "inspectReviewerEdit"
-          ? fixture.inspectReviewerEdit
-          : command._tag === "retryItem"
-            ? fixture.retryItem
-            : command._tag === "requeueItem"
-              ? fixture.requeueItem
-              : command._tag === "moveItem"
-                ? fixture.moveItem
-                : command._tag === "startItem"
-                  ? fixture.startItem
-                  : command._tag === "clearMergeWait"
-                    ? fixture.clearMergeWait
-                    : command._tag === "steerItem"
-                      ? fixture.steerItem
-                      : command._tag === "acceptItem"
-                        ? fixture.acceptItem
-                        : fixture.noopCommand,
+    command._tag === "deleteItem"
+      ? fixture.deleteItem
+      : command._tag === "cancelMerge"
+        ? fixture.cancelMerge
+        : command._tag === "durableJobs"
+          ? fixture.durableJobs
+          : command._tag === "decideReviewerEdit"
+            ? fixture.decideReviewerEdit
+            : command._tag === "inspectReviewerEdit"
+              ? fixture.inspectReviewerEdit
+              : command._tag === "retryItem"
+                ? fixture.retryItem
+                : command._tag === "requeueItem"
+                  ? fixture.requeueItem
+                  : command._tag === "moveItem"
+                    ? fixture.moveItem
+                    : command._tag === "startItem"
+                      ? fixture.startItem
+                      : command._tag === "clearMergeWait"
+                        ? fixture.clearMergeWait
+                        : command._tag === "steerItem"
+                          ? fixture.steerItem
+                          : command._tag === "acceptItem"
+                            ? fixture.acceptItem
+                            : fixture.noopCommand,
 }));
 
 vi.mock("../../hooks/useMediaQuery", async (importOriginal) => {
@@ -267,6 +274,7 @@ async function renderPanel({
   tagStyles,
   allowedTags,
   recentReleases,
+  heldDeployReleaseIds,
   mobileLayoutOverride,
 }: {
   readonly item?: VibeItem;
@@ -292,6 +300,9 @@ async function renderPanel({
   readonly tagStyles?: VibeTagStylesMap;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null;
   readonly recentReleases?: ComponentProps<typeof VibeItemDetailPanel>["recentReleases"];
+  readonly heldDeployReleaseIds?: ComponentProps<
+    typeof VibeItemDetailPanel
+  >["heldDeployReleaseIds"];
   readonly mobileLayoutOverride?: boolean;
 }) {
   const container = document.createElement("div");
@@ -329,6 +340,7 @@ async function renderPanel({
             tagStyles={tagStyles}
             allowedTags={allowedTags}
             recentReleases={recentReleases}
+            heldDeployReleaseIds={heldDeployReleaseIds}
             mobileLayoutOverride={mobileLayoutOverride}
           />
         </TooltipProvider>,
@@ -4095,6 +4107,250 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       expect(buttons).not.toContain("Delete");
       expect(buttons).not.toContain("Steer");
       expect(buttons.some((label) => label.includes("Accept as Staged"))).toBe(false);
+    } finally {
+      await panel.unmount();
+    }
+  });
+});
+
+describe("VibeItemDetailPanel ways out of a stuck merge or deploy hold", () => {
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    fixture.narrow = false;
+    fixture.deleteItem.mockClear();
+    fixture.cancelMerge.mockClear();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const buttonLabels = (container: HTMLElement) =>
+    [...container.querySelectorAll("button")].map((node) => node.textContent?.trim() ?? "");
+  const click = async (container: HTMLElement, label: string) => {
+    const control = [...container.querySelectorAll("button")].find(
+      (node) => node.textContent?.trim() === label,
+    );
+    if (!control) throw new Error(`Missing button "${label}".`);
+    await act(async () => {
+      control.click();
+    });
+  };
+
+  it("offers Cancel merge, not Delete, while an item is merging", async () => {
+    const panel = await renderPanel({
+      item: makeItem({ status: "merging", releaseApprovedAt: "2026-12-10T10:06:00.000Z" }),
+      targetBranch: "main",
+    });
+    try {
+      expect(buttonLabels(panel.container)).not.toContain("Delete item");
+      await click(panel.container, "Cancel merge");
+      const confirm = panel.container.querySelector('[aria-label="Confirm cancelling the merge"]');
+      expect(confirm?.textContent).toContain("Stop merging into main?");
+      expect(confirm?.textContent).toContain("Retry merge");
+      expect(confirm?.textContent).toContain("worktree is kept");
+      expect(fixture.cancelMerge).not.toHaveBeenCalled();
+
+      await click(panel.container, "Keep merging");
+      expect(panel.container.querySelector('[aria-label="Confirm cancelling the merge"]')).toBe(
+        null,
+      );
+
+      await click(panel.container, "Cancel merge");
+      const confirmButton = [
+        ...(panel.container
+          .querySelector('[aria-label="Confirm cancelling the merge"]')
+          ?.querySelectorAll("button") ?? []),
+      ].find((node) => node.textContent?.trim() === "Cancel merge");
+      await act(async () => {
+        confirmButton?.click();
+      });
+      expect(fixture.cancelMerge).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID },
+      });
+
+      // Once the board shows the cancelled merge, focus lands on Retry merge.
+      await panel.rerender({
+        item: makeItem({
+          status: "needs-you",
+          releaseApprovedAt: "2026-12-10T10:06:00.000Z",
+          attention: {
+            kind: "merge-blocked",
+            message:
+              "You cancelled the merge into main. Nothing landed. Retry merge to try again, or delete the item.",
+            at: "2026-12-10T10:07:00.000Z",
+          },
+        }),
+      });
+      expect(document.activeElement?.textContent?.trim()).toBe("Retry merge");
+      expect(panel.container.querySelector('p[role="status"]')?.textContent).toContain(
+        "Merge cancelled",
+      );
+    } finally {
+      await panel.unmount();
+    }
+  });
+
+  const confirmCancelMerge = async (container: HTMLElement) => {
+    await click(container, "Cancel merge");
+    const confirmButton = [
+      ...(container
+        .querySelector('[aria-label="Confirm cancelling the merge"]')
+        ?.querySelectorAll("button") ?? []),
+    ].find((node) => node.textContent?.trim() === "Cancel merge");
+    await act(async () => {
+      confirmButton?.click();
+    });
+  };
+
+  it("explains a cancel the board's computer cannot run yet", async () => {
+    // How an older server answers a method it does not have.
+    fixture.cancelMerge.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.die("Unknown request tag: vibe.item.cancelMerge"),
+    });
+    const panel = await renderPanel({ item: makeItem({ status: "merging" }) });
+    try {
+      await confirmCancelMerge(panel.container);
+      expect(panel.container.textContent).toContain("update Solla Code there");
+      expect(document.activeElement?.textContent?.trim()).not.toBe("Retry merge");
+    } finally {
+      await panel.unmount();
+    }
+  });
+
+  it("shows the board's own refusal when a cancel is refused", async () => {
+    fixture.cancelMerge.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(
+        new VibeInvalidRequestError({
+          detail: "Only a merging item can have its merge cancelled. This item is not merging.",
+        }),
+      ),
+    });
+    const panel = await renderPanel({ item: makeItem({ status: "merging" }) });
+    try {
+      await confirmCancelMerge(panel.container);
+      expect(panel.container.textContent).toContain(
+        "Only a merging item can have its merge cancelled.",
+      );
+      expect(panel.container.textContent).not.toContain("update Solla Code there");
+    } finally {
+      await panel.unmount();
+    }
+  });
+
+  it("keeps focus in the drawer when Retry merge is held after a cancel", async () => {
+    const panel = await renderPanel({
+      item: makeItem({ status: "merging" }),
+      activationHold: "Waiting for the interrupted chats to stop.",
+    });
+    try {
+      await confirmCancelMerge(panel.container);
+      await panel.rerender({
+        item: makeItem({
+          status: "needs-you",
+          attention: {
+            kind: "merge-blocked",
+            message: "You cancelled the merge into main. Nothing landed.",
+            at: "2026-12-10T10:07:00.000Z",
+          },
+        }),
+      });
+      const retry = [...panel.container.querySelectorAll("button")].find(
+        (node) => node.textContent?.trim() === "Retry merge",
+      );
+      expect(retry?.disabled).toBe(true);
+      expect(document.activeElement?.tagName).toBe("H2");
+      expect(document.activeElement?.textContent).toContain("Render Markdown in Activity feed");
+    } finally {
+      await panel.unmount();
+    }
+  });
+
+  it("deletes an item holding a failed deploy only as Abandon deploy & delete", async () => {
+    const releaseId = "rel-acme-0117";
+    const panel = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        mergePriority: true,
+        keepWorktree: false,
+        attention: {
+          kind: "merge-blocked",
+          message: "You cancelled the merge into main. Nothing landed.",
+          at: "2026-12-10T10:06:00.000Z",
+        },
+        deployRecovery: {
+          releaseId: releaseId as never,
+          targetBranch: "main",
+          deployThreadId: null,
+          failedAt: "2026-12-10T09:00:00.000Z",
+          reason: "The deployment rollout failed.",
+          manual: false,
+        },
+      }),
+      heldDeployReleaseIds: [releaseId as never],
+      recentReleases: [
+        {
+          releaseId: releaseId as never,
+          projectId: PROJECT_ID,
+          baseBranch: "main",
+          releaseVersion: "v1.0.17" as never,
+          status: "shipped",
+          autoApproved: false,
+          itemIds: [],
+          itemTitles: [],
+          landedCommits: [],
+          createdAt: "2026-12-10T08:00:00.000Z",
+          shippedAt: "2026-12-10T08:00:00.000Z",
+          deployStatus: "failed",
+          deployThreadId: null,
+          deploySummary: null,
+          deployError: "Exit code 1",
+          deployStartedAt: null,
+          deployCompletedAt: "2026-12-10T09:00:00.000Z",
+          deployFailureAcknowledgedAt: "2026-12-10T09:30:00.000Z",
+        },
+      ],
+    });
+    try {
+      expect(buttonLabels(panel.container)).not.toContain("Delete item");
+      await click(panel.container, "Abandon deploy & delete");
+      const confirm = panel.container.querySelector('[aria-label="Confirm deleting this item"]');
+      expect(confirm?.textContent).toContain(
+        "Abandon the failed deploy of v1.0.17 and delete this item?",
+      );
+      expect(confirm?.textContent).toContain("Nothing is redeployed.");
+      expect(confirm?.textContent).toContain("including commits that never merged");
+      await click(panel.container, "Abandon deploy & delete");
+      expect(fixture.deleteItem).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, abandonDeploy: true },
+      });
+    } finally {
+      await panel.unmount();
+    }
+  });
+
+  it("deletes an ordinary item without abandoning anything", async () => {
+    const panel = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        keepWorktree: true,
+        attention: { kind: "stopped", message: "Stopped.", at: "2026-12-10T10:06:00.000Z" },
+      }),
+    });
+    try {
+      await click(panel.container, "Delete item");
+      const confirm = panel.container.querySelector('[aria-label="Confirm deleting this item"]');
+      expect(confirm?.textContent).toContain("Delete item and keep its worktree?");
+      expect(confirm?.textContent).not.toContain("Abandon");
+      await click(panel.container, "Delete");
+      expect(fixture.deleteItem).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID },
+      });
     } finally {
       await panel.unmount();
     }

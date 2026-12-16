@@ -1900,6 +1900,63 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
     }
   });
 
+  it("shows an abandoned deploy failure with when and why in History", async () => {
+    const abandoned: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-abandoned" as VibeReleaseId,
+      releaseVersion: "v1.0.17",
+      deployFailureAcknowledgedAt: "2026-12-10T10:20:00.000Z",
+      deployAbandonedAt: "2026-12-10T10:30:00.000Z",
+      deployAbandonNote:
+        'Abandoned by deleting its recovery item "Resolve failed deploy for v1.0.17". Nothing was redeployed.',
+    };
+    const historyAtom = Atom.make<AsyncResult.AsyncResult<VibeReleaseHistoryPage, never>>(
+      AsyncResult.success({ releases: [abandoned], next: null }),
+    );
+    fixture.releaseHistoryAtom.mockImplementation(() => historyAtom);
+    const registry = AtomRegistry.make();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <TooltipProvider>
+              <VibeReleaseDialog
+                open
+                initialTab="history"
+                deployMode="manual"
+                deployPrompt="Run deploy verification."
+                recentReleases={[abandoned]}
+                onOpenChange={() => {}}
+                environmentId={ENV_ID}
+                projectId={PROJECT_ID}
+                projectTitle="Acme Demo"
+                workspaceRoot="/Users/me/acme"
+                releaseApproval="manual"
+              />
+            </TooltipProvider>
+          </RegistryContext.Provider>,
+        );
+      });
+      const row = Array.from(
+        document.body.querySelectorAll<HTMLElement>("[data-slot='release-history-row']"),
+      ).find((entry) => entry.textContent?.includes("v1.0.17"));
+      expect(row).toBeDefined();
+      expect(row!.textContent).toContain("Deploy abandoned");
+      expect(row!.textContent).not.toContain("Failure acknowledged");
+      expect(row!.textContent).toContain(
+        'Abandoned by deleting its recovery item "Resolve failed deploy for v1.0.17"',
+      );
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
   it("uses server-computed supersededByDeploy across paginated history, Deploy failures, focused/held views, and redeploy-in-progress without flicker", async () => {
     const page2SupersededAwaiting: VibeReleaseHistoryEntry = {
       ...FAILED_RELEASE,
