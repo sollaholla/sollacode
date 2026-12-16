@@ -190,32 +190,37 @@ describe("summarizePriorVibeReleaseVersions", () => {
 });
 
 describe("classifyVibeLandedChanges", () => {
-  it("treats documentation, prose and repository metadata as non-build", () => {
+  it("treats root docs folders and root prose or metadata files as non-build", () => {
     for (const path of [
       "docs/user/vibe.md",
-      "apps/web/docs/diagram.png",
+      "docs/media/readme/board.png",
       "README.md",
       "AGENTS.md",
-      "packages/shared/CHANGELOG.md",
+      "CHANGELOG.md",
       "LICENSE",
       "LICENSE.txt",
-      ".github/CODEOWNERS",
+      "CODEOWNERS",
       "guide.mdx",
     ]) {
       expect(isVibeNonBuildPath(path), path).toBe(true);
     }
   });
 
-  it("treats source, scripts, tests, workflows and build inputs as build-affecting", () => {
+  it("treats source, nested prose, scripts, tests, workflows and build inputs as build-affecting", () => {
     for (const path of [
       "apps/server/src/vibe/VibeBoards.ts",
+      "apps/server/resources/claude-skills/unslop/SKILL.md",
+      "apps/web/src/routes/docs/page.tsx",
+      "src/doc/parser.ts",
+      "apps/web/src/changelog.tsx",
+      "notice.ts",
+      "authors.json",
       "scripts/build-desktop-artifact.ts",
       "apps/server/src/vibe/VibeBoards.test.ts",
       ".github/workflows/release.yml",
       "package.json",
       "requirements.txt",
       "CMakeLists.txt",
-      "apps/desktop/resources/icon.png",
     ]) {
       expect(isVibeNonBuildPath(path), path).toBe(false);
     }

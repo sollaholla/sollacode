@@ -260,9 +260,9 @@ export function summarizePriorVibeReleaseVersions(
  */
 export type VibeLandedChanges = "build" | "non-build" | "unknown";
 
-const NON_BUILD_DIRECTORIES = new Set(["docs", "doc", "documentation"]);
-const NON_BUILD_EXTENSIONS = new Set([".md", ".mdx", ".markdown", ".rst", ".adoc"]);
-const NON_BUILD_FILE_NAMES = new Set([
+const NON_BUILD_ROOT_DIRECTORIES = new Set(["docs", "doc", "documentation"]);
+const PROSE_EXTENSIONS = new Set([".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"]);
+const METADATA_FILE_STEMS = new Set([
   "license",
   "licence",
   "notice",
@@ -273,21 +273,27 @@ const NON_BUILD_FILE_NAMES = new Set([
 ]);
 
 /**
- * True for paths that never reach a project's build: documentation folders,
- * prose files and repository metadata. Anything else, including tests, scripts
- * and CI workflows, may change what ships and counts as build-affecting.
+ * True for paths that never reach a project's build: anything in a root-level
+ * docs folder, and prose or repository metadata files at the repository root
+ * (README.md, CHANGELOG.md, LICENSE). Prose elsewhere can ship (bundled skills,
+ * resources), so it counts as build-affecting, as do source, tests, scripts and
+ * CI workflows.
  */
 export function isVibeNonBuildPath(path: string): boolean {
   const segments = path.replaceAll("\\", "/").split("/").filter(Boolean);
   const name = segments.at(-1)?.toLowerCase();
   if (name === undefined) return false;
-  if (segments.slice(0, -1).some((segment) => NON_BUILD_DIRECTORIES.has(segment.toLowerCase()))) {
-    return true;
+  if (segments.length > 1) {
+    return NON_BUILD_ROOT_DIRECTORIES.has(segments[0]!.toLowerCase());
   }
   const dot = name.lastIndexOf(".");
   const extension = dot > 0 ? name.slice(dot) : "";
   const stem = dot > 0 ? name.slice(0, dot) : name;
-  return NON_BUILD_EXTENSIONS.has(extension) || NON_BUILD_FILE_NAMES.has(stem);
+  if (extension === ".txt") return METADATA_FILE_STEMS.has(stem);
+  return (
+    PROSE_EXTENSIONS.has(extension) ||
+    (METADATA_FILE_STEMS.has(stem) && (extension === "" || PROSE_EXTENSIONS.has(extension)))
+  );
 }
 
 /** Classifies a landing's changed paths; `null` (unreadable) counts as `unknown`. */
