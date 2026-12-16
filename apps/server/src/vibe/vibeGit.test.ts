@@ -3799,7 +3799,7 @@ describe("unregistered shipped checkouts", () => {
       worktree,
       branch,
       baseBranch: "main",
-      shippedCommit,
+      shippedCommit: shippedCommit as string | null,
       allowFinishedDirty: true,
       stillInactive: Effect.succeed(true),
       ownerId: `owner-${name}`,
@@ -4001,8 +4001,7 @@ describe("unregistered shipped checkouts", () => {
       initRepo();
       const { worktree, input } = shipItem("unshipped");
       forget(worktree, "remove");
-      const { shippedCommit: _shipped, ...withoutShipped } = input;
-      const inspected = yield* inspect({ ...withoutShipped, shippedCommit: null });
+      const inspected = yield* inspect({ ...input, shippedCommit: null });
       expect(inspected.reason).toBe("unregistered");
       expect(inspected.removableCleanly).toBe(false);
       expect(
