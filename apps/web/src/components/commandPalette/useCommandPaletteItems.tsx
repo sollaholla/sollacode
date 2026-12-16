@@ -137,6 +137,22 @@ export interface UseCommandPaletteItemsResult {
   readonly isThreadSearchPending: boolean;
 }
 
+/** Toasts a Shared Backend palette command's outcome; `null` means no environment was targeted. */
+function toastSharedBackendResult(
+  result: { readonly _tag: string } | null,
+  successTitle: string,
+  failureTitle: string,
+): void {
+  if (result === null) return;
+  toastManager.add(
+    stackedThreadToast(
+      result._tag === "Success"
+        ? { type: "info", title: successTitle }
+        : { type: "error", title: failureTitle },
+    ),
+  );
+}
+
 export function useCommandPaletteItems({
   onRenameAgent,
   openOverlayMode,
@@ -568,7 +584,6 @@ export function useCommandPaletteItems({
     [messagesHost, navigate, threadSearchQuery],
   );
 
-  // A live call's "End call" leads, ahead of everything else.
   const sharedBackendPaletteItems = useMemo(
     () =>
       sharedBackendTargetEnvironmentId === null
@@ -582,40 +597,27 @@ export function useCommandPaletteItems({
                 ? (environmentLabelById.get(sharedBackendTargetEnvironmentId) ?? null)
                 : null,
             onSetChatMode: async (mode) => {
-              const result = await sharedBackendCommands.setChatMode(mode);
-              if (result && result._tag === "Success") {
-                toastManager.add(
-                  stackedThreadToast({
-                    type: "info",
-                    title:
-                      mode === "shared-backend"
-                        ? "Switched to Shared Backend Mode"
-                        : "Switched to Standard Chat Mode",
-                  }),
-                );
-              }
+              toastSharedBackendResult(
+                await sharedBackendCommands.setChatMode(mode),
+                mode === "shared-backend"
+                  ? "Switched to Shared Backend Mode"
+                  : "Switched to Standard Chat Mode",
+                "Couldn't switch Chat Mode",
+              );
             },
             onSetConcurrency: async (maxActiveThreads) => {
-              const result = await sharedBackendCommands.setConcurrency({ maxActiveThreads });
-              if (result && result._tag === "Success") {
-                toastManager.add(
-                  stackedThreadToast({
-                    type: "info",
-                    title: `Shared Backend concurrency set to ${maxActiveThreads}`,
-                  }),
-                );
-              }
+              toastSharedBackendResult(
+                await sharedBackendCommands.setConcurrency({ maxActiveThreads }),
+                `Shared Backend concurrency set to ${maxActiveThreads}`,
+                "Couldn't change Shared Backend concurrency",
+              );
             },
             onRotatePools: async () => {
-              const result = await sharedBackendCommands.rotatePool({});
-              if (result && result._tag === "Success") {
-                toastManager.add(
-                  stackedThreadToast({
-                    type: "info",
-                    title: "Rotating active Shared Backend pools",
-                  }),
-                );
-              }
+              toastSharedBackendResult(
+                await sharedBackendCommands.rotatePool({}),
+                "Rotating active Shared Backend pools",
+                "Couldn't rotate Shared Backend pools",
+              );
             },
           }),
     [
@@ -628,6 +630,7 @@ export function useCommandPaletteItems({
     ],
   );
 
+  // A live call's "End call" leads, ahead of everything else.
   const actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [
     ...agentCallItems,
     ...agentRenameItems,

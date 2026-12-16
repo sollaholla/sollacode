@@ -1,4 +1,5 @@
 import type { ProviderInstanceId } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
 import {
   useCallback,
   useId,
@@ -191,6 +192,13 @@ export function useComposerOrchestration(params: UseComposerOrchestrationParams)
     setThreadError,
   });
 
+  const navigate = useNavigate();
+  // Settings edit the primary environment only, so this follows
+  // onManageProviderAccounts, which is undefined for other environments.
+  const openSharedBackendSettings = useCallback(() => {
+    void navigate({ to: "/settings/providers", hash: "setting-chat-mode" });
+  }, [navigate]);
+
   const model = useComposerModelAndContext({
     composerDraftTarget,
     composerDraft: draft.composerDraft,
@@ -215,7 +223,9 @@ export function useComposerOrchestration(params: UseComposerOrchestrationParams)
     setComposerDraftRuntimeMode: draft.setComposerDraftRuntimeMode,
     setComposerDraftInteractionMode: draft.setComposerDraftInteractionMode,
     scheduleComposerFocus,
-    onOpenSharedBackendSettings: props.onManageProviderAccounts,
+    onOpenSharedBackendSettings: props.onManageProviderAccounts
+      ? openSharedBackendSettings
+      : undefined,
   });
 
   const handleOpenModelPicker = useCallback(() => {

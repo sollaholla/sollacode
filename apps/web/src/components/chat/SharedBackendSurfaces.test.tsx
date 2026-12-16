@@ -237,6 +237,48 @@ describe("Shared Backend UI surfaces (Queue, Context Meter, Traits, Header, Foot
     expect(markup).toContain('aria-label="Shared Backend context 40% used"');
   });
 
+  it("keeps the Standard Codex traits trigger width and only widens it for the pool badge", () => {
+    const codex = ProviderDriverKind.make("codex");
+    const traitsTriggerClass = (markup: string) =>
+      /<[^>]*data-chat-composer-traits-picker="true"[^>]*>/u.exec(markup)?.[0] ?? "";
+    const standardTrigger = traitsTriggerClass(
+      renderToStaticMarkup(
+        <TraitsPicker
+          provider={codex}
+          instanceId={AGY_ID}
+          models={agyProvider.models}
+          model="gemini-4-neon"
+          prompt=""
+          onPromptChange={() => undefined}
+          modelOptions={[{ id: "effort", value: "high" }]}
+          onModelOptionsChange={() => undefined}
+        />,
+      ),
+    );
+    expect(standardTrigger).toContain("max-w-40");
+    expect(standardTrigger).toContain("sm:max-w-48");
+    expect(standardTrigger).not.toContain("max-w-44");
+    expect(standardTrigger).not.toContain("data-shared-backend-traits");
+
+    const sharedTrigger = traitsTriggerClass(
+      renderToStaticMarkup(
+        <TraitsPicker
+          provider={codex}
+          instanceId={AGY_ID}
+          models={agyProvider.models}
+          model="gemini-4-neon"
+          prompt=""
+          onPromptChange={() => undefined}
+          modelOptions={[{ id: "effort", value: "high" }]}
+          onModelOptionsChange={() => undefined}
+          sharedBackendScope={{ providerDisplayName: "Codex", onUpdateSharedOptions: vi.fn() }}
+        />,
+      ),
+    );
+    expect(sharedTrigger).toContain("max-w-44");
+    expect(sharedTrigger).toContain("sm:max-w-52");
+  });
+
   it("renders pool-scoped badge and banner on TraitsPicker in Shared Backend mode", () => {
     const onUpdateSharedOptions = vi.fn();
     const pickerMarkup = renderToStaticMarkup(

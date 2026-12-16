@@ -141,10 +141,27 @@ export function formatSharedBackendTriggerBadge(summary: InstanceSharedBackendSu
   return `Shared · 0/${summary.maxActiveThreads}`;
 }
 
-/** Compact label for the Chat Header quick pool popover trigger. */
+/**
+ * Active/queued counts across every pool, without a denominator. Each pool
+ * enforces its own `maxActiveThreads`, so a cross-pool sum over one limit
+ * would be meaningless (two pools × 3 active is not "6/4").
+ */
+export function formatSharedBackendAggregateCounts(summary: SharedBackendAggregateSummary): string {
+  const pool = summary.pools.length === 1 ? summary.pools[0] : undefined;
+  const active = pool
+    ? `${pool.activeThreadIds.length}/${pool.maxActiveThreads} active`
+    : `${summary.activeThreads} active`;
+  return summary.queuedThreads > 0 ? `${active} · ${summary.queuedThreads} queued` : active;
+}
+
+/**
+ * Compact label for the Chat Header quick pool popover trigger. A single pool
+ * shows its own `active/max`; several pools show plain counts.
+ * `defaultMaxActiveThreads` is only used before any pool has started.
+ */
 export function formatSharedBackendHeaderBadge(
   summary: SharedBackendAggregateSummary,
-  maxActiveThreads: number,
+  defaultMaxActiveThreads: number,
 ): string {
   if (summary.hasError) {
     return "Shared · Error";
@@ -152,16 +169,25 @@ export function formatSharedBackendHeaderBadge(
   if (summary.isRotating) {
     return "Shared · Rotating";
   }
+  const pool = summary.pools.length === 1 ? summary.pools[0] : undefined;
+  const active = pool
+    ? `${pool.activeThreadIds.length}/${pool.maxActiveThreads}`
+    : `${summary.activeThreads} active`;
   if (summary.queuedThreads > 0) {
-    return `Shared · ${summary.activeThreads}/${maxActiveThreads} · +${summary.queuedThreads}q`;
+    return `Shared · ${active} · +${summary.queuedThreads}q`;
   }
   if (summary.activeThreads > 0) {
-    return `Shared · ${summary.activeThreads}/${maxActiveThreads}`;
+    return `Shared · ${active}`;
   }
   if (summary.isDraining || summary.drainingThreads > 0) {
     return "Shared · Draining";
   }
-  return `Shared · ${maxActiveThreads} slots`;
+  if (pool) {
+    return `Shared · 0/${pool.maxActiveThreads}`;
+  }
+  return summary.pools.length > 1
+    ? `Shared · ${summary.pools.length} pools idle`
+    : `Shared · ${defaultMaxActiveThreads} slots`;
 }
 
 /** Formats a `[0, 1]` cache hit rate as a whole percentage (e.g. `"84%"`). */

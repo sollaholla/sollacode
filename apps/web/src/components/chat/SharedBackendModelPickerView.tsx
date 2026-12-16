@@ -36,7 +36,7 @@ import {
   ShieldIcon,
   SlidersHorizontalIcon,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import {
   modelPickerJumpCommandForIndex,
@@ -45,6 +45,7 @@ import {
   shortcutLabelForCommand,
 } from "../../keybindings";
 import {
+  formatSharedBackendAggregateCounts,
   formatSharedBackendCacheHitRate,
   formatSharedBackendWorktreeCount,
   summarizeSharedBackendSnapshot,
@@ -176,6 +177,10 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [updatingConcurrency, setUpdatingConcurrency] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  // The search input drives the list as a combobox; the highlighted option is
+  // exposed via aria-activedescendant so arrow keys are announced.
+  const listboxId = useId();
+  const optionId = (index: number) => `${listboxId}-option-${index}`;
 
   const visibleEntries = useMemo(
     () => instanceEntries.filter(isProviderInstancePickerVisible),
@@ -420,7 +425,14 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
           providerModel?.capabilities,
         );
         void sharedBackend.onUpdateInstanceModel(subViewEntry.instanceId, nextSelection);
-        onInstanceModelChange(subViewEntry.instanceId, resolvedSlug);
+        // Pool-scoped: only a chat already on this pool follows the new model.
+        // Chats on other providers stay put; selecting the pool row is a separate choice.
+        if (subViewEntry.instanceId === activeInstanceId) {
+          onInstanceModelChange(subViewEntry.instanceId, resolvedSlug);
+        } else {
+          setSearchQuery("");
+          setSubView({ kind: "pools" });
+        }
         return;
       }
 
@@ -429,6 +441,7 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
       }
     },
     [
+      activeInstanceId,
       getModelDisabledReason,
       modelOptionsByInstance,
       onInstanceModelChange,
@@ -593,10 +606,7 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
               <LayersIcon className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
               <span className="truncate font-semibold text-foreground text-xs">Shared Backend</span>
               <span className="text-[11px] tabular-nums text-muted-foreground">
-                {aggregateSummary.activeThreads}/{globalConcurrency} active
-                {aggregateSummary.queuedThreads > 0
-                  ? ` · ${aggregateSummary.queuedThreads} queued`
-                  : ""}
+                {formatSharedBackendAggregateCounts(aggregateSummary)}
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-1">
@@ -604,7 +614,7 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
                 <div
                   className="inline-flex items-center rounded-md border border-border/70 bg-background/70"
                   role="group"
-                  aria-label="Shared Backend concurrency"
+                  aria-label="Default slots per pool"
                 >
                   <button
                     type="button"
@@ -619,7 +629,7 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
                   </button>
                   <span
                     className="min-w-6 px-1 text-center font-mono text-[11px] font-medium tabular-nums text-foreground"
-                    title="Max concurrent active threads"
+                    title="Default slots per pool (per-provider overrides win)"
                   >
                     {globalConcurrency}
                   </span>
@@ -736,6 +746,13 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
                   ? "Filter shared backend providers"
                   : `Search ${subViewEntry?.displayName ?? ""} models`
               }
+              role="combobox"
+              aria-expanded="true"
+              aria-autocomplete="list"
+              aria-controls={listboxId}
+              aria-activedescendant={
+                highlightedIndex < activeListLength ? optionId(highlightedIndex) : undefined
+              }
               className="h-8 min-w-0 flex-1 bg-transparent font-sans text-sm text-foreground outline-none placeholder:text-muted-foreground"
             />
           </div>
@@ -745,6 +762,7 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
         <div
           className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain p-1.5"
           role="listbox"
+          id={listboxId}
           aria-label={
             subView.kind === "pools"
               ? "Shared Backend providers"
@@ -777,9 +795,6 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
                       return (
                         <div
                           key={row.key}
-                          role="option"
-                          aria-selected={row.isSelected}
-                          aria-disabled={isDisabled}
                           data-shared-backend-provider-row={row.entry.instanceId}
                           onMouseEnter={() => setHighlightedIndex(index)}
                           className={cn(
@@ -792,6 +807,10 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
                           <div className="flex items-start gap-2">
                             <button
                               type="button"
+                              id={optionId(index)}
+                              role="option"
+                              aria-selected={row.isSelected}
+                              aria-disabled={isDisabled}
                               disabled={isDisabled}
                               onClick={() => handleSelectPoolRow(row)}
                               className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 text-left outline-none disabled:cursor-not-allowed"
@@ -901,6 +920,7 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
                         <button
                           key={row.key}
                           type="button"
+                          id={optionId(index)}
                           role="option"
                           aria-selected={row.isSelected}
                           aria-disabled={isDisabled}
@@ -981,6 +1001,7 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
                   <button
                     key={option.slug}
                     type="button"
+                    id={optionId(index)}
                     role="option"
                     aria-selected={isSelected}
                     aria-disabled={Boolean(disabledReason)}

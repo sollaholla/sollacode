@@ -557,7 +557,11 @@ export const TraitsPicker = memo(function TraitsPicker({
         iconOnly
           ? "size-8 shrink-0 justify-center px-0"
           : isCodexStyle
-            ? "min-w-0 max-w-44 shrink-0 justify-start overflow-hidden whitespace-nowrap sm:max-w-52"
+            ? cn(
+                "min-w-0 shrink-0 justify-start overflow-hidden whitespace-nowrap",
+                // The pool badge needs a little extra room; Standard keeps its width.
+                sharedBackendScope ? "max-w-44 sm:max-w-52" : "max-w-40 sm:max-w-48",
+              )
             : "shrink-0 whitespace-nowrap",
         triggerClassName,
       )}

@@ -25,12 +25,14 @@ import { memo, useMemo, useState } from "react";
 import { formatContextWindowTokens } from "~/lib/contextWindow";
 import {
   formatSharedBackendCacheHitRate,
+  formatSharedBackendAggregateCounts,
   formatSharedBackendHeaderBadge,
   formatSharedBackendWorktreeCount,
   formatWorktreeLeafLabel,
   summarizeSharedBackendSnapshot,
 } from "~/lib/sharedBackendPresentation";
 import { cn } from "~/lib/utils";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useSharedBackendCommands, useSharedBackendSnapshot } from "../../state/sharedBackend";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
@@ -61,6 +63,8 @@ export const SharedBackendHeaderControl = memo(function SharedBackendHeaderContr
   const isSharedBackend = isSharedBackendChatMode(settings);
   const snapshot = useSharedBackendSnapshot(environmentId, isSharedBackend);
   const commands = useSharedBackendCommands(environmentId);
+  // Settings only edit the primary environment; a remote pool has no settings page to open.
+  const isPrimaryEnvironment = usePrimaryEnvironmentId() === environmentId;
 
   const [open, setOpen] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -169,10 +173,7 @@ export const SharedBackendHeaderControl = memo(function SharedBackendHeaderContr
               <div className="min-w-0">
                 <div className="font-semibold text-foreground text-xs">Shared Backend</div>
                 <div className="text-[11px] tabular-nums text-muted-foreground">
-                  {aggregateSummary.activeThreads}/{maxActiveThreads} active
-                  {aggregateSummary.queuedThreads > 0
-                    ? ` · ${aggregateSummary.queuedThreads} queued`
-                    : ""}
+                  {formatSharedBackendAggregateCounts(aggregateSummary)}
                   {cacheHitLabel ? ` · ${cacheHitLabel} cache` : ""}
                 </div>
               </div>
@@ -192,7 +193,7 @@ export const SharedBackendHeaderControl = memo(function SharedBackendHeaderContr
                 <Settings2Icon className="size-3.5" aria-hidden="true" />
                 Settings
               </Button>
-            ) : (
+            ) : isPrimaryEnvironment ? (
               <Button
                 render={
                   <Link
@@ -209,21 +210,21 @@ export const SharedBackendHeaderControl = memo(function SharedBackendHeaderContr
                 <Settings2Icon className="size-3.5" aria-hidden="true" />
                 Settings
               </Button>
-            )}
+            ) : null}
           </div>
 
           {/* Live Concurrency Stepper */}
           <div className="flex items-center justify-between gap-3 px-3 py-2.5">
             <div className="min-w-0">
-              <div className="font-medium text-foreground text-xs">Backend concurrency</div>
+              <div className="font-medium text-foreground text-xs">Slots per pool</div>
               <div className="text-[11px] text-muted-foreground">
-                Scaling up admits queued turns; scaling down drains cleanly.
+                Default for each provider pool; per-provider overrides in Settings win.
               </div>
             </div>
             <div
               className="inline-flex shrink-0 items-center rounded-md border border-border bg-background"
               role="group"
-              aria-label="Backend concurrency"
+              aria-label="Default slots per pool"
             >
               <button
                 type="button"

@@ -605,21 +605,21 @@ function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "workin
             <AudioLinesIcon className="working-pillars size-3.5" aria-hidden />
           )}
         </span>
-        <span role="status">
-          {workingStatusLabel ? (
-            isQueued ? (
-              workingStatusLabel
-            ) : (
+        {isQueued && workingStatusLabel ? (
+          <span role="status">{workingStatusLabel}</span>
+        ) : (
+          <span>
+            {workingStatusLabel ? (
               <>{workingStatusLabel}…</>
-            )
-          ) : row.createdAt ? (
-            <>
-              Working for <WorkingTimer createdAt={row.createdAt} />
-            </>
-          ) : (
-            "Working..."
-          )}
-        </span>
+            ) : row.createdAt ? (
+              <>
+                Working for <WorkingTimer createdAt={row.createdAt} />
+              </>
+            ) : (
+              "Working..."
+            )}
+          </span>
+        )}
       </div>
     </div>
   );

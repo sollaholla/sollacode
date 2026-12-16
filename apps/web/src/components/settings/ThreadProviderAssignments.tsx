@@ -870,7 +870,9 @@ export function ThreadProviderAssignments() {
                           render={
                             <div
                               data-shared-backend-locked-model={row.id}
-                              className="flex min-w-0 items-center gap-1.5 text-xs text-foreground/90"
+                              // Focusable so keyboard users can reach the pool-control explanation.
+                              tabIndex={0}
+                              className="flex min-w-0 items-center gap-1.5 text-xs text-foreground/90 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             />
                           }
                         >
@@ -924,7 +926,9 @@ export function ThreadProviderAssignments() {
                           render={
                             <div
                               data-shared-backend-locked-effort={row.id}
-                              className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+                              // Focusable so keyboard users can reach the pool-control explanation.
+                              tabIndex={0}
+                              className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             />
                           }
                         >

@@ -7,11 +7,13 @@ import {
   ProviderInstanceId,
   SharedBackendPoolId,
   ThreadId,
+  type SharedBackendPoolStatus,
   type SharedBackendStatusSnapshot,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  formatSharedBackendAggregateCounts,
   formatSharedBackendCacheHitRate,
   formatSharedBackendHeaderBadge,
   formatSharedBackendSidebarQueueLabel,
@@ -24,7 +26,67 @@ import {
 
 const NOW = IsoDateTime.make("2026-12-15T12:00:00.000Z");
 
+function makePool(
+  id: string,
+  instanceId: string,
+  maxActiveThreads: number,
+  active: number,
+  queued = 0,
+): SharedBackendPoolStatus {
+  const instance = ProviderInstanceId.make(instanceId);
+  return {
+    poolId: SharedBackendPoolId.make(id),
+    instanceId: instance,
+    trustBoundaryKey: "default",
+    modelSelection: { instanceId: instance, model: "m" },
+    state: "active",
+    maxActiveThreads,
+    activeThreadIds: Array.from({ length: active }, (_, i) => ThreadId.make(`${id}-a${i}`)),
+    queuedThreadIds: Array.from({ length: queued }, (_, i) => ThreadId.make(`${id}-q${i}`)),
+    completedTurns: 0,
+    contextTokens: null,
+    contextLimitTokens: null,
+    cacheHitRate: null,
+    anchorCwd: "/Users/me/acme",
+    startedAt: NOW,
+    updatedAt: NOW,
+    lastError: null,
+  };
+}
+
+function snapshotOf(pools: ReadonlyArray<SharedBackendPoolStatus>): SharedBackendStatusSnapshot {
+  return { chatMode: "shared-backend", updatedAt: NOW, pools: [...pools], threads: [] };
+}
+
 describe("sharedBackendPresentation", () => {
+  it("never divides a cross-pool active sum by one pool's limit", () => {
+    const summary = summarizeSharedBackendSnapshot(
+      snapshotOf([makePool("p1", "antigravity", 4, 3), makePool("p2", "codex", 4, 3, 1)]),
+    );
+    expect(formatSharedBackendHeaderBadge(summary, 4)).toBe("Shared · 6 active · +1q");
+    expect(formatSharedBackendAggregateCounts(summary)).toBe("6 active · 1 queued");
+
+    const idle = summarizeSharedBackendSnapshot(
+      snapshotOf([makePool("p1", "antigravity", 4, 0), makePool("p2", "codex", 4, 0)]),
+    );
+    expect(formatSharedBackendHeaderBadge(idle, 4)).toBe("Shared · 2 pools idle");
+  });
+
+  it("uses a single pool's own limit, including per-instance overrides", () => {
+    // Override 8 with a global default of 4: the pool admits up to 8.
+    const summary = summarizeSharedBackendSnapshot(
+      snapshotOf([makePool("p1", "antigravity", 8, 6)]),
+    );
+    expect(formatSharedBackendHeaderBadge(summary, 4)).toBe("Shared · 6/8");
+    expect(formatSharedBackendAggregateCounts(summary)).toBe("6/8 active");
+
+    const idle = summarizeSharedBackendSnapshot(snapshotOf([makePool("p1", "antigravity", 8, 0)]));
+    expect(formatSharedBackendHeaderBadge(idle, 4)).toBe("Shared · 0/8");
+    expect(formatSharedBackendHeaderBadge(summarizeSharedBackendSnapshot(null), 4)).toBe(
+      "Shared · 4 slots",
+    );
+  });
+
   it("aggregates active, queued, cache hit rate, and distinct worktrees across pools", () => {
     const snapshot: SharedBackendStatusSnapshot = {
       chatMode: "shared-backend",

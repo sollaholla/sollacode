@@ -291,6 +291,16 @@ describe("ProviderModelPicker & ModelPickerContent in Shared Backend mode", () =
     expect(container.textContent).toContain("2 worktrees");
     expect(container.textContent).toContain("Dedicated session");
 
+    // The highlighted option is exposed to assistive tech, and the pool-scoped
+    // "Change shared model" action is not nested inside an option.
+    const combobox = container.querySelector('input[role="combobox"]');
+    const activeId = combobox?.getAttribute("aria-activedescendant");
+    expect(activeId).toBeTruthy();
+    expect(container.querySelector(`[id="${activeId}"]`)?.getAttribute("role")).toBe("option");
+    expect(
+      container.querySelector('[role="option"] [data-shared-backend-change-model]'),
+    ).toBeNull();
+
     // Stepping concurrency calls onSetConcurrency(5).
     const incButton = container.querySelector(
       'button[aria-label="Increase shared backend concurrency"]',
@@ -328,6 +338,63 @@ describe("ProviderModelPicker & ModelPickerContent in Shared Backend mode", () =
     ) as HTMLButtonElement;
     act(() => {
       flashOption.click();
+    });
+
+    expect(onUpdateInstanceModel).toHaveBeenCalledWith(
+      AGY_ID,
+      expect.objectContaining({ instanceId: AGY_ID, model: "gemini-4-flash" }),
+    );
+    // Pool-scoped: this chat is on Claude, so it must not be moved to Antigravity.
+    expect(onInstanceModelChange).toHaveBeenCalledTimes(1);
+    expect(onInstanceModelChange).not.toHaveBeenCalledWith(AGY_ID, "gemini-4-flash");
+    // The picker returns to the pool list so the user can pick a row deliberately.
+    expect(container.querySelector('[data-shared-backend-pool-scope-warning="true"]')).toBeNull();
+    expect(
+      container.querySelector(`[data-shared-backend-provider-row="${AGY_ID}"]`),
+    ).not.toBeNull();
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("keeps a chat already on the pool in step with a Change shared model update", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onInstanceModelChange = vi.fn();
+    const onUpdateInstanceModel = vi.fn();
+
+    act(() => {
+      root.render(
+        <ModelPickerContent
+          environmentId={ENV_ID}
+          activeInstanceId={AGY_ID}
+          model="gemini-4-neon"
+          lockedProvider={null}
+          instanceEntries={entries}
+          modelOptionsByInstance={modelOptionsByInstance}
+          terminalOpen={false}
+          sharedBackend={makeSharedBackendConfig({ onUpdateInstanceModel })}
+          onInstanceModelChange={onInstanceModelChange}
+        />,
+      );
+    });
+
+    act(() => {
+      (
+        container.querySelector(
+          `[data-shared-backend-change-model="${AGY_ID}"]`,
+        ) as HTMLButtonElement
+      ).click();
+    });
+    act(() => {
+      (
+        container.querySelector(
+          '[data-shared-backend-model-option="gemini-4-flash"]',
+        ) as HTMLButtonElement
+      ).click();
     });
 
     expect(onUpdateInstanceModel).toHaveBeenCalledWith(
