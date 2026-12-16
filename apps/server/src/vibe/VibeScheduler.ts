@@ -38,6 +38,7 @@ import {
   type VibeDisciplineGrade,
   type VibeError,
   type VibeRestartImpactEntry,
+  VIBE_MAX_NOTES_PER_ITEM,
   VIBE_NOTE_MAX_LENGTH,
   isVibeWorkerThreadId,
 } from "@t3tools/contracts";
@@ -201,6 +202,7 @@ import {
 import { validateVibeDeployExecution } from "./vibeRepository.ts";
 import {
   isPureQueuedSteeringNote,
+  ownerSteeringFromNotes,
   vibeAdvisorStartPrompt,
   vibeAdvisorStuckPrompt,
   vibeDeployAgentNudgePrompt,
@@ -4611,6 +4613,13 @@ export const make = Effect.gen(function* () {
     const { fast: _fast, ...standardBrief } = itemBrief(item, board, context);
     const brief: VibeItemBrief =
       review.fastMode === true ? { ...standardBrief, fast: true } : standardBrief;
+    // Owner steering survives into the review from the item's durable notes,
+    // so explicit waivers and scope decisions outlive the builder's resume note.
+    const ownerSteering = ownerSteeringFromNotes(
+      yield* store
+        .listItemNotes(item.itemId, VIBE_MAX_NOTES_PER_ITEM)
+        .pipe(Effect.orElseSucceed(() => [])),
+    );
     if (!isWarmReusedReviewer) {
       return {
         text: vibeReviewerPrompt({
@@ -4618,6 +4627,7 @@ export const make = Effect.gen(function* () {
           workerSummary: item.submittedSummary,
           reviewWorktreePath,
           reviewedCommit: review.reviewedCommit,
+          ownerSteering,
         }),
         deltaBaseCommit: null as string | null,
       };
@@ -4653,6 +4663,7 @@ export const make = Effect.gen(function* () {
           workerSummary: item.submittedSummary,
           reviewWorktreePath,
           reviewedCommit: review.reviewedCommit,
+          ownerSteering,
         }),
         deltaBaseCommit: null as string | null,
       };
@@ -4667,6 +4678,7 @@ export const make = Effect.gen(function* () {
         item: brief,
         round: review.round,
         workerSummary: item.submittedSummary,
+        ownerSteering,
         lockedDisciplines: firstGraded ? firstGraded.grades.map((entry) => entry.discipline) : [],
         previousReviewedCommit,
         priorPassedCommit,
@@ -6235,6 +6247,13 @@ export const make = Effect.gen(function* () {
           targetBranch,
           context,
         });
+        // Owner steering reaches the release audit from the item's durable
+        // notes, so explicit waivers and scope decisions survive the handoff.
+        const releaseOwnerSteering = ownerSteeringFromNotes(
+          yield* store
+            .listItemNotes(item.itemId, VIBE_MAX_NOTES_PER_ITEM)
+            .pipe(Effect.orElseSucceed(() => [])),
+        );
         const prompt = vibeReleaseAgentPrompt({
           item: {
             ...itemBrief(item, board, context),
@@ -6251,6 +6270,7 @@ export const make = Effect.gen(function* () {
           latestShippedVersion: versionContext.latestShippedVersion,
           suggestedNextVersion: versionContext.suggestedNextVersion,
           fast: board.fastRelease === true,
+          ownerSteering: releaseOwnerSteering,
         });
         const now = yield* nowIso;
         const saved = yield* patchItem(item, (latest, ts) =>

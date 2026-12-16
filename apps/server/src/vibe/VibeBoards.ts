@@ -326,6 +326,8 @@ import { makeVibeGitRunner } from "./vibeGitRunner.ts";
 import {
   appendQueuedSteeringNote,
   extractQueuedSteeringSection,
+  QUEUED_STEER_NOTE_PREFIX,
+  STEERED_BUILDER_NOTE_PREFIX,
   vibeAutoIntakePrompt,
   vibeAutoTagPrompt,
   vibeBoardSteerPrompt,
@@ -6921,7 +6923,7 @@ export const make = Effect.gen(function* () {
           yield* addNote({
             item: next,
             kind: "system",
-            text: `Queued steer: ${clip(queuedSteerLine, VIBE_NOTE_MAX_LENGTH - 16)}`,
+            text: `${QUEUED_STEER_NOTE_PREFIX}${clip(queuedSteerLine, VIBE_NOTE_MAX_LENGTH - 16)}`,
           });
           return {
             result: {
@@ -7172,7 +7174,7 @@ export const make = Effect.gen(function* () {
         yield* addNote({
           item: nextItem,
           kind: "system",
-          text: `Steered ${roleLabel}: ${clip(steerPromptSummary, VIBE_NOTE_MAX_LENGTH - 20)}`,
+          text: `${roleLabel === "builder" ? STEERED_BUILDER_NOTE_PREFIX : `Steered ${roleLabel}: `}${clip(steerPromptSummary, VIBE_NOTE_MAX_LENGTH - 20)}`,
         });
         return {
           result: {
@@ -9938,7 +9940,13 @@ export const make = Effect.gen(function* () {
           : item.attention,
         reviewRoundLimit: bumpedReviewRoundLimit,
         position: firstPosition + index,
-        resumeNote: options.resumeNote,
+        // Owner steering survives the pause so explicit waivers are not lost.
+        resumeNote: (() => {
+          const priorSteering = extractQueuedSteeringSection(item.resumeNote);
+          return priorSteering && !options.resumeNote.includes(priorSteering)
+            ? `${options.resumeNote}\n\n${priorSteering}`
+            : options.resumeNote;
+        })(),
         updatedAt: now,
       };
       yield* store.saveItem(paused);

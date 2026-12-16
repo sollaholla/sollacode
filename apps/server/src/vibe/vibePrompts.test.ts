@@ -4,10 +4,16 @@ import { VibeSubmitReviewTool } from "../mcp/toolkits/vibe/tools.ts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  changeScopedChecksRule,
+  OWNER_WAIVER_POLICY,
+  PREEXISTING_FAILURE_POLICY,
+} from "./scopePolicy.ts";
+import {
   VIBE_REVIEWER_PERSONA,
   appendQueuedSteeringNote,
   extractQueuedSteeringSection,
   isPureQueuedSteeringNote,
+  ownerSteeringFromNotes,
   vibeAdvisorStartPrompt,
   vibeAutoIntakePrompt,
   vibeAutoTagPrompt,
@@ -576,7 +582,7 @@ describe("fast (expedited) prompts", () => {
     for (const prompt of standard)
       expect(prompt).not.toMatch(/fast mode|fast \(expedited\)|Fast (release|deploy)/i);
     expect(standard[0]).toContain(
-      "Visually verify everything that can be visually verified, and prove behavior with tests.",
+      "Prove the behavior this item changes with tests, and visually verify what the change makes visible.",
     );
     expect(standard[0]).toContain("- Run targeted tests, typecheck, and lint on touched files");
     expect(standard[0]).toContain("When the item is fully done and verified");
@@ -655,5 +661,185 @@ describe("fast (expedited) prompts", () => {
     expect(deploy).toContain("Deploy only the pinned commit abcdef1234567890");
     expect(deploy).toContain("confirm the deploy steps you ran succeeded");
     expect(deploy).toContain("`vibe_submit_deploy_result` exactly once");
+  });
+});
+
+describe("change-scoped verification policy", () => {
+  const scopeMark = "Scope all verification to this change.";
+  // A non-game, non-UI project item: the policy is project-agnostic.
+  const invoiceItem: VibeItemBrief = {
+    title: "Fix invoice rounding on partial refunds",
+    description: "## Acceptance\n- Refund totals round half-up to cents.",
+    targetGrade: "A-",
+    workspace: {
+      kind: "worktree",
+      directory: "/Users/me/billing-wt",
+      branch: "vibe/fix-invoice-rounding-9876fedc",
+      baseBranch: "main",
+      folderReason: null,
+    },
+  };
+  const releaseInput = {
+    targetBranch: "main",
+    conflictFiles: [],
+    diffStat: "1 file changed",
+    priorReviews: [],
+  };
+
+  it("every Builder-stage prompt selects the smallest checks from the item's own delta", () => {
+    for (const item of [sampleItem, invoiceItem]) {
+      for (const prompt of [
+        vibeWorkerStartPrompt(item),
+        vibeWorkerRevisionPrompt({ item, grades: [], summary: null }),
+        vibeWorkerResumePrompt({ item, note: null, openFindings: [] }),
+        vibeWorkerReleaseKickbackPrompt({
+          item,
+          targetBranch: "main",
+          summary: "Fix the merge.",
+          issues: null,
+          conflictFiles: [],
+          blocker: false,
+        }),
+      ]) {
+        expect(prompt).toContain(scopeMark);
+        expect(prompt).toContain(
+          "Run the smallest set of checks that proves the affected behavior and credible shared regressions",
+        );
+        expect(prompt).toContain(PREEXISTING_FAILURE_POLICY);
+        expect(prompt).toContain(OWNER_WAIVER_POLICY);
+        expect(prompt).toContain("never treat them as blanket mandates");
+      }
+    }
+    expect(vibeWorkerStartPrompt(invoiceItem)).toContain(
+      changeScopedChecksRule("your diff against `main`"),
+    );
+    expect(vibeWorkerStartPrompt(sampleItem)).not.toContain("Visually verify everything");
+  });
+
+  it("merge-conflict retries re-check the merged delta, conflict resolutions included", () => {
+    const prompt = vibeWorkerMergeConflictPrompt({ item: sampleItem, files: ["src/a.ts"] });
+    expect(prompt).toContain("re-run the checks that cover the merged result");
+    expect(prompt).toContain(
+      "the merged result (`git diff main..HEAD` after the merge, your conflict resolutions included)",
+    );
+    expect(prompt).toContain(scopeMark);
+    expect(prompt).not.toContain("run the tests, and commit");
+  });
+
+  it("the advisor plans the smallest sufficient checks under the same policy", () => {
+    const prompt = vibeAdvisorStartPrompt(sampleItem);
+    expect(prompt).toContain("The smallest sufficient tests and visual/runtime checks");
+    expect(prompt).toContain("never unrelated suites or setup");
+    expect(prompt).toContain(scopeMark);
+    expect(prompt).toContain(PREEXISTING_FAILURE_POLICY);
+  });
+
+  it("the reviewer verifies with the narrowest sufficient checks, not the whole project suite", () => {
+    const prompt = vibeReviewerPrompt({ item: sampleItem, workerSummary: null });
+    expect(prompt).toContain("narrowest sufficient tests, builds, scripts, or remote/SSH checks");
+    expect(prompt).not.toContain("Independently run the project's tests");
+  });
+
+  it("the release audit scopes to the candidate merge diff and ignores failures already on the target", () => {
+    const prompt = vibeReleaseAgentPrompt({ item: sampleItem, ...releaseInput });
+    expect(prompt).toContain(
+      "the candidate merge diff (`git diff main..HEAD`), conflict resolutions included",
+    );
+    expect(prompt).toContain(
+      "A failure that already reproduces on `main` without this merge is not a release blocker.",
+    );
+    expect(prompt).toContain(OWNER_WAIVER_POLICY);
+  });
+
+  it("the deploy agent scopes to the full delta including carried releases, beside custom instructions", () => {
+    const prompt = vibeDeployAgentPrompt({
+      projectTitle: "Acme",
+      workspaceRoot: "/Users/me/acme",
+      releaseId: "rel-1",
+      releaseVersion: "1.2.3",
+      targetBranch: "main",
+      itemTitles: ["Fix invoice rounding on partial refunds"],
+      landedCommits: ["abcdef1234567890"],
+      workflowFiles: [".agents/workflows/local-install.md"],
+      customPrompt: "Upload the installer to the staging bucket.",
+    });
+    expect(prompt).toContain("every carried release included, not only the newest item");
+    expect(prompt).toContain("when the last deployed baseline is unknown");
+    expect(prompt).toContain(
+      "it fails this deploy only if it breaks this deployment's own build, install, migration, or smoke path",
+    );
+    expect(prompt).toContain("Custom deploy instructions:");
+    expect(prompt).toContain("Upload the installer to the staging bucket.");
+    expect(prompt).toContain(scopeMark);
+  });
+
+  it("reviewer and release prompts surface owner steering so explicit waivers survive the handoff", () => {
+    const steering =
+      "Steering instructions from the owner:\n- Skip the market-data suite for this item; it is unrelated to this change.";
+    const review = vibeReviewerPrompt({
+      item: sampleItem,
+      workerSummary: null,
+      ownerSteering: steering,
+    });
+    expect(review).toContain("waive or descope checks bind this review");
+    expect(review).toContain("Skip the market-data suite");
+    expect(review).toContain("note them for the next round");
+    expect(vibeReviewerPrompt({ item: sampleItem, workerSummary: null })).not.toContain(
+      "bind this review",
+    );
+    const followUp = vibeReviewerFollowUpPrompt({
+      item: sampleItem,
+      round: 2,
+      workerSummary: null,
+      ownerSteering: steering,
+    });
+    expect(followUp).toContain("waive or descope checks bind this review");
+    expect(followUp).toContain("Skip the market-data suite");
+    const release = vibeReleaseAgentPrompt({
+      item: sampleItem,
+      ...releaseInput,
+      ownerSteering: steering,
+    });
+    expect(release).toContain("bind this audit");
+    expect(release).toContain("Skip the market-data suite");
+    expect(vibeReleaseAgentPrompt({ item: sampleItem, ...releaseInput })).not.toContain(
+      "bind this audit",
+    );
+  });
+
+  it("rebuilds owner steering from durable item notes for reviewer and release handoffs", () => {
+    expect(ownerSteeringFromNotes([])).toBeNull();
+    expect(ownerSteeringFromNotes([{ kind: "system", text: "Passed review round 1." }])).toBeNull();
+    expect(
+      ownerSteeringFromNotes([
+        { kind: "system", text: "Passed review round 1." },
+        { kind: "system", text: "Queued steer: Skip the market-data suite; it is unrelated." },
+        { kind: "progress", text: "Queued steer: not an owner note" },
+        { kind: "system", text: "Steered builder: Keep the fix to the footer link only." },
+      ]),
+    ).toBe(
+      [
+        "Steering instructions from the owner:",
+        "- Skip the market-data suite; it is unrelated.",
+        "- Keep the fix to the footer link only.",
+      ].join("\n"),
+    );
+  });
+
+  it("brief-authoring prompts keep conditional project instructions conditional", () => {
+    const intake = vibeAutoIntakePrompt({
+      projectTitle: "Acme",
+      prompt: "Fix the footer link",
+      attachments: [],
+    });
+    expect(intake).toContain("only when the request actually touches X");
+    expect(intake).toContain("never paste project-wide checklists");
+    const steer = vibeBoardSteerPrompt({
+      projectTitle: "Acme",
+      prompt: "Split the login item into two tickets",
+      boardStatus: "active",
+    });
+    expect(steer).toContain("only when the item actually touches X");
+    expect(steer).toContain("never paste project-wide checklists");
   });
 });

@@ -476,7 +476,7 @@ export const VibeBoardToolInput = Schema.Struct({
     Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_ITEM_DESCRIPTION_MAX_LENGTH))),
   ).annotate({
     description:
-      "Self-contained task brief, context, acceptance criteria, and constraints for create_item or update_item.",
+      'Self-contained task brief, context, acceptance criteria, and constraints for create_item or update_item. Scope acceptance criteria to what the item actually changes and its real dependencies: include a conditional project instruction ("when touching X, do Y") only when the item actually touches X, and never paste project-wide checklists or unrelated suite requirements into criteria.',
   }),
   itemType: Schema.optional(Schema.NullOr(VibeItemType)).annotate({
     description:
