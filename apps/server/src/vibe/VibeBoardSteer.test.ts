@@ -1,9 +1,17 @@
+// @effect-diagnostics nodeBuiltinImport:off - Attachment directory verification uses a throwaway temp directory in tests.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import {
   IsoDateTime,
+  NonNegativeInt,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
   TurnId,
+  VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_STEER_THREAD_ID_PREFIX,
   isVibeSteerThreadId,
   type ModelSelection,
@@ -11,6 +19,7 @@ import {
   type OrchestrationEvent,
   type OrchestrationProjectShell,
   type OrchestrationThreadShell,
+  type UploadChatImageAttachment,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -21,6 +30,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { ServerConfig } from "../config.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
@@ -47,6 +57,8 @@ interface TestWorld {
   readonly commands: Array<OrchestrationCommand>;
   readonly shells: Map<string, OrchestrationThreadShell>;
   defaultModel: ModelSelection | null;
+  attachmentsDir?: string;
+  failTurnStart?: boolean;
 }
 
 const makeShell = (
@@ -135,6 +147,9 @@ const makeTestLayer = (world: TestWorld) => {
                 )
               `.pipe(Effect.ignoreCause({ log: false }));
             } else if (command.type === "thread.turn.start") {
+              if (world.failTurnStart) {
+                return yield* Effect.fail(new Error("Simulated turn start failure") as never);
+              }
               const shell = world.shells.get(command.threadId);
               if (shell) {
                 const turnId = TurnId.make(`turn-${world.commands.length}`);
@@ -159,6 +174,20 @@ const makeTestLayer = (world: TestWorld) => {
                   },
                 });
               }
+              const attachmentsJson =
+                command.message.attachments.length > 0
+                  ? yield* encodeUnknownJson(command.message.attachments).pipe(
+                      Effect.orElseSucceed(() => "[]"),
+                    )
+                  : "[]";
+              yield* sql`
+                INSERT OR IGNORE INTO projection_thread_messages
+                  (message_id, thread_id, role, text, attachments_json, is_streaming, created_at, updated_at)
+                VALUES (
+                  ${command.message.messageId}, ${command.threadId}, ${command.message.role},
+                  ${command.message.text}, ${attachmentsJson}, 0, ${command.createdAt}, ${command.createdAt}
+                )
+              `.pipe(Effect.ignoreCause({ log: false }));
             }
             return { sequence: world.commands.length };
           }),
@@ -171,11 +200,15 @@ const makeTestLayer = (world: TestWorld) => {
   });
 
   const storeLayer = VibeStoreLive.pipe(Layer.provideMerge(database));
+  const configLayer = world.attachmentsDir
+    ? Layer.succeed(ServerConfig, { attachmentsDir: world.attachmentsDir } as never)
+    : Layer.empty;
   const hostLayer = Layer.mergeAll(
     projections,
     Layer.mock(ProviderService)({ listSessions: () => Effect.succeed([]) }),
     engine,
     git,
+    configLayer,
   ).pipe(Layer.provideMerge(storeLayer));
   return VibeBoardsLive.pipe(Layer.provideMerge(hostLayer));
 };
@@ -554,4 +587,159 @@ describe("VibeBoards board-level steering lifecycle", () => {
       assert.include(noModelError.message, "Choose a Builder or Advisor model");
     }).pipe(Effect.provide(makeTestLayer(world)));
   });
+
+  it.effect(
+    "persists and delivers image attachments for board steering, supports image-only steering, validates limits/mime/size, and cleans up on dispatch failure",
+    () => {
+      const tinyPngDataUrl =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=";
+      const makeUpload = (name: string): UploadChatImageAttachment => ({
+        type: "image",
+        name: name as UploadChatImageAttachment["name"],
+        mimeType: "image/png" as UploadChatImageAttachment["mimeType"],
+        sizeBytes: NonNegativeInt.make(68),
+        dataUrl: tinyPngDataUrl as UploadChatImageAttachment["dataUrl"],
+      });
+      const attachmentsDir = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "solla-board-steer-attachments-"),
+      );
+      const world: TestWorld = {
+        commands: [],
+        shells: new Map(),
+        defaultModel: model,
+        attachmentsDir,
+      };
+      return Effect.ensuring(
+        Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+
+          // Validation errors reject before creating any thread or writing files.
+          const tooManyErr = yield* boards
+            .steerBoard({
+              projectId,
+              prompt: "Too many screenshots",
+              attachments: Array.from({ length: VIBE_MAX_ITEM_ATTACHMENTS + 1 }, (_, i) =>
+                makeUpload(`img-${i}.png`),
+              ),
+            })
+            .pipe(Effect.flip);
+          assert.strictEqual(tooManyErr._tag, "VibeInvalidRequestError");
+          assert.strictEqual(NodeFS.readdirSync(attachmentsDir).length, 0);
+
+          const badMimeErr = yield* boards
+            .steerBoard({
+              projectId,
+              prompt: "Wrong file type",
+              attachments: [
+                {
+                  ...makeUpload("notes.txt"),
+                  mimeType: "text/plain" as UploadChatImageAttachment["mimeType"],
+                  dataUrl:
+                    "data:text/plain;base64,aGVsbG8=" as UploadChatImageAttachment["dataUrl"],
+                },
+              ],
+            })
+            .pipe(Effect.flip);
+          assert.strictEqual(badMimeErr._tag, "VibeInvalidRequestError");
+          assert.strictEqual(NodeFS.readdirSync(attachmentsDir).length, 0);
+
+          const oversizedErr = yield* boards
+            .steerBoard({
+              projectId,
+              prompt: "Too big",
+              attachments: [
+                {
+                  ...makeUpload("huge.png"),
+                  sizeBytes: NonNegativeInt.make(PROVIDER_SEND_TURN_MAX_IMAGE_BYTES + 1),
+                },
+              ],
+            })
+            .pipe(Effect.flip);
+          assert.strictEqual(oversizedErr._tag, "VibeInvalidRequestError");
+          assert.strictEqual(NodeFS.readdirSync(attachmentsDir).length, 0);
+
+          // Dispatch failure cleans up any written attachment files.
+          world.failTurnStart = true;
+          const dispatchErr = yield* boards
+            .steerBoard({
+              projectId,
+              prompt: "Will fail on turn start",
+              attachments: [makeUpload("rollback.png")],
+            })
+            .pipe(Effect.flip);
+          assert.strictEqual(dispatchErr._tag, "VibeOperationError");
+          assert.strictEqual(NodeFS.readdirSync(attachmentsDir).length, 0);
+          world.failTurnStart = false;
+
+          // Happy path: text + image attachment delivered on turn start and listed in prompt.
+          const steered = yield* boards.steerBoard({
+            projectId,
+            prompt: "Triage the UI overlap shown here",
+            attachments: [makeUpload("overlap.png")],
+          });
+          const turnCmd = world.commands.find(
+            (cmd): cmd is Extract<OrchestrationCommand, { type: "thread.turn.start" }> =>
+              cmd.type === "thread.turn.start" && cmd.threadId === steered.threadId,
+          );
+          assert.isDefined(turnCmd);
+          assert.strictEqual(turnCmd.message.attachments.length, 1);
+          const persisted = turnCmd.message.attachments[0]!;
+          assert.strictEqual(persisted.name, "overlap.png");
+          assert.include(turnCmd.message.text, "Attached media");
+          assert.include(turnCmd.message.text, persisted.id);
+          assert.include(turnCmd.message.text, "overlap.png");
+          assert.strictEqual(NodeFS.readdirSync(attachmentsDir).length, 1);
+
+          // Steering thread attachments remain resolvable for board item creation and retention.
+          const referenced = yield* boards.store.listReferencedAttachmentIds();
+          assert.isTrue(referenced.has(persisted.id));
+          const createdFromSteer = yield* boards.createItem({
+            projectId,
+            title: "Fix overlap from board steer",
+            description: "Created by board steering chat.",
+            attachmentIds: [persisted.id],
+          });
+          assert.strictEqual(createdFromSteer.attachments?.[0]?.id, persisted.id);
+
+          // Complete first steering run, then verify image-only board steering succeeds cleanly.
+          const firstShell = world.shells.get(steered.threadId)!;
+          world.shells.set(steered.threadId, {
+            ...firstShell,
+            latestTurn: {
+              turnId: TurnId.make("turn-done"),
+              state: "completed",
+              requestedAt: steered.steering.startedAt,
+              startedAt: steered.steering.startedAt,
+              completedAt: "2026-12-15T10:01:00.000Z",
+              assistantMessageId: null,
+            },
+            session: {
+              ...firstShell.session!,
+              status: "ready",
+              activeTurnId: null,
+            },
+          });
+          yield* boards.reconcileBoardSteering();
+
+          const imageOnly = yield* boards.steerBoard({
+            projectId,
+            prompt: "",
+            attachments: [makeUpload("solo-screenshot.png")],
+          });
+          assert.strictEqual(imageOnly.steering.promptSummary, "Attached solo-screenshot.png");
+          const secondTurnCmd = world.commands.find(
+            (cmd): cmd is Extract<OrchestrationCommand, { type: "thread.turn.start" }> =>
+              cmd.type === "thread.turn.start" && cmd.threadId === imageOnly.threadId,
+          );
+          assert.isDefined(secondTurnCmd);
+          assert.strictEqual(secondTurnCmd.message.attachments.length, 1);
+          assert.include(secondTurnCmd.message.text, "(See attached media.)");
+        }).pipe(Effect.provide(makeTestLayer(world))),
+        Effect.sync(() => {
+          NodeFS.rmSync(attachmentsDir, { recursive: true, force: true });
+        }),
+      );
+    },
+  );
 });

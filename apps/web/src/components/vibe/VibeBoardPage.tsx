@@ -1165,7 +1165,11 @@ function VibeItemCard({
   readonly scheduleNowMs?: number | undefined;
   readonly isOverlay?: boolean | undefined;
 }) {
-  const steer = useVibeItemSteer({ item, onSteer: isOverlay ? undefined : onSteer });
+  const steer = useVibeItemSteer({
+    item,
+    environmentId,
+    onSteer: isOverlay ? undefined : onSteer,
+  });
   const scheduleInfo = getVibeItemSchedulePresentation(item, scheduleNowMs ?? Date.now());
   const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
   const lowest =
@@ -4360,10 +4364,18 @@ export function VibeBoardPage({
     }
   };
   const handleSteerItem = useCallback(
-    async (item: VibeItem, message: string): Promise<VibeItemSteerOutcome> => {
+    async (
+      item: VibeItem,
+      message: string,
+      attachments?: ReadonlyArray<UploadChatImageAttachment>,
+    ): Promise<VibeItemSteerOutcome> => {
       const result = await steerItem({
         environmentId,
-        input: { itemId: item.itemId, message },
+        input: {
+          itemId: item.itemId,
+          message,
+          ...(attachments && attachments.length > 0 ? { attachments: [...attachments] } : {}),
+        },
       });
       if (result._tag === "Failure") {
         const failure = squashAtomCommandFailure(result);
@@ -4461,10 +4473,17 @@ export function VibeBoardPage({
     }
   }, [boardSteeringActive]);
   const handleSteerBoard = useCallback(
-    async (prompt: string): Promise<VibeBoardSteerOutcome> => {
+    async (
+      prompt: string,
+      attachments?: ReadonlyArray<UploadChatImageAttachment>,
+    ): Promise<VibeBoardSteerOutcome> => {
       const result = await steerBoard({
         environmentId,
-        input: { projectId, prompt },
+        input: {
+          projectId,
+          prompt,
+          ...(attachments && attachments.length > 0 ? { attachments: [...attachments] } : {}),
+        },
       });
       if (result._tag === "Failure") {
         const failure = squashAtomCommandFailure(result);
@@ -6789,7 +6808,9 @@ export function VibeBoardPage({
                                 ? (replaceItem) => void handleStartQueuedItem(item, replaceItem)
                                 : undefined
                             }
-                            onSteer={(message) => handleSteerItem(item, message)}
+                            onSteer={(message, attachments) =>
+                              handleSteerItem(item, message, attachments)
+                            }
                             roleModelConfig={itemRoleModelConfig}
                             mobileActions={queuedMobileActions}
                             scheduleNowMs={scheduleClockMs}
@@ -6882,7 +6903,9 @@ export function VibeBoardPage({
                               selected={selectedItemId === item.itemId}
                               canAcceptToDone={acceptEligible}
                               onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                              onSteer={(message) => handleSteerItem(item, message)}
+                              onSteer={(message, attachments) =>
+                                handleSteerItem(item, message, attachments)
+                              }
                               roleModelConfig={itemRoleModelConfig}
                               mobileActions={
                                 acceptEligible
@@ -6985,7 +7008,10 @@ export function VibeBoardPage({
                               : "Stop and return to queue"
                           }
                           onSteer={
-                            hasKnownStatus ? (message) => handleSteerItem(item, message) : undefined
+                            hasKnownStatus
+                              ? (message, attachments) =>
+                                  handleSteerItem(item, message, attachments)
+                              : undefined
                           }
                           roleModelConfig={itemRoleModelConfig}
                           mobileActions={[
@@ -7088,7 +7114,9 @@ export function VibeBoardPage({
                                 ? "Stop review and return to queue (switches dequeue to Manual so Auto won't start another item)"
                                 : "Stop review and return to queue"
                             }
-                            onSteer={(message) => handleSteerItem(item, message)}
+                            onSteer={(message, attachments) =>
+                              handleSteerItem(item, message, attachments)
+                            }
                             roleModelConfig={itemRoleModelConfig}
                             mobileActions={[
                               {
@@ -7354,7 +7382,9 @@ export function VibeBoardPage({
                           item.status === "merging" && heldByBlocker(item) ? namedHoldMessage : null
                         }
                         onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                        onSteer={(message) => handleSteerItem(item, message)}
+                        onSteer={(message, attachments) =>
+                          handleSteerItem(item, message, attachments)
+                        }
                         roleModelConfig={itemRoleModelConfig}
                       />
                     ))}

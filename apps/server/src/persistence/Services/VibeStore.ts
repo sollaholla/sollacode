@@ -596,11 +596,15 @@ export interface VibeStoreShape {
     ReadonlyArray<{ readonly projectId: ProjectId; readonly attachmentIds: ReadonlyArray<string> }>,
     ProjectionRepositoryError
   >;
-  /** Attachment IDs still referenced by remaining Vibe items or live intake threads. */
+  /** Attachment IDs still referenced by remaining Vibe items or live intake/steer threads. */
   readonly listReferencedAttachmentIds: (
     excludeItemIds?: ReadonlyArray<VibeItemId>,
   ) => Effect.Effect<ReadonlySet<string>, ProjectionRepositoryError>;
-  /** Restart-safe fallback resolving attachment metadata from persisted intake messages or items. */
+  /** Attachment IDs already dispatched on user messages in a specific thread. */
+  readonly listThreadUserAttachmentIds: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlySet<string>, ProjectionRepositoryError>;
+  /** Restart-safe fallback resolving attachment metadata from persisted intake/steer messages or items. */
   readonly findIntakeAttachmentsByIds: (
     projectId: ProjectId,
     ids: ReadonlyArray<string>,

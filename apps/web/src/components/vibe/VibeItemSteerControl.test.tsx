@@ -1,6 +1,14 @@
 // @vitest-environment happy-dom
 
-import type { ProjectId, ThreadId, VibeItem, VibeItemId } from "@t3tools/contracts";
+import {
+  NonNegativeInt,
+  VIBE_MAX_ITEM_ATTACHMENTS,
+  type ChatImageAttachment,
+  type ProjectId,
+  type ThreadId,
+  type VibeItem,
+  type VibeItemId,
+} from "@t3tools/contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -55,20 +63,50 @@ function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
   textarea.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+function makePngFile(name: string, content = "png-bytes"): File {
+  return new File([content], name, { type: "image/png" });
+}
+
+function dispatchImagePaste(target: HTMLElement, files: ReadonlyArray<File>): Event {
+  const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(pasteEvent, "clipboardData", {
+    value: {
+      files,
+      items: files.map((file) => ({
+        kind: "file",
+        type: file.type,
+        getAsFile: () => file,
+      })),
+    },
+  });
+  target.dispatchEvent(pasteEvent);
+  return pasteEvent;
+}
+
+async function flushAsync() {
+  for (let i = 0; i < 6; i += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+}
+
 function SteerHarness({
   item,
   onSteer,
   onParentClick,
+  onParentPaste,
   variant = "card",
 }: {
   readonly item: VibeItem;
   readonly onSteer?: VibeItemSteerHandler;
   readonly onParentClick?: () => void;
+  readonly onParentPaste?: () => void;
   readonly variant?: "card" | "detail";
 }) {
   const steer = useVibeItemSteer({ item, onSteer });
   return (
-    <div onClick={onParentClick}>
+    <div onClick={onParentClick} onPaste={onParentPaste}>
       <VibeItemSteerTrigger item={item} steer={steer} variant={variant} />
       <VibeItemSteerPanel item={item} steer={steer} variant={variant} />
     </div>
@@ -79,6 +117,7 @@ async function renderHarness(props: {
   readonly item: VibeItem;
   readonly onSteer?: VibeItemSteerHandler;
   readonly onParentClick?: () => void;
+  readonly onParentPaste?: () => void;
   readonly variant?: "card" | "detail";
 }) {
   const container = document.createElement("div");
@@ -361,6 +400,197 @@ describe("VibeItemSteerControl", () => {
       expect(container.textContent).toContain("Interrupts review and sends to builder");
     } finally {
       await unmount();
+    }
+  });
+
+  it("pastes images without junk text or parent bubbling, previews & removes chips, submits with attachments, and revokes object URLs", async () => {
+    const createdUrls: Array<string> = [];
+    const revokedUrls: Array<string> = [];
+    const createObjectURLSpy = vi.spyOn(URL, "createObjectURL").mockImplementation(() => {
+      const url = `blob:item-steer-${createdUrls.length + 1}`;
+      createdUrls.push(url);
+      return url;
+    });
+    const revokeObjectURLSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation((url) => {
+      revokedUrls.push(url);
+    });
+
+    const onSteer = vi
+      .fn<VibeItemSteerHandler>()
+      .mockResolvedValueOnce({ ok: false, error: "Worker busy." })
+      .mockResolvedValueOnce({ ok: true, delivery: "thread" });
+    const onParentClick = vi.fn();
+    const onParentPaste = vi.fn();
+
+    const { container, unmount } = await renderHarness({
+      item: makeItem(),
+      onSteer,
+      onParentClick,
+      onParentPaste,
+      variant: "card",
+    });
+
+    try {
+      const trigger = container.querySelector<HTMLButtonElement>("button")!;
+      await act(async () => {
+        trigger.click();
+      });
+
+      const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+      const submitBtn = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+      const attachBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Attach images"]',
+      )!;
+      expect(attachBtn.className).toContain("h-6");
+      expect(attachBtn.className).toContain("text-[11px]");
+      expect(attachBtn.className).not.toMatch(/\b(?:min-h-11|h-11|min-w-11|size-11)\b/);
+      expect(submitBtn.disabled).toBe(true);
+
+      // Plain text paste leaves event untouched (and bubbles normally).
+      let textPaste!: Event;
+      await act(async () => {
+        textPaste = dispatchImagePaste(textarea, []);
+      });
+      expect(textPaste.defaultPrevented).toBe(false);
+      onParentPaste.mockClear();
+
+      // Image paste prevents default & stops propagation so parent detail/card paste never fires.
+      let imagePaste!: Event;
+      await act(async () => {
+        imagePaste = dispatchImagePaste(textarea, [
+          makePngFile("card-mockup.png"),
+          makePngFile("hover-diff.png"),
+        ]);
+      });
+      await flushAsync();
+
+      expect(imagePaste.defaultPrevented).toBe(true);
+      expect(onParentPaste).not.toHaveBeenCalled();
+      expect(textarea.value).toBe("");
+      expect(submitBtn.disabled).toBe(false);
+
+      const chips = container.querySelectorAll('[data-slot="vibe-steer-attachment-chip"]');
+      expect(chips).toHaveLength(2);
+      expect(chips[0]!.querySelector("img")?.getAttribute("src")).toBe("blob:item-steer-1");
+      expect(
+        container.querySelector('[data-slot="vibe-steer-attachment-count"]')?.textContent,
+      ).toBe(`2/${VIBE_MAX_ITEM_ATTACHMENTS}`);
+
+      // Removing a chip stops propagation and revokes its object URL.
+      const removeBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove card-mockup.png"]',
+      )!;
+      await act(async () => {
+        removeBtn.click();
+      });
+      expect(onParentClick).not.toHaveBeenCalled();
+      expect(container.querySelectorAll('[data-slot="vibe-steer-attachment-chip"]')).toHaveLength(
+        1,
+      );
+      expect(revokedUrls).toEqual(["blob:item-steer-1"]);
+
+      // Failed submit keeps remaining attachment and does not revoke its object URL.
+      await act(async () => {
+        setTextareaValue(textarea, "Match this hover state");
+      });
+      await act(async () => {
+        submitBtn.click();
+      });
+      expect(onSteer).toHaveBeenCalledTimes(1);
+      expect(onSteer.mock.calls[0]?.[0]).toBe("Match this hover state");
+      expect(onSteer.mock.calls[0]?.[1]).toHaveLength(1);
+      expect(onSteer.mock.calls[0]?.[1]?.[0]?.name).toBe("hover-diff.png");
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe("Worker busy.");
+      expect(container.querySelectorAll('[data-slot="vibe-steer-attachment-chip"]')).toHaveLength(
+        1,
+      );
+      expect(revokedUrls).toEqual(["blob:item-steer-1"]);
+
+      // Retry succeeds -> clears pending attachments, revokes remaining object URL, closes composer.
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+      });
+      expect(onSteer).toHaveBeenCalledTimes(2);
+      expect(container.querySelector("textarea")).toBeNull();
+      expect(new Set(revokedUrls)).toEqual(new Set(createdUrls));
+      expect(container.querySelector('[role="status"]')?.textContent).toContain(
+        "Steering sent to builder",
+      );
+    } finally {
+      await unmount();
+      createObjectURLSpy.mockRestore();
+      revokeObjectURLSpy.mockRestore();
+    }
+  });
+
+  it("enforces remaining per-item attachment limit for queued items and revokes object URLs on item switch", async () => {
+    const createdUrls: Array<string> = [];
+    const revokedUrls: Array<string> = [];
+    const createObjectURLSpy = vi.spyOn(URL, "createObjectURL").mockImplementation(() => {
+      const url = `blob:queued-steer-${createdUrls.length + 1}`;
+      createdUrls.push(url);
+      return url;
+    });
+    const revokeObjectURLSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation((url) => {
+      revokedUrls.push(url);
+    });
+
+    const existingAttachments: ReadonlyArray<ChatImageAttachment> = Array.from(
+      { length: VIBE_MAX_ITEM_ATTACHMENTS - 1 },
+      (_, index) => ({
+        type: "image",
+        id: `vibe-item-1-existing-${index}` as ChatImageAttachment["id"],
+        name: `existing-${index}.png` as ChatImageAttachment["name"],
+        mimeType: "image/png" as ChatImageAttachment["mimeType"],
+        sizeBytes: NonNegativeInt.make(64),
+      }),
+    );
+
+    const onSteer = vi.fn<VibeItemSteerHandler>(async () => ({ ok: true, delivery: "queued" }));
+    const { container, rerender, unmount } = await renderHarness({
+      item: makeItem({
+        status: "queued",
+        workerThreadId: null,
+        attachments: existingAttachments,
+      }),
+      onSteer,
+      variant: "detail",
+    });
+
+    try {
+      const trigger = container.querySelector<HTMLButtonElement>("button")!;
+      await act(async () => {
+        trigger.click();
+      });
+
+      const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+      // Only 1 slot remains out of VIBE_MAX_ITEM_ATTACHMENTS; pasting 2 keeps 1 and shows inline error.
+      await act(async () => {
+        dispatchImagePaste(textarea, [makePngFile("fits.png"), makePngFile("overflow.png")]);
+      });
+      await flushAsync();
+
+      expect(container.querySelectorAll('[data-slot="vibe-steer-attachment-chip"]')).toHaveLength(
+        1,
+      );
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        `At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item.`,
+      );
+      expect(
+        container.querySelector<HTMLButtonElement>('button[aria-label="Attach images"]')?.disabled,
+      ).toBe(true);
+
+      // Switching to another item clears pending attachments and revokes object URLs cleanly.
+      await rerender({
+        item: makeItem({ itemId: "item-2" as VibeItemId, status: "working" }),
+        onSteer,
+        variant: "detail",
+      });
+      expect(new Set(revokedUrls)).toEqual(new Set(createdUrls));
+    } finally {
+      await unmount();
+      createObjectURLSpy.mockRestore();
+      revokeObjectURLSpy.mockRestore();
     }
   });
 });
