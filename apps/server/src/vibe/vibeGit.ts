@@ -457,6 +457,9 @@ export const removeVibeReviewWorktree = (
       .pipe(Effect.ignore);
   });
 
+export const ensureWorktreeParent = (worktreePath: string) =>
+  Effect.tryPromise(() => NodeFSP.mkdir(NodePath.dirname(worktreePath), { recursive: true }));
+
 /**
  * Creates (or refreshes in-place) a detached disposable review worktree at
  * `commit` so the Reviewer can run unrestricted commands, builds, and tests
@@ -516,9 +519,7 @@ export const prepareVibeReviewWorktree = (
       });
     }
 
-    const mkdir = yield* Effect.tryPromise(() =>
-      NodeFSP.mkdir(NodePath.dirname(input.worktreePath), { recursive: true }),
-    ).pipe(Effect.result);
+    const mkdir = yield* ensureWorktreeParent(input.worktreePath).pipe(Effect.result);
     if (mkdir._tag === "Failure") {
       return {
         ok: false as const,

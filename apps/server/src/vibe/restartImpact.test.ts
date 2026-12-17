@@ -1,9 +1,12 @@
+// @effect-diagnostics nodeBuiltinImport:off - Read the installer snapshot from a temporary host directory.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { assert, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { refreshProjectionThreadBackgroundTasks } from "../persistence/BackgroundTaskProjection.ts";
@@ -17,8 +20,10 @@ import {
   writeRestartImpactFile,
 } from "./restartImpact.ts";
 
+const encodeJson = Schema.encodeSync(Schema.UnknownFromJsonString);
 const NOW = Date.parse("2026-12-14T03:00:00.000Z");
-const at = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString();
+const at = (minutesAgo: number) =>
+  DateTime.formatIso(DateTime.makeUnsafe(NOW - minutesAgo * 60_000));
 
 it("reads Windows and Darwin job births and rejects anything else", () => {
   // 2026-12-14T02:30:00Z as a Windows FILETIME (100 ns ticks since 1601).
@@ -51,7 +56,7 @@ it.layer(NodeSqliteClient.layerMemory())("collectRestartImpact", (it) => {
         Effect.gen(function* () {
           yield* sql`INSERT INTO projection_thread_activities (activity_id,thread_id,turn_id,tone,kind,summary,payload_json,sequence,created_at)
             VALUES (${threadId + taskId},${threadId},'t','info','task.started','s',
-              ${JSON.stringify({ taskId, detail })},NULL,${at(minutesAgo)})`;
+              ${encodeJson({ taskId, detail })},NULL,${at(minutesAgo)})`;
           yield* refreshProjectionThreadBackgroundTasks(sql, threadId);
         });
       yield* thread("vibe-item:build:a");
@@ -60,7 +65,7 @@ it.layer(NodeSqliteClient.layerMemory())("collectRestartImpact", (it) => {
       // An item that is no longer active is never listed, even with an open task.
       yield* task("vibe-item:idle:a", "left", 5, "Old task");
 
-      const snapshot = JSON.stringify([
+      const snapshot = encodeJson([
         { pid: 40, started: "1797211800.250000", executable: "/usr/bin/claude", group: 40 },
         {
           pid: 41,
@@ -90,7 +95,7 @@ it.layer(NodeSqliteClient.layerMemory())("collectRestartImpact", (it) => {
       yield* task("vibe-item:paused:a", "bake", 10, "Light bake");
       yield* sql`INSERT INTO vibe_process_sessions (token,epoch,thread_id,item_id,worktree,started,snapshot)
         VALUES (${"d".repeat(32)},'e','vibe-item:paused:a','paused','/w',1,
-          ${JSON.stringify([{ pid: 43, started: "1", executable: "/bin/bake", group: 43, detached: true }])})`;
+          ${encodeJson([{ pid: 43, started: "1", executable: "/bin/bake", group: 43, detached: true }])})`;
       yield* sql`UPDATE vibe_items SET status='needs-you', attention_kind='owner-question'
         WHERE item_id='paused'`;
       // A stopped chat's tasks are gone even without a completion report.
@@ -172,7 +177,7 @@ const setUp = Effect.fn("setUpLeftoverFixture")(function* () {
   let token = 0;
   const session = (threadId: string, itemId: string, members: ReadonlyArray<unknown>) =>
     sql`INSERT INTO vibe_process_sessions (token,epoch,thread_id,item_id,worktree,started,snapshot)
-      VALUES (${String(++token).padStart(32, "0")},'e',${threadId},${itemId},'/w',1,${JSON.stringify(members)})`;
+      VALUES (${String(++token).padStart(32, "0")},'e',${threadId},${itemId},'/w',1,${encodeJson(members)})`;
   return { sql, item, review, session };
 });
 

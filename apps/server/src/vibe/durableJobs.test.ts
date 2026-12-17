@@ -5,6 +5,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import { layer } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { expect, it } from "vite-plus/test";
@@ -188,7 +189,7 @@ it("never infers success when a well-formed saved identity names a dead process"
       f.scope.project,
       f.scope.item,
       "[]",
-      new Date().toISOString(),
+      DateTime.formatIso(DateTime.nowUnsafe()),
       "a".repeat(32),
       "b".repeat(32),
       JSON.stringify({ pid: dead, started: "1", executable: process.execPath, group: dead }),

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Durable, separately owned verification processes.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Standalone supervisors share wall-clock timestamps through SQLite.
 // Native tests load this file with plain `node --test` and no install, so it
 // (and everything it imports) may use only `node:`, relative and type-only imports.
 import * as NodeChildProcess from "node:child_process";
@@ -331,8 +331,9 @@ export async function durableJobs(
     if (action === "disable") db.prepare("DELETE FROM enabled WHERE project=?").run(project);
     if (action === "list") {
       const key = root + "\0" + project;
-      if (Date.now() - (reconciled.get(key) ?? 0) >= reconcileEvery) {
-        reconciled.set(key, Date.now());
+      const now = Date.now();
+      if (now - (reconciled.get(key) ?? 0) >= reconcileEvery) {
+        reconciled.set(key, now);
         await reconcile(db, project);
       }
     }

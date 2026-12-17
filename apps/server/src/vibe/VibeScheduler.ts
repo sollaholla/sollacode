@@ -1,6 +1,4 @@
 import * as NodeCrypto from "node:crypto";
-import * as NodeFSP from "node:fs/promises";
-import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
 import {
@@ -182,6 +180,7 @@ import {
   commitVibeWorktreeLeftovers,
   ensureLocalBranch,
   ensureVibeScratchExcluded,
+  ensureWorktreeParent,
   expectedVibeWorktreePath,
   fastForwardTargetToWorktree,
   findUntrackedVibeArchives,
@@ -2547,9 +2546,10 @@ export const make = Effect.gen(function* () {
               Effect.gen(function* () {
                 if (!(yield* claimStillHeld)) return { kind: "deleted" as const };
                 if (destination.overflowed && expectedWorktreePath) {
-                  yield* Effect.tryPromise(() =>
-                    NodeFSP.mkdir(NodePath.dirname(expectedWorktreePath), { recursive: true }),
-                  ).pipe(Effect.timeout(Duration.seconds(15)), Effect.ignoreCause({ log: false }));
+                  yield* ensureWorktreeParent(expectedWorktreePath).pipe(
+                    Effect.timeout(Duration.seconds(15)),
+                    Effect.ignoreCause({ log: false }),
+                  );
                   yield* Effect.logInfo("vibe.worktree.overflow_selected", {
                     itemId: item.itemId,
                     worktreesDir: destination.worktreesDir,
@@ -7905,7 +7905,7 @@ export const make = Effect.gen(function* () {
   ) {
     const minutes = yield* boards.preInstallDrainMinutes(board, context, workspaceRoot);
     const nowMs = yield* Clock.currentTimeMillis;
-    const now = new Date(nowMs).toISOString();
+    const now = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
     const entries = yield* restartImpactNow(nowMs);
     // Leftover processes are recorded for History but never hold or open a wait.
     const holding = entries.filter(holdsDrain);
@@ -7923,7 +7923,9 @@ export const make = Effect.gen(function* () {
       );
     }
     const untilMs = Date.parse(startedAt) + minutes * 60_000;
-    const until = new Date(Number.isFinite(untilMs) ? untilMs : nowMs).toISOString();
+    const until = DateTime.formatIso(
+      DateTime.makeUnsafe(Number.isFinite(untilMs) ? untilMs : nowMs),
+    );
     if (holding.length === 0 || !(nowMs < untilMs)) {
       return yield* waitForOtherDrain(
         release,
@@ -8007,7 +8009,7 @@ export const make = Effect.gen(function* () {
               return {
                 state: "unavailable",
                 minutes: 0,
-                startedAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
+                startedAt: DateTime.formatIso(yield* DateTime.now),
                 until: null,
                 entries: [],
                 notifiedThreadIds: [],
@@ -8864,24 +8866,27 @@ export const make = Effect.gen(function* () {
   const RESTART_IMPACT_CHECK_MS = 15_000;
   const RESTART_IMPACT_REWRITE_MS = 5 * 60_000;
   let restartImpactCheckAt = 0;
-  let restartImpactWritten: { readonly body: string; readonly at: number } | null = null;
+  let restartImpactWritten: {
+    readonly entries: ReadonlyArray<VibeRestartImpactEntry>;
+    readonly at: number;
+  } | null = null;
   const refreshRestartImpactFile = Effect.gen(function* () {
     if (Option.isNone(serverConfig) || !serverConfig.value.stateDir) return;
     const nowMs = yield* Clock.currentTimeMillis;
     if (nowMs < restartImpactCheckAt) return;
     restartImpactCheckAt = nowMs + RESTART_IMPACT_CHECK_MS;
     const entries = yield* restartImpactNow(nowMs);
-    const body = JSON.stringify(entries);
     if (
-      restartImpactWritten?.body === body &&
+      restartImpactWritten !== null &&
+      NodeUtil.isDeepStrictEqual(restartImpactWritten.entries, entries) &&
       nowMs - restartImpactWritten.at < RESTART_IMPACT_REWRITE_MS
     )
       return;
     const stateDir = serverConfig.value.stateDir;
     yield* Effect.tryPromise(() =>
-      writeRestartImpactFile(stateDir, new Date(nowMs).toISOString(), entries),
+      writeRestartImpactFile(stateDir, DateTime.formatIso(DateTime.makeUnsafe(nowMs)), entries),
     ).pipe(Effect.timeout(Duration.millis(VIBE_RESTART_IMPACT_WRITE_TIMEOUT_MS)));
-    restartImpactWritten = { body, at: nowMs };
+    restartImpactWritten = { entries, at: nowMs };
   }).pipe(
     Effect.timeout(Duration.millis(VIBE_DISK_PROBE_TIMEOUT_MS)),
     Effect.ignoreCause({ log: true }),

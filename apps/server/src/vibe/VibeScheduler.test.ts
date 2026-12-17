@@ -17322,8 +17322,11 @@ describe("scheduler stall", () => {
       assert.lengthOf(warnings, 2);
     }).pipe(
       Effect.scoped,
-      Effect.provide(makeLayer(world)),
-      Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+      Effect.provide(
+        makeLayer(world).pipe(
+          Layer.provideMerge(Logger.layer([logger], { mergeWithExisting: false })),
+        ),
+      ),
     );
   });
 
@@ -17801,7 +17804,7 @@ describe("VibeScheduler pre-install drain", () => {
           INSERT INTO projection_thread_activities
             (activity_id, thread_id, turn_id, tone, kind, summary, payload_json, sequence, created_at)
           VALUES (${`${kind}:${threadId}`}, ${threadId}, 'turn-1', 'info', ${kind}, ${kind},
-            ${JSON.stringify({ taskId: "task-1", taskType: "local_bash", detail: label })}, NULL, ${at})
+            ${yield* encodeUnknownJson({ taskId: "task-1", taskType: "local_bash", detail: label })}, NULL, ${at})
         `;
         yield* refreshProjectionThreadBackgroundTasks(sql, threadId);
       });
@@ -17809,9 +17812,9 @@ describe("VibeScheduler pre-install drain", () => {
     return {
       itemId,
       threadId,
-      finish: Effect.gen(function* () {
-        yield* report("task.completed", DateTime.formatIso(yield* DateTime.now));
-      }),
+      finish: DateTime.now.pipe(
+        Effect.flatMap((now) => report("task.completed", DateTime.formatIso(now))),
+      ),
     };
   });
 
@@ -18398,13 +18401,13 @@ describe("VibeScheduler pre-install drain", () => {
             const other = {
               state: "waiting" as const,
               minutes: 30,
-              startedAt: new Date(nowMs - 20 * MINUTE).toISOString(),
-              until: new Date(nowMs + (ahead ? 10 : -1) * MINUTE).toISOString(),
+              startedAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs - 20 * MINUTE)),
+              until: DateTime.formatIso(DateTime.makeUnsafe(nowMs + (ahead ? 10 : -1) * MINUTE)),
               entries: [],
               notifiedThreadIds: [],
             };
             yield* sql`INSERT INTO vibe_deploy_drains (project_id, started_at, release_id, drain_json)
-              VALUES ('project-other', ${other.startedAt}, 'other-release', ${JSON.stringify(other)})`;
+              VALUES ('project-other', ${other.startedAt}, 'other-release', ${yield* encodeUnknownJson(other)})`;
             // This board's own wait is off: only the other project's drain holds it.
             const releaseId = yield* queueDeploy("v1.0.0");
             yield* scheduler.drain;

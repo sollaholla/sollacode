@@ -14,6 +14,7 @@ import {
   type VibeRestartImpactEntry,
 } from "@t3tools/contracts";
 import { BACKGROUND_TASK_STALE_AFTER_MS } from "@t3tools/shared/backgroundTasks";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -61,7 +62,9 @@ export function jobBirthIso(started: string): string | null {
     const darwin = /^(\d{1,12})\.(\d{1,6})$/u.exec(started);
     if (darwin) ms = Number(darwin[1]) * 1000 + Math.floor(Number(darwin[2]) / 1000);
   }
-  return ms !== null && ms >= EARLIEST_MS && ms < LATEST_MS ? new Date(ms).toISOString() : null;
+  return ms !== null && ms >= EARLIEST_MS && ms < LATEST_MS
+    ? DateTime.formatIso(DateTime.makeUnsafe(ms))
+    : null;
 }
 
 interface ChatRow {
@@ -101,7 +104,9 @@ export const collectRestartImpact = Effect.fn("Vibe.collectRestartImpact")(funct
 ) {
   const entries: VibeRestartImpactEntry[] = [];
   const room = () => VIBE_MAX_RESTART_IMPACT_ENTRIES - entries.length;
-  const freshSince = new Date(nowMs - BACKGROUND_TASK_STALE_AFTER_MS).toISOString();
+  const freshSince = DateTime.formatIso(
+    DateTime.makeUnsafe(nowMs - BACKGROUND_TASK_STALE_AFTER_MS),
+  );
 
   const live = [...new Set(liveTaskThreadIds)].slice(0, MAX_CHATS);
   const liveSet = new Set(live);
@@ -155,12 +160,13 @@ export const collectRestartImpact = Effect.fn("Vibe.collectRestartImpact")(funct
       // its start report, or list the chat without a name.
       tasks = yield* listRunningBackgroundTasks(sql, {
         threadId: chat.threadId,
-        freshSince: new Date(nowMs - LIVE_TASK_LOOKBACK_MS).toISOString(),
+        freshSince: DateTime.formatIso(DateTime.makeUnsafe(nowMs - LIVE_TASK_LOOKBACK_MS)),
         limit: room(),
       });
       if (tasks.length === 0) tasks = [{ taskId: "", startedAt: "", detail: null }];
     }
     for (const task of tasks) {
+      const startedMs = Date.parse(task.startedAt);
       const label = task.detail ? oneLine(task.detail, LABEL_MAX) : "";
       entries.push({
         threadId: ThreadId.make(chat.threadId),
@@ -170,8 +176,8 @@ export const collectRestartImpact = Effect.fn("Vibe.collectRestartImpact")(funct
         itemTitle: oneLine(chat.title, TITLE_MAX),
         kind: "background-task",
         label: label || "Background task",
-        startedAt: Number.isFinite(Date.parse(task.startedAt))
-          ? new Date(task.startedAt).toISOString()
+        startedAt: Number.isFinite(startedMs)
+          ? DateTime.formatIso(DateTime.makeUnsafe(startedMs))
           : null,
       });
     }

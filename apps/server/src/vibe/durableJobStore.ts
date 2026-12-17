@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The supervisor shares only this private ledger with the server.
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - The standalone Node supervisor calls unref() so a launch timeout cannot keep it alive.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeSqlite from "node:sqlite";
 import type { ResolvedSpawnCommand } from "@t3tools/shared/shell";

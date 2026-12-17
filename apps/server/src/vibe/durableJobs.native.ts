@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Standalone kernel tests run without installed dependencies.
 // Run directly with node --test on each kernel (Linux, macOS, Windows), without a build.
 // Deterministic fake commands only: Node scripts that wait for a file.
 import * as NodeAssert from "node:assert/strict";
@@ -7,6 +8,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import * as NodeTimersPromises from "node:timers/promises";
 import { durableJobs, recoverDurableJobs } from "./durableJobs.ts";
 import { ledger } from "./durableJobStore.ts";
 
@@ -35,7 +37,7 @@ async function gone(pid: number, what: string) {
     }
     if (linux && /\) Z /u.test(await NodeFSP.readFile(`/proc/${pid}/stat`, "utf8").catch(() => "")))
       return;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await NodeTimersPromises.setTimeout(100);
   }
   NodeAssert.fail(`${what} (process ${pid}) still runs`);
 }
