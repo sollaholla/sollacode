@@ -6,7 +6,6 @@ import {
   MessageId,
   type ModelSelection,
   type ModelAccessPolicy,
-  type RuntimeMode,
   type ServerProvider,
   type TurnId,
 } from "@t3tools/contracts";
@@ -25,15 +24,7 @@ import { isChatPauseUiSuppressed, isPausedFailedSession } from "@t3tools/shared/
 import type { EnvironmentThreadShell } from "./models.ts";
 import type { SwitchCandidateStatus } from "./threadActivity.ts";
 
-import { areModelSelectionsEqual, selectModelWithHighEffort } from "./modelSelection.ts";
-import {
-  isProviderSharedBackendSupported,
-  isSharedBackendChatMode,
-  isSharedBackendPoolThread,
-  resolveSharedBackendModelSelection,
-  type SharedBackendSettingsLike,
-  type SharedBackendThreadKindLike,
-} from "./sharedBackendSelectors.ts";
+import { selectModelWithHighEffort } from "./modelSelection.ts";
 
 type AssignableThreadCandidate = {
   readonly id: string;
@@ -111,40 +102,10 @@ export function assignableProvider(provider: ServerProvider): boolean {
   );
 }
 
-export interface SharedBackendAssignmentOptions {
-  readonly settings?: SharedBackendSettingsLike | null | undefined;
-  readonly providers?: ReadonlyArray<ServerProvider> | undefined;
-  /** The chat being assigned: dedicated-only chats keep their own model. */
-  readonly thread?: SharedBackendThreadKindLike | undefined;
-}
-
-/** Whether an assignment onto `provider` is pinned to that provider's pool model. */
-function assignsSharedModel(
-  provider: ServerProvider | undefined,
-  options: SharedBackendAssignmentOptions | undefined,
-): boolean {
-  return (
-    isSharedBackendChatMode(options?.settings) &&
-    isProviderSharedBackendSupported(provider) &&
-    (options?.thread === undefined || isSharedBackendPoolThread(options.thread, provider))
-  );
-}
-
 export function assignProvider(
   selection: ModelSelection,
   provider: ServerProvider,
-  options?: SharedBackendAssignmentOptions,
 ): ModelSelection {
-  if (options?.settings && assignsSharedModel(provider, options)) {
-    const shared = resolveSharedBackendModelSelection(
-      options.settings,
-      options.providers ?? [provider],
-      provider.instanceId,
-    );
-    if (shared) {
-      return areModelSelectionsEqual(selection, shared) ? selection : shared;
-    }
-  }
   if (selection.instanceId === provider.instanceId) return selection;
   const sameModel = provider.models.find((model) => model.slug === selection.model);
   const model = sameModel ?? provider.models.find((model) => model.isDefault) ?? provider.models[0];
@@ -175,19 +136,7 @@ export function assignEffort(
   selection: ModelSelection,
   provider: ServerProvider | undefined,
   value: string,
-  options?: SharedBackendAssignmentOptions,
 ): ModelSelection {
-  if (options?.settings && provider && assignsSharedModel(provider, options)) {
-    const shared = resolveSharedBackendModelSelection(
-      options.settings,
-      options.providers ?? [provider],
-      provider.instanceId,
-    );
-    if (shared) {
-      return areModelSelectionsEqual(selection, shared) ? selection : shared;
-    }
-    return selection;
-  }
   const descriptor = effortForSelection(selection, provider);
   if (!descriptor?.options.some((option) => option.id === value)) return selection;
   const current = selection.options?.find((option) => option.id === descriptor.id)?.value;
@@ -298,28 +247,9 @@ export function pausedOnAnotherInstance(
   );
 }
 
-function effectiveEffortValue(
-  selection: ModelSelection,
-  provider: ServerProvider,
-): string | undefined {
-  const descriptor = effortForSelection(selection, provider);
-  if (!descriptor) return undefined;
-  const selected = selection.options?.find((option) => option.id === descriptor.id)?.value;
-  return (
-    (typeof selected === "string" ? selected : undefined) ??
-    descriptor.currentValue ??
-    descriptor.options.find((option) => option.isDefault)?.id ??
-    descriptor.options[0]?.id
-  );
-}
-
 /** Compute dependent choices and a complete update for each compatible chat. */
 export function buildBulkThreadAssignments<
   Row extends {
-    id?: string;
-    projectId?: string | null;
-    isSideChat?: boolean;
-    runtimeMode?: RuntimeMode;
     modelSelection: ModelSelection;
     session?: AssignmentSession | null;
     pendingWork?: unknown;
@@ -329,9 +259,6 @@ export function buildBulkThreadAssignments<
   providers: ReadonlyArray<ServerProvider>,
   allowed: (row: Row, provider: ServerProvider) => ServerProvider,
   draft: BulkAssignmentDraft,
-  options?: {
-    readonly settings?: SharedBackendSettingsLike | null | undefined;
-  },
 ) {
   const drivers = new Set<string>();
   const accounts = new Set<string>();
@@ -340,21 +267,9 @@ export function buildBulkThreadAssignments<
   const changes: Array<{ row: Row; selection: ModelSelection }> = [];
   const ready = providers.filter(assignableProvider);
   const hasDraft = Boolean(draft.provider || draft.account || draft.model || draft.effort);
-  const sharedBackendMode = isSharedBackendChatMode(options?.settings);
 
   for (const row of rows) {
     const current = row.modelSelection;
-    // Side chats, agents and chats outside a provider's pooled access modes
-    // keep their own model.
-    const rowKind =
-      row.id === undefined
-        ? undefined
-        : {
-            id: row.id,
-            projectId: row.projectId,
-            isSideChat: row.isSideChat,
-            runtimeMode: row.runtimeMode,
-          };
     const eligible = ready
       .map((provider) => allowed(row, provider))
       .filter((provider) => provider.models.length > 0);
@@ -375,44 +290,15 @@ export function buildBulkThreadAssignments<
 
     let next: ModelSelection | undefined;
     for (const target of targets) {
-      if (
-        sharedBackendMode &&
-        isProviderSharedBackendSupported(target) &&
-        (rowKind === undefined || isSharedBackendPoolThread(rowKind, target))
-      ) {
-        const sharedSelection = resolveSharedBackendModelSelection(
-          options?.settings,
-          providers,
-          target.instanceId,
-        );
-        if (!sharedSelection) continue;
-        const sharedModel = target.models.find((entry) => entry.slug === sharedSelection.model);
-        if (!sharedModel) continue;
-
-        models.set(sharedModel.slug, sharedModel.name);
-        const sharedEffort = effectiveEffortValue(sharedSelection, target);
-        const effortOptions = effortForSelection(sharedSelection, target)?.options ?? [];
-        if (sharedEffort) {
-          const matchingOption = effortOptions.find((option) => option.id === sharedEffort);
-          if (matchingOption) efforts.set(matchingOption.id, matchingOption.label);
-        }
-        if (draft.model && draft.model !== sharedSelection.model) continue;
-        if (draft.effort && draft.effort !== sharedEffort) continue;
-        if (hasDraft && next === undefined) {
-          next = areModelSelectionsEqual(current, sharedSelection) ? current : sharedSelection;
-        }
-        continue;
-      }
-
       for (const model of target.models) models.set(model.slug, model.name);
       const selection = assignBulkModel(current, target, draft);
       if (!selection) continue;
-      const effortOptions = effortForSelection(selection, target)?.options ?? [];
-      for (const option of effortOptions) efforts.set(option.id, option.label);
+      const options = effortForSelection(selection, target)?.options ?? [];
+      for (const option of options) efforts.set(option.id, option.label);
       if (
         hasDraft &&
         next === undefined &&
-        (!draft.effort || effortOptions.some((option) => option.id === draft.effort))
+        (!draft.effort || options.some((option) => option.id === draft.effort))
       ) {
         next = draft.effort ? assignEffort(selection, target, draft.effort) : selection;
       }

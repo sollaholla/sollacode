@@ -3019,6 +3019,7 @@ describe("Vibe repository selection", () => {
           [147, "ProjectionThreadPendingWorkWaitingFor"],
           [148, "VibeMergeResolution"],
           [149, "VibeReleaseVersionSkip"],
+          [150, "NativeProviderSessions"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>

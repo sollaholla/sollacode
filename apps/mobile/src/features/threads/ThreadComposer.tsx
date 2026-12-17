@@ -1,3 +1,7 @@
+import {
+  sharedModelLabel,
+  sharedProviderDisplay,
+} from "@t3tools/client-runtime/state/provider-capacity";
 import { useAtomValue } from "@effect/atom-react";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -24,17 +28,14 @@ import type { RemoteClientConnectionState } from "../../lib/connection";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useThemeColor } from "../../lib/useThemeColor";
 import { serverEnvironment } from "../../state/server";
-import { sharedBackendEnvironment, sharedBackendThreadStateAtom } from "../../state/sharedBackend";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { ModelPolicyModal } from "../settings/ModelPolicyModal";
 import { ComposerCommandPopover } from "./ComposerCommandPopover";
-import { resolveSharedBackendQueueBanner } from "./sharedBackendComposer";
 import {
   COMPOSER_LAYOUT_TRANSITION,
   composerConnectionStatus,
   ComposerConnectionStatusPill,
   ComposerSurface,
-  SharedBackendQueueBanner,
   ThreadComposerCollapsedActions,
   ThreadComposerCollapsedAttachments,
   ThreadComposerExpandedToolbar,
@@ -114,23 +115,12 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
   const inFlightThreadIdsRef = useRef(new Set<string>());
   const { onExpandedChange } = props;
 
-  // The composer owns the pool-wide snapshot (model pill badge and menus);
-  // the queue banner reads the per-thread atom so it stays thread-scoped.
-  const sharedBackendSnapshot = useAtomValue(
-    sharedBackendEnvironment.statusValueAtom(props.environmentId),
-  );
-  const threadSharedBackendState = useAtomValue(
-    sharedBackendThreadStateAtom(props.environmentId, props.selectedThread.id),
-  );
-  const sharedBackendQueueBanner = resolveSharedBackendQueueBanner(threadSharedBackendState);
-  const effectiveThreadBusy = props.activeThreadBusy || sharedBackendQueueBanner !== null;
-
   const [previewImageUri, setPreviewImageUri] = useState<string | null>(null);
   const hasContent = props.draftMessage.trim().length > 0 || props.draftAttachments.length > 0;
   const isExpanded = isFocused;
   const canResumeOnEmpty = props.canResumeOnEmpty === true;
   const primaryAction = resolveThreadComposerPrimaryAction({
-    activeThreadBusy: effectiveThreadBusy,
+    activeThreadBusy: props.activeThreadBusy,
     connectionConnected: props.connectionState === "connected",
     hasContent,
     hasQueuedSendNow: props.hasQueuedSendNow,
@@ -172,6 +162,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
     onExpandedChange?.(false);
   }, [onExpandedChange]);
 
+  const currentModelSelection = props.selectedThread.modelSelection;
   const [modelPolicyOpen, setModelPolicyOpen] = useState(false);
   const openModelPolicy = useCallback(() => setModelPolicyOpen(true), []);
 
@@ -190,14 +181,20 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
   });
   const toolbarFadeOpaque = isDarkMode ? "rgba(0,0,0,0.95)" : "rgba(255,255,255,0.95)";
   const toolbarFadeTransparent = isDarkMode ? "rgba(0,0,0,0)" : "rgba(255,255,255,0)";
-  const selectedProviderStatus = useMemo(() => {
-    if (!props.serverConfig) return null;
-    return (
-      props.serverConfig.providers.find(
-        (p) => p.instanceId === props.selectedThread.modelSelection.instanceId,
-      ) ?? null
-    );
-  }, [props.serverConfig, props.selectedThread.modelSelection.instanceId]);
+  const shared = useMemo(
+    () =>
+      sharedProviderDisplay(
+        policySettings,
+        props.serverConfig?.providers ?? [],
+        currentModelSelection.instanceId,
+      ),
+    [policySettings, props.serverConfig, currentModelSelection.instanceId],
+  );
+  const effectiveInstanceId = shared?.selection?.instanceId ?? currentModelSelection.instanceId;
+  const selectedProviderStatus = useMemo(
+    () => props.serverConfig?.providers.find((p) => p.instanceId === effectiveInstanceId) ?? null,
+    [props.serverConfig, effectiveInstanceId],
+  );
 
   const {
     composerSelection,
@@ -221,10 +218,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
 
   const {
     selectedModelBlocked,
-    sharedBackendPolicyConflict,
-    currentModelSelection: effectiveModelSelection,
     currentModelOption,
-    modelPillBadge,
     configurationLabel,
     modelMenuActions,
     optionsMenuActions,
@@ -235,8 +229,8 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
     selectedThread: props.selectedThread,
     serverConfig: props.serverConfig,
     policySettings,
+    sharedSelection: shared?.selection,
     policyThreads,
-    sharedBackendSnapshot,
     onUpdateModelSelection: props.onUpdateModelSelection,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
     onUpdateInteractionMode: props.onUpdateInteractionMode,
@@ -298,10 +292,8 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
       }}
     >
       {selectedModelBlocked && (
-        <Text accessibilityRole="alert" className="mb-2 text-sm text-foreground">
-          {sharedBackendPolicyConflict
-            ? `${sharedBackendPolicyConflict.message} Choose an allowed provider or update Model restrictions.`
-            : "This model is blocked. Choose an allowed model or change Model restrictions."}
+        <Text accessibilityRole="alert" className="mb-2 text-sm">
+          This model is blocked. Choose an allowed model or change Model restrictions.
         </Text>
       )}
       <ModelPolicyModal
@@ -332,13 +324,6 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
           <ComposerConnectionStatusPill
             status={connectionStatus}
             onPress={props.onReconnectEnvironment}
-          />
-        ) : null}
-
-        {sharedBackendQueueBanner ? (
-          <SharedBackendQueueBanner
-            banner={sharedBackendQueueBanner}
-            onCancel={props.onStopThread}
           />
         ) : null}
 
@@ -443,9 +428,11 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
             canPromoteQueued={canPromoteQueued}
             canSend={canSend}
             configurationLabel={configurationLabel}
-            currentModelLabel={currentModelOption?.label ?? effectiveModelSelection.model}
+            currentModelLabel={sharedModelLabel(
+              shared,
+              currentModelOption?.label ?? currentModelSelection.model,
+            )}
             currentModelProviderDriver={currentModelOption?.providerDriver}
-            modelPillBadge={modelPillBadge}
             isPromotingQueuedMessages={props.isPromotingQueuedMessages}
             modelMenuActions={modelMenuActions}
             onModelMenuAction={handleModelMenuAction}

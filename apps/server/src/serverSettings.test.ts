@@ -1332,26 +1332,44 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         assert.strictEqual(legacyLoaded.enableAssistantStreaming, true);
         assert.strictEqual(legacyLoaded.chatMode, "standard");
         assert.strictEqual(legacyLoaded.sharedBackend.maxActiveThreads, 4);
-        assert.strictEqual(legacyLoaded.sharedBackend.contextRotationTokens, 300_000);
-        assert.isNull(legacyLoaded.sharedBackend.defaultInstanceId);
         assert.deepEqual(legacyLoaded.sharedBackend.instances, {});
 
         const agyId = ProviderInstanceId.make("antigravity");
+        const sharedChoice = {
+          instanceId: agyId,
+          model: "example",
+          options: [{ id: "effort", value: "high" }],
+        };
+        yield* fs.writeFileString(
+          settingsPath,
+          `{
+          "chatMode":"shared-backend",
+          "sharedBackend":{
+            "maxActiveThreads":5,
+            "defaultInstanceId":"antigravity",
+            "contextRotationTokens":75000,
+            "instances":{"antigravity":{
+              "modelSelection":{"instanceId":"antigravity","model":"legacy"},
+              "maxActiveThreads":3
+            }}
+          }
+        }`,
+        );
         yield* Effect.gen(function* () {
           const service = yield* ServerSettingsModule.ServerSettingsService;
+          const upgraded = yield* service.getSettings;
+          assert.strictEqual(upgraded.chatMode, "shared-backend");
+          assert.deepEqual(upgraded.sharedBackend, {
+            maxActiveThreads: 5,
+            instances: { [agyId]: { maxActiveThreads: 3 } },
+          });
           yield* service.updateSettings({
             chatMode: "shared-backend",
             sharedBackend: {
               maxActiveThreads: 6,
-              contextRotationTokens: 250_000,
-              defaultInstanceId: agyId,
+              providerSelections: { [ProviderDriverKind.make("antigravity")]: sharedChoice },
               instances: {
                 [agyId]: {
-                  modelSelection: {
-                    instanceId: agyId,
-                    model: "gemini-4-neon",
-                    options: [{ id: "effort", value: "medium" }],
-                  },
                   maxActiveThreads: 8,
                 },
               },
@@ -1365,14 +1383,11 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         }).pipe(Effect.provide(freshSettingsLayer()));
         assert.strictEqual(reloaded.chatMode, "shared-backend");
         assert.strictEqual(reloaded.sharedBackend.maxActiveThreads, 6);
-        assert.strictEqual(reloaded.sharedBackend.contextRotationTokens, 250_000);
-        assert.strictEqual(reloaded.sharedBackend.defaultInstanceId, agyId);
+        assert.deepEqual(
+          reloaded.sharedBackend.providerSelections?.[ProviderDriverKind.make("antigravity")],
+          sharedChoice,
+        );
         assert.deepEqual(reloaded.sharedBackend.instances[agyId], {
-          modelSelection: {
-            instanceId: agyId,
-            model: "gemini-4-neon",
-            options: [{ id: "effort", value: "medium" }],
-          },
           maxActiveThreads: 8,
         });
       }).pipe(

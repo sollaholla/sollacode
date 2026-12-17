@@ -90,8 +90,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       ...(settings.defaultThreadEnvMode !== DEFAULT_UNIFIED_SETTINGS.defaultThreadEnvMode
         ? ["New thread mode"]
         : []),
-      ...(settings.chatMode !== DEFAULT_UNIFIED_SETTINGS.chatMode ? ["Chat Mode"] : []),
-      ...(isSharedBackendDirty ? ["Shared Backend"] : []),
+      ...(settings.chatMode !== DEFAULT_UNIFIED_SETTINGS.chatMode || isSharedBackendDirty
+        ? ["Shared Backend"]
+        : []),
       ...(settings.newWorktreesStartFromOrigin !==
       DEFAULT_UNIFIED_SETTINGS.newWorktreesStartFromOrigin
         ? ["New worktrees start from origin"]
@@ -186,7 +187,12 @@ export function useSettingsRestore(onRestored?: () => void) {
       providerHealthRefreshInterval: DEFAULT_UNIFIED_SETTINGS.providerHealthRefreshInterval,
       defaultThreadEnvMode: DEFAULT_UNIFIED_SETTINGS.defaultThreadEnvMode,
       chatMode: DEFAULT_UNIFIED_SETTINGS.chatMode,
-      sharedBackend: DEFAULT_UNIFIED_SETTINGS.sharedBackend,
+      sharedBackend: {
+        maxActiveThreads: DEFAULT_UNIFIED_SETTINGS.sharedBackend.maxActiveThreads,
+        instances: Object.fromEntries(
+          Object.keys(settings.sharedBackend.instances).map((id) => [id, null]),
+        ),
+      },
       newWorktreesStartFromOrigin: DEFAULT_UNIFIED_SETTINGS.newWorktreesStartFromOrigin,
       addProjectBaseDirectory: DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory,
       backupWorktreesDir: DEFAULT_UNIFIED_SETTINGS.backupWorktreesDir,
@@ -198,7 +204,13 @@ export function useSettingsRestore(onRestored?: () => void) {
       textGenerationModelSelection: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
     });
     onRestored?.();
-  }, [changedSettingLabels, onRestored, setThemeChoice, updateSettings]);
+  }, [
+    changedSettingLabels,
+    onRestored,
+    setThemeChoice,
+    settings.sharedBackend.instances,
+    updateSettings,
+  ]);
 
   return {
     changedSettingLabels,

@@ -1,5 +1,3 @@
-import { coerceSelectionForChatMode } from "@t3tools/client-runtime/state/model-selection";
-import { sharedBackendSettingsForThread } from "@t3tools/client-runtime/state/shared-backend-selectors";
 import { ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import { useCallback, useEffect } from "react";
 
@@ -133,7 +131,7 @@ export function useChatViewProviderAccountActions(
         composerRef.current?.getSendContext().selectedModelSelection ?? activeThread.modelSelection;
       const savedSelection = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)
         ?.modelSelectionByProvider[instanceId];
-      const rawNextModelSelection = selectAppModelWithHighEffort(
+      const nextModelSelection = selectAppModelWithHighEffort(
         currentSelection,
         {
           instanceId,
@@ -146,14 +144,6 @@ export function useChatViewProviderAccountActions(
         },
         providerStatuses,
       );
-      const nextModelSelection = coerceSelectionForChatMode(rawNextModelSelection, {
-        settings: sharedBackendSettingsForThread(
-          settings,
-          activeThread,
-          providerStatuses.find((provider) => provider.instanceId === instanceId),
-        ),
-        providers: providerStatuses,
-      });
       const modelChanged =
         activeThread.modelSelection.instanceId !== nextModelSelection.instanceId ||
         activeThread.modelSelection.model !== nextModelSelection.model;

@@ -22,7 +22,6 @@ import { TraitsPicker } from "../../chat/TraitsPicker";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { Switch } from "../../ui/switch";
 import { SettingResetButton, SettingsRow, SettingsSection } from "../settingsLayout";
-import { SharedBackendModelsSettings } from "./SharedBackendSettingsSection";
 
 const CLAUDE_IDLE_COMPACTION_LABELS: Record<ClaudeIdleCompactionMode, string> = {
   onReturn: "Compact when I return",
@@ -92,7 +91,6 @@ export function GeneralModelsSection() {
 
   return (
     <SettingsSection title="Models">
-      <SharedBackendModelsSettings environmentId={primaryEnvironmentId} />
       <SettingsRow
         title="Utility AI model"
         description="Default model for app-assisted work such as thread titles, task drafting, plan refresh, and source control content. Dedicated voice correction and source control settings can override it."

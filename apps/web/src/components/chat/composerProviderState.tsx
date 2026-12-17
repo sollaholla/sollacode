@@ -15,12 +15,7 @@ import type { ReactNode } from "react";
 
 import type { DraftId } from "../../composerDraftStore";
 import { getProviderModelCapabilities } from "../../providerModels";
-import {
-  shouldRenderTraitsControls,
-  TraitsMenuContent,
-  TraitsPicker,
-  type SharedBackendTraitsScope,
-} from "./TraitsPicker";
+import { shouldRenderTraitsControls, TraitsMenuContent, TraitsPicker } from "./TraitsPicker";
 
 export type ComposerProviderStateInput = {
   provider: ProviderDriverKind;
@@ -53,7 +48,6 @@ type TraitsRenderInput = {
   iconOnly?: boolean;
   prompt: string;
   onPromptChange: (prompt: string) => void;
-  sharedBackendScope?: SharedBackendTraitsScope | undefined;
 };
 
 export function getComposerPromptInjectionState(prompt: string): ComposerPromptInjectionState {
@@ -104,19 +98,11 @@ function renderTraitsControl(
     iconOnly,
     prompt,
     onPromptChange,
-    sharedBackendScope,
   } = input;
   const hasTarget = threadRef !== undefined || draftId !== undefined;
   if (
     !hasTarget ||
-    !shouldRenderTraitsControls({
-      provider,
-      models,
-      model,
-      modelOptions,
-      prompt,
-      allowPromptInjectedEffort: !sharedBackendScope,
-    })
+    !shouldRenderTraitsControls({ provider, models, model, modelOptions, prompt })
   ) {
     return null;
   }
@@ -131,7 +117,6 @@ function renderTraitsControl(
       modelOptions={modelOptions}
       {...(persistSticky !== undefined ? { persistSticky } : {})}
       {...(iconOnly !== undefined ? { iconOnly } : {})}
-      {...(sharedBackendScope ? { sharedBackendScope } : {})}
       prompt={prompt}
       onPromptChange={onPromptChange}
     />

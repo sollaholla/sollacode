@@ -8,7 +8,6 @@ import {
   ApprovalRequestId,
   EnvironmentId,
   MessageId,
-  ProviderDriverKind,
   ProviderInstanceId,
   type ProviderRuntimeEvent,
   ThreadId,
@@ -19,12 +18,6 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { describe, expect } from "vite-plus/test";
 import { it } from "@effect/vitest";
-import {
-  POOL_RULES,
-  POOL_SHELL_INSTRUCTIONS,
-  requestText,
-  runSharedBackendPoolDispatch,
-} from "../testUtils/sharedBackendAdapterHost.ts";
 import { makeMuseAdapter } from "./MuseAdapter.ts";
 
 const threadId = ThreadId.make("muse-test-thread");
@@ -1227,29 +1220,6 @@ describe("MuseAdapter", () => {
       const clientInfo = (calls[0]?.params as { clientInfo?: { name?: string } } | undefined)
         ?.clientInfo;
       expect(clientInfo?.name).toMatch(/^[a-z0-9_]+$/);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-
-  it.live("runs a Shared Backend pool dispatch on the real Muse adapter", () =>
-    Effect.gen(function* () {
-      const f = yield* setup();
-
-      // The dispatch ends on the adapter's own turn.completed.
-      const { result, hostSessionLeftOver } = yield* runSharedBackendPoolDispatch({
-        adapter: f.adapter,
-        instanceId,
-        driverKind: ProviderDriverKind.make("muse"),
-        anchorCwd: f.dir,
-        modelSelection: { instanceId, model: "default" },
-      });
-      expect(result.stopReason).toBe("end_turn");
-      expect(hostSessionLeftOver).toBe(false);
-
-      // Muse gets the rules and the pool's shell client on every turn.
-      const calls = yield* Effect.promise(() => readCalls(f.recordPath));
-      const start = requestText(calls.find((call) => call.method === "turn/start")?.params);
-      expect(start).toContain(POOL_RULES);
-      expect(start).toContain(POOL_SHELL_INSTRUCTIONS);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

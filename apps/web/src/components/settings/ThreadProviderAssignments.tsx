@@ -3,12 +3,6 @@ import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import {
-  isProviderSharedBackendSupported,
-  isSharedBackendChatMode,
-  isSharedBackendPoolThread,
-  resolveSharedBackendModelSelection,
-} from "@t3tools/client-runtime/state/shared-backend-selectors";
 import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
 import { isThreadUsageLocked } from "@t3tools/client-runtime/state/thread-activity";
 import {
@@ -39,13 +33,7 @@ import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import { Link } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/unstable/reactivity";
-import {
-  ArrowDownIcon,
-  ArrowUpDownIcon,
-  ArrowUpIcon,
-  ChevronDownIcon,
-  LayersIcon,
-} from "lucide-react";
+import { ArrowDownIcon, ArrowUpDownIcon, ArrowUpIcon, ChevronDownIcon } from "lucide-react";
 import {
   type ReactNode,
   startTransition,
@@ -67,7 +55,6 @@ import { vmAgentEnvironment } from "../../state/vmAgents";
 import { ExternalProviderIcon } from "../Icons";
 import { resolveSidebarV2Status } from "../Sidebar.logic";
 import { PROVIDER_ICON_BY_PROVIDER } from "../chat/providerIconUtils";
-import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
@@ -331,33 +318,12 @@ export function ThreadProviderAssignments() {
   const providerById = new Map(providers.map((provider) => [provider.instanceId, provider]));
   const readyProviders = providers.filter(assignableProvider);
   const policyByThread = config?.settings.threadModelPolicies;
-  const isSharedBackendMode = isSharedBackendChatMode(config?.settings);
-  const sharedAssignmentOptions = useMemo(
-    () => (config?.settings ? { settings: config.settings, providers } : undefined),
-    [config?.settings, providers],
-  );
   const availableTo = (thread: EnvironmentThreadShell, provider: ServerProvider) =>
     providerAllowedForThread(thread, provider, policyByThread, (id) => rowById.get(id));
 
   function assignmentLabels(row: EnvironmentThreadShell) {
-    const rawSelection = row.modelSelection;
-    const current = providerById.get(rawSelection.instanceId);
-    // Side chats, agents and chats outside the provider's pooled access modes
-    // keep their own model; assignments decide per target provider.
-    const assignmentOptions = sharedAssignmentOptions
-      ? { ...sharedAssignmentOptions, thread: row }
-      : undefined;
-    const sharedLocked = Boolean(
-      isSharedBackendMode &&
-      current &&
-      isProviderSharedBackendSupported(current) &&
-      isSharedBackendPoolThread(row, current),
-    );
-    const selection =
-      sharedLocked && current
-        ? (resolveSharedBackendModelSelection(config?.settings, providers, current.instanceId) ??
-          rawSelection)
-        : rawSelection;
+    const selection = row.modelSelection;
+    const current = providerById.get(selection.instanceId);
     const accounts = providers.filter((provider) => provider.driver === current?.driver);
     const effort = effortForSelection(selection, current);
     const currentEffort = selection.options?.find((option) => option.id === effort?.id)?.value;
@@ -371,8 +337,6 @@ export function ThreadProviderAssignments() {
     const status = isThreadUsageLocked(row) ? "paused" : resolveSidebarV2Status(row);
     return {
       current,
-      sharedLocked,
-      assignmentOptions,
       accounts,
       effort,
       effortValue,
@@ -556,13 +520,7 @@ export function ThreadProviderAssignments() {
     }
   }
 
-  const bulkPlan = buildBulkThreadAssignments(
-    selectedRows,
-    providers,
-    availableTo,
-    bulk,
-    config?.settings ? { settings: config.settings } : undefined,
-  );
+  const bulkPlan = buildBulkThreadAssignments(selectedRows, providers, availableTo, bulk);
   const bulkFields: ReadonlyArray<{
     field: BulkAssignmentField;
     label: string;
@@ -600,19 +558,6 @@ export function ThreadProviderAssignments() {
       <p className="px-1 text-[13px] leading-relaxed text-muted-foreground">
         Choose the provider, account, model, and effort for each chat’s next turn.
       </p>
-      {isSharedBackendMode ? (
-        <div
-          data-shared-backend-assignments-banner="true"
-          className="mt-2 flex items-start gap-2 rounded-lg border border-primary/25 bg-primary/8 px-3 py-2 text-xs text-foreground/90"
-        >
-          <LayersIcon className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
-          <p className="leading-relaxed">
-            <strong>Shared Backend mode is active.</strong> Main chats on supporting providers use
-            one shared pool model and effort configured in Models settings. Side chats, agents, Vibe
-            chats and the Orchestrator keep dedicated sessions and their own model.
-          </p>
-        </div>
-      ) : null}
       <div className="my-3 flex flex-wrap items-center gap-2">
         {configs.size > 1 ? (
           <div className="w-40 min-w-0">
@@ -780,16 +725,8 @@ export function ThreadProviderAssignments() {
           <TableBody>
             {visible.map((row) => {
               const selection = row.modelSelection;
-              const {
-                current,
-                sharedLocked,
-                assignmentOptions,
-                accounts,
-                effort,
-                effortValue,
-                status,
-                labels,
-              } = assignmentLabels(row);
+              const { current, accounts, effort, effortValue, status, labels } =
+                assignmentLabels(row);
               const available = readyProviders
                 .map((provider) => availableTo(row, provider))
                 .filter((provider) => provider.models.length > 0);
@@ -829,7 +766,7 @@ export function ThreadProviderAssignments() {
                       disabled={saving}
                       onValueChange={(value) => {
                         const target = available.find((provider) => provider.driver === value);
-                        if (target) saveRow(assignProvider(selection, target, assignmentOptions));
+                        if (target) saveRow(assignProvider(selection, target));
                       }}
                     >
                       {[
@@ -855,7 +792,7 @@ export function ThreadProviderAssignments() {
                           const target = available.find(
                             (provider) => provider.instanceId === value,
                           );
-                          if (target) saveRow(assignProvider(selection, target, assignmentOptions));
+                          if (target) saveRow(assignProvider(selection, target));
                         }}
                       >
                         {accounts
@@ -880,97 +817,43 @@ export function ThreadProviderAssignments() {
                     </div>
                   </TableCell>
                   <TableCell>
-                    {sharedLocked ? (
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <div
-                              data-shared-backend-locked-model={row.id}
-                              // Focusable so keyboard users can reach the pool-control explanation.
-                              tabIndex={0}
-                              className="flex min-w-0 items-center gap-1.5 text-xs text-foreground/90 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            />
-                          }
-                        >
-                          <span className="min-w-0 truncate font-medium">{labels.model}</span>
-                          <Badge
-                            variant="outline"
-                            className="h-4 shrink-0 border-primary/30 bg-primary/10 px-1.5 py-0 text-[10px] font-medium leading-none text-primary"
-                          >
-                            Shared
-                          </Badge>
-                        </TooltipTrigger>
-                        <ExplainerTooltip
-                          text={`Pool-controlled in Shared Backend mode. Update ${labels.provider}’s shared model in Settings → Providers or the composer model picker.`}
-                        />
-                      </Tooltip>
-                    ) : (
-                      <AssignmentSelect
-                        label={`Model for ${labels.chat}`}
-                        selectedLabel={labels.model}
-                        value={selection.model}
-                        disabled={
-                          saving ||
-                          !current ||
-                          !assignableProvider(current) ||
-                          currentModels.length === 0
-                        }
-                        onValueChange={(value) => {
-                          const model = currentModels.find((item) => item.slug === value);
-                          if (model)
-                            saveRow(
-                              selectModelWithHighEffort(
-                                selection,
-                                { instanceId: selection.instanceId, model: model.slug },
-                                model.capabilities,
-                              ),
-                            );
-                        }}
-                      >
-                        {currentModels.map((model) => (
-                          <SelectItem key={model.slug} value={model.slug}>
-                            {notificationDisplayText(model.name)}
-                          </SelectItem>
-                        ))}
-                      </AssignmentSelect>
-                    )}
+                    <AssignmentSelect
+                      label={`Model for ${labels.chat}`}
+                      selectedLabel={labels.model}
+                      value={selection.model}
+                      disabled={
+                        saving ||
+                        !current ||
+                        !assignableProvider(current) ||
+                        currentModels.length === 0
+                      }
+                      onValueChange={(value) => {
+                        const model = currentModels.find((item) => item.slug === value);
+                        if (model)
+                          saveRow(
+                            selectModelWithHighEffort(
+                              selection,
+                              { instanceId: selection.instanceId, model: model.slug },
+                              model.capabilities,
+                            ),
+                          );
+                      }}
+                    >
+                      {currentModels.map((model) => (
+                        <SelectItem key={model.slug} value={model.slug}>
+                          {notificationDisplayText(model.name)}
+                        </SelectItem>
+                      ))}
+                    </AssignmentSelect>
                   </TableCell>
                   <TableCell>
-                    {sharedLocked ? (
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <div
-                              data-shared-backend-locked-effort={row.id}
-                              // Focusable so keyboard users can reach the pool-control explanation.
-                              tabIndex={0}
-                              className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            />
-                          }
-                        >
-                          <span className="min-w-0 truncate">{effort ? labels.effort : "—"}</span>
-                          {effort ? (
-                            <Badge
-                              variant="outline"
-                              className="h-4 shrink-0 border-border/70 bg-muted/60 px-1 py-0 text-[10px] font-medium leading-none text-muted-foreground"
-                            >
-                              Pool
-                            </Badge>
-                          ) : null}
-                        </TooltipTrigger>
-                        <ExplainerTooltip
-                          text={`Effort is controlled at the Shared Backend pool level for ${labels.provider}.`}
-                        />
-                      </Tooltip>
-                    ) : effort ? (
+                    {effort ? (
                       <AssignmentSelect
                         label={`Effort for ${labels.chat}`}
                         selectedLabel={labels.effort}
                         value={effortValue}
                         disabled={saving}
-                        onValueChange={(value) =>
-                          saveRow(assignEffort(selection, current, value, assignmentOptions))
-                        }
+                        onValueChange={(value) => saveRow(assignEffort(selection, current, value))}
                       >
                         {effort.options.map((option) => (
                           <SelectItem key={option.id} value={option.id}>

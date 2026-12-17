@@ -43,11 +43,6 @@ import * as ThreadHistoryQuery from "./toolkits/history/ThreadHistoryQuery.ts";
 import { ThreadHistoryToolkit } from "./toolkits/history/tools.ts";
 import { ReplyToolkitHandlersLive } from "./toolkits/reply/handlers.ts";
 import { ReplyToolkit } from "./toolkits/reply/tools.ts";
-import { SharedBackendMuxToolkitHandlersLive } from "./toolkits/sharedBackendMux/handlers.ts";
-import {
-  SHARED_BACKEND_MUX_TOOL_NAMES,
-  SharedBackendMuxToolkit,
-} from "./toolkits/sharedBackendMux/tools.ts";
 import { VibeBoardToolkitHandlersLive, VibeToolkitHandlersLive } from "./toolkits/vibe/handlers.ts";
 import { VibeBoardToolkit, VibeToolkit } from "./toolkits/vibe/tools.ts";
 import { JevToolkit } from "./toolkits/jev/tools.ts";
@@ -177,36 +172,6 @@ function removeInvalidStructuredContent(value: unknown): boolean {
   return true;
 }
 
-function filterToolListByPredicate(value: unknown, predicate: (name: string) => boolean): boolean {
-  if (!isRecord(value) || !isRecord(value.result) || !Array.isArray(value.result.tools)) {
-    return false;
-  }
-  const filtered = value.result.tools.filter(
-    (entry) => isRecord(entry) && typeof entry.name === "string" && predicate(entry.name),
-  );
-  if (filtered.length === value.result.tools.length) return false;
-  value.result.tools = filtered;
-  return true;
-}
-
-function findDisallowedToolCallFrame(
-  payload: unknown,
-  isPoolCredential: boolean,
-): { readonly id: string | number | null; readonly toolName: string } | undefined {
-  const frames = Array.isArray(payload) ? payload : [payload];
-  for (const frame of frames) {
-    if (!isRecord(frame) || frame.method !== "tools/call") continue;
-    const params = isRecord(frame.params) ? frame.params : undefined;
-    const toolName = typeof params?.name === "string" ? params.name : undefined;
-    if (!toolName) continue;
-    const isMuxTool = SHARED_BACKEND_MUX_TOOL_NAMES.has(toolName);
-    if ((isPoolCredential && !isMuxTool) || (!isPoolCredential && isMuxTool)) {
-      const id = typeof frame.id === "string" || typeof frame.id === "number" ? frame.id : null;
-      return { id, toolName };
-    }
-  }
-  return undefined;
-}
 function normalizeMcpJsonResponse(
   response: HttpServerResponse.HttpServerResponse,
   invocation: McpInvocationContext.McpInvocationScope | undefined,
@@ -224,21 +189,10 @@ function normalizeMcpJsonResponse(
     const payload = JSON.parse(new TextDecoder().decode(response.body.body)) as unknown;
     const instructions =
       invocation === undefined ? undefined : mcpServerInstructionsForScope(invocation);
-    const isPoolCredential =
-      invocation !== undefined && invocation.capabilities.has("shared-backend-mux");
     const applyEntryNormalization = (entry: unknown): boolean => {
       let entryChanged = false;
       if (instructions !== undefined) {
         entryChanged = injectInitializeInstructions(entry, instructions) || entryChanged;
-      }
-      if (isPoolCredential) {
-        entryChanged =
-          filterToolListByPredicate(entry, (name) => SHARED_BACKEND_MUX_TOOL_NAMES.has(name)) ||
-          entryChanged;
-      } else if (invocation !== undefined) {
-        entryChanged =
-          filterToolListByPredicate(entry, (name) => !SHARED_BACKEND_MUX_TOOL_NAMES.has(name)) ||
-          entryChanged;
       }
       entryChanged = removeInvalidStructuredContent(entry) || entryChanged;
       return entryChanged;
@@ -327,30 +281,6 @@ const makeMcpAuthMiddleware = McpSessionRegistry.McpSessionRegistry.pipe(
             const parsedResult = yield* decodeMcpJsonBody(trimmedBody).pipe(Effect.result);
             if (parsedResult._tag === "Failure") {
               return mcpMalformedJsonResponse;
-            }
-            const parsedPayload = parsedResult.success;
-            const isPoolCredential = invocation.capabilities.has("shared-backend-mux");
-            const disallowed = findDisallowedToolCallFrame(parsedPayload, isPoolCredential);
-            if (disallowed !== undefined) {
-              yield* Effect.logWarning(
-                "rejected MCP tool call outside credential capability boundary",
-                {
-                  toolName: disallowed.toolName,
-                  isPoolCredential,
-                  threadId: invocation.threadId,
-                  providerSessionId: invocation.providerSessionId,
-                },
-              );
-              return HttpServerResponse.jsonUnsafe({
-                jsonrpc: "2.0",
-                id: disallowed.id,
-                error: {
-                  code: -32601,
-                  message: isPoolCredential
-                    ? `Tool '${disallowed.toolName}' is not permitted for a shared-backend pool credential.`
-                    : `Tool '${disallowed.toolName}' requires a shared-backend pool credential.`,
-                },
-              });
             }
           }
         }
@@ -596,10 +526,6 @@ export const VibeBoardToolkitRegistrationLive = McpServer.toolkit(VibeBoardToolk
   Layer.provide(VibeBoardToolkitHandlersLive),
 );
 
-export const SharedBackendMuxToolkitRegistrationLive = McpServer.toolkit(
-  SharedBackendMuxToolkit,
-).pipe(Layer.provide(SharedBackendMuxToolkitHandlersLive));
-
 export const McpTransportLive = McpServer.layerHttp({
   name: "Solla Code",
   version: packageJson.version,
@@ -629,5 +555,4 @@ export const layer = Layer.mergeAll(
   ThreadArtifactToolkitRegistrationLive,
   VibeToolkitRegistrationLive,
   VibeBoardToolkitRegistrationLive,
-  SharedBackendMuxToolkitRegistrationLive,
 ).pipe(Layer.provideMerge(McpTransportLive));

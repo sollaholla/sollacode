@@ -73,8 +73,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.threadArtifactsSubscribe
   | typeof WS_METHODS.vibeOverviewSubscribe
   | typeof WS_METHODS.vibeBoardSubscribe
-  | typeof WS_METHODS.vibeReleaseHistorySubscribe
-  | typeof WS_METHODS.sharedBackendSubscribe;
+  | typeof WS_METHODS.vibeReleaseHistorySubscribe;
 
 export type EnvironmentStreamCommandRpcTag = typeof WS_METHODS.gitRunStackedAction;
 

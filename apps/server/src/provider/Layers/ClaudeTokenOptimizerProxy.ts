@@ -517,7 +517,89 @@ function optimizerResult(input: {
   };
 }
 
+type ClaudeRequestHandler = (
+  req: NodeHttp.IncomingMessage,
+  res: NodeHttp.ServerResponse,
+  path: string,
+) => Promise<void>;
+
+/**
+ * One listener per adapter. The opaque route selects a session before reading
+ * the body. No prompt, tool, retry or optimizer state lives on the listener.
+ */
+export function makeClaudeTransport() {
+  const routes = new Map<string, ClaudeRequestHandler>();
+  let listening: Promise<{ server: NodeHttp.Server; origin: string }> | undefined;
+
+  function listen() {
+    const server = NodeHttp.createServer((req, res) => {
+      const url = req.url ?? "";
+      const match = /^\/s\/([0-9a-f]{32})(?=[/?]|$)/u.exec(url);
+      const handler = match?.[1] && routes.get(match[1]);
+      if (!match || !handler) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: { type: "forbidden", message: "Unauthorized local Claude proxy request." },
+          }),
+        );
+        req.resume();
+        return;
+      }
+      const path = url.slice(match[0].length);
+      void handler(req, res, path.startsWith("/") ? path : `/${path}`).catch(() => res.destroy());
+    });
+    return new Promise<{ server: NodeHttp.Server; origin: string }>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject);
+        const address = server.address();
+        if (!address || typeof address === "string") {
+          server.close();
+          reject(new Error("Claude transport did not bind to a TCP port."));
+          return;
+        }
+        server.unref();
+        resolve({ server, origin: `http://127.0.0.1:${address.port}` });
+      });
+    });
+  }
+
+  return async (handle: ClaudeRequestHandler): Promise<ClaudeTokenOptimizerProxy> => {
+    const key = NodeCrypto.randomBytes(16).toString("hex");
+    const requests = new Set<NodeHttp.ServerResponse>();
+    routes.set(key, async (req, res, path) => {
+      requests.add(res);
+      try {
+        await handle(req, res, path);
+      } finally {
+        requests.delete(res);
+      }
+    });
+    const start = (listening ??= listen());
+    const { server, origin } = await start.catch((error: unknown) => {
+      routes.delete(key);
+      if (listening === start) listening = undefined;
+      throw error;
+    });
+    return {
+      baseUrl: `${origin}/s/${key}`,
+      close: async () => {
+        if (!routes.delete(key)) return;
+        for (const response of requests) response.destroy();
+        if (routes.size > 0) return;
+        listening = undefined;
+        await new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+          server.closeAllConnections();
+        });
+      },
+    };
+  };
+}
+
 export async function startClaudeTokenOptimizerProxy(input: {
+  readonly transport?: ReturnType<typeof makeClaudeTransport> | undefined;
   readonly threadId: ThreadId;
   readonly attachmentsDir: string;
   readonly upstream?: string | undefined;
@@ -533,7 +615,6 @@ export async function startClaudeTokenOptimizerProxy(input: {
   readonly upstreamHeadersTimeoutMs?: number | undefined;
   readonly maxRequestBodyBytes?: number | undefined;
 }): Promise<ClaudeTokenOptimizerProxy> {
-  const releaseFableRenderProfile = acquireFableRenderProfile();
   const maxRequestBodyBytes = input.maxRequestBodyBytes ?? MAX_CLAUDE_PROXY_REQUEST_BYTES;
   const reportedRequests = new Set<string>();
   const upstream = normalizeUpstream(input.upstream);
@@ -594,54 +675,11 @@ export async function startClaudeTokenOptimizerProxy(input: {
     },
   });
 
-  const proxySecret = NodeCrypto.randomBytes(16).toString("hex");
-  const expectedSecretBytes = Buffer.from(proxySecret, "utf8");
-  const secretPathPrefix = `/s/${proxySecret}`;
-
-  const stripAuthorizedPrefix = (rawUrl: string | undefined): string | null => {
-    const candidate = rawUrl ?? "/";
-    if (!candidate.startsWith("/s/")) return null;
-    const tokenStart = 3;
-    const slashIndex = candidate.indexOf("/", tokenStart);
-    const queryIndex = candidate.indexOf("?", tokenStart);
-    const tokenEnd =
-      slashIndex >= 0 && queryIndex >= 0
-        ? Math.min(slashIndex, queryIndex)
-        : slashIndex >= 0
-          ? slashIndex
-          : queryIndex >= 0
-            ? queryIndex
-            : candidate.length;
-    const providedBytes = Buffer.from(candidate.slice(tokenStart, tokenEnd), "utf8");
-    if (
-      providedBytes.length !== expectedSecretBytes.length ||
-      !NodeCrypto.timingSafeEqual(providedBytes, expectedSecretBytes)
-    ) {
-      return null;
-    }
-    const remainder = candidate.slice(tokenEnd);
-    if (remainder.length === 0) return "/";
-    return remainder.startsWith("?") ? `/${remainder}` : remainder;
-  };
-
-  const server = NodeHttp.createServer((req, res) => {
-    void (async () => {
+  const transport = input.transport ?? makeClaudeTransport();
+  const releaseFableRenderProfile = acquireFableRenderProfile();
+  try {
+    const channel = await transport(async (req, res, forwardedPath) => {
       try {
-        const forwardedPath = stripAuthorizedPrefix(req.url);
-        if (forwardedPath === null) {
-          res.statusCode = 403;
-          res.setHeader("content-type", "application/json");
-          res.end(
-            JSON.stringify({
-              error: {
-                type: "forbidden",
-                message: "Unauthorized local Claude proxy request.",
-              },
-            }),
-          );
-          req.resume();
-          return;
-        }
         const controller = new AbortController();
         req.once("aborted", () => controller.abort());
         res.once("close", () => {
@@ -743,39 +781,13 @@ export async function startClaudeTokenOptimizerProxy(input: {
           );
         }
       }
-    })();
-  });
-
-  try {
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => {
-        server.off("error", reject);
-        resolve();
-      });
     });
+    return {
+      baseUrl: channel.baseUrl,
+      close: () => channel.close().finally(releaseFableRenderProfile),
+    };
   } catch (error) {
     releaseFableRenderProfile();
     throw error;
   }
-  server.unref();
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    server.close();
-    releaseFableRenderProfile();
-    throw new Error("Token Optimizer proxy did not bind to a TCP port.");
-  }
-
-  return {
-    baseUrl: `http://127.0.0.1:${address.port}${secretPathPrefix}`,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((error) => {
-          releaseFableRenderProfile();
-          if (error) reject(error);
-          else resolve();
-        });
-        server.closeAllConnections?.();
-      }),
-  };
 }

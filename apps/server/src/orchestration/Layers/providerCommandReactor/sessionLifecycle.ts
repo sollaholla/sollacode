@@ -212,6 +212,7 @@ export function makeSessionLifecycle(
     createdAt: string,
     options?: {
       readonly modelSelection?: ModelSelection;
+      readonly assigned?: ModelSelection;
       readonly pendingTurnStart?: boolean;
       readonly recoverResumeTimeout?: boolean;
     },
@@ -326,9 +327,10 @@ export function makeSessionLifecycle(
           sessionModelSwitchMode === "unsupported") ||
         (getProviderOrchestrationCapabilities(preferredProvider)
           .restartsSessionOnModelSelectionChange &&
-          // A pooled thread has no session of its own to restart.
-          !(yield* base.isSharedBackendThread(threadId)) &&
-          !Equal.equals(providerSessionModelSelections.get(threadId), requestedModelSelection)));
+          !Equal.equals(
+            providerSessionModelSelections.get(threadId)?.selection,
+            requestedModelSelection,
+          )));
     const switchingProviderDuringActiveTurn =
       activeThreadSession !== null &&
       restartsSessionForModel &&
@@ -451,7 +453,10 @@ export function makeSessionLifecycle(
             detail: `Provider session '${session.threadId}' started without a provider instance id.`,
           });
         }
-        providerSessionModelSelections.set(threadId, desiredModelSelection);
+        providerSessionModelSelections.set(threadId, {
+          selection: desiredModelSelection,
+          assigned: options?.assigned ?? desiredModelSelection,
+        });
         yield* setThreadSession({
           threadId,
           session: {
@@ -494,13 +499,12 @@ export function makeSessionLifecycle(
         requestedModelSelection !== undefined &&
         activeSession?.providerInstanceId !== requestedModelSelection.instanceId;
       const shouldRestartForModelChange = modelChanged && sessionModelSwitch === "unsupported";
-      const previousModelSelection = providerSessionModelSelections.get(threadId);
+      const previousModelSelection = providerSessionModelSelections.get(threadId)?.selection;
       const shouldRestartForModelSelectionChange =
         getProviderOrchestrationCapabilities(preferredProvider)
           .restartsSessionOnModelSelectionChange &&
         requestedModelSelection !== undefined &&
-        !Equal.equals(previousModelSelection, requestedModelSelection) &&
-        !(yield* base.isSharedBackendThread(threadId));
+        !Equal.equals(previousModelSelection, requestedModelSelection);
 
       if (
         !runtimeModeChanged &&

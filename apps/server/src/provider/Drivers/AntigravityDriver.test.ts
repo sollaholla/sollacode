@@ -210,7 +210,6 @@ else {
       expect(snapshot.models).toHaveLength(1);
       expect(snapshot.models[0]?.slug).toBe("gemini-flash");
       expect(snapshot.runtimeCapabilities?.textGeneration).toBe(true);
-      expect(snapshot.runtimeCapabilities?.sharedBackend).toBe(true);
       expect(instance.adapter.capabilities.textGeneration).toBe(true);
       expect(instance.accountAuth).toHaveProperty("switchAccount");
     }).pipe(Effect.provide(NodeServices.layer)),

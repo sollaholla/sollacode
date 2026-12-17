@@ -28,6 +28,8 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 
+import { ServerSettingsService } from "../../../serverSettings.ts";
+import { makeClaudeTransport } from "../ClaudeTokenOptimizerProxy.ts";
 import { ServerConfig } from "../../../config.ts";
 import { ownsProcessSession } from "../../../vibe/processHost.ts";
 import { spawnClaudeProcessGroup } from "../../claudeProcessGroup.ts";
@@ -72,6 +74,14 @@ export const makeClaudeAdapterRuntime = Effect.fnUntraced(function* (
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const serverConfig = yield* ServerConfig;
+  const settings = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
+  const transport = makeClaudeTransport();
+  const sessionTransport = settings
+    ? settings.getSettings.pipe(
+        Effect.map((value) => (value.chatMode === "shared-backend" ? transport : undefined)),
+        Effect.orElseSucceed(() => undefined),
+      )
+    : Effect.succeed(undefined);
   const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
   const sollaSkillsStore = Option.getOrUndefined(yield* Effect.serviceOption(SollaSkillsStore));
   const loggedUnknownSdkMessageKinds = new Set<string>();
@@ -296,6 +306,7 @@ export const makeClaudeAdapterRuntime = Effect.fnUntraced(function* (
     modelCapabilities,
     fileSystem,
     serverConfig,
+    sessionTransport,
     projectCheckStore,
     sollaSkillsStore,
     claudeEnvironment,

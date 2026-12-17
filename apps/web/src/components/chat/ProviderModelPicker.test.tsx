@@ -34,6 +34,31 @@ const provider: ServerProvider = {
 };
 
 describe("ProviderModelPicker", () => {
+  it("shows the next shared choice and restores the chat label when sharing is off", () => {
+    const render = (shared: boolean) =>
+      renderToStaticMarkup(
+        <ProviderModelPicker
+          activeInstanceId={instanceId}
+          model={model.slug}
+          sharedDisplay={
+            shared
+              ? {
+                  label: "Shared · Opus 5 · High · Studio",
+                  selection: { instanceId, model: model.slug },
+                }
+              : undefined
+          }
+          lockedProvider={null}
+          instanceEntries={deriveProviderInstanceEntries([provider])}
+          modelOptionsByInstance={new Map([[instanceId, [model]]])}
+          onInstanceModelChange={() => undefined}
+        />,
+      );
+    expect(render(true)).toContain("Shared · Opus 5 · High · Studio");
+    expect(render(false)).not.toContain("Shared ·");
+    expect(render(false)).toContain("Opus 5");
+  });
+
   it("renders an intentional, accessible provider icon in icon-only mode", () => {
     const markup = renderToStaticMarkup(
       <ProviderModelPicker

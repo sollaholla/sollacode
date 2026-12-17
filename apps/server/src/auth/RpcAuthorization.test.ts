@@ -46,30 +46,6 @@ describe("RPC authorization scopes", () => {
     );
   });
 
-  it("authorizes shared backend status reads and pool/concurrency mutations deliberately", () => {
-    expect(requiredScopeForRpcMethod(WS_METHODS.sharedBackendGetStatus)).toBe(
-      AuthOrchestrationReadScope,
-    );
-    expect(requiredScopeForRpcMethod(WS_METHODS.sharedBackendSubscribe)).toBe(
-      AuthOrchestrationReadScope,
-    );
-    expect(requiredScopeForRpcMethod(WS_METHODS.sharedBackendSetConcurrency)).toBe(
-      AuthOrchestrationOperateScope,
-    );
-    expect(requiredScopeForRpcMethod(WS_METHODS.sharedBackendRotatePool)).toBe(
-      AuthOrchestrationOperateScope,
-    );
-    expect(requiredScopeForRpcMethod(WS_METHODS.sharedBackendStopPool)).toBe(
-      AuthOrchestrationOperateScope,
-    );
-    expect(
-      serverSettingsPatchRequiresTerminalScope({
-        chatMode: "shared-backend",
-        sharedBackend: { maxActiveThreads: 8 },
-      }),
-    ).toBe(false);
-  });
-
   it("allows read-only viewers while requiring operation scope for video publishers", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.previewMediaWatch)).toBe(
       AuthOrchestrationReadScope,

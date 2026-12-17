@@ -1,5 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
-import { isSharedBackendChatMode } from "@t3tools/client-runtime/state/shared-backend-selectors";
 import { isQuickChatProjectId } from "@t3tools/shared/orchestratorIds";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -68,9 +66,6 @@ import {
 } from "../../state/entities";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useThreadSearch } from "../../state/queries";
-import { serverEnvironment } from "../../state/server";
-import { useSharedBackendCommands, useSharedBackendSnapshot } from "../../state/sharedBackend";
-import { buildSharedBackendPaletteItems } from "./sharedBackendPaletteItems";
 import { COLOR_THEMES, THEME_CHOICE_GROUPS, themeChoiceLabel } from "../../theme/colorThemes";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../../uiStateStore";
@@ -137,22 +132,6 @@ export interface UseCommandPaletteItemsResult {
   readonly isThreadSearchPending: boolean;
 }
 
-/** Toasts a Shared Backend palette command's outcome; `null` means no environment was targeted. */
-function toastSharedBackendResult(
-  result: { readonly _tag: string } | null,
-  successTitle: string,
-  failureTitle: string,
-): void {
-  if (result === null) return;
-  toastManager.add(
-    stackedThreadToast(
-      result._tag === "Success"
-        ? { type: "info", title: successTitle }
-        : { type: "error", title: failureTitle },
-    ),
-  );
-}
-
 export function useCommandPaletteItems({
   onRenameAgent,
   openOverlayMode,
@@ -183,20 +162,6 @@ export function useCommandPaletteItems({
   const projectOrder = useUiStateStore((store) => store.projectOrder);
   const { settleThread, snoozeThread, unarchiveThread, unsettleThread, unsnoozeThread } =
     useThreadActions();
-
-  const sharedBackendTargetEnvironmentId =
-    activeThread?.environmentId ?? activeDraftThread?.environmentId ?? primaryEnvironmentId;
-  const sharedBackendTargetConfig = useAtomValue(
-    serverEnvironment.configValueAtom(sharedBackendTargetEnvironmentId),
-  );
-  const sharedBackendTargetIsSharedMode = isSharedBackendChatMode(
-    sharedBackendTargetConfig?.settings,
-  );
-  const sharedBackendSnapshot = useSharedBackendSnapshot(
-    sharedBackendTargetEnvironmentId,
-    sharedBackendTargetIsSharedMode,
-  );
-  const sharedBackendCommands = useSharedBackendCommands(sharedBackendTargetEnvironmentId);
 
   const quickChatProject = useMemo(() => {
     const candidates = allProjects.filter((project) => isQuickChatProjectId(project.id));
@@ -584,57 +549,10 @@ export function useCommandPaletteItems({
     [messagesHost, navigate, threadSearchQuery],
   );
 
-  const sharedBackendPaletteItems = useMemo(
-    () =>
-      sharedBackendTargetEnvironmentId === null
-        ? []
-        : buildSharedBackendPaletteItems({
-            settings: sharedBackendTargetConfig?.settings,
-            snapshot: sharedBackendSnapshot,
-            environmentLabel:
-              primaryEnvironmentId !== null &&
-              sharedBackendTargetEnvironmentId !== primaryEnvironmentId
-                ? (environmentLabelById.get(sharedBackendTargetEnvironmentId) ?? null)
-                : null,
-            onSetChatMode: async (mode) => {
-              toastSharedBackendResult(
-                await sharedBackendCommands.setChatMode(mode),
-                mode === "shared-backend"
-                  ? "Switched to Shared Backend Mode"
-                  : "Switched to Standard Chat Mode",
-                "Couldn't switch Chat Mode",
-              );
-            },
-            onSetConcurrency: async (maxActiveThreads) => {
-              toastSharedBackendResult(
-                await sharedBackendCommands.setConcurrency({ maxActiveThreads }),
-                `Shared Backend concurrency set to ${maxActiveThreads}`,
-                "Couldn't change Shared Backend concurrency",
-              );
-            },
-            onRotatePools: async () => {
-              toastSharedBackendResult(
-                await sharedBackendCommands.rotatePool({}),
-                "Rotating active Shared Backend pools",
-                "Couldn't rotate Shared Backend pools",
-              );
-            },
-          }),
-    [
-      environmentLabelById,
-      primaryEnvironmentId,
-      sharedBackendCommands,
-      sharedBackendSnapshot,
-      sharedBackendTargetConfig?.settings,
-      sharedBackendTargetEnvironmentId,
-    ],
-  );
-
   // A live call's "End call" leads, ahead of everything else.
   const actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [
     ...agentCallItems,
     ...agentRenameItems,
-    ...sharedBackendPaletteItems,
   ];
 
   if (projects.length > 0 || quickChatProject !== null) {

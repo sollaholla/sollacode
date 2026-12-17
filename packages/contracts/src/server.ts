@@ -21,7 +21,6 @@ import {
 } from "./keybindings.ts";
 import { EditorId } from "./editor.ts";
 import { ModelCapabilities } from "./model.ts";
-import { RuntimeMode } from "./orchestration/model.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { ServerSettings } from "./settings.ts";
 
@@ -217,35 +216,13 @@ export const ServerProviderUpdateState = Schema.Struct({
 });
 export type ServerProviderUpdateState = typeof ServerProviderUpdateState.Type;
 
-export const SharedBackendUnsupportedReason = Schema.Literals(["extension-provider"]);
-export type SharedBackendUnsupportedReason = typeof SharedBackendUnsupportedReason.Type;
-
-/** Runtime features negotiated from a provider driver or external provider bridge descriptor. */
+/** Runtime features negotiated from an external provider bridge descriptor. */
 export const ServerProviderRuntimeCapabilities = Schema.Struct({
   taskStop: Schema.Boolean,
   textGeneration: Schema.Boolean,
   threadRollback: Schema.Boolean,
   threadFork: Schema.Boolean,
   modelSwitchRequiresNewThread: Schema.Boolean,
-  /**
-   * Whether this provider instance supports Solla Code's app-wide Shared Backend
-   * Chat Mode (multiplexing multiple threads onto a shared warm provider session).
-   * Absent on older servers and interpreted as `false`.
-   */
-  sharedBackend: Schema.optionalKey(Schema.Boolean),
-  /**
-   * Why this provider runs dedicated per-chat sessions even in Shared Backend
-   * mode. Only set when `sharedBackend` is false.
-   * - `extension-provider`: an external MCP provider bridge owns its sessions,
-   *   so Solla cannot host one shared session for it.
-   */
-  sharedBackendUnsupportedReason: Schema.optionalKey(SharedBackendUnsupportedReason),
-  /**
-   * Access modes whose chats this provider's Shared Backend pool runs. Chats in
-   * any other mode keep dedicated sessions (and their own model). Absent on
-   * older servers, which pooled `full-access` and `auto` chats.
-   */
-  sharedBackendRuntimeModes: Schema.optionalKey(Schema.Array(RuntimeMode)),
 });
 export type ServerProviderRuntimeCapabilities = typeof ServerProviderRuntimeCapabilities.Type;
 

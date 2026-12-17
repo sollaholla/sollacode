@@ -16,7 +16,6 @@ import { OfflineOutboxChip } from "../../chat/OfflineOutbox";
 import { PreviewHandBackBar } from "../../chat/PreviewHandBackBar";
 import { ProjectFolderMissingBanner } from "../../chat/ProjectFolderMissingBanner";
 import { ProviderUsageBar, providerUsageDetailsSide } from "../../chat/ProviderUsageBar";
-import { SharedBackendQueueChip } from "../../chat/SharedBackendQueueChip";
 import { ShipItCtaBar } from "../../chat/ShipItCtaBar";
 import { ShipItRocketOverlay } from "../../chat/ShipItRocketOverlay";
 import { SideChatSessionIcon } from "../../chat/SideChatSessionIcon";
@@ -152,7 +151,6 @@ export function ChatViewComposerSection({
     isPreparingWorktree,
     isSendBusy,
     isWorking,
-    threadSharedBackendState,
     visiblePushToTalkStatus,
     visiblePushToTalkLabel,
     pushToTalkEnabledRef,
@@ -329,20 +327,12 @@ export function ChatViewComposerSection({
           }
           actions={
             (connectionChipShown && activeEnvironmentUnavailableState) ||
-            threadSharedBackendState?.phase === "queued" ||
             activeSideChatActivity ||
             activeTerminalActivity ||
             queuedMessagesChip ||
             providerTasksChip ||
             outboxChipPhase !== "hidden" ? (
               <>
-                {threadSharedBackendState?.phase === "queued" ? (
-                  <SharedBackendQueueChip
-                    state={threadSharedBackendState}
-                    onCancel={() => void onInterrupt()}
-                    isCancelling={isInterrupting}
-                  />
-                ) : null}
                 {connectionChipShown && activeEnvironmentUnavailableState ? (
                   <ComposerConnectionChip
                     title={`${activeEnvironmentUnavailableState.label}: ${connectionStatusTitle(activeEnvironmentUnavailableState.connection)}`}

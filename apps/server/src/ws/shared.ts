@@ -87,7 +87,6 @@ export const previewRpcGroup = rpcGroupFor(
   "hostApproval",
 );
 export const orchestrationRpcGroup = rpcGroupFor("orchestration");
-export const sharedBackendRpcGroup = rpcGroupFor("sharedBackend");
 export const vibeRpcGroup = rpcGroupFor("vibe");
 export const workspaceRpcGroup = rpcGroupFor(
   "projects",
@@ -106,7 +105,6 @@ export const serverRpcGroup = WsRpcGroup.omit(
   ...Array.from(agentRpcGroup.requests.values(), (rpc) => rpc._tag),
   ...Array.from(previewRpcGroup.requests.values(), (rpc) => rpc._tag),
   ...Array.from(orchestrationRpcGroup.requests.values(), (rpc) => rpc._tag),
-  ...Array.from(sharedBackendRpcGroup.requests.values(), (rpc) => rpc._tag),
   ...Array.from(vibeRpcGroup.requests.values(), (rpc) => rpc._tag),
   ...Array.from(workspaceRpcGroup.requests.values(), (rpc) => rpc._tag),
 );
@@ -114,7 +112,6 @@ export const serverRpcGroup = WsRpcGroup.omit(
 export type AgentWsHandlers = WsHandlerSet<RpcGroup.Rpcs<typeof agentRpcGroup>>;
 export type PreviewWsHandlers = WsHandlerSet<RpcGroup.Rpcs<typeof previewRpcGroup>>;
 export type OrchestrationWsHandlers = WsHandlerSet<RpcGroup.Rpcs<typeof orchestrationRpcGroup>>;
-export type SharedBackendWsHandlers = WsHandlerSet<RpcGroup.Rpcs<typeof sharedBackendRpcGroup>>;
 export type VibeWsHandlers = WsHandlerSet<RpcGroup.Rpcs<typeof vibeRpcGroup>>;
 export type WorkspaceWsHandlers = WsHandlerSet<RpcGroup.Rpcs<typeof workspaceRpcGroup>>;
 export type ServerWsHandlers = WsHandlerSet<RpcGroup.Rpcs<typeof serverRpcGroup>>;
