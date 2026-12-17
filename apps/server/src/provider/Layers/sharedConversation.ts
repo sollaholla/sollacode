@@ -64,6 +64,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     {
       last: number;
       hints: number;
+      probeAt?: number;
+      statusOnly?: boolean;
       lastUpdate?: string;
       continuations?: number;
       progressed?: boolean;
@@ -183,13 +185,19 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     threadId: ThreadId,
     turnId: TurnId,
     state: "working" | "waiting" | "checking",
+    substantive = false,
   ) {
     const previous = reports.get(threadId);
     if (!previous) return;
     if (state !== "checking") {
       // A reply to our silence probe is stronger than an unsolicited status loop.
       // Credit only this request and only after a substantive update.
-      if (previous.state === "checking" && previous.lastUpdate) previous.answeredCheck = true;
+      if (previous.probeAt !== undefined) {
+        if (previous.lastUpdate) previous.answeredCheck = true;
+        previous.statusOnly = true;
+        delete previous.probeAt;
+      }
+      if (substantive) previous.statusOnly = false;
       previous.last = yield* Clock.currentTimeMillis;
       previous.hints = 0;
     }
@@ -229,7 +237,18 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         );
         continue;
       }
-      if (elapsed < 90_000 || info.hints >= 2 || (info.hints && elapsed < 300_000)) continue;
+      // Give the provider one polling interval to answer before changing the visible state.
+      if (
+        info.probeAt !== undefined &&
+        time - info.probeAt >= 30_000 &&
+        info.state !== "checking"
+      ) {
+        yield* report(chatId, requestId, "checking");
+      }
+      const firstCheck = info.statusOnly ? 300_000 : 90_000;
+      // Keep the original 210-second gap between the first and last attempts.
+      const nextCheck = firstCheck + info.hints * 210_000;
+      if (elapsed < nextCheck || info.hints >= 2) continue;
       info.hints++;
       silent.push({ chatId, requestId });
     }
@@ -252,8 +271,13 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           }),
         })
         .pipe(Effect.isSuccess);
-      if (accepted)
-        for (const { chatId, requestId } of silent) yield* report(chatId, requestId, "checking");
+      if (accepted) {
+        for (const { chatId } of silent) {
+          const info = reports.get(chatId);
+          if (!info) continue;
+          info.probeAt ??= time;
+        }
+      }
     }
   });
   yield* Effect.gen(function* () {
@@ -317,7 +341,12 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         info.progressed = true;
       }
       if (frame.type !== "final")
-        yield* report(threadId, turnId, frame.type === "waiting" ? "waiting" : "working");
+        yield* report(
+          threadId,
+          turnId,
+          frame.type === "waiting" ? "waiting" : "working",
+          frame.type === "update" && !!frame.text,
+        );
       if (!frame.text) continue;
       const ts = yield* now;
       const itemId = RuntimeItemId.make(NodeCrypto.randomUUID());

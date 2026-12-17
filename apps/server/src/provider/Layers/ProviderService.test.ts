@@ -837,6 +837,42 @@ it.effect("keeps a missing final visible when the same submission update repeats
     assert.equal((yield* next("turn.completed")).threadId, b);
   }),
 );
+it.effect("keeps answered checks quiet and spaces status-only reminders five minutes apart", () =>
+  Effect.gen(function* () {
+    const { fake, a, b, start, send, delta, next, reply } = yield* sharedFixture();
+    yield* start(a);
+    yield* start(b);
+    const first = yield* send(a);
+    const second = yield* send(b);
+    delta(
+      reply(a, first.turnId, "update", "Building") + reply(b, second.turnId, "update", "Testing"),
+    );
+    yield* next("content.delta");
+    yield* next("content.delta");
+    const initial = fake.sendTurn.mock.calls.length;
+    yield* TestClock.adjust("90 seconds");
+    assert.equal(fake.sendTurn.mock.calls.length, initial + 1);
+    delta(reply(a, first.turnId, "working") + reply(b, second.turnId, "waiting"));
+    const waiting = yield* next("session.state.changed");
+    assert.equal(waiting.threadId, b);
+    assert.deepInclude(waiting.payload, { sharedState: "waiting" });
+    yield* TestClock.adjust("270 seconds");
+    assert.equal(fake.sendTurn.mock.calls.length, initial + 1);
+    yield* TestClock.adjust("30 seconds");
+    assert.equal(fake.sendTurn.mock.calls.length, initial + 2);
+    delta(reply(a, first.turnId, "update", "Built") + reply(b, second.turnId, "final", "Done"));
+    yield* next("turn.completed");
+    yield* TestClock.adjust("90 seconds");
+    assert.deepEqual(readSharedInput(fake.sendTurn.mock.calls.at(-1)![0].input!).pending, [
+      { chatId: a, requestId: first.turnId },
+    ]);
+    yield* TestClock.adjust("30 seconds");
+    assert.deepInclude((yield* next("session.state.changed")).payload, { sharedState: "checking" });
+    yield* TestClock.adjust("480 seconds");
+    assert.deepInclude((yield* next("turn.completed")).payload, { state: "failed" });
+    assert.equal(fake.sendTurn.mock.calls.length, initial + 4);
+  }),
+);
 it.effect("reminds only silent chats, cancels one request and restores saved access", () =>
   Effect.gen(function* () {
     const { fake, adapter, next, a, b, start, send, delta, reply, standard } =
@@ -848,7 +884,7 @@ it.effect("reminds only silent chats, cancels one request and restores saved acc
     yield* TestClock.adjust("60 seconds");
     delta(reply(b, second.turnId, "waiting"));
     assert.equal((yield* next("session.state.changed")).threadId, b);
-    yield* TestClock.adjust("30 seconds");
+    yield* TestClock.adjust("60 seconds");
     assert.equal((yield* next("session.state.changed")).threadId, a);
     assert.deepEqual(
       readReminder(fake.sendTurn.mock.calls.at(-1)![0].input!).pending.map(
@@ -968,7 +1004,7 @@ it.effect("keeps separately checked long-running shared requests alive at a tool
     emit("turn.completed", { state: "completed" });
     delta(reply(a, first.turnId, "working") + reply(b, second.turnId, "working"));
     emit("turn.completed", { state: "completed" });
-    yield* TestClock.adjust("90 seconds");
+    yield* TestClock.adjust("120 seconds");
     yield* next("session.state.changed");
     yield* next("session.state.changed");
     delta(reply(a, first.turnId, "working") + reply(b, second.turnId, "working"));
