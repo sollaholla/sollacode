@@ -36,56 +36,31 @@ export interface ContextRecoveryOptions {
 }
 
 const REASON_PREAMBLE: Record<ContextRecoveryReason, string> = {
-  compaction:
-    "This thread was just compacted, so earlier turns are no longer in your context window verbatim.",
+  compaction: "This thread was compacted; earlier turns are no longer verbatim in context.",
   "provider-handoff":
-    "You were just handed this thread from another provider. The digest above is a bounded excerpt of the newest messages, not the full record, and you hold no other context for this thread.",
+    "You were handed this thread from another provider; the digest above is only a bounded excerpt of the newest messages.",
 };
 
-/**
- * The closing line, which differs by how much the model can safely assume.
- *
- * After a compaction the model still has a summary of its own thread and most
- * turns need no lookup, so the reminder stays a standing capability. A handoff
- * is not that: the incoming model has *nothing* but the digest, the digest is
- * silent on everything the excerpt cut, and "Do not repeat completed work"
- * pushes it to treat that silence as completion. Reported 2026-09-02 -- models
- * "just trust the handoff completely rather than verifying a decent range of
- * messages prior to the handoff", losing outstanding requests and scheduled
- * work. So the handoff line is an instruction, not an offer, and it says which
- * way to resolve doubt: an earlier ask is still owed until the record shows it
- * delivered. Handoffs are rare, so the tool call it costs is cheap.
- */
 const REASON_CLOSING: Record<ContextRecoveryReason, string> = {
   compaction:
-    'Prefer querying it over guessing, asking the user to repeat themselves, or assuming work was never done. Before you call the work finished, check that the summary still holds everything the user asked for, from the request that started the thread to the latest addition; where it is vague, read the user\'s messages (roles ["user"]) instead of stopping at the newest one.',
+    'Prefer querying it over guessing, asking the user to repeat themselves, or assuming work was undone. Before finishing, verify the summary covers every user ask from the opening request onward (query roles ["user"] where vague).',
   "provider-handoff":
-    'Before you act, rebuild the whole job rather than only the newest message: read the request that opened the thread and every later request (the digest lists the ones its excerpt left out; query roles ["user"], order "asc" for any it could not list), and the replies around them to see what was delivered. The digest cannot tell you what was left undone, and the messages it omitted are where that usually lives. Treat every ask, correction, constraint and preference as still owed unless the record shows it delivered, and verify the current state yourself rather than trusting the summary. Then do the current request in that light, and when it is done, carry on with whatever else is still owed instead of stopping; stop only when every ask is delivered or one genuinely needs the user.',
+    'Before acting, rebuild the whole job: read the opening request and every later request (query roles ["user"], order "asc" for any omitted) plus surrounding replies. Treat every ask, constraint, and preference as still owed unless the record shows it delivered, verify current state yourself, then do the current request and carry on with anything else owed until complete or genuinely blocked on the user.',
 };
 
-/**
- * The handoff closing line for a runtime that has no history tool.
- *
- * The tool-directed closing above cannot be followed there, and asking for a
- * tool that is not on the wire is what made Deep Code answer a handoff with
- * "I am blocked" and a request that the user re-supply context the digest
- * already held (reported 2026-09-10). Point at the record it *can* inspect
- * instead, and say plainly not to stall while that inspection is still
- * possible.
- */
 const HANDOFF_CLOSING_WITHOUT_TOOL =
-  "Do not ask the user to paste, repeat, or summarize earlier context, and do not report yourself blocked while the workspace can still be inspected. Rebuild the whole job first: the request that opened the thread and every later request the digest lists, not only the newest one. The digest cannot tell you what was left undone, so verify the current state yourself from the files, git history, and tests. Treat anything the user asked for earlier as still owed unless that evidence shows it delivered, and when the current request is done, carry on with what is still owed instead of stopping; if one concrete decision is genuinely undeterminable, ask exactly that question instead of stopping.";
+  "Do not ask the user to paste, repeat, or summarize earlier context, and do not report yourself blocked while the workspace can be inspected. Rebuild the whole job from the opening and later requests in the digest, verify current state from files, git history, and tests, treat earlier asks as still owed unless that evidence shows it delivered, and continue with anything owed (asking only one concrete undeterminable question if needed).";
 
-const HISTORY_TOOL_LINE = `The complete thread history is still stored and searchable — call the \`${CONTEXT_RECOVERY_TOOL_NAME}\` tool to read any earlier message, tool call, or decision verbatim.`;
+const HISTORY_TOOL_LINE = `Full thread history is searchable via \`${CONTEXT_RECOVERY_TOOL_NAME}\`.`;
 
 const WORKSPACE_ONLY_HISTORY_LINE =
-  "The complete thread history is still stored on the environment host; if your prompt includes the `[Solla host tools]` client you can query it via `thread_history_query`, otherwise this runtime does not expose a native tool to read it. The workspace is the record you can inspect, so read the files the digest names, check git log/status/diff, and run the focused tests.";
+  "Full history is on the host (query via `thread_history_query` if `[Solla host tools]` is present; otherwise no native history tool is exposed). The workspace is the record you can inspect: read named files, check git log/status/diff, and run focused tests.";
 
 const STALE_FAILURE_LINE_WITH_TOOL =
-  "Earlier reports of missing tools, rejected credentials, or unavailable integrations describe that earlier session. Check the tools exposed in this session and make a fresh read-only call before treating an old failure as a current blocker. If the call fails, report the current error; do not assume access either way from the digest.";
+  "Prior missing-tool/credential/integration errors describe that earlier session; check exposed tools and make a fresh read-only call before treating any old failure as a blocker.";
 
 const STALE_FAILURE_LINE_WITHOUT_TOOL =
-  "Earlier reports of missing tools, rejected credentials, or unavailable integrations describe that earlier session. Check the tools exposed in this session and actually attempt the read-only work before calling anything blocked; if a call fails, report that concrete error instead of assuming the capability is absent.";
+  "Prior missing-tool/credential/integration errors describe that earlier session; check exposed tools and attempt read-only work before calling anything blocked, reporting only concrete current errors.";
 
 /**
  * The reminder text for a given loss-of-context event.

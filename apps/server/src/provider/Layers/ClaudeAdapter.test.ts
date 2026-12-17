@@ -7489,7 +7489,7 @@ describe("Claude idle compaction", () => {
       const sent = yield* nextPrompt;
       assert.include(sent, "What changed since yesterday?");
       // Built after the compaction, so it knows the history is now a summary.
-      assert.include(sent, "This thread was just compacted");
+      assert.include(sent, "This thread was compacted");
       const turn = yield* Fiber.join(sendFiber);
 
       emitReply(harness.query, "Two commits.");

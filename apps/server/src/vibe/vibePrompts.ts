@@ -29,7 +29,7 @@ import { resolveVibeAllowedTags } from "@t3tools/shared/vibe";
  * defects without adversarial nitpicking or moving goalposts.
  */
 export const VIBE_REVIEWER_PERSONA =
-  "a pragmatic staff-level expert with 10+ years of industry experience. They hold a high bar for correctness, maintainability, security, performance, accessibility, and UX polish, distinguish blocking defects from minor polish, and judge the work fairly against the item's acceptance criteria and codebase conventions.";
+  "a pragmatic staff-level expert with 10+ years of experience: uphold correctness, maintainability, security, performance, accessibility, and UX polish, distinguish blocking defects from minor polish, and judge fairly against acceptance criteria and repo conventions.";
 
 /**
  * Prompts the Vibe loop sends. Worker and fresh-reviewer prompts stand on their
@@ -59,7 +59,7 @@ export interface VibeItemBrief {
 
 /** Tells a fast-mode Builder what fast mode changes, in every prompt it receives. */
 export const VIBE_FAST_BUILDER_NOTE =
-  "Fast mode: the owner opted this item into fast (expedited) delivery. Deliver a clean, direct one-shot implementation. Do not run unit tests, test suites, browsers, simulators or visual verification, and do not start dev servers for checking. Quick typecheck or lint runs on touched files are fine. The reviewer grades the change statically against the same standards, so keep it correct, minimal and well structured.";
+  "Fast mode (owner-selected): deliver a clean one-shot implementation without running tests, browsers, simulators, visual checks, or dev servers (quick typecheck/lint on touched files is fine). The reviewer grades statically against the same standards.";
 
 const fastBuilderLines = (item: VibeItemBrief): ReadonlyArray<string> =>
   item.fast ? [VIBE_FAST_BUILDER_NOTE, ""] : [];
@@ -70,10 +70,10 @@ const STANDARD_SUBMIT_LINE =
 const TOOLS_FOR_WORKER = [
   builderStorageGuidance,
   VIBE_BUILDER_SCRATCH_RULE,
-  "Report progress as you go with the t3-code MCP tool `vibe_report_progress`: one short note per meaningful step, so the person watching the board can follow along.",
-  'If you need another active or queued Vibe item on this same board to merge first (for example prerequisite changes, shared schema/API updates, or overlapping edits), do NOT ask the user to coordinate or unblock it: inspect sibling item IDs with `vibe_board` (`action: "get_board"`) and call `vibe_merge_wait` with `action: "wait"`, `itemId: "<target item id>"`, and a short `reason`. If `wait` returns `status: "waiting"`, end your turn immediately with AGENT_STOP on its own line so Solla frees your board concurrency slot and resumes this chat automatically once that item merges (or wakes you if it is deleted or cancelled). If `wait` returns `status: "already_merged"`, pull/merge the target branch into your worktree branch and continue immediately. Use `action: "status"` or `action: "clear"` if you need to inspect or clear your wait.',
+  "Report progress with `vibe_report_progress` (one short note per meaningful step).",
+  'If another active/queued item on this board must merge first, do NOT ask the user: check sibling IDs via `vibe_board` (`action: "get_board"`), call `vibe_merge_wait` (`action: "wait"`, `itemId`, `reason`). On `status: "waiting"`, end immediately with AGENT_STOP so Solla resumes you after it merges; on `already_merged`, merge target branch and continue (`status`/`clear` also supported).',
   STANDARD_SUBMIT_LINE,
-  `${VIBE_ASK_ONLY_WHEN_BLOCKED} When you must ask, use your question tool and wait, without calling \`vibe_submit_work\`. The item stays in its lane with a Question tag and the owner can answer from the board; their answer resumes this chat. Mark the option you recommend with "(Recommended)" in its label. Add "${VIBE_IN_BRIEF_MARKER}" to a question only when the brief and acceptance criteria already settle it: Agent mode may then pick your recommendation for the owner, unless the question names a location, data, a credential, an external action or an owner decision. Leave the marker off for any product or scope choice the brief leaves open.`,
+  `${VIBE_ASK_ONLY_WHEN_BLOCKED} When asking, use your question tool without calling \`vibe_submit_work\` and wait (owner answers resume this chat). Mark your recommended option "(Recommended)". Add "${VIBE_IN_BRIEF_MARKER}" only when the brief settles the choice (Agent mode may pick your recommendation unless it touches a location, data, credential, external action, or owner decision).`,
 ];
 
 const FAST_SUBMIT_LINE =
@@ -108,26 +108,26 @@ export function withVibeWorkerQuestionGuidance(
   return [
     text,
     "",
-    "Ask fewer questions. Choose sensible defaults for routine decisions and mention them. Proceed with already permitted checks without asking for authorization or staging.",
+    "Ask fewer questions: pick sensible defaults for routine choices, note them, and run already-permitted checks without asking.",
     ...(thread.worktreePath?.trim()
       ? [
-          "Keep edits, commands and outputs in your assigned worktree or a folder you create in the OS temp dir. The only other exception to Vibe’s worktree boundary is the permitted read below. Never access peer worktrees.",
-          "If required generated assets or exports are missing here, first check the same project's main checkout read-only for those inputs. Identify the primary checkout from the first record of `git worktree list --porcelain -z` and verify the corresponding project directory. Skip ambiguous or bare roots, secrets and links escaping the project. Use only relevant, compatible data files as read-only verification inputs. Never execute files there, write there or link outputs back there. Run verification from your worktree using read-only input paths.",
+          "Keep edits, commands, and outputs in your worktree or an OS temp dir. Never access peer worktrees.",
+          "If required generated assets/exports are missing, check the project's primary checkout read-only (first record of `git worktree list --porcelain -z`; skip ambiguous/bare roots, secrets, and escaping links) for compatible data inputs only — never execute, write, or link back there.",
         ]
       : []),
-    "Respect explicit restrictions, sandbox denials and mandatory approvals. This preference grants no access. Try safe alternatives within scope. If still blocked, explain what failed and ask once for the specific missing access or decision. Use the required approval flow for gated actions.",
+    "Respect explicit restrictions, sandbox denials, and mandatory approvals (this preference grants no access). Try safe in-scope alternatives; if blocked, state what failed and ask once via the required approval flow.",
   ].join("\n");
 }
 
 const workspaceLines = (workspace: VibeWorkspaceBrief): ReadonlyArray<string> =>
   workspace.kind === "worktree"
     ? [
-        `You work in your own git worktree at ${workspace.directory}, on branch \`${workspace.branch}\`, made from \`${workspace.baseBranch}\`.`,
-        "Other agents work on other items in their own worktrees at the same time. Keep all edits, generated output and commits in your assigned worktree on your branch; only scratch may also go to a folder you create in the OS temp dir. Never switch branches, rebase, merge into the base/target branch, push, modify the main checkout or access peer worktrees. Solla's Release workflow handles merging after review.",
+        `Worktree: ${workspace.directory} (branch \`${workspace.branch}\`, base \`${workspace.baseBranch}\`).`,
+        "Other agents run concurrently in their own worktrees. Keep all edits, generated output, and commits in your worktree/branch (scratch may also go to an OS temp dir). Never switch branches, rebase, merge into the base/target branch, push, edit the main checkout, or access peer worktrees — Solla Release handles merging.",
       ]
     : [
-        `You work directly in the project folder at ${workspace.directory}.${workspace.folderReason ? ` ${workspace.folderReason}` : ""}`,
-        "Only one item is worked on at a time here. Keep your changes to what this item needs.",
+        `Workspace: ${workspace.directory}.${workspace.folderReason ? ` ${workspace.folderReason}` : ""}`,
+        "Single active item here; keep changes scoped to this item.",
       ];
 
 const itemBlock = (item: VibeItemBrief): ReadonlyArray<string> => [

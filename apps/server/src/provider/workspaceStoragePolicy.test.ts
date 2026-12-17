@@ -11,9 +11,9 @@ it("prioritizes native layouts and separates task scratch data from deliverables
     "web framework",
     "unknown projects",
     ".solla-cache/<task>/",
-    "builds, logs, captures",
-    "deliverables separately",
-    "active, shared and unknown",
+    "cache/builds/logs/captures/tmp",
+    "keep deliverables in the agreed output folder",
+    "another chat's active outputs",
     "Settings > Projects",
   ]) {
     expect(WORKSPACE_STORAGE_POLICY).toContain(phrase);
