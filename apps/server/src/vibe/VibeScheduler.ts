@@ -83,8 +83,8 @@ import {
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldsAgentSlot,
   vibeCanActivate,
+  isVibeUsageLimitedAttention,
   vibeItemHoldVetoed,
-  vibeItemReservesAgentCapacity,
   vibeReviewPasses,
   resolveVibeFastMode,
   isVibeMergeCancelled,
@@ -154,7 +154,6 @@ import type {
   VibeStoredBoard,
   VibeThreadState,
 } from "../persistence/Services/VibeStore.ts";
-import { isVibeUsageLimitedAttention } from "./hostResources.ts";
 import {
   clearCancelledVibeDeploy,
   releaseLabel,
@@ -5642,7 +5641,9 @@ export const make = Effect.gen(function* () {
             : waitToMerge(
                 item,
                 "held-by-blocker",
-                `waiting for priority item "${gate.blockerTitle ?? gate.blockerId}" to finish first`,
+                gate.blockerStatus === "needs-you"
+                  ? `waiting for priority item "${gate.blockerTitle ?? gate.blockerId}", which stopped and needs you. Open it to retry, or decide on its hold`
+                  : `waiting for priority item "${gate.blockerTitle ?? gate.blockerId}" to finish first`,
               );
           return;
         }
@@ -7197,8 +7198,10 @@ export const make = Effect.gen(function* () {
 
     const claimed = yield* boards.withLock(
       Effect.gen(function* () {
-        const active = (yield* store.listCapacityItems()).filter(
-          (item) => liveProjects.has(item.projectId) && vibeItemReservesAgentCapacity(item),
+        // Merges parked behind a hold give their slots back, so a queued blocker
+        // can always start while the merges it holds wait for it.
+        const active = (yield* boards.slotHolders()).filter((item) =>
+          liveProjects.has(item.projectId),
         );
         const reservedByProject = new Map<string, number>();
         for (const item of active) {

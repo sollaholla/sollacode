@@ -16,7 +16,7 @@ import {
   type VibeItemResourceWait,
   type VibeResourceLeaseEntry,
 } from "@t3tools/contracts";
-import { vibeHostResourceKey } from "@t3tools/shared/vibe";
+import { isVibeUsageLimitedAttention, vibeHostResourceKey } from "@t3tools/shared/vibe";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -254,18 +254,6 @@ function isProcessSessionDeadForLease(input: {
     return true;
   }
   return false;
-}
-
-/**
- * Matches boards where the Builder or Advisor model is paused on a provider usage limit,
- * keeping `VibeScheduler.claim()` and `reconcileHostResourceLeasesTx()` in lockstep so
- * usage-limited boards do not hold unclaimable granted leases and starve other projects.
- */
-export function isVibeUsageLimitedAttention(attention: VibeItemRecord["attention"]): boolean {
-  return (
-    attention?.kind === "usage-limit" &&
-    /^(?:Builder|Advisor) paused on a usage limit/u.test(attention.message)
-  );
 }
 
 export interface HostResourceReconcileOutcome {

@@ -15571,6 +15571,190 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
     },
   );
 
+  /**
+   * Two accepted merges park behind a merge-priority blocker that went back to
+   * the queue. Parked merges run no agent, so they must not fill the board's
+   * slots: the blocker starts by itself, and once it lands (or is deleted) the
+   * parked merges land too.
+   */
+  const parkMergesBehindQueuedBlocker = (world: World) =>
+    Effect.gen(function* () {
+      const boards = yield* VibeBoards;
+      const store = yield* VibeStore;
+      yield* boards.updateBoard({
+        projectId,
+        maxConcurrentAgents: 3,
+        releaseApproval: "auto",
+        autoReleaseReview: false,
+      });
+      const blocker = yield* startItem(world, "Fix release conflict");
+      const first = yield* startItem(world, "Add search filters");
+      const second = yield* startItem(world, "Polish onboarding copy");
+      NodeFS.writeFileSync(NodePath.join(first.worktreePath!, "search.txt"), "ok\n");
+      NodeFS.writeFileSync(NodePath.join(second.worktreePath!, "onboarding.txt"), "ok\n");
+      yield* store.saveItem({ ...(yield* getItem(blocker.itemId)), mergePriority: true });
+      for (const item of [first, second]) {
+        const accepted = yield* boards.acceptItem({ itemId: item.itemId, shipImmediately: true });
+        assert.strictEqual(accepted.status, "merging");
+      }
+      // The Release Agent kicked the blocker back to the queue with a merge brief,
+      // and the board has exactly as many slots as parked merges.
+      const now = "2026-06-01T12:30:00.000Z";
+      const kicked = yield* getItem(blocker.itemId);
+      yield* store.saveItem({
+        ...kicked,
+        status: "queued",
+        mergeResolution: {
+          source: "release-kickback",
+          targetBranch: "main",
+          conflictFiles: ["src/release.ts"],
+          reviewedCommit: null,
+          detail: "Conflicts with the target branch.",
+          since: now,
+        },
+        updatedAt: now,
+      });
+      yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+      return { blocker, first, second };
+    });
+
+  it.effect(
+    "a queued merge-priority blocker starts on its own when only merges parked behind it fill the slots, then the parked merges land",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-parked-merges-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      return Effect.gen(function* () {
+        yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const { blocker, first, second } = yield* parkMergesBehindQueuedBlocker(world);
+        const blockerTurns = () =>
+          turnStarts(world).filter((command) => command.threadId === blocker.workerThreadId).length;
+        const turnsBefore = blockerTurns();
+
+        yield* scheduler.drain;
+        const resumed = yield* getItem(blocker.itemId);
+        assert.strictEqual(resumed.status, "working");
+        assert.strictEqual(resumed.mergePriority, true);
+        assert.strictEqual(resumed.mergeResolution?.source, "release-kickback");
+        // Its Builder chat gets the merge brief.
+        yield* scheduler.drain;
+        assert.isAbove(blockerTurns(), turnsBefore);
+        // The parked merges still wait, untouched, behind the running blocker.
+        for (const item of [first, second]) {
+          assert.strictEqual((yield* getItem(item.itemId)).status, "merging");
+        }
+        assert.isFalse(NodeFS.existsSync(NodePath.join(repo, "search.txt")));
+
+        // The blocker finishes: even with its priority flag left set, a done
+        // item no longer holds the board, and both parked merges land.
+        yield* store.saveItem({ ...(yield* getItem(blocker.itemId)), status: "done" });
+        yield* scheduler.drain;
+        for (const item of [first, second]) {
+          assert.strictEqual((yield* getItem(item.itemId)).status, "done");
+        }
+        assert.isTrue(NodeFS.existsSync(NodePath.join(repo, "search.txt")));
+        assert.isTrue(NodeFS.existsSync(NodePath.join(repo, "onboarding.txt")));
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "Escalate starts a blocker that pickup skips, the parked merges say when it needs the owner, and a deleted blocker releases them",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-parked-escalate-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const { blocker, first, second } = yield* parkMergesBehindQueuedBlocker(world);
+        // Another item paused on a usage limit stops pickup on this board, so the
+        // owner's Escalate is the way to start the blocker.
+        const paused = yield* boards.createItem({
+          projectId,
+          title: "Tidy the changelog",
+          description: "[inspection] Inspect the changelog.",
+        });
+        yield* store.saveItem({
+          ...(yield* getItem(paused.itemId)),
+          status: "needs-you",
+          attention: {
+            kind: "usage-limit",
+            message: "Builder paused on a usage limit.",
+            at: "2026-06-01T12:30:00.000Z",
+          },
+        });
+        yield* scheduler.drain;
+        const queued = yield* getItem(blocker.itemId);
+        assert.strictEqual(queued.status, "queued");
+
+        const escalated = yield* boards.decideHold(
+          {
+            itemId: blocker.itemId,
+            decision: "escalate",
+            expectedFailedAt: queued.mergeResolution!.since,
+          },
+          "Owner (Studio Mac, session 12345678)",
+        );
+        assert.strictEqual(escalated.item?.status, "working");
+        assert.strictEqual(escalated.item?.mergePriority, true);
+
+        // The blocker stops and needs the owner: the parked merges say so plainly.
+        yield* store.saveItem({
+          ...(yield* getItem(blocker.itemId)),
+          status: "needs-you",
+          attention: {
+            kind: "turn-failed",
+            message: "The provider returned an error.",
+            at: "2026-06-01T12:31:00.000Z",
+          },
+        });
+        yield* scheduler.drain;
+        yield* TestClock.adjust(Duration.millis(VIBE_MERGE_WAIT_NOTE_MS));
+        yield* scheduler.drain;
+        const waitNotes = (yield* store.listItemNotes(first.itemId, 50))
+          .map((entry) => entry.text)
+          .filter((text) => text.startsWith("Still merging:"));
+        assert.isTrue(
+          waitNotes.some((text) =>
+            text.includes(
+              'waiting for priority item "Fix release conflict", which stopped and needs you. Open it to retry, or decide on its hold.',
+            ),
+          ),
+          waitNotes.join("\n"),
+        );
+        assert.strictEqual((yield* getItem(first.itemId)).status, "merging");
+
+        // A deleted blocker is no longer live work: the hold lifts and the parked
+        // merges land without any other owner action.
+        yield* boards.deleteItem(blocker.itemId);
+        yield* scheduler.drain;
+        for (const item of [first, second]) {
+          assert.strictEqual((yield* getItem(item.itemId)).status, "done");
+        }
+        assert.isTrue(NodeFS.existsSync(NodePath.join(repo, "search.txt")));
+        assert.isTrue(NodeFS.existsSync(NodePath.join(repo, "onboarding.txt")));
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
   it.effect(
     "priority-merge refusals name the holding item and how to release it, moveItem keeps the hold, and kicked-back releases leave shipping",
     () => {

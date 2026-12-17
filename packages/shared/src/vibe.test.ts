@@ -72,6 +72,10 @@ import {
   vibeItemHasLegacyTags,
   vibeItemHoldsAgentSlot,
   vibeItemReservesAgentCapacity,
+  vibeItemTakesAgentSlot,
+  vibeMergeParkedBehindHold,
+  describeVibeBoardHold,
+  isVibeUsageLimitedAttention,
   vibeReleaseDeployScopeKey,
   vibeReviewPasses,
   resolveVibeFastMode,
@@ -146,6 +150,95 @@ describe("vibe columns", () => {
     expect(vibeItemHoldsAgentSlot("queued")).toBe(false);
     expect(vibeItemHoldsAgentSlot("needs-you")).toBe(false);
     expect(vibeItemHoldsAgentSlot("done")).toBe(false);
+  });
+
+  it("gives the slots of merges parked behind another item's hold back to the board", () => {
+    const blockerId = VibeItemId.make("blocker");
+    const merging = {
+      itemId: VibeItemId.make("parked"),
+      status: "merging" as const,
+      workspaceKind: "worktree" as const,
+      attention: null,
+    };
+    expect(vibeMergeParkedBehindHold(merging, blockerId)).toBe(true);
+    expect(vibeItemTakesAgentSlot(merging, blockerId)).toBe(false);
+    // No hold, the blocker's own merge, and folder merges (never gated) keep their slot.
+    expect(vibeItemTakesAgentSlot(merging, null)).toBe(true);
+    expect(vibeItemTakesAgentSlot({ ...merging, itemId: blockerId }, blockerId)).toBe(true);
+    expect(vibeItemTakesAgentSlot({ ...merging, workspaceKind: "folder" }, blockerId)).toBe(true);
+    // Running work behind the hold still holds its slot.
+    expect(vibeItemTakesAgentSlot({ ...merging, status: "working" }, blockerId)).toBe(true);
+    expect(vibeItemTakesAgentSlot({ ...merging, status: "queued" }, blockerId)).toBe(false);
+  });
+
+  it("says what a board's blocker is doing and what the owner must do when it cannot move", () => {
+    const at = "2026-06-01T12:00:00.000Z";
+    const mergeResolution = {
+      source: "release-kickback" as const,
+      targetBranch: "main",
+      conflictFiles: [],
+      reviewedCommit: null,
+      detail: null,
+      since: at,
+    };
+    const deployRecovery = {
+      releaseId: VibeReleaseId.make("release-1"),
+      targetBranch: "main",
+      deployThreadId: null,
+      failedAt: at,
+      manual: false,
+    };
+    const hold = (
+      blocker: Parameters<typeof describeVibeBoardHold>[0]["blocker"],
+      options: Partial<Parameters<typeof describeVibeBoardHold>[0]> = {},
+    ) =>
+      describeVibeBoardHold({
+        blocker,
+        boardStatus: "running",
+        autoDequeue: true,
+        items: [],
+        ...options,
+      });
+    const queued = { status: "queued" as const, mergeResolution };
+    expect(hold(queued)).toBe(
+      "It starts as soon as an agent slot frees up. Other board work waits until it lands.",
+    );
+    expect(hold({ status: "queued", mergeResolution: null, deployRecovery })).toBe(
+      "It starts as soon as an agent slot frees up. Other board work waits until it finishes.",
+    );
+    expect(hold(queued, { boardStatus: "paused" })).toBe(
+      "The board is paused. Resume it to start the blocker.",
+    );
+    expect(hold(queued, { autoDequeue: false })).toBe("Start the blocker manually to continue.");
+    const usagePause = {
+      status: "needs-you" as const,
+      attention: { kind: "usage-limit" as const, message: "Builder paused on a usage limit.", at },
+    };
+    expect(hold(queued, { items: [usagePause] })).toContain(
+      "does not start on its own while another item is paused on a usage limit. Escalate it",
+    );
+    // A Reviewer pause does not stop pickup, so it does not explain the wait.
+    expect(
+      hold(queued, {
+        items: [
+          { ...usagePause, attention: { ...usagePause.attention, message: "Reviewer paused." } },
+        ],
+      }),
+    ).toContain("starts as soon as an agent slot frees up");
+    expect(hold({ ...queued, status: "working" })).toBe(
+      "It is running now. Other board work waits until it lands.",
+    );
+    expect(hold({ ...queued, status: "waiting-resource" })).toContain(
+      "waiting for a host resource",
+    );
+    expect(hold({ ...queued, status: "needs-you" })).toBe(
+      "It stopped before landing and still holds the board. Open it to retry, or decide on the hold.",
+    );
+    expect(hold({ status: "needs-you", mergeResolution: null, deployRecovery })).toBe(
+      "It stopped and needs you. Open it to see why and retry, or decide on the hold.",
+    );
+    expect(isVibeUsageLimitedAttention(usagePause.attention)).toBe(true);
+    expect(isVibeUsageLimitedAttention(null)).toBe(false);
   });
 
   it("formats named priority-blocker refusals, queued-merge notices, and open release states", () => {

@@ -1,3 +1,4 @@
+import { VibeItemId, type VibeItemStatus, type VibeWorkspaceKind } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -38,37 +39,68 @@ describe("countActiveVibeAgentsFromSummary", () => {
   });
 });
 
+const slotItem = (
+  id: string,
+  status: VibeItemStatus,
+  workspaceKind: VibeWorkspaceKind | null = "worktree",
+) => ({ itemId: VibeItemId.make(id), status, workspaceKind });
+
 describe("countActiveVibeAgentsFromItems", () => {
   it("counts only items that hold an agent slot (working, reviewing, merging)", () => {
+    const statuses: ReadonlyArray<VibeItemStatus> = [
+      "queued",
+      "working",
+      "waiting-resource",
+      "waiting-merge",
+      "waiting-deploy",
+      "reviewing",
+      "ready-to-release",
+      "merging",
+      "done",
+      "needs-you",
+    ];
     expect(
-      countActiveVibeAgentsFromItems([
-        { status: "queued" },
-        { status: "working" },
-        { status: "waiting-resource" },
-        { status: "waiting-merge" },
-        { status: "waiting-deploy" },
-        { status: "reviewing" },
-        { status: "ready-to-release" },
-        { status: "merging" },
-        { status: "done" },
-        { status: "needs-you" },
-      ]),
+      countActiveVibeAgentsFromItems(
+        statuses.map((status, index) => slotItem(`i${index}`, status)),
+      ),
     ).toBe(3);
   });
 
   it("returns 0 when no items are actively worked, reviewed, or merging", () => {
+    const statuses: ReadonlyArray<VibeItemStatus> = [
+      "queued",
+      "waiting-resource",
+      "waiting-merge",
+      "waiting-deploy",
+      "ready-to-release",
+      "done",
+      "needs-you",
+    ];
     expect(
-      countActiveVibeAgentsFromItems([
-        { status: "queued" },
-        { status: "waiting-resource" },
-        { status: "waiting-merge" },
-        { status: "waiting-deploy" },
-        { status: "ready-to-release" },
-        { status: "done" },
-        { status: "needs-you" },
-      ]),
+      countActiveVibeAgentsFromItems(
+        statuses.map((status, index) => slotItem(`i${index}`, status)),
+      ),
     ).toBe(0);
     expect(countActiveVibeAgentsFromItems([])).toBe(0);
+  });
+
+  it("leaves out worktree merges parked behind another item's hold", () => {
+    const items = [
+      slotItem("blocker", "queued"),
+      slotItem("parked-a", "merging"),
+      slotItem("parked-b", "merging"),
+      slotItem("folder", "merging", "folder"),
+      slotItem("running", "working"),
+    ];
+    expect(countActiveVibeAgentsFromItems(items)).toBe(4);
+    expect(countActiveVibeAgentsFromItems(items, VibeItemId.make("blocker"))).toBe(2);
+    // The blocker's own merge still takes its slot.
+    expect(
+      countActiveVibeAgentsFromItems(
+        [slotItem("blocker", "merging"), slotItem("parked-a", "merging")],
+        VibeItemId.make("blocker"),
+      ),
+    ).toBe(1);
   });
 });
 

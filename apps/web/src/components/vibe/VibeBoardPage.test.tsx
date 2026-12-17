@@ -4280,6 +4280,49 @@ describe("VibeBoardPage", () => {
     },
   });
 
+  it("says a queued priority merge starts on its own, and Escalate needs no swap while only merges parked behind it fill the slots", async () => {
+    const queuedBlocker: VibeItem = {
+      ...stoppedPriorityMerge(),
+      status: "queued",
+      attention: null,
+    };
+    const parked = (id: string): VibeItem => ({
+      ...makeItem(id, "merging"),
+      workspaceKind: "worktree",
+    });
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        usesWorktrees: true,
+        items: [queuedBlocker, parked("parked-a"), parked("parked-b")],
+      }),
+    );
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const region = container.querySelector('[role="status"][aria-label="Queue hold"]');
+      expect(region?.textContent).toContain(
+        "It starts as soon as an agent slot frees up. Other board work waits until it lands.",
+      );
+      expect(region?.textContent).not.toContain("paused until the blocker is resolved");
+
+      const escalate = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-queue-hold-actions"] [data-testid="vibe-hold-escalate-merge-blocker"]',
+      );
+      expect(escalate).not.toBeNull();
+      await act(async () => escalate!.click());
+      const dialog = document.querySelector('[role="dialog"]');
+      expect(dialog?.textContent).toContain("Escalate this merge?");
+      // The two parked merges do not fill the board's two slots.
+      expect(dialog?.textContent).not.toContain("All agent slots are busy");
+      expect(dialog?.textContent).not.toContain("Every agent slot is busy");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   it("keeps a stopped priority merge holding the board, says why, and offers its hold decisions", async () => {
     fixture.boardResult = AsyncResult.success(
       makeSnapshot({ items: [stoppedPriorityMerge(), makeItem("waiting", "queued")] }),
@@ -4390,7 +4433,7 @@ describe("VibeBoardPage", () => {
         const holdRegion = holdRegions[0]!;
         expect(holdRegion.textContent).toContain("Priority merge blocker · Fix release conflict");
         expect(holdRegion.textContent).toContain(
-          "Other board work is paused until the blocker is resolved.",
+          "It is running now. Other board work waits until it lands.",
         );
         const heading = holdRegion.querySelector(".font-semibold");
         expect(heading?.className).toContain("line-clamp-2");
@@ -4569,7 +4612,7 @@ describe("VibeBoardPage", () => {
       expect(holdRegions[0]?.textContent).toContain("Queue held for Fix staging deploy");
       expect(holdRegions[0]?.textContent).not.toContain("Priority merge blocker");
       expect(holdRegions[0]?.textContent).toContain(
-        "Other board work is paused until the blocker is resolved.",
+        "It is running now. Other board work waits until it finishes.",
       );
     } finally {
       await unmount();

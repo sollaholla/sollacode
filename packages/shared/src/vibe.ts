@@ -1104,6 +1104,37 @@ export function vibeItemReservesAgentCapacity(item: Pick<VibeItem, "status" | "a
 }
 
 /**
+ * True when a merging worktree item waits behind another item's board hold.
+ * Its merge step stops at the hold before any Git or Release Agent work, so it
+ * gives its agent slot back: counted, parked merges could fill the board and
+ * the queued blocker they wait on could never start. An audit already running
+ * when the hold began may briefly overlap the blocker; it ends on its own.
+ * `blockerId` is the board gate's current blocker.
+ */
+export function vibeMergeParkedBehindHold(
+  item: Pick<VibeItem, "itemId" | "status" | "workspaceKind">,
+  blockerId: VibeItemId | null,
+): boolean {
+  return (
+    item.status === "merging" &&
+    item.workspaceKind === "worktree" &&
+    blockerId !== null &&
+    blockerId !== item.itemId
+  );
+}
+
+/**
+ * Items that take one of the board's agent slots: running work and checkout
+ * decisions, but not merges parked behind the hold (`vibeMergeParkedBehindHold`).
+ */
+export function vibeItemTakesAgentSlot(
+  item: Pick<VibeItem, "itemId" | "status" | "attention" | "workspaceKind">,
+  blockerId: VibeItemId | null,
+): boolean {
+  return vibeItemReservesAgentCapacity(item) && !vibeMergeParkedBehindHold(item, blockerId);
+}
+
+/**
  * Statuses in which a merge priority holds the board. Needs you is one of them
  * whatever stopped the item (a provider failure, a usage or sign-in pause, a
  * crash or a failed merge step): the merge has not landed, so nothing else
@@ -1143,6 +1174,57 @@ export function vibeActivationBlocker(items: ReadonlyArray<VibeItem>): VibeItem 
     holders.find((item) => item.status === "queued") ??
     holders[0]
   );
+}
+
+/**
+ * A Builder or Advisor paused on a provider usage limit. While one sits in
+ * Needs you, the scheduler starts nothing new on that board, the blocker
+ * included, so queued work does not run into the same limit.
+ */
+export function isVibeUsageLimitedAttention(attention: VibeItem["attention"]): boolean {
+  return (
+    attention?.kind === "usage-limit" &&
+    /^(?:Builder|Advisor) paused on a usage limit/u.test(attention.message)
+  );
+}
+
+/**
+ * The queue-hold banner's second line: what the board's blocker is doing and,
+ * when it cannot move by itself, the one thing the owner must do. `items` is
+ * the board's item list, used to spot a usage-limit pause: pickup skips such a
+ * board and the paused item cannot resume behind the hold, so only Escalate
+ * starts the blocker.
+ */
+export function describeVibeBoardHold(input: {
+  readonly blocker: Pick<VibeItem, "status" | "deployRecovery" | "mergeResolution">;
+  readonly boardStatus: "running" | "paused" | null | undefined;
+  readonly autoDequeue: boolean;
+  readonly items: ReadonlyArray<Pick<VibeItem, "status" | "attention">>;
+}): string {
+  const { blocker } = input;
+  const until = blocker.deployRecovery ? "it finishes" : "it lands";
+  switch (blocker.status) {
+    case "needs-you":
+      return blocker.mergeResolution && !blocker.deployRecovery
+        ? "It stopped before landing and still holds the board. Open it to retry, or decide on the hold."
+        : "It stopped and needs you. Open it to see why and retry, or decide on the hold.";
+    case "queued":
+      if (input.boardStatus === "paused")
+        return "The board is paused. Resume it to start the blocker.";
+      if (!input.autoDequeue) return "Start the blocker manually to continue.";
+      if (
+        input.items.some(
+          (item) => item.status === "needs-you" && isVibeUsageLimitedAttention(item.attention),
+        )
+      ) {
+        return "It does not start on its own while another item is paused on a usage limit. Escalate it to start it now.";
+      }
+      return `It starts as soon as an agent slot frees up. Other board work waits until ${until}.`;
+    case "waiting-resource":
+      return `It is waiting for a host resource. Other board work waits until ${until}.`;
+    default:
+      return `It is running now. Other board work waits until ${until}.`;
+  }
 }
 
 /** Starting work is exclusive to the current blocker, after pending interrupts clear. */

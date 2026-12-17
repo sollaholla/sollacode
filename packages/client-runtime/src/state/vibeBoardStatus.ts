@@ -1,5 +1,5 @@
-import type { VibeBoardStatus, VibeItemCounts, VibeItemStatus } from "@t3tools/contracts";
-import { vibeItemHoldsAgentSlot } from "@t3tools/shared/vibe";
+import type { VibeBoardStatus, VibeItem, VibeItemCounts, VibeItemId } from "@t3tools/contracts";
+import { vibeItemHoldsAgentSlot, vibeMergeParkedBehindHold } from "@t3tools/shared/vibe";
 
 export type VibeBoardDisplayStatusKind = "deploying" | "running" | "idle" | "paused";
 
@@ -33,13 +33,18 @@ export function countActiveVibeAgentsFromSummary(
   );
 }
 
-/** Counts active agents from a full board snapshot's item list. */
+/**
+ * Counts active agents from a full board snapshot's item list. Pass the board's
+ * hold `blockerId` to leave out merges parked behind it, which give their slots
+ * back (`vibeMergeParkedBehindHold`).
+ */
 export function countActiveVibeAgentsFromItems(
-  items: ReadonlyArray<{ readonly status: VibeItemStatus }>,
+  items: ReadonlyArray<Pick<VibeItem, "itemId" | "status" | "workspaceKind">>,
+  blockerId: VibeItemId | null = null,
 ): number {
   let count = 0;
   for (const item of items) {
-    if (vibeItemHoldsAgentSlot(item.status)) {
+    if (vibeItemHoldsAgentSlot(item.status) && !vibeMergeParkedBehindHold(item, blockerId)) {
       count += 1;
     }
   }

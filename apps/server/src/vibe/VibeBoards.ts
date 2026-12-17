@@ -218,7 +218,7 @@ import {
   vibeItemHoldsAgentSlot,
   vibeCanActivate,
   vibeItemHasBlockedCheckoutCommit,
-  vibeItemReservesAgentCapacity,
+  vibeItemTakesAgentSlot,
   vibeReleaseDeployScopeKey,
   VIBE_MERGE_CANCELLED_PREFIX,
   type VibeActivationBlockerInfo,
@@ -619,6 +619,12 @@ export interface VibeBoardsShape {
     item: VibeItemRecord,
     context: VibeProjectContext,
   ) => Effect.Effect<string | null>;
+  /**
+   * Items holding an agent slot on every board, leaving out merges parked
+   * behind their board's hold (`vibeMergeParkedBehindHold`). Every pickup and
+   * capacity check counts slots from this list.
+   */
+  readonly slotHolders: () => Effect.Effect<ReadonlyArray<VibeItemRecord>, VibeError>;
   /** Called under withLock before reserving a new model-switch prompt. */
   readonly canStartBuilderRecovery: (item: VibeItemRecord) => Effect.Effect<boolean, VibeError>;
   readonly activationGate: (projectId: ProjectId) => Effect.Effect<
@@ -3078,6 +3084,27 @@ export const make = Effect.gen(function* () {
       };
     }).pipe(Effect.mapError(storeFailure("reading the board hold")));
 
+  const listSlotHolders = Effect.gen(function* () {
+    const blockers = new Map<ProjectId, VibeItemId | null>();
+    const blockerOf = (projectId: ProjectId) =>
+      Effect.gen(function* () {
+        const known = blockers.get(projectId);
+        if (known !== undefined) return known;
+        const blockerId = (yield* store.activationBlocker(projectId))?.itemId ?? null;
+        blockers.set(projectId, blockerId);
+        return blockerId;
+      });
+    const holders: Array<VibeItemRecord> = [];
+    for (const item of yield* store.listCapacityItems()) {
+      // Only merges can be parked, so other rows skip the gate read.
+      const blockerId = item.status === "merging" ? yield* blockerOf(item.projectId) : null;
+      if (vibeItemTakesAgentSlot(item, blockerId)) holders.push(item);
+    }
+    return holders;
+  });
+  const slotHolders: VibeBoardsShape["slotHolders"] = () =>
+    listSlotHolders.pipe(Effect.mapError(storeFailure("reading agent capacity")));
+
   const requireActivation = Effect.fn("vibe.requireActivation")(function* (
     projectId: ProjectId,
     itemId?: VibeItemId,
@@ -3382,10 +3409,7 @@ export const make = Effect.gen(function* () {
                       })),
                     );
                     if (!vibeCanActivate(gate, waitingItem.itemId)) return false;
-                    const allCapacity = yield* store.listCapacityItems();
-                    const activeGlobal = allCapacity.filter((entry) =>
-                      vibeItemReservesAgentCapacity(entry),
-                    );
+                    const activeGlobal = yield* listSlotHolders;
                     if (activeGlobal.length >= VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) return false;
                     const projectOccupied = activeGlobal.filter(
                       (entry) => entry.projectId === waitingItem.projectId,
@@ -7096,19 +7120,12 @@ export const make = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       const capacity = usesWorktrees ? Math.max(1, board.maxConcurrentAgents) : 1;
-      const reserved = yield* store.listCapacityItems().pipe(
-        Effect.map((items) =>
-          items.filter(
-            (entry) =>
-              entry.itemId !== item.itemId &&
-              (options?.excludeItemId === undefined || entry.itemId !== options.excludeItemId),
-          ),
-        ),
-        Effect.mapError(storeFailure("reading agent capacity")),
+      const reserved = (yield* slotHolders()).filter(
+        (entry) =>
+          entry.itemId !== item.itemId &&
+          (options?.excludeItemId === undefined || entry.itemId !== options.excludeItemId),
       );
-      const boardItems = reserved.filter(
-        (entry) => entry.projectId === item.projectId && vibeItemReservesAgentCapacity(entry),
-      );
+      const boardItems = reserved.filter((entry) => entry.projectId === item.projectId);
       const priorityBlocker = !options?.ignoreMergePriority
         ? boardItems.find((entry) => entry.mergePriority)
         : undefined;
@@ -12537,6 +12554,7 @@ export const make = Effect.gen(function* () {
     ensureBoard,
     canStartBuilderRecovery,
     activationGate,
+    slotHolders,
     reconcilePendingInterrupts,
     pauseBuilderForDisk,
     addNote,

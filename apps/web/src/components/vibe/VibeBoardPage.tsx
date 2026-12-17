@@ -82,6 +82,7 @@ import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedactio
 import {
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
+  describeVibeBoardHold,
   formatVibeItemStatusLabel,
   formatVibeMergeWaitLabel,
   formatVibePriorityBlockerRefusal,
@@ -4025,12 +4026,17 @@ export function VibeBoardPage({
     () => countActiveVibeAgentsFromItems(snapshot?.items ?? []),
     [snapshot?.items],
   );
+  // Merges parked behind the hold give their slots back, matching the server.
+  const slotsTaken = useMemo(
+    () => countActiveVibeAgentsFromItems(snapshot?.items ?? [], blocker?.itemId ?? null),
+    [blocker?.itemId, snapshot?.items],
+  );
   const effectiveCapacity = useMemo(
     () => (snapshot?.usesWorktrees ? Math.max(1, board?.maxConcurrentAgents ?? 1) : 1),
     [board?.maxConcurrentAgents, snapshot?.usesWorktrees],
   );
-  const slotsFull = activeAgents >= effectiveCapacity;
-  const capacityLabel = `${activeAgents}/${effectiveCapacity}`;
+  const slotsFull = slotsTaken >= effectiveCapacity;
+  const capacityLabel = `${slotsTaken}/${effectiveCapacity}`;
   const swappableActiveItems = useMemo<ReadonlyArray<SwappableActiveOption>>(
     () =>
       (snapshot?.items ?? [])
@@ -4439,13 +4445,14 @@ export function VibeBoardPage({
   };
   const queueHoldMessage =
     acceptHoldMessage ??
-    (blocker?.status === "needs-you"
-      ? blocker.mergeResolution && !blocker.deployRecovery
-        ? "It stopped before landing and still holds the board. Open it to retry, or decide on the hold."
-        : "The blocker needs your input."
-      : blocker?.status === "queued" && !autoDequeue
-        ? "Start the blocker manually to continue."
-        : "Other board work is paused until the blocker is resolved.");
+    (blocker
+      ? describeVibeBoardHold({
+          blocker,
+          boardStatus: board?.status,
+          autoDequeue,
+          items: snapshot?.items ?? [],
+        })
+      : "Other board work is paused until the blocker is resolved.");
   const namedHoldMessage =
     acceptHoldMessage ??
     (blocker
