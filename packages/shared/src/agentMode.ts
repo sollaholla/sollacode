@@ -484,6 +484,9 @@ export function shouldAgentContinueAfterReply(text: string): boolean {
  * its choices on screen, and the next real user message starts a turn normally.
  */
 const PROVIDER_TERMINAL_REFUSAL_SIGNATURES = [
+  // The shared host already asked for the missing final once. Replaying the entire
+  // request under a fresh ID can repeat completed actions in the original chat.
+  /\bthe provider did not return an addressed JSON reply\b/i,
   /\brefus(?:es|ing|ed) to start\b/i,
   /\buntil the cause is fixed\b/i,
   /\bfailed \d+ turns? in a row\b/i,

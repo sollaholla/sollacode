@@ -1,5 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import { AGENT_CONTINUE_PROMPT, AGENT_CONTINUE_PROMPT_WITH_RULES } from "@t3tools/shared/agentMode";
+import {
+  AGENT_CONTINUE_PROMPT,
+  AGENT_CONTINUE_PROMPT_WITH_RULES,
+  isTerminalProviderRefusal,
+} from "@t3tools/shared/agentMode";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import { parseVibeChatInactiveDetail } from "@t3tools/shared/vibe";
 import * as NodeFS from "node:fs";
@@ -634,10 +638,11 @@ const sharedFixture = Effect.fnUntraced(function* (
     });
   const host = () => fake.startSession.mock.calls[0]![0].threadId;
   let sequence = 0;
-  const emit = (type: string, payload: unknown) =>
+  const emit = (type: string, payload: unknown, requestId?: string) =>
     Queue.offerUnsafe(incoming, {
       type,
       provider: driver,
+      requestId,
       eventId: asEventId("event-" + ++sequence),
       createdAt: "2026-01-01T00:00:00.000Z",
       threadId: host(),
@@ -678,6 +683,26 @@ for (const kind of [
   "deepcode",
   "kimi",
 ]) {
+  it.effect(`releases native ${kind} prompts without deciding for a shared chat`, () =>
+    Effect.gen(function* () {
+      const { fake, next, a, b, start, send, host, emit, delta, reply } = yield* sharedFixture(
+        ProviderDriverKind.make(kind),
+      );
+      yield* start(a);
+      yield* start(b);
+      yield* send(a);
+      const sibling = yield* send(b);
+      emit("user-input.requested", { questions: [{ id: "first" }, { id: "second" }] }, "question");
+      emit("request.opened", { requestType: "command_execution" }, "approval");
+      delta(reply(b, sibling.turnId, "final", "done"));
+      assert.equal((yield* next("turn.completed")).threadId, b);
+      const notice = "You are in shared mode please wait for an answer from the user";
+      assert.deepEqual(fake.respondToUserInput.mock.calls, [
+        [host(), "question", { first: notice, second: notice }],
+      ]);
+      assert.deepEqual(fake.respondToRequest.mock.calls, [[host(), "approval", "decline"]]);
+    }),
+  );
   it.effect(`routes addressed replies in a single ${kind} conversation`, () =>
     Effect.gen(function* () {
       const { fake, adapter, next, a, b, start, send, host, delta, reply } = yield* sharedFixture(
@@ -727,6 +752,29 @@ for (const kind of [
     }),
   );
 }
+it.effect("keeps the independent review role on shared Vibe requests and follow-ups", () =>
+  Effect.gen(function* () {
+    const { fake, a, start, send } = yield* sharedFixture();
+    const review = asThreadId("vibe-review:example");
+    yield* start(review);
+    yield* start(a);
+    yield* send(review);
+    yield* send(review);
+    yield* send(a);
+    const frames = fake.sendTurn.mock.calls.map(([input]) => readSharedInput(input.input!));
+    assert.deepEqual(
+      frames.map((frame) => frame.type),
+      ["request", "followUp", "request"],
+    );
+    for (const frame of frames.slice(0, 2)) {
+      assert.include(
+        String(frame.protocol),
+        "Act as the independent Vibe reviewer even if you implemented",
+      );
+    }
+    assert.notInclude(String(frames[2]!.protocol), "independent Vibe reviewer");
+  }),
+);
 it.effect("preserves sibling requests while shared model handoffs arrive separately", () =>
   Effect.gen(function* () {
     const { fake, adapter, next, a, b, start, send } = yield* sharedFixture();
@@ -826,6 +874,10 @@ it.effect("retries missing addresses once then ends the request without leaking 
     emit("turn.completed", { state: "completed" });
     const failed = yield* next("turn.completed");
     assert.deepInclude(failed.payload, { state: "failed" });
+    assert.ok(
+      failed.type === "turn.completed" &&
+        isTerminalProviderRefusal(failed.payload.errorMessage ?? ""),
+    );
     assert.equal(fake.sendTurn.mock.calls.length, 2);
     assert.equal((yield* adapter.listSessions())[0]?.status, "ready");
   }),

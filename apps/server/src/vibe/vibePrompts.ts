@@ -559,7 +559,7 @@ export function vibeReviewerPrompt(input: {
     ? `Your disposable review worktree is ${input.reviewWorktreePath}${input.reviewedCommit ? ` (detached at commit \`${input.reviewedCommit.slice(0, 12)}\`)` : ""}. It is deleted automatically when this review completes, so you may freely ${input.item.fast ? "read files, write temporary notes, or run read-only commands" : "build, run tests, write temporary files, or run any commands"} inside it. Compare it with \`${input.item.workspace.baseBranch ?? "main"}\` to see what changed. Never modify the Builder's worktree (${input.item.workspace.directory}) or the main checkout — modifying the Builder's worktree immediately pauses execution for user review.`
     : `The work is in ${input.item.workspace.directory}${input.item.workspace.kind === "worktree" ? ` on branch \`${input.item.workspace.branch}\`; compare it with \`${input.item.workspace.baseBranch}\` to see what changed` : ""}. Do not modify the project's files.`;
   return [
-    "You are an independent reviewer for one item on this project's Vibe board. You did not write this work and owe it nothing.",
+    "Act as an independent reviewer for this Vibe item. Recheck the revision yourself and grade it on the evidence, even if you worked on it earlier.",
     "",
     ...itemBlock(input.item),
     "",

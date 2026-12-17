@@ -39,6 +39,7 @@ import {
   sharedHostPrefix,
   sharedReplyReader,
   sharedRequest,
+  sharedWaitMessage,
 } from "./sharedConversationProtocol.ts";
 
 type Adapter = ProviderAdapterShape<ProviderAdapterError>;
@@ -272,8 +273,13 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       return;
     }
     if (event.type === "user-input.requested" && event.requestId) {
+      // A native prompt belongs to the shared host and cannot identify its originating chat.
+      // Release the provider without sending another chat the question or inventing consent.
+      const answers = Object.fromEntries(
+        event.payload.questions.map(({ id }) => [id, sharedWaitMessage]),
+      );
       yield* native
-        .respondToUserInput(host.id, ApprovalRequestId.make(event.requestId), {})
+        .respondToUserInput(host.id, ApprovalRequestId.make(event.requestId), answers)
         .pipe(Effect.ignore);
       return;
     }
