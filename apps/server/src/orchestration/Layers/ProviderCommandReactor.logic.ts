@@ -1027,20 +1027,29 @@ export const providerTurnProducedOutput = (thread: OrchestrationThread, turnId: 
         activity.kind.startsWith("user-input.")),
   );
 
-// Stopping a silent session can project a completed turn from its last
-// progress message. Only the watchdog receipt on that exact turn warrants
-// continuing it. A user stop or a newer turn must keep its usual meaning.
-export const providerTurnFinishedWork = (thread: OrchestrationThread, turnId: TurnId): boolean => {
-  if (!providerTurnProducedOutput(thread, turnId)) return false;
-  return (
-    thread.session?.status !== "interrupted" ||
-    thread.latestTurn?.turnId !== turnId ||
-    !thread.activities.some(
-      (event) => event.turnId === turnId && event.kind === PROVIDER_SILENCE_RESTART_ACTIVITY_KIND,
-    ) ||
-    agentLoopSignedOffSinceUserIntent(thread.messages)
-  );
-};
+// A watchdog restart can project an interrupted turn or mark its last
+// progress message complete. Match the receipt to the current turn in both cases.
+const hasUnfinishedSilenceRestart = (thread: OrchestrationThread, turnId: TurnId): boolean =>
+  thread.session?.status === "interrupted" &&
+  thread.latestTurn?.turnId === turnId &&
+  thread.activities.some(
+    (activity) =>
+      activity.turnId === turnId && activity.kind === PROVIDER_SILENCE_RESTART_ACTIVITY_KIND,
+  ) &&
+  !agentLoopSignedOffSinceUserIntent(thread.messages);
+
+export const interruptedBySilenceWatchdog = (
+  thread: OrchestrationThread,
+  turnId: TurnId,
+  manualStopAt: string | undefined,
+): boolean =>
+  thread.latestTurn?.state === "interrupted" &&
+  thread.archivedAt === null &&
+  (manualStopAt === undefined || manualStopAt < thread.latestTurn.requestedAt) &&
+  hasUnfinishedSilenceRestart(thread, turnId);
+
+export const providerTurnFinishedWork = (thread: OrchestrationThread, turnId: TurnId): boolean =>
+  providerTurnProducedOutput(thread, turnId) && !hasUnfinishedSilenceRestart(thread, turnId);
 
 /** Selects idle, recently completed Muse turns whose saved final reply was never ingested. */
 export const needsMuseTranscriptReplay = (

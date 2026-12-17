@@ -4,6 +4,7 @@ import { hasBackgroundHeldSelection, isHeldMessageId } from "@t3tools/shared/hel
 import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
 import {
   isVibePromptMessageId,
+  isVibeThreadId,
   isVibeWorkerThreadId,
   isVibeReviewThreadId,
   MessageId,
@@ -50,6 +51,7 @@ import {
   isProviderContextRecoveryRequired,
   isSyntheticDispatchSuperseded,
   classifyTurnStartRecovery,
+  interruptedBySilenceWatchdog,
   providerTurnFinishedWork,
   providerInteractionMode,
 } from "../ProviderCommandReactor.logic.ts";
@@ -69,6 +71,7 @@ export function makeActiveTurnRecovery(
   supervision: RecoverySupervision,
 ) {
   const {
+    vibeStore,
     orchestrationEngine,
     projectionSnapshotQuery,
     providerService,
@@ -783,7 +786,31 @@ export function makeActiveTurnRecovery(
         return { state: "completed" as const };
       }
       if (persistedWorkTurn?.state === "interrupted") {
-        return { state: "cancelled" as const, reason: "recovery turn was interrupted" };
+        // Reuse the existing synthetic delivery and its atomic admission check.
+        // Do not revive a second interruption of the recovery delivery itself.
+        if (
+          recoveryTurn !== undefined ||
+          (isVibeThreadId(thread.id) && !isVibeWorkerThreadId(thread.id)) ||
+          !sourceTurnAlreadyStarted ||
+          context.hasLaterRealUserTurn ||
+          !interruptedBySilenceWatchdog(
+            thread,
+            persistedWorkTurn.turnId,
+            manualStopRequestedAt.get(thread.id),
+          )
+        ) {
+          return { state: "cancelled" as const, reason: "recovery turn was interrupted" };
+        }
+        if (isVibeWorkerThreadId(thread.id)) {
+          const item = Option.getOrUndefined(yield* vibeStore.getItemByWorkerThread(thread.id));
+          if (!item || item.status !== "working" || item.submittedAt !== null) {
+            return { state: "cancelled" as const, reason: "builder no longer awaiting work" };
+          }
+          const cause = yield* vibeStore.builderInterruption(thread.id, persistedWorkTurn.turnId);
+          if (typeof cause !== "number") {
+            return { state: "cancelled" as const, reason: "builder restart no longer current" };
+          }
+        }
       }
       const resumeSendOptions = isResumeWork
         ? {
@@ -870,11 +897,13 @@ export function makeActiveTurnRecovery(
           // failure. That fast terminal result still needs supervision.
           !(liveAfterSend.status === "ready" && liveAfterSend.lastError !== undefined))
       ) {
-        return isResumeWork
-          ? yield* retryWorkAfter15Seconds(
-              "provider startup resume left no running session to supervise",
-            )
-          : { state: "completed" as const };
+        if (!isResumeWork) return { state: "completed" as const };
+        const reason = "provider startup resume left no running session to supervise";
+        // An acknowledged restart without a live session must not keep
+        // replaying the same watchdog receipt indefinitely.
+        return persistedWorkTurn?.state === "interrupted"
+          ? yield* retryFailureWork(reason, obligation.attempt)
+          : yield* retryWorkAfter15Seconds(reason);
       }
       return yield* waitForProviderTurnTerminal({
         obligation,

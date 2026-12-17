@@ -108,6 +108,7 @@ import {
   countContinuationsSinceUserIntent,
   isDirectUserSteerCandidate,
   providerTurnProducedOutput,
+  interruptedBySilenceWatchdog,
   providerTurnFinishedWork,
   needsMuseTranscriptReplay,
   PROVIDER_SILENCE_RESTART_ACTIVITY_KIND,
@@ -513,6 +514,40 @@ describe("ProviderCommandReactor", () => {
           asTurnId("resume-turn"),
         ),
       ).toBe(true);
+    });
+
+    it("only retries a watchdog interruption for the current unfinished turn", () => {
+      const turnId = asTurnId("quiet-turn");
+      const requestedAt = "2026-01-01T00:00:03.000Z";
+      const thread = {
+        ...threadWith({ activities: [{ turnId, kind: PROVIDER_SILENCE_RESTART_ACTIVITY_KIND }] }),
+        session: { status: "interrupted" },
+        latestTurn: { turnId, state: "interrupted", requestedAt },
+        archivedAt: null,
+      } as Parameters<typeof interruptedBySilenceWatchdog>[0];
+      const retry = (patch: Partial<typeof thread>, stoppedAt?: string) =>
+        interruptedBySilenceWatchdog({ ...thread, ...patch }, turnId, stoppedAt);
+      expect(retry({})).toBe(true);
+      expect(retry({}, "2026-01-01T00:00:01.000Z")).toBe(true);
+      expect(retry({}, requestedAt)).toBe(false);
+      expect(retry({}, "2026-01-01T00:16:00.000Z")).toBe(false);
+      expect(retry({ activities: [] })).toBe(false);
+      expect(
+        retry({
+          activities: threadWith({
+            activities: [{ turnId: "old", kind: PROVIDER_SILENCE_RESTART_ACTIVITY_KIND }],
+          }).activities,
+        }),
+      ).toBe(false);
+      expect(retry({ latestTurn: { ...thread.latestTurn!, turnId: asTurnId("newer") } })).toBe(
+        false,
+      );
+      expect(retry({ archivedAt: requestedAt })).toBe(false);
+      expect(
+        retry({
+          messages: threadWith({ messages: [{ turnId, text: "Done\nAGENT_STOP" }] }).messages,
+        }),
+      ).toBe(false);
     });
 
     it("resumes a silent restart even when progress was projected as a completed reply", () => {
@@ -9568,8 +9603,15 @@ describe("ProviderCommandReactor", () => {
     "dispatches an eligible durable startup resume and retries an empty acknowledgement",
     () =>
       Effect.gen(function* () {
-        const harness = yield* Effect.promise(() => createHarness());
-        const threadId = ThreadId.make("thread-1");
+        const threadId = ThreadId.make("vibe-item:example:worker");
+        const harness = yield* Effect.promise(() => createHarness({ initialThreadId: threadId }));
+        const now = "2026-01-01T00:00:00.000Z";
+        yield* harness.vibeSql`INSERT INTO vibe_boards
+          (project_id, status, max_concurrent_agents, target_grade, max_review_rounds, created_at, updated_at)
+          VALUES ('project-1','running',1,'A',4,${now},${now})`;
+        yield* harness.vibeSql`INSERT INTO vibe_items
+          (item_id, project_id, title, description, status, position, worker_thread_id, review_round_limit, created_at, updated_at)
+          VALUES ('example','project-1','Example','','working',1,${threadId},4,${now},${now})`;
         const sourceMessageId = asMessageId("user-message-before-durable-startup-resume");
         const sourceTurnId = asTurnId("turn-1");
         const stoppedAt = "2026-01-01T00:00:03.000Z";
@@ -9762,6 +9804,71 @@ describe("ProviderCommandReactor", () => {
         expect(thread?.messages.find((message) => message.id === startupIds.messageId)?.text).toBe(
           RESUME_PROMPT,
         );
+
+        // The startup resume itself can go silent. The watchdog records its
+        // action before the provider projects the interrupted turn.
+        const resumeTurnId = asTurnId("silent-startup-turn");
+        const at = "2026-01-01T00:16:00.000Z";
+        const projectResume = (status: "running" | "interrupted") =>
+          harness.engine.dispatch({
+            type: "thread.session.set",
+            commandId: CommandId.make("resume-" + status),
+            threadId,
+            session: {
+              threadId,
+              status,
+              providerName: "codex",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              runtimeMode: "approval-required",
+              activeTurnId: status === "running" ? resumeTurnId : null,
+              lastError: null,
+              updatedAt: at,
+            },
+            createdAt: at,
+          });
+        yield* projectResume("running");
+        yield* harness.engine.dispatch({
+          type: "thread.activity.append",
+          commandId: CommandId.make("watchdog-notice"),
+          threadId,
+          activity: {
+            id: EventId.make("restart-notice"),
+            turnId: resumeTurnId,
+            kind: PROVIDER_SILENCE_RESTART_ACTIVITY_KIND,
+            tone: "info",
+            summary: providerSilenceRestartSummary(900000),
+            payload: { silentForMs: 900000 },
+            createdAt: at,
+          },
+          createdAt: at,
+        });
+        yield* projectResume("interrupted");
+        yield* Effect.promise(() => harness.drain());
+        yield* harness.threadWorkObligations.transition({
+          obligationId,
+          expectedState: "sleeping",
+          expectedAttempt: work.attempt,
+          state: "pending",
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: null,
+          updatedAt: at,
+        });
+        yield* harness.threadWorkScheduler.wake();
+        const key = { threadId, sourceTurnId, kind: "startup-resume" as const };
+        yield* Effect.promise(() =>
+          waitFor(async () => {
+            const row = await harness.obligationByKey(key);
+            return row?.state === "cancelled" || harness.sendTurn.mock.calls.length >= 2;
+          }),
+        );
+        expect(
+          harness.sendTurn.mock.calls.map((c) => (c[0] as ProviderSendTurnInput).messageId),
+        ).toEqual([
+          startupIds.messageId,
+          MessageId.make(`active-turn-recovery-delivery:${threadId}:${startupIds.messageId}`),
+        ]);
       }),
   );
 
