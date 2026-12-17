@@ -723,7 +723,7 @@ for (const kind of [
       const secondInput = fake.sendTurn.mock.calls[1]![0];
       assert.include(
         String(readSharedInput(secondInput.input!).protocol),
-        "Never spawn subagents, delegate or open more chats.",
+        "never spawn subagents, delegate, or open chats",
       );
       assert.equal(secondInput.liveSteerTarget?.activeTurnId, "turn-" + host());
       assert.deepInclude(readSharedInput(secondInput.input!), {
@@ -773,7 +773,7 @@ it.effect("keeps the independent review role on shared Vibe requests and follow-
     for (const frame of frames.slice(0, 2)) {
       assert.include(
         String(frame.protocol),
-        "Act as the independent Vibe reviewer even if you implemented",
+        "Act as the independent Vibe reviewer even if you built",
       );
     }
     assert.notInclude(String(frames[2]!.protocol), "independent Vibe reviewer");
@@ -825,7 +825,7 @@ it.effect("keeps a missing final visible when the same submission update repeats
       readReminder(reminder).pending.map((row) => row.chatId),
       [a],
     );
-    assert.include(reminder, "Never repeat a recorded action");
+    assert.include(reminder, "never repeat a recorded action");
     assert.include(reminder, "AGENT_STOP");
     delta(reply(a, first.turnId, "final", "Recorded"));
     assert.equal((yield* next("turn.completed")).threadId, a);
@@ -1085,6 +1085,61 @@ it.effect("drops a cancelled request during focused repair and keeps the sibling
       { chatId: b, requestId: second.turnId },
     ]);
   }),
+);
+it.effect(
+  "keeps a deferred shared request alive across sibling finals and statusCheck without a prior update",
+  () =>
+    Effect.gen(function* () {
+      const { fake, next, a, b, start, send, delta, emit, reply } =
+        yield* sharedFixture(ANTIGRAVITY_DRIVER);
+      const c = asThreadId("chat-c");
+      const d = asThreadId("chat-d");
+      const e = asThreadId("chat-e");
+      const deploy = asThreadId("chat-deploy");
+      for (const id of [a, b, c, d, e, deploy]) yield* start(id);
+      const tA = yield* send(a);
+      const tB = yield* send(b);
+      const tC = yield* send(c);
+      const tD = yield* send(d);
+      const tE = yield* send(e);
+      const tDeploy = yield* send(deploy);
+      // Deploy chat acknowledges with working only (no text update yet), then siblings
+      // close one per turn across 5 turns while statusCheck probes deploy mid-way.
+      delta(reply(deploy, tDeploy.turnId, "working"));
+      yield* next("session.state.changed");
+      for (const [id, turn] of [
+        [a, tA],
+        [b, tB],
+        [c, tC],
+      ] as const) {
+        delta(reply(id, turn.turnId, "final", "Done"));
+        const done = yield* next("turn.completed");
+        assert.equal(done.threadId, id);
+        assert.deepInclude(done.payload, { state: "completed" });
+        emit("turn.completed", { state: "completed" });
+      }
+      yield* TestClock.adjust("90 seconds");
+      delta(reply(deploy, tDeploy.turnId, "working"));
+      for (const [id, turn] of [
+        [d, tD],
+        [e, tE],
+      ] as const) {
+        delta(reply(id, turn.turnId, "final", "Done"));
+        const done = yield* next("turn.completed");
+        assert.equal(done.threadId, id);
+        assert.deepInclude(done.payload, { state: "completed" });
+        emit("turn.completed", { state: "completed" });
+      }
+      // Deploy chat is still pending and receives its focused turn cleanly.
+      delta(reply(deploy, tDeploy.turnId, "final", "Deployed"));
+      const deployDone = yield* next("turn.completed");
+      assert.equal(deployDone.threadId, deploy);
+      assert.deepInclude(deployDone.payload, { state: "completed" });
+      const lastInput = fake.sendTurn.mock.calls.at(-1)![0].input!;
+      assert.deepEqual(readSharedInput(lastInput).pending, [
+        { chatId: deploy, requestId: tDeploy.turnId },
+      ]);
+    }),
 );
 it.effect("bounds shared continuations even when each update changes", () =>
   Effect.gen(function* () {
@@ -2236,7 +2291,7 @@ mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
           yield* provider.sendTurn({ threadId, input: "turn after system prompt change" });
           const agyUpdatedTurn = mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
           assert.include(agyUpdatedTurn, "<solla_initialization>");
-          assert.include(agyUpdatedTurn, "standing system instructions have been updated");
+          assert.include(agyUpdatedTurn, "standing instructions updated");
           assert.include(agyUpdatedTurn, "AGENTS.md");
           assert.include(agyUpdatedTurn, SOLLA_MCP_SERVER_INSTRUCTIONS);
 

@@ -120,6 +120,59 @@ export const VibeItemId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).p
 );
 export type VibeItemId = typeof VibeItemId.Type;
 
+export const VibeAutoIntakeRunId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
+  Schema.brand("VibeAutoIntakeRunId"),
+);
+export type VibeAutoIntakeRunId = typeof VibeAutoIntakeRunId.Type;
+
+export const VIBE_AUTO_INTAKE_STATUSES = ["running", "succeeded", "failed", "dismissed"] as const;
+export const VibeAutoIntakeStatus = Schema.Literals(VIBE_AUTO_INTAKE_STATUSES);
+export type VibeAutoIntakeStatus = typeof VibeAutoIntakeStatus.Type;
+
+export const VIBE_AUTO_INTAKE_FAILURE_KINDS = [
+  "start_failed",
+  "turn_failed",
+  "no_routing_result",
+  "interrupted",
+] as const;
+export const VibeAutoIntakeFailureKind = Schema.Literals(VIBE_AUTO_INTAKE_FAILURE_KINDS);
+export type VibeAutoIntakeFailureKind = typeof VibeAutoIntakeFailureKind.Type;
+
+export const VIBE_AUTO_INTAKE_ROUTED_OUTCOMES = [
+  "created_item",
+  "updated_item",
+  "notified_thread",
+] as const;
+export const VibeAutoIntakeRoutedOutcome = Schema.Literals(VIBE_AUTO_INTAKE_ROUTED_OUTCOMES);
+export type VibeAutoIntakeRoutedOutcome = typeof VibeAutoIntakeRoutedOutcome.Type;
+
+export const VibeAutoIntakeRun = Schema.Struct({
+  intakeId: VibeAutoIntakeRunId,
+  projectId: ProjectId,
+  prompt: Schema.String,
+  attachments: Schema.Array(ChatImageAttachment).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  keepWorktree: Schema.NullOr(Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  modelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  threadId: Schema.NullOr(ThreadId),
+  /** Whether the linked intake chat still exists on the server (false when deleted or never created). */
+  threadExists: Schema.optionalKey(Schema.Boolean),
+  status: VibeAutoIntakeStatus,
+  failureKind: Schema.NullOr(VibeAutoIntakeFailureKind),
+  failureMessage: Schema.NullOr(Schema.String),
+  routedOutcome: Schema.NullOr(VibeAutoIntakeRoutedOutcome),
+  routedItemId: Schema.NullOr(VibeItemId),
+  routedThreadId: Schema.NullOr(ThreadId),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type VibeAutoIntakeRun = typeof VibeAutoIntakeRun.Type;
+
 export const VibeReviewId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
   Schema.brand("VibeReviewId"),
 );
@@ -1227,6 +1280,8 @@ export const VibeBoardSnapshot = Schema.Struct({
   keptWorktreeCount: Schema.optionalKey(NonNegativeInt),
   /** Host-wide lease status for resources configured on this board (omitted when none configured). */
   hostResources: Schema.optionalKey(Schema.Array(VibeHostResourceState)),
+  /** Durable Auto-route intake runs requiring attention (failed runs for this project, newest first). */
+  autoIntakeRuns: Schema.optionalKey(Schema.Array(VibeAutoIntakeRun)),
 });
 export type VibeBoardSnapshot = typeof VibeBoardSnapshot.Type;
 
@@ -1563,8 +1618,43 @@ export type VibeAutoIntakeInput = typeof VibeAutoIntakeInput.Type;
 
 export const VibeAutoIntakeResult = Schema.Struct({
   threadId: ThreadId,
+  intakeId: Schema.optionalKey(VibeAutoIntakeRunId),
 });
 export type VibeAutoIntakeResult = typeof VibeAutoIntakeResult.Type;
+
+export const VibeAutoIntakeRetryInput = Schema.Struct({
+  projectId: ProjectId,
+  intakeId: VibeAutoIntakeRunId,
+  /** Optional updated request text when retrying after editing. */
+  prompt: Schema.optional(VibeItemDescription),
+  keepWorktree: Schema.optionalKey(Schema.Boolean),
+  modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  /** IDs of previously persisted attachments on this run to keep (omit to keep all). */
+  keepAttachmentIds: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
+  ),
+  /** Newly added image uploads appended alongside kept attachments. */
+  attachments: Schema.optional(
+    Schema.Array(UploadChatImageAttachment).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
+  ),
+});
+export type VibeAutoIntakeRetryInput = typeof VibeAutoIntakeRetryInput.Type;
+
+export const VibeAutoIntakeRetryResult = Schema.Struct({
+  status: Schema.Literals(["started", "reconciled"]),
+  intakeId: VibeAutoIntakeRunId,
+  threadId: Schema.NullOr(ThreadId),
+  routedOutcome: Schema.NullOr(VibeAutoIntakeRoutedOutcome),
+  routedItemId: Schema.NullOr(VibeItemId),
+  routedThreadId: Schema.NullOr(ThreadId),
+});
+export type VibeAutoIntakeRetryResult = typeof VibeAutoIntakeRetryResult.Type;
+
+export const VibeAutoIntakeDismissInput = Schema.Struct({
+  projectId: ProjectId,
+  intakeId: VibeAutoIntakeRunId,
+});
+export type VibeAutoIntakeDismissInput = typeof VibeAutoIntakeDismissInput.Type;
 
 export const VibeTagRenameInput = Schema.Struct({
   projectId: ProjectId,

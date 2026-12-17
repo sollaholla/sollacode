@@ -3,8 +3,11 @@ import * as Rpc from "effect/unstable/rpc/Rpc";
 
 import { EnvironmentAuthorizationError } from "../auth.ts";
 import {
+  VibeAutoIntakeDismissInput,
   VibeAutoIntakeInput,
   VibeAutoIntakeResult,
+  VibeAutoIntakeRetryInput,
+  VibeAutoIntakeRetryResult,
   VibeBoardRef,
   VibeBoardSnapshot,
   VibeBoardSteerInput,
@@ -236,6 +239,20 @@ export const WsVibeCleanupStorageRpc = Rpc.make(WS_METHODS.vibeCleanupStorage, {
 export const WsVibeAutoIntakeRpc = Rpc.make(WS_METHODS.vibeAutoIntake, {
   payload: VibeAutoIntakeInput,
   success: VibeAutoIntakeResult,
+  error: VibeRpcError,
+});
+
+/** Retries or reconciles a failed Auto intake run without creating duplicate items. */
+export const WsVibeAutoIntakeRetryRpc = Rpc.make(WS_METHODS.vibeAutoIntakeRetry, {
+  payload: VibeAutoIntakeRetryInput,
+  success: VibeAutoIntakeRetryResult,
+  error: VibeRpcError,
+});
+
+/** Dismisses a failed Auto intake run so its stale error stays cleared across reloads. */
+export const WsVibeAutoIntakeDismissRpc = Rpc.make(WS_METHODS.vibeAutoIntakeDismiss, {
+  payload: VibeAutoIntakeDismissInput,
+  success: Schema.Void,
   error: VibeRpcError,
 });
 

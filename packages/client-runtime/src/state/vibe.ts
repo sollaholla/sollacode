@@ -161,6 +161,16 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeAutoIntake,
       scheduler: mutationScheduler,
     }),
+    retryAutoIntake: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:auto-intake-retry",
+      tag: WS_METHODS.vibeAutoIntakeRetry,
+      scheduler: mutationScheduler,
+    }),
+    dismissAutoIntake: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:auto-intake-dismiss",
+      tag: WS_METHODS.vibeAutoIntakeDismiss,
+      scheduler: mutationScheduler,
+    }),
     renameTag: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:tag-rename",
       tag: WS_METHODS.vibeTagRename,

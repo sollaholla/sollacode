@@ -285,6 +285,8 @@ export const WS_METHODS = {
   vibeSetWorktreeRetention: "vibe.storage.setRetention",
   vibeCleanupStorage: "vibe.storage.cleanup",
   vibeAutoIntake: "vibe.autoIntake",
+  vibeAutoIntakeRetry: "vibe.autoIntake.retry",
+  vibeAutoIntakeDismiss: "vibe.autoIntake.dismiss",
   vibeTagRename: "vibe.tag.rename",
   vibeRepositorySuggestions: "vibe.repository.suggestions",
   vibeReleasePreview: "vibe.release.preview",

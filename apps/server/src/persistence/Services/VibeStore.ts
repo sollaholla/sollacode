@@ -11,6 +11,10 @@ import {
   type ThreadId,
   type TurnId,
   VibeAttention,
+  VibeAutoIntakeFailureKind,
+  VibeAutoIntakeRoutedOutcome,
+  VibeAutoIntakeRunId,
+  VibeAutoIntakeStatus,
   VibeBoard,
   VibeDeployWorkflowFile,
   VibeItem,
@@ -1047,6 +1051,46 @@ export interface VibeStoreShape {
   readonly listReadyMergeWaiters: (
     projectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<VibeMergeWaitRow>, ProjectionRepositoryError>;
+
+  // Durable Auto-intake runs
+  readonly insertAutoIntakeRun: (
+    run: VibeAutoIntakeRunRecord,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly updateAutoIntakeRun: (
+    run: VibeAutoIntakeRunRecord,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly getAutoIntakeRun: (
+    intakeId: VibeAutoIntakeRunId,
+  ) => Effect.Effect<Option.Option<VibeAutoIntakeRunRecord>, ProjectionRepositoryError>;
+  readonly getAutoIntakeRunByThreadId: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Option.Option<VibeAutoIntakeRunRecord>, ProjectionRepositoryError>;
+  readonly listAutoIntakeRuns: (input?: {
+    readonly projectId?: ProjectId;
+    readonly includeDismissed?: boolean;
+    readonly statuses?: ReadonlyArray<VibeAutoIntakeStatus>;
+  }) => Effect.Effect<ReadonlyArray<VibeAutoIntakeRunRecord>, ProjectionRepositoryError>;
+}
+
+export interface VibeAutoIntakeRunRecord {
+  readonly intakeId: VibeAutoIntakeRunId;
+  readonly projectId: ProjectId;
+  readonly prompt: string;
+  readonly attachments: ReadonlyArray<ChatImageAttachment>;
+  readonly modelSelection: ModelSelection | null;
+  readonly keepWorktree: boolean | null;
+  readonly threadId: ThreadId | null;
+  readonly status: VibeAutoIntakeStatus;
+  readonly failureKind: VibeAutoIntakeFailureKind | null;
+  readonly errorSummary: string | null;
+  readonly routedOutcome: VibeAutoIntakeRoutedOutcome | null;
+  readonly routedItemId: VibeItemId | null;
+  readonly routedThreadId: ThreadId | null;
+  readonly attemptCount: number;
+  readonly createdAt: IsoDateTime;
+  readonly updatedAt: IsoDateTime;
+  readonly failedAt: IsoDateTime | null;
+  readonly dismissedAt: IsoDateTime | null;
 }
 
 /** A project's open pre-install drain. `drain` is null until the first observation is saved. */

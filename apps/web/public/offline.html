@@ -231,16 +231,19 @@
         // proxy such as Tailscale Serve sends while the app on the computer is
         // down. A looser test here would reload straight back to this page.
         const UNREACHABLE = new Set([502, 504]);
-        const PROBE_TIMEOUT_MS = 8000;
+        const PROBE_TIMEOUT_MS = 5000;
+        const RELOAD_FALLBACK_MS = 4000;
         const DELAYS_MS = [3000, 5000, 10000, 15000, 30000];
         const button = document.getElementById("retry");
         const statusText = document.getElementById("status-text");
         let attempt = 0;
         let timer = 0;
+        let reloadFallbackTimer = 0;
         let checking = false;
+        let activeProbeId = 0;
+        let activeController = null;
 
-        async function reachable() {
-          const controller = new AbortController();
+        async function reachable(controller) {
           const timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
           try {
             const response = await fetch("/", {
@@ -256,14 +259,35 @@
           }
         }
 
-        async function check(byHand) {
-          if (checking) return;
-          checking = true;
+        function resetAfterStalledReload() {
+          clearTimeout(reloadFallbackTimer);
+          reloadFallbackTimer = 0;
+          checking = false;
+          button.disabled = false;
+          statusText.textContent = "Still can’t connect. Reconnecting automatically";
+          schedule();
+        }
+
+        async function check(byHand, supersede) {
+          if (checking) {
+            if (!supersede) return;
+            activeController?.abort();
+          }
           clearTimeout(timer);
+          clearTimeout(reloadFallbackTimer);
+          reloadFallbackTimer = 0;
+          const probeId = ++activeProbeId;
+          const controller = new AbortController();
+          activeController = controller;
+          checking = true;
           button.disabled = true;
           if (byHand) statusText.textContent = "Checking…";
-          if (await reachable()) {
+          const ok = await reachable(controller);
+          if (probeId !== activeProbeId) return;
+          activeController = null;
+          if (ok) {
             statusText.textContent = "Connected. Opening…";
+            reloadFallbackTimer = setTimeout(resetAfterStalledReload, RELOAD_FALLBACK_MS);
             location.reload();
             return;
           }
@@ -274,22 +298,31 @@
         }
 
         function schedule() {
+          clearTimeout(timer);
           const delay = DELAYS_MS[Math.min(attempt, DELAYS_MS.length - 1)];
           attempt += 1;
-          timer = setTimeout(() => void check(false), delay);
+          timer = setTimeout(() => void check(false, false), delay);
         }
 
-        button.addEventListener("click", () => void check(true));
-        // Coming back to the app or getting a connection back is the likeliest
-        // moment it works again, so check right away instead of waiting.
-        addEventListener("online", () => {
+        function wakeAndCheck() {
           attempt = 0;
-          void check(false);
+          void check(false, true);
+        }
+
+        button.addEventListener("click", () => {
+          attempt = 0;
+          void check(true, true);
+        });
+        // Coming back to the app or getting a connection back is the likeliest
+        // moment it works again, so supersede any pre-suspend probe right away.
+        addEventListener("online", wakeAndCheck);
+        addEventListener("pageshow", wakeAndCheck);
+        addEventListener("focus", () => {
+          if (document.visibilityState !== "hidden") wakeAndCheck();
         });
         document.addEventListener("visibilitychange", () => {
           if (document.visibilityState !== "visible") return;
-          attempt = 0;
-          void check(false);
+          wakeAndCheck();
         });
         schedule();
       })();

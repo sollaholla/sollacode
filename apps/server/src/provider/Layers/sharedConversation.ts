@@ -86,6 +86,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const canSteer = () => native.capabilities.liveSteering !== "unsupported";
   let host: { id: ThreadId; selection: ModelSelection | undefined } | undefined;
   let nativeTurn: TurnId | undefined;
+  let turnCompletedChat = false;
   let idle = Deferred.makeUnsafe<void>();
   const failure = (detail: string) =>
     new ProviderAdapterRequestError({ provider, method: "shared.conversation", detail });
@@ -121,6 +122,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     Effect.forEach([...pending.keys()], (id) => finish(id, "failed", reason), { discard: true });
   const clearTurn = () => {
     nativeTurn = undefined;
+    turnCompletedChat = false;
     reader.reset();
     Deferred.doneUnsafe(idle, Effect.void);
     idle = Deferred.makeUnsafe<void>();
@@ -201,9 +203,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     if (!previous) return;
     if (state !== "checking") {
       // A reply to our silence probe is stronger than an unsolicited status loop.
-      // Credit only this request and only after a substantive update.
+      // Credit only this request when answering an explicit statusCheck probe.
       if (previous.probeAt !== undefined) {
-        if (previous.lastUpdate) previous.answeredCheck = true;
+        previous.answeredCheck = true;
         previous.statusOnly = true;
         delete previous.probeAt;
       }
@@ -373,9 +375,14 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         type: "item.completed",
         payload: { itemType: "assistant_message", status: "completed" },
       });
-      if (frame.type === "final") yield* finish(threadId, "completed");
+      if (frame.type === "final") {
+        turnCompletedChat = true;
+        yield* finish(threadId, "completed");
+      }
     }
     if (event.type !== "turn.completed" && event.type !== "turn.aborted") return;
+    const hadSiblingFinal = turnCompletedChat;
+    turnCompletedChat = false;
     const completed = event.type === "turn.completed" && event.payload.state === "completed";
     if (completed && pending.size) {
       // An empty reply to a batch says nothing about which request the provider
@@ -383,6 +390,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       // it. A focused turn spends only that request's budget, even if it closes
       // or is cancelled before the native turn ends.
       let first: [ThreadId, TurnId] | undefined;
+      const stalledIds = new Set<ThreadId>();
       for (const [id, turnId] of pending) {
         const info = reports.get(id);
         if (!info) {
@@ -404,14 +412,19 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           yield* finish(id, "failed", missingSharedReply);
           continue;
         }
-        if (stalled) first ??= [id, turnId];
+        if (stalled) {
+          stalledIds.add(id);
+          first ??= [id, turnId];
+        }
         info.repair = stalled ? "queued" : "deferred";
       }
       const requested = first ? new Map([first]) : pending;
       for (const id of requested.keys()) {
         const info = reports.get(id)!;
         info.repair = requested.size > 1 ? "batch" : "focused";
-        info.continuations = (info.continuations ?? 0) + 1;
+        if (!hadSiblingFinal || stalledIds.has(id)) {
+          info.continuations = (info.continuations ?? 0) + 1;
+        }
         info.progressed = false;
         info.resumed = false;
         info.answeredCheck = false;

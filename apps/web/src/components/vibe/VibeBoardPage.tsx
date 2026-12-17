@@ -47,6 +47,7 @@ import {
   VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_MAX_TAGS_PER_ITEM,
+  type ChatImageAttachment,
   type EnvironmentId,
   type ModelSelection,
   type ProjectId,
@@ -56,6 +57,7 @@ import {
   type ServerProvider,
   type ThreadId,
   type UploadChatImageAttachment,
+  type VibeAutoIntakeRun,
   type VibeBoard,
   type VibeDeployMode,
   type VibeGrade,
@@ -250,7 +252,12 @@ import { TOOLBAR_CONTROL_OUTLINE_SURFACE } from "../ui/toolbar-control";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
 import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
-import { selectActiveAutoIntakeThreads, VibeAutoIntakeCard } from "./VibeAutoIntakeCard";
+import {
+  selectActiveAutoIntakeThreads,
+  selectFailedAutoIntakeRuns,
+  VibeAutoIntakeCard,
+  VibeFailedAutoIntakeCard,
+} from "./VibeAutoIntakeCard";
 import { VibeBoardProjectControls, vibeBoardTerminalThreadId } from "./VibeBoardProjectControls";
 import { VibeBoardStatusBadge, VibeBoardStatusLight } from "./VibeBoardStatusBadge";
 import { VibeHoldDecisionControls } from "./VibeHoldDecisionControls";
@@ -2178,6 +2185,12 @@ export function VibeBoardPage({
   const createItem = useAtomCommand(vibeEnvironment.createItem, { reportFailure: false });
   const updateItem = useAtomCommand(vibeEnvironment.updateItem, { reportFailure: false });
   const autoIntake = useAtomCommand(vibeEnvironment.autoIntake, { reportFailure: false });
+  const retryAutoIntake = useAtomCommand(vibeEnvironment.retryAutoIntake, {
+    reportFailure: false,
+  });
+  const dismissAutoIntake = useAtomCommand(vibeEnvironment.dismissAutoIntake, {
+    reportFailure: false,
+  });
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
   });
@@ -2802,6 +2815,12 @@ export function VibeBoardPage({
     canChooseRetention && keepChoice !== undefined ? { keepWorktree: keepChoice } : {};
   const [createMode, setCreateMode] = useState<"auto" | "manual">("auto");
   const [autoPrompt, setAutoPrompt] = useState("");
+  const [editingFailedIntakeRun, setEditingFailedIntakeRun] = useState<VibeAutoIntakeRun | null>(
+    null,
+  );
+  const [keptFailedAttachments, setKeptFailedAttachments] = useState<
+    ReadonlyArray<ChatImageAttachment>
+  >([]);
   const [rememberedAutoModel, setRememberedAutoModel] = useState<ModelSelection | null>(() =>
     readRememberedAutoIntakeModel(environmentId, projectId),
   );
@@ -3921,12 +3940,94 @@ export function VibeBoardPage({
 
   async function handleAutoIntake() {
     const trimmed = autoPrompt.trim();
-    if ((trimmed.length === 0 && newAttachments.length === 0) || creatingRef.current) return;
+    const editingRun = editingFailedIntakeRun;
+    if (
+      (trimmed.length === 0 &&
+        newAttachments.length === 0 &&
+        (editingRun === null || keptFailedAttachments.length === 0)) ||
+      creatingRef.current
+    ) {
+      return;
+    }
     draftAttachmentGenerationRef.current += 1;
     creatingRef.current = true;
     setCreating(true);
     setCreateError(null);
     try {
+      if (editingRun !== null) {
+        const result = await retryAutoIntake({
+          environmentId,
+          input: {
+            projectId,
+            intakeId: editingRun.intakeId,
+            ...keepInput,
+            prompt: trimmed,
+            keepAttachmentIds: keptFailedAttachments.map((attachment) => attachment.id),
+            modelSelection: effectiveAutoIntakeSelection,
+            ...(newAttachments.length > 0
+              ? { attachments: newAttachments.map((entry) => entry.upload) }
+              : {}),
+          },
+        });
+        if (result._tag === "Failure") {
+          const err = squashAtomCommandFailure(result);
+          setCreateError(err instanceof Error ? err.message : "Could not retry Auto intake.");
+          return;
+        }
+        setEditingFailedIntakeRun(null);
+        setKeptFailedAttachments([]);
+        setAutoPrompt("");
+        clearNewAttachments();
+        setCreateOpen(false);
+        const retryValue = result.value;
+        if (retryValue.status === "reconciled") {
+          const toastId = toastManager.add({
+            type: "info",
+            title: "Auto-route already finished",
+            description: "Your earlier request already routed cleanly — no duplicate was created.",
+            ...(retryValue.threadId
+              ? {
+                  actionProps: {
+                    children: "Open chat",
+                    onClick: () => {
+                      toastManager.close(toastId);
+                      void navigate({
+                        to: "/$environmentId/$threadId",
+                        params: buildThreadRouteParams(
+                          scopeThreadRef(environmentId, retryValue.threadId!),
+                        ),
+                      });
+                    },
+                  },
+                }
+              : {}),
+          });
+          return;
+        }
+        const triageThreadId = retryValue.threadId;
+        const toastId = toastManager.add({
+          type: "info",
+          title: "Retrying Auto-route",
+          description:
+            "Triage agent is matching your request to active work or creating a tagged Vibe item.",
+          ...(triageThreadId
+            ? {
+                actionProps: {
+                  children: "Open chat",
+                  onClick: () => {
+                    toastManager.close(toastId);
+                    void navigate({
+                      to: "/$environmentId/$threadId",
+                      params: buildThreadRouteParams(scopeThreadRef(environmentId, triageThreadId)),
+                    });
+                  },
+                },
+              }
+            : {}),
+        });
+        return;
+      }
+
       const result = await autoIntake({
         environmentId,
         input: {
@@ -4689,9 +4790,26 @@ export function VibeBoardPage({
   );
   const cancellingIntakeRef = useRef<Set<ThreadId>>(new Set());
 
+  const failedAutoIntakeRuns = useMemo(
+    () => selectFailedAutoIntakeRuns(snapshot?.autoIntakeRuns),
+    [snapshot?.autoIntakeRuns],
+  );
+  const [retryingIntakeIds, setRetryingIntakeIds] = useState<ReadonlySet<string>>(() => new Set());
+  const retryingIntakeRef = useRef<Set<string>>(new Set());
+  const [dismissingIntakeIds, setDismissingIntakeIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const dismissingIntakeRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
     cancellingIntakeRef.current.clear();
     setCancellingIntakeThreadIds(new Set());
+    retryingIntakeRef.current.clear();
+    setRetryingIntakeIds(new Set());
+    dismissingIntakeRef.current.clear();
+    setDismissingIntakeIds(new Set());
+    setEditingFailedIntakeRun(null);
+    setKeptFailedAttachments([]);
   }, [environmentId, projectId]);
 
   useEffect(() => {
@@ -4732,6 +4850,126 @@ export function VibeBoardPage({
       }
     },
     [environmentId, interruptThreadTurn],
+  );
+
+  const handleRetryFailedAutoIntake = useCallback(
+    async (run: VibeAutoIntakeRun) => {
+      if (retryingIntakeRef.current.has(run.intakeId)) return;
+      retryingIntakeRef.current.add(run.intakeId);
+      setRetryingIntakeIds(new Set(retryingIntakeRef.current));
+      try {
+        const result = await retryAutoIntake({
+          environmentId,
+          input: { projectId, intakeId: run.intakeId },
+        });
+        if (result._tag === "Failure") {
+          if (!isAtomCommandInterrupted(result)) {
+            const failure = squashAtomCommandFailure(result);
+            toastManager.add({
+              type: "error",
+              title: "Could not retry Auto-route",
+              description: failure instanceof Error ? failure.message : String(failure),
+            });
+          }
+          return;
+        }
+        const retryValue = result.value;
+        if (retryValue.status === "reconciled") {
+          const toastId = toastManager.add({
+            type: "info",
+            title: "Auto-route already finished",
+            description: "Your earlier request already routed cleanly — no duplicate was created.",
+            ...(retryValue.threadId
+              ? {
+                  actionProps: {
+                    children: "Open chat",
+                    onClick: () => {
+                      toastManager.close(toastId);
+                      void navigate({
+                        to: "/$environmentId/$threadId",
+                        params: buildThreadRouteParams(
+                          scopeThreadRef(environmentId, retryValue.threadId!),
+                        ),
+                      });
+                    },
+                  },
+                }
+              : {}),
+          });
+          return;
+        }
+        const triageThreadId = retryValue.threadId;
+        const toastId = toastManager.add({
+          type: "info",
+          title: "Retrying Auto-route",
+          description:
+            "Triage agent is matching your request to active work or creating a tagged Vibe item.",
+          ...(triageThreadId
+            ? {
+                actionProps: {
+                  children: "Open chat",
+                  onClick: () => {
+                    toastManager.close(toastId);
+                    void navigate({
+                      to: "/$environmentId/$threadId",
+                      params: buildThreadRouteParams(scopeThreadRef(environmentId, triageThreadId)),
+                    });
+                  },
+                },
+              }
+            : {}),
+        });
+      } finally {
+        retryingIntakeRef.current.delete(run.intakeId);
+        setRetryingIntakeIds(new Set(retryingIntakeRef.current));
+      }
+    },
+    [environmentId, navigate, projectId, retryAutoIntake],
+  );
+
+  const handleDismissFailedAutoIntake = useCallback(
+    async (run: VibeAutoIntakeRun) => {
+      if (dismissingIntakeRef.current.has(run.intakeId)) return;
+      dismissingIntakeRef.current.add(run.intakeId);
+      setDismissingIntakeIds(new Set(dismissingIntakeRef.current));
+      try {
+        const result = await dismissAutoIntake({
+          environmentId,
+          input: { projectId, intakeId: run.intakeId },
+        });
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not dismiss Auto-route error",
+            description: failure instanceof Error ? failure.message : String(failure),
+          });
+        }
+      } finally {
+        dismissingIntakeRef.current.delete(run.intakeId);
+        setDismissingIntakeIds(new Set(dismissingIntakeRef.current));
+      }
+    },
+    [dismissAutoIntake, environmentId, projectId],
+  );
+
+  const handleEditFailedAutoIntake = useCallback(
+    (run: VibeAutoIntakeRun) => {
+      setEditingFailedIntakeRun(run);
+      setKeptFailedAttachments(run.attachments);
+      setAutoPrompt(run.prompt);
+      clearNewAttachments();
+      setCreateMode("auto");
+      setCreateError(null);
+      if (run.keepWorktree !== null) {
+        setKeepChoice(run.keepWorktree);
+      }
+      if (run.modelSelection !== null) {
+        updateAutoIntakeModel(run.modelSelection);
+      }
+      setCreateOpen(true);
+    },
+    [clearNewAttachments, updateAutoIntakeModel],
   );
 
   const effectiveMobileColumn: MobileColumnKey =
@@ -6901,6 +7139,26 @@ export function VibeBoardPage({
                         </button>
                       </div>
                     ) : null}
+                    {failedAutoIntakeRuns.length > 0 ? (
+                      <section
+                        aria-label="Failed Auto-route requests"
+                        data-slot="vibe-failed-auto-intake-list"
+                        className="flex flex-col gap-2"
+                      >
+                        {failedAutoIntakeRuns.map((run) => (
+                          <VibeFailedAutoIntakeCard
+                            key={run.intakeId}
+                            environmentId={environmentId}
+                            run={run}
+                            retrying={retryingIntakeIds.has(run.intakeId)}
+                            dismissing={dismissingIntakeIds.has(run.intakeId)}
+                            onRetry={() => void handleRetryFailedAutoIntake(run)}
+                            onEditRetry={() => handleEditFailedAutoIntake(run)}
+                            onDismiss={() => void handleDismissFailedAutoIntake(run)}
+                          />
+                        ))}
+                      </section>
+                    ) : null}
                     {activeAutoIntakeThreads.length > 0 ? (
                       <section
                         aria-label="Active Auto-route requests"
@@ -8710,7 +8968,17 @@ export function VibeBoardPage({
       ) : null}
 
       {/* New Vibe item dialog with Auto triage + Manual tabs, tags, and media paste */}
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog
+        open={createOpen}
+        onOpenChange={(nextOpen) => {
+          setCreateOpen(nextOpen);
+          if (!nextOpen) {
+            setEditingFailedIntakeRun(null);
+            setKeptFailedAttachments([]);
+            setCreateError(null);
+          }
+        }}
+      >
         <DialogContent
           ref={createDialogPopupRef}
           initialFocus={() => {
@@ -8753,7 +9021,9 @@ export function VibeBoardPage({
                   <SparklesIcon className="size-3.5" />
                 </span>
                 <DialogTitle className="max-md:[[data-keyboard-open=true]_&]:truncate max-md:[[data-keyboard-open=true]_&]:text-[15px]">
-                  New Vibe request
+                  {editingFailedIntakeRun !== null && createMode === "auto"
+                    ? "Edit & retry Auto-route"
+                    : "New Vibe request"}
                 </DialogTitle>
               </div>
               <div
@@ -9034,7 +9304,46 @@ export function VibeBoardPage({
                     >
                       Request
                     </label>
+                    {editingFailedIntakeRun !== null ? (
+                      <span className="text-[11px] text-muted-foreground">
+                        Retrying failed request
+                      </span>
+                    ) : null}
                   </div>
+                  {editingFailedIntakeRun !== null && keptFailedAttachments.length > 0 ? (
+                    <div
+                      data-slot="vibe-retry-kept-attachments"
+                      aria-label={`Preserved attachments (${keptFailedAttachments.length})`}
+                      className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/70 bg-muted/35 px-2.5 py-1.5"
+                    >
+                      <span className="text-[11px] font-medium text-muted-foreground">
+                        Kept from failed request:
+                      </span>
+                      {keptFailedAttachments.map((attachment) => (
+                        <span
+                          key={attachment.id}
+                          className="inline-flex max-w-48 items-center gap-1 rounded-md border border-border/80 bg-background/90 px-2 py-0.5 text-[11px] text-foreground"
+                        >
+                          <span className="min-w-0 truncate" title={attachment.name}>
+                            {attachment.name}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`Remove preserved attachment ${attachment.name}`}
+                            disabled={creating}
+                            onClick={() =>
+                              setKeptFailedAttachments((prev) =>
+                                prev.filter((entry) => entry.id !== attachment.id),
+                              )
+                            }
+                            className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                          >
+                            <XIcon className="size-2.5" aria-hidden="true" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
                   <VibeRequestComposer
                     id="vibe-auto-prompt"
                     textareaRef={createAutoPromptRef}
@@ -9378,12 +9687,19 @@ export function VibeBoardPage({
                 <Button
                   type="button"
                   disabled={
-                    creating || (autoPrompt.trim().length === 0 && newAttachments.length === 0)
+                    creating ||
+                    (autoPrompt.trim().length === 0 &&
+                      newAttachments.length === 0 &&
+                      (editingFailedIntakeRun === null || keptFailedAttachments.length === 0))
                   }
                   onClick={() => void handleAutoIntake()}
                 >
                   <SparklesIcon className="size-3.5" />
-                  {creating ? "Routing…" : "Auto-route"}
+                  {creating
+                    ? "Routing…"
+                    : editingFailedIntakeRun !== null
+                      ? "Retry Auto-route"
+                      : "Auto-route"}
                 </Button>
               ) : (
                 <Button

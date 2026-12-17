@@ -2,8 +2,11 @@
 export const ROOT_ERROR_RETRY_INTERVAL_MS = 5_000;
 
 interface RetryWindow {
-  readonly addEventListener: (type: "online", listener: () => void) => void;
-  readonly removeEventListener: (type: "online", listener: () => void) => void;
+  readonly addEventListener: (type: "online" | "pageshow" | "focus", listener: () => void) => void;
+  readonly removeEventListener: (
+    type: "online" | "pageshow" | "focus",
+    listener: () => void,
+  ) => void;
   readonly setInterval: (handler: () => void, timeout: number) => number;
   readonly clearInterval: (id: number) => void;
 }
@@ -17,9 +20,9 @@ interface RetryDocument {
 /**
  * Keeps retrying a startup that failed only because the server was out of
  * reach: now and then while the page is on screen, and at once when the
- * connection or the page comes back. A phone that lost its connection while
- * loading sat on the error until someone pressed a button; the network
- * returning is reason enough to try again. Returns the cleanup.
+ * connection or the page comes back (`online`, `visibilitychange`, `pageshow`,
+ * and `focus` for installed iOS/macOS PWAs waking from suspension). Returns the
+ * cleanup.
  */
 export function installRootErrorAutoRetry(input: {
   readonly window: RetryWindow;
@@ -30,15 +33,22 @@ export function installRootErrorAutoRetry(input: {
   const retryIfVisible = () => {
     if (input.document.visibilityState === "visible") input.retry();
   };
+  const retryOnPageShow = () => {
+    if (input.document.visibilityState !== "hidden") input.retry();
+  };
   const interval = input.window.setInterval(
     retryIfVisible,
     input.intervalMs ?? ROOT_ERROR_RETRY_INTERVAL_MS,
   );
   input.window.addEventListener("online", retryIfVisible);
+  input.window.addEventListener("pageshow", retryOnPageShow);
+  input.window.addEventListener("focus", retryIfVisible);
   input.document.addEventListener("visibilitychange", retryIfVisible);
   return () => {
     input.window.clearInterval(interval);
     input.window.removeEventListener("online", retryIfVisible);
+    input.window.removeEventListener("pageshow", retryOnPageShow);
+    input.window.removeEventListener("focus", retryIfVisible);
     input.document.removeEventListener("visibilitychange", retryIfVisible);
   };
 }

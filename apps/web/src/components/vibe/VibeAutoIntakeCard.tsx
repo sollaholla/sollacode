@@ -1,12 +1,26 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-activity";
-import { isVibeIntakeThreadId, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import {
+  isVibeIntakeThreadId,
+  type EnvironmentId,
+  type ThreadId,
+  type VibeAutoIntakeRun,
+} from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
-import { ExternalLinkIcon, SparklesIcon, XIcon } from "lucide-react";
+import {
+  AlertCircleIcon,
+  ExternalLinkIcon,
+  PaperclipIcon,
+  PencilIcon,
+  RotateCcwIcon,
+  SparklesIcon,
+  XIcon,
+} from "lucide-react";
 
 import { cn } from "../../lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
+import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import {
   VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
   VIBE_CARD_STATUS_BADGE_CLASS,
@@ -186,6 +200,194 @@ export function VibeAutoIntakeCard({
             <span>{cancelling ? "Cancelling…" : "Cancel"}</span>
           </Button>
         </span>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Selects failed Auto-route requests from the board snapshot, ordered newest
+ * failure first with deterministic ID tie-breaking.
+ */
+export function selectFailedAutoIntakeRuns(
+  runs: ReadonlyArray<VibeAutoIntakeRun> | undefined,
+): ReadonlyArray<VibeAutoIntakeRun> {
+  if (!runs || runs.length === 0) return [];
+  return runs
+    .filter((run) => run.status === "failed")
+    .toSorted((left, right) => {
+      const timeDiff = right.updatedAt.localeCompare(left.updatedAt);
+      if (timeDiff !== 0) return timeDiff;
+      return left.intakeId.localeCompare(right.intakeId);
+    });
+}
+
+/** Formats a compact readable title for a failed Auto-route request. */
+export function formatAutoIntakeFailureTitle(prompt: string, attachmentCount: number): string {
+  const firstLine = prompt
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (firstLine) return firstLine;
+  if (attachmentCount === 1) return "1 image attachment";
+  if (attachmentCount > 1) return `${attachmentCount} image attachments`;
+  return "Auto-route request";
+}
+
+/** Produces plain-language failure explanation and safe chat availability note. */
+export function describeAutoIntakeFailure(run: VibeAutoIntakeRun): {
+  readonly reasonText: string;
+  readonly chatFallbackNote: string | null;
+} {
+  const trimmed = run.failureMessage?.trim() ?? "";
+  const reasonText =
+    trimmed.length > 0
+      ? trimmed
+      : "Auto-route could not finish routing this request. Retry to try again.";
+  if (run.threadId === null) {
+    return {
+      reasonText,
+      chatFallbackNote: "No triage chat was started for this attempt.",
+    };
+  }
+  if (run.threadExists === false) {
+    return {
+      reasonText,
+      chatFallbackNote: "The triage chat is no longer available — retry here to try again.",
+    };
+  }
+  return { reasonText, chatFallbackNote: null };
+}
+
+/**
+ * Compact, accessible recovery card for a failed Auto-route request displayed
+ * in the Vibe board Queue column alongside active Auto-route cards.
+ */
+export function VibeFailedAutoIntakeCard({
+  environmentId,
+  run,
+  retrying,
+  dismissing,
+  onRetry,
+  onEditRetry,
+  onDismiss,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly run: VibeAutoIntakeRun;
+  readonly retrying: boolean;
+  readonly dismissing: boolean;
+  readonly onRetry: () => void;
+  readonly onEditRetry: () => void;
+  readonly onDismiss: () => void;
+}) {
+  const displayTitle = formatAutoIntakeFailureTitle(run.prompt, run.attachments.length);
+  const { reasonText, chatFallbackNote } = describeAutoIntakeFailure(run);
+  const busy = retrying || dismissing;
+  const canOpenChat = run.threadId !== null && run.threadExists !== false;
+
+  return (
+    <div
+      role="alert"
+      data-slot="vibe-failed-auto-intake-card"
+      data-intake-id={run.intakeId}
+      data-failure-kind={run.failureKind ?? "unknown"}
+      className="flex min-w-0 flex-col gap-2 rounded-xl border border-destructive/40 bg-destructive/[0.06] p-3.5 text-left shadow-2xs dark:border-rose-400/35 dark:bg-rose-500/[0.08]"
+    >
+      <div className="flex min-w-0 flex-col gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+          <span
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "shrink-0 border border-destructive/35 bg-destructive/12 text-destructive dark:border-rose-400/35 dark:bg-rose-500/18 dark:text-rose-200",
+            )}
+          >
+            <AlertCircleIcon className="size-2.5 shrink-0" aria-hidden="true" />
+            <span>Auto-route failed</span>
+          </span>
+          {run.attachments.length > 0 ? (
+            <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/70 px-1.5 text-[10px] leading-none font-medium text-muted-foreground">
+              <PaperclipIcon className="size-2.5 shrink-0" aria-hidden="true" />
+              <span>
+                {run.attachments.length}{" "}
+                {run.attachments.length === 1 ? "attachment" : "attachments"}
+              </span>
+            </span>
+          ) : null}
+        </div>
+        <div
+          title={displayTitle}
+          className="line-clamp-2 min-w-0 wrap-anywhere text-[13px] font-medium leading-snug text-foreground"
+        >
+          {displayTitle}
+        </div>
+        <div className="min-w-0 text-xs leading-relaxed text-destructive/95 dark:text-rose-200/95">
+          <VibeCollapsibleText text={reasonText} expandLabel="Show full error" />
+        </div>
+        {chatFallbackNote ? (
+          <p className="text-[11px] leading-snug text-muted-foreground">{chatFallbackNote}</p>
+        ) : null}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5 border-t border-destructive/20 pt-2 dark:border-rose-400/20">
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          aria-label={`Retry Auto-route: ${displayTitle}`}
+          disabled={busy}
+          className={cn(
+            VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+            "shrink-0 border-destructive/40 bg-destructive/10 text-destructive hover:bg-destructive/18 dark:border-rose-400/40 dark:bg-rose-500/15 dark:text-rose-200 dark:hover:bg-rose-500/25",
+          )}
+          onClick={onRetry}
+        >
+          <RotateCcwIcon className="size-2.5 shrink-0" aria-hidden="true" />
+          <span>{retrying ? "Retrying…" : "Retry"}</span>
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          aria-label={`Edit and retry Auto-route: ${displayTitle}`}
+          disabled={busy}
+          className={cn(
+            VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+            "shrink-0 border-border/80 bg-background/85 text-foreground hover:bg-accent",
+          )}
+          onClick={onEditRetry}
+        >
+          <PencilIcon className="size-2.5 shrink-0" aria-hidden="true" />
+          <span>Edit &amp; retry</span>
+        </Button>
+        {canOpenChat && run.threadId ? (
+          <Link
+            to="/$environmentId/$threadId"
+            params={buildThreadRouteParams(scopeThreadRef(environmentId, run.threadId))}
+            aria-label={`Open failed Auto-route chat: ${displayTitle}`}
+            className={cn(
+              VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+              "inline-flex shrink-0 items-center border border-border/80 bg-background/85 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+            )}
+          >
+            <ExternalLinkIcon className="size-2.5 shrink-0" aria-hidden="true" />
+            <span>Open chat</span>
+          </Link>
+        ) : null}
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          aria-label={`Dismiss failed Auto-route: ${displayTitle}`}
+          disabled={busy}
+          className={cn(
+            VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+            "ml-auto shrink-0 text-muted-foreground hover:bg-muted/70 hover:text-foreground",
+          )}
+          onClick={onDismiss}
+        >
+          <XIcon className="size-2.5 shrink-0" aria-hidden="true" />
+          <span>{dismissing ? "Dismissing…" : "Dismiss"}</span>
+        </Button>
       </div>
     </div>
   );
