@@ -441,6 +441,20 @@ export const OrchestrationThreadPendingWork = Schema.Struct({
  */
 export const PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY = "provider-capacity";
 
+export const PROVIDER_SHARED_TURN_KIND = "provider.shared.turn";
+export const ProviderSharedTurnState = Schema.Literals([
+  "active",
+  "standard",
+  "switching",
+  "restoring",
+  "background",
+  "input",
+  "restricted",
+  "unavailable",
+  "failed",
+]);
+export type ProviderSharedTurnState = typeof ProviderSharedTurnState.Type;
+
 /** A native session can be ready while its message waits for an account slot. */
 export const PROVIDER_CAPACITY_ACTIVITY_KIND = "provider.capacity.changed";
 export const ProviderCapacityActivity = Schema.Struct({

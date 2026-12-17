@@ -9,6 +9,8 @@ import { isHeldMessageId } from "@t3tools/shared/heldMessages";
 import {
   CommandId,
   PROVIDER_CAPACITY_ACTIVITY_KIND,
+  PROVIDER_SHARED_TURN_KIND,
+  type ProviderSharedTurnState,
   EventId,
   MessageId,
   ModelSelection,
@@ -546,6 +548,28 @@ export const makeProviderCommandReactorBase = () =>
       return sharedProviderSelection(settings, instanceId, yield* providerRegistry.getProviders);
     });
 
+    const reportSharedTurn = Effect.fn("reportSharedTurn")(
+      function* (threadId: ThreadId, turnId: TurnId, state: ProviderSharedTurnState) {
+        const createdAt = yield* nowIso;
+        yield* orchestrationEngine.dispatch({
+          type: "thread.activity.append",
+          commandId: yield* serverCommandId("shared-turn"),
+          threadId,
+          activity: {
+            id: yield* serverEventId(),
+            tone: "info",
+            kind: PROVIDER_SHARED_TURN_KIND,
+            summary: "Shared Backend status",
+            payload: { state },
+            turnId,
+            createdAt,
+          },
+          createdAt,
+        });
+      },
+      Effect.catch((error) => Effect.logWarning("Could not report shared turn status", { error })),
+    );
+
     const reportCapacityWait = Effect.fn("reportCapacityWait")(
       function* (threadId: ThreadId, messageId: MessageId, limit: number | null) {
         const createdAt = yield* nowIso;
@@ -570,7 +594,7 @@ export const makeProviderCommandReactorBase = () =>
       ),
     );
 
-    const sendTurnWithModelPolicy = Effect.fn("sendTurnWithModelPolicy")(function* (
+    const sendPreparedTurn = Effect.fn("sendPreparedTurn")(function* (
       request: Parameters<typeof providerService.sendTurn>[0],
       options?: Parameters<typeof providerService.sendTurn>[1],
     ) {
@@ -595,7 +619,9 @@ export const makeProviderCommandReactorBase = () =>
           ...(messageId
             ? {
                 onCapacityWait: (limit: number | null) =>
-                  reportCapacityWait(request.threadId, messageId, limit),
+                  reportCapacityWait(request.threadId, messageId, limit).pipe(
+                    Effect.andThen(options?.onCapacityWait?.(limit) ?? Effect.void),
+                  ),
               }
             : {}),
           onSollaToolUpdateDelivered: (update) => {
@@ -856,7 +882,8 @@ export const makeProviderCommandReactorBase = () =>
       resolveThread,
       checkModelPolicy,
       resolveSharedSelection,
-      sendTurnWithModelPolicy,
+      reportSharedTurn,
+      sendPreparedTurn,
       heldMessageNeverSent,
       messageDeliveryRecorded,
       waitForMessageDelivery,

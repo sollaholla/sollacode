@@ -5,6 +5,7 @@ import {
   type ModelSelection,
   ProviderDriverKind,
   type ProviderInstanceId,
+  type ProviderSharedTurnState,
   type ServerProvider,
   type ServerSettings,
   type ServerSettingsPatch,
@@ -205,6 +206,7 @@ export function sharedProviderDisplay(
   settings: Pick<ServerSettings, "chatMode" | "sharedBackend" | "providerInstances">,
   providers: readonly ServerProvider[],
   instanceId: ProviderInstanceId,
+  turnState?: ProviderSharedTurnState | "unconfirmed",
 ) {
   if (settings.chatMode !== "shared-backend") return undefined;
   const selection = sharedProviderSelection(settings, instanceId, providers);
@@ -239,6 +241,7 @@ export function sharedProviderDisplay(
   return {
     driver,
     title: formatAssignmentProviderName(driver),
+    ...(turnState ? { turnState } : {}),
     selection,
     account:
       target && accounts.includes(target)

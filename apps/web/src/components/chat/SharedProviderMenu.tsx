@@ -1,3 +1,4 @@
+import { sharedTurnNotice } from "@t3tools/client-runtime/state/queued-turn-promotion";
 import { Link } from "@tanstack/react-router";
 import { ArrowUpRightIcon, ShieldCheckIcon, SlidersHorizontalIcon } from "lucide-react";
 import type { ProviderInstanceId } from "@t3tools/contracts";
@@ -15,6 +16,10 @@ export function SharedProviderMenu(props: {
   disabledReason: (instanceId: ProviderInstanceId, model: string) => string | null;
 }) {
   const { shared } = props;
+  const notice =
+    shared.turnState === "unconfirmed" || shared.turnState === "standard"
+      ? "Current turn unconfirmed"
+      : sharedTurnNotice(shared.turnState);
   return (
     <div className="min-w-0 text-[13px]">
       <div className="flex items-center gap-2 px-2 pt-1 pb-2.5">
@@ -25,9 +30,21 @@ export function SharedProviderMenu(props: {
         />
         <span className="min-w-0 flex-1 truncate text-sm font-semibold">{shared.title}</span>
         <span className="rounded-md bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">
-          Shared mode
+          {shared.turnState === "active"
+            ? "Shared mode active"
+            : notice
+              ? "Shared settings"
+              : "Shared mode"}
         </span>
       </div>
+      {notice && (
+        <p
+          role="status"
+          className="mx-2 mb-3 rounded-lg bg-muted px-2 py-1.5 text-xs text-muted-foreground"
+        >
+          {notice}. The choices below apply to the next turn.
+        </p>
+      )}
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 px-2 pb-3">
         <dt className="text-muted-foreground">Model</dt>
         <dd className="text-right font-medium wrap-anywhere">{shared.model}</dd>

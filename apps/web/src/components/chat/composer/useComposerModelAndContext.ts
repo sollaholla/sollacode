@@ -1,3 +1,4 @@
+import { sharedTurnState } from "@t3tools/client-runtime/state/queued-turn-promotion";
 import type {
   EnvironmentId,
   ModelSelection,
@@ -354,9 +355,15 @@ export function useComposerModelAndContext(
     projectModelSelection: activeProjectDefaultModelSelection,
     settings,
   });
+  const activeTurnId =
+    activeThread?.session?.status === "running" ? activeThread.session.activeTurnId : null;
+  const turnState =
+    activeTurnId && settings.chatMode === "shared-backend"
+      ? (sharedTurnState(activeThreadActivities ?? [], activeTurnId) ?? "unconfirmed")
+      : undefined;
   const sharedDisplay = useMemo(
-    () => sharedProviderDisplay(settings, providerStatuses, selectedInstanceId),
-    [settings, providerStatuses, selectedInstanceId],
+    () => sharedProviderDisplay(settings, providerStatuses, selectedInstanceId, turnState),
+    [settings, providerStatuses, selectedInstanceId, turnState],
   );
   const effectiveInstanceId = sharedDisplay?.selection?.instanceId ?? selectedInstanceId;
   const selectedProviderStatus = useMemo(

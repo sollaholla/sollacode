@@ -2,6 +2,7 @@ import {
   CommandId,
   TurnId,
   PROVIDER_CAPACITY_ACTIVITY_KIND,
+  PROVIDER_SHARED_TURN_KIND,
   EnvironmentId,
   MessageId,
   ThreadId,
@@ -27,6 +28,8 @@ import {
   queuedMessageAutoPromoteDelayMs,
   queuedTurnMessageIds,
   providerMessageProgress,
+  sharedTurnState,
+  sharedTurnNotice,
   resolveQueuedTurnPromotionOutcome,
   type QueuedTurnPromotionRequest,
 } from "./queuedTurnPromotion.ts";
@@ -42,6 +45,19 @@ function activity(kind: string, payload: unknown): OrchestrationThreadActivity {
     createdAt: "2026-08-27T00:00:00.000Z",
   } as OrchestrationThreadActivity;
 }
+
+it("keeps a deferred switch visible only for its original turn and requires confirmation", () => {
+  const old = TurnId.make("old");
+  const next = TurnId.make("next");
+  const deferred = { ...activity(PROVIDER_SHARED_TURN_KIND, { state: "background" }), turnId: old };
+  const switched = { ...activity(PROVIDER_SHARED_TURN_KIND, { state: "active" }), turnId: next };
+  expect(sharedTurnNotice(sharedTurnState([deferred], old))).toContain("Previous settings");
+  expect(sharedTurnState([deferred], next)).toBeUndefined();
+  expect(sharedTurnState([deferred, switched], next)).toBe("active");
+  expect(sharedTurnNotice("active")).toBeUndefined();
+  expect(sharedTurnState([switched], null)).toBeUndefined();
+  expect(sharedTurnState([{ ...switched, payload: { state: "invalid" } }], next)).toBeUndefined();
+});
 
 it("shows a wait only until admission and confirms receipt only for the matching active turn", () => {
   const queued = activity(PROVIDER_CAPACITY_ACTIVITY_KIND, { messageId: "next", limit: 1 });

@@ -9,6 +9,7 @@ import {
   MessageId,
   ProjectId,
   PROVIDER_CAPACITY_ACTIVITY_KIND,
+  PROVIDER_SHARED_TURN_KIND,
   ProviderInstanceId,
   ThreadId,
   TurnId,
@@ -149,6 +150,18 @@ describe("buildThreadFeed", () => {
       },
     });
     expect(present(running).at(-1)).toMatchObject({ label: "Received by Codex · Working" });
+    const changing = makeActivity({
+      id: EventId.make("switching"),
+      createdAt,
+      turnId,
+      kind: PROVIDER_SHARED_TURN_KIND,
+      payload: { state: "switching" },
+      summary: "Switching",
+    });
+    expect(present({ ...running, activities: [delivered, changing] }).at(-1)).toMatchObject({
+      sharedState: "switching",
+      label: expect.stringContaining("Switching to shared settings"),
+    });
     expect(present({ ...running, session: null }).some((row) => row.type === "working")).toBe(
       false,
     );

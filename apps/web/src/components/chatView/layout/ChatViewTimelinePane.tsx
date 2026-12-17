@@ -1,4 +1,8 @@
-import { providerMessageProgress } from "@t3tools/client-runtime/state/queued-turn-promotion";
+import {
+  providerMessageProgress,
+  sharedTurnState,
+  sharedTurnNotice,
+} from "@t3tools/client-runtime/state/queued-turn-promotion";
 import { useMemo } from "react";
 import { PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY } from "@t3tools/contracts";
 import { describeRunningBackgroundTasks } from "@t3tools/client-runtime/state/thread-activity";
@@ -158,6 +162,10 @@ export function ChatViewTimelinePane({
     [activeThread.activities, newestUserMessageId, activeTurnId, starting],
   );
   const waitingForSlot = progress === "waiting";
+  const handoff = useMemo(
+    () => sharedTurnState(activeThread.activities, activeTurnId),
+    [activeThread.activities, activeTurnId],
+  );
 
   const {
     onTimelineFileDragEnter,
@@ -352,7 +360,8 @@ export function ChatViewTimelinePane({
           pendingContinuation={visibleAgentAutoResumePending || visibleStartupAutoResumePending}
           receivedBy={progress === "received" && timelineIsWorking ? deliveryProvider.name : null}
           workingStatusLabel={
-            waitingForSlot
+            sharedTurnNotice(handoff) ??
+            (waitingForSlot
               ? `Queued · ${deliveryProvider.name} is busy in another chat`
               : // A steer held behind a running subagent stays plain "Working":
                 // the user doesn't need the plumbing (asked 2026-11-16).
@@ -385,7 +394,7 @@ export function ChatViewTimelinePane({
                             // compaction" pins an implementation detail to the status
                             // line long after it stopped being what is happening. The
                             // default elapsed "Working for X" is the honest read.
-                            null
+                            null)
           }
           activeTurnInProgress={timelineIsWorking || !latestTurnSettled}
           activeTurnStartedAt={timelineWorkStartedAt}

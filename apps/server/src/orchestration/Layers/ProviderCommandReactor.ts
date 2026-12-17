@@ -1,3 +1,4 @@
+import { followSharedBackend } from "./providerCommandReactor/sharedBackendHandoff.ts";
 import { getProviderOrchestrationCapabilities } from "../../provider/providerCapabilities.ts";
 import { isHeldMessageId, removedHeldMessageIds } from "@t3tools/shared/heldMessages";
 import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
@@ -994,6 +995,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         Stream.runForEach(orchestrationEngine.streamDomainEvents, processEventSafely),
         { startImmediately: true },
       );
+      yield* followSharedBackend(ctx);
       const providerChanges = yield* providerRegistry.subscribeChanges;
       yield* Effect.forkScoped(
         Stream.runForEach(providerChanges, reconcileProviderAuthenticationPausesSafely),

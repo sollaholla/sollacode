@@ -1,6 +1,6 @@
 import type { TimelineLatestTurn } from "@t3tools/client-runtime/state/thread-timeline";
 import type { WorkLogImage } from "@t3tools/client-runtime/state/work-log-images";
-import type { OrchestrationThread, TurnId } from "@t3tools/contracts";
+import type { OrchestrationThread, TurnId, ProviderSharedTurnState } from "@t3tools/contracts";
 import type {
   SollaToolCall,
   SollaToolIcon,
@@ -107,6 +107,7 @@ export type ThreadFeedEntry =
   | Extract<RawThreadFeedEntry, { type: "message" | "thought" | "solla-tool-update" }>
   | {
       readonly type: "working";
+      readonly sharedState?: ProviderSharedTurnState;
       readonly id: string;
       readonly createdAt: string;
       /** Names the work when it is not the turn itself, e.g. background tasks. */

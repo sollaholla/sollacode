@@ -20,7 +20,10 @@ import {
   compactsBeforeNextMessage,
   latestIdleCompactionReading,
 } from "@t3tools/shared/idleCompaction";
-import { SETTINGS_UPDATE_MESSAGE_PREFIX } from "@t3tools/shared/settingsPrompt";
+import {
+  SETTINGS_UPDATE_MESSAGE_PREFIX,
+  backendHandoffPrompt,
+} from "@t3tools/shared/settingsPrompt";
 import { buildVoiceTranscriptTurnInput } from "../../voiceTranscriptContext.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -121,7 +124,7 @@ export function makeTurnDispatch(
     resolveProject,
     resolveThread,
     checkModelPolicy,
-    sendTurnWithModelPolicy,
+    sendPreparedTurn,
     getPersistedTurnStartContext,
   } = base;
   const { resumeCursorAcrossInstances, previousInstanceInfo, ensureSessionForThread } =
@@ -286,7 +289,7 @@ export function makeTurnDispatch(
       });
     }
     const messagesPermissionNotice = peekMessagesPermissionNotice(input.threadId);
-    const baseRequestText = input.providerText ?? input.messageText;
+    const baseRequestText = backendHandoffPrompt(input.providerText ?? input.messageText);
     const requestText =
       messagesPermissionNotice === null
         ? baseRequestText
@@ -605,7 +608,7 @@ export function makeTurnDispatch(
       });
     }
 
-    return {
+    const request = {
       threadId: input.threadId,
       ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
       ...(normalizedInput ? { input: normalizedInput } : {}),
@@ -624,6 +627,56 @@ export function makeTurnDispatch(
       // down. Bounded: it is only read to judge the message.
       messageText: input.messageText.slice(0, PROVIDER_MESSAGE_TEXT_SAMPLE_CHARS),
     };
+    return { request, assigned, shared, source: input };
+  });
+
+  const sendTurnWithModelPolicy = Effect.fn("sendTurnWithModelPolicy")(function* (
+    initial: Effect.Success<ReturnType<typeof buildSendTurnRequestForThread>>,
+    options?: ProviderServiceSendTurnOptions,
+  ) {
+    let prepared = initial;
+    while (true) {
+      const { request, assigned, shared } = prepared;
+      let waited = false;
+      let stale: ProviderAdapterRequestError | undefined;
+      const result = yield* sendPreparedTurn(request, {
+        ...options,
+        onCapacityWait: (limit) =>
+          Effect.sync(() => {
+            if (limit !== null) waited = true;
+          }).pipe(Effect.andThen(options?.onCapacityWait?.(limit) ?? Effect.void)),
+        beforeNativeDispatch: Effect.gen(function* () {
+          if (waited) {
+            const latest = yield* resolveSharedSelection(assigned.instanceId).pipe(Effect.result);
+            if (latest._tag === "Failure") {
+              return yield* new ProviderAdapterRequestError({
+                provider: assigned.instanceId,
+                method: "shared.settings",
+                detail: "Could not verify the queued provider settings.",
+              });
+            }
+            if (!Equal.equals(latest.success, shared)) {
+              stale = new ProviderAdapterRequestError({
+                provider: assigned.instanceId,
+                method: "shared.settings",
+                detail: "Shared settings changed during the queue wait.",
+              });
+              return yield* stale;
+            }
+          }
+          yield* options?.beforeNativeDispatch ?? Effect.void;
+        }),
+      }).pipe(Effect.result);
+      if (result._tag === "Success") {
+        const turn = result.success;
+        if (shared) yield* base.reportSharedTurn(request.threadId, turn.turnId, "active");
+        return { ...turn, selection: request.modelSelection };
+      }
+      // Only our own pre-dispatch refusal is safe to retry. Never replay a
+      // request after the provider might have received it.
+      if (!stale || result.failure !== stale) return yield* Effect.fail(result.failure);
+      prepared = yield* buildSendTurnRequestForThread(initial.source);
+    }
   });
 
   const maybeGenerateAndRenameWorktreeBranchForFirstTurn = Effect.fn(
@@ -915,13 +968,6 @@ export function makeTurnDispatch(
       createdAt: input.context.createdAt,
     });
 
-    const requestedModelSelection = sendTurnRequest.modelSelection ?? input.context.modelSelection;
-    const sourceInstanceId =
-      input.thread.session?.providerInstanceId ?? input.thread.modelSelection.instanceId;
-    const providerSwitched =
-      requestedModelSelection !== undefined &&
-      requestedModelSelection.instanceId !== sourceInstanceId;
-    const settingsUpdateRequested = input.message.text.startsWith(SETTINGS_UPDATE_MESSAGE_PREFIX);
     return yield* sendTurnWithModelPolicy(sendTurnRequest, input.sendOptions).pipe(
       Effect.tap((turn) =>
         !heldReleasable
@@ -961,6 +1007,15 @@ export function makeTurnDispatch(
             ),
       ),
       Effect.flatMap((turn) => {
+        const requestedModelSelection = turn.selection ?? input.context.modelSelection;
+        const sourceInstanceId =
+          input.thread.session?.providerInstanceId ?? input.thread.modelSelection.instanceId;
+        const providerSwitched =
+          requestedModelSelection !== undefined &&
+          requestedModelSelection.instanceId !== sourceInstanceId;
+        const settingsUpdateRequested = input.message.text.startsWith(
+          SETTINGS_UPDATE_MESSAGE_PREFIX,
+        );
         if (requestedModelSelection === undefined) {
           return Effect.succeed(turn);
         }
@@ -1074,6 +1129,7 @@ export function makeTurnDispatch(
 
   return {
     boundProviderInputForTransport,
+    sendTurnWithModelPolicy,
     buildSendTurnRequestForThread,
     maybeGenerateAndRenameWorktreeBranchForFirstTurn,
     maybeGenerateThreadTitleForFirstTurn,

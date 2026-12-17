@@ -294,6 +294,7 @@ const makeTest = (overrides: DeepPartial<ServerSettings> = {}) =>
         : {}),
     });
     const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
+    const changes = yield* PubSub.unbounded<ServerSettings>();
 
     return {
       start: Effect.void,
@@ -310,6 +311,7 @@ const makeTest = (overrides: DeepPartial<ServerSettings> = {}) =>
           ),
           Effect.flatMap(normalizeServerSettings),
           Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
+          Effect.tap((nextSettings) => PubSub.publish(changes, nextSettings)),
           Effect.map(resolveTextGenerationProvider),
         ),
       createClaudeAccount: Effect.gen(function* () {
@@ -323,8 +325,8 @@ const makeTest = (overrides: DeepPartial<ServerSettings> = {}) =>
         yield* Ref.set(currentSettingsRef, nextSettings);
         return { instanceId };
       }),
-      streamChanges: Stream.empty,
-      subscribeChanges: Effect.succeed(Stream.empty),
+      streamChanges: Stream.fromPubSub(changes),
+      subscribeChanges: PubSub.subscribe(changes).pipe(Effect.map(Stream.fromSubscription)),
     } satisfies ServerSettingsService["Service"];
   });
 

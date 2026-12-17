@@ -53,6 +53,7 @@ export interface ThreadDetailComposerDockProps {
 
 export function ThreadDetailComposerDock(props: ThreadDetailComposerDockProps) {
   const { screenProps } = props;
+  const lastRow = screenProps.selectedThreadFeed.at(-1);
   const amberIconTint = useColorScheme() === "dark" ? "#fbbf24" : "#b45309";
   const iconSubtleColor = useThemeColor("--color-icon-subtle");
 
@@ -335,6 +336,7 @@ export function ThreadDetailComposerDock(props: ThreadDetailComposerDockProps) {
           environmentLabel={screenProps.environmentLabel}
           threadSyncPhase={props.visibleThreadSyncPhase}
           selectedThread={screenProps.selectedThread}
+          sharedTurnState={lastRow?.type === "working" ? lastRow.sharedState : undefined}
           serverConfig={screenProps.serverConfig}
           queueCount={screenProps.selectedThreadQueueCount}
           hasQueuedSendNow={screenProps.hasQueuedSendNow}

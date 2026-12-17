@@ -1,4 +1,9 @@
-import { PROVIDER_CAPACITY_ACTIVITY_KIND, ProviderCapacityActivity } from "@t3tools/contracts";
+import {
+  PROVIDER_CAPACITY_ACTIVITY_KIND,
+  ProviderCapacityActivity,
+  PROVIDER_SHARED_TURN_KIND,
+  ProviderSharedTurnState,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import type {
   CommandId,
@@ -118,6 +123,42 @@ export function isQueuedTurnPromotionStale(input: {
 }): boolean {
   const limit = input.staleAfterMs ?? QUEUED_MESSAGE_PROMOTION_STALE_MS;
   return input.nowMs - input.startedAtMs >= limit;
+}
+
+const isSharedTurnState = Schema.is(ProviderSharedTurnState);
+
+/** A handoff for an earlier turn says nothing about its successor. */
+export function sharedTurnState(
+  activities: readonly Pick<OrchestrationThreadActivity, "turnId" | "kind" | "payload">[],
+  activeTurnId: string | null | undefined,
+): ProviderSharedTurnState | undefined {
+  if (!activeTurnId) return undefined;
+  const activity = activities.findLast(
+    (entry) => entry.turnId === activeTurnId && entry.kind === PROVIDER_SHARED_TURN_KIND,
+  );
+  const state = payloadRecord(activity?.payload)?.state;
+  return isSharedTurnState(state) ? state : undefined;
+}
+
+export function sharedTurnNotice(state: ProviderSharedTurnState | undefined): string | undefined {
+  switch (state) {
+    case "switching":
+      return "Switching to shared settings";
+    case "restoring":
+      return "Restoring this chat’s settings";
+    case "background":
+      return "Previous settings · Switching after background work";
+    case "input":
+      return "Previous settings · Waiting for your response";
+    case "restricted":
+      return "Previous settings · Model restricted";
+    case "unavailable":
+      return "Previous settings · Provider unavailable";
+    case "failed":
+      return "Previous settings · Switch failed";
+    default:
+      return undefined;
+  }
 }
 
 const isCapacityActivity = Schema.is(ProviderCapacityActivity);

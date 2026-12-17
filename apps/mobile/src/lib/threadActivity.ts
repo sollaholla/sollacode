@@ -1,4 +1,8 @@
-import { providerMessageProgress } from "@t3tools/client-runtime/state/queued-turn-promotion";
+import {
+  providerMessageProgress,
+  sharedTurnState,
+  sharedTurnNotice,
+} from "@t3tools/client-runtime/state/queued-turn-promotion";
 import { formatAssignmentProviderName } from "@t3tools/client-runtime/state/thread-provider-assignments";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import { resolveSettingsUpdates } from "@t3tools/client-runtime/state/settings-updates";
@@ -311,7 +315,9 @@ export function buildThreadFeed(
     (message) => message.role === "user" && !message.voiceTranscript,
   );
   const progress = providerMessageProgress(thread.activities, newest?.id, activeId);
-  if (newest && progress) {
+  const sharedState = sharedTurnState(thread.activities, activeId);
+  const notice = sharedTurnNotice(sharedState);
+  if (newest && (progress || sharedState)) {
     const name = redactSensitiveTextInline(
       formatAssignmentProviderName(
         thread.session?.providerName ?? thread.modelSelection.instanceId,
@@ -321,10 +327,14 @@ export function buildThreadFeed(
       type: "working",
       id: "working-indicator-row",
       createdAt: newest.createdAt,
+      ...(sharedState ? { sharedState } : {}),
       label:
-        progress === "waiting"
+        notice ??
+        (progress === "waiting"
           ? `Queued · ${name} is busy in another chat`
-          : `Received by ${name} · Working`,
+          : progress === "received"
+            ? `Received by ${name} · Working`
+            : "Working"),
     });
   }
   return feed;

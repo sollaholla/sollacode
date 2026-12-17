@@ -7,6 +7,7 @@ import {
   type ModelSelection,
   type OrchestrationThreadShell,
   type ProviderInteractionMode,
+  type ProviderSharedTurnState,
   type RuntimeMode,
   type ServerConfig as T3ServerConfig,
 } from "@t3tools/contracts";
@@ -74,6 +75,7 @@ export interface ThreadComposerProps {
    */
   readonly threadSyncPhase?: "loading" | "syncing" | null;
   readonly selectedThread: OrchestrationThreadShell;
+  readonly sharedTurnState?: ProviderSharedTurnState | undefined;
   readonly serverConfig: T3ServerConfig | null;
   readonly queueCount: number;
   readonly hasQueuedSendNow: boolean;
@@ -178,14 +180,18 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
   });
   const toolbarFadeOpaque = isDarkMode ? "rgba(0,0,0,0.95)" : "rgba(255,255,255,0.95)";
   const toolbarFadeTransparent = isDarkMode ? "rgba(0,0,0,0)" : "rgba(255,255,255,0)";
+  const turnState = props.selectedThread.session?.activeTurnId
+    ? (props.sharedTurnState ?? "unconfirmed")
+    : undefined;
   const shared = useMemo(
     () =>
       sharedProviderDisplay(
         policySettings,
         props.serverConfig?.providers ?? [],
         currentModelSelection.instanceId,
+        turnState,
       ),
-    [policySettings, props.serverConfig, currentModelSelection.instanceId],
+    [policySettings, props.serverConfig, currentModelSelection.instanceId, turnState],
   );
   const effectiveInstanceId = shared?.selection?.instanceId ?? currentModelSelection.instanceId;
   const selectedProviderStatus = useMemo(
