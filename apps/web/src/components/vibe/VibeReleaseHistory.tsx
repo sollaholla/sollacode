@@ -16,6 +16,8 @@ import {
   buildLatestDeployedByScope,
   hasUnacknowledgedDeployFailure,
   isActiveDeploy,
+  isVibeReleaseContentCompacted,
+  isVibeReleaseDeployable,
   type VibeReleaseDeployScopeOptions,
 } from "@t3tools/shared/vibe";
 import * as Option from "effect/Option";
@@ -71,7 +73,9 @@ function deployStatusBadge(
   readonly className: string;
   readonly icon: "clock" | "upload" | "check" | "alert" | "skip";
 } | null {
-  if (entry.deployApprovalRequired && !supersededByDeploy && !blockedByNewerDeploy) {
+  const deployable = isVibeReleaseDeployable(entry);
+  // A versionless release is never deployed, so a hold left on one asks for nothing.
+  if (entry.deployApprovalRequired && deployable && !supersededByDeploy && !blockedByNewerDeploy) {
     return {
       label: entry.deployError?.startsWith("Held:") ? "Deploy held" : "Deploy approval required",
       className: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
@@ -140,7 +144,7 @@ function deployStatusBadge(
           icon: "clock",
         };
       }
-      if (entry.status === "shipped" && deployConfigured && !supersededByDeploy) {
+      if (entry.status === "shipped" && deployConfigured && !supersededByDeploy && deployable) {
         if (blockedByNewerDeploy) {
           return {
             label: "Newer deploy in progress",
@@ -264,12 +268,14 @@ export function ReleaseHistoryRow({
       if (document.activeElement === button) statusRef.current?.focus({ preventScroll: true });
     };
   }, []);
+  const deployable = isVibeReleaseDeployable(entry);
   const isSettlingQueuedDeploy = entry.deployStatus === "queued" && Boolean(entry.deployNotBefore);
   const canTriggerDeploy =
     entry.status === "shipped" &&
     effectiveDeployConfigured &&
     !supersededByDeploy &&
     !blockedByNewerDeploy &&
+    deployable &&
     (!isActiveDeploy(entry) || isSettlingQueuedDeploy) &&
     onDeployRelease !== undefined;
   const deployButtonLabel = entry.deployApprovalRequired
@@ -508,7 +514,7 @@ export function ReleaseHistoryRow({
         hideApprovalDetails={
           entry.deployApprovalRequired === true &&
           entry.deployStatus == null &&
-          (supersededByDeploy || blockedByNewerDeploy)
+          (supersededByDeploy || blockedByNewerDeploy || !deployable)
         }
       />
 
@@ -972,13 +978,9 @@ export function VibeReleaseHistoryPages({
         if (!isActiveDeploy(entry)) history.push(entry);
         continue;
       }
-      // Overflow snapshots omit release contents. Only restore those fields since
-      // the page may describe an earlier deployment attempt.
-      if (
-        live.itemIds.length === 0 &&
-        live.itemTitles.length === 0 &&
-        live.landedCommits.length === 0
-      ) {
+      // Overflow snapshots omit release contents (retaining at most one item id).
+      // Only restore those fields since the page may describe an earlier attempt.
+      if (isVibeReleaseContentCompacted(live)) {
         pinned.set(entry.releaseId, {
           ...live,
           itemIds: entry.itemIds,

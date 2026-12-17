@@ -65,7 +65,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
-import { VIBE_BOARD_HOLDING_STATUSES } from "@t3tools/shared/vibe";
+import { VIBE_BOARD_HOLDING_STATUSES, isVibeReleaseDeployable } from "@t3tools/shared/vibe";
 
 import { loadOpenUserInputRequestsForThread } from "../../agentMode/openUserInputRequests.ts";
 import { activeTurnWorkSourceId } from "../../orchestration/agentModeContinuation.ts";
@@ -1123,6 +1123,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       createdAt: IsoDateTime,
       shippedAt: Schema.NullOr(IsoDateTime),
       deployStatus: Schema.Literals(["queued", "running"]),
+      itemCount: NonNegativeInt,
     });
 
     const ReleaseVersionDbRow = Schema.Struct({
@@ -1202,7 +1203,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         status,
         created_at AS "createdAt",
         shipped_at AS "shippedAt",
-        deploy_status AS "deployStatus"
+        deploy_status AS "deployStatus",
+        json_array_length(item_ids_json) AS "itemCount"
       FROM vibe_releases
       WHERE project_id = ${projectId}
         AND deploy_status IN ('queued', 'running')
@@ -3373,18 +3375,23 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       listProjectActiveDeploys: (projectId) =>
         listProjectActiveDeployRows(projectId).pipe(
           Effect.map((rows) =>
-            rows.map(
-              (row): VibeActiveDeploySummary => ({
+            rows.map((row): VibeActiveDeploySummary => {
+              const releaseVersion = nonEmptyOrNull(row.releaseVersion);
+              return {
                 releaseId: row.releaseId,
                 workspaceRoot: nonEmptyOrNull(row.workspaceRoot),
                 baseBranch: nonEmptyOrNull(row.baseBranch),
-                releaseVersion: nonEmptyOrNull(row.releaseVersion),
+                releaseVersion,
                 status: row.status,
                 createdAt: row.createdAt,
                 shippedAt: row.shippedAt,
                 deployStatus: row.deployStatus,
-              }),
-            ),
+                deployable: isVibeReleaseDeployable({
+                  releaseVersion,
+                  itemIds: { length: row.itemCount },
+                }),
+              };
+            }),
           ),
           Effect.mapError(mapStoreError("VibeStore.listProjectActiveDeploys")),
         ),

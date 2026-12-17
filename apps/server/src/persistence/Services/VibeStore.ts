@@ -300,6 +300,8 @@ export interface VibeActiveDeploySummary {
   readonly createdAt: string;
   readonly shippedAt: string | null;
   readonly deployStatus: "queued" | "running";
+  /** False for a versionless release of items, which Vibe never deploys on its own. */
+  readonly deployable: boolean;
 }
 
 export interface VibeReleaseVersionRow {

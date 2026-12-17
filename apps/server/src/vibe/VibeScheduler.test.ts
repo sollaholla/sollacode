@@ -3562,7 +3562,10 @@ describe("Vibe repository selection", () => {
         assert.ok(heldEntry);
         assert.strictEqual(heldEntry.workspaceRoot, repoA);
         assert.strictEqual(heldEntry.deployConfigured, true);
-        assert.deepStrictEqual(heldEntry.itemIds, []);
+        // Compaction keeps one item id so clients distinguish a release of items from a workspace deploy.
+        assert.lengthOf(heldEntry.itemIds, 1);
+        assert.deepStrictEqual(heldEntry.itemTitles, []);
+        assert.deepStrictEqual(heldEntry.landedCommits, []);
       }).pipe(
         Effect.provide(makeLayer(world, { realGit: true })),
         Effect.ensuring(
@@ -4150,97 +4153,125 @@ describe("VibeScheduler deploy failure recovery", () => {
   );
 
   for (const policy of ["every", "newest"] as const) {
-    it.effect(`${policy} handles an older queued deploy after failure`, () =>
-      deployRecoveryFixture((world) =>
-        Effect.gen(function* () {
-          const boards = yield* VibeBoards;
-          const scheduler = yield* VibeScheduler;
-          const store = yield* VibeStore;
-          const initial = yield* boards.snapshot(projectId);
-          assert.strictEqual(initial.board.deployQueuePolicy, "every");
-          assert.strictEqual(initial.board.autoDeploySettleMinutes, 0);
-          yield* boards.updateBoard({
-            projectId,
-            autoDequeue: false,
-            deployMode: "auto",
-            deployQueuePolicy: policy,
-          });
-          const sha = runGit(world.workspaceRoot, ["rev-parse", "main"]).stdout.trim();
-          // Under "Newest only" a queued release the newer deploy already contains is
-          // retired when that deploy starts. Only an uncovered one (a commit that is not on
-          // main) can still be held after the newer failure.
-          const covered = policy === "newest" ? yield* ship(world, "v0.9.0", sha) : null;
-          const olderCommit = policy === "newest" ? sideCommit(world.workspaceRoot) : sha;
-          const older = yield* ship(world, "v1.0.0", olderCommit);
-          yield* TestClock.adjust(1000);
-          const newer = yield* ship(world, "v1.0.1", sha);
-          yield* scheduler.drain;
-          const current = Option.getOrThrow(yield* store.getRelease(newer));
-          assert.ok(current.deployThreadId);
-          assert.strictEqual(current.deployedCommit, policy === "every" ? null : sha);
-          assert.strictEqual(
-            lastTurnStart(world).message.text.includes("Deploy only the pinned commit"),
-            policy === "newest",
-          );
-          const prior = Option.getOrThrow(yield* store.getRelease(older));
-          assert.strictEqual(prior.deployStatus, "queued");
-          if (covered !== null) {
-            const retired = Option.getOrThrow(yield* store.getRelease(covered));
-            assert.strictEqual(retired.deployStatus, null);
-            assert.strictEqual(retired.deploySupersededBy, "v1.0.1");
-          }
-          const runningId = VibeReleaseId.make("already-running");
-          const otherId = VibeReleaseId.make("other-target");
-          if (policy === "newest") {
-            yield* store.insertRelease({
-              ...prior,
-              releaseId: runningId,
-              deployStatus: "running",
-              deployThreadId: ThreadId.make("existing"),
+    it.effect(
+      `${policy} keeps only the newest release in line and handles a leftover older deploy after failure`,
+      () =>
+        deployRecoveryFixture((world) =>
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+            const store = yield* VibeStore;
+            const initial = yield* boards.snapshot(projectId);
+            assert.strictEqual(initial.board.deployQueuePolicy, "every");
+            assert.strictEqual(initial.board.autoDeploySettleMinutes, 0);
+            yield* boards.updateBoard({
+              projectId,
+              autoDequeue: false,
+              deployMode: "auto",
+              deployQueuePolicy: policy,
             });
-            yield* store.insertRelease({ ...prior, releaseId: otherId, baseBranch: "staging" });
-            yield* boards.updateBoard({ projectId, deployQueuePolicy: "every" });
-          }
-          yield* boards.submitDeployResult({
-            threadId: current.deployThreadId,
-            status: "failed",
-            failureCategory: "configuration",
-            summary: "Unavailable",
-            error: "Offline",
-          });
-          if (policy === "newest") {
-            const held = Option.getOrThrow(yield* store.getRelease(older));
-            assert.strictEqual(held.deployStatus, "approval-required");
-            assert.include(held.deployError ?? "", "Held:");
+            const sha = runGit(world.workspaceRoot, ["rev-parse", "main"]).stdout.trim();
+            const covered = policy === "newest" ? yield* ship(world, "v0.9.0", sha) : null;
+            const olderCommit = policy === "newest" ? sideCommit(world.workspaceRoot) : sha;
+            const older = yield* ship(world, "v1.0.0", olderCommit);
+            // Queueing a newer release retires every older queued one in its scope right away,
+            // under either policy: the newer deploy runs later from the branch head.
+            const assertRetired = Effect.fn("assertRetired")(function* (
+              id: VibeReleaseId,
+              by: string,
+            ) {
+              const retired = Option.getOrThrow(yield* store.getRelease(id));
+              assert.strictEqual(retired.deployStatus, null);
+              assert.strictEqual(retired.deploySupersededBy, by);
+              assert.isNull(retired.deployExecution ?? null);
+            });
+            if (covered !== null) yield* assertRetired(covered, "v1.0.0");
             assert.strictEqual(
-              Option.getOrThrow(yield* store.getRelease(runningId)).deployStatus,
-              "running",
-            );
-            assert.strictEqual(
-              Option.getOrThrow(yield* store.getRelease(otherId)).deployStatus,
+              Option.getOrThrow(yield* store.getRelease(older)).deployStatus,
               "queued",
             );
-            for (const id of [runningId, otherId]) {
-              const row = Option.getOrThrow(yield* store.getRelease(id));
-              yield* store.saveRelease({ ...row, deployStatus: null });
+            yield* TestClock.adjust(1000);
+            const newer = yield* ship(world, "v1.0.1", sha);
+            yield* assertRetired(older, "v1.0.1");
+            assert.strictEqual((yield* boards.snapshot(projectId)).activeDeployCount, 1);
+            yield* scheduler.drain;
+            const current = Option.getOrThrow(yield* store.getRelease(newer));
+            assert.ok(current.deployThreadId);
+            assert.strictEqual(current.deployedCommit, policy === "every" ? null : sha);
+            assert.strictEqual(
+              lastTurnStart(world).message.text.includes("Deploy only the pinned commit"),
+              policy === "newest",
+            );
+            // An older release an earlier version left queued behind the running deploy.
+            const leftover = {
+              ...Option.getOrThrow(yield* store.getRelease(older)),
+              releaseId: VibeReleaseId.make("leftover-older"),
+              deployStatus: "queued" as const,
+              deployExecution: current.deployExecution ?? null,
+              deploySupersededBy: null,
+            };
+            yield* store.insertRelease(leftover);
+            yield* scheduler.drain;
+            assert.strictEqual(
+              Option.getOrThrow(yield* store.getRelease(leftover.releaseId)).deployStatus,
+              "queued",
+            );
+            const runningId = VibeReleaseId.make("already-running");
+            const otherId = VibeReleaseId.make("other-target");
+            if (policy === "newest") {
+              yield* store.insertRelease({
+                ...leftover,
+                releaseId: runningId,
+                deployStatus: "running",
+                deployThreadId: ThreadId.make("existing"),
+              });
+              yield* store.insertRelease({
+                ...leftover,
+                releaseId: otherId,
+                baseBranch: "staging",
+              });
+              yield* boards.updateBoard({ projectId, deployQueuePolicy: "every" });
+            }
+            yield* boards.submitDeployResult({
+              threadId: current.deployThreadId,
+              status: "failed",
+              failureCategory: "configuration",
+              summary: "Unavailable",
+              error: "Offline",
+            });
+            if (policy === "newest") {
+              const held = Option.getOrThrow(yield* store.getRelease(leftover.releaseId));
+              assert.strictEqual(held.deployStatus, "approval-required");
+              assert.include(held.deployError ?? "", "Held:");
+              assert.strictEqual(
+                Option.getOrThrow(yield* store.getRelease(runningId)).deployStatus,
+                "running",
+              );
+              assert.strictEqual(
+                Option.getOrThrow(yield* store.getRelease(otherId)).deployStatus,
+                "queued",
+              );
+              for (const id of [runningId, otherId]) {
+                const row = Option.getOrThrow(yield* store.getRelease(id));
+                yield* store.saveRelease({ ...row, deployStatus: null });
+              }
+              yield* scheduler.drain;
+              assert.lengthOf(turnStarts(world), 1);
+              // The newer deploy failed, but the retired releases stay superseded for good.
+              yield* assertRetired(covered!, "v1.0.0");
+              const refused = yield* Effect.flip(boards.deployRelease({ releaseId: covered! }));
+              assert.include(refused.message, "superseded by v1.0.0");
+              yield* boards.deployRelease({ releaseId: leftover.releaseId });
             }
             yield* scheduler.drain;
-            assert.lengthOf(turnStarts(world), 1);
-            // The newer deploy failed, but the covered release stays superseded for good.
-            const retired = Option.getOrThrow(yield* store.getRelease(covered!));
-            assert.strictEqual(retired.deployStatus, null);
-            assert.strictEqual(retired.deploySupersededBy, "v1.0.1");
-            const refused = yield* Effect.flip(boards.deployRelease({ releaseId: covered! }));
-            assert.include(refused.message, "superseded by v1.0.1");
-            yield* boards.deployRelease({ releaseId: older });
-          }
-          yield* scheduler.drain;
-          assert.strictEqual(
-            Option.getOrThrow(yield* store.getRelease(older)).deployStatus,
-            "running",
-          );
-        }),
-      ),
+            assert.strictEqual(
+              Option.getOrThrow(yield* store.getRelease(leftover.releaseId)).deployStatus,
+              "running",
+            );
+            // The release retired when the newer one queued never runs, even after that failure.
+            yield* assertRetired(older, "v1.0.1");
+          }),
+        ),
     );
   }
 
@@ -4540,15 +4571,20 @@ describe("VibeScheduler deploy failure recovery", () => {
   };
 
   /** Creates a shipping release now and lands its single item later, like a slow merge. */
-  const stage = Effect.fn("stageQueueFixture")(function* (world: World, version: string) {
+  /** Stages a one-item release; `version` null leaves the version to the landing. */
+  const stage = Effect.fn("stageQueueFixture")(function* (
+    world: World,
+    version: string | null,
+    title = version ?? "versionless",
+  ) {
     const boards = yield* VibeBoards;
     const board = yield* boards.ensureBoard(projectId);
     const context = Option.getOrThrow(
       yield* boards.projectContext(projectId, { gitRepoPath: null, deployWorkspacePath: null }),
     );
-    const { itemId } = yield* boards.createItem({ projectId, title: version, description: "" });
+    const { itemId } = yield* boards.createItem({ projectId, title, description: "" });
     const now = DateTime.formatIso(yield* DateTime.now);
-    const releaseId = VibeReleaseId.make(`batch-${version}`);
+    const releaseId = VibeReleaseId.make(`batch-${title}`);
     const prepared = yield* boards.prepareRelease(
       makeInitialReleaseRecord({
         releaseId,
@@ -4559,7 +4595,7 @@ describe("VibeScheduler deploy failure recovery", () => {
         status: "shipping",
         autoApproved: true,
         itemIds: [itemId],
-        itemTitles: [version],
+        itemTitles: [title],
         landedCommits: [],
         createdAt: now,
         shippedAt: null,
@@ -4573,13 +4609,16 @@ describe("VibeScheduler deploy failure recovery", () => {
   const land = Effect.fn("landQueueFixture")(function* (
     staged: { readonly itemId: VibeItemId; readonly releaseId: VibeReleaseId },
     commit: string,
+    changes?: VibeLandedChanges,
   ) {
     const boards = yield* VibeBoards;
     const now = DateTime.formatIso(yield* DateTime.now);
-    yield* boards.recordReleaseMember(
+    return yield* boards.recordReleaseMember(
       yield* getItem(staged.itemId),
       { itemId: staged.itemId, status: "landed", commit },
       now,
+      undefined,
+      changes,
     );
   });
   const finishDeploy = Effect.fn("finishDeployFixture")(function* (releaseId: VibeReleaseId) {
@@ -4596,7 +4635,7 @@ describe("VibeScheduler deploy failure recovery", () => {
   });
 
   it.effect(
-    "newest retires a release created before the running newer deploy, with out-of-order shipping",
+    "retires a release created before a newer one as soon as the newer one queues, with out-of-order shipping",
     () =>
       deployRecoveryFixture((world) =>
         Effect.gen(function* () {
@@ -4618,15 +4657,19 @@ describe("VibeScheduler deploy failure recovery", () => {
           assert.lengthOf(turnStarts(world), 1);
           yield* TestClock.adjust(1000);
           yield* land(r1053, mainCommit(repo, "1053"));
-          yield* TestClock.adjust(1000);
-          yield* land(r1054, mainCommit(repo, "1054"));
-          yield* boards.updateBoard({ projectId, deployQueuePolicy: "newest" });
-          yield* scheduler.drain;
-          // v0.1.1052 only landed an older commit, so it does not cover v0.1.1053.
           assert.strictEqual(
             Option.getOrThrow(yield* store.getRelease(r1053.releaseId)).deployStatus,
             "queued",
           );
+          yield* TestClock.adjust(1000);
+          yield* land(r1054, mainCommit(repo, "1054"));
+          // At most two in line: the running v0.1.1052 and the newest waiting release.
+          const queued = Option.getOrThrow(yield* store.getRelease(r1053.releaseId));
+          assert.strictEqual(queued.deployStatus, null);
+          assert.strictEqual(queued.deploySupersededBy, "v0.1.1054");
+          assert.strictEqual((yield* boards.snapshot(projectId)).activeDeployCount, 2);
+          yield* boards.updateBoard({ projectId, deployQueuePolicy: "newest" });
+          yield* scheduler.drain;
           yield* finishDeploy(r1052.releaseId);
           yield* scheduler.drain;
           yield* scheduler.drain;
@@ -4667,29 +4710,47 @@ describe("VibeScheduler deploy failure recovery", () => {
         const store = yield* VibeStore;
         yield* boards.updateBoard({ projectId, autoDequeue: false, deployMode: "auto" });
         const repo = world.workspaceRoot;
-        const older = yield* ship(world, "v5.0.0", mainCommit(repo, "older"));
+        const shippedOlder = yield* ship(world, "v5.0.0", mainCommit(repo, "older"));
         yield* TestClock.adjust(1000);
-        const uncovered = yield* ship(world, "v5.0.1", sideCommit(repo));
+        const shippedUncovered = yield* ship(world, "v5.0.1", sideCommit(repo));
         yield* TestClock.adjust(1000);
         const newer = yield* ship(world, "v5.0.2", mainCommit(repo, "newer"));
         yield* scheduler.drain;
         assert.lengthOf(turnStarts(world), 1);
-        // The stuck state left by earlier servers: an older release still queued behind
+        // The stuck state left by earlier servers: older releases still queued behind
         // a newer deploy that is already running.
-        assert.strictEqual(
-          Option.getOrThrow(yield* store.getRelease(older)).deployStatus,
-          "queued",
-        );
+        const execution = Option.getOrThrow(yield* store.getRelease(newer)).deployExecution;
+        const leaveQueued = Effect.fn("leaveQueued")(function* (from: VibeReleaseId, id: string) {
+          const row = Option.getOrThrow(yield* store.getRelease(from));
+          const releaseId = VibeReleaseId.make(id);
+          yield* store.insertRelease({
+            ...row,
+            releaseId,
+            deployStatus: "queued",
+            deployExecution: execution ?? null,
+            deploySupersededBy: null,
+          });
+          return releaseId;
+        });
+        const older = yield* leaveQueued(shippedOlder, "left-older");
         yield* boards.updateBoard({ projectId, deployQueuePolicy: "newest" });
         const restarted = yield* makeScheduler;
         yield* restarted.drain;
         const repaired = Option.getOrThrow(yield* store.getRelease(older));
         assert.strictEqual(repaired.deployStatus, null);
         assert.strictEqual(repaired.deploySupersededBy, "v5.0.2");
-        // A release whose commit is not in the running deploy keeps waiting its turn.
+        // A release whose commit is not in the running deploy keeps waiting its turn, and
+        // retires anything still queued behind it, so one release waits in line.
+        const stale = yield* leaveQueued(shippedOlder, "left-stale");
+        const uncovered = yield* leaveQueued(shippedUncovered, "left-uncovered");
+        yield* restarted.drain;
         const waiting = Option.getOrThrow(yield* store.getRelease(uncovered));
         assert.strictEqual(waiting.deployStatus, "queued");
         assert.isUndefined(waiting.deploySupersededBy ?? undefined);
+        const staleAfter = Option.getOrThrow(yield* store.getRelease(stale));
+        assert.strictEqual(staleAfter.deployStatus, null);
+        assert.strictEqual(staleAfter.deploySupersededBy, "v5.0.1");
+        assert.strictEqual((yield* boards.snapshot(projectId)).activeDeployCount, 2);
         assert.lengthOf(turnStarts(world), 1);
         const refused = yield* Effect.flip(boards.deployRelease({ releaseId: older }));
         assert.include(refused.message, "superseded by v5.0.2");
@@ -4703,7 +4764,7 @@ describe("VibeScheduler deploy failure recovery", () => {
     ),
   );
 
-  it.effect("every keeps an older queued deploy waiting and never retires it as superseded", () =>
+  it.effect("every retires an older queued deploy as soon as a newer release queues", () =>
     deployRecoveryFixture((world) =>
       Effect.gen(function* () {
         const boards = yield* VibeBoards;
@@ -4714,26 +4775,223 @@ describe("VibeScheduler deploy failure recovery", () => {
         const older = yield* ship(world, "v6.0.0", mainCommit(repo, "older"));
         yield* TestClock.adjust(1000);
         const newer = yield* ship(world, "v6.0.1", mainCommit(repo, "newer"));
+        const retired = Option.getOrThrow(yield* store.getRelease(older));
+        assert.strictEqual(retired.deployStatus, null);
+        assert.strictEqual(retired.deploySupersededBy, "v6.0.1");
         yield* scheduler.drain;
         yield* scheduler.drain;
-        const waiting = Option.getOrThrow(yield* store.getRelease(older));
-        assert.strictEqual(waiting.deployStatus, "queued");
-        assert.isNull(waiting.deploySupersededBy ?? null);
         assert.lengthOf(turnStarts(world), 1);
+        // A release an earlier version left queued behind the running deploy keeps waiting
+        // under Every release and is cleared, unlabelled, once the newer deploy succeeds.
+        const row = Option.getOrThrow(yield* store.getRelease(older));
+        const leftover = VibeReleaseId.make("leftover-v6");
+        yield* store.insertRelease({
+          ...row,
+          releaseId: leftover,
+          deployStatus: "queued",
+          deployExecution:
+            Option.getOrThrow(yield* store.getRelease(newer)).deployExecution ?? null,
+          deploySupersededBy: null,
+        });
+        yield* scheduler.drain;
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(leftover)).deployStatus,
+          "queued",
+        );
         yield* finishDeploy(newer);
         yield* scheduler.drain;
-        const cleared = Option.getOrThrow(yield* store.getRelease(older));
+        const cleared = Option.getOrThrow(yield* store.getRelease(leftover));
         assert.strictEqual(cleared.deployStatus, null);
         assert.isNull(cleared.deploySupersededBy ?? null);
         assert.lengthOf(turnStarts(world), 1);
-        // History still names the newer deployed release for the person reading it.
-        const entry = (yield* boards.releaseHistory({ projectId })).releases.find(
-          (release) => release.releaseId === older,
+        // History still names the newer release for the person reading it.
+        const history = (yield* boards.releaseHistory({ projectId })).releases;
+        for (const id of [older, leftover]) {
+          const entry = history.find((release) => release.releaseId === id);
+          assert.isTrue(entry?.supersededByDeploy);
+          assert.strictEqual(entry?.deploySupersededBy, "v6.0.1");
+        }
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(older)).deploySupersededBy,
+          "v6.0.1",
         );
-        assert.isTrue(entry?.supersededByDeploy);
-        assert.strictEqual(entry?.deploySupersededBy, "v6.0.1");
       }),
     ),
+  );
+
+  it.effect("never queues a release that ships without a version", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          autoDequeue: false,
+          deployMode: "auto",
+          deployQueuePolicy: "newest",
+        });
+        const repo = world.workspaceRoot;
+        const docsOnly = yield* stage(world, null, "Docs only");
+        yield* TestClock.adjust(1000);
+        const versioned = yield* stage(world, null, "Build change");
+        yield* TestClock.adjust(1000);
+        const laterDocs = yield* stage(world, null, "Later docs");
+        // Armed for an automatic deploy while it ships, like every release on this board.
+        assert.ok(Option.getOrThrow(yield* store.getRelease(docsOnly.releaseId)).deployExecution);
+        const recorded = yield* land(docsOnly, mainCommit(repo, "docs"), "non-build");
+        assert.isFalse(recorded.autoDeployQueued);
+        assert.strictEqual(recorded.releaseVersionSkip, "no-build-changes");
+        const shipped = Option.getOrThrow(yield* store.getRelease(docsOnly.releaseId));
+        assert.strictEqual(shipped.status, "shipped");
+        assert.isNull(shipped.releaseVersion);
+        assert.isNull(shipped.deployStatus);
+        assert.isNull(shipped.deployExecution ?? null);
+        const refused = yield* Effect.flip(boards.deployRelease({ releaseId: docsOnly.releaseId }));
+        assert.strictEqual(refused._tag, "VibeInvalidRequestError");
+        assert.include(refused.message, "no build changes to deploy");
+        yield* TestClock.adjust(1000);
+        const built = yield* land(versioned, mainCommit(repo, "build"), "build");
+        assert.isTrue(built.autoDeployQueued);
+        const version = built.releaseVersion;
+        assert.ok(version);
+        // A newer landing without a version neither queues nor retires the waiting release.
+        yield* TestClock.adjust(1000);
+        yield* land(laterDocs, mainCommit(repo, "more docs"), "non-build");
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(versioned.releaseId)).deployStatus,
+          "queued",
+        );
+        const snapshot = yield* boards.snapshot(projectId);
+        assert.strictEqual(snapshot.activeDeployCount, 1);
+        const entry = snapshot.recentReleases.find(
+          (release) => release.releaseId === laterDocs.releaseId,
+        );
+        assert.isFalse(entry?.pendingAutoDeploy);
+        assert.isNull(entry?.deployStatus);
+        assert.strictEqual(entry?.releaseVersionSkip, "no-build-changes");
+        yield* scheduler.drain;
+        assert.lengthOf(turnStarts(world), 1);
+        // The versioned deploy carries the older docs-only release's commits.
+        yield* finishDeploy(versioned.releaseId);
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(docsOnly.releaseId)).carriedBy,
+          version,
+        );
+      }),
+    ),
+  );
+
+  it.effect("versions and deploys a deploy repair that only touched prose", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, autoDequeue: false, deployMode: "auto" });
+        const repair = yield* stage(world, null, "Fix the deploy runbook");
+        const item = yield* getItem(repair.itemId);
+        yield* store.saveItem({
+          ...item,
+          deployRecovery: {
+            releaseId: VibeReleaseId.make("failed-release"),
+            targetBranch: "main",
+            deployThreadId: null,
+            failedAt: DateTime.formatIso(yield* DateTime.now),
+            manual: false,
+          },
+        });
+        const recorded = yield* land(
+          repair,
+          mainCommit(world.workspaceRoot, "runbook"),
+          "non-build",
+        );
+        assert.isTrue(recorded.autoDeployQueued);
+        assert.ok(recorded.releaseVersion);
+        assert.isNull(recorded.releaseVersionSkip);
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(repair.releaseId)).deployStatus,
+          "queued",
+        );
+      }),
+    ),
+  );
+
+  it.effect(
+    "supersedes an older queued auto-versioned release with the newly assigned version label",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({
+            projectId,
+            autoDequeue: false,
+            deployMode: "auto",
+            deployQueuePolicy: "newest",
+          });
+          const repo = world.workspaceRoot;
+          const first = yield* stage(world, null, "First build");
+          yield* land(first, mainCommit(repo, "first"), "build");
+          yield* scheduler.drain;
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getRelease(first.releaseId)).deployStatus,
+            "running",
+          );
+          yield* TestClock.adjust(1000);
+          const second = yield* stage(world, null, "Second build");
+          const landedSecond = yield* land(second, mainCommit(repo, "second"), "build");
+          assert.ok(landedSecond.releaseVersion);
+          yield* TestClock.adjust(1000);
+          const third = yield* stage(world, null, "Third build");
+          const landedThird = yield* land(third, mainCommit(repo, "third"), "build");
+          assert.ok(landedThird.releaseVersion);
+          const retired = Option.getOrThrow(yield* store.getRelease(second.releaseId));
+          assert.isNull(retired.deployStatus);
+          assert.strictEqual(retired.deploySupersededBy, landedThird.releaseVersion);
+          const waiting = Option.getOrThrow(yield* store.getRelease(third.releaseId));
+          assert.strictEqual(waiting.deployStatus, "queued");
+          assert.strictEqual((yield* boards.snapshot(projectId)).activeDeployCount, 2);
+        }),
+      ),
+  );
+
+  it.effect(
+    "retires a versionless deploy an earlier version queued without holding back others",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({ projectId, autoDequeue: false, deployMode: "auto" });
+          const repo = world.workspaceRoot;
+          const versioned = yield* ship(world, "v9.0.0", mainCommit(repo, "build"));
+          yield* TestClock.adjust(1000);
+          const row = Option.getOrThrow(yield* store.getRelease(versioned));
+          // As on the reported board: a newer release without a version queued behind it.
+          const versionless = VibeReleaseId.make("left-versionless");
+          yield* store.insertRelease({
+            ...row,
+            releaseId: versionless,
+            releaseVersion: null,
+            landedCommits: [mainCommit(repo, "tests")],
+            createdAt: DateTime.formatIso(yield* DateTime.now),
+            shippedAt: DateTime.formatIso(yield* DateTime.now),
+          });
+          assert.strictEqual((yield* boards.snapshot(projectId)).activeDeployCount, 2);
+          yield* scheduler.drain;
+          const retired = Option.getOrThrow(yield* store.getRelease(versionless));
+          assert.isNull(retired.deployStatus);
+          assert.isNull(retired.deployExecution ?? null);
+          assert.isNull(retired.deploySupersededBy ?? null);
+          const kept = Option.getOrThrow(yield* store.getRelease(versioned));
+          assert.strictEqual(kept.deployStatus, "running");
+          assert.isNull(kept.deploySupersededBy ?? null);
+          assert.lengthOf(turnStarts(world), 1);
+          assert.strictEqual((yield* boards.snapshot(projectId)).activeDeployCount, 1);
+        }),
+      ),
   );
 
   it.effect("rejects a malformed landed SHA before creating a pinned deploy thread", () =>
@@ -10771,10 +11029,6 @@ describe("VibeBoards", () => {
         assert.strictEqual(queuedRedeploy.deployStatus, "queued");
         assert.strictEqual(queuedRedeploy.supersededByDeploy, false);
 
-        // Deploying a release newer than latestDeployed succeeds even while latestDeployed is queued.
-        const queuedNewer = yield* boards.deployRelease({ releaseId: newerAwaiting.releaseId });
-        assert.strictEqual(queuedNewer.deployStatus, "queued");
-
         // Even while latestDeployed is redeploying (queued -> running -> failed), older releases remain blocked and superseded!
         const stillBlockedWhileQueued = yield* Effect.flip(
           boards.deployRelease({ releaseId: olderAwaiting.releaseId }),
@@ -10803,6 +11057,20 @@ describe("VibeBoards", () => {
           snapDuringRedeploy.recentReleases.find((r) => r.releaseId === stagingOlder.releaseId)
             ?.supersededByDeploy,
           false,
+        );
+
+        // Deploying a release newer than latestDeployed succeeds while latestDeployed is queued,
+        // and retires that redeploy at once: only the newest release waits in line.
+        const queuedNewer = yield* boards.deployRelease({ releaseId: newerAwaiting.releaseId });
+        assert.strictEqual(queuedNewer.deployStatus, "queued");
+        const retiredRedeploy = Option.getOrThrow(
+          yield* store.getRelease(latestDeployed.releaseId),
+        );
+        assert.isNull(retiredRedeploy.deployStatus);
+        assert.strictEqual(retiredRedeploy.deploySupersededBy, "v1.0.5");
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(stagingOlder.releaseId)).deployStatus,
+          "queued",
         );
 
         // Even if the redeploy fails, the archived succeeded attempt preserves the high-water mark.
@@ -10873,7 +11141,7 @@ describe("VibeBoards", () => {
   );
 
   it.effect(
-    "blocks queueing an older release while a newer deploy is active and cancels an older queued deploy in stepDeploy once a newer release succeeds",
+    "blocks queueing an older release while a newer deploy is active and retires an older queued deploy as soon as a newer one queues",
     () => {
       const scratch = NodeFS.realpathSync(
         NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-superseded-race-")),
@@ -10919,16 +11187,19 @@ describe("VibeBoards", () => {
         yield* store.insertRelease(older);
         yield* store.insertRelease(newer);
 
-        // Queue older first, then queue newer before draining (both have real deployExecution + workspaceRoot):
-        // stepDeploy defers older and launches newer first rather than deploying older ahead of newer!
+        // Queue older first, then newer before draining: the newer deploy runs later from the
+        // branch head, so queueing it retires older at once and only one release waits in line.
         yield* boards.deployRelease({ releaseId: older.releaseId });
         yield* boards.deployRelease({ releaseId: newer.releaseId });
         const snapBothQueued = yield* boards.snapshot(projectId);
-        assert.strictEqual(
-          snapBothQueued.recentReleases.find((r) => r.releaseId === older.releaseId)
-            ?.blockedByNewerDeploy,
-          true,
+        assert.strictEqual(snapBothQueued.activeDeployCount, 1);
+        const olderEntry = snapBothQueued.recentReleases.find(
+          (r) => r.releaseId === older.releaseId,
         );
+        assert.isNull(olderEntry?.deployStatus);
+        assert.strictEqual(olderEntry?.deploySupersededBy, "v1.0.2");
+        assert.isTrue(olderEntry?.supersededByDeploy);
+        assert.isFalse(olderEntry?.blockedByNewerDeploy);
         assert.strictEqual(
           snapBothQueued.recentReleases.find((r) => r.releaseId === newer.releaseId)
             ?.blockedByNewerDeploy,
@@ -10940,10 +11211,10 @@ describe("VibeBoards", () => {
         const olderWhileNewerRuns = Option.getOrUndefined(yield* store.getRelease(older.releaseId));
         assert.strictEqual(newerAfterDrain?.deployStatus, "running");
         assert.ok(newerAfterDrain?.deployThreadId);
-        assert.strictEqual(olderWhileNewerRuns?.deployStatus, "queued");
+        assert.strictEqual(olderWhileNewerRuns?.deployStatus, null);
         assert.strictEqual(olderWhileNewerRuns?.deployThreadId, null);
 
-        // Once newer succeeds, stepDeploy cancels older (with real deployExecution + workspaceRoot) cleanly even while paused!
+        // Older stays retired after newer succeeds, even while paused.
         yield* boards.submitDeployResult({
           threadId: newerAfterDrain.deployThreadId,
           status: "succeeded",
@@ -11225,7 +11496,7 @@ describe("VibeBoards", () => {
           ),
         );
 
-        // 2. TOCTOU: newer release is queued while an older release is creating its deploy thread -> deferred + orphan settled.
+        // 2. TOCTOU: newer release is queued while an older release is creating its deploy thread -> older retired + orphan settled.
         const older2 = makeRelease("rel-toctou-3", "2026-12-10T12:00:00.000Z");
         const newer2 = makeRelease("rel-toctou-4", "2026-12-10T13:00:00.000Z");
         yield* store.insertRelease(older2);
@@ -11242,7 +11513,8 @@ describe("VibeBoards", () => {
         yield* scheduler.drain;
 
         const older2After = Option.getOrUndefined(yield* store.getRelease(older2.releaseId));
-        assert.strictEqual(older2After?.deployStatus, "queued");
+        assert.strictEqual(older2After?.deployStatus, null);
+        assert.strictEqual(older2After?.deploySupersededBy, "rel-toctou-4");
         assert.strictEqual(older2After?.deployThreadId, null);
         assert.ok(deferredThreadId !== null);
         assert.ok(
@@ -13405,7 +13677,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           projectId,
           baseBranch: "main",
           workspaceRoot: repo,
-          releaseVersion: null,
+          releaseVersion: "v0.0.1",
           status: "shipped",
           autoApproved: true,
           itemIds: [item.itemId],

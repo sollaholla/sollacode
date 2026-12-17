@@ -1127,7 +1127,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       releaseId: "older-release" as VibeReleaseId,
       projectId: PROJECT_ID,
       baseBranch: "main",
-      releaseVersion: null,
+      releaseVersion: "v1.9.0",
       status: "shipped",
       autoApproved: false,
       itemIds: ["item-1" as VibeItemId],
@@ -1307,7 +1307,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       );
       const retry: VibeReleaseHistoryEntry = {
         ...olderFailure,
-        itemIds: [],
+        itemIds: olderFailure.itemIds.slice(0, 1),
         itemTitles: [],
         landedCommits: [],
         deployStatus: "running",
@@ -1613,6 +1613,8 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
   });
 
   it("focuses an older held release via focusedRelease and filters unresolved capacity-hold releases", async () => {
+    const olderItemOneId = "item-old" as VibeItemId;
+    const olderItemTwoId = "item-old-2" as VibeItemId;
     const olderRelease: VibeReleaseHistoryEntry = {
       releaseId: "release-old-1" as VibeReleaseId,
       projectId: PROJECT_ID,
@@ -1620,9 +1622,9 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       releaseVersion: "v1.0.0",
       status: "shipped",
       autoApproved: false,
-      itemIds: ["item-old" as VibeItemId],
-      itemTitles: ["Older shipped change"],
-      landedCommits: ["abc1234"],
+      itemIds: [olderItemOneId, olderItemTwoId],
+      itemTitles: ["Older shipped change", "Second older change"],
+      landedCommits: ["abc1234", "def5678"],
       createdAt: "2026-12-01T10:00:00.000Z",
       shippedAt: "2026-12-01T10:01:00.000Z",
       deployStatus: "failed",
@@ -1633,6 +1635,15 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       deployCompletedAt: "2026-12-01T10:03:00.000Z",
       deployFailureAcknowledgedAt: null,
     };
+    const compactedOlderRelease: VibeReleaseHistoryEntry = {
+      ...olderRelease,
+      // Server overflow compaction keeps one item id to distinguish from a workspace deploy.
+      itemIds: olderRelease.itemIds.slice(0, 1),
+      itemTitles: [],
+      landedCommits: [],
+      deployError: null,
+      deploySummary: null,
+    };
     const otherRelease: VibeReleaseHistoryEntry = {
       ...olderRelease,
       releaseId: "release-recent-2" as VibeReleaseId,
@@ -1640,6 +1651,104 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       deployStatus: "succeeded",
       deploySummary: "Deployed cleanly.",
       deployError: null,
+    };
+    const inspectItem = vi.fn();
+    const openThread = vi.fn();
+    const snapshotWithOlderItems = {
+      board: {
+        projectId: PROJECT_ID,
+        status: "running" as const,
+        maxConcurrentAgents: 2,
+        targetGrade: "A" as const,
+        maxReviewRounds: 10,
+        modelSelection: null,
+        advisorModelSelection: null,
+        reviewerModelSelection: null,
+        releaseModelSelection: null,
+        releaseApproval: "manual" as const,
+        targetBranch: "main",
+        autoReleaseReview: true,
+        deployQueuePolicy: "every" as const,
+        autoDeploySettleMinutes: 0,
+        preInstallDrainMinutes: 15,
+        deployMode: "manual" as const,
+        deployWorkflowFiles: [],
+        deployPrompt: null,
+        deployModelSelection: null,
+        autoDequeue: true,
+        reuseChats: true,
+        fastMode: false,
+        fastRelease: false,
+        fastDeploy: false,
+        createdAt: "2026-12-01T09:00:00.000Z",
+        updatedAt: "2026-12-01T10:03:00.000Z",
+      },
+      usesWorktrees: true,
+      baseBranch: "main",
+      availableBranches: ["main"],
+      repositoryRoot: "/Users/me/acme",
+      workspaceRoot: "/Users/me/acme",
+      items: [
+        {
+          itemId: olderItemOneId,
+          projectId: PROJECT_ID,
+          title: "Older shipped change",
+          description: "First older item",
+          status: "done" as const,
+          position: 0,
+          workerThreadId: null,
+          advisorThreadId: null,
+          workspaceKind: "worktree" as const,
+          branch: "vibe/old-1",
+          baseBranch: "release/1.0",
+          worktreePath: null,
+          reviewRound: 1,
+          reviewRoundLimit: 10,
+          submittedSummary: "Done",
+          attention: null,
+          mergedCommit: "abc1234",
+          releaseThreadId: "vibe-release:old-1" as ThreadId,
+          releaseDecision: "approved" as const,
+          releaseSummary: null,
+          releaseVersion: "v1.0.0",
+          mergePriority: false,
+          createdAt: "2026-12-01T09:00:00.000Z",
+          updatedAt: "2026-12-01T10:01:00.000Z",
+          startedAt: "2026-12-01T09:05:00.000Z",
+          completedAt: "2026-12-01T10:01:00.000Z",
+        },
+        {
+          itemId: olderItemTwoId,
+          projectId: PROJECT_ID,
+          title: "Second older change",
+          description: "Second older item",
+          status: "done" as const,
+          position: 1,
+          workerThreadId: null,
+          advisorThreadId: null,
+          workspaceKind: "worktree" as const,
+          branch: "vibe/old-2",
+          baseBranch: "release/1.0",
+          worktreePath: null,
+          reviewRound: 1,
+          reviewRoundLimit: 10,
+          submittedSummary: "Done",
+          attention: null,
+          mergedCommit: "def5678",
+          releaseThreadId: "vibe-release:old-2" as ThreadId,
+          releaseDecision: "approved" as const,
+          releaseSummary: null,
+          releaseVersion: "v1.0.0",
+          mergePriority: false,
+          createdAt: "2026-12-01T09:00:00.000Z",
+          updatedAt: "2026-12-01T10:01:00.000Z",
+          startedAt: "2026-12-01T09:05:00.000Z",
+          completedAt: "2026-12-01T10:01:00.000Z",
+        },
+      ],
+      notes: [],
+      reviews: [],
+      recentReleases: [otherRelease, compactedOlderRelease],
     };
     fixture.previewResult = AsyncResult.success({
       ...makePreview("Approved"),
@@ -1658,17 +1767,10 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
               open
               initialTab="history"
               initialHistoryReleaseId={olderRelease.releaseId}
-              recentReleases={[
-                otherRelease,
-                {
-                  ...olderRelease,
-                  itemIds: [],
-                  itemTitles: [],
-                  landedCommits: [],
-                  deployError: null,
-                  deploySummary: null,
-                },
-              ]}
+              repositorySnapshot={snapshotWithOlderItems}
+              recentReleases={[otherRelease, compactedOlderRelease]}
+              onInspectItem={inspectItem}
+              onOpenThread={openThread}
               onOpenChange={() => {}}
               environmentId={ENV_ID}
               projectId={PROJECT_ID}
@@ -1682,10 +1784,29 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       const panel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
       expect(panel?.textContent).toContain("v1.0.0");
       expect(panel?.textContent).toContain("Older shipped change");
+      expect(panel?.textContent).toContain("Second older change");
       expect(panel?.textContent).toContain("abc1234");
+      expect(panel?.textContent).toContain("def5678");
       expect(panel?.textContent).toContain("Registry returned 503 for v1.0.0.");
       expect(panel?.textContent).not.toContain("v2.0.0");
       expect(panel?.textContent).toContain("Show all releases");
+      // Hydrated multi-item overflow release preserves item links and Release chat buttons past item 1.
+      const secondItemButton = Array.from(
+        panel!.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.includes("Second older change"));
+      expect(secondItemButton).toBeDefined();
+      await act(async () => {
+        secondItemButton!.click();
+      });
+      expect(inspectItem).toHaveBeenCalledWith(olderItemTwoId);
+      const releaseChatButtons = Array.from(
+        panel!.querySelectorAll<HTMLButtonElement>("button"),
+      ).filter((button) => button.textContent?.includes("Release chat"));
+      expect(releaseChatButtons).toHaveLength(2);
+      await act(async () => {
+        releaseChatButtons[1]!.click();
+      });
+      expect(openThread).toHaveBeenCalledWith("vibe-release:old-2");
 
       await act(async () => {
         root.render(
@@ -1694,17 +1815,10 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
               open
               initialTab="history"
               heldReleaseIds={[olderRelease.releaseId]}
-              recentReleases={[
-                otherRelease,
-                {
-                  ...olderRelease,
-                  itemIds: [],
-                  itemTitles: [],
-                  landedCommits: [],
-                  deployError: null,
-                  deploySummary: null,
-                },
-              ]}
+              repositorySnapshot={snapshotWithOlderItems}
+              recentReleases={[otherRelease, compactedOlderRelease]}
+              onInspectItem={inspectItem}
+              onOpenThread={openThread}
               onOpenChange={() => {}}
               environmentId={ENV_ID}
               projectId={PROJECT_ID}
@@ -1914,6 +2028,224 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       const stagingRow = rowFor("v2.0.0-staging");
       expect(stagingRow.textContent).toContain("Awaiting deploy");
       expect(actionLabels(stagingRow)).toContain("Deploy");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it("offers no deploy for a release that shipped without a version", async () => {
+    const idle = {
+      deployStatus: null,
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+    } as const;
+    const versioned: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      ...idle,
+      releaseId: "rel-versioned" as VibeReleaseId,
+      releaseVersion: "v2.248.84",
+      itemTitles: ["Handle saved-map incompatibility"],
+      createdAt: "2026-12-16T11:47:00.000Z",
+      shippedAt: "2026-12-16T11:47:00.000Z",
+    };
+    const noBuildChanges: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      ...idle,
+      releaseId: "rel-no-build" as VibeReleaseId,
+      releaseVersion: null,
+      releaseVersionSkip: "no-build-changes",
+      itemTitles: ["Reword the setup guide"],
+      createdAt: "2026-12-16T12:04:00.000Z",
+      shippedAt: "2026-12-16T12:04:00.000Z",
+    };
+    const legacy: VibeReleaseHistoryEntry = {
+      ...noBuildChanges,
+      releaseId: "rel-legacy" as VibeReleaseId,
+      releaseVersionSkip: null,
+      itemTitles: ["Keep the scratch replay out of default tests"],
+      createdAt: "2026-12-16T12:10:00.000Z",
+      shippedAt: "2026-12-16T12:10:00.000Z",
+    };
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="history"
+              deployMode="manual"
+              deployPrompt="Run deploy verification."
+              recentReleases={[legacy, noBuildChanges, versioned]}
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const panel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
+      const rows = Array.from(
+        panel!.querySelectorAll<HTMLElement>("[data-slot='release-history-row']"),
+      );
+      const rowFor = (title: string) => {
+        const match = rows.find((row) => row.textContent?.includes(title));
+        expect(match).toBeDefined();
+        return match!;
+      };
+      const actionLabels = (row: HTMLElement) =>
+        Array.from(row.querySelectorAll<HTMLButtonElement>("button")).map(
+          (button) => button.textContent?.trim() ?? "",
+        );
+
+      for (const [title, reason] of [
+        ["Reword the setup guide", "No build changes"],
+        ["Keep the scratch replay out of default tests", "No version recorded"],
+      ] as const) {
+        const row = rowFor(title);
+        expect(row.textContent).toContain(reason);
+        expect(row.textContent).not.toContain("Awaiting deploy");
+        expect(actionLabels(row)).not.toContain("Deploy");
+      }
+      // The older versioned release is not held back by the newer versionless ones.
+      const versionedRow = rowFor("v2.248.84");
+      expect(versionedRow.textContent).toContain("Awaiting deploy");
+      expect(actionLabels(versionedRow)).toContain("Deploy");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it("lists only the running deploy and the newest waiting release as active", async () => {
+    const idle = {
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+    } as const;
+    const release = (
+      id: string,
+      version: string | null,
+      shippedAt: string,
+      rest: Partial<VibeReleaseHistoryEntry>,
+    ): VibeReleaseHistoryEntry => ({
+      ...FAILED_RELEASE,
+      ...idle,
+      releaseId: id as VibeReleaseId,
+      releaseVersion: version,
+      itemTitles: [`Release ${id}`],
+      createdAt: shippedAt,
+      shippedAt,
+      deployStatus: null,
+      ...rest,
+    });
+    const running = release("r83", "v2.248.83", "2026-12-16T16:30:00.000Z", {
+      deployStatus: "running",
+      deployThreadId: "vibe-deploy:r83:a" as ThreadId,
+      deployStartedAt: "2026-12-16T16:47:00.000Z",
+    });
+    const waiting = release("r84", "v2.248.84", "2026-12-16T16:47:00.000Z", {
+      deployStatus: "queued",
+    });
+    const superseded = release("r82", "v2.248.82", "2026-12-16T16:20:00.000Z", {
+      deploySupersededBy: "v2.248.84",
+      supersededByDeploy: true,
+      blockedByNewerDeploy: false,
+    });
+    // Left by an earlier version: a hold and a failure on releases without a version.
+    const heldLegacy = release("legacy-held", null, "2026-12-16T15:00:00.000Z", {
+      deployApprovalRequired: true,
+      deployError: "Held: a newer deployment failed.",
+    });
+    const failedLegacy = release("legacy-failed", null, "2026-12-16T14:00:00.000Z", {
+      deployStatus: "failed",
+      deployError: "Timed out.",
+      deployCompletedAt: "2026-12-16T14:10:00.000Z",
+    });
+    const releases = [waiting, running, superseded, heldLegacy, failedLegacy];
+    fixture.previewResult = AsyncResult.success({ ...makePreview(""), recentReleases: releases });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="deploy"
+              deployMode="auto"
+              deployPrompt="Run deploy verification."
+              recentReleases={releases}
+              activeDeployTotal={2}
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const deployTab = [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) =>
+        tab.textContent?.trim().startsWith("Deploy"),
+      );
+      expect(deployTab?.querySelector('[title="Deploys in progress"]')?.textContent).toContain("2");
+      const active = document.querySelector<HTMLElement>(
+        "section[aria-label='Active deployments']",
+      );
+      const activeRows = Array.from(
+        active!.querySelectorAll<HTMLElement>("[data-slot='release-history-row']"),
+      );
+      expect(activeRows.map((row) => row.textContent?.match(/v2\.248\.\d+/)?.[0])).toEqual([
+        "v2.248.84",
+        "v2.248.83",
+      ]);
+      expect(activeRows[0]!.textContent).toContain("Deploy queued");
+      expect(activeRows[1]!.textContent).toContain("Deploying");
+
+      const rows = Array.from(
+        document.querySelectorAll<HTMLElement>("[data-slot='release-history-row']"),
+      );
+      const rowFor = (title: string) => rows.find((row) => row.textContent?.includes(title))!;
+      const actionLabels = (row: HTMLElement) =>
+        Array.from(row.querySelectorAll<HTMLButtonElement>("button")).map(
+          (button) => button.textContent?.trim() ?? "",
+        );
+      const retired = rowFor("Release r82");
+      expect(active!.contains(retired)).toBe(false);
+      expect(retired.textContent).toContain("Superseded by v2.248.84");
+      expect(retired.textContent).not.toContain("Deploy queued");
+
+      // Nothing to approve or retry on a release without a version.
+      const held = rowFor("Release legacy-held");
+      expect(held.textContent).toContain("No version recorded");
+      expect(held.textContent).not.toContain("Deploy approval required");
+      expect(held.textContent).not.toContain("Deploy held");
+      expect(actionLabels(held)).not.toContain("Approve deploy");
+      const failed = rowFor("Release legacy-failed");
+      expect(failed.textContent).toContain("Deploy failed");
+      expect(actionLabels(failed)).not.toContain("Retry Deploy");
     } finally {
       await act(async () => {
         root.unmount();
@@ -2339,7 +2671,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       deployStatus: "failed",
       deployError: null,
       deploySummary: null,
-      itemIds: [],
+      itemIds: ["item-b" as VibeItemId],
       itemTitles: [],
       landedCommits: [],
     };
@@ -2393,6 +2725,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       );
       const heldRow = rows.find((row) => row.textContent?.includes("v1.4.0"))!;
       expect(heldRow.textContent).toContain("Manual release");
+      expect(heldRow.textContent).toContain("View release details");
       expect(heldRow.textContent).not.toContain("Workspace deploy");
       const workspaceRow = rows.find((row) => row.textContent?.includes("/Users/me/static-site"))!;
       expect(workspaceRow.textContent).toContain("Workspace deploy");
