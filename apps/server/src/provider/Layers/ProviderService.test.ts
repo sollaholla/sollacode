@@ -837,6 +837,42 @@ it.effect("keeps a missing final visible when the same submission update repeats
     assert.equal((yield* next("turn.completed")).threadId, b);
   }),
 );
+it.effect("keeps answered checks quiet and spaces status-only reminders five minutes apart", () =>
+  Effect.gen(function* () {
+    const { fake, a, b, start, send, delta, next, reply } = yield* sharedFixture();
+    yield* start(a);
+    yield* start(b);
+    const first = yield* send(a);
+    const second = yield* send(b);
+    delta(
+      reply(a, first.turnId, "update", "Building") + reply(b, second.turnId, "update", "Testing"),
+    );
+    yield* next("content.delta");
+    yield* next("content.delta");
+    const initial = fake.sendTurn.mock.calls.length;
+    yield* TestClock.adjust("90 seconds");
+    assert.equal(fake.sendTurn.mock.calls.length, initial + 1);
+    delta(reply(a, first.turnId, "working") + reply(b, second.turnId, "waiting"));
+    const waiting = yield* next("session.state.changed");
+    assert.equal(waiting.threadId, b);
+    assert.deepInclude(waiting.payload, { sharedState: "waiting" });
+    yield* TestClock.adjust("270 seconds");
+    assert.equal(fake.sendTurn.mock.calls.length, initial + 1);
+    yield* TestClock.adjust("30 seconds");
+    assert.equal(fake.sendTurn.mock.calls.length, initial + 2);
+    delta(reply(a, first.turnId, "update", "Built") + reply(b, second.turnId, "final", "Done"));
+    yield* next("turn.completed");
+    yield* TestClock.adjust("90 seconds");
+    assert.deepEqual(readSharedInput(fake.sendTurn.mock.calls.at(-1)![0].input!).pending, [
+      { chatId: a, requestId: first.turnId },
+    ]);
+    yield* TestClock.adjust("30 seconds");
+    assert.deepInclude((yield* next("session.state.changed")).payload, { sharedState: "checking" });
+    yield* TestClock.adjust("480 seconds");
+    assert.deepInclude((yield* next("turn.completed")).payload, { state: "failed" });
+    assert.equal(fake.sendTurn.mock.calls.length, initial + 4);
+  }),
+);
 it.effect("reminds only silent chats, cancels one request and restores saved access", () =>
   Effect.gen(function* () {
     const { fake, adapter, next, a, b, start, send, delta, reply, standard } =
@@ -848,7 +884,7 @@ it.effect("reminds only silent chats, cancels one request and restores saved acc
     yield* TestClock.adjust("60 seconds");
     delta(reply(b, second.turnId, "waiting"));
     assert.equal((yield* next("session.state.changed")).threadId, b);
-    yield* TestClock.adjust("30 seconds");
+    yield* TestClock.adjust("60 seconds");
     assert.equal((yield* next("session.state.changed")).threadId, a);
     assert.deepEqual(
       readReminder(fake.sendTurn.mock.calls.at(-1)![0].input!).pending.map(
@@ -949,6 +985,105 @@ it.effect("allows one fresh work-to-wait transition without text and stops a sta
     assert.equal(failed.threadId, a);
     assert.deepInclude(failed.payload, { state: "failed" });
     assert.equal(fake.sendTurn.mock.calls.length, 4);
+  }),
+);
+it.effect("keeps separately checked long-running shared requests alive at a tool boundary", () =>
+  Effect.gen(function* () {
+    const { fake, next, a, b, start, send, delta, emit, reply } =
+      yield* sharedFixture(ANTIGRAVITY_DRIVER);
+    yield* start(a);
+    yield* start(b);
+    const first = yield* send(a);
+    const second = yield* send(b);
+    delta(
+      reply(a, first.turnId, "update", "Reviewing") +
+        reply(b, second.turnId, "update", "Checking storage"),
+    );
+    yield* next("content.delta");
+    yield* next("content.delta");
+    emit("turn.completed", { state: "completed" });
+    delta(reply(a, first.turnId, "working") + reply(b, second.turnId, "working"));
+    emit("turn.completed", { state: "completed" });
+    yield* TestClock.adjust("120 seconds");
+    yield* next("session.state.changed");
+    yield* next("session.state.changed");
+    delta(reply(a, first.turnId, "working") + reply(b, second.turnId, "working"));
+    yield* next("session.state.changed");
+    yield* next("session.state.changed");
+    emit("turn.completed", { state: "completed" });
+    delta(reply(a, first.turnId, "final", "Finished"));
+    emit("turn.completed", { state: "completed" });
+    const done = yield* next("turn.completed");
+    assert.equal(done.threadId, a);
+    assert.deepInclude(done.payload, { state: "completed" });
+    // The batch omitted B. A focused repair must still end when B stays silent.
+    emit("turn.completed", { state: "completed" });
+    const failed = yield* next("turn.completed");
+    assert.equal(failed.threadId, b);
+    assert.deepInclude(failed.payload, { state: "failed" });
+    const repair = fake.sendTurn.mock.calls.at(-1)![0].input!;
+    assert.deepEqual(readSharedInput(repair).pending, [{ chatId: b, requestId: second.turnId }]);
+    assert.notInclude(repair, "Checking storage");
+  }),
+);
+it.effect("isolates silent requests after a batch repair without replaying work", () =>
+  Effect.gen(function* () {
+    const { fake, next, a, b, start, send, delta, emit, reply } =
+      yield* sharedFixture(ANTIGRAVITY_DRIVER);
+    const c = asThreadId("chat-c");
+    for (const id of [a, b, c]) yield* start(id);
+    const first = yield* send(a);
+    const second = yield* send(b);
+    const third = yield* send(c);
+    emit("turn.completed", { state: "completed" });
+    delta("unaddressed prose");
+    emit("turn.completed", { state: "completed" });
+    delta(reply(a, first.turnId, "final", "Done"));
+    emit("turn.completed", { state: "completed" });
+    emit("turn.completed", { state: "completed" });
+    delta(reply(c, third.turnId, "final", "Recorded"));
+    emit("turn.completed", { state: "completed" });
+    for (const [id, state] of [
+      [a, "completed"],
+      [b, "failed"],
+      [c, "completed"],
+    ] as const) {
+      const done = yield* next("turn.completed");
+      assert.equal(done.threadId, id);
+      assert.deepInclude(done.payload, { state });
+    }
+    const repairs = fake.sendTurn.mock.calls.slice(4).map(([input]) => {
+      assert.notInclude(input.input!, "Request for");
+      return readSharedInput(input.input!).pending;
+    });
+    assert.deepEqual(repairs, [
+      [{ chatId: a, requestId: first.turnId }],
+      [{ chatId: b, requestId: second.turnId }],
+      [{ chatId: c, requestId: third.turnId }],
+    ]);
+  }),
+);
+it.effect("drops a cancelled request during focused repair and keeps the sibling address", () =>
+  Effect.gen(function* () {
+    const { adapter, fake, next, a, b, start, send, delta, emit, reply } = yield* sharedFixture();
+    yield* start(a);
+    yield* start(b);
+    const first = yield* send(a);
+    const second = yield* send(b);
+    emit("turn.completed", { state: "completed" });
+    emit("turn.completed", { state: "completed" });
+    delta(reply(a, first.turnId, "working"));
+    assert.equal((yield* next("session.state.changed")).threadId, a);
+    yield* adapter.interruptTurn(a, first.turnId);
+    assert.deepInclude((yield* next("turn.completed")).payload, { state: "interrupted" });
+    delta(reply(a, first.turnId, "final", "Late"));
+    emit("turn.completed", { state: "completed" });
+    delta(reply(b, second.turnId, "final", "Done"));
+    assert.equal((yield* next("content.delta")).threadId, b);
+    assert.deepInclude((yield* next("turn.completed")).payload, { state: "completed" });
+    assert.deepEqual(readSharedInput(fake.sendTurn.mock.calls.at(-1)![0].input!).pending, [
+      { chatId: b, requestId: second.turnId },
+    ]);
   }),
 );
 it.effect("bounds shared continuations even when each update changes", () =>

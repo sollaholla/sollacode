@@ -64,10 +64,14 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     {
       last: number;
       hints: number;
+      probeAt?: number;
+      statusOnly?: boolean;
       lastUpdate?: string;
       continuations?: number;
+      repair?: "batch" | "queued" | "deferred" | "focused" | "answered";
       progressed?: boolean;
       resumed?: boolean;
+      answeredCheck?: boolean;
       state?: "working" | "waiting" | "checking";
     }
   >();
@@ -182,10 +186,19 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     threadId: ThreadId,
     turnId: TurnId,
     state: "working" | "waiting" | "checking",
+    substantive = false,
   ) {
     const previous = reports.get(threadId);
     if (!previous) return;
     if (state !== "checking") {
+      // A reply to our silence probe is stronger than an unsolicited status loop.
+      // Credit only this request and only after a substantive update.
+      if (previous.probeAt !== undefined) {
+        if (previous.lastUpdate) previous.answeredCheck = true;
+        previous.statusOnly = true;
+        delete previous.probeAt;
+      }
+      if (substantive) previous.statusOnly = false;
       previous.last = yield* Clock.currentTimeMillis;
       previous.hints = 0;
     }
@@ -225,7 +238,18 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         );
         continue;
       }
-      if (elapsed < 90_000 || info.hints >= 2 || (info.hints && elapsed < 300_000)) continue;
+      // Give the provider one polling interval to answer before changing the visible state.
+      if (
+        info.probeAt !== undefined &&
+        time - info.probeAt >= 30_000 &&
+        info.state !== "checking"
+      ) {
+        yield* report(chatId, requestId, "checking");
+      }
+      const firstCheck = info.statusOnly ? 300_000 : 90_000;
+      // Keep the original 210-second gap between the first and last attempts.
+      const nextCheck = firstCheck + info.hints * 210_000;
+      if (elapsed < nextCheck || info.hints >= 2) continue;
       info.hints++;
       silent.push({ chatId, requestId });
     }
@@ -248,8 +272,13 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           }),
         })
         .pipe(Effect.isSuccess);
-      if (accepted)
-        for (const { chatId, requestId } of silent) yield* report(chatId, requestId, "checking");
+      if (accepted) {
+        for (const { chatId } of silent) {
+          const info = reports.get(chatId);
+          if (!info) continue;
+          info.probeAt ??= time;
+        }
+      }
     }
   });
   yield* Effect.gen(function* () {
@@ -306,6 +335,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       // Repeated progress must not hide a missing final or keep extending the silence timer.
       // A follow-up replaces this report, and a final with the same text always gets through.
       const info = reports.get(threadId);
+      if (info?.repair === "batch") info.repair = "answered";
       if (info && frame.type === "working") info.resumed = true;
       if (info && frame.type === "update" && frame.text) {
         if (info.lastUpdate === frame.text) continue;
@@ -313,7 +343,12 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         info.progressed = true;
       }
       if (frame.type !== "final")
-        yield* report(threadId, turnId, frame.type === "waiting" ? "waiting" : "working");
+        yield* report(
+          threadId,
+          turnId,
+          frame.type === "waiting" ? "waiting" : "working",
+          frame.type === "update" && !!frame.text,
+        );
       if (!frame.text) continue;
       const ts = yield* now;
       const itemId = RuntimeItemId.make(NodeCrypto.randomUUID());
@@ -333,35 +368,54 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     }
     if (event.type !== "turn.completed" && event.type !== "turn.aborted") return;
     const completed = event.type === "turn.completed" && event.payload.state === "completed";
-    if (completed) {
-      // A native turn can end on a tool boundary. Give each request its own
-      // repair attempt. AGY can resume work and stop at another wait without
-      // emitting text. Allow that transition once, then require fresh progress.
-      // Bound this even for providers that paraphrase the same update forever.
-      for (const [id] of pending) {
+    if (completed && pending.size) {
+      // An empty reply to a batch says nothing about which request the provider
+      // worked on. Give each omitted request one turn of its own before failing
+      // it. A focused turn spends only that request's budget, even if it closes
+      // or is cancelled before the native turn ends.
+      let first: [ThreadId, TurnId] | undefined;
+      for (const [id, turnId] of pending) {
         const info = reports.get(id);
-        const count = info?.continuations ?? 0;
-        // A status check can land just before the native turn ends. AGY
-        // sometimes acknowledges it with only "working" after a real update.
-        const resumedAtBoundary =
-          count === 1 &&
-          info?.resumed &&
-          (info.state === "waiting" || (info.state === "working" && info.lastUpdate !== undefined));
-        if (!info || count >= 4 || (count > 0 && !info.progressed && !resumedAtBoundary)) {
+        if (!info) {
           yield* finish(id, "failed", missingSharedReply);
           continue;
         }
-        info.continuations = count + 1;
+        const count = info.continuations ?? 0;
+        if (info.repair === "queued") {
+          first ??= [id, turnId];
+          continue;
+        }
+        if (info.repair === "deferred") continue;
+        const resumedAtBoundary =
+          count === 1 &&
+          info.resumed &&
+          (info.state === "waiting" || (info.state === "working" && info.lastUpdate !== undefined));
+        const stalled = count > 0 && !info.progressed && !resumedAtBoundary && !info.answeredCheck;
+        if (count >= 4 || (stalled && info.repair !== "batch")) {
+          yield* finish(id, "failed", missingSharedReply);
+          continue;
+        }
+        if (stalled) first ??= [id, turnId];
+        info.repair = stalled ? "queued" : "deferred";
+      }
+      const requested = first ? new Map([first]) : pending;
+      for (const id of requested.keys()) {
+        const info = reports.get(id)!;
+        info.repair = requested.size > 1 ? "batch" : "focused";
+        info.continuations = (info.continuations ?? 0) + 1;
         info.progressed = false;
         info.resumed = false;
+        info.answeredCheck = false;
       }
-    }
-    if (pending.size && completed) {
+      if (requested.size === 0) {
+        clearTurn();
+        return;
+      }
       const recovery = yield* native
         .sendTurn({
           threadId: host.id,
           modelSelection: host.selection,
-          input: requestMissingReplies(pending),
+          input: requestMissingReplies(requested),
         })
         .pipe(Effect.result);
       if (recovery._tag === "Success") {

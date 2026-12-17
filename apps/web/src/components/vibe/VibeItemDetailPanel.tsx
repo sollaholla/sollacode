@@ -80,7 +80,6 @@ import {
   RocketIcon,
   RotateCcwIcon,
   ShieldCheckIcon,
-  SparklesIcon,
   TagIcon,
   Trash2Icon,
   XCircleIcon,
@@ -841,7 +840,6 @@ export function VibeItemDetailPanel({
   heldDeployReleaseIds,
   tagStyles,
   allowedTags,
-  autoTagRunning,
   roleModelConfig,
   mobileLayoutOverride,
   onOpenRelease,
@@ -875,7 +873,6 @@ export function VibeItemDetailPanel({
   readonly heldDeployReleaseIds?: ReadonlyArray<VibeReleaseHistoryEntry["releaseId"]> | undefined;
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null | undefined;
-  readonly autoTagRunning?: boolean | undefined;
   readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
   /** Keeps the detail surface in place while Release is above it. */
   readonly mobileLayoutOverride?: boolean | undefined;
@@ -994,7 +991,6 @@ export function VibeItemDetailPanel({
   const uploadingAttachmentsRef = useRef(false);
   const activeItemIdRef = useRef(item.itemId);
   const mountedRef = useRef(true);
-  const [autoTagging, setAutoTagging] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmCancelMerge, setConfirmCancelMerge] = useState(false);
   // Delete is confirmed in the footer, far below the shared error banner, so its
@@ -1085,7 +1081,6 @@ export function VibeItemDetailPanel({
   const rejectReleaseItem = useAtomCommand(vibeEnvironment.rejectReleaseItem, {
     reportFailure: false,
   });
-  const autoTag = useAtomCommand(vibeEnvironment.autoTag, { reportFailure: false });
 
   const imagesAtom = useMemo(
     () => vibeEnvironment.itemImages({ environmentId, input: { itemId: item.itemId } }),
@@ -1427,10 +1422,6 @@ export function VibeItemDetailPanel({
   const allowedTagByLower = useMemo(
     () => new Map(effectiveAllowedTags.map((tag) => [tag.toLowerCase(), tag])),
     [effectiveAllowedTags],
-  );
-  const hasLegacyTags = useMemo(
-    () => vibeItemHasLegacyTags(itemTags, effectiveAllowedTags),
-    [effectiveAllowedTags, itemTags],
   );
   const availableCuratedTags = useMemo(() => {
     const present = new Set(itemTags.map((tag) => tag.trim().toLowerCase()));
@@ -2822,60 +2813,6 @@ export function VibeItemDetailPanel({
                   Tags
                 </h3>
               </div>
-              {!item.itemType || !item.priority || itemTags.length === 0 || hasLegacyTags ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        disabled={autoTagging || Boolean(autoTagRunning)}
-                        aria-label={
-                          autoTagRunning ? "Auto-tag is already running" : "Auto-tag item"
-                        }
-                        className={cn(
-                          VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
-                          "px-1.5 text-primary hover:bg-primary/10 hover:text-primary [&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
-                        )}
-                        onClick={async () => {
-                          if (autoTagRunning) return;
-                          setAutoTagging(true);
-                          setError(null);
-                          try {
-                            const result = await autoTag({
-                              environmentId,
-                              input: { projectId: item.projectId, itemId: item.itemId },
-                            });
-                            if (result._tag === "Failure") {
-                              setError("Could not start AI auto-tagging for this item.");
-                            } else {
-                              toastManager.add({
-                                type: "success",
-                                title: "Auto-applying tags",
-                                description:
-                                  "AI is classifying type, priority, and tags for this item.",
-                              });
-                            }
-                          } finally {
-                            setAutoTagging(false);
-                          }
-                        }}
-                      />
-                    }
-                  >
-                    <SparklesIcon className="size-3" aria-hidden="true" />
-                    Auto-tag
-                  </TooltipTrigger>
-                  <TooltipPopup>
-                    {autoTagRunning
-                      ? "Auto-tag is already running…"
-                      : hasLegacyTags && item.itemType && item.priority
-                        ? "Normalize legacy tags with AI"
-                        : "Auto-tag type, priority, and tags with AI"}
-                  </TooltipPopup>
-                </Tooltip>
-              ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Select

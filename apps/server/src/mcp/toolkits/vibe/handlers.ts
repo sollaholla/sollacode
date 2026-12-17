@@ -1223,24 +1223,6 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         release,
       };
     }
-    case "auto_tag": {
-      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
-      const result = yield* boards
-        .autoTag({
-          projectId,
-          ...(input.itemId != null ? { itemId: input.itemId } : {}),
-          ...(input.retagLegacy != null ? { retagLegacy: input.retagLegacy } : {}),
-        })
-        .pipe(Effect.mapError(mapErr));
-      return {
-        action: input.action,
-        detail: `Started AI auto-tagging for ${result.itemCount} ${result.itemCount === 1 ? "item" : "items"}.`,
-        autoTag: {
-          threadId: result.threadId,
-          itemCount: result.itemCount,
-        },
-      };
-    }
     case "rename_tag": {
       const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
       const fromTag = input.fromTag?.trim();

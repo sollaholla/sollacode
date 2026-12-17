@@ -5,8 +5,6 @@ import { EnvironmentAuthorizationError } from "../auth.ts";
 import {
   VibeAutoIntakeInput,
   VibeAutoIntakeResult,
-  VibeAutoTagInput,
-  VibeAutoTagResult,
   VibeBoardRef,
   VibeBoardSnapshot,
   VibeBoardSteerInput,
@@ -238,13 +236,6 @@ export const WsVibeCleanupStorageRpc = Rpc.make(WS_METHODS.vibeCleanupStorage, {
 export const WsVibeAutoIntakeRpc = Rpc.make(WS_METHODS.vibeAutoIntake, {
   payload: VibeAutoIntakeInput,
   success: VibeAutoIntakeResult,
-  error: VibeRpcError,
-});
-
-/** Uses an AI pass to automatically assign missing type, priority, and tags to Vibe items. */
-export const WsVibeAutoTagRpc = Rpc.make(WS_METHODS.vibeAutoTag, {
-  payload: VibeAutoTagInput,
-  success: VibeAutoTagResult,
   error: VibeRpcError,
 });
 

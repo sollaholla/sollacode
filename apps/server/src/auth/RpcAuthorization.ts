@@ -314,7 +314,6 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.vibeItemHoldDecision]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeItemSteer]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeAutoIntake]: AuthOrchestrationOperateScope,
-  [WS_METHODS.vibeAutoTag]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeTagRename]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeReleaseShip]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeReleaseAcknowledgeDeployFailure]: AuthOrchestrationOperateScope,

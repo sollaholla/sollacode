@@ -1049,48 +1049,6 @@ export function vibeAutoIntakePrompt(input: {
   ].join("\n");
 }
 
-/** Prompt for an AI pass that assigns missing type, priority, and concise tags on Vibe items. */
-export function vibeAutoTagPrompt(input: {
-  readonly projectTitle: string;
-  readonly allowedTags?: ReadonlyArray<string> | null;
-  readonly items: ReadonlyArray<{
-    readonly itemId: string;
-    readonly title: string;
-    readonly description: string;
-    readonly itemType: string | null;
-    readonly priority: string | null;
-    readonly tags: ReadonlyArray<string>;
-  }>;
-}): string {
-  const effectiveAllowed = resolveVibeAllowedTags(input.allowedTags);
-  const allowedSet = new Set(effectiveAllowed.map((tag) => tag.toLowerCase()));
-  const allowedTagsFormatted = formatAllowedTagsList(effectiveAllowed);
-  const itemLines = input.items.flatMap((entry, index) => {
-    const snippet = entry.description.trim().slice(0, 600);
-    const legacyTags = entry.tags.filter((tag) => !allowedSet.has(tag.trim().toLowerCase()));
-    return [
-      `${index + 1}. itemId: \`${entry.itemId}\``,
-      `   Title: ${entry.title}`,
-      ...(snippet.length > 0 ? [`   Brief: ${snippet.replace(/\s+/gu, " ")}`] : []),
-      `   Current: itemType=${entry.itemType ?? "(unset)"}, priority=${entry.priority ?? "(unset)"}, tags=${entry.tags.length > 0 ? entry.tags.join(", ") : "(none)"}${legacyTags.length > 0 ? ` (legacy tags to replace: ${legacyTags.join(", ")})` : ""}`,
-    ];
-  });
-  return [
-    `Automatically classify and tag ${input.items.length === 1 ? "this Vibe item" : `these ${input.items.length} Vibe items`} on project "${input.projectTitle}".`,
-    "",
-    ...itemLines,
-    "",
-    "Instructions:",
-    '- For each item above, call the `vibe_board` MCP tool with `action: "update_item"` and `itemId` set to that item\'s exact `itemId`.',
-    "- Keep any `itemType` or `priority` that is already set; only fill in missing fields (and update `tags` when missing or when an item has legacy tags outside the allowed list).",
-    "- `itemType`: choose the best fit from `bug`, `feature`, `perf`, `refactor`, `chore`, or `docs`.",
-    "- `priority`: choose from `blocker`, `high`, `medium`, or `low` based on user impact and urgency.",
-    `- \`tags\`: choose 1–3 tags STRICTLY from this board's allowed tag list: ${allowedTagsFormatted}. Keep existing tags that are already in this list, and replace any legacy tags outside this list with the closest allowed tags. Do NOT invent new tags or repeat \`itemType\`/\`priority\` labels (such as \`perf\`/\`performance\`, \`bug\`, \`feature\`, \`high\`) as tags — \`vibe_board\` rejects disallowed tags.`,
-    "- Do NOT edit code, create files, or run commands — only call `vibe_board` `update_item`.",
-    "- Once all items are updated, reply with a one-line summary and end with AGENT_STOP on its own line.",
-  ].join("\n");
-}
-
 /** Prompt for a project-scoped board-level steering chat with full `vibe_board` management capability. */
 export function vibeBoardSteerPrompt(input: {
   readonly projectTitle: string;
@@ -1142,7 +1100,7 @@ export function vibeBoardSteerPrompt(input: {
     ...openItemsBlock,
     "",
     "Instructions:",
-    "- Use the `vibe_board` MCP tool (`get_board`, `get_item_detail`, `create_item`, `update_item`, `move_item`, `delete_item`, `clear_done`, `retry_item`, `requeue_item`, `start_item`, `auto_tag`, `rename_tag`, `update_board`, etc.) to inspect and carry out the user's directive across this project's Vibe board.",
+    "- Use the `vibe_board` MCP tool (`get_board`, `get_item_detail`, `create_item`, `update_item`, `move_item`, `delete_item`, `clear_done`, `retry_item`, `requeue_item`, `start_item`, `rename_tag`, `update_board`, etc.) to inspect and carry out the user's directive across this project's Vibe board.",
     "- Inspect full item details (`get_item_detail`) or repository/git history before deleting or heavily modifying tickets so you do not remove valid work by mistake.",
     '- When writing or editing briefs, scope acceptance criteria to what each item actually changes and its real dependencies: include a conditional project instruction ("when touching X, do Y") only when the item actually touches X, and never paste project-wide checklists or unrelated suite requirements into criteria.',
     `- When creating or updating tags, choose 1–3 tags STRICTLY from this board's allowed tag list: ${allowedTagsFormatted}.`,
