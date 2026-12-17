@@ -1086,6 +1086,61 @@ it.effect("drops a cancelled request during focused repair and keeps the sibling
     ]);
   }),
 );
+it.effect(
+  "keeps a deferred shared request alive across sibling finals and statusCheck without a prior update",
+  () =>
+    Effect.gen(function* () {
+      const { fake, next, a, b, start, send, delta, emit, reply } =
+        yield* sharedFixture(ANTIGRAVITY_DRIVER);
+      const c = asThreadId("chat-c");
+      const d = asThreadId("chat-d");
+      const e = asThreadId("chat-e");
+      const deploy = asThreadId("chat-deploy");
+      for (const id of [a, b, c, d, e, deploy]) yield* start(id);
+      const tA = yield* send(a);
+      const tB = yield* send(b);
+      const tC = yield* send(c);
+      const tD = yield* send(d);
+      const tE = yield* send(e);
+      const tDeploy = yield* send(deploy);
+      // Deploy chat acknowledges with working only (no text update yet), then siblings
+      // close one per turn across 5 turns while statusCheck probes deploy mid-way.
+      delta(reply(deploy, tDeploy.turnId, "working"));
+      yield* next("session.state.changed");
+      for (const [id, turn] of [
+        [a, tA],
+        [b, tB],
+        [c, tC],
+      ] as const) {
+        delta(reply(id, turn.turnId, "final", "Done"));
+        const done = yield* next("turn.completed");
+        assert.equal(done.threadId, id);
+        assert.deepInclude(done.payload, { state: "completed" });
+        emit("turn.completed", { state: "completed" });
+      }
+      yield* TestClock.adjust("90 seconds");
+      delta(reply(deploy, tDeploy.turnId, "working"));
+      for (const [id, turn] of [
+        [d, tD],
+        [e, tE],
+      ] as const) {
+        delta(reply(id, turn.turnId, "final", "Done"));
+        const done = yield* next("turn.completed");
+        assert.equal(done.threadId, id);
+        assert.deepInclude(done.payload, { state: "completed" });
+        emit("turn.completed", { state: "completed" });
+      }
+      // Deploy chat is still pending and receives its focused turn cleanly.
+      delta(reply(deploy, tDeploy.turnId, "final", "Deployed"));
+      const deployDone = yield* next("turn.completed");
+      assert.equal(deployDone.threadId, deploy);
+      assert.deepInclude(deployDone.payload, { state: "completed" });
+      const lastInput = fake.sendTurn.mock.calls.at(-1)![0].input!;
+      assert.deepEqual(readSharedInput(lastInput).pending, [
+        { chatId: deploy, requestId: tDeploy.turnId },
+      ]);
+    }),
+);
 it.effect("bounds shared continuations even when each update changes", () =>
   Effect.gen(function* () {
     const { fake, next, a, start, send, delta, emit, reply } = yield* sharedFixture();

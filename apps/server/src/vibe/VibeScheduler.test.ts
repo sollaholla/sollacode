@@ -5364,6 +5364,59 @@ describe("VibeScheduler deploy failure recovery", () => {
     ),
   );
 
+  it.effect("continues a dropped shared deploy reply once before failing the release", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const deploy = yield* launchTestDeploy("v2.0.9");
+        const droppedError =
+          "The provider did not return an addressed JSON reply. No other chat’s response was used.";
+
+        yield* settleTurn(world, {
+          threadId: deploy.threadId,
+          messageId: deploy.messageId,
+          state: "error",
+          lastError: droppedError,
+        });
+        yield* scheduler.drain;
+        yield* TestClock.adjust(Duration.millis(VIBE_TURN_ERROR_GRACE_MS + 1));
+        yield* scheduler.drain;
+
+        const afterRecovery = (yield* boards.snapshot(projectId)).recentReleases.find(
+          (release) => release.releaseId === deploy.releaseId,
+        );
+        assert.strictEqual(afterRecovery?.deployStatus, "running");
+        assert.strictEqual(afterRecovery?.deployThreadId, deploy.threadId);
+        const deployTurns = turnStarts(world).filter((turn) => turn.threadId === deploy.threadId);
+        assert.lengthOf(deployTurns, 2);
+        assert.include(deployTurns[1]!.message.text, "resume/idempotency check first");
+        assert.notEqual(deployTurns[1]!.message.messageId, deploy.messageId);
+
+        // If the single recovery turn also fails with a dropped shared reply, fail the deploy.
+        yield* settleTurn(world, {
+          threadId: deploy.threadId,
+          messageId: deployTurns[1]!.message.messageId,
+          state: "error",
+          lastError: droppedError,
+        });
+        yield* scheduler.drain;
+        yield* TestClock.adjust(Duration.millis(VIBE_TURN_ERROR_GRACE_MS + 1));
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+
+        const afterSecondFailure = (yield* boards.snapshot(projectId)).recentReleases.find(
+          (release) => release.releaseId === deploy.releaseId,
+        );
+        assert.strictEqual(afterSecondFailure?.deployStatus, "failed");
+        assert.lengthOf(
+          turnStarts(world).filter((turn) => turn.threadId === deploy.threadId),
+          2,
+        );
+      }),
+    ),
+  );
+
   it.effect(
     "prioritizes a deploy thread crash and bounds failures of deploy retries and recovery releases",
     () =>

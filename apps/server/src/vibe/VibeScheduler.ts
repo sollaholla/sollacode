@@ -367,6 +367,9 @@ const SHARED_RECOVERY_WINDOW_MS = 60 * 60_000;
 const LEGACY_SHARED_RECOVERY = "The shared provider ended during startup recovery.";
 const SHARED_RECOVERY =
   "The shared provider ended without an addressed reply. Continue this item in the existing checkout. Check persisted history, tool receipts and live state first. Never repeat a recorded action or hand-in. Finish the remaining work and follow the original submission instructions.";
+const VIBE_DEPLOY_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-shared-recovery:`;
+const VIBE_DEPLOY_SHARED_RECOVERY =
+  "The shared provider ended without an addressed reply. Continue the release deployment in this thread. Check persisted history, live state, and your deploy workflow's resume/idempotency check first. Never repeat an already-triggered install or `vibe_submit_deploy_result`. Finish any remaining work, then call `vibe_submit_deploy_result` once and end with AGENT_STOP.";
 /**
  * An incomplete turn (cut short by a Solla restart or crash) waits this long
  * so Solla's startup auto-resume gets first dibs before Vibe resumes it directly.
@@ -8640,6 +8643,38 @@ export const make = Effect.gen(function* () {
       }
       if (observed.state === "error" || isPausedFailedSession(observed.shell)) {
         if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
+        if (
+          lastError === missingSharedReply &&
+          release.deployNudgedAt === null &&
+          !(
+            release.deployPromptMessageId?.startsWith(VIBE_DEPLOY_SHARED_RECOVERY_PREFIX) ?? false
+          ) &&
+          (yield* validateExecution(release))
+        ) {
+          const recoveryMsgId = MessageId.make(
+            `${VIBE_DEPLOY_SHARED_RECOVERY_PREFIX}${release.releaseId}:${randomSuffix()}`,
+          );
+          const sent = yield* dispatchTurn({
+            commandId: `vibe-deploy-shared-recovery:${deployThreadId}:${randomSuffix()}`,
+            threadId: deployThreadId,
+            messageId: recoveryMsgId,
+            text: VIBE_DEPLOY_SHARED_RECOVERY,
+            modelSelection: deployModel,
+          }).pipe(Effect.result);
+          if (sent._tag === "Success") {
+            settleSeen.delete(deployThreadId);
+            yield* patchRelease(release, (latest, now) =>
+              latest.deployStatus === "running" && latest.deployThreadId === deployThreadId
+                ? {
+                    ...latest,
+                    deployPromptMessageId: recoveryMsgId,
+                    deployPromptDispatchedAt: now,
+                  }
+                : null,
+            );
+            return;
+          }
+        }
         yield* failDeploy(
           release,
           "Deploy Agent turn ended with an error.",
