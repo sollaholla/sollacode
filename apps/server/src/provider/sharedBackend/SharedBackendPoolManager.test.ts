@@ -223,6 +223,7 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
             branch: "feat/alpha",
             workingDirectory: wtAlpha,
             prompt: "Edit alpha worktree",
+            messageId: MessageId.make("message-wt-alpha"),
           });
           const subBeta = yield* poolManager.submitTurn({
             threadId: tBeta,
@@ -291,8 +292,14 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
             const threadEvents = events.filter((e) => e.threadId === tid);
             const types = threadEvents.map((e) => e.type);
             expect(types).toContain("turn.started");
-            expect(types).toContain("task.progress");
-            expect(types).toContain("task.completed");
+            // Progress posts are timeline messages, never background tasks.
+            expect(types).not.toContain("task.progress");
+            expect(types).not.toContain("task.completed");
+            const progressItemIds = threadEvents.flatMap((e) =>
+              e.type === "item.completed" && e.itemId?.includes(":progress:") ? [e.itemId] : [],
+            );
+            expect(progressItemIds.length).toBeGreaterThan(0);
+            expect(new Set(progressItemIds).size).toBe(progressItemIds.length);
             expect(types).toContain("content.delta");
             expect(types).toContain("item.completed");
             expect(types).toContain("thread.token-usage.updated");
@@ -309,6 +316,12 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
               model: "gemini-4-neon",
             });
           }
+
+          // The chat's message reads "Received" once the pool agent has it.
+          const receipts = events.flatMap((e) =>
+            e.type === "message.delivered" ? [[e.threadId, e.payload.messageId]] : [],
+          );
+          expect(receipts).toEqual([[tAlpha, "message-wt-alpha"]]);
 
           yield* poolManager.stopAll;
           expect(yield* Ref.get(closeCountRef)).toBe(1);

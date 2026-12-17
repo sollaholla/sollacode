@@ -61,6 +61,38 @@ describe("SharedThreadMultiplexer", () => {
     }),
   );
 
+  it.effect("reports each turn once, when the pool agent first sees its prompt", () =>
+    Effect.gen(function* () {
+      const announced: string[] = [];
+      const mux = yield* makeSharedThreadMultiplexer({
+        poolId,
+        instanceId,
+        initialMaxActiveThreads: 1,
+        callbacks: {
+          onAnnounced: (submission) => Effect.sync(() => announced.push(submission.turnId)),
+        },
+      });
+      yield* mux.submitTurn(makeSubmission(1));
+      yield* mux.submitTurn(makeSubmission(2));
+      // Admission alone is not receipt: the agent has not read anything yet.
+      expect(announced).toEqual([]);
+
+      yield* mux.listActiveThreads();
+      expect(announced).toEqual(["turn-1"]);
+      yield* mux.readThread(ThreadId.make("thread-1"));
+      yield* mux.postUpdate({ threadId: ThreadId.make("thread-1"), progress: "Reading" });
+      yield* mux.getStatus();
+      expect(announced).toEqual(["turn-1"]);
+
+      // Completing hands the queued turn to the agent in `newlyAdmitted`.
+      yield* mux.completeThread({ threadId: ThreadId.make("thread-1"), response: "Done" });
+      expect(announced).toEqual(["turn-1", "turn-2"]);
+      // A violation changes no entry and reports nothing.
+      yield* mux.readThread(ThreadId.make("thread-1"));
+      expect(announced).toEqual(["turn-1", "turn-2"]);
+    }),
+  );
+
   it.effect(
     "enforces FIFO concurrency, scales UP immediately, scales DOWN gracefully with 0 ceiling violations, and tracks multi-worktree metadata",
     () =>

@@ -335,9 +335,18 @@ export function makeProviderTurnDispatch(
                     turnId: submitted.turnId,
                   };
                 } else if (yield* sharedBackendPoolManager.hasThread(input.threadId)) {
+                  // A send that must run dedicated never stops a pooled turn
+                  // still working: it waits for that turn to end. Stop and
+                  // provider switches end the pooled turn before they send.
+                  if (yield* sharedBackendPoolManager.hasActiveOrQueuedTurn(input.threadId)) {
+                    return yield* toValidationError(
+                      "ProviderService.sendTurn",
+                      "This chat's turn is still running on a Shared Backend pool; the message waits for that turn to end.",
+                    );
+                  }
                   // Thread was previously on Shared Backend and is now ineligible
                   // (for example, chatMode switched back to "standard"): detach its
-                  // virtual shared session cleanly and continue on a dedicated session.
+                  // idle virtual shared session and continue on a dedicated session.
                   yield* sharedBackendPoolManager.stopThread(input.threadId);
                 }
               }

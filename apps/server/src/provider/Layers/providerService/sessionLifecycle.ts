@@ -501,7 +501,10 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
         return virtualSession;
       } else if (
         sharedBackendPoolManager !== undefined &&
-        (yield* sharedBackendPoolManager.hasThread(threadId))
+        (yield* sharedBackendPoolManager.hasThread(threadId)) &&
+        // A pooled turn still working keeps its registration; its sends wait
+        // for it (see sendTurn), and Stop ends it through interruptTurn.
+        !(yield* sharedBackendPoolManager.hasActiveOrQueuedTurn(threadId))
       ) {
         // Switching back to Standard mode or an isolated surface: detach this
         // thread's virtual shared-backend registration without disrupting sibling
@@ -887,11 +890,23 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
         sharedBackendPoolManager !== undefined
           ? yield* sharedBackendPoolManager.listVirtualSessions()
           : [];
+      // A chat that moved onto a pool can keep an idle dedicated session from
+      // an earlier turn. The pool's running turn is the chat's real state, so
+      // it wins over that idle session; listing the idle one hid the running
+      // turn and let the next send stop it.
+      const pooledRunningThreadIds = new Set(
+        sharedVirtualSessions
+          .filter((session) => session.status === "running")
+          .map((session) => session.threadId),
+      );
+      const visibleDedicatedSessions = activeDedicatedSessions.filter(
+        (session) => session.status === "running" || !pooledRunningThreadIds.has(session.threadId),
+      );
       const dedicatedThreadIds = new Set(
-        activeDedicatedSessions.map((session) => session.threadId),
+        visibleDedicatedSessions.map((session) => session.threadId),
       );
       const activeSessions = [
-        ...activeDedicatedSessions,
+        ...visibleDedicatedSessions,
         ...sharedVirtualSessions.filter((session) => !dedicatedThreadIds.has(session.threadId)),
       ];
       if (options?.includeStale) return activeSessions;

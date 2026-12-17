@@ -70,13 +70,13 @@ Each `SharedBackendPool` owns a `SharedThreadMultiplexer` ([`SharedThreadMultipl
 
 Calls to `/mcp` authenticate that token through [`McpHttpServer.ts`](../../apps/server/src/mcp/McpHttpServer.ts) and [`SharedBackendMuxBroker.ts`](../../apps/server/src/provider/sharedBackend/SharedBackendMuxBroker.ts), exposing five tools in [`SharedBackendMuxToolkit`](../../apps/server/src/mcp/toolkits/sharedBackendMux/tools.ts):
 
-| Tool                      | Purpose                                                                                                                                                                                                 |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mux_list_active_threads` | Lists currently admitted threads with `prompt`, `previousMessages`, `workingDirectory`, `worktreePath`, `projectWorkspaceRoot`, `branch`, and live concurrency state.                                   |
-| `mux_read_thread`         | Reads the full payload for one currently active `threadId`, returning `newlyAdmitted` threads and concurrency state.                                                                                    |
-| `mux_post_update`         | Posts a non-terminal `"working"` or `"waiting"` progress update for an active `threadId` (mapped to `ProviderRuntimeEvent`s on that thread).                                                            |
-| `mux_complete_thread`     | Delivers the final assistant response for an active `threadId`, releases its concurrency slot, promotes queued threads up to `maxActiveThreads`, and returns `{ newlyAdmitted, concurrency, allDone }`. |
-| `mux_get_status`          | Reads live `{ maxActiveThreads, activeCount, queuedCount, completedCount, drainingOverLimit }` and any `newlyAdmitted` threads.                                                                         |
+| Tool                      | Purpose                                                                                                                                                                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `mux_list_active_threads` | Lists currently admitted threads with `prompt`, `previousMessages`, `workingDirectory`, `worktreePath`, `projectWorkspaceRoot`, `branch`, and live concurrency state.                                                          |
+| `mux_read_thread`         | Reads the full payload for one currently active `threadId`, returning `newlyAdmitted` threads and concurrency state.                                                                                                           |
+| `mux_post_update`         | Posts a non-terminal `"working"` or `"waiting"` progress update for an active `threadId` (emitted on that thread as its own completed `assistant_message` item, `<turnId>:progress:<n>`, never as a `task.*` background task). |
+| `mux_complete_thread`     | Delivers the final assistant response for an active `threadId`, releases its concurrency slot, promotes queued threads up to `maxActiveThreads`, and returns `{ newlyAdmitted, concurrency, allDone }`.                        |
+| `mux_get_status`          | Reads live `{ maxActiveThreads, activeCount, queuedCount, completedCount, drainingOverLimit }` and any `newlyAdmitted` threads.                                                                                                |
 
 ### Admission, live concurrency scaling, and routing protection
 
@@ -121,13 +121,17 @@ Each provider's own sub-agent tools (`sharedBackendSubagentToolsFor`: Claude `Ta
 
 `AdapterSharedBackendHost.test.ts` covers the host contract for each driver and runs pool admission, per-worktree isolation, per-chat usage and Drain & Stop through a real mux MCP endpoint. Each provider's adapter test also runs one pool dispatch on the real adapter with its existing mock shell (`runSharedBackendPoolDispatch` in `provider/testUtils`): the pool endpoint or shell client reaches the provider, the rules reach the session, the dispatch ends on the adapter's own `turn.completed`, and closing the host ends the session.
 
+### Delivery receipts
+
+A pooled turn's `message.delivered` receipt is published when the pool agent is first shown that turn's prompt: by `mux_list_active_threads`, `mux_read_thread`, or the `newlyAdmitted` list on any other mux tool result (`onAnnounced` in `SharedThreadMultiplexer`). Admission alone is not receipt, since the agent may still be busy with other chats. The dispatch route still reports `messageDeliveryReceipts: false`, so nothing waits on the receipt; it only moves the chat's message from **Queued** to **Received** and keeps a delivered message from being carried into a later dedicated turn.
+
 ### Reactors on pooled threads
 
 Some reactors assume a dedicated session. They ask `sharedBackendThreadCheck` (a thread counts as pooled from its first shared turn until it goes back to a dedicated session or Chat Mode returns to Standard) and adjust:
 
 - `ProjectCheckReactor` runs the project's check after a completed pooled turn whose checkpoint diff (`thread.turn-diff-completed`, captured against that thread's worktree) lists changed files, in whichever order the diff and the turn completion arrive. Claude's native Stop hook is not on a pool session, and the pool reports no file-change items. Non-git workspaces have no checkpoint diff, so their pooled turns are not checked.
 - `IdleCompactionService` skips pooled threads; their pool rotates instead.
-- The provider command reactor does not carry "undelivered" earlier messages into a pooled turn (pools record no delivery receipts), does not stop Claude monitors on `AGENT_STOP`, and does not restart a session when the model selection changes.
+- The provider command reactor does not carry "undelivered" earlier messages into a pooled turn, does not stop Claude monitors on `AGENT_STOP`, and does not restart a session when the model selection changes.
 
 ## Dedicated-only providers
 
@@ -164,3 +168,8 @@ export interface SharedBackendSessionHost {
 - **Shared client runtime (`packages/client-runtime`):**
   - `createSharedBackendEnvironmentAtoms` manages per-`environmentId` subscriptions across local, remote, and relay connections, marks snapshots `stale` across reconnects, and degrades cleanly to `support: "unsupported"` when connected to an older server without `sharedBackend.*` handlers.
   - Pure selectors in `sharedBackendSelectors.ts` (`isSharedBackendChatMode`, `isProviderSharedBackendSupported`, `resolveSharedBackendModelSelection`, `resolveSharedBackendConcurrency`, `selectThreadSharedBackendState`, `selectInstanceSharedBackendSummary`, `findSharedBackendPolicyConflicts`) and Chat Mode-aware helpers in `modelSelection.ts`, `modelSelectionSync.ts`, `threadProviderAssignments.ts`, and `threadActivity.ts` keep Web, Desktop, and Mobile behavior consistent.
+
+## Pooled turns and a chat's own session
+
+- A chat that moved onto a pool can keep an idle dedicated session from an earlier turn. `ProviderService.listSessions` lists the pool's running virtual session over that idle one, so orchestration sees the pooled turn as the chat's active turn.
+- `sendTurn` and `startSession` never detach a thread whose pooled turn is still active or queued. A send that has to run dedicated fails with a validation error instead, which leaves the message parked until the pooled turn ends. Stop and provider switches end the pooled turn through `interruptTurn` first.
