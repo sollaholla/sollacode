@@ -13,6 +13,7 @@ import {
 import { ThreadWorkGroupToggle, ThreadWorkLog } from "../thread-work-log";
 import { SollaToolUpdateChipRow } from "./threadFeedMessageChrome";
 import { renderFeedMessageEntry, type FeedMessageEntryProps } from "./threadFeedMessageEntries";
+import { isSharedTurnActive } from "@t3tools/client-runtime/state/queued-turn-promotion";
 import { FoldedThoughtRow, WorkingTimelineRow } from "./threadFeedRows";
 
 export { useReviewCommentColors, type ReviewCommentColors } from "./threadFeedReviewComment";
@@ -37,7 +38,14 @@ function renderInnerFeedEntry(
   const { markdownStyles, iconSubtleColor } = props;
 
   if (entry.type === "working") {
-    return <WorkingTimelineRow startedAt={entry.createdAt} label={entry.label ?? null} />;
+    return (
+      <WorkingTimelineRow
+        sharedModeActive={isSharedTurnActive(entry.sharedState)}
+        iconColor={iconSubtleColor}
+        startedAt={entry.createdAt}
+        label={entry.label ?? null}
+      />
+    );
   }
 
   if (entry.type === "solla-tool-update") {

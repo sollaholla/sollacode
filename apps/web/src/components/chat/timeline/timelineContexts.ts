@@ -130,6 +130,7 @@ export interface TimelineRowSharedState {
 
 export interface TimelineRowActivityState {
   isWorking: boolean;
+  sharedModeActive?: boolean;
   workingStatusLabel: string | null;
   receivedBy?: string | null;
   environmentUnreachable: boolean;

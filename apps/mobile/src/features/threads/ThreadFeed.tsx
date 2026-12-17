@@ -283,7 +283,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               : 0)
           );
         case "working":
-          return workingRowHeight;
+          return entry.label ? undefined : workingRowHeight;
         case "activity-group":
           // Expanded rows append a variable detail block — fall back to
           // measurement for those groups.

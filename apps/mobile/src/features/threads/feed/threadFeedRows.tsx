@@ -10,7 +10,8 @@ import { formatElapsed } from "@t3tools/shared/orchestrationTiming";
 import { userInputQuestionExcerpt } from "@t3tools/shared/userMessagePresentation";
 import { memo, useEffect, useState } from "react";
 import { Markdown } from "react-native-nitro-markdown";
-import { Pressable, type ColorValue, View } from "react-native";
+import { SHARED_MODE_HELP } from "@t3tools/client-runtime/state/queued-turn-promotion";
+import { Alert, Pressable, type ColorValue, View } from "react-native";
 
 import { SymbolView } from "../../../components/AppSymbol";
 import { AppText as Text } from "../../../components/AppText";
@@ -159,6 +160,8 @@ export function FoldedThoughtRow(props: {
 }
 
 export const WorkingTimelineRow = memo(function WorkingTimelineRow(props: {
+  readonly sharedModeActive: boolean;
+  readonly iconColor: ColorValue;
   readonly startedAt: string;
   /** Replaces the elapsed label, as on web. */
   readonly label: string | null;
@@ -186,6 +189,19 @@ export const WorkingTimelineRow = memo(function WorkingTimelineRow(props: {
       <Text className="shrink font-t3-medium text-xs tabular-nums text-neutral-600 dark:text-neutral-400">
         {props.label === null ? `Working for ${durationLabel}` : `${props.label}…`}
       </Text>
+      {props.sharedModeActive && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Shared Mode"
+          accessibilityHint={SHARED_MODE_HELP}
+          hitSlop={8}
+          onPress={() => Alert.alert("Shared Mode", SHARED_MODE_HELP)}
+          className="ml-auto flex-row items-center gap-1"
+        >
+          <SymbolView name="info.circle" size={14} tintColor={props.iconColor} type="monochrome" />
+          <Text className="text-xs text-neutral-600 dark:text-neutral-400">Shared Mode</Text>
+        </Pressable>
+      )}
     </View>
   );
 });

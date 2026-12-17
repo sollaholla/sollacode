@@ -151,6 +151,14 @@ export function sharedTurnState(
   return received ? "active" : undefined;
 }
 
+export const SHARED_MODE_HELP =
+  "Shared mode active, tool calls will not be displayed but the agent will reply here with updates as it works.";
+
+// Use the receipt on this turn. A settings change can be deferred until the next turn.
+export function isSharedTurnActive(state: ProviderSharedTurnState | undefined) {
+  return state === "active" || state === "working" || state === "waiting" || state === "checking";
+}
+
 export function sharedAgentStatus(state: ProviderSharedTurnState | undefined, provider: string) {
   switch (state) {
     case "active":

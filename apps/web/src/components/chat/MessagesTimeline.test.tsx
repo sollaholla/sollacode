@@ -689,6 +689,25 @@ describe("MessagesTimeline", () => {
     expect(markup).toContain("Sending…");
   });
 
+  it("shows Shared Mode once on the active response only", () => {
+    const render = (isWorking: boolean, sharedModeActive: boolean) =>
+      renderToStaticMarkup(
+        <MessagesTimeline
+          {...buildProps()}
+          isWorking={isWorking}
+          sharedModeActive={sharedModeActive}
+          timelineEntries={[]}
+        />,
+      );
+    const active = render(true, true);
+    expect(active.match(/Shared Mode/g)).toHaveLength(1);
+    expect(active).toContain(
+      "Shared mode active, tool calls will not be displayed but the agent will reply here with updates as it works.",
+    );
+    expect(render(true, false)).not.toContain("Shared Mode");
+    expect(render(false, true)).not.toContain("Shared Mode");
+  });
+
   it("labels compaction and continuation work explicitly without fake percentages", () => {
     const compactingMarkup = renderToStaticMarkup(
       <MessagesTimeline

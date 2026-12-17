@@ -2,6 +2,7 @@ import {
   providerMessageProgress,
   sharedTurnState,
   sharedAgentStatus,
+  isSharedTurnActive,
 } from "@t3tools/client-runtime/state/queued-turn-promotion";
 import { useMemo } from "react";
 import { PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY } from "@t3tools/contracts";
@@ -359,6 +360,7 @@ export function ChatViewTimelinePane({
           }
           pendingContinuation={visibleAgentAutoResumePending || visibleStartupAutoResumePending}
           receivedBy={progress === "received" && timelineIsWorking ? deliveryProvider.name : null}
+          sharedModeActive={isSharedTurnActive(handoff)}
           workingStatusLabel={
             sharedAgentStatus(handoff, deliveryProvider.name) ??
             (waitingForSlot

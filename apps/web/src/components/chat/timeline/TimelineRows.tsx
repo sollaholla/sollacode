@@ -34,8 +34,11 @@ import {
   MessageCircleIcon,
   CircleStopIcon,
   WrenchIcon,
+  InfoIcon,
   AudioLinesIcon,
 } from "lucide-react";
+import { SHARED_MODE_HELP } from "@t3tools/client-runtime/state/queued-turn-promotion";
+import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { Button } from "../../ui/button";
 import { ProposedPlanCard, type ProposedPlanImplementTarget } from "../ProposedPlanCard";
 import { ChangedFilesCard } from "../ChangedFilesTree";
@@ -583,7 +586,7 @@ function ProposedPlanTimelineRow({
 }
 
 function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
-  const { workingStatusLabel, receivedBy } = use(TimelineRowActivityCtx);
+  const { sharedModeActive, workingStatusLabel, receivedBy } = use(TimelineRowActivityCtx);
   // The local clock keeps running from the last observed start time. Connection
   // state belongs to the Wi-Fi chip; fresh host data settles this row on reconnect.
   return (
@@ -606,6 +609,21 @@ function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "workin
             "Working..."
           )}
         </span>
+        {sharedModeActive && (
+          <Popover>
+            <PopoverTrigger
+              openOnHover
+              aria-description={SHARED_MODE_HELP}
+              className="ml-auto inline-flex shrink-0 cursor-help items-center gap-1 rounded-sm text-[11px] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <InfoIcon className="size-3.5" aria-hidden />
+              Shared Mode
+            </PopoverTrigger>
+            <PopoverPopup tooltipStyle side="top" align="end" className="w-64">
+              {SHARED_MODE_HELP}
+            </PopoverPopup>
+          </Popover>
+        )}
       </div>
     </div>
   );

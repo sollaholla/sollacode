@@ -30,6 +30,7 @@ import {
   providerMessageProgress,
   sharedTurnState,
   sharedAgentStatus,
+  isSharedTurnActive,
   sharedTurnNotice,
   resolveQueuedTurnPromotionOutcome,
   type QueuedTurnPromotionRequest,
@@ -346,4 +347,20 @@ describe("queued turn eligibility, ordering, and state reducers", () => {
     expect(cleared).toEqual({});
     expect(clearQueuedTurnPromotionState(cleared, key)).toBe(cleared);
   });
+});
+
+it("only advertises Shared Mode for a confirmed shared turn", () => {
+  for (const state of ["active", "waiting", "working", "checking"] as const) {
+    expect(isSharedTurnActive(state)).toBe(true);
+  }
+  for (const state of [
+    undefined,
+    "switching",
+    "restoring",
+    "restricted",
+    "background",
+    "input",
+  ] as const) {
+    expect(isSharedTurnActive(state)).toBe(false);
+  }
 });
