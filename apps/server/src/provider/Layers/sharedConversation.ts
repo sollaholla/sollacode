@@ -31,6 +31,11 @@ import {
 } from "../Errors.ts";
 import type { ProviderAdapterShape } from "../Services/ProviderAdapter.ts";
 import {
+  clearSharedHost,
+  registerSharedHostChat,
+  unregisterSharedHostChat,
+} from "../sharedConversationRegistry.ts";
+import {
   completionHint,
   encodeSharedMessage,
   isSharedCursor,
@@ -124,7 +129,10 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     const previous = host;
     host = undefined;
     clearTurn();
-    if (previous) yield* native.stopSession(previous.id).pipe(Effect.ignore);
+    if (previous) {
+      clearSharedHost(previous.id);
+      yield* native.stopSession(previous.id).pipe(Effect.ignore);
+    }
   });
   const open = Effect.fnUntraced(function* (input: ProviderSessionStartInput) {
     if (host && !Equal.equals(host.selection, input.modelSelection)) {
@@ -179,6 +187,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const detach = Effect.fnUntraced(function* (id: ThreadId) {
     yield* cancel(id);
     sessions.delete(id);
+    if (host) unregisterSharedHostChat(host.id, id);
     if (!sessions.size) yield* retire();
   });
 
@@ -506,6 +515,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               updatedAt: ts,
             };
             sessions.set(threadId, session);
+            if (host) registerSharedHostChat(host.id, threadId);
             return session;
           }),
         );
@@ -533,6 +543,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                 runtimeMode: "full-access",
               });
             if (!host) return yield* failure("Shared provider unavailable.");
+            registerSharedHostChat(host.id, threadId);
             const turnId = previous ?? TurnId.make(NodeCrypto.randomUUID());
             // Only the saved path crosses the JSON boundary. A clipboard
             // paste has an attachment ID just like a file selected on disk.
@@ -632,6 +643,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         ),
     stopAll: () =>
       Effect.suspend(() => {
+        if (host) clearSharedHost(host.id);
         sessions.clear();
         pending.clear();
         reports.clear();

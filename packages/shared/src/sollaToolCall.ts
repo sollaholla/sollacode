@@ -22,6 +22,7 @@ export const SOLLA_MCP_TOOL_NAMES = [
   "agent_workspace",
   "app_update",
   "ask_user_question",
+  "display_image",
   "jev_decide",
   "lookup_contact",
   "present_ship_it",
@@ -892,6 +893,12 @@ export function describeSollaToolCall(
       return described("chat", "Asked you a question");
     case "reply_to_message":
       return described("reply", "Replied to your message", text(args, "text"));
+    case "display_image":
+      return described(
+        "chat",
+        "Displayed an image in chat",
+        text(args, "caption") ?? text(args, "alt"),
+      );
     case "vibe_board": {
       const action = text(args, "action");
       switch (action) {

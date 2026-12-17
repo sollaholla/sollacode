@@ -597,6 +597,23 @@ const ThreadMessageReplyPostCommand = Schema.Struct({
 });
 export type ThreadMessageReplyPostCommand = typeof ThreadMessageReplyPostCommand.Type;
 
+/**
+ * An inline media message posted by an agent via `display_image`, outside any
+ * turn (just like `thread.message.reply.post`) so turn-completion consumers do
+ * not confuse a mid-turn displayed image with the turn's final reply.
+ */
+const ThreadMessageAssistantMediaPostCommand = Schema.Struct({
+  type: Schema.Literal("thread.message.assistant.media.post"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  messageId: MessageId,
+  text: Schema.String,
+  attachments: Schema.Array(ChatAttachment).check(Schema.isMinLength(1)),
+  createdAt: IsoDateTime,
+});
+export type ThreadMessageAssistantMediaPostCommand =
+  typeof ThreadMessageAssistantMediaPostCommand.Type;
+
 const ThreadProposedPlanUpsertCommand = Schema.Struct({
   type: Schema.Literal("thread.proposed-plan.upsert"),
   commandId: CommandId,
@@ -641,6 +658,7 @@ const InternalOrchestrationCommand = Schema.Union([
   ThreadMessageAssistantDeltaCommand,
   ThreadMessageAssistantCompleteCommand,
   ThreadMessageReplyPostCommand,
+  ThreadMessageAssistantMediaPostCommand,
   ThreadProposedPlanUpsertCommand,
   ThreadTurnDiffCompleteCommand,
   ThreadActivityAppendCommand,

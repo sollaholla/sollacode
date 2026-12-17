@@ -75,6 +75,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     case "thread.message.assistant.delta":
     case "thread.message.assistant.complete":
     case "thread.message.reply.post":
+    case "thread.message.assistant.media.post":
     case "thread.proposed-plan.upsert":
     case "thread.turn.diff.complete":
     case "thread.revert.complete":

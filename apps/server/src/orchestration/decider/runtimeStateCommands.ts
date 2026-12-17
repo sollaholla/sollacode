@@ -24,6 +24,7 @@ export type RuntimeStateOrchestrationCommand = Extract<
       | "thread.message.assistant.delta"
       | "thread.message.assistant.complete"
       | "thread.message.reply.post"
+      | "thread.message.assistant.media.post"
       | "thread.proposed-plan.upsert"
       | "thread.turn.diff.complete"
       | "thread.revert.complete"
@@ -216,6 +217,36 @@ export const decideRuntimeStateCommand = Effect.fn("decideRuntimeStateCommand")(
           role: "assistant",
           text: command.text,
           replyTo: command.replyTo,
+          turnId: null,
+          streaming: false,
+          createdAt: command.createdAt,
+          updatedAt: command.createdAt,
+        },
+      };
+    }
+
+    case "thread.message.assistant.media.post": {
+      yield* requireThreadNotDeleted({
+        readModel,
+        command,
+        threadId: command.threadId,
+      });
+      // Posted outside any turn (turnId: null) just like reply.post so mid-turn
+      // inline images never trip turn-completion or Agent-mode signoff checks.
+      return {
+        ...(yield* withEventBase({
+          aggregateKind: "thread",
+          aggregateId: command.threadId,
+          occurredAt: command.createdAt,
+          commandId: command.commandId,
+        })),
+        type: "thread.message-sent",
+        payload: {
+          threadId: command.threadId,
+          messageId: command.messageId,
+          role: "assistant",
+          text: command.text,
+          attachments: command.attachments,
           turnId: null,
           streaming: false,
           createdAt: command.createdAt,

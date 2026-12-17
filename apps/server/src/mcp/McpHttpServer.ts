@@ -43,6 +43,8 @@ import * as ThreadHistoryQuery from "./toolkits/history/ThreadHistoryQuery.ts";
 import { ThreadHistoryToolkit } from "./toolkits/history/tools.ts";
 import { ReplyToolkitHandlersLive } from "./toolkits/reply/handlers.ts";
 import { ReplyToolkit } from "./toolkits/reply/tools.ts";
+import { DisplayImageToolkitHandlersLive } from "./toolkits/displayImage/handlers.ts";
+import { DisplayImageToolkit } from "./toolkits/displayImage/tools.ts";
 import { VibeBoardToolkitHandlersLive, VibeToolkitHandlersLive } from "./toolkits/vibe/handlers.ts";
 import { VibeBoardToolkit, VibeToolkit } from "./toolkits/vibe/tools.ts";
 import { JevToolkit } from "./toolkits/jev/tools.ts";
@@ -440,6 +442,10 @@ export const ReplyToolkitRegistrationLive = McpServer.toolkit(ReplyToolkit).pipe
   Layer.provide(ReplyToolkitHandlersLive),
 );
 
+export const DisplayImageToolkitRegistrationLive = McpServer.toolkit(DisplayImageToolkit).pipe(
+  Layer.provide(DisplayImageToolkitHandlersLive),
+);
+
 export const JevToolkitRegistrationLive = McpServer.toolkit(JevToolkit).pipe(
   Layer.provide(JevToolkitHandlersLive),
 );
@@ -537,6 +543,7 @@ export const layer = Layer.mergeAll(
   PreviewToolkitRegistrationLive,
   ThreadHistoryToolkitRegistrationLive,
   ReplyToolkitRegistrationLive,
+  DisplayImageToolkitRegistrationLive,
   ThreadCollaborationToolkitRegistrationLive,
   ActionApprovalToolkitRegistrationLive,
   UserQuestionToolkitRegistrationLive,

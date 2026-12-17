@@ -63,6 +63,7 @@ import {
   TimelineRowCtx,
   type TimelineRow,
 } from "./timelineContexts";
+import { AssistantMessageImageBubbles } from "./AssistantMessageImageBubbles";
 import { DeleteMessageButton, ReplyToMessageButton, UserTimelineRow } from "./TimelineUserRow";
 import { CollapsibleUserMessageBody } from "./TimelineUserMessageParts";
 import { SimpleWorkEntryRow } from "./TimelineWorkEntryRow";
@@ -411,9 +412,18 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
 
 function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
+  const assistantImages = useMemo(
+    () =>
+      (row.message.attachments ?? []).filter(
+        (attachment): attachment is Extract<typeof attachment, { readonly type: "image" }> =>
+          attachment.type === "image",
+      ),
+    [row.message.attachments],
+  );
+  const hasAssistantImages = assistantImages.length > 0;
+  const visibleText = visibleAssistantMessageText(row.message.text, ctx.proposedPlanMarkdowns);
   const messageText =
-    visibleAssistantMessageText(row.message.text, ctx.proposedPlanMarkdowns) ||
-    (row.message.streaming ? "" : "(empty response)");
+    visibleText || (row.message.streaming || hasAssistantImages ? "" : "(empty response)");
   const stopSignoff = row.message.streaming
     ? { hasStop: false, text: messageText }
     : extractAgentStopSignoff(messageText);
@@ -426,7 +436,17 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
     <>
       <div className="relative min-w-0 px-1 py-0.5">
         {row.message.replyTo ? <MessageReplyQuote excerpt={row.message.replyTo.excerpt} /> : null}
-        {stopSignoff.text.length > 0 || row.message.streaming ? (
+        {hasAssistantImages ? (
+          <div className={stopSignoff.text.length > 0 ? "mb-2" : undefined}>
+            <AssistantMessageImageBubbles
+              images={assistantImages}
+              environmentId={ctx.activeThreadEnvironmentId}
+              unavailableImageIds={ctx.unavailableImageIds}
+              onOpenImage={ctx.onOpenTimelineImage}
+            />
+          </div>
+        ) : null}
+        {stopSignoff.text.length > 0 || (row.message.streaming && !hasAssistantImages) ? (
           <ChatMarkdown
             text={stopSignoff.text}
             cwd={ctx.markdownCwd}
