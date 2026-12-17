@@ -60,7 +60,15 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const events = yield* Queue.unbounded<ProviderRuntimeEvent>();
   const reports = new Map<
     ThreadId,
-    { last: number; hints: number; lastUpdate?: string; state?: "working" | "waiting" | "checking" }
+    {
+      last: number;
+      hints: number;
+      lastUpdate?: string;
+      continuations?: number;
+      progressed?: boolean;
+      resumed?: boolean;
+      state?: "working" | "waiting" | "checking";
+    }
   >();
   let wake = Deferred.makeUnsafe<void>();
   const reader = sharedReplyReader();
@@ -68,7 +76,6 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const canSteer = () => native.capabilities.liveSteering !== "unsupported";
   let host: { id: ThreadId; selection: ModelSelection | undefined } | undefined;
   let nativeTurn: TurnId | undefined;
-  let repaired = false;
   let idle = Deferred.makeUnsafe<void>();
   const failure = (detail: string) =>
     new ProviderAdapterRequestError({ provider, method: "shared.conversation", detail });
@@ -298,9 +305,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       // Repeated progress must not hide a missing final or keep extending the silence timer.
       // A follow-up replaces this report, and a final with the same text always gets through.
       const info = reports.get(threadId);
+      if (info && frame.type === "working") info.resumed = true;
       if (info && frame.type === "update" && frame.text) {
         if (info.lastUpdate === frame.text) continue;
         info.lastUpdate = frame.text;
+        info.progressed = true;
       }
       if (frame.type !== "final")
         yield* report(threadId, turnId, frame.type === "waiting" ? "waiting" : "working");
@@ -322,13 +331,30 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       if (frame.type === "final") yield* finish(threadId, "completed");
     }
     if (event.type !== "turn.completed" && event.type !== "turn.aborted") return;
-    if (
-      pending.size &&
-      !repaired &&
-      event.type === "turn.completed" &&
-      event.payload.state === "completed"
-    ) {
-      repaired = true;
+    const completed = event.type === "turn.completed" && event.payload.state === "completed";
+    if (completed) {
+      // A native turn can end on a tool boundary. Give each request its own
+      // repair attempt. AGY can resume work and stop at another wait without
+      // emitting text. Allow that transition once, then require fresh progress.
+      // Bound this even for providers that paraphrase the same update forever.
+      for (const [id] of pending) {
+        const info = reports.get(id);
+        const count = info?.continuations ?? 0;
+        const resumedThenWaited = count === 1 && info?.resumed && info.state === "waiting";
+        if (!info || count >= 4 || (count > 0 && !info.progressed && !resumedThenWaited)) {
+          yield* finish(
+            id,
+            "failed",
+            "The provider did not return an addressed JSON reply. No other chat’s response was used.",
+          );
+          continue;
+        }
+        info.continuations = count + 1;
+        info.progressed = false;
+        info.resumed = false;
+      }
+    }
+    if (pending.size && completed) {
       const recovery = yield* native
         .sendTurn({
           threadId: host.id,
@@ -344,7 +370,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     clearTurn();
     if (pending.size)
       yield* failOutstanding(
-        event.type === "turn.completed" && event.payload.state === "completed"
+        completed
           ? "The provider did not return an addressed JSON reply. No other chat’s response was used."
           : "The shared provider turn ended before this request finished.",
       );
@@ -501,7 +527,6 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               opts,
             );
             nativeTurn = result.turnId;
-            repaired = false;
             const ts = yield* now;
             pending.set(threadId, turnId);
             reports.set(threadId, { last: yield* Clock.currentTimeMillis, hints: 0 });

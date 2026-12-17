@@ -868,6 +868,74 @@ it.effect("reminds only silent chats, cancels one request and restores saved acc
     assert.equal(fake.stopSession.mock.calls.length, 1);
   }),
 );
+it.effect("continues fresh shared work independently when AGY stops at a waiting signal", () =>
+  Effect.gen(function* () {
+    const { fake, next, a, b, start, send, delta, emit, reply } =
+      yield* sharedFixture(ANTIGRAVITY_DRIVER);
+    yield* start(a);
+    yield* start(b);
+    const first = yield* send(a);
+    const second = yield* send(b);
+    const stale = reply(b, second.turnId, "update", "Reading files");
+    delta(stale + reply(a, first.turnId, "waiting"));
+    emit("turn.completed", { state: "completed" });
+    delta(
+      stale +
+        reply(a, first.turnId, "update", "Found the cause") +
+        reply(a, first.turnId, "waiting"),
+    );
+    emit("turn.completed", { state: "completed" });
+    const stopped = yield* next("turn.completed");
+    assert.equal(stopped.threadId, b);
+    assert.deepInclude(stopped.payload, { state: "failed" });
+    delta(reply(a, first.turnId, "final", "Fixed"));
+    const done = yield* next("turn.completed");
+    assert.equal(done.threadId, a);
+    assert.deepInclude(done.payload, { state: "completed" });
+    const recovery = fake.sendTurn.mock.calls.at(-1)![0].input!;
+    assert.deepEqual(readSharedInput(recovery).pending, [{ chatId: a, requestId: first.turnId }]);
+    assert.notInclude(recovery, "Reading files");
+    assert.notInclude(recovery, "Request for");
+  }),
+);
+it.effect("allows one fresh work-to-wait transition without text and stops a status loop", () =>
+  Effect.gen(function* () {
+    const { fake, next, a, b, start, send, delta, emit, reply } =
+      yield* sharedFixture(ANTIGRAVITY_DRIVER);
+    yield* start(a);
+    yield* start(b);
+    const first = yield* send(a);
+    const second = yield* send(b);
+    const cycle = reply(a, first.turnId, "working") + reply(a, first.turnId, "waiting");
+    const other = reply(b, second.turnId, "working") + reply(b, second.turnId, "waiting");
+    for (let n = 0; n < 2; n++) {
+      delta(cycle + other);
+      emit("turn.completed", { state: "completed" });
+    }
+    delta(cycle + reply(b, second.turnId, "final", "Finished"));
+    emit("turn.completed", { state: "completed" });
+    const done = yield* next("turn.completed");
+    assert.equal(done.threadId, b);
+    assert.deepInclude(done.payload, { state: "completed" });
+    const failed = yield* next("turn.completed");
+    assert.equal(failed.threadId, a);
+    assert.deepInclude(failed.payload, { state: "failed" });
+    assert.equal(fake.sendTurn.mock.calls.length, 4);
+  }),
+);
+it.effect("bounds shared continuations even when each update changes", () =>
+  Effect.gen(function* () {
+    const { fake, next, a, start, send, delta, emit, reply } = yield* sharedFixture();
+    yield* start(a);
+    const first = yield* send(a);
+    for (let index = 0; index < 5; index++) {
+      delta(reply(a, first.turnId, "update", "Checking " + index));
+      emit("turn.completed", { state: "completed" });
+    }
+    assert.deepInclude((yield* next("turn.completed")).payload, { state: "failed" });
+    assert.equal(fake.sendTurn.mock.calls.length, 5);
+  }),
+);
 it.effect("retries missing addresses once then ends the request without leaking prose", () =>
   Effect.gen(function* () {
     const { fake, adapter, next, a, start, send, delta, emit } = yield* sharedFixture();
