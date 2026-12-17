@@ -935,6 +935,56 @@ describe("interrupted reviewer", () => {
     yield* scheduler.drain;
   });
 
+  for (const outcome of ["retry once", "stop", "newer prompt", "other error", "grades"] as const) {
+    it.effect(`guards a dropped shared reviewer reply on ${outcome}`, () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const { review, threadId, itemId, starts, scheduler } = yield* start(world);
+        const lastError =
+          outcome === "other error"
+            ? "Provider offline"
+            : "The provider did not return an addressed JSON reply. No other chat’s response was used.";
+        const fail = Effect.fn("test.dropReviewerReply")(function* (
+          messageId: MessageId,
+          version: number,
+        ) {
+          yield* failStart(threadId, messageId, version, lastError);
+          yield* settleTurn(world, { threadId, messageId, state: "error", lastError });
+          yield* scheduler.drain;
+          yield* TestClock.adjust(Duration.millis(VIBE_TURN_ERROR_GRACE_MS + 1));
+        });
+        yield* fail(review.promptMessageId, 2);
+        assert.strictEqual(turnStarts(world).length, starts);
+        if (outcome === "grades") {
+          const boards = yield* VibeBoards;
+          yield* boards.submitReview({
+            threadId,
+            grades: failingGrades,
+            summary: "Needs changes.",
+          });
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(itemId)).status, "working");
+          assert.strictEqual(turnStarts(world).filter((c) => c.threadId === threadId).length, 1);
+          return;
+        }
+        if (outcome === "stop") yield* recordEvent(threadId, 3);
+        if (outcome === "newer prompt") yield* recordEvent(threadId, 3, MessageId.make("newer"));
+        yield* scheduler.drain;
+        if (outcome === "retry once") {
+          assert.strictEqual((yield* getItem(itemId)).activeReviewId, review.reviewId);
+          assert.strictEqual(turnStarts(world).length, starts + 1);
+          const recovery = lastTurnStart(world);
+          assert.strictEqual(recovery.threadId, threadId);
+          assert.notStrictEqual(recovery.message.messageId, review.promptMessageId);
+          yield* fail(recovery.message.messageId, 3);
+          yield* scheduler.drain;
+        }
+        assert.strictEqual(turnStarts(world).length, starts + Number(outcome === "retry once"));
+        assert.strictEqual((yield* getItem(itemId)).status, "needs-you");
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+  }
+
   it.effect("recovers two failed Round 2 starts across restart and lands the graded revision", () =>
     withReviewerEditRepo((world) =>
       Effect.gen(function* () {

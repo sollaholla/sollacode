@@ -736,6 +736,8 @@ export interface VibeStoreShape {
   readonly reviewInterruption: (input: {
     /** Startup recovery checks the exact unbound cancellation separately. */
     readonly beforeStart?: boolean;
+    /** Accept only the shared provider's missing-reply cancellation on this path. */
+    readonly sharedReplyDropped?: boolean;
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
   }) => Effect.Effect<

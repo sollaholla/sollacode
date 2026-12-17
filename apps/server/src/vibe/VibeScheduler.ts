@@ -2035,6 +2035,7 @@ export const make = Effect.gen(function* () {
     } & (
       | { readonly kind: "resume"; readonly turnId: TurnId; readonly interrupted: boolean }
       | { readonly kind: "initial" | "nudge" | "switch" }
+      | { readonly kind: "shared-reply"; readonly turnId: TurnId }
       | { readonly kind: "retry"; readonly observed: MissedStart }
     );
     readonly expectedActiveTurnId?: TurnId;
@@ -2115,6 +2116,7 @@ export const make = Effect.gen(function* () {
             return;
           const interruption = yield* store.reviewInterruption({
             beforeStart: followUp.kind === "retry",
+            sharedReplyDropped: followUp.kind === "shared-reply",
             threadId: input.threadId,
             messageId: current.promptMessageId,
           });
@@ -2152,8 +2154,18 @@ export const make = Effect.gen(function* () {
                   : current.promptAttempts + 1,
             });
             settleSeen.delete(input.threadId);
-          } else if (followUp.kind === "nudge") {
+          } else if (followUp.kind === "nudge" || followUp.kind === "shared-reply") {
             if (current.nudgedAt !== null) return;
+            if (followUp.kind === "shared-reply") {
+              const shell = Option.getOrNull(yield* getShell(input.threadId));
+              if (
+                interruption !== "recoverable" ||
+                !shell ||
+                shell.latestTurn?.turnId !== followUp.turnId ||
+                !canContinueSharedTurn(shell)
+              )
+                return;
+            }
             yield* store.saveReview({
               ...current,
               promptMessageId: input.messageId,
@@ -5483,6 +5495,27 @@ export const make = Effect.gen(function* () {
             yield* finishReview(item, review, board, context);
             return;
           }
+          const remindReviewer = (failedTurn?: TurnId) => {
+            const nudgeId = MessageId.make(
+              `${VIBE_PROMPT_MESSAGE_ID_PREFIX}review:${review.reviewId}:nudge`,
+            );
+            return dispatchTurn({
+              commandId: `vibe-review-turn:${review.reviewId}:nudge`,
+              threadId: review.reviewerThreadId,
+              messageId: nudgeId,
+              reviewerFollowUp: failedTurn
+                ? { kind: "shared-reply", review, turnId: failedTurn }
+                : { kind: "nudge", review },
+              text:
+                (failedTurn
+                  ? "The shared provider ended without an addressed reply. Continue the same review. Check existing evidence and never repeat a recorded submission.\n"
+                  : "") +
+                vibeReviewerNudgePrompt() +
+                "\n\n" +
+                evidencePrompt(item, review),
+              ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
+            });
+          };
           if (observed.state === "error") {
             const lastError = observed.shell.session?.lastError ?? null;
             if (isUsageLockedError(lastError)) {
@@ -5497,10 +5530,27 @@ export const make = Effect.gen(function* () {
               return;
             }
             if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
+            // Spend the existing one-time reminder only on this review's own failed prompt.
+            const turnId = observed.shell.latestTurn?.turnId;
+            if (
+              review.nudgedAt === null &&
+              turnId &&
+              observed.prompt.turnId === turnId &&
+              observed.prompt.state === "error" &&
+              canContinueSharedTurn(observed.shell)
+            ) {
+              const busy = yield* providerBusy(review.reviewerThreadId).pipe(Effect.result);
+              if (busy._tag === "Success" && busy.success) return;
+              if (busy._tag === "Success") {
+                const sent = yield* remindReviewer(turnId).pipe(Effect.orElseSucceed(() => false));
+                if (sent) return;
+              }
+            }
             yield* closeReviewToNeedsYou({
               item,
               review,
               kind: "turn-failed",
+              requireUngraded: true,
               message: `Reviewer turn failed${lastError ? `: ${lastError}` : "."}`,
               clearActiveReview: true,
               bumpReviewRoundLimit: true,
@@ -5576,17 +5626,7 @@ export const make = Effect.gen(function* () {
             return;
           }
           if (review.nudgedAt === null) {
-            const nudgeId = MessageId.make(
-              `${VIBE_PROMPT_MESSAGE_ID_PREFIX}review:${review.reviewId}:nudge`,
-            );
-            yield* dispatchTurn({
-              commandId: `vibe-review-turn:${review.reviewId}:nudge`,
-              threadId: review.reviewerThreadId,
-              messageId: nudgeId,
-              reviewerFollowUp: { kind: "nudge", review },
-              text: vibeReviewerNudgePrompt() + "\n\n" + evidencePrompt(item, review),
-              ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
-            }).pipe(Effect.ignoreCause({ log: true }));
+            yield* remindReviewer().pipe(Effect.ignoreCause({ log: true }));
             return;
           }
           // Grades that landed since this pass read the review are finished next pass.
@@ -7479,7 +7519,7 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const canContinueSharedBuilder = (chat: OrchestrationThreadShell) =>
+  const canContinueSharedTurn = (chat: OrchestrationThreadShell) =>
     !vibeThreadHasActiveTurn(chat) &&
     chat.session?.status === "error" &&
     chat.session.lastError === missingSharedReply &&
@@ -7735,7 +7775,7 @@ export const make = Effect.gen(function* () {
             `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${item.itemId}:${item.promptSeq}` &&
           !item.promptText?.startsWith(LEGACY_SHARED_RECOVERY) &&
           !item.promptText?.startsWith(SHARED_RECOVERY) &&
-          canContinueSharedBuilder(chat) &&
+          canContinueSharedTurn(chat) &&
           chat.latestTurn &&
           (yield* store
             .failedAutomaticBuilderTurn(
@@ -7786,7 +7826,7 @@ export const make = Effect.gen(function* () {
               if (
                 Option.isNone(fresh) ||
                 fresh.value.latestTurn?.turnId !== failedBuilderTurn ||
-                !canContinueSharedBuilder(fresh.value)
+                !canContinueSharedTurn(fresh.value)
               )
                 return false;
             }
