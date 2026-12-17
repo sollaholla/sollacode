@@ -1,3 +1,4 @@
+import { sharedProviderSelection } from "@t3tools/shared/serverSettings";
 import { getProviderOrchestrationCapabilities } from "../../provider/providerCapabilities.ts";
 import { isHeldMessageId, removedHeldMessageIds } from "@t3tools/shared/heldMessages";
 import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
@@ -437,11 +438,17 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           if (!thread?.session || thread.session.status === "stopped") {
             return;
           }
-          const cachedModelSelection = threadModelSelections.get(event.payload.threadId);
+          const cached = threadModelSelections.get(event.payload.threadId);
+          const assigned = cached ?? thread.modelSelection;
+          const selection =
+            sharedProviderSelection(
+              yield* ctx.serverSettingsService.getSettings,
+              assigned.instanceId,
+            ) ?? cached;
           yield* ensureSessionForThread(
             event.payload.threadId,
             event.occurredAt,
-            cachedModelSelection !== undefined ? { modelSelection: cachedModelSelection } : {},
+            selection ? { modelSelection: selection, assigned } : {},
           );
           return;
         }

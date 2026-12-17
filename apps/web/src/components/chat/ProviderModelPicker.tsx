@@ -1,3 +1,7 @@
+import {
+  sharedModelLabel,
+  type SharedProviderDisplay,
+} from "@t3tools/client-runtime/state/provider-capacity";
 import type { RequestProviderAccountAction } from "./providerAccountActions";
 import {
   type EnvironmentId,
@@ -84,6 +88,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   triggerVariant?: VariantProps<typeof buttonVariants>["variant"];
   triggerClassName?: string;
   triggerAriaLabel?: string;
+  sharedDisplay?: SharedProviderDisplay;
   /** Label shown on the trigger when `activeInstanceId` is unknown or unavailable. */
   unavailableLabel?: string;
   /** Optional muted trigger label shown when no model is explicitly selected (e.g., an optional role). */
@@ -130,6 +135,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       : selectedModel
         ? getTriggerDisplayModelName(selectedModel)
         : props.model;
+  const displayTitle = sharedModelLabel(props.sharedDisplay, triggerTitle);
   const triggerLabel = isPlaceholder
     ? props.placeholderLabel!
     : isActiveProviderUnavailable
@@ -262,9 +268,13 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         {props.iconOnly ? null : (
           <Tooltip>
             <TooltipTrigger render={<span className="min-w-0 flex-1 overflow-hidden truncate" />}>
-              {triggerTitle}
+              {displayTitle}
             </TooltipTrigger>
-            <TooltipPopup side="top">{triggerLabel}</TooltipPopup>
+            <TooltipPopup side="top">
+              {props.sharedDisplay
+                ? `${displayTitle} · Next turn · Shared Backend settings`
+                : triggerLabel}
+            </TooltipPopup>
           </Tooltip>
         )}
       </span>

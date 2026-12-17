@@ -419,8 +419,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           canOpenProviderModelPicker={model.canOpenProviderModelPicker}
           activeThreadProviderDisplayName={model.activeThreadProviderDisplayName}
           onManageProviderAccounts={props.onManageProviderAccounts}
-          selectedInstanceId={model.selectedInstanceId}
-          selectedModelForPickerWithCustomFallback={model.selectedModelForPickerWithCustomFallback}
+          selectedInstanceId={
+            model.sharedDisplay?.selection?.instanceId ?? model.selectedInstanceId
+          }
+          sharedDisplay={model.sharedDisplay}
+          selectedModelForPickerWithCustomFallback={
+            model.sharedDisplay?.selection?.model ?? model.selectedModelForPickerWithCustomFallback
+          }
           lockedProvider={lockedProvider}
           lockedContinuationGroupKey={model.lockedContinuationGroupKey}
           providerInstanceEntries={model.providerInstanceEntries}
@@ -444,8 +449,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           planSidebarOpen={planSidebarOpen}
           runtimeMode={runtimeMode}
           showInteractionModeToggle={model.composerProviderControls.showInteractionModeToggle}
-          providerTraitsMenuContent={providerTraitsMenuContent}
-          providerTraitsPicker={providerTraitsPicker}
+          providerTraitsMenuContent={
+            model.sharedDisplay?.selection ? null : providerTraitsMenuContent
+          }
+          providerTraitsPicker={model.sharedDisplay?.selection ? null : providerTraitsPicker}
           setInteractionMode={setInteractionMode}
           togglePlanSidebar={togglePlanSidebar}
           handleRuntimeModeChange={handleRuntimeModeChange}

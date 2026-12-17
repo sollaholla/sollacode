@@ -109,7 +109,18 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     {
       title: "Shared Backend",
       anchor: "setting-general-chat-mode",
-      keywords: ["chat mode", "standard", "concurrency", "capacity", "limit", "queue"],
+      keywords: [
+        "chat mode",
+        "standard",
+        "concurrency",
+        "capacity",
+        "limit",
+        "queue",
+        "provider",
+        "account",
+        "model",
+        "effort",
+      ],
     },
     { title: "Resume unfinished threads on startup", keywords: ["resume", "restart", "crash"] },
     {

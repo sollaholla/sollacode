@@ -1,3 +1,4 @@
+import { sharedModelLabel } from "@t3tools/client-runtime/state/provider-capacity";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -495,7 +496,7 @@ export function NewTaskDraftScreen(props: {
           accessibilityLabel="Model"
           disabled={isIncomingShareTransferPending}
           iconNode={<ProviderIcon provider={flow.selectedModelOption?.providerDriver} size={16} />}
-          label={flow.selectedModelOption?.label ?? "Model"}
+          label={sharedModelLabel(flow.sharedDisplay, flow.selectedModelOption?.label ?? "Model")}
         />
       </ControlPillMenu>
       <ControlPillMenu

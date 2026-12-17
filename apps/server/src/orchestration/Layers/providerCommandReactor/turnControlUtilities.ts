@@ -177,9 +177,21 @@ export function makeTurnControlUtilities(ctx: ProviderCommandReactorContext) {
       liveSession?.providerInstanceId ??
       thread.session?.providerInstanceId ??
       thread.modelSelection.instanceId;
+    // A composer repeats the chat's stored preference even when a provider
+    // override owns this turn. A follow-up must still join the running session.
+    const liveChoice = ctx.providerSessionModelSelections.get(thread.id);
+    const repeatsAssignment =
+      activeTurnId !== undefined &&
+      selection !== undefined &&
+      liveChoice?.selection.instanceId === currentProviderInstanceId &&
+      ctx.modelSelectionsEqual(selection, liveChoice.assigned) &&
+      !ctx.modelSelectionsEqual(selection, liveChoice.selection);
     const switchesProvider =
-      selection !== undefined && selection.instanceId !== currentProviderInstanceId;
+      !repeatsAssignment &&
+      selection !== undefined &&
+      selection.instanceId !== currentProviderInstanceId;
     const switchesModel =
+      !repeatsAssignment &&
       selection !== undefined &&
       selection.model !== (liveSession?.model ?? thread.modelSelection.model);
     const capabilities =

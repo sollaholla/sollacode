@@ -8,6 +8,7 @@ import { GeneralChatModeRow } from "./SharedBackendSettingsSection";
 
 const fixture = vi.hoisted(() => ({
   chatMode: "standard",
+  selections: {} as Record<string, { instanceId: string; model: string }>,
   update: vi.fn(),
   subscribe: vi.fn((enabled: boolean) =>
     enabled
@@ -23,7 +24,31 @@ const fixture = vi.hoisted(() => ({
 
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: () => [
-    { enabled: true, instanceId: "codex", displayName: "Studio (work@example.com)" },
+    {
+      enabled: true,
+      driver: "codex",
+      instanceId: "codex",
+      displayName: "Studio (work@example.com)",
+      models: [
+        {
+          slug: "example",
+          name: "Example",
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "reasoningEffort",
+                type: "select",
+                label: "Effort",
+                options: [
+                  { id: "low", label: "Low" },
+                  { id: "high", label: "High" },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    },
   ],
 }));
 vi.mock("../../../state/server", () => ({ primaryServerProvidersAtom: {} }));
@@ -32,7 +57,11 @@ vi.mock("../../../state/entities", () => ({ useThreadShellsWhen: fixture.subscri
 vi.mock("../../../hooks/useSettings", () => ({
   usePrimarySettings: () => ({
     chatMode: fixture.chatMode,
-    sharedBackend: { maxActiveThreads: 4, instances: { codex: { maxActiveThreads: 2 } } },
+    sharedBackend: {
+      maxActiveThreads: 4,
+      instances: { codex: { maxActiveThreads: 2 } },
+      providerSelections: fixture.selections,
+    },
   }),
   useUpdatePrimarySettings: () => fixture.update,
 }));
@@ -60,6 +89,17 @@ it("changes capacity without changing any chat assignment and redacts account la
     expect(container.textContent).toContain("1 active in visible chats");
     expect(container.textContent).toContain("Studio");
     expect(container.innerHTML).not.toContain("work@example.com");
+    expect(container.querySelector('[aria-label="Codex shared account"]')?.textContent).toContain(
+      "Use chat settings",
+    );
+    fixture.selections = { codex: { instanceId: "codex", model: "example" } };
+    await act(async () => root.render(<GeneralChatModeRow />));
+    expect(container.querySelector('[aria-label="Codex shared model"]')?.textContent).toContain(
+      "Example",
+    );
+    expect(container.querySelector('[aria-label="Codex shared effort"]')?.textContent).toContain(
+      "Low",
+    );
     expect(container.querySelector('[aria-label="Provider limit"]')?.textContent).toContain("2");
     await toggle();
     expect(fixture.update.mock.calls).toEqual([

@@ -5,7 +5,11 @@ import { TrimmedNonEmptyString, TrimmedString } from "../baseSchemas.ts";
 import { DEFAULT_TEXT_GENERATION_MODEL, ProviderOptionSelections } from "../model.ts";
 import { ModelSelection } from "../orchestration.ts";
 import { ProviderApiKeyAccountAction, ProviderApiKeyAccounts } from "../providerApiKeyAccounts.ts";
-import { ProviderInstanceConfig, ProviderInstanceId } from "../providerInstance.ts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceConfig,
+  ProviderInstanceId,
+} from "../providerInstance.ts";
 import { DEFAULT_SPARK_SUMMARY_CHARS, SparkSummaryChars } from "../spark.ts";
 import { OrchestratorSettings, OrchestratorSettingsPatch } from "./orchestrator.ts";
 import {
@@ -76,6 +80,8 @@ export const SharedBackendInstanceConfig = Schema.Struct({
 export type SharedBackendInstanceConfig = typeof SharedBackendInstanceConfig.Type;
 
 export const SharedBackendSettings = Schema.Struct({
+  /** Each provider can use one account and model, including its effort options. */
+  providerSelections: Schema.optionalKey(Schema.Record(ProviderDriverKind, ModelSelection)),
   maxActiveThreads: SharedBackendConcurrency.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SHARED_BACKEND_CONCURRENCY)),
   ),
@@ -86,6 +92,10 @@ export const SharedBackendSettings = Schema.Struct({
 export type SharedBackendSettings = typeof SharedBackendSettings.Type;
 
 export const SharedBackendSettingsPatch = Schema.Struct({
+  /** Replace a provider's whole selection. Null restores individual chat choices. */
+  providerSelections: Schema.optionalKey(
+    Schema.Record(ProviderDriverKind, Schema.NullOr(ModelSelection)),
+  ),
   maxActiveThreads: Schema.optionalKey(SharedBackendConcurrency),
   /**
    * Merges entries into `sharedBackend.instances`. Passing `null` removes that

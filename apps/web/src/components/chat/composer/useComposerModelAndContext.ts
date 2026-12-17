@@ -14,6 +14,7 @@ import {
   type ProviderInstanceId,
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
+import { sharedProviderDisplay } from "@t3tools/client-runtime/state/provider-capacity";
 import {
   compactsBeforeNextMessage,
   latestIdleCompactionReading,
@@ -92,6 +93,7 @@ export interface UseComposerModelAndContextParams {
 }
 
 export interface UseComposerModelAndContextResult {
+  sharedDisplay: ReturnType<typeof sharedProviderDisplay>;
   modelPolicy: ReturnType<typeof useThreadModelPolicy>;
   providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   lockedContinuationGroupKey: string | null;
@@ -352,9 +354,14 @@ export function useComposerModelAndContext(
     projectModelSelection: activeProjectDefaultModelSelection,
     settings,
   });
+  const sharedDisplay = useMemo(
+    () => sharedProviderDisplay(settings, providerStatuses, selectedInstanceId),
+    [settings, providerStatuses, selectedInstanceId],
+  );
+  const effectiveInstanceId = sharedDisplay?.selection?.instanceId ?? selectedInstanceId;
   const selectedProviderStatus = useMemo(
-    () => selectedProviderEntry?.snapshot ?? null,
-    [selectedProviderEntry],
+    () => providerStatuses.find((provider) => provider.instanceId === effectiveInstanceId) ?? null,
+    [providerStatuses, effectiveInstanceId],
   );
   const selectedProviderModels = useMemo<ReadonlyArray<ServerProvider["models"][number]>>(
     () => selectedProviderEntry?.models ?? [],
@@ -399,7 +406,11 @@ export function useComposerModelAndContext(
     () => createModelSelection(selectedInstanceId, selectedModel, selectedModelOptionsForDispatch),
     [selectedInstanceId, selectedModel, selectedModelOptionsForDispatch],
   );
-  const selectedModelBlockedReason = modelPolicy.disabledReason(selectedInstanceId, selectedModel);
+  const effective = sharedDisplay?.selection ?? selectedModelSelection;
+  const selectedModelBlockedReason = modelPolicy.disabledReason(
+    effective.instanceId,
+    effective.model,
+  );
   // Prefer the caller's reason (sign-in, catch-up); otherwise explain the
   // length, so a disabled send button always says why it is disabled instead
   // of the turn failing later inside the provider.
@@ -554,6 +565,7 @@ export function useComposerModelAndContext(
     composerProviderControls,
     selectedModelSelection,
     selectedModelBlockedReason,
+    sharedDisplay,
     effectiveSendDisabledReason,
     isSendDisabled,
     settingsUpdateLabel,

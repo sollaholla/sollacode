@@ -1,3 +1,4 @@
+import type { SharedProviderDisplay } from "@t3tools/client-runtime/state/provider-capacity";
 import type { RequestProviderAccountAction } from "../providerAccountActions";
 import { usePrimaryEnvironmentId } from "../../../state/environments";
 import type {
@@ -413,6 +414,7 @@ export interface ComposerFooterProps {
   onManageProviderAccounts?: (() => void) | undefined;
   selectedInstanceId: ProviderInstanceId;
   selectedModelForPickerWithCustomFallback: string;
+  sharedDisplay?: SharedProviderDisplay;
   lockedProvider: ProviderDriverKind | null;
   lockedContinuationGroupKey: string | null;
   providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry>;
@@ -570,7 +572,8 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
           <ProviderModelPicker
             environmentId={props.environmentId}
             compact={props.composerFooterLayoutMode !== "full"}
-            iconOnly={props.composerFooterLayoutMode !== "full"}
+            iconOnly={!props.sharedDisplay && props.composerFooterLayoutMode !== "full"}
+            sharedDisplay={props.sharedDisplay}
             activeInstanceId={props.selectedInstanceId}
             model={props.selectedModelForPickerWithCustomFallback}
             lockedProvider={props.lockedProvider}

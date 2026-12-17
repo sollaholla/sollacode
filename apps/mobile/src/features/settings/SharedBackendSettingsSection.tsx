@@ -3,6 +3,7 @@ import {
   providerCapacityRows,
   providerLimitPatch,
   providerLimits,
+  sharedProviderRows,
 } from "@t3tools/client-runtime/state/provider-capacity";
 import type {
   EnvironmentId,
@@ -11,10 +12,10 @@ import type {
   ServerSettingsPatch,
 } from "@t3tools/contracts";
 import { containsInlineSensitiveText } from "@t3tools/shared/sensitiveTextRedaction";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Switch, View } from "react-native";
 import { AppText as Text } from "../../components/AppText";
-import { ControlPillMenu } from "../../components/ControlPill";
+import { ControlPill, ControlPillMenu } from "../../components/ControlPill";
 import { RedactedSensitiveText } from "../../components/RedactedSensitiveText";
 import { useThreadShellsWhen } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
@@ -44,6 +45,10 @@ function ProviderLimits({
     useAtomValue(serverEnvironment.settingsValueAtom(environmentId)) ?? config.settings;
   const enabled = settings.chatMode === "shared-backend";
   const threads = useThreadShellsWhen(enabled);
+  const providerRows = useMemo(
+    () => (enabled ? sharedProviderRows(settings.sharedBackend, config.providers) : []),
+    [enabled, settings.sharedBackend, config.providers],
+  );
   const update = useAtomCommand(serverEnvironment.updateSettings);
   const [saving, setSaving] = useState(false);
   const save = async (patch: ServerSettingsPatch | undefined) => {
@@ -89,10 +94,41 @@ function ProviderLimits({
         />
       </View>
       <Text className="text-sm text-foreground-muted">
-        Limit simultaneous turns per provider. Each chat keeps its model, tools and history.
+        Choose an account to share its model and effort across chats on that provider. Changes apply
+        on the next turn.
       </Text>
       {enabled ? (
         <>
+          {providerRows.map((row) => (
+            <View key={row.driver} className="gap-2">
+              {label(row.title)}
+              {row.fields.map((field) => (
+                <View
+                  key={field.label}
+                  className="flex-row flex-wrap items-center justify-between gap-2"
+                >
+                  <Text className="text-sm text-foreground-muted">{field.label}</Text>
+                  <ControlPillMenu
+                    title={field.label}
+                    actions={field.items.map((item) => ({
+                      id: item.id,
+                      title: item.label,
+                      state: item.id === field.value ? "on" : "off",
+                    }))}
+                    onPressAction={({ nativeEvent }) => void save(field.patch(nativeEvent.event))}
+                  >
+                    <ControlPill
+                      variant="pill"
+                      label={field.selected}
+                      accessibilityLabel={`${row.title} shared ${field.label}, ${field.selected}`}
+                      icon="chevron.down"
+                      disabled={saving}
+                    />
+                  </ControlPillMenu>
+                </View>
+              ))}
+            </View>
+          ))}
           <View className="flex-row items-center justify-between gap-2">
             {label("Default limit")}
             {menu(limit)}

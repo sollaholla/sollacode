@@ -1,10 +1,16 @@
 # Shared Backend
 
-A chat always owns its native provider session. The [instance registry](../../apps/server/src/provider/Layers/ProviderInstanceRegistryHydration.ts) wraps each built-in provider instance in one [turn worker](../../apps/server/src/provider/Layers/providerTurnWorker.ts). Two accounts for the same driver have separate workers. No chat transcript, tool catalog or model selection is shared between them.
+A chat always owns its native provider session. The [instance registry](../../apps/server/src/provider/Layers/ProviderInstanceRegistryHydration.ts) wraps each built-in provider instance in one [turn worker](../../apps/server/src/provider/Layers/providerTurnWorker.ts). Two accounts for the same driver have separate workers.
+
+## Provider choices
+
+`sharedBackend.providerSelections` maps a driver to an optional account, model and options. Each patch replaces one driver's whole selection. A null entry clears it. The [shared resolver](../../packages/shared/src/serverSettings.ts) checks that the assigned and target accounts belong to the same driver. Standard mode ignores the map.
+
+The composer previews the effective selection. [Turn dispatch](../../apps/server/src/orchestration/Layers/providerCommandReactor/turnDispatch.ts) resolves it again before model policy checks, session setup and handoff. The chat's saved assignment stays separate from the live session's selection so disabling sharing restores that assignment on the next turn. A steer targets the existing live turn.
 
 ## Dispatch
 
-1. The provider starts or resumes a native session with the chat's working directory, access mode, tools, model and provider identity.
+1. The provider starts or resumes a native session with the effective account and model and the chat's working directory, access mode and tools.
 2. [Turn dispatch](../../apps/server/src/provider/Layers/providerService/turnDispatch.ts) passes the send attempt to the adapter's optional admission hook. The worker queues a wakeup in arrival order when the instance is full. The caller retains the request and its cancellation scope. Binding checks, context recovery and delivery receipts stay on the ordinary send path, after the wait.
 3. The adapter returns its native turn ID. Questions, approvals, tool calls, deltas, costs and terminal events use the existing provider stream. Steering an active turn and answering a request need no new slot.
 4. A matching completion, abort, session exit or stop releases capacity. The worker handles a completion that arrives before the send returns and ignores late completions with a different turn ID. A cancelled wait or failed send also releases its place.

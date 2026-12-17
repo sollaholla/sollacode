@@ -17,9 +17,48 @@ import {
   parsePersistedServerObservabilitySettings,
   resolveSourceControlWriterModelSelection,
   resolveUtilityAiModelSelection,
+  sharedProviderSelection,
 } from "./serverSettings.ts";
 
 describe("serverSettings helpers", () => {
+  it("keeps shared account choices within a provider and resets them independently from limits", () => {
+    const codex = ProviderDriverKind.make("codex");
+    const claude = ProviderDriverKind.make("claudeAgent");
+    const primary = ProviderInstanceId.make("codex");
+    const secondary = ProviderInstanceId.make("studio");
+    const first = createModelSelection(secondary, "example", [
+      { id: "reasoningEffort", value: "high" },
+    ]);
+    const second = createModelSelection(ProviderInstanceId.make("claudeAgent"), "alternate");
+    const configured = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      providerInstanceChanges: { [secondary]: { driver: codex } },
+      chatMode: "shared-backend",
+      sharedBackend: {
+        providerSelections: { [codex]: first, [claude]: second },
+        instances: { [primary]: { maxActiveThreads: 2 } },
+      },
+    });
+    expect(sharedProviderSelection(configured, primary)).toEqual(first);
+    expect(sharedProviderSelection(configured, secondary)).toEqual(first);
+    expect(sharedProviderSelection(configured, second.instanceId)).toEqual(second);
+    expect(
+      sharedProviderSelection({ ...configured, chatMode: "standard" }, primary),
+    ).toBeUndefined();
+    const invalid = applyServerSettingsPatch(configured, {
+      sharedBackend: { providerSelections: { [codex]: second } },
+    });
+    expect(sharedProviderSelection(invalid, primary)).toBeUndefined();
+    const cleared = applyServerSettingsPatch(configured, {
+      sharedBackend: { providerSelections: { [codex]: null } },
+    });
+    expect(sharedProviderSelection(cleared, primary)).toBeUndefined();
+    expect(sharedProviderSelection(cleared, second.instanceId)).toEqual(second);
+    expect(cleared.sharedBackend.instances[primary]?.maxActiveThreads).toBe(2);
+    const changedLimit = applyServerSettingsPatch(configured, {
+      sharedBackend: { instances: { [primary]: null } },
+    });
+    expect(sharedProviderSelection(changedLimit, primary)).toEqual(first);
+  });
   it("migrates a legacy question opt-in once and preserves later explicit choices", () => {
     const migration = { initializeAskFewerQuestions: true } as const;
     expect(DEFAULT_SERVER_SETTINGS.askFewerQuestionsEnabled).toBeUndefined();

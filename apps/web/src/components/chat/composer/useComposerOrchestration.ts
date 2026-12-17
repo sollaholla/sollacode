@@ -378,10 +378,22 @@ export function useComposerOrchestration(params: UseComposerOrchestrationParams)
   }, [onImplementPlanInNewThread]);
   const handleGetModelDisabledReason = useCallback(
     (instanceId: ProviderInstanceId, modelName: string) =>
+      (model.sharedDisplay?.selection &&
+      model.providerInstanceEntries.some(
+        (entry) => entry.instanceId === instanceId && entry.driverKind === model.selectedProvider,
+      )
+        ? "Change this provider’s account, model and effort in Shared Backend settings."
+        : null) ??
       model.modelPolicy.disabledReason(instanceId, modelName) ??
       getModelDisabledReason?.(instanceId, modelName) ??
       null,
-    [getModelDisabledReason, model.modelPolicy],
+    [
+      getModelDisabledReason,
+      model.modelPolicy,
+      model.sharedDisplay,
+      model.providerInstanceEntries,
+      model.selectedProvider,
+    ],
   );
   const handleApplySettingsAction = useCallback(() => {
     if (model.settingsUpdateLabel) onApplySettings(model.settingsUpdateLabel);

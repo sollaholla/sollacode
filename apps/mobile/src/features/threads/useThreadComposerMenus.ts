@@ -29,6 +29,7 @@ export function useThreadComposerMenus(input: {
   readonly selectedThread: OrchestrationThreadShell;
   readonly serverConfig: T3ServerConfig | null;
   readonly policySettings: ServerSettings;
+  readonly sharedSelection: ModelSelection | undefined;
   readonly policyThreads: ReadonlyArray<EnvironmentThreadShell>;
   readonly onUpdateModelSelection: (modelSelection: ModelSelection) => void;
   readonly onUpdateRuntimeMode: (runtimeMode: RuntimeMode) => void;
@@ -42,12 +43,13 @@ export function useThreadComposerMenus(input: {
     onUpdateModelSelection,
     onUpdateRuntimeMode,
     policySettings,
+    sharedSelection,
     policyThreads,
     selectedThread,
     serverConfig,
   } = input;
 
-  const currentModelSelection = selectedThread.modelSelection;
+  const currentModelSelection = sharedSelection ?? selectedThread.modelSelection;
   const currentRuntimeMode = selectedThread.runtimeMode;
   const currentInteractionMode = selectedThread.interactionMode ?? "default";
 
@@ -88,13 +90,14 @@ export function useThreadComposerMenus(input: {
         option.selection.instanceId === currentModelSelection.instanceId &&
         option.selection.model === currentModelSelection.model,
     ) ?? null;
+  const sharedDriver = sharedSelection ? currentModelOption?.providerDriver : undefined;
   const providerOptionDescriptors = useMemo(
     () =>
       resolveProviderOptionDescriptors({
-        capabilities: currentModelOption?.capabilities,
+        capabilities: sharedSelection ? undefined : currentModelOption?.capabilities,
         selections: currentModelSelection.options,
       }),
-    [currentModelOption?.capabilities, currentModelSelection.options],
+    [currentModelOption?.capabilities, currentModelSelection.options, sharedSelection],
   );
   const configurationLabel = useMemo(
     () => providerOptionsConfigurationLabel(providerOptionDescriptors),
@@ -113,7 +116,9 @@ export function useThreadComposerMenus(input: {
         subactions: group.models.map((option) => ({
           id: `model:${option.key}`,
           title: option.label,
-          attributes: { disabled: !isModelAllowed(option.selection) },
+          attributes: {
+            disabled: !isModelAllowed(option.selection) || option.providerDriver === sharedDriver,
+          },
           state:
             option.selection.instanceId === currentModelSelection.instanceId &&
             option.selection.model === currentModelSelection.model
@@ -121,7 +126,7 @@ export function useThreadComposerMenus(input: {
               : undefined,
         })),
       })),
-    [providerGroups, currentModelSelection, isModelAllowed],
+    [providerGroups, currentModelSelection, isModelAllowed, sharedDriver],
   );
 
   // ── Options menu ─────────────────────────────────────────
@@ -184,16 +189,20 @@ export function useThreadComposerMenus(input: {
     }
     const modelKey = event.slice("model:".length);
     const option = modelOptions.find((o) => o.key === modelKey);
-    if (option && isModelAllowed(option.selection)) {
+    if (option && option.providerDriver !== sharedDriver && isModelAllowed(option.selection)) {
       onUpdateModelSelection(
-        selectModelWithHighEffort(currentModelSelection, option.selection, option.capabilities),
+        selectModelWithHighEffort(
+          selectedThread.modelSelection,
+          option.selection,
+          option.capabilities,
+        ),
       );
     }
   }
 
   function handleOptionsMenuAction(event: string) {
     const providerOptions = applyProviderOptionMenuEvent(providerOptionDescriptors, event);
-    if (providerOptions) {
+    if (providerOptions && !sharedSelection) {
       onUpdateModelSelection({
         ...currentModelSelection,
         options: providerOptions,

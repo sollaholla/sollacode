@@ -278,9 +278,12 @@ export const makeProviderCommandReactorBase = () =>
       return latest === undefined || modelSelectionsEqual(latest, requested);
     };
     // Desired thread metadata can advance before the provider has applied it.
-    // Keep the selection used to configure the live session separately so a
+    // Keep the selection used by the live session separately so a
     // metadata update cannot make a stale Claude session look current.
-    const providerSessionModelSelections = new Map<string, ModelSelection>();
+    const providerSessionModelSelections = new Map<
+      string,
+      { selection: ModelSelection; assigned: ModelSelection }
+    >();
     const appendProviderFailureActivity = (input: {
       readonly threadId: ThreadId;
       readonly kind:
@@ -540,7 +543,12 @@ export const makeProviderCommandReactorBase = () =>
       const thread = yield* resolveThread(request.threadId);
       if (!thread)
         return yield* Effect.die(new Error(`Thread '${request.threadId}' was not found.`));
-      yield* checkModelPolicy(request.threadId, request.modelSelection ?? thread.modelSelection);
+      const session = providerSessionModelSelections.get(request.threadId);
+      const assigned = threadModelSelections.get(request.threadId) ?? thread.modelSelection;
+      yield* checkModelPolicy(
+        request.threadId,
+        request.modelSelection ?? session?.selection ?? assigned,
+      );
       noteHeldMessageDispatched(request.messageId);
       let deliveredSollaToolUpdate: DeliveredSollaToolUpdate | undefined;
       return yield* providerService
@@ -554,6 +562,18 @@ export const makeProviderCommandReactorBase = () =>
         .pipe(
           Effect.tap(() =>
             Effect.sync(() => {
+              // An in-session switch may have changed effort alone. Remember the
+              // actual selection so a later send can restore the saved assignment.
+              if (
+                !request.liveSteerTarget &&
+                request.modelSelection &&
+                providerSessionModelSelections.get(request.threadId) === session
+              ) {
+                providerSessionModelSelections.set(request.threadId, {
+                  selection: request.modelSelection,
+                  assigned,
+                });
+              }
               const pendingNotice = peekMessagesPermissionNotice(request.threadId);
               if (pendingNotice !== null && (request.input ?? "").includes(pendingNotice)) {
                 clearMessagesPermissionNotice(request.threadId);

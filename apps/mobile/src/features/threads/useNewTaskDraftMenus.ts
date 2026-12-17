@@ -45,6 +45,10 @@ export function useNewTaskDraftMenus(input: {
     [flow.environments, flow.selectedEnvironmentId, isIncomingShareTransferPending],
   );
 
+  const selected = flow.sharedDisplay?.selection ?? flow.selectedModel;
+  const sharedDriver = flow.sharedDisplay?.selection
+    ? flow.selectedModelOption?.providerDriver
+    : undefined;
   const modelMenuActions = useMemo(
     () =>
       flow.providerGroups.map((group) => ({
@@ -52,31 +56,38 @@ export function useNewTaskDraftMenus(input: {
         title: group.providerLabel,
         subtitle: group.models.find(
           (model) =>
-            flow.selectedModel &&
-            model.selection.instanceId === flow.selectedModel.instanceId &&
-            model.selection.model === flow.selectedModel.model,
+            selected &&
+            model.selection.instanceId === selected.instanceId &&
+            model.selection.model === selected.model,
         )?.label,
         subactions: group.models.map((option) => ({
           id: `model:${option.key}`,
           title: option.label,
+          attributes: { disabled: option.providerDriver === sharedDriver },
           state:
-            flow.selectedModel &&
-            option.selection.instanceId === flow.selectedModel.instanceId &&
-            option.selection.model === flow.selectedModel.model
+            selected &&
+            option.selection.instanceId === selected.instanceId &&
+            option.selection.model === selected.model
               ? ("on" as const)
               : undefined,
         })),
       })),
-    [flow.providerGroups, flow.selectedModel],
+    [flow.providerGroups, selected, sharedDriver],
   );
 
   const providerOptionDescriptors = useMemo(
     () =>
       resolveProviderOptionDescriptors({
-        capabilities: flow.selectedModelOption?.capabilities,
+        capabilities: flow.sharedDisplay?.selection
+          ? undefined
+          : flow.selectedModelOption?.capabilities,
         selections: flow.selectedModel?.options,
       }),
-    [flow.selectedModel?.options, flow.selectedModelOption?.capabilities],
+    [
+      flow.selectedModel?.options,
+      flow.selectedModelOption?.capabilities,
+      flow.sharedDisplay?.selection,
+    ],
   );
 
   const optionsMenuActions = useMemo(
@@ -215,7 +226,9 @@ export function useNewTaskDraftMenus(input: {
     if (isIncomingShareTransferPending || !event.startsWith("model:")) {
       return;
     }
-    flow.setSelectedModelKey(event.slice("model:".length));
+    const key = event.slice("model:".length);
+    const model = flow.modelOptions.find((option) => option.key === key);
+    if (model && model.providerDriver !== sharedDriver) flow.setSelectedModelKey(key);
   }
 
   function handleEnvironmentMenuAction(event: string) {
@@ -230,7 +243,7 @@ export function useNewTaskDraftMenus(input: {
       return;
     }
     const providerOptions = applyProviderOptionMenuEvent(providerOptionDescriptors, event);
-    if (providerOptions) {
+    if (providerOptions && !flow.sharedDisplay?.selection) {
       flow.setSelectedModelOptions(providerOptions);
       return;
     }

@@ -2,6 +2,7 @@ import { isProviderDriverKind, isProviderAvailable } from "./providerDriver.ts";
 import {
   type ModelSelection,
   type ProviderDriverKind,
+  type ProviderInstanceId,
   type ServerProvider,
   ServerSettings,
   type ServerSettingsPatch,
@@ -138,6 +139,22 @@ function mergeModelSelectionOptionsById(input: {
 
 const FORBIDDEN_INSTANCE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
+/** A provider may redirect its own chats to a different account, never another driver. */
+export function sharedProviderSelection(
+  settings: Pick<ServerSettings, "chatMode" | "sharedBackend" | "providerInstances">,
+  instanceId: ProviderInstanceId,
+): ModelSelection | undefined {
+  if (settings.chatMode !== "shared-backend") return undefined;
+  const choices = settings.sharedBackend.providerSelections;
+  if (!choices) return undefined;
+  const driver = settings.providerInstances[instanceId]?.driver ?? instanceId;
+  if (!isProviderDriverKind(driver) || !Object.hasOwn(choices, driver)) return undefined;
+  const choice = choices[driver];
+  if (!choice) return undefined;
+  const target = settings.providerInstances[choice.instanceId];
+  return (target?.driver ?? String(choice.instanceId)) === driver ? choice : undefined;
+}
+
 function mergeSharedBackendSettings(
   current: SharedBackendSettings,
   patch: NonNullable<ServerSettingsPatch["sharedBackend"]>,
@@ -156,7 +173,18 @@ function mergeSharedBackendSettings(
     instances = nextInstances as SharedBackendSettings["instances"];
   }
 
+  let providerSelections = current.providerSelections;
+  if (patch.providerSelections !== undefined) {
+    const next: Record<string, ModelSelection> = { ...providerSelections };
+    for (const [driver, selection] of Object.entries(patch.providerSelections)) {
+      if (FORBIDDEN_INSTANCE_KEYS.has(driver) || !isProviderDriverKind(driver)) continue;
+      if (selection === null) delete next[driver];
+      else next[driver] = selection;
+    }
+    providerSelections = Object.keys(next).length ? next : undefined;
+  }
   return {
+    ...(providerSelections ? { providerSelections } : {}),
     maxActiveThreads: patch.maxActiveThreads ?? current.maxActiveThreads,
     instances,
   };

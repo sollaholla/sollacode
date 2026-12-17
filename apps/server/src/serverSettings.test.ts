@@ -1335,6 +1335,11 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         assert.deepEqual(legacyLoaded.sharedBackend.instances, {});
 
         const agyId = ProviderInstanceId.make("antigravity");
+        const sharedChoice = {
+          instanceId: agyId,
+          model: "example",
+          options: [{ id: "effort", value: "high" }],
+        };
         yield* fs.writeFileString(
           settingsPath,
           `{
@@ -1362,6 +1367,7 @@ it.layer(NodeServices.layer)("server settings", (it) => {
             chatMode: "shared-backend",
             sharedBackend: {
               maxActiveThreads: 6,
+              providerSelections: { [ProviderDriverKind.make("antigravity")]: sharedChoice },
               instances: {
                 [agyId]: {
                   maxActiveThreads: 8,
@@ -1377,6 +1383,10 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         }).pipe(Effect.provide(freshSettingsLayer()));
         assert.strictEqual(reloaded.chatMode, "shared-backend");
         assert.strictEqual(reloaded.sharedBackend.maxActiveThreads, 6);
+        assert.deepEqual(
+          reloaded.sharedBackend.providerSelections?.[ProviderDriverKind.make("antigravity")],
+          sharedChoice,
+        );
         assert.deepEqual(reloaded.sharedBackend.instances[agyId], {
           maxActiveThreads: 8,
         });

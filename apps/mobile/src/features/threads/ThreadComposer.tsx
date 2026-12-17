@@ -1,3 +1,7 @@
+import {
+  sharedModelLabel,
+  sharedProviderDisplay,
+} from "@t3tools/client-runtime/state/provider-capacity";
 import { useAtomValue } from "@effect/atom-react";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -177,14 +181,20 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
   });
   const toolbarFadeOpaque = isDarkMode ? "rgba(0,0,0,0.95)" : "rgba(255,255,255,0.95)";
   const toolbarFadeTransparent = isDarkMode ? "rgba(0,0,0,0)" : "rgba(255,255,255,0)";
-  const selectedProviderStatus = useMemo(() => {
-    if (!props.serverConfig) return null;
-    return (
-      props.serverConfig.providers.find(
-        (p) => p.instanceId === props.selectedThread.modelSelection.instanceId,
-      ) ?? null
-    );
-  }, [props.serverConfig, props.selectedThread.modelSelection.instanceId]);
+  const shared = useMemo(
+    () =>
+      sharedProviderDisplay(
+        policySettings,
+        props.serverConfig?.providers ?? [],
+        currentModelSelection.instanceId,
+      ),
+    [policySettings, props.serverConfig, currentModelSelection.instanceId],
+  );
+  const effectiveInstanceId = shared?.selection?.instanceId ?? currentModelSelection.instanceId;
+  const selectedProviderStatus = useMemo(
+    () => props.serverConfig?.providers.find((p) => p.instanceId === effectiveInstanceId) ?? null,
+    [props.serverConfig, effectiveInstanceId],
+  );
 
   const {
     composerSelection,
@@ -219,6 +229,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
     selectedThread: props.selectedThread,
     serverConfig: props.serverConfig,
     policySettings,
+    sharedSelection: shared?.selection,
     policyThreads,
     onUpdateModelSelection: props.onUpdateModelSelection,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
@@ -417,7 +428,10 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
             canPromoteQueued={canPromoteQueued}
             canSend={canSend}
             configurationLabel={configurationLabel}
-            currentModelLabel={currentModelOption?.label ?? currentModelSelection.model}
+            currentModelLabel={sharedModelLabel(
+              shared,
+              currentModelOption?.label ?? currentModelSelection.model,
+            )}
             currentModelProviderDriver={currentModelOption?.providerDriver}
             isPromotingQueuedMessages={props.isPromotingQueuedMessages}
             modelMenuActions={modelMenuActions}
