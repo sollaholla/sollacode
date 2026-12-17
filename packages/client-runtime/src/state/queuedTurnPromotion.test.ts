@@ -1,5 +1,7 @@
 import {
   CommandId,
+  TurnId,
+  PROVIDER_CAPACITY_ACTIVITY_KIND,
   EnvironmentId,
   MessageId,
   ThreadId,
@@ -24,6 +26,7 @@ import {
   QUEUED_MESSAGE_PROMOTION_STALE_MS,
   queuedMessageAutoPromoteDelayMs,
   queuedTurnMessageIds,
+  providerMessageProgress,
   resolveQueuedTurnPromotionOutcome,
   type QueuedTurnPromotionRequest,
 } from "./queuedTurnPromotion.ts";
@@ -39,6 +42,21 @@ function activity(kind: string, payload: unknown): OrchestrationThreadActivity {
     createdAt: "2026-08-27T00:00:00.000Z",
   } as OrchestrationThreadActivity;
 }
+
+it("shows a wait only until admission and confirms receipt only for the matching active turn", () => {
+  const queued = activity(PROVIDER_CAPACITY_ACTIVITY_KIND, { messageId: "next", limit: 1 });
+  const cleared = activity(PROVIDER_CAPACITY_ACTIVITY_KIND, { messageId: "next", limit: null });
+  const received = {
+    ...activity("message.delivered", { messageId: "next" }),
+    turnId: TurnId.make("active"),
+  };
+  expect(providerMessageProgress([queued], "next", null)).toBe("waiting");
+  expect(providerMessageProgress([queued], "different", null)).toBeNull();
+  expect(providerMessageProgress([queued, cleared], "next", null)).toBeNull();
+  expect(providerMessageProgress([queued, cleared, received], "next", "active")).toBe("received");
+  expect(providerMessageProgress([received], "next", "previous")).toBeNull();
+  expect(providerMessageProgress([received], "other", "active")).toBeNull();
+});
 
 describe("resolveQueuedTurnPromotionOutcome", () => {
   it("resolves only the exact correlated success", () => {

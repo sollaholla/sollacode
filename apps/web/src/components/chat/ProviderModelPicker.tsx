@@ -1,7 +1,5 @@
-import {
-  sharedModelLabel,
-  type SharedProviderDisplay,
-} from "@t3tools/client-runtime/state/provider-capacity";
+import type { SharedProviderDisplay } from "@t3tools/client-runtime/state/provider-capacity";
+import { SharedProviderMenu } from "./SharedProviderMenu";
 import type { RequestProviderAccountAction } from "./providerAccountActions";
 import {
   type EnvironmentId,
@@ -89,6 +87,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   triggerClassName?: string;
   triggerAriaLabel?: string;
   sharedDisplay?: SharedProviderDisplay;
+  canEditSharedSettings?: boolean;
   /** Label shown on the trigger when `activeInstanceId` is unknown or unavailable. */
   unavailableLabel?: string;
   /** Optional muted trigger label shown when no model is explicitly selected (e.g., an optional role). */
@@ -102,18 +101,18 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const isPhonePortrait = useMediaQuery(
     "(max-width: 639px) and (orientation: portrait) and (pointer: coarse)",
   );
-  const useFullScreenModal = shouldUseFullScreenModelPicker({ isPhonePortrait });
+  const shared = props.sharedDisplay;
+  const iconOnly = Boolean(shared || props.iconOnly);
+  const useFullScreenModal = !shared && shouldUseFullScreenModelPicker({ isPhonePortrait });
 
   // Resolve the active instance entry by exact routing key. The composer
   // resolves fallbacks before rendering this component; if the selected
   // instance disappears, do not infer a replacement from its driver kind.
-  const activeEntry = useMemo(() => {
-    return (
-      props.instanceEntries.find((entry) => entry.instanceId === props.activeInstanceId) ?? null
-    );
-  }, [props.activeInstanceId, props.instanceEntries]);
-
-  const activeInstanceId = props.activeInstanceId;
+  const activeInstanceId = shared?.selection.instanceId ?? props.activeInstanceId;
+  const activeEntry = useMemo(
+    () => props.instanceEntries.find((entry) => entry.instanceId === activeInstanceId) ?? null,
+    [activeInstanceId, props.instanceEntries],
+  );
   const isPlaceholder = Boolean(props.placeholderLabel);
   const isActiveProviderUnavailable =
     !isPlaceholder && (activeEntry === null || !activeEntry.enabled || !activeEntry.isAvailable);
@@ -135,7 +134,6 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       : selectedModel
         ? getTriggerDisplayModelName(selectedModel)
         : props.model;
-  const displayTitle = sharedModelLabel(props.sharedDisplay, triggerTitle);
   const triggerLabel = isPlaceholder
     ? props.placeholderLabel!
     : isActiveProviderUnavailable
@@ -162,7 +160,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     // The portrait Dialog owns its modal scroll lock. Applying the popover
     // lock as well can snapshot an already-hidden body and restore that stale
     // value after close.
-    if (!isMenuOpen || useFullScreenModal) {
+    if (!isMenuOpen || useFullScreenModal || shared) {
       return;
     }
 
@@ -207,7 +205,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       body.style.overflow = previousBodyOverflow;
       body.style.paddingRight = previousBodyPaddingRight;
     };
-  }, [isMenuOpen, useFullScreenModal]);
+  }, [isMenuOpen, useFullScreenModal, shared]);
 
   const handleInstanceModelChange = (instanceId: ProviderInstanceId, model: string) => {
     if (props.disabled || props.getModelDisabledReason?.(instanceId, model)) return;
@@ -219,21 +217,23 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     <ComposerControl
       aria-label={
         props.triggerAriaLabel ??
-        (isActiveProviderUnavailable
-          ? `Choose provider, currently ${unavailableTriggerLabel}`
-          : props.iconOnly
-            ? `Choose model, currently ${triggerLabel}`
-            : undefined)
+        (shared
+          ? `Provider details, ${shared.title}`
+          : isActiveProviderUnavailable
+            ? `Choose provider, currently ${unavailableTriggerLabel}`
+            : iconOnly
+              ? `Choose model, currently ${triggerLabel}`
+              : undefined)
       }
-      title={props.iconOnly || isActiveProviderUnavailable ? triggerLabel : undefined}
+      title={shared?.title ?? (iconOnly || isActiveProviderUnavailable ? triggerLabel : undefined)}
       variant={props.triggerVariant ?? "ghost"}
       data-chat-provider-model-picker="true"
       data-chat-provider-unavailable={isActiveProviderUnavailable ? "true" : undefined}
-      data-chat-composer-control-display={props.iconOnly ? "icon" : "label"}
+      data-chat-composer-control-display={iconOnly ? "icon" : "label"}
       className={cn(
         "min-w-0 justify-between whitespace-nowrap",
         (isPlaceholder || isActiveProviderUnavailable) && "text-muted-foreground",
-        props.iconOnly
+        iconOnly
           ? "size-8 shrink-0 justify-center px-0"
           : props.compact
             ? "max-w-42 shrink-0"
@@ -243,10 +243,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       disabled={props.disabled}
     >
       <span
-        className={cn(
-          "flex min-w-0 items-center gap-1.5",
-          props.iconOnly ? "justify-center" : "flex-1",
-        )}
+        className={cn("flex min-w-0 items-center gap-1.5", iconOnly ? "justify-center" : "flex-1")}
       >
         {isPlaceholder ? null : isActiveProviderUnavailable ? (
           <CircleAlertIcon aria-hidden="true" className="size-4 shrink-0 text-warning-foreground" />
@@ -255,7 +252,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             driverKind={activeEntry.driverKind}
             displayName={activeEntry.displayName}
             accentColor={activeEntry.accentColor}
-            showBadge={showInstanceBadge}
+            showBadge={!shared && showInstanceBadge}
             className="size-4"
             iconClassName={cn("size-4", props.activeProviderIconClassName)}
             indicatorBackground="var(--input)"
@@ -265,26 +262,60 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             )}
           />
         ) : null}
-        {props.iconOnly ? null : (
+        {iconOnly ? null : (
           <Tooltip>
             <TooltipTrigger render={<span className="min-w-0 flex-1 overflow-hidden truncate" />}>
-              {displayTitle}
+              {triggerTitle}
             </TooltipTrigger>
-            <TooltipPopup side="top">
-              {props.sharedDisplay
-                ? `${displayTitle} · Next turn · Shared Backend settings`
-                : triggerLabel}
-            </TooltipPopup>
+            <TooltipPopup side="top">{triggerLabel}</TooltipPopup>
           </Tooltip>
         )}
       </span>
-      {props.iconOnly ? null : (
+      {iconOnly ? null : (
         <span aria-hidden="true" className="flex items-center">
           <ComposerControlChevron />
         </span>
       )}
     </ComposerControl>
   );
+
+  if (shared) {
+    const identity = activeEntry?.snapshot?.auth.email ?? activeEntry?.snapshot?.auth.label;
+    return (
+      <Popover open={isMenuOpen} onOpenChange={setIsMenuOpen}>
+        <PopoverTrigger render={trigger} />
+        <PopoverPopup
+          side="top"
+          align="start"
+          sideOffset={8}
+          className="w-[min(19rem,calc(100vw-1.5rem))] rounded-2xl"
+          viewportClassName="p-2"
+        >
+          <SharedProviderMenu
+            shared={shared}
+            identity={identity}
+            canEdit={props.canEditSharedSettings !== false}
+            onClose={() => setIsMenuOpen(false)}
+            onSelect={handleInstanceModelChange}
+            onManageRestrictions={props.onManageModelRestrictions}
+            disabledReason={(instanceId, model) => {
+              const entry = props.instanceEntries.find((item) => item.instanceId === instanceId);
+              if (
+                !entry?.enabled ||
+                !entry.isAvailable ||
+                (props.lockedProvider && entry.driverKind !== props.lockedProvider) ||
+                (props.lockedContinuationGroupKey &&
+                  entry.continuationGroupKey !== props.lockedContinuationGroupKey)
+              ) {
+                return "Unavailable for this chat";
+              }
+              return props.getModelDisabledReason?.(instanceId, model) ?? null;
+            }}
+          />
+        </PopoverPopup>
+      </Popover>
+    );
+  }
 
   const content = (
     <ModelPickerContent

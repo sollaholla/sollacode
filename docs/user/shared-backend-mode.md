@@ -1,21 +1,27 @@
 # Shared Backend
 
-Turn on **Settings → General → Shared Backend** to choose how chats use each provider. On mobile, open **Shared Backend** in Settings and choose the environment. The settings apply to all devices connected to that environment.
+Turn on **Settings → General → Shared Backend** to apply one set of choices per provider to all new and existing chats. In the native mobile app, open **Shared Backend** in Settings and choose the environment. The settings apply to all devices connected to that environment.
 
 ## Choose an account, model and effort
 
-Each provider starts on **Use chat settings**. Select an **Account** under a provider to reveal its **Model** picker. If the model supports **Effort**, choose it there too. For example, you can route Codex chats to one account and leave Claude chats on their individual settings.
+Each provider starts with its main available account, its default model and **High** effort where supported. If there’s no main account or default model, Solla uses the first available one. You can change **Account**, **Model** and **Effort** directly in the provider’s section. Models without effort controls show **Not supported**.
 
-The composer shows **Shared** and the choice for the next turn, including in open chats. Running turns keep their settings. You can still answer questions, approve tools, steer the current turn or stop it. Model restrictions still apply.
+Tap the provider icon in a chat to see the provider, model and account for the next turn. You can switch providers here when the chat allows it. Change shared choices in Settings. For example, changing the Codex model affects all Codex chats and leaves Claude chats alone.
 
-Choose **Use chat settings** to clear one provider's choice. Turning off Shared Backend restores all chats' own settings and keeps your shared choices for later. Each chat retains its own history, permissions, tools and working directory.
+Running turns keep their settings. You can still answer questions, approve tools, steer the current turn or stop it. Model restrictions still apply.
+
+Reset a provider to use its defaults again. Turning off Shared Backend restores each chat’s own settings and keeps your shared choices for later. Each chat retains its own history, permissions, tools and working directory.
 
 ## Limit simultaneous turns
 
-- Choose a default from 1 to 32 simultaneous turns. The initial limit is 4 per instance.
-- Choose a different limit for a provider account, or select **Default** to follow the environment setting again.
+Open **Turn limits** to manage the number of turns each account can run at once.
+
+- Choose a default from 1 to 32 simultaneous turns. The initial limit is 4 per account.
+- Choose a different limit for an account, or select **Default** to follow the environment setting again.
 - Turn off **Shared Backend** to let waiting turns proceed and remove the limit. Your saved limits remain available.
 
-When all slots are busy, new turns wait in arrival order. Raising a limit lets more turns start immediately. Lowering it lets current work finish. The count beside a provider covers running turns in chats visible on this device. Other work on the environment can also occupy slots.
+When all slots are busy, new turns wait in arrival order. **Queued** means the message is still waiting. Once a provider confirms delivery, the chat can show **Received by Codex · Working** while the turn runs.
+
+Raising a limit lets more turns start immediately. Lowering it lets current work finish. The count beside an account covers running turns in chats visible on this device. Other work on the environment can also occupy slots.
 
 After upgrading, a chat that previously ran through a shared conversation may start a new provider session. Solla supplies a bounded history from that chat on its first turn. The transcript stays in the chat. Sharing capacity does not guarantee lower token usage.

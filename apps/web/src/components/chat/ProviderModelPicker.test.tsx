@@ -43,8 +43,16 @@ describe("ProviderModelPicker", () => {
           sharedDisplay={
             shared
               ? {
-                  label: "Shared · Opus 5 · High · Studio",
-                  selection: { instanceId, model: model.slug },
+                  title: "Claude",
+                  driver: provider.driver,
+                  model: "Opus 5",
+                  account: "Studio",
+                  alternatives: [],
+                  selection: {
+                    instanceId,
+                    model: model.slug,
+                    options: [{ id: "effort", value: "high" }],
+                  },
                 }
               : undefined
           }
@@ -54,7 +62,11 @@ describe("ProviderModelPicker", () => {
           onInstanceModelChange={() => undefined}
         />,
       );
-    expect(render(true)).toContain("Shared · Opus 5 · High · Studio");
+    const chip = render(true);
+    expect(chip).toContain('aria-label="Provider details, Claude"');
+    expect(chip).toContain('data-chat-composer-control-display="icon"');
+    expect(chip).not.toMatch(/Shared|Opus 5|Studio|High|effort/i);
+    expect(chip.match(/<svg/gu)).toHaveLength(1);
     expect(render(false)).not.toContain("Shared ·");
     expect(render(false)).toContain("Opus 5");
   });

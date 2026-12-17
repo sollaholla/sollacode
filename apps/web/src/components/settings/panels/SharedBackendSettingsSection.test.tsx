@@ -26,6 +26,8 @@ vi.mock("@effect/atom-react", () => ({
   useAtomValue: () => [
     {
       enabled: true,
+      installed: true,
+      auth: { status: "authenticated", email: "work@example.com" },
       driver: "codex",
       instanceId: "codex",
       displayName: "Studio (work@example.com)",
@@ -84,14 +86,23 @@ it("changes capacity without changing any chat assignment and redacts account la
     expect(fixture.update).toHaveBeenLastCalledWith({ chatMode: "shared-backend" });
     fixture.chatMode = "shared-backend";
     await act(async () => root.render(<GeneralChatModeRow />));
-    expect(fixture.subscribe).toHaveBeenLastCalledWith(true);
-    expect(container.textContent).toContain("Default provider limit");
-    expect(container.textContent).toContain("1 active in visible chats");
-    expect(container.textContent).toContain("Studio");
+    expect(fixture.subscribe).toHaveBeenLastCalledWith(false);
+    expect(container.textContent).toContain("Turn limits");
+    expect(container.textContent).not.toContain("Use chat settings");
+    expect(container.textContent).not.toContain("Default limit");
     expect(container.innerHTML).not.toContain("work@example.com");
-    expect(container.querySelector('[aria-label="Codex shared account"]')?.textContent).toContain(
-      "Use chat settings",
+    expect(container.querySelector('[aria-label="Codex shared account"]')).toBeTruthy();
+    expect(container.querySelector('[aria-label="Codex shared effort"]')?.textContent).toContain(
+      "High",
     );
+    const details = container.querySelector("details");
+    if (!details) throw new Error("Missing turn limits");
+    await act(async () => {
+      details.open = true;
+      details.dispatchEvent(new Event("toggle"));
+    });
+    expect(fixture.subscribe).toHaveBeenLastCalledWith(true);
+    expect(container.textContent).toContain("1 active");
     fixture.selections = { codex: { instanceId: "codex", model: "example" } };
     await act(async () => root.render(<GeneralChatModeRow />));
     expect(container.querySelector('[aria-label="Codex shared model"]')?.textContent).toContain(

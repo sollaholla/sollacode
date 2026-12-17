@@ -1,4 +1,3 @@
-import { sharedModelLabel } from "@t3tools/client-runtime/state/provider-capacity";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -489,14 +488,17 @@ export function NewTaskDraftScreen(props: {
         disabled={isIncomingShareTransferPending}
       />
       <ControlPillMenu
+        title={flow.sharedDisplay ? `${flow.sharedDisplay.title} · Shared mode` : "Model"}
         actions={modelMenuActions}
         onPressAction={({ nativeEvent }) => handleModelMenuAction(nativeEvent.event)}
       >
         <ComposerToolbarTrigger
-          accessibilityLabel="Model"
+          accessibilityLabel={flow.sharedDisplay?.title ?? "Model"}
           disabled={isIncomingShareTransferPending}
           iconNode={<ProviderIcon provider={flow.selectedModelOption?.providerDriver} size={16} />}
-          label={sharedModelLabel(flow.sharedDisplay, flow.selectedModelOption?.label ?? "Model")}
+          {...(flow.sharedDisplay
+            ? { showChevron: false }
+            : { label: flow.selectedModelOption?.label ?? "Model" })}
         />
       </ControlPillMenu>
       <ControlPillMenu

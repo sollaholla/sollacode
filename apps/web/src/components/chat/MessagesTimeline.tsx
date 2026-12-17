@@ -84,6 +84,7 @@ interface MessagesTimelineProps {
   /** Auto-resume gap: latest turn settled but the server will start a continuation turn. */
   pendingContinuation?: boolean;
   workingStatusLabel?: string | null;
+  receivedBy?: string | null;
   /**
    * The environment hosting this thread is offline or reconnecting, so its
    * state is last-known rather than live.
@@ -177,6 +178,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   isWorking: showActivity,
   pendingContinuation = false,
   workingStatusLabel = null,
+  receivedBy = null,
   environmentUnreachable = false,
   activeTurnInProgress,
   activeTurnStartedAt,
@@ -709,6 +711,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     () => ({
       isWorking,
       workingStatusLabel,
+      receivedBy,
       environmentUnreachable,
       isRevertingCheckpoint,
       activeTurnInProgress,
@@ -721,6 +724,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       isWorking,
       latestTurn?.turnId,
       workingStatusLabel,
+      receivedBy,
     ],
   );
 

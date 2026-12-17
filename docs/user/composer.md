@@ -13,7 +13,7 @@ attachments already in the composer.
 A quick tap still applies changes. Releasing a hold does not apply them, and moving your finger
 or starting a scroll cancels the hold.
 
-When the composer shows **Shared**, check [Shared Backend](./shared-backend-mode.md) in Settings. A shared account, model and effort take precedence for that provider's next turn. Choose **Use chat settings** there to return to the chat's saved choices.
+With [Shared Backend](./shared-backend-mode.md) enabled, tap the provider icon to check the model and account for the next turn. Set effort in Settings. Turn off Shared Backend to return to each chat’s saved choices.
 
 ## Suggested follow-ups
 

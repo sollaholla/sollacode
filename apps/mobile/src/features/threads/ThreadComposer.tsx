@@ -1,7 +1,4 @@
-import {
-  sharedModelLabel,
-  sharedProviderDisplay,
-} from "@t3tools/client-runtime/state/provider-capacity";
+import { sharedProviderDisplay } from "@t3tools/client-runtime/state/provider-capacity";
 import { useAtomValue } from "@effect/atom-react";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -229,7 +226,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
     selectedThread: props.selectedThread,
     serverConfig: props.serverConfig,
     policySettings,
-    sharedSelection: shared?.selection,
+    shared,
     policyThreads,
     onUpdateModelSelection: props.onUpdateModelSelection,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
@@ -428,10 +425,8 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
             canPromoteQueued={canPromoteQueued}
             canSend={canSend}
             configurationLabel={configurationLabel}
-            currentModelLabel={sharedModelLabel(
-              shared,
-              currentModelOption?.label ?? currentModelSelection.model,
-            )}
+            currentModelLabel={currentModelOption?.label ?? currentModelSelection.model}
+            sharedProvider={shared?.title}
             currentModelProviderDriver={currentModelOption?.providerDriver}
             isPromotingQueuedMessages={props.isPromotingQueuedMessages}
             modelMenuActions={modelMenuActions}

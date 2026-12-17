@@ -544,7 +544,8 @@ export function makeProviderTurnDispatch(
                 turn,
               } as const;
             },
-            (send, route) => route.adapter.withTurnAdmission?.(input, send) ?? send,
+            (send, route) =>
+              route.adapter.withTurnAdmission?.(input, send, sendOptions?.onCapacityWait) ?? send,
           );
           metricProvider = routed.adapter.provider;
           metricModel = input.modelSelection?.model;
