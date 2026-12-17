@@ -723,7 +723,7 @@ for (const kind of [
       const secondInput = fake.sendTurn.mock.calls[1]![0];
       assert.include(
         String(readSharedInput(secondInput.input!).protocol),
-        "Never spawn subagents, delegate or open more chats.",
+        "never spawn subagents, delegate, or open chats",
       );
       assert.equal(secondInput.liveSteerTarget?.activeTurnId, "turn-" + host());
       assert.deepInclude(readSharedInput(secondInput.input!), {
@@ -773,7 +773,7 @@ it.effect("keeps the independent review role on shared Vibe requests and follow-
     for (const frame of frames.slice(0, 2)) {
       assert.include(
         String(frame.protocol),
-        "Act as the independent Vibe reviewer even if you implemented",
+        "Act as the independent Vibe reviewer even if you built",
       );
     }
     assert.notInclude(String(frames[2]!.protocol), "independent Vibe reviewer");
@@ -825,7 +825,7 @@ it.effect("keeps a missing final visible when the same submission update repeats
       readReminder(reminder).pending.map((row) => row.chatId),
       [a],
     );
-    assert.include(reminder, "Never repeat a recorded action");
+    assert.include(reminder, "never repeat a recorded action");
     assert.include(reminder, "AGENT_STOP");
     delta(reply(a, first.turnId, "final", "Recorded"));
     assert.equal((yield* next("turn.completed")).threadId, a);
@@ -2236,7 +2236,7 @@ mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
           yield* provider.sendTurn({ threadId, input: "turn after system prompt change" });
           const agyUpdatedTurn = mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
           assert.include(agyUpdatedTurn, "<solla_initialization>");
-          assert.include(agyUpdatedTurn, "standing system instructions have been updated");
+          assert.include(agyUpdatedTurn, "standing instructions updated");
           assert.include(agyUpdatedTurn, "AGENTS.md");
           assert.include(agyUpdatedTurn, SOLLA_MCP_SERVER_INSTRUCTIONS);
 

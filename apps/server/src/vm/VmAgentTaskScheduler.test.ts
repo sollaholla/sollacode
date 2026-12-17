@@ -124,7 +124,7 @@ it("hands ephemeral delegated workers the strongly-preferred T3 browser-control 
   // stays inside preview, and only a genuinely impossible-in-preview task may
   // fall back to other surfaces.
   assert.include(prompt, "default and strongly preferred browser-control surface");
-  assert.include(prompt, "Authentication, login, or a browser-profile mismatch");
+  assert.include(prompt, "Handle Authentication, login, or browser-profile mismatches");
   assert.include(prompt, "GENUINELY impossible in the preview browser");
 });
 

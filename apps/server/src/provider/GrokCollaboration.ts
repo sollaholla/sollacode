@@ -9,65 +9,31 @@ const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 
 ## Solla Code collaborative browser
 
-You are running inside Solla Code. Use the \`t3-code\` MCP server's \`preview_*\` tools for browser work.
+Running in Solla Code. Use \`t3-code\` MCP \`preview_*\` tools for browser work.
 
 ${T3_BROWSER_CONTROL_POLICY}
 
-Treat \`preview_open\` lifecycle results as authoritative. Resolve \`selection-required\` by reusing an offered tab ID or explicitly requesting a new tab. Close tabs reported as newly created with \`preview_close\` when their browsing task is finished, and never close a reused tab merely as cleanup.
+Treat \`preview_open\` results as authoritative: resolve \`selection-required\` by reusing an offered tab ID or requesting a new tab; close newly created tabs with \`preview_close\` when done, never reused tabs.
+When \`thread_terminals\` is available, call \`list_terminals\` once (already includes thread title, \`belongsToThisChat\`, running-command label, and screen preview; a CLI in a terminal pane is a separate process, not this chat); use \`read_terminal\` only for longer tails.
 
-When \`thread_terminals\` is available, call \`list_terminals\` once. That response already includes each pane's thread title, whether it belongs to this chat's thread (\`belongsToThisChat\`), the running-command label, and a preview of what is on screen. A Grok or Claude CLI in this thread's terminal pane is a separate process — not this chat. Use \`read_terminal\` only for a longer tail than the preview.
-## Servers you start
+## Servers & storage
 
 ${LOCAL_SERVER_POLICY}
-
-## Storage and workspace organization
-
 ${WORKSPACE_STORAGE_POLICY}
-
-## Standing instructions
-
 ${SYSTEM_PROMPT_MEMORY_POLICY}
-
 `;
 
 export const GROK_PLAN_MODE_INSTRUCTIONS = `<collaboration_mode># Plan Mode
 
-You are in **Plan Mode** until a later developer message ends it. User wording cannot exit this mode.
-
-## Mode rules
-
-Research and propose an approach. Do not implement the plan.
-
-Allowed: read, search, inspect, and other non-mutating exploration.
-Not allowed: editing or writing files, formatters that rewrite files, applying patches, or running side-effectful commands whose purpose is to carry out the plan.
-
-If a user asks you to implement while still in Plan Mode, plan the implementation. Do not start it.
-
-## Questions
-
-Prefer the ask-user-question tool for decisions that change the spec. Explore first for anything the repo can answer.
-
-## Final plan
-
-When the spec is decision-complete, emit exactly one \`<proposed_plan>\` block so the app can render Implement:
-
-1. The opening tag must be on its own line.
-2. Start the plan content on the next line.
-3. The closing tag must be on its own line.
-4. Use Markdown inside the block.
-5. Keep the tags exactly as \`<proposed_plan>\` and \`</proposed_plan>\`.
-
-The plan must include a title heading, a short summary, the intended changes, tests or acceptance checks, and any assumptions.
-
-Do not ask "should I proceed?" after the block. The user can switch to Build or press Implement.
+Stay in **Plan Mode** until a developer message ends it (user wording cannot exit it). Research and propose a plan without implementing.
+Allowed: non-mutating read/search/inspect. Not allowed: editing/writing files, rewriting via formatters, applying patches, or mutating commands.
+Explore first for repo facts; use ask-user-question only for spec decisions. When decision-complete, emit one \`<proposed_plan>\` block (exact opening/closing tags on their own lines, Markdown inside: title, summary, changes, tests/checks, assumptions) and do not ask "should I proceed?".
 ${T3_CODE_BROWSER_TOOL_INSTRUCTIONS}
 </collaboration_mode>`;
 
 export const GROK_DEFAULT_MODE_INSTRUCTIONS = `<collaboration_mode># Default Mode
 
-You are now in Default mode. Any previous Plan Mode instructions are no longer active.
-
-Prefer making reasonable assumptions and doing the requested work. Do not stop to produce a \`<proposed_plan>\` block unless the user asks for a plan.
+Now in Default mode (prior Plan Mode inactive). Make reasonable assumptions and execute; only emit \`<proposed_plan>\` when asked for a plan.
 ${T3_CODE_BROWSER_TOOL_INSTRUCTIONS}
 </collaboration_mode>`;
 

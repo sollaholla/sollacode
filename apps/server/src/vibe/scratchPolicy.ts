@@ -11,21 +11,21 @@
 export const VIBE_SCRATCH_DIR = ".solla-cache/";
 
 /** Builders: where scratch goes and what hand-in does with everything else. */
-export const VIBE_BUILDER_SCRATCH_RULE = `Scratch and temp files need no permission. Put them under \`${VIBE_SCRATCH_DIR}<task>/\` in your workspace, under \`$SOLLA_SCRATCH_DIR\` when exported (Solla retires it automatically with your worktree), or in a folder you create in the OS temp dir, and delete them when you are done. Vibe never commits \`${VIBE_SCRATCH_DIR}\`. Any other untracked file is committed at hand-in, and an untracked archive (.zip, .tar, .tgz and similar) outside \`${VIBE_SCRATCH_DIR}\` blocks hand-in.`;
+export const VIBE_BUILDER_SCRATCH_RULE = `Scratch/temp files need no permission: put them under \`${VIBE_SCRATCH_DIR}<task>/\`, under \`$SOLLA_SCRATCH_DIR\` when exported (Solla retires it with your worktree), or in an OS temp folder you create, and delete them when done. Vibe ignores \`${VIBE_SCRATCH_DIR}\`; other untracked files are committed at hand-in, and untracked archives (.zip/.tar/.tgz) outside \`${VIBE_SCRATCH_DIR}\` block hand-in.`;
 
 /**
  * Advisors and reviewers without their own review worktree: the checkout is
  * the Builder's, so scratch only goes to the OS temp dir.
  */
 export const VIBE_TEMP_SCRATCH_RULE =
-  "Read-only commands are fine. Scratch files for your checks need no permission: put them under `$SOLLA_SCRATCH_DIR` when exported or in a folder you create in the OS temp dir and delete it before you finish.";
+  "Read-only commands and OS temp scratch files (or `$SOLLA_SCRATCH_DIR` when exported) need no permission; delete your temp folder before finishing.";
 
 /**
  * Release agents: `.solla-cache/` is also safe, because the checkout
  * fingerprint that guards against release edits ignores it.
  */
-export const VIBE_RELEASE_SCRATCH_RULE = `Scratch files for your checks need no permission: put them under \`${VIBE_SCRATCH_DIR}\`, under \`$SOLLA_SCRATCH_DIR\` when exported, or in a folder you create in the OS temp dir, and delete them before you finish.`;
+export const VIBE_RELEASE_SCRATCH_RULE = `Scratch files need no permission: use \`${VIBE_SCRATCH_DIR}\`, \`$SOLLA_SCRATCH_DIR\` when exported, or an OS temp folder you create, and delete them before finishing.`;
 
 /** Every Vibe role that can ask the owner: ask only when truly blocked. */
 export const VIBE_ASK_ONLY_WHEN_BLOCKED =
-  "Use sensible defaults for minor choices and mention them. Ask the owner only when you are truly blocked on something only they can decide: accepting or pausing the item, a credential or sign-in, an external send, publish, push or purchase, live user data, or a scope choice the brief leaves open. Never ask before using scratch or temp files, or before running the project's own test, lint, typecheck or build commands in your workspace.";
+  "Use sensible defaults for minor choices and note them. Ask the owner only when blocked on an owner decision: accepting/pausing the item, credentials/sign-in, external send/publish/push/purchase, live user data, or an open brief scope choice. Never ask before using scratch/temp files or running project tests, lint, typecheck, or builds.";
