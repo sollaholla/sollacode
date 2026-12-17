@@ -260,6 +260,7 @@ export function ThreadComposerExpandedToolbar(props: {
   readonly onModelMenuAction: (event: string) => void;
   readonly currentModelProviderDriver: ComponentProps<typeof ProviderIcon>["provider"];
   readonly currentModelLabel: string;
+  readonly sharedProvider: string | undefined;
   readonly optionsMenuActions: MenuAction[];
   readonly onOptionsMenuAction: (event: string) => void;
   readonly configurationLabel: string;
@@ -301,16 +302,19 @@ export function ThreadComposerExpandedToolbar(props: {
             showChevron={false}
           />
           <ControlPillMenu
+            title={props.sharedProvider ? `${props.sharedProvider} · Shared mode` : "Model"}
             actions={[
-              { id: "model-restrictions", title: "Model restrictions…" },
               ...props.modelMenuActions,
+              { id: "model-restrictions", title: "Model restrictions…" },
             ]}
             onPressAction={({ nativeEvent }) => props.onModelMenuAction(nativeEvent.event)}
           >
             <ComposerToolbarTrigger
-              accessibilityLabel="Model"
+              accessibilityLabel={props.sharedProvider ?? "Model"}
               iconNode={<ProviderIcon provider={props.currentModelProviderDriver} size={16} />}
-              label={props.currentModelLabel}
+              {...(props.sharedProvider
+                ? { showChevron: false }
+                : { label: props.currentModelLabel })}
             />
           </ControlPillMenu>
           <ControlPillMenu

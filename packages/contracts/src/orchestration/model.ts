@@ -440,6 +440,14 @@ export const OrchestrationThreadPendingWork = Schema.Struct({
  * provider already runs as many automatic turns as it admits at once.
  */
 export const PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY = "provider-capacity";
+
+/** A native session can be ready while its message waits for an account slot. */
+export const PROVIDER_CAPACITY_ACTIVITY_KIND = "provider.capacity.changed";
+export const ProviderCapacityActivity = Schema.Struct({
+  messageId: MessageId,
+  limit: Schema.NullOr(Schema.Int),
+});
+
 export type OrchestrationThreadPendingWork = typeof OrchestrationThreadPendingWork.Type;
 
 /**

@@ -165,6 +165,7 @@ export interface ProviderAdapterShape<TError> {
   readonly withTurnAdmission?: <A extends { readonly turn: ProviderTurnStartResult }, E, R>(
     input: ProviderSendTurnInput,
     send: Effect.Effect<A, E, R>,
+    onCapacityWait?: (limit: number | null) => Effect.Effect<void>,
   ) => Effect.Effect<A, E | TError, R>;
 
   /**

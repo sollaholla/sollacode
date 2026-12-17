@@ -1630,6 +1630,88 @@ describe("ProviderCommandReactor", () => {
     };
   }
 
+  effectIt.effect(
+    "unconfigured Shared mode routes an existing chat to the provider default and publishes its queue wait",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread-1");
+        const saved = createModelSelection(ProviderInstanceId.make("codex"), "personal");
+        const receipts = yield* Queue.unbounded<void>();
+        const harness = yield* Effect.promise(() =>
+          createHarness({
+            threadModelSelection: saved,
+            serverSettings: { chatMode: "shared-backend" },
+            outgoingProviderOverrides: {
+              models: [
+                {
+                  slug: "provider-default",
+                  name: "Provider default",
+                  isDefault: true,
+                  isCustom: false,
+                  capabilities: {
+                    optionDescriptors: [
+                      {
+                        type: "select",
+                        id: "reasoningEffort",
+                        label: "Effort",
+                        options: [
+                          { id: "low", label: "Low" },
+                          { id: "high", label: "High" },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+            sendTurnEffect: (_, __, options) =>
+              Effect.gen(function* () {
+                if (!options?.onCapacityWait)
+                  return yield* Effect.die("Missing provider wait reporter");
+                yield* options.onCapacityWait(1);
+                yield* options.onCapacityWait(null);
+                yield* Queue.offer(receipts, undefined);
+                return { threadId, turnId: asTurnId("native") };
+              }),
+          }),
+        );
+        yield* harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make("shared"),
+          threadId,
+          modelSelection: saved,
+          message: {
+            messageId: asMessageId("shared-user"),
+            role: "user",
+            text: "Start",
+            attachments: [],
+          },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "approval-required",
+          createdAt: "2026-01-01T00:00:02.000Z",
+        });
+        yield* Queue.take(receipts);
+        yield* Effect.promise(harness.drain);
+        expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({
+          modelSelection: {
+            instanceId: saved.instanceId,
+            model: "provider-default",
+            options: [{ id: "reasoningEffort", value: "high" }],
+          },
+        });
+        const thread = (yield* Effect.promise(harness.readModel)).threads[0];
+        expect(thread?.modelSelection).toEqual(saved);
+        expect(
+          thread?.activities
+            .filter((entry) => entry.kind === "provider.capacity.changed")
+            .map((entry) => entry.payload),
+        ).toEqual([
+          { messageId: "shared-user", limit: 1 },
+          { messageId: "shared-user", limit: null },
+        ]);
+      }),
+  );
+
   for (const accountId of ["codex", "codex-work"]) {
     effectIt.effect(
       `shared settings route an existing chat through ${accountId} and restore the chat's selection`,

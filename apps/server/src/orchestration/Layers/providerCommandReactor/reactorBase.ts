@@ -1,3 +1,4 @@
+import { sharedProviderSelection } from "@t3tools/shared/serverSettings";
 import { VibeStore } from "../../../persistence/Services/VibeStore.ts";
 import { resolveThreadModelPolicies, modelPolicyError } from "../../modelAccessPolicy.ts";
 import {
@@ -7,6 +8,7 @@ import {
 import { isHeldMessageId } from "@t3tools/shared/heldMessages";
 import {
   CommandId,
+  PROVIDER_CAPACITY_ACTIVITY_KIND,
   EventId,
   MessageId,
   ModelSelection,
@@ -536,6 +538,38 @@ export const makeProviderCommandReactorBase = () =>
         });
     });
 
+    const resolveSharedSelection = Effect.fn("resolveSharedSelection")(function* (
+      instanceId: ModelSelection["instanceId"],
+    ) {
+      const settings = yield* serverSettingsService.getSettings;
+      if (settings.chatMode !== "shared-backend") return undefined;
+      return sharedProviderSelection(settings, instanceId, yield* providerRegistry.getProviders);
+    });
+
+    const reportCapacityWait = Effect.fn("reportCapacityWait")(
+      function* (threadId: ThreadId, messageId: MessageId, limit: number | null) {
+        const createdAt = yield* nowIso;
+        yield* orchestrationEngine.dispatch({
+          type: "thread.activity.append",
+          commandId: yield* serverCommandId("provider-capacity"),
+          threadId,
+          activity: {
+            id: yield* serverEventId(),
+            tone: "info",
+            kind: PROVIDER_CAPACITY_ACTIVITY_KIND,
+            summary: limit === null ? "Queue wait ended" : "Waiting for provider capacity",
+            payload: { messageId, limit },
+            turnId: null,
+            createdAt,
+          },
+          createdAt,
+        });
+      },
+      Effect.catch((error) =>
+        Effect.logWarning("Could not display provider queue status", { error }),
+      ),
+    );
+
     const sendTurnWithModelPolicy = Effect.fn("sendTurnWithModelPolicy")(function* (
       request: Parameters<typeof providerService.sendTurn>[0],
       options?: Parameters<typeof providerService.sendTurn>[1],
@@ -551,9 +585,19 @@ export const makeProviderCommandReactorBase = () =>
       );
       noteHeldMessageDispatched(request.messageId);
       let deliveredSollaToolUpdate: DeliveredSollaToolUpdate | undefined;
+      const messageId =
+        request.messageId &&
+        (recoveryDeliverySourceMessageId(request.threadId, String(request.messageId)) ??
+          request.messageId);
       return yield* providerService
         .sendTurn(request, {
           ...options,
+          ...(messageId
+            ? {
+                onCapacityWait: (limit: number | null) =>
+                  reportCapacityWait(request.threadId, messageId, limit),
+              }
+            : {}),
           onSollaToolUpdateDelivered: (update) => {
             deliveredSollaToolUpdate = update;
             options?.onSollaToolUpdateDelivered?.(update);
@@ -811,6 +855,7 @@ export const makeProviderCommandReactorBase = () =>
       resolveProject,
       resolveThread,
       checkModelPolicy,
+      resolveSharedSelection,
       sendTurnWithModelPolicy,
       heldMessageNeverSent,
       messageDeliveryRecorded,

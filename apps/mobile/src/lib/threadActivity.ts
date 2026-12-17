@@ -1,3 +1,6 @@
+import { providerMessageProgress } from "@t3tools/client-runtime/state/queued-turn-promotion";
+import { formatAssignmentProviderName } from "@t3tools/client-runtime/state/thread-provider-assignments";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import { resolveSettingsUpdates } from "@t3tools/client-runtime/state/settings-updates";
 import {
   buildPendingUserInputAnswers,
@@ -246,7 +249,10 @@ export function deriveThreadFeedPresentation(
     isTurnFoldRow: isTurnFoldFeedEntry,
   });
 
-  if (activeWorkStartedAt !== null) {
+  const progress = feed.at(-1);
+  if (progress?.type === "working" && progress.label) {
+    result.push(progress);
+  } else if (activeWorkStartedAt !== null) {
     result.push({
       type: "working",
       id: "working-indicator-row",
@@ -298,5 +304,28 @@ export function buildThreadFeed(
     }
   }
 
-  return groupAdjacentActivities(rawEntries);
+  const feed = groupAdjacentActivities(rawEntries);
+  const activeId = thread.session?.status === "running" ? thread.session.activeTurnId : null;
+  if (!activeId && !thread.pendingWork) return feed;
+  const newest = loadedMessages.findLast(
+    (message) => message.role === "user" && !message.voiceTranscript,
+  );
+  const progress = providerMessageProgress(thread.activities, newest?.id, activeId);
+  if (newest && progress) {
+    const name = redactSensitiveTextInline(
+      formatAssignmentProviderName(
+        thread.session?.providerName ?? thread.modelSelection.instanceId,
+      ),
+    );
+    feed.push({
+      type: "working",
+      id: "working-indicator-row",
+      createdAt: newest.createdAt,
+      label:
+        progress === "waiting"
+          ? `Queued · ${name} is busy in another chat`
+          : `Received by ${name} · Working`,
+    });
+  }
+  return feed;
 }

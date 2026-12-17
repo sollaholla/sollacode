@@ -496,6 +496,7 @@ export interface ComposerFooterProps {
 }
 
 export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooterProps) {
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
   if (props.isComposerCollapsedMobile) {
     return null;
   }
@@ -572,7 +573,8 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
           <ProviderModelPicker
             environmentId={props.environmentId}
             compact={props.composerFooterLayoutMode !== "full"}
-            iconOnly={!props.sharedDisplay && props.composerFooterLayoutMode !== "full"}
+            iconOnly={props.composerFooterLayoutMode !== "full"}
+            canEditSharedSettings={primaryEnvironmentId === props.environmentId}
             sharedDisplay={props.sharedDisplay}
             activeInstanceId={props.selectedInstanceId}
             model={props.selectedModelForPickerWithCustomFallback}

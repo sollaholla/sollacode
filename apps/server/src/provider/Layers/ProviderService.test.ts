@@ -592,6 +592,7 @@ it.effect(
         });
       configure(1);
       const started: ThreadId[] = [];
+      const waits: Array<[ThreadId, number | null]> = [];
       const [a, b, c, d] = [
         asThreadId("worker-a"),
         asThreadId("worker-b"),
@@ -605,6 +606,10 @@ it.effect(
             started.push(threadId);
             return { turn: { threadId, turnId: asTurnId(`turn-${threadId}`) } };
           }),
+          (limit) =>
+            Effect.sync(() => {
+              waits.push([threadId, limit]);
+            }),
         );
       const fork = (id: ThreadId) => run(id).pipe(Effect.forkChild({ startImmediately: true }));
       yield* run(a);
@@ -612,6 +617,11 @@ it.effect(
       const third = yield* fork(c);
       const last = yield* fork(d);
       assert.deepEqual(started, [a]);
+      assert.deepEqual(waits, [
+        [b, 1],
+        [c, 1],
+        [d, 1],
+      ]);
       yield* adapter.interruptTurn(c);
       assert.equal(
         (yield* Effect.flip(Fiber.join(third)))._tag,
@@ -627,6 +637,14 @@ it.effect(
       yield* adapter.stopSession(b);
       yield* Fiber.join(last);
       assert.deepEqual(started, [a, b, d]);
+      assert.deepEqual(waits, [
+        [b, 1],
+        [c, 1],
+        [d, 1],
+        [c, null],
+        [b, null],
+        [d, null],
+      ]);
       const replaced = yield* fork(a);
       yield* adapter.startSession({ threadId: a, runtimeMode: "full-access" });
       assert.equal(

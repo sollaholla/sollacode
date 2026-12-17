@@ -189,6 +189,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       chatMode: DEFAULT_UNIFIED_SETTINGS.chatMode,
       sharedBackend: {
         maxActiveThreads: DEFAULT_UNIFIED_SETTINGS.sharedBackend.maxActiveThreads,
+        providerSelections: Object.fromEntries(
+          Object.keys(settings.sharedBackend.providerSelections ?? {}).map((id) => [id, null]),
+        ),
         instances: Object.fromEntries(
           Object.keys(settings.sharedBackend.instances).map((id) => [id, null]),
         ),
@@ -209,6 +212,7 @@ export function useSettingsRestore(onRestored?: () => void) {
     onRestored,
     setThemeChoice,
     settings.sharedBackend.instances,
+    settings.sharedBackend.providerSelections,
     updateSettings,
   ]);
 

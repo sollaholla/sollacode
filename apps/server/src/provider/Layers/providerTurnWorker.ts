@@ -116,7 +116,11 @@ export function makeProviderTurnWorker(adapter: Adapter, instanceId: ProviderIns
     }
   }
 
-  const withTurnAdmission: NonNullable<Adapter["withTurnAdmission"]> = (input, send) =>
+  const withTurnAdmission: NonNullable<Adapter["withTurnAdmission"]> = (
+    input,
+    send,
+    onCapacityWait,
+  ) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const { threadId } = input;
@@ -129,7 +133,14 @@ export function makeProviderTurnWorker(adapter: Adapter, instanceId: ProviderIns
         const { ready } = entry;
         const attempt = ready
           ? Effect.gen(function* () {
-              yield* Deferred.await(ready);
+              if (onCapacityWait) {
+                yield* onCapacityWait(limit).pipe(
+                  Effect.andThen(Deferred.await(ready)),
+                  Effect.ensuring(onCapacityWait(null)),
+                );
+              } else {
+                yield* Deferred.await(ready);
+              }
               if (active.get(threadId) !== entry) return yield* cancelled(threadId);
               delete entry.ready;
               return yield* send;

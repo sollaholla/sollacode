@@ -75,14 +75,22 @@ describe("provider capacity settings", () => {
     }
     expect(rows()).toHaveLength(1);
     expect(JSON.stringify(rows())).not.toContain("work@example.com");
-    expect(sharedProviderDisplay(settings, providers, primary)?.label).toBe("Shared");
+    for (const id of [primary, other]) {
+      expect(sharedProviderDisplay(settings, providers, id)?.selection).toEqual({
+        instanceId: primary,
+        model: "basic",
+      });
+    }
     change("Account", other);
-    expect(rows()[0]?.fields.map((field) => field.label)).toEqual(["Account", "Model"]);
+    expect(rows()[0]?.fields.map((field) => field.label)).toEqual(["Account", "Model", "Effort"]);
+    expect(rows()[0]?.fields.at(-1)?.selected).toBe("Not supported");
     change("Model", "plus");
     expect(rows()[0]?.fields.at(-1)?.selected).toBe("High");
     change("Effort", "low");
-    expect(sharedProviderDisplay(settings, providers, primary)).toEqual({
-      label: "Shared · Plus · Low · Account 2",
+    expect(sharedProviderDisplay(settings, providers, primary)).toMatchObject({
+      title: "Codex",
+      account: "Account 2",
+      model: "Plus",
       selection: {
         instanceId: other,
         model: "plus",
@@ -95,7 +103,10 @@ describe("provider capacity settings", () => {
     expect(sharedProviderRows(settings.sharedBackend, [])[0]?.fields[0]?.selected).toBe(
       "Unavailable",
     );
-    change("Account", ":chat");
+    const reset = rows()[0]?.reset;
+    if (!reset) throw new Error("Missing provider reset");
+    settings = applyServerSettingsPatch(settings, reset);
+    expect(sharedProviderDisplay(settings, providers, other)?.selection?.instanceId).toBe(primary);
     expect(settings.sharedBackend.providerSelections).toBeUndefined();
   });
   it("counts visible running turns only on the selected environment and exact provider instance", () => {

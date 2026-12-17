@@ -1,5 +1,6 @@
 import {
   type OrchestrationThreadActivity,
+  PROVIDER_CAPACITY_ACTIVITY_KIND,
   SHIP_IT_CTA_ACTIVITY_KIND,
   type TurnId,
 } from "@t3tools/contracts";
@@ -128,6 +129,7 @@ function isWorkLogActivity(activity: OrchestrationThreadActivity): boolean {
   if (activity.kind === "context-window.updated") return false;
   if (activity.kind === "token-optimizer.applied") return false;
   if (
+    activity.kind === PROVIDER_CAPACITY_ACTIVITY_KIND ||
     activity.kind === MESSAGE_DELIVERED_ACTIVITY_KIND ||
     activity.kind === QUEUED_MESSAGES_PROMOTED_ACTIVITY_KIND ||
     activity.kind === QUEUED_MESSAGE_STEERED_ACTIVITY_KIND ||

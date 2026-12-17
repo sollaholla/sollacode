@@ -1,3 +1,5 @@
+import type { SharedProviderDisplay } from "@t3tools/client-runtime/state/provider-capacity";
+import { sharedProviderMenu } from "./sharedProviderMenu";
 import type { MenuAction } from "@react-native-menu/menu";
 import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -29,7 +31,7 @@ export function useThreadComposerMenus(input: {
   readonly selectedThread: OrchestrationThreadShell;
   readonly serverConfig: T3ServerConfig | null;
   readonly policySettings: ServerSettings;
-  readonly sharedSelection: ModelSelection | undefined;
+  readonly shared: SharedProviderDisplay;
   readonly policyThreads: ReadonlyArray<EnvironmentThreadShell>;
   readonly onUpdateModelSelection: (modelSelection: ModelSelection) => void;
   readonly onUpdateRuntimeMode: (runtimeMode: RuntimeMode) => void;
@@ -43,12 +45,13 @@ export function useThreadComposerMenus(input: {
     onUpdateModelSelection,
     onUpdateRuntimeMode,
     policySettings,
-    sharedSelection,
+    shared,
     policyThreads,
     selectedThread,
     serverConfig,
   } = input;
 
+  const sharedSelection = shared?.selection;
   const currentModelSelection = sharedSelection ?? selectedThread.modelSelection;
   const currentRuntimeMode = selectedThread.runtimeMode;
   const currentInteractionMode = selectedThread.interactionMode ?? "default";
@@ -90,7 +93,7 @@ export function useThreadComposerMenus(input: {
         option.selection.instanceId === currentModelSelection.instanceId &&
         option.selection.model === currentModelSelection.model,
     ) ?? null;
-  const sharedDriver = sharedSelection ? currentModelOption?.providerDriver : undefined;
+  const sharedDriver = shared?.driver;
   const providerOptionDescriptors = useMemo(
     () =>
       resolveProviderOptionDescriptors({
@@ -105,28 +108,30 @@ export function useThreadComposerMenus(input: {
   );
   const modelMenuActions = useMemo<MenuAction[]>(
     () =>
-      providerGroups.map((group) => ({
-        id: `provider:${group.providerKey}`,
-        title: group.providerLabel,
-        subtitle: group.models.find(
-          (model) =>
-            model.selection.instanceId === currentModelSelection.instanceId &&
-            model.selection.model === currentModelSelection.model,
-        )?.label,
-        subactions: group.models.map((option) => ({
-          id: `model:${option.key}`,
-          title: option.label,
-          attributes: {
-            disabled: !isModelAllowed(option.selection) || option.providerDriver === sharedDriver,
-          },
-          state:
-            option.selection.instanceId === currentModelSelection.instanceId &&
-            option.selection.model === currentModelSelection.model
-              ? ("on" as const)
-              : undefined,
-        })),
-      })),
-    [providerGroups, currentModelSelection, isModelAllowed, sharedDriver],
+      shared
+        ? sharedProviderMenu(shared, isModelAllowed)
+        : providerGroups.map((group) => ({
+            id: `provider:${group.providerKey}`,
+            title: group.providerLabel,
+            subtitle: group.models.find(
+              (model) =>
+                model.selection.instanceId === currentModelSelection.instanceId &&
+                model.selection.model === currentModelSelection.model,
+            )?.label,
+            subactions: group.models.map((option) => ({
+              id: `model:${option.key}`,
+              title: option.label,
+              attributes: {
+                disabled: !isModelAllowed(option.selection),
+              },
+              state:
+                option.selection.instanceId === currentModelSelection.instanceId &&
+                option.selection.model === currentModelSelection.model
+                  ? ("on" as const)
+                  : undefined,
+            })),
+          })),
+    [providerGroups, currentModelSelection, isModelAllowed, shared],
   );
 
   // ── Options menu ─────────────────────────────────────────
