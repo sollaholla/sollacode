@@ -68,6 +68,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       statusOnly?: boolean;
       lastUpdate?: string;
       continuations?: number;
+      repair?: "batch" | "queued" | "deferred" | "focused" | "answered";
       progressed?: boolean;
       resumed?: boolean;
       answeredCheck?: boolean;
@@ -334,6 +335,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       // Repeated progress must not hide a missing final or keep extending the silence timer.
       // A follow-up replaces this report, and a final with the same text always gets through.
       const info = reports.get(threadId);
+      if (info?.repair === "batch") info.repair = "answered";
       if (info && frame.type === "working") info.resumed = true;
       if (info && frame.type === "update" && frame.text) {
         if (info.lastUpdate === frame.text) continue;
@@ -366,40 +368,54 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     }
     if (event.type !== "turn.completed" && event.type !== "turn.aborted") return;
     const completed = event.type === "turn.completed" && event.payload.state === "completed";
-    if (completed) {
-      // A native turn can end on a tool boundary. Give each request its own
-      // repair attempt. AGY can resume work and stop at another wait without
-      // emitting text. Allow that transition once, then require fresh progress.
-      // Bound this even for providers that paraphrase the same update forever.
-      for (const [id] of pending) {
+    if (completed && pending.size) {
+      // An empty reply to a batch says nothing about which request the provider
+      // worked on. Give each omitted request one turn of its own before failing
+      // it. A focused turn spends only that request's budget, even if it closes
+      // or is cancelled before the native turn ends.
+      let first: [ThreadId, TurnId] | undefined;
+      for (const [id, turnId] of pending) {
         const info = reports.get(id);
-        const count = info?.continuations ?? 0;
-        // A status check can land just before the native turn ends. AGY
-        // sometimes acknowledges it with only "working" after a real update.
-        const resumedAtBoundary =
-          count === 1 &&
-          info?.resumed &&
-          (info.state === "waiting" || (info.state === "working" && info.lastUpdate !== undefined));
-        if (
-          !info ||
-          count >= 4 ||
-          (count > 0 && !info.progressed && !resumedAtBoundary && !info.answeredCheck)
-        ) {
+        if (!info) {
           yield* finish(id, "failed", missingSharedReply);
           continue;
         }
-        info.continuations = count + 1;
+        const count = info.continuations ?? 0;
+        if (info.repair === "queued") {
+          first ??= [id, turnId];
+          continue;
+        }
+        if (info.repair === "deferred") continue;
+        const resumedAtBoundary =
+          count === 1 &&
+          info.resumed &&
+          (info.state === "waiting" || (info.state === "working" && info.lastUpdate !== undefined));
+        const stalled = count > 0 && !info.progressed && !resumedAtBoundary && !info.answeredCheck;
+        if (count >= 4 || (stalled && info.repair !== "batch")) {
+          yield* finish(id, "failed", missingSharedReply);
+          continue;
+        }
+        if (stalled) first ??= [id, turnId];
+        info.repair = stalled ? "queued" : "deferred";
+      }
+      const requested = first ? new Map([first]) : pending;
+      for (const id of requested.keys()) {
+        const info = reports.get(id)!;
+        info.repair = requested.size > 1 ? "batch" : "focused";
+        info.continuations = (info.continuations ?? 0) + 1;
         info.progressed = false;
         info.resumed = false;
         info.answeredCheck = false;
       }
-    }
-    if (pending.size && completed) {
+      if (requested.size === 0) {
+        clearTurn();
+        return;
+      }
       const recovery = yield* native
         .sendTurn({
           threadId: host.id,
           modelSelection: host.selection,
-          input: requestMissingReplies(pending),
+          input: requestMissingReplies(requested),
         })
         .pipe(Effect.result);
       if (recovery._tag === "Success") {
