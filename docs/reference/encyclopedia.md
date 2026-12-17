@@ -139,7 +139,7 @@ The backend agent runtime that actually performs work. Built-in drivers currentl
 
 #### Shared Backend
 
-An [environment setting](../user/shared-backend-mode.md) that limits simultaneous turns per provider instance and optionally selects one account, model and effort per provider. The [provider worker](../architecture/shared-backend.md) manages capacity. Each chat retains its own native session, saved settings, tools and history.
+An [environment setting](../user/shared-backend-mode.md) that limits simultaneous turns per provider instance and applies one account, model and effort per provider to new and existing chats. The [provider worker](../architecture/shared-backend.md) manages capacity. Each chat retains its own native session, saved settings, tools and history.
 
 #### Account usage
 

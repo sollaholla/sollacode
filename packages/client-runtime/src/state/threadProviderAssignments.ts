@@ -1,6 +1,6 @@
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import { isAgentBuilderThreadId, isAgentsProjectId } from "@t3tools/shared/vmAgents";
-import { isProviderAvailable } from "@t3tools/shared/providerDriver";
+import { assignableProvider } from "@t3tools/shared/providerDriver";
 import {
   isVibeThreadId,
   MessageId,
@@ -92,15 +92,7 @@ export function isBulkSwitchableThread(
   return isAssignableThread(thread, options);
 }
 
-export function assignableProvider(provider: ServerProvider): boolean {
-  return (
-    provider.enabled &&
-    provider.installed &&
-    isProviderAvailable(provider) &&
-    provider.auth.status !== "unauthenticated" &&
-    provider.models.length > 0
-  );
-}
+export { assignableProvider };
 
 export function assignProvider(
   selection: ModelSelection,

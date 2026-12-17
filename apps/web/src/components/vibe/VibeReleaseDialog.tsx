@@ -34,6 +34,7 @@ import {
   findSupersedingDeployedReleaseFromMap,
   hasUnacknowledgedDeployFailure,
   isActiveDeploy,
+  isVibeReleaseContentCompacted,
   hasVibeDeployConfig,
   resolveVibeItemWorkflowChats,
   resolveVibeReleaseItemChats,
@@ -1112,16 +1113,24 @@ export function VibeReleaseDialog({
   const liveFocused = recentReleases.find((release) => release.releaseId === historyReleaseId);
   const savedFocused =
     preview?.focusedRelease?.releaseId === historyReleaseId ? preview?.focusedRelease : undefined;
+  const liveFocusedCompacted = liveFocused ? isVibeReleaseContentCompacted(liveFocused) : false;
   const focused =
     liveFocused && savedFocused
       ? {
           ...savedFocused,
           ...liveFocused,
-          itemIds: liveFocused.itemIds.length > 0 ? liveFocused.itemIds : savedFocused.itemIds,
+          itemIds:
+            !liveFocusedCompacted && liveFocused.itemIds.length > 0
+              ? liveFocused.itemIds
+              : savedFocused.itemIds.length > 0
+                ? savedFocused.itemIds
+                : liveFocused.itemIds,
           itemTitles:
-            liveFocused.itemTitles.length > 0 ? liveFocused.itemTitles : savedFocused.itemTitles,
+            !liveFocusedCompacted && liveFocused.itemTitles.length > 0
+              ? liveFocused.itemTitles
+              : savedFocused.itemTitles,
           landedCommits:
-            liveFocused.landedCommits.length > 0
+            !liveFocusedCompacted && liveFocused.landedCommits.length > 0
               ? liveFocused.landedCommits
               : savedFocused.landedCommits,
           ...(liveFocused.deployStatus === savedFocused.deployStatus &&
@@ -1911,9 +1920,7 @@ export function VibeReleaseDialog({
         ? findNewerActiveDeployFromMap(entry, latestActiveMap, legacyFallbackScope) !== null
         : false);
     const isStrippedSummary =
-      entry.itemIds.length === 0 &&
-      entry.itemTitles.length === 0 &&
-      entry.landedCommits.length === 0 &&
+      isVibeReleaseContentCompacted(entry) &&
       entry.deployStatus === "failed" &&
       entry.deployError === null &&
       entry.deploySummary === null;
@@ -2439,8 +2446,8 @@ export function VibeReleaseDialog({
                         </label>
                         <p className="text-[11px] leading-relaxed text-muted-foreground">
                           {queuePolicy === "newest"
-                            ? "Pin the Git commit at dispatch. If deployment fails, older queued releases for this target need approval."
-                            : "If a newer deploy fails, older queued releases can still run."}
+                            ? "Only the newest release waits in line. Pins the Git commit at dispatch; if a deploy fails, uncovered older releases need approval."
+                            : "Only the newest release waits in line. A newer queued release retires older queued ones; earlier releases stay deployable until a newer deploy succeeds."}
                         </p>
                       </div>
                       {queuePolicy === "newest" ? (

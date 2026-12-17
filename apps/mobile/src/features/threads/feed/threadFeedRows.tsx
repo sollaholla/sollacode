@@ -183,7 +183,7 @@ export const WorkingTimelineRow = memo(function WorkingTimelineRow(props: {
         <View className="h-1 w-1 rounded-full bg-neutral-400/80 dark:bg-neutral-500/80" />
         <View className="h-1 w-1 rounded-full bg-neutral-400/60 dark:bg-neutral-500/60" />
       </View>
-      <Text className="font-t3-medium text-xs tabular-nums text-neutral-600 dark:text-neutral-400">
+      <Text className="shrink font-t3-medium text-xs tabular-nums text-neutral-600 dark:text-neutral-400">
         {props.label === null ? `Working for ${durationLabel}` : `${props.label}…`}
       </Text>
     </View>

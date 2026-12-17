@@ -10,11 +10,15 @@ import {
   type ServerSettingsPatch,
   type SharedBackendSettings,
 } from "@t3tools/contracts";
-import { sharedProviderSelection } from "@t3tools/shared/serverSettings";
+import {
+  defaultSharedProviderSelection,
+  sharedProviderSelection,
+} from "@t3tools/shared/serverSettings";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
-import { selectModelWithHighEffort } from "./modelSelection.ts";
+import { providerDriverPreferenceRank, selectModelWithHighEffort } from "./modelSelection.ts";
 import {
   assignEffort,
+  assignableProvider,
   assignProvider,
   effortForSelection,
   formatAssignmentAccountName,
@@ -85,144 +89,166 @@ function selectedEffort(selection: ModelSelection, provider: ServerProvider | un
   return option ? { option, options: descriptor.options } : undefined;
 }
 
-interface SelectionField {
-  label: string;
-  value: string;
-  items: ReadonlyArray<{ id: string; label: string }>;
-  select: (value: string) => ModelSelection | null | undefined;
+interface Choice {
+  readonly id: string;
+  readonly label: string;
 }
 
-/** Web and mobile use the same account groups and the selected model's actual options. */
+function providerRow(
+  driver: ProviderDriverKind,
+  providers: readonly ServerProvider[],
+  saved: ModelSelection | undefined,
+) {
+  const accounts = providers.filter(
+    (provider) => provider.driver === driver && assignableProvider(provider),
+  );
+  const selection = saved ?? defaultSharedProviderSelection(driver, accounts);
+  const account = accounts.find((entry) => entry.instanceId === selection?.instanceId);
+  const model = account?.models.find((entry) => entry.slug === selection?.model);
+  const effort = selection && selectedEffort(selection, account);
+  const title = formatAssignmentProviderName(driver);
+  const patch = (choice: ModelSelection | null): ServerSettingsPatch => ({
+    sharedBackend: { providerSelections: { [driver]: choice } },
+  });
+
+  function field(
+    label: "Account" | "Model" | "Effort",
+    value: string | undefined,
+    items: readonly Choice[],
+    select: (id: string) => ModelSelection | undefined,
+    fallback = "Unavailable",
+  ) {
+    const selected = items.find((item) => item.id === value)?.label ?? fallback;
+    return {
+      label,
+      value,
+      items,
+      selected,
+      patch: (id: string) => {
+        if (id === value || !items.some((item) => item.id === id)) return undefined;
+        const next = select(id);
+        return next && next !== selection ? patch(next) : undefined;
+      },
+    };
+  }
+
+  const accountField = field(
+    "Account",
+    selection?.instanceId,
+    accounts.map((entry) => ({
+      id: entry.instanceId,
+      label: redactSensitiveTextInline(formatAssignmentAccountName(entry, accounts)),
+    })),
+    (id) => {
+      const target = accounts.find((entry) => entry.instanceId === id);
+      if (!target) return undefined;
+      return selection
+        ? assignProvider(selection, target)
+        : defaultSharedProviderSelection(driver, [target]);
+    },
+  );
+  const modelField = field(
+    "Model",
+    selection?.model,
+    (account?.models ?? []).map((entry) => ({
+      id: entry.slug,
+      label: redactSensitiveTextInline(entry.name),
+    })),
+    (id) => {
+      const next = account?.models.find((entry) => entry.slug === id);
+      if (!next || !account) return undefined;
+      return selectModelWithHighEffort(
+        selection,
+        { instanceId: account.instanceId, model: next.slug },
+        next.capabilities,
+      );
+    },
+  );
+  const effortField = field(
+    "Effort",
+    effort?.option.id,
+    (effort?.options ?? []).map(({ id, label }) => ({
+      id,
+      label: redactSensitiveTextInline(label),
+    })),
+    (id) => selection && assignEffort(selection, account, id),
+    model ? "Not supported" : "Unavailable",
+  );
+
+  return {
+    driver,
+    title,
+    selection,
+    fields: [accountField, modelField, effortField],
+
+    reset: saved ? patch(null) : undefined,
+  };
+}
+
+export type SharedProviderRow = ReturnType<typeof providerRow>;
+
+/** The settings editor and the composer use identical choices, including before the first edit. */
 export function sharedProviderRows(
   settings: SharedBackendSettings,
   providers: readonly ServerProvider[],
 ) {
-  const groups = new Map<ProviderDriverKind, ServerProvider[]>();
-  for (const provider of providers) {
-    if (!provider.enabled || !provider.models.length) continue;
-    const group = groups.get(provider.driver) ?? [];
-    group.push(provider);
-    groups.set(provider.driver, group);
-  }
-  // A removed or disabled account must still be resettable.
+  const drivers = new Set(providers.filter(assignableProvider).map((entry) => entry.driver));
   for (const driver of Object.keys(settings.providerSelections ?? {})) {
-    const key = ProviderDriverKind.make(driver);
-    if (!groups.has(key)) groups.set(key, []);
+    drivers.add(ProviderDriverKind.make(driver));
   }
-  return [...groups].map(([driver, accounts]) => {
-    const saved = settings.providerSelections?.[driver];
-    const account = accounts.find((entry) => entry.instanceId === saved?.instanceId);
-    const fields: SelectionField[] = [
-      {
-        label: "Account",
-        value: saved?.instanceId ?? ":chat",
-        items: [
-          { id: ":chat", label: "Use chat settings" },
-          ...accounts.map((entry) => ({
-            id: entry.instanceId,
-            label: redactSensitiveTextInline(formatAssignmentAccountName(entry, accounts)),
-          })),
-        ],
-        select: (value) => {
-          if (value === ":chat") return null;
-          const target = accounts.find((entry) => entry.instanceId === value);
-          if (!target) return undefined;
-          if (saved) return assignProvider(saved, target);
-          const model = target.models.find((entry) => entry.isDefault) ?? target.models[0];
-          return (
-            model &&
-            selectModelWithHighEffort(
-              null,
-              { instanceId: target.instanceId, model: model.slug },
-              model.capabilities,
-            )
-          );
-        },
-      },
-    ];
-    if (saved && account) {
-      fields.push({
-        label: "Model",
-        value: saved.model,
-        items: account.models.map((model) => ({
-          id: model.slug,
-          label: redactSensitiveTextInline(model.name),
-        })),
-        select: (value) => {
-          const model = account.models.find((entry) => entry.slug === value);
-          return (
-            model &&
-            selectModelWithHighEffort(
-              saved,
-              { instanceId: account.instanceId, model: model.slug },
-              model.capabilities,
-            )
-          );
-        },
-      });
-      const effort = selectedEffort(saved, account);
-      if (effort)
-        fields.push({
-          label: "Effort",
-          value: effort.option.id,
-          items: effort.options.map(({ id, label }) => ({
-            id,
-            label: redactSensitiveTextInline(label),
-          })),
-          select: (value) => assignEffort(saved, account, value),
-        });
-    }
-    return {
-      driver,
-      title: formatAssignmentProviderName(driver),
-      fields: fields.map(({ label, value, items, select }) => ({
-        label,
-        value,
-        items,
-        selected: items.find((item) => item.id === value)?.label ?? "Unavailable",
-        patch: (id: string): ServerSettingsPatch | undefined => {
-          const selection = select(id);
-          if (selection === undefined || selection === saved) return undefined;
-          return { sharedBackend: { providerSelections: { [driver]: selection } } };
-        },
-      })),
-    };
-  });
+  return [...drivers]
+    .sort((a, b) => providerDriverPreferenceRank(a) - providerDriverPreferenceRank(b))
+    .map((driver) => providerRow(driver, providers, settings.providerSelections?.[driver]));
 }
 
-/** Display the next turn's route without writing it into a chat draft. */
 export function sharedProviderDisplay(
   settings: Pick<ServerSettings, "chatMode" | "sharedBackend" | "providerInstances">,
   providers: readonly ServerProvider[],
   instanceId: ProviderInstanceId,
 ) {
   if (settings.chatMode !== "shared-backend") return undefined;
-  const selection = sharedProviderSelection(settings, instanceId);
-  if (!selection) return { label: "Shared", selection };
-  const provider = providers.find((entry) => entry.instanceId === selection.instanceId);
-  const model = provider?.models.find((entry) => entry.slug === selection.model);
-  const effort = selectedEffort(selection, provider);
+  const selection = sharedProviderSelection(settings, instanceId, providers);
+  if (!selection) return undefined;
+  const target = providers.find((entry) => entry.instanceId === selection.instanceId);
+  const driver =
+    target?.driver ??
+    settings.providerInstances[selection.instanceId]?.driver ??
+    ProviderDriverKind.make(selection.instanceId);
   const accounts = providers.filter(
-    (entry) => entry.enabled && entry.driver === provider?.driver && entry.models.length,
+    (entry) => entry.driver === driver && assignableProvider(entry),
   );
-  const label = [
-    "Shared",
-    model?.name ?? selection.model,
-    effort?.option.label,
-    provider && accounts.includes(provider)
-      ? accounts.length > 1
-        ? formatAssignmentAccountName(provider, accounts)
-        : undefined
-      : "Unavailable",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  return { selection, label: redactSensitiveTextInline(label) };
+  const alternatives = [];
+  const seen = new Set([driver]);
+  for (const provider of providers) {
+    if (seen.has(provider.driver) || !assignableProvider(provider)) continue;
+    seen.add(provider.driver);
+    const choice = sharedProviderSelection(settings, provider.instanceId, providers);
+    if (
+      !choice ||
+      !providers.some(
+        (entry) => entry.instanceId === choice.instanceId && assignableProvider(entry),
+      )
+    )
+      continue;
+    alternatives.push({
+      driver: provider.driver,
+      title: formatAssignmentProviderName(provider.driver),
+      selection: choice,
+    });
+  }
+  return {
+    driver,
+    title: formatAssignmentProviderName(driver),
+    selection,
+    account:
+      target && accounts.includes(target)
+        ? redactSensitiveTextInline(formatAssignmentAccountName(target, accounts))
+        : "Unavailable",
+    model: redactSensitiveTextInline(
+      target?.models.find((m) => m.slug === selection.model)?.name ?? selection.model,
+    ),
+    alternatives,
+  };
 }
 
 export type SharedProviderDisplay = ReturnType<typeof sharedProviderDisplay>;
-
-export function sharedModelLabel(display: SharedProviderDisplay, chatModel: string) {
-  if (!display) return chatModel;
-  return display.selection ? display.label : `${display.label} · ${chatModel}`;
-}

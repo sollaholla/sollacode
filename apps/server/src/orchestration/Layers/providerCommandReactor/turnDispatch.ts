@@ -21,7 +21,6 @@ import {
   latestIdleCompactionReading,
 } from "@t3tools/shared/idleCompaction";
 import { SETTINGS_UPDATE_MESSAGE_PREFIX } from "@t3tools/shared/settingsPrompt";
-import { sharedProviderSelection } from "@t3tools/shared/serverSettings";
 import { buildVoiceTranscriptTurnInput } from "../../voiceTranscriptContext.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -109,6 +108,7 @@ export function makeTurnDispatch(
     vcsStatusBroadcaster,
     textGeneration,
     serverSettingsService,
+    resolveSharedSelection,
     fileSystem,
     filePath,
     serverConfig,
@@ -220,7 +220,7 @@ export function makeTurnDispatch(
     const sessionSelection = providerSessionModelSelections.get(thread.id)?.selection;
     const shared =
       input.liveSteerTarget === undefined
-        ? sharedProviderSelection(yield* serverSettingsService.getSettings, assigned.instanceId)
+        ? yield* resolveSharedSelection(assigned.instanceId)
         : undefined;
     const modelSelection =
       shared ??

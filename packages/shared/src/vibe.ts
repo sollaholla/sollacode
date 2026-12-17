@@ -146,6 +146,32 @@ export function isActiveDeploy(entry: {
   return entry.deployStatus === "queued" || entry.deployStatus === "running";
 }
 
+/**
+ * Whether Vibe deploys a release on its own or offers it for deploy. Vibe versions every
+ * landing that changes the build, so a release of landed items without a version has
+ * nothing to deploy (or predates versioning, and the next versioned deploy carries it).
+ * A workspace deploy has no items and no version and is always the owner's own request.
+ */
+export function isVibeReleaseDeployable(entry: {
+  readonly releaseVersion: string | null;
+  readonly itemIds: { readonly length: number };
+}): boolean {
+  return (entry.releaseVersion?.trim() ?? "").length > 0 || entry.itemIds.length === 0;
+}
+
+/**
+ * Whether a release snapshot entry omits item titles and landed commits (as overflow
+ * entries past the recent-release detail window do). Compacted releases of items keep
+ * one `itemIds` entry so clients can distinguish them from workspace deploys, so callers
+ * must not treat `itemIds.length === 0` as the compacted-overflow sentinel.
+ */
+export function isVibeReleaseContentCompacted(entry: {
+  readonly itemTitles: { readonly length: number };
+  readonly landedCommits: { readonly length: number };
+}): boolean {
+  return entry.itemTitles.length === 0 && entry.landedCommits.length === 0;
+}
+
 export function hasUnacknowledgedDeployFailure(
   entry: Pick<
     VibeReleaseHistoryEntry,
@@ -517,7 +543,7 @@ export function formatVibeReleaseDeployLabel(
  * Resolves the latest shipped release awaiting manual deploy on a board in manual deploy mode,
  * along with how many undeployed shipped releases have landed in that scope.
  * Returns `null` when the board is not in manual mode, deploy is unconfigured, or no newer
- * undeployed shipped release with landed commits or a version is waiting.
+ * undeployed versioned shipped release is waiting.
  */
 export function resolveVibePendingManualDeploy(input: {
   readonly board:
@@ -578,10 +604,9 @@ export function resolveVibePendingManualDeploy(input: {
   for (const entry of input.recentReleases) {
     if (entry.status !== "shipped") continue;
     if (entry.deployConfigured === false) continue;
-    const hasLandedCodeOrVersion =
-      entry.landedCommits.length > 0 ||
-      (entry.releaseVersion !== null && entry.releaseVersion.trim().length > 0);
-    if (!hasLandedCodeOrVersion) continue;
+    // Only versioned releases wait for a manual deploy: a versionless release of items
+    // is not deployable, and a workspace deploy is never "pending".
+    if (!entry.releaseVersion?.trim()) continue;
     const key = vibeReleaseDeployScopeKey(entry, legacyFallbackScope);
     const list = shippedByScope.get(key);
     if (list) list.push(entry);

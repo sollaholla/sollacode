@@ -36,6 +36,8 @@ import {
   isVibeItemInShippedArchive,
   isVibeMergeBlockedByLocalChanges,
   isVibeReleaseRetestPause,
+  isVibeReleaseContentCompacted,
+  isVibeReleaseDeployable,
   isVibeReleaseOpen,
   isVibeReleaseSupersededByDeploy,
   isVibeReviewAcceptable,
@@ -775,6 +777,36 @@ describe("vibe deploy helpers", () => {
     expect(isVibeMergeBlockedByLocalChanges(null)).toBe(false);
   });
 
+  it("deploys only versioned item releases and workspace deploys by default", () => {
+    const item = [VibeItemId.make("item-1")];
+    expect(isVibeReleaseDeployable({ releaseVersion: "v0.1.2", itemIds: item })).toBe(true);
+    expect(isVibeReleaseDeployable({ releaseVersion: null, itemIds: item })).toBe(false);
+    expect(isVibeReleaseDeployable({ releaseVersion: "  ", itemIds: item })).toBe(false);
+    // Deploy workspace creates a release with no items and no version.
+    expect(isVibeReleaseDeployable({ releaseVersion: null, itemIds: [] })).toBe(true);
+  });
+
+  it("detects compacted overflow release entries even when one item id is retained", () => {
+    expect(
+      isVibeReleaseContentCompacted({
+        itemTitles: [],
+        landedCommits: [],
+      }),
+    ).toBe(true);
+    expect(
+      isVibeReleaseContentCompacted({
+        itemTitles: ["Shipped feature"],
+        landedCommits: [],
+      }),
+    ).toBe(false);
+    expect(
+      isVibeReleaseContentCompacted({
+        itemTitles: [],
+        landedCommits: ["abc1234"],
+      }),
+    ).toBe(false);
+  });
+
   it("formats short release deploy labels from version, commit SHA, or release id", () => {
     expect(
       formatVibeReleaseDeployLabel({
@@ -948,6 +980,31 @@ describe("vibe deploy helpers", () => {
     });
     expect(newerWhileOlderRunning?.latestRelease.releaseId).toBe("rel-3");
     expect(newerWhileOlderRunning?.pendingCount).toBe(1);
+
+    // A newer versionless release (no build changes, or recorded before versioning) is not
+    // deployable: it neither shows as pending nor hides the older versioned release.
+    const versionless = makeRelease({
+      releaseId: "rel-versionless",
+      releaseVersion: null,
+      releaseVersionSkip: "no-build-changes",
+      createdAt: "2026-12-10T13:00:00.000Z",
+      shippedAt: "2026-12-10T13:05:00.000Z",
+    });
+    const behindVersionless = resolveVibePendingManualDeploy({
+      board: manualBoard,
+      recentReleases: [
+        versionless,
+        makeRelease({
+          releaseId: "rel-legacy",
+          releaseVersion: null,
+          createdAt: "2026-12-10T12:30:00.000Z",
+          shippedAt: "2026-12-10T12:35:00.000Z",
+        }),
+        r3Pending,
+      ],
+    });
+    expect(behindVersionless?.latestRelease.releaseId).toBe("rel-3");
+    expect(behindVersionless?.pendingCount).toBe(1);
 
     // Skips empty shipped releases with neither commits nor version, and skips shipping/cancelled releases.
     expect(

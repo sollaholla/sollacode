@@ -4,7 +4,7 @@ A chat always owns its native provider session. The [instance registry](../../ap
 
 ## Provider choices
 
-`sharedBackend.providerSelections` maps a driver to an optional account, model and options. Each patch replaces one driver's whole selection. A null entry clears it. The [shared resolver](../../packages/shared/src/serverSettings.ts) checks that the assigned and target accounts belong to the same driver. Standard mode ignores the map.
+`sharedBackend.providerSelections` maps a driver to an optional account, model and options. Each patch replaces one driver's whole selection. A null entry clears it. The [shared resolver](../../packages/shared/src/serverSettings.ts) checks that the assigned and target accounts belong to the same driver. Without an explicit choice, clients and dispatch resolve the primary eligible instance or the first available instance, its default or first model and High effort when supported. Standard mode ignores the map.
 
 The composer previews the effective selection. [Turn dispatch](../../apps/server/src/orchestration/Layers/providerCommandReactor/turnDispatch.ts) resolves it again before model policy checks, session setup and handoff. The chat's saved assignment stays separate from the live session's selection so disabling sharing restores that assignment on the next turn. A steer targets the existing live turn.
 
@@ -14,6 +14,8 @@ The composer previews the effective selection. [Turn dispatch](../../apps/server
 2. [Turn dispatch](../../apps/server/src/provider/Layers/providerService/turnDispatch.ts) passes the send attempt to the adapter's optional admission hook. The worker queues a wakeup in arrival order when the instance is full. The caller retains the request and its cancellation scope. Binding checks, context recovery and delivery receipts stay on the ordinary send path, after the wait.
 3. The adapter returns its native turn ID. Questions, approvals, tool calls, deltas, costs and terminal events use the existing provider stream. Steering an active turn and answering a request need no new slot.
 4. A matching completion, abort, session exit or stop releases capacity. The worker handles a completion that arrives before the send returns and ignores late completions with a different turn ID. A cancelled wait or failed send also releases its place.
+
+A worker that has to wait reports a `provider.capacity.changed` activity with the originating message ID and current limit. Admission or cancellation clears the wait with a null limit. Only a matching `message.delivered` receipt for the active turn confirms receipt to the user. These transitions stay out of the work log.
 
 The registry subscribes to settings before reading the initial snapshot. Changes to capacity update existing workers without replacing their sessions. Standard mode admits turns without a ceiling. Switching to a lower limit lets running turns finish, including turns already running when sharing was enabled. Raising the limit wakes waiting callers in order. Removing an instance closes its worker and cancels its waiters.
 

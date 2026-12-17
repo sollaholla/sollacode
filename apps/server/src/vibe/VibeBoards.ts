@@ -182,6 +182,7 @@ import {
 import {
   buildLatestActiveDeployByScope,
   isActiveDeploy,
+  isVibeReleaseDeployable,
   buildLatestDeployedByScope,
   compareVibeReleaseOrder,
   findNewerActiveDeployFromMap,
@@ -541,7 +542,11 @@ export const formatHeldReleaseLabels = (
   return `${labels[0]} and ${labels.length - 1} more`;
 };
 
-/** Scheduler classification of a queued deploy; `by` is the label to persist when superseded. */
+/**
+ * Scheduler classification of a queued deploy. `superseded` retires it: `by` is the newer
+ * release's label to persist, or `null` to clear it without one (a newer deploy already
+ * succeeded under Every release, or the release has nothing to deploy).
+ */
 export type VibeQueuedDeployOrder =
   | { readonly kind: "ready" }
   | { readonly kind: "deferred" }
@@ -713,7 +718,8 @@ export interface VibeBoardsShape {
   /**
    * Settles `item`'s membership in its open releases. A landed member gives a
    * release without a version the next one in its scope, unless `changes` says
-   * the landing touched no build files: then the release records that skip.
+   * the landing touched no build files: then the release records that skip and
+   * is not deployed. A deploy repair is always versioned.
    * Unknown changes are versioned. Runs under the caller's lock and transaction,
    * so two landings never read the same latest version.
    */
@@ -891,10 +897,11 @@ export interface VibeBoardsShape {
     context: VibeProjectContext,
   ) => Effect.Effect<ReadonlyArray<VibeCarryCandidate>, VibeError>;
   /**
-   * Scheduler helper: classifies a queued/crash-recovered deploy as `superseded` (a newer
-   * release in the same workspace/branch already deployed, or, under "Newest only", a started
-   * or successful deploy there already contains its commits; `by` is the label to persist),
-   * `deferred` (a strictly newer release there is queued or running), or `ready`.
+   * Scheduler helper: classifies a queued/crash-recovered deploy as `superseded` (it has no
+   * version and nothing to deploy, a newer release in the same workspace/branch already
+   * deployed or is queued behind it, or, under "Newest only", a started deploy there already
+   * contains its commits; `by` is the label to persist), `deferred` (a strictly newer release
+   * there is running), or `ready`.
    */
   readonly queuedDeployOrder: (
     release: VibeReleaseRecord,
@@ -1241,7 +1248,15 @@ function activeDeploySummaries(
   releases: ReadonlyArray<VibeReleaseRecord>,
 ): VibeActiveDeploySummary[] {
   return releases.flatMap((release) =>
-    isActiveDeploy(release) ? [{ ...release, workspaceRoot: release.workspaceRoot ?? null }] : [],
+    isActiveDeploy(release)
+      ? [
+          {
+            ...release,
+            workspaceRoot: release.workspaceRoot ?? null,
+            deployable: isVibeReleaseDeployable(release),
+          },
+        ]
+      : [],
   );
 }
 
@@ -1250,7 +1265,9 @@ function compactOverflowRelease(release: VibeReleaseHistoryEntry, index: number)
     ? release
     : {
         ...release,
-        itemIds: [],
+        // Keep one item id so clients distinguish a release of items from a workspace
+        // deploy; clients detect compaction via `isVibeReleaseContentCompacted`.
+        itemIds: release.itemIds.slice(0, 1),
         itemTitles: [],
         landedCommits: [],
         deploySummary: null,
@@ -3595,7 +3612,12 @@ export const make = Effect.gen(function* () {
         [...releases, ...latestDeployed, ...activeDeploys],
       );
       const latestDeployedByScope = buildLatestDeployedByScope(latestDeployed, scope);
-      const latestActiveByScope = buildLatestActiveDeployByScope(activeDeploys, scope);
+      // A queued release with nothing to deploy is retired on the next drain; until then
+      // it must not hold back or retire a release that does deploy.
+      const inLine = activeDeploys.filter(
+        (entry) => entry.deployable || entry.deployStatus === "running",
+      );
+      const latestActiveByScope = buildLatestActiveDeployByScope(inLine, scope);
       const resolveWorkspaceRoot = (release: VibeReleaseRecord) =>
         release.workspaceRoot ?? original?.deployWorkspaceRoot ?? context.deployWorkspaceRoot;
       return {
@@ -3609,6 +3631,27 @@ export const make = Effect.gen(function* () {
           findSupersedingDeployedReleaseFromMap(release, latestDeployedByScope, scope),
         findNewerActive: (release: VibeReleaseRecord) =>
           findNewerActiveDeployFromMap(release, latestActiveByScope, scope),
+        /**
+         * The newest deployable release queued after `release` in its scope. It deploys
+         * later from the branch head, so it carries `release`: only one release per scope
+         * waits in line.
+         */
+        findNewerQueued: (release: VibeReleaseRecord) => {
+          const key = vibeReleaseDeployScopeKey(release, scope);
+          let newest: VibeActiveDeploySummary | null = null;
+          for (const entry of inLine) {
+            if (
+              entry.deployStatus === "queued" &&
+              entry.status === "shipped" &&
+              entry.releaseId !== release.releaseId &&
+              compareVibeReleaseOrder(release, entry) < 0 &&
+              vibeReleaseDeployScopeKey(entry, scope) === key &&
+              (newest === null || compareVibeReleaseOrder(entry, newest) > 0)
+            )
+              newest = entry;
+          }
+          return newest;
+        },
         /**
          * Strictly newer releases in the same scope whose deploy is running. A newer
          * successful deploy is already handled by `findSuperseding`.
@@ -3804,10 +3847,18 @@ export const make = Effect.gen(function* () {
     const newestOnly =
       release.deployExecution?.deployQueuePolicy === "newest" ||
       (yield* workspaceSettings(board, context, workspaceRoot)).deployQueuePolicy === "newest";
+    const queued = release.status === "shipped" && release.deployStatus === "queued";
+    // Releases queued before Vibe skipped versionless deploys leave the line unlabelled.
+    if (queued && !isVibeReleaseDeployable(release))
+      return { kind: "superseded", by: null } as const;
     const superseding = deployState.findSuperseding(release);
     if (superseding !== null)
       return { kind: "superseded", by: newestOnly ? releaseLabel(superseding) : null } as const;
-    if (newestOnly && release.status === "shipped" && release.deployStatus === "queued") {
+    if (queued) {
+      const newer = deployState.findNewerQueued(release);
+      if (newer !== null) return { kind: "superseded", by: releaseLabel(newer) } as const;
+    }
+    if (newestOnly && queued) {
       for (const carrierId of deployState.coveringCandidates(release)) {
         const carrier = Option.getOrNull(
           yield* store
@@ -6370,6 +6421,35 @@ export const make = Effect.gen(function* () {
       };
     });
 
+  /**
+   * Keeps one release per scope waiting in line: once `newest` is queued, every older queued
+   * release there is retired as superseded by it, since its deploy runs later from the branch
+   * head. Runs under the caller's lock; the scheduler drain repeats the check for rows written
+   * by older versions.
+   */
+  const retireQueuedBehind = (newest: VibeReleaseRecord, scope: VibeReleaseDeployScopeOptions) =>
+    Effect.gen(function* () {
+      const key = vibeReleaseDeployScopeKey(newest, scope);
+      const label = releaseLabel(newest);
+      for (const entry of yield* store.listProjectActiveDeploys(newest.projectId)) {
+        if (
+          entry.deployStatus === "queued" &&
+          entry.releaseId !== newest.releaseId &&
+          vibeReleaseDeployScopeKey(entry, scope) === key &&
+          (!entry.deployable || compareVibeReleaseOrder(entry, newest) < 0)
+        ) {
+          if (entry.deployable) {
+            yield* store.supersedeQueuedDeploy(entry.releaseId, label);
+          } else {
+            const latest = Option.getOrNull(yield* store.getRelease(entry.releaseId));
+            if (latest !== null && latest.deployStatus === "queued") {
+              yield* store.saveRelease(clearCancelledVibeDeploy(latest));
+            }
+          }
+        }
+      }
+    });
+
   const recordReleaseMember: VibeBoardsShape["recordReleaseMember"] = (
     item,
     outcome,
@@ -6394,8 +6474,11 @@ export const make = Effect.gen(function* () {
         (yield* store.listItems(item.projectId)).map((entry) => [entry.itemId, entry]),
       );
       // An explicit or Release Agent version always lands; otherwise only a
-      // landing that may change the build takes the next version.
-      const skipVersion = item.releaseVersion === null && changes === "non-build";
+      // landing that may change the build takes the next version. A deploy repair
+      // is always versioned: only a deploy proves its fix, and Vibe deploys only
+      // versioned releases.
+      const skipVersion =
+        item.releaseVersion === null && changes === "non-build" && item.deployRecovery == null;
       const needsVersion =
         outcome.status === "landed" &&
         !skipVersion &&
@@ -6448,13 +6531,6 @@ export const make = Effect.gen(function* () {
           : landedCommits.length > 0
             ? "shipped"
             : "cancelled";
-        const nextDeployStatus =
-          status === "shipped" && release.deployExecution && release.deployStatus === null
-            ? ("queued" as const)
-            : release.deployStatus;
-        if (nextDeployStatus === "queued" && release.deployStatus !== "queued") {
-          autoDeployQueued = true;
-        }
         let nextReleaseVersion: VibeReleaseRecord["releaseVersion"] = release.releaseVersion;
         let nextVersionSkip = release.releaseVersionSkip ?? null;
         if (nextReleaseVersion !== null) {
@@ -6505,7 +6581,21 @@ export const make = Effect.gen(function* () {
             });
           }
         }
-        yield* store.saveRelease({
+        // A release that ships without a version changed nothing to deploy: its automatic
+        // deploy is dropped rather than queued.
+        const deployable = isVibeReleaseDeployable({
+          releaseVersion: nextReleaseVersion,
+          itemIds: release.itemIds,
+        });
+        const nextDeployStatus =
+          status === "shipped" && release.deployExecution && release.deployStatus === null
+            ? deployable
+              ? ("queued" as const)
+              : null
+            : release.deployStatus;
+        const queuedNow = nextDeployStatus === "queued" && release.deployStatus !== "queued";
+        if (queuedNow) autoDeployQueued = true;
+        const savedRelease: VibeReleaseRecord = {
           ...release,
           memberOutcomes,
           landedCommits,
@@ -6513,6 +6603,9 @@ export const make = Effect.gen(function* () {
           releaseVersionSkip: nextVersionSkip,
           status,
           shippedAt: status === "shipped" ? now : null,
+          ...(status === "shipped" && !deployable && release.deployStatus === null
+            ? { deployExecution: null }
+            : {}),
           deployStatus: nextDeployStatus,
           deployNotBefore:
             nextDeployStatus === "queued" &&
@@ -6525,7 +6618,17 @@ export const make = Effect.gen(function* () {
                   ),
                 )
               : (release.deployNotBefore ?? null),
-        });
+        };
+        yield* store.saveRelease(savedRelease);
+        if (queuedNow) {
+          yield* retireQueuedBehind(
+            savedRelease,
+            legacyScope ?? {
+              fallbackWorkspaceRoot: release.workspaceRoot,
+              fallbackBranch: release.baseBranch,
+            },
+          );
+        }
       }
       if (outcome.status === "landed" && resolvedItemVersion !== item.releaseVersion) {
         yield* store.saveItem({
@@ -11382,6 +11485,7 @@ export const make = Effect.gen(function* () {
         let board: VibeStoredBoard;
         let release: VibeReleaseRecord;
         let workspaceRoot: string;
+        let queueScope: VibeReleaseDeployScopeOptions | undefined;
         if (Option.isSome(existing)) {
           release = existing.value;
           if (release.status !== "shipped") {
@@ -11397,6 +11501,12 @@ export const make = Effect.gen(function* () {
           if (release.deploySupersededBy) {
             return yield* new VibeInvalidRequestError({
               detail: `This release was superseded by ${release.deploySupersededBy}. Deploy the newest release instead.`,
+            });
+          }
+          if (!isVibeReleaseDeployable(release)) {
+            return yield* new VibeInvalidRequestError({
+              detail:
+                "This release has no version, so it has no build changes to deploy. Deploy a versioned release, or use Deploy workspace to deploy the current checkout.",
             });
           }
           const isSettlingQueuedDeploy =
@@ -11416,6 +11526,7 @@ export const make = Effect.gen(function* () {
           };
           const cachedContext = yield* requireProject(projectId, boardPathOptions);
           const deployState = yield* loadDeployScopeState(board, cachedContext, [release]);
+          queueScope = deployState.scope;
           const superseding = deployState.findSuperseding(release);
           if (superseding !== null) {
             const label = superseding.releaseVersion ?? superseding.releaseId.slice(0, 8);
@@ -11527,9 +11638,15 @@ export const make = Effect.gen(function* () {
           deployNudgedAt: null,
         };
         if (Option.isSome(existing)) {
-          return yield* store
+          const queued = yield* store
             .queueDeploy(next)
             .pipe(Effect.mapError(storeFailure("queueing release deploy")));
+          if (queueScope !== undefined) {
+            yield* retireQueuedBehind(queued, queueScope).pipe(
+              Effect.mapError(storeFailure("retiring older queued deploys")),
+            );
+          }
+          return queued;
         }
         yield* store
           .insertRelease(next)

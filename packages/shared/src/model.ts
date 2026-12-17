@@ -452,3 +452,32 @@ export function applyClaudePromptEffortPrefix(
   }
   return `Ultrathink:\n${trimmed}`;
 }
+
+/** Apply the selection default only when the user chooses a different model or instance. */
+export function selectModelWithHighEffort(
+  previous: ModelSelection | null | undefined,
+  next: ModelSelection,
+  capabilities: ModelCapabilities | null | undefined,
+): ModelSelection {
+  if (previous?.instanceId === next.instanceId && previous.model === next.model) {
+    return previous;
+  }
+  if (!capabilities) return next;
+
+  const descriptors = getProviderOptionDescriptors({
+    caps: capabilities,
+    selections: next.options,
+  }).map((descriptor) =>
+    descriptor.type === "select" &&
+    EFFORT_OPTION_DESCRIPTOR_IDS.includes(descriptor.id) &&
+    descriptor.options.some((option) => option.id === "high")
+      ? { ...descriptor, currentValue: "high" }
+      : descriptor,
+  );
+  const options = buildProviderOptionSelectionsFromDescriptors(descriptors);
+  return {
+    instanceId: next.instanceId,
+    model: next.model,
+    ...(options ? { options } : {}),
+  };
+}

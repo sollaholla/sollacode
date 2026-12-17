@@ -131,6 +131,7 @@ export interface TimelineRowSharedState {
 export interface TimelineRowActivityState {
   isWorking: boolean;
   workingStatusLabel: string | null;
+  receivedBy?: string | null;
   environmentUnreachable: boolean;
   isRevertingCheckpoint: boolean;
   activeTurnInProgress: boolean;

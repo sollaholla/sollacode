@@ -1,3 +1,5 @@
+import { sharedProviderSelection } from "@t3tools/shared/serverSettings";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import {
   type EnvironmentId,
   type ModelSelection,
@@ -186,13 +188,24 @@ export function useChatViewProviderStatusAndUsage(threadState: ChatViewThreadSta
   const selectedProviderInstanceId =
     providerStatuses.find((status) => status.instanceId === selectedProviderByThreadId)
       ?.instanceId ?? null;
+  const assignedId =
+    selectedProviderInstanceId ??
+    activeThread?.modelSelection.instanceId ??
+    activeProject?.defaultModelSelection?.instanceId;
+  const shared = useMemo(
+    () =>
+      assignedId ? sharedProviderSelection(settings, assignedId, providerStatuses) : undefined,
+    [assignedId, settings, providerStatuses],
+  );
   const activeProviderInstanceId =
+    shared?.instanceId ??
     selectedProviderInstanceId ??
     activeThread?.session?.providerInstanceId ??
     activeThread?.modelSelection.instanceId ??
     activeProject?.defaultModelSelection?.instanceId ??
     null;
   const providerUsageModelSelection = useMemo<ModelSelection | null>(() => {
+    if (shared) return shared;
     const instanceId =
       activeProviderInstanceId ??
       settings.textGenerationModelSelection?.instanceId ??
@@ -216,16 +229,17 @@ export function useChatViewProviderStatusAndUsage(threadState: ChatViewThreadSta
     activeProviderInstanceId,
     activeThread?.modelSelection,
     composerDraftModelState.modelSelectionByProvider,
+    shared,
     providerStatuses,
     selectedProvider,
     settings,
   ]);
 
-  const requestedProviderInstanceId = activeThread?.modelSelection.instanceId ?? null;
+  const requestedProviderInstanceId =
+    shared?.instanceId ?? activeThread?.modelSelection.instanceId ?? null;
+  const deliveryInstanceId = activeThread?.session?.providerInstanceId ?? activeProviderInstanceId;
   const deliveryProvider = useMemo(() => {
-    const provider = providerStatuses.find(
-      (status) => status.instanceId === activeProviderInstanceId,
-    );
+    const provider = providerStatuses.find((status) => status.instanceId === deliveryInstanceId);
     const driver = provider?.driver ?? selectedProvider;
     // While a provider switch is being applied the live session still belongs
     // to the old provider, so the thread's own selection — not the session —
@@ -234,17 +248,21 @@ export function useChatViewProviderStatusAndUsage(threadState: ChatViewThreadSta
       (status) => status.instanceId === requestedProviderInstanceId,
     );
     return {
-      name: provider?.displayName?.trim() || formatProviderDriverKindLabel(driver),
-      requestedName:
+      name: redactSensitiveTextInline(
+        provider?.displayName?.trim() || formatProviderDriverKindLabel(driver),
+      ),
+      requestedName: redactSensitiveTextInline(
         requested?.displayName?.trim() ||
-        formatProviderDriverKindLabel(requested?.driver ?? driver),
+          formatProviderDriverKindLabel(requested?.driver ?? driver),
+      ),
+      requestedInstanceId: requestedProviderInstanceId,
       receiptsExpected:
         driver === "codex" ||
         driver === "claudeAgent" ||
         driver === "grok" ||
         driver === "opencode",
     };
-  }, [activeProviderInstanceId, providerStatuses, requestedProviderInstanceId, selectedProvider]);
+  }, [deliveryInstanceId, providerStatuses, requestedProviderInstanceId, selectedProvider]);
 
   const gitCwd = activeProject
     ? projectScriptCwd({

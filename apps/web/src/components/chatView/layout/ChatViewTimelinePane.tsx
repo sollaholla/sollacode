@@ -1,3 +1,5 @@
+import { providerMessageProgress } from "@t3tools/client-runtime/state/queued-turn-promotion";
+import { useMemo } from "react";
 import { PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY } from "@t3tools/contracts";
 import { describeRunningBackgroundTasks } from "@t3tools/client-runtime/state/thread-activity";
 import { beginComposerImageDrag, endComposerImageDrag } from "~/lib/composerImageDrop";
@@ -145,6 +147,18 @@ export function ChatViewTimelinePane({
     newTerminalShortcutLabel,
     closeTerminalShortcutLabel,
   } = timelineState;
+  const activeTurnId =
+    activeThread.session?.status === "running" ? activeThread.session.activeTurnId : null;
+  const starting = !!serverPendingWork;
+  const progress = useMemo(
+    () =>
+      activeTurnId || starting
+        ? providerMessageProgress(activeThread.activities, newestUserMessageId, activeTurnId)
+        : null,
+    [activeThread.activities, newestUserMessageId, activeTurnId, starting],
+  );
+  const waitingForSlot = progress === "waiting";
+
   const {
     onTimelineFileDragEnter,
     onTimelineFileDragOver,
@@ -319,8 +333,9 @@ export function ChatViewTimelinePane({
           // While a turn runs here the message waits for that turn first, and
           // "Queued" says so.
           deliveryWaitingForCapacity={
-            !timelineIsWorking &&
-            serverPendingWork?.waitingFor === PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY
+            waitingForSlot ||
+            (!timelineIsWorking &&
+              serverPendingWork?.waitingFor === PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY)
           }
           unsentMessage={unsentMessage}
           sendingAgainMessageIds={sendingNowIdSet}
@@ -331,41 +346,46 @@ export function ChatViewTimelinePane({
           // turn being recovered — is not `running`, so the timeline stayed
           // silent while the composer showed a red stop: a state that
           // looked active but never said "Working" (reported 2026-09-01).
-          isWorking={timelineIsWorking || isThreadInterruptible || showsBackgroundWork}
+          isWorking={
+            waitingForSlot || timelineIsWorking || isThreadInterruptible || showsBackgroundWork
+          }
           pendingContinuation={visibleAgentAutoResumePending || visibleStartupAutoResumePending}
+          receivedBy={progress === "received" && timelineIsWorking ? deliveryProvider.name : null}
           workingStatusLabel={
-            // A steer held behind a running subagent stays plain "Working":
-            // the user doesn't need the plumbing (asked 2026-11-16).
-            compactionOperationStage === "compacting"
-              ? "Compacting context"
-              : compactionOperationStage === "continuing"
-                ? "Continuing conversation"
-                : visibleStartupAutoResumePending
-                  ? "Auto-resuming thread"
-                  : visibleAgentAutoResumePending
-                    ? "Agent auto-resuming"
-                    : showsBackgroundWork
-                      ? describeRunningBackgroundTasks(runningBackgroundTasks.length)
-                      : !timelineIsWorking && isThreadInterruptible
-                        ? // Reached only via the branch above: nothing is
-                          // streaming, but a queued send is being started
-                          // or an interrupted turn recovered. "Working for
-                          // X" would be wrong — no work is going out — so
-                          // say what it is.
-                          (describePendingTurnStart({
-                            pendingWork: serverPendingWork,
-                            latestTurnState: activeLatestTurn?.state ?? null,
-                            sessionProviderInstanceId:
-                              activeThread.session?.providerInstanceId ?? null,
-                            requestedProviderInstanceId: activeThread.modelSelection.instanceId,
-                            providerName: deliveryProvider.requestedName,
-                          }) ?? "Recovering the interrupted response")
-                        : // A turn that happens to have compacted earlier is just a
-                          // turn; labelling the rest of it "Continuing after
-                          // compaction" pins an implementation detail to the status
-                          // line long after it stopped being what is happening. The
-                          // default elapsed "Working for X" is the honest read.
-                          null
+            waitingForSlot
+              ? `Queued · ${deliveryProvider.name} is busy in another chat`
+              : // A steer held behind a running subagent stays plain "Working":
+                // the user doesn't need the plumbing (asked 2026-11-16).
+                compactionOperationStage === "compacting"
+                ? "Compacting context"
+                : compactionOperationStage === "continuing"
+                  ? "Continuing conversation"
+                  : visibleStartupAutoResumePending
+                    ? "Auto-resuming thread"
+                    : visibleAgentAutoResumePending
+                      ? "Agent auto-resuming"
+                      : showsBackgroundWork
+                        ? describeRunningBackgroundTasks(runningBackgroundTasks.length)
+                        : !timelineIsWorking && isThreadInterruptible
+                          ? // Reached only via the branch above: nothing is
+                            // streaming, but a queued send is being started
+                            // or an interrupted turn recovered. "Working for
+                            // X" would be wrong — no work is going out — so
+                            // say what it is.
+                            (describePendingTurnStart({
+                              pendingWork: serverPendingWork,
+                              latestTurnState: activeLatestTurn?.state ?? null,
+                              sessionProviderInstanceId:
+                                activeThread.session?.providerInstanceId ?? null,
+                              requestedProviderInstanceId: deliveryProvider.requestedInstanceId,
+                              providerName: deliveryProvider.requestedName,
+                            }) ?? "Recovering the interrupted response")
+                          : // A turn that happens to have compacted earlier is just a
+                            // turn; labelling the rest of it "Continuing after
+                            // compaction" pins an implementation detail to the status
+                            // line long after it stopped being what is happening. The
+                            // default elapsed "Working for X" is the honest read.
+                            null
           }
           activeTurnInProgress={timelineIsWorking || !latestTurnSettled}
           activeTurnStartedAt={timelineWorkStartedAt}

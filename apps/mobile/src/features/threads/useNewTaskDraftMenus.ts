@@ -1,3 +1,4 @@
+import { sharedProviderMenu } from "./sharedProviderMenu";
 import { EnvironmentId } from "@t3tools/contracts";
 import { useMemo } from "react";
 
@@ -46,33 +47,32 @@ export function useNewTaskDraftMenus(input: {
   );
 
   const selected = flow.sharedDisplay?.selection ?? flow.selectedModel;
-  const sharedDriver = flow.sharedDisplay?.selection
-    ? flow.selectedModelOption?.providerDriver
-    : undefined;
+  const sharedDriver = flow.sharedDisplay?.driver;
   const modelMenuActions = useMemo(
     () =>
-      flow.providerGroups.map((group) => ({
-        id: `provider:${group.providerKey}`,
-        title: group.providerLabel,
-        subtitle: group.models.find(
-          (model) =>
-            selected &&
-            model.selection.instanceId === selected.instanceId &&
-            model.selection.model === selected.model,
-        )?.label,
-        subactions: group.models.map((option) => ({
-          id: `model:${option.key}`,
-          title: option.label,
-          attributes: { disabled: option.providerDriver === sharedDriver },
-          state:
-            selected &&
-            option.selection.instanceId === selected.instanceId &&
-            option.selection.model === selected.model
-              ? ("on" as const)
-              : undefined,
-        })),
-      })),
-    [flow.providerGroups, selected, sharedDriver],
+      flow.sharedDisplay
+        ? sharedProviderMenu(flow.sharedDisplay)
+        : flow.providerGroups.map((group) => ({
+            id: `provider:${group.providerKey}`,
+            title: group.providerLabel,
+            subtitle: group.models.find(
+              (model) =>
+                selected &&
+                model.selection.instanceId === selected.instanceId &&
+                model.selection.model === selected.model,
+            )?.label,
+            subactions: group.models.map((option) => ({
+              id: `model:${option.key}`,
+              title: option.label,
+              state:
+                selected &&
+                option.selection.instanceId === selected.instanceId &&
+                option.selection.model === selected.model
+                  ? ("on" as const)
+                  : undefined,
+            })),
+          })),
+    [flow.providerGroups, selected, flow.sharedDisplay],
   );
 
   const providerOptionDescriptors = useMemo(

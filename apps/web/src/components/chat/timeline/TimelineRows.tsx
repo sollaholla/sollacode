@@ -583,7 +583,7 @@ function ProposedPlanTimelineRow({
 }
 
 function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
-  const { workingStatusLabel } = use(TimelineRowActivityCtx);
+  const { workingStatusLabel, receivedBy } = use(TimelineRowActivityCtx);
   // The local clock keeps running from the last observed start time. Connection
   // state belongs to the Wi-Fi chip; fresh host data settles this row on reconnect.
   return (
@@ -593,6 +593,9 @@ function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "workin
           <AudioLinesIcon className="working-pillars size-3.5" aria-hidden />
         </span>
         <span>
+          {receivedBy && !workingStatusLabel && (
+            <span className="text-foreground/80">Received by {receivedBy} · </span>
+          )}
           {workingStatusLabel ? (
             <>{workingStatusLabel}…</>
           ) : row.createdAt ? (

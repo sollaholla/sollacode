@@ -1,4 +1,4 @@
-import { isProviderDriverKind, isProviderAvailable } from "./providerDriver.ts";
+import { assignableProvider, isProviderDriverKind, isProviderAvailable } from "./providerDriver.ts";
 import {
   type ModelSelection,
   type ProviderDriverKind,
@@ -13,7 +13,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { deepMerge } from "./Struct.ts";
 import { fromLenientJson } from "./schemaJson.ts";
-import { createModelSelection } from "./model.ts";
+import { createModelSelection, selectModelWithHighEffort } from "./model.ts";
 import {
   getBackgroundActivityBaseProfile,
   normalizeBackgroundActivitySettings,
@@ -139,20 +139,40 @@ function mergeModelSelectionOptionsById(input: {
 
 const FORBIDDEN_INSTANCE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
+/** Resolve one default for the provider, independent of which chat asked first. */
+export function defaultSharedProviderSelection(
+  driver: ProviderDriverKind,
+  providers: readonly ServerProvider[],
+): ModelSelection | undefined {
+  const accounts = providers.filter((p) => p.driver === driver && assignableProvider(p));
+  const account = accounts.find((p) => String(p.instanceId) === driver) ?? accounts[0];
+  if (!account) return undefined;
+  const model = account.models.find((m) => m.isDefault) ?? account.models[0];
+  if (!model) return undefined;
+  return selectModelWithHighEffort(
+    null,
+    { instanceId: account.instanceId, model: model.slug },
+    model.capabilities,
+  );
+}
+
 /** A provider may redirect its own chats to a different account, never another driver. */
 export function sharedProviderSelection(
   settings: Pick<ServerSettings, "chatMode" | "sharedBackend" | "providerInstances">,
   instanceId: ProviderInstanceId,
+  providers: readonly ServerProvider[] = [],
 ): ModelSelection | undefined {
   if (settings.chatMode !== "shared-backend") return undefined;
+  const driverFor = (id: ProviderInstanceId) =>
+    providers.find((p) => p.instanceId === id)?.driver ??
+    settings.providerInstances[id]?.driver ??
+    String(id);
+  const driver = driverFor(instanceId);
+  if (!isProviderDriverKind(driver) || FORBIDDEN_INSTANCE_KEYS.has(driver)) return undefined;
   const choices = settings.sharedBackend.providerSelections;
-  if (!choices) return undefined;
-  const driver = settings.providerInstances[instanceId]?.driver ?? instanceId;
-  if (!isProviderDriverKind(driver) || !Object.hasOwn(choices, driver)) return undefined;
-  const choice = choices[driver];
-  if (!choice) return undefined;
-  const target = settings.providerInstances[choice.instanceId];
-  return (target?.driver ?? String(choice.instanceId)) === driver ? choice : undefined;
+  const choice = choices && Object.hasOwn(choices, driver) ? choices[driver] : undefined;
+  if (choice && driverFor(choice.instanceId) === driver) return choice;
+  return defaultSharedProviderSelection(driver, providers);
 }
 
 function mergeSharedBackendSettings(

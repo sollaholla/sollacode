@@ -1,3 +1,5 @@
+import { PROVIDER_CAPACITY_ACTIVITY_KIND, ProviderCapacityActivity } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import type {
   CommandId,
   EnvironmentId,
@@ -116,6 +118,35 @@ export function isQueuedTurnPromotionStale(input: {
 }): boolean {
   const limit = input.staleAfterMs ?? QUEUED_MESSAGE_PROMOTION_STALE_MS;
   return input.nowMs - input.startedAtMs >= limit;
+}
+
+const isCapacityActivity = Schema.is(ProviderCapacityActivity);
+
+/** Only a receipt for this message and the current turn can claim the provider has it. */
+export function providerMessageProgress(
+  activities: readonly Pick<OrchestrationThreadActivity, "turnId" | "kind" | "payload">[],
+  messageId: string | null | undefined,
+  activeTurnId: string | null | undefined,
+) {
+  if (!messageId) return null;
+  for (let i = activities.length - 1; i >= 0; i--) {
+    const activity = activities[i];
+    if (!activity) continue;
+    if (
+      activity.kind === MESSAGE_DELIVERED_ACTIVITY_KIND &&
+      payloadRecord(activity.payload)?.messageId === messageId
+    ) {
+      return activeTurnId && activity.turnId === activeTurnId ? "received" : null;
+    }
+    if (
+      activity.kind === PROVIDER_CAPACITY_ACTIVITY_KIND &&
+      isCapacityActivity(activity.payload) &&
+      activity.payload.messageId === messageId
+    ) {
+      return !activeTurnId && activity.payload.limit !== null ? "waiting" : null;
+    }
+  }
+  return null;
 }
 
 export function collectDeliveredMessageIds(

@@ -25,6 +25,16 @@ export const defaultInstanceIdForDriver = (driver: ProviderDriverKind): Provider
 export const isProviderAvailable = (snapshot: ServerProvider): boolean =>
   snapshot.availability !== "unavailable";
 
+export function assignableProvider(provider: ServerProvider): boolean {
+  return (
+    provider.enabled &&
+    provider.installed &&
+    isProviderAvailable(provider) &&
+    provider.auth.status !== "unauthenticated" &&
+    provider.models.length > 0
+  );
+}
+
 const KNOWN_PROVIDER_DRIVERS: ReadonlyArray<ProviderDriverKind> = [
   ProviderDriverKind.make("codex"),
   ProviderDriverKind.make("claudeAgent"),
