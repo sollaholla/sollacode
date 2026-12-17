@@ -568,6 +568,7 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
           const acp = yield* makeKimiAcpRuntime({
             kimiSettings: settings,
             sollaThreadId: input.threadId,
+            ...(input.scratchDir ? { sollaScratchDir: input.scratchDir } : {}),
             ...(options?.environment ? { environment: options.environment } : {}),
             childProcessSpawner,
             cwd,

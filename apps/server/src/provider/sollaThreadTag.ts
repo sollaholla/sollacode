@@ -11,14 +11,26 @@
  * Only providers with one process per chat are tagged. A process shared by
  * several chats (Muse's server) would name the wrong one.
  */
-export const SOLLA_THREAD_ENV = "SOLLA_THREAD_ID";
+import { SOLLA_SCRATCH_DIR_ENV } from "../vibe/vibeScratch.ts";
 
-/** `environment` plus the tag. Pass what the provider would have spawned with. */
+export const SOLLA_THREAD_ENV = "SOLLA_THREAD_ID";
+export { SOLLA_SCRATCH_DIR_ENV };
+
+/**
+ * `environment` plus the thread tag (and `SOLLA_SCRATCH_DIR` when a managed
+ * scratch root is assigned to the session). Pass what the provider would have
+ * spawned with.
+ */
 export function withSollaThreadTag<E extends NodeJS.ProcessEnv | undefined>(
   environment: E,
   threadId: string,
+  scratchDir?: string | null,
 ): NodeJS.ProcessEnv {
-  return { ...environment, [SOLLA_THREAD_ENV]: threadId };
+  return {
+    ...environment,
+    [SOLLA_THREAD_ENV]: threadId,
+    ...(scratchDir && scratchDir.trim().length > 0 ? { [SOLLA_SCRATCH_DIR_ENV]: scratchDir } : {}),
+  };
 }
 
 /** The guidance every agent gets about servers it starts. */

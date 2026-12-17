@@ -66,6 +66,7 @@ interface SessionContext {
   session: ProviderSession;
   active?: ActiveTurn | undefined;
   effort?: string | undefined;
+  readonly scratchDir?: string | undefined;
 }
 
 const MAX_STDOUT_BYTES = 2 * 1024 * 1024;
@@ -521,6 +522,7 @@ export const makeDeepCodeAdapter = Effect.fn("makeDeepCodeAdapter")(function* (c
     sessions.set(input.threadId, {
       session,
       effort: getModelSelectionStringOptionValue(input.modelSelection, "effort"),
+      ...(input.scratchDir ? { scratchDir: input.scratchDir } : {}),
     });
     return session;
   });
@@ -648,6 +650,7 @@ export const makeDeepCodeAdapter = Effect.fn("makeDeepCodeAdapter")(function* (c
             effort: selectedEffort,
           }),
           input.threadId,
+          context.scratchDir,
         );
         let publisher: ReturnType<typeof makeSessionActivityPublisher> | undefined;
         let previousIndex: ReadonlyArray<DeepCodeSessionIndexEntry> = [];

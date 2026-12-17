@@ -895,7 +895,7 @@ export function vibeDeployAgentPrompt(input: {
         ]
       : []),
     "- Pre-authorized deployment: This deployment was explicitly authorized by the Vibe release workflow. Proceed directly with executing the configured deploy steps without calling `present_ship_it` or asking for another ship-it confirmation, unless a workflow step explicitly requires user credentials, 2FA, or interactive verification.",
-    "- Storage hygiene: Check available disk space before large builds or packaging steps, stop any temporary background processes you started, and remove temporary staging files you created outside expected release outputs.",
+    "- Storage hygiene: Check available disk space before large builds or packaging steps, put temporary staging/scratch outputs in `$SOLLA_SCRATCH_DIR` (when set) or a folder you create in the OS temp dir, stop any temporary background processes you started, and remove temporary staging files you created outside expected release outputs.",
     ...(input.fast
       ? [
           "- Fast deploy: the owner opted this deploy directory into fast (expedited) deploys. Run only the steps that build, package, install or publish the release. Skip optional test suites, smoke tests, visual checks and extended post-deploy verification, even where the workflow lists them, unless a step cannot proceed without one. Still deploy the exact commit or branch named above and report the real outcome of every step you ran.",

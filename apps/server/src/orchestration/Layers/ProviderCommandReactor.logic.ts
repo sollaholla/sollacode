@@ -73,6 +73,7 @@ import {
 } from "../../provider/Errors.ts";
 import type { ProviderServiceError } from "../../provider/Errors.ts";
 import {
+  agentLoopSignedOffSinceUserIntent,
   isAgentAutoResumeMessageId,
   isSyntheticAgentLoopUserMessage,
   isUserScheduledPromptMessageId,
@@ -1025,6 +1026,21 @@ export const providerTurnProducedOutput = (thread: OrchestrationThread, turnId: 
         activity.kind.startsWith("approval.") ||
         activity.kind.startsWith("user-input.")),
   );
+
+// Stopping a silent session can project a completed turn from its last
+// progress message. Only the watchdog receipt on that exact turn warrants
+// continuing it. A user stop or a newer turn must keep its usual meaning.
+export const providerTurnFinishedWork = (thread: OrchestrationThread, turnId: TurnId): boolean => {
+  if (!providerTurnProducedOutput(thread, turnId)) return false;
+  return (
+    thread.session?.status !== "interrupted" ||
+    thread.latestTurn?.turnId !== turnId ||
+    !thread.activities.some(
+      (event) => event.turnId === turnId && event.kind === PROVIDER_SILENCE_RESTART_ACTIVITY_KIND,
+    ) ||
+    agentLoopSignedOffSinceUserIntent(thread.messages)
+  );
+};
 
 /** Selects idle, recently completed Muse turns whose saved final reply was never ingested. */
 export const needsMuseTranscriptReplay = (
