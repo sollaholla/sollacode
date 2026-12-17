@@ -85,7 +85,7 @@ export function requestMissingReplies(pending: ReadonlyMap<ThreadId, TurnId>) {
     protocol: instructions,
     type: "missingReplies",
     message:
-      "Continue only the listed requests in this conversation. Use the tool results already here. Do not restart setup or send another acknowledgment. Take the next concrete action now. A working, waiting or update message alone cannot finish a request. Before ending this turn, send an addressed final for each completed or user-blocked request. " +
+      "Continue only the listed requests in this conversation. Use the tool results already here. Do not restart setup or send another acknowledgment. Take the next concrete action now. Do not reply with status alone. If still working, run the tool in this turn and report a new result for that request before continuing. Before ending this turn, send an addressed final for each completed or user-blocked request. " +
       completionHint,
     pending: Array.from(pending, ([chatId, requestId]) => ({ chatId, requestId })),
   });

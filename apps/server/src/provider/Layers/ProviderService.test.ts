@@ -898,6 +898,34 @@ it.effect("continues fresh shared work independently when AGY stops at a waiting
     assert.notInclude(recovery, "Request for");
   }),
 );
+it.effect(
+  "recovers an AGY work acknowledgment after a real update without replaying requests",
+  () =>
+    Effect.gen(function* () {
+      const { fake, next, a, b, start, send, delta, emit, reply } =
+        yield* sharedFixture(ANTIGRAVITY_DRIVER);
+      yield* start(a);
+      yield* start(b);
+      const first = yield* send(a);
+      const second = yield* send(b);
+      delta(
+        reply(a, first.turnId, "update", "Opened the scene") + reply(b, second.turnId, "working"),
+      );
+      emit("turn.completed", { state: "completed" });
+      delta(reply(a, first.turnId, "working") + reply(b, second.turnId, "working"));
+      emit("turn.completed", { state: "completed" });
+      const stale = yield* next("turn.completed");
+      assert.equal(stale.threadId, b);
+      assert.deepInclude(stale.payload, { state: "failed" });
+      delta(reply(a, first.turnId, "final", "Verified"));
+      const done = yield* next("turn.completed");
+      assert.equal(done.threadId, a);
+      assert.deepInclude(done.payload, { state: "completed" });
+      assert.deepEqual(readSharedInput(fake.sendTurn.mock.calls.at(-1)![0].input!).pending, [
+        { chatId: a, requestId: first.turnId },
+      ]);
+    }),
+);
 it.effect("allows one fresh work-to-wait transition without text and stops a status loop", () =>
   Effect.gen(function* () {
     const { fake, next, a, b, start, send, delta, emit, reply } =

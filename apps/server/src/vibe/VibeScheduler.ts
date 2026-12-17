@@ -120,6 +120,7 @@ import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { isAsyncQuestionRequestId } from "../provider/asyncQuestions.ts";
+import { missingSharedReply } from "../provider/Errors.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { makeWorktreePressureCheck } from "./worktreePressure.ts";
 import { reopenOwnerQuestionReview } from "./ownerQuestionReview.ts";
@@ -359,6 +360,11 @@ export const VIBE_MAX_FAST_FORWARD_ATTEMPTS = 3;
 export const VIBE_NO_SUBMIT_GRACE_MS = 60_000;
 /** An errored turn is given this long for the provider's own retries before the item needs the person. */
 export const VIBE_TURN_ERROR_GRACE_MS = 120_000;
+// Leave older failures for the owner. A new installation should not bring
+// back a long-abandoned queue.
+const SHARED_STARTUP_RECOVERY_WINDOW_MS = 60 * 60_000;
+const SHARED_STARTUP_RECOVERY =
+  "The shared provider ended during startup recovery. Continue this item in the existing checkout. Check persisted history, tool receipts and live state first. Never repeat a recorded action or hand-in. Finish the remaining work and follow the original submission instructions.";
 /**
  * An incomplete turn (cut short by a Solla restart or crash) waits this long
  * so Solla's startup auto-resume gets first dibs before Vibe resumes it directly.
@@ -7473,6 +7479,17 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const canContinueSharedStartup = (chat: OrchestrationThreadShell) =>
+    !vibeThreadHasActiveTurn(chat) &&
+    chat.session?.status === "error" &&
+    chat.session.lastError === missingSharedReply &&
+    chat.latestTurn?.state === "error" &&
+    !chat.hasPendingApprovals &&
+    !chat.hasPendingUserInput &&
+    !chat.pendingWork &&
+    !chat.archivedAt &&
+    chat.settledOverride !== "settled";
+
   /**
    * Automatically clears "Needs you" when the user manually resumes an item's
    * chat or switches the board's model/account for a usage-limited/errored item.
@@ -7480,7 +7497,12 @@ export const make = Effect.gen(function* () {
   const reconcileNeedsYou = Effect.gen(function* () {
     // Live turns already occupy slots, even above the limit. Count them across
     // all boards before admitting any new work against the host limit.
-    const modelSwitches: Array<{ item: VibeItemRecord; description: string }> = [];
+    const recoveries: Array<{
+      item: VibeItemRecord;
+      prompt: string;
+      reason: string;
+      startupTurn?: string;
+    }> = [];
     const allBoards = yield* store.listBoards().pipe(Effect.orElseSucceed(() => []));
     for (const board of allBoards) {
       const context = yield* boards.projectContext(board.projectId);
@@ -7685,13 +7707,52 @@ export const make = Effect.gen(function* () {
             )
               continue;
           }
-          modelSwitches.push({ item, description: describeModelSelection(desiredBuilderModel) });
+          const description = describeModelSelection(desiredBuilderModel);
+          recoveries.push({
+            item,
+            prompt: buildSettingsUpdatePrompt(description),
+            reason: `Resuming automatically with builder model ${description}.`,
+          });
+          continue;
+        }
+
+        // A shared host can drop the final for every builder resumed at startup.
+        // Continue only that automatic turn, once. The numbered continuation
+        // and its stored prompt survive another scheduler pass or restart.
+        const chat = shell.value;
+        if (
+          board.status === "running" &&
+          board.autoDequeue !== false &&
+          item.attention?.kind === "turn-failed" &&
+          item.attention.message === missingSharedReply &&
+          nowMs - Date.parse(item.attention.at) < SHARED_STARTUP_RECOVERY_WINDOW_MS &&
+          item.submittedAt === null &&
+          !item.activeReviewId &&
+          !item.releaseThreadId &&
+          !item.deployRecovery &&
+          !item.mergePriority &&
+          item.promptMessageId &&
+          !item.promptText?.startsWith(SHARED_STARTUP_RECOVERY) &&
+          canContinueSharedStartup(chat) &&
+          chat.latestTurn &&
+          (yield* store
+            .failedStartupResume(item.workerThreadId, chat.latestTurn.turnId)
+            .pipe(Effect.orElseSucceed(() => false)))
+        ) {
+          recoveries.push({
+            item,
+            startupTurn: chat.latestTurn.turnId,
+            prompt: SHARED_STARTUP_RECOVERY,
+            reason:
+              "Continuing the existing builder once after the shared provider dropped its startup reply.",
+          });
         }
       }
     }
 
-    for (const { item, description } of modelSwitches) {
+    for (const { item, prompt, reason, startupTurn } of recoveries) {
       if (item.workerThreadId === null) continue;
+      const threadId = item.workerThreadId;
       const saved = yield* patchItem(
         item,
         (latest, now) =>
@@ -7699,23 +7760,36 @@ export const make = Effect.gen(function* () {
           latest.workerThreadId === item.workerThreadId &&
           latest.promptMessageId === item.promptMessageId &&
           latest.attention?.at === item.attention?.at &&
-          latest.attention?.kind === item.attention?.kind
+          latest.attention?.kind === item.attention?.kind &&
+          latest.updatedAt === item.updatedAt
             ? {
                 ...latest,
                 status: "working",
                 attention: null,
                 promptMessageId: null,
-                promptText: buildSettingsUpdatePrompt(description),
+                promptText: prompt,
                 promptDispatchedAt: null,
                 promptAttempts: 0,
                 updatedAt: now,
               }
             : null,
-        boards.canStartBuilderRecovery,
+        (current) =>
+          Effect.gen(function* () {
+            if (startupTurn) {
+              const fresh = yield* getShell(threadId);
+              if (
+                Option.isNone(fresh) ||
+                fresh.value.latestTurn?.turnId !== startupTurn ||
+                !canContinueSharedStartup(fresh.value)
+              )
+                return false;
+            }
+            return yield* boards.canStartBuilderRecovery(current);
+          }),
       );
       if (saved !== null) {
         settleSeen.delete(item.workerThreadId);
-        yield* note(saved, `Resuming automatically with builder model ${description}.`);
+        yield* note(saved, reason);
       }
     }
   }).pipe(Effect.ignoreCause({ log: true }));

@@ -24,6 +24,7 @@ import * as Queue from "effect/Queue";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import {
+  missingSharedReply,
   ProviderAdapterRequestError,
   ProviderAdapterSessionClosedError,
   type ProviderAdapterError,
@@ -340,13 +341,14 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       for (const [id] of pending) {
         const info = reports.get(id);
         const count = info?.continuations ?? 0;
-        const resumedThenWaited = count === 1 && info?.resumed && info.state === "waiting";
-        if (!info || count >= 4 || (count > 0 && !info.progressed && !resumedThenWaited)) {
-          yield* finish(
-            id,
-            "failed",
-            "The provider did not return an addressed JSON reply. No other chat’s response was used.",
-          );
+        // A status check can land just before the native turn ends. AGY
+        // sometimes acknowledges it with only "working" after a real update.
+        const resumedAtBoundary =
+          count === 1 &&
+          info?.resumed &&
+          (info.state === "waiting" || (info.state === "working" && info.lastUpdate !== undefined));
+        if (!info || count >= 4 || (count > 0 && !info.progressed && !resumedAtBoundary)) {
+          yield* finish(id, "failed", missingSharedReply);
           continue;
         }
         info.continuations = count + 1;
@@ -371,7 +373,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     if (pending.size)
       yield* failOutstanding(
         completed
-          ? "The provider did not return an addressed JSON reply. No other chat’s response was used."
+          ? missingSharedReply
           : "The shared provider turn ended before this request finished.",
       );
   });

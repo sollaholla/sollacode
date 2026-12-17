@@ -2,6 +2,9 @@ import * as Schema from "effect/Schema";
 
 import type { CheckpointServiceError } from "../checkpointing/Errors.ts";
 
+export const missingSharedReply =
+  "The provider did not return an addressed JSON reply. No other chat’s response was used.";
+
 /**
  * ProviderAdapterValidationError - Invalid adapter API input.
  */
