@@ -29,6 +29,7 @@ import {
   queuedTurnMessageIds,
   providerMessageProgress,
   sharedTurnState,
+  sharedAgentStatus,
   sharedTurnNotice,
   resolveQueuedTurnPromotionOutcome,
   type QueuedTurnPromotionRequest,
@@ -55,6 +56,13 @@ it("keeps a deferred switch visible only for its original turn and requires conf
   expect(sharedTurnState([deferred], next)).toBeUndefined();
   expect(sharedTurnState([deferred, switched], next)).toBe("active");
   expect(sharedTurnNotice("active")).toBeUndefined();
+  const working = { ...switched, payload: { state: "working" } };
+  expect(sharedTurnState([working, switched], next)).toBe("working");
+  expect(sharedTurnState([{ ...deferred, turnId: next }, switched], next)).toBe("active");
+  expect(sharedAgentStatus("active", "Codex")).toBe("Received by Codex · Awaiting agent");
+  expect(sharedAgentStatus("working", "Codex")).toBe("Codex · Working");
+  expect(sharedAgentStatus("waiting", "Codex")).toBe("Codex · Waiting");
+  expect(sharedAgentStatus("checking", "Codex")).toContain("Checking progress");
   expect(sharedTurnState([switched], null)).toBeUndefined();
   expect(sharedTurnState([{ ...switched, payload: { state: "invalid" } }], next)).toBeUndefined();
 });

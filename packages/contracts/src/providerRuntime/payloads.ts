@@ -36,6 +36,7 @@ export type SessionConfiguredPayload = typeof SessionConfiguredPayload.Type;
 
 export const SessionStateChangedPayload = Schema.Struct({
   state: RuntimeSessionState,
+  sharedState: Schema.optional(Schema.Literals(["working", "waiting", "checking"])),
   reason: Schema.optional(TrimmedNonEmptyStringSchema),
   detail: Schema.optional(Schema.Unknown),
 });

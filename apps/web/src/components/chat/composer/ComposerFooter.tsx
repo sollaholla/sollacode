@@ -50,6 +50,7 @@ import type { ChatComposerProps, PendingPrimaryActionState } from "./composerTyp
 
 const ComposerFooterModeControls = memo(function ComposerFooterModeControls(props: {
   iconOnly: boolean;
+  hideAccess: boolean;
   showInteractionModeToggle: boolean;
   interactionMode: ProviderInteractionMode;
   runtimeMode: RuntimeMode;
@@ -139,93 +140,98 @@ const ComposerFooterModeControls = memo(function ComposerFooterModeControls(prop
 
   return (
     <>
-      <Separator
-        orientation="vertical"
-        className={cn("mx-0.5 hidden h-4 sm:block", props.iconOnly && "sm:hidden")}
-      />
+      {!props.hideAccess && (
+        <>
+          <Separator
+            orientation="vertical"
+            className={cn("mx-0.5 hidden h-4 sm:block", props.iconOnly && "sm:hidden")}
+          />
 
-      <Tooltip>
-        <Select
-          value={props.runtimeMode}
-          onValueChange={(value) => props.onRuntimeModeChange(value!)}
-        >
-          <TooltipTrigger
-            render={
-              <ComposerSelectControl
-                className={cn(
-                  "font-medium",
-                  props.iconOnly &&
-                    "size-8 justify-center px-0 [&_[data-slot=select-icon]]:hidden [&_[data-slot=select-value]]:hidden",
-                  runtimeModeIsDangerous && runtimeModeDangerClasses.control,
-                )}
-                aria-label={`Runtime mode: ${runtimeModeOption.label}`}
-                data-chat-composer-control-display={props.iconOnly ? "icon" : "label"}
-              />
-            }
-          >
-            <ComposerControlIcon
-              icon={RuntimeModeIcon}
-              className={runtimeModeIsDangerous ? "text-current opacity-100" : undefined}
-            />
-            <SelectValue>{runtimeModeOption.label}</SelectValue>
-          </TooltipTrigger>
-          <SelectPopup alignItemWithTrigger={false}>
-            {runtimeModeOptions.map((mode) => {
-              const option = runtimeModeConfig[mode];
-              const OptionIcon = option.icon;
-              const optionIsDangerous = option.tone === "danger";
-              return (
-                <SelectItem
-                  key={mode}
-                  value={mode}
-                  hideIndicator
-                  className={cn(
-                    "min-w-64 py-2",
-                    optionIsDangerous && runtimeModeDangerClasses.item,
-                  )}
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <div className="grid min-w-0 flex-1 gap-0.5">
-                      <span
-                        className={cn(
-                          "inline-flex items-center gap-1.5 font-medium",
-                          optionIsDangerous ? runtimeModeDangerClasses.label : "text-foreground",
-                        )}
-                      >
-                        <OptionIcon
-                          className={cn(
-                            "size-3.5 shrink-0",
-                            optionIsDangerous
-                              ? runtimeModeDangerClasses.icon
-                              : "text-muted-foreground",
-                          )}
-                        />
-                        {option.label}
-                      </span>
-                      <span
-                        className={cn(
-                          "text-xs leading-4",
-                          optionIsDangerous
-                            ? runtimeModeDangerClasses.description
-                            : "text-muted-foreground",
-                        )}
-                      >
-                        {option.description}
-                      </span>
-                    </div>
-                  </div>
-                </SelectItem>
-              );
-            })}
-          </SelectPopup>
-        </Select>
-        <TooltipPopup side="top">
-          {props.iconOnly
-            ? `${runtimeModeOption.label}: ${runtimeModeOption.description}`
-            : runtimeModeOption.description}
-        </TooltipPopup>
-      </Tooltip>
-
+          <Tooltip>
+            <Select
+              value={props.runtimeMode}
+              onValueChange={(value) => props.onRuntimeModeChange(value!)}
+            >
+              <TooltipTrigger
+                render={
+                  <ComposerSelectControl
+                    className={cn(
+                      "font-medium",
+                      props.iconOnly &&
+                        "size-8 justify-center px-0 [&_[data-slot=select-icon]]:hidden [&_[data-slot=select-value]]:hidden",
+                      runtimeModeIsDangerous && runtimeModeDangerClasses.control,
+                    )}
+                    aria-label={`Runtime mode: ${runtimeModeOption.label}`}
+                    data-chat-composer-control-display={props.iconOnly ? "icon" : "label"}
+                  />
+                }
+              >
+                <ComposerControlIcon
+                  icon={RuntimeModeIcon}
+                  className={runtimeModeIsDangerous ? "text-current opacity-100" : undefined}
+                />
+                <SelectValue>{runtimeModeOption.label}</SelectValue>
+              </TooltipTrigger>
+              <SelectPopup alignItemWithTrigger={false}>
+                {runtimeModeOptions.map((mode) => {
+                  const option = runtimeModeConfig[mode];
+                  const OptionIcon = option.icon;
+                  const optionIsDangerous = option.tone === "danger";
+                  return (
+                    <SelectItem
+                      key={mode}
+                      value={mode}
+                      hideIndicator
+                      className={cn(
+                        "min-w-64 py-2",
+                        optionIsDangerous && runtimeModeDangerClasses.item,
+                      )}
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <div className="grid min-w-0 flex-1 gap-0.5">
+                          <span
+                            className={cn(
+                              "inline-flex items-center gap-1.5 font-medium",
+                              optionIsDangerous
+                                ? runtimeModeDangerClasses.label
+                                : "text-foreground",
+                            )}
+                          >
+                            <OptionIcon
+                              className={cn(
+                                "size-3.5 shrink-0",
+                                optionIsDangerous
+                                  ? runtimeModeDangerClasses.icon
+                                  : "text-muted-foreground",
+                              )}
+                            />
+                            {option.label}
+                          </span>
+                          <span
+                            className={cn(
+                              "text-xs leading-4",
+                              optionIsDangerous
+                                ? runtimeModeDangerClasses.description
+                                : "text-muted-foreground",
+                            )}
+                          >
+                            {option.description}
+                          </span>
+                        </div>
+                      </div>
+                    </SelectItem>
+                  );
+                })}
+              </SelectPopup>
+            </Select>
+            <TooltipPopup side="top">
+              {props.iconOnly
+                ? `${runtimeModeOption.label}: ${runtimeModeOption.description}`
+                : runtimeModeOption.description}
+            </TooltipPopup>
+          </Tooltip>
+        </>
+      )}
       {interactionModeToggle}
 
       {props.showPlanToggle ? (
@@ -617,6 +623,7 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
             interactionMode={props.interactionMode}
             planSidebarLabel={props.planSidebarLabel}
             planSidebarOpen={props.planSidebarOpen}
+            hideAccess={!!props.sharedDisplay}
             runtimeMode={props.runtimeMode}
             showInteractionModeToggle={props.showInteractionModeToggle}
             traitsMenuContent={props.providerTraitsMenuContent}
@@ -642,6 +649,7 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
               iconOnly={props.composerFooterLayoutMode === "icons"}
               showInteractionModeToggle={props.showInteractionModeToggle}
               interactionMode={props.interactionMode}
+              hideAccess={!!props.sharedDisplay}
               runtimeMode={props.runtimeMode}
               showPlanToggle={props.showPlanSidebarToggle}
               planSidebarLabel={props.planSidebarLabel}

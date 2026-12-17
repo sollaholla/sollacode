@@ -1630,99 +1630,115 @@ describe("ProviderCommandReactor", () => {
     };
   }
 
-  effectIt.effect(
-    "migrates a live turn into Shared mode without overwriting the private assignment",
-    () =>
-      Effect.gen(function* () {
-        const threadId = ThreadId.make("thread-1");
-        const saved = createModelSelection(ProviderInstanceId.make("codex"), "personal");
-        const shared = createModelSelection(saved.instanceId, "team", [
-          { id: "reasoningEffort", value: "high" },
-        ]);
-        const activeTurnId = asTurnId("first");
-        const createdAt = "2026-01-01T00:00:02.000Z";
-        const receipts = yield* Queue.unbounded<void>();
-        let count = 0;
-        const harness = yield* Effect.promise(() =>
-          createHarness({
-            threadModelSelection: saved,
-            outgoingProviderOverrides: {
-              models: ["personal", "team"].map((slug) => ({
-                slug,
-                name: slug,
-                isCustom: false,
-                capabilities: null,
-              })),
-            },
-            sendTurnEffect: () =>
-              Queue.offer(receipts, undefined).pipe(
-                Effect.as({ threadId, turnId: count++ === 0 ? activeTurnId : asTurnId("second") }),
-              ),
-          }),
-        );
-        yield* harness.engine.dispatch({
-          type: "thread.turn.start",
-          commandId: CommandId.make("first"),
-          threadId,
-          message: {
-            messageId: asMessageId("first"),
-            role: "user",
-            text: "Continue the work",
-            attachments: [],
-          },
-          modelSelection: saved,
-          runtimeMode: "approval-required",
-          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-          createdAt,
-        });
-        yield* Queue.take(receipts);
-        yield* Effect.promise(harness.drain);
-        const session = harness.runtimeSessions[0];
-        if (!session) throw new Error("Expected the original provider session");
-        harness.runtimeSessions[0] = { ...session, status: "running", activeTurnId };
-        yield* harness.engine.dispatch({
-          type: "thread.session.set",
-          threadId,
-          commandId: CommandId.make("running"),
-          session: {
+  for (const same of [true, false])
+    effectIt.effect(
+      `migrates a live turn into Shared mode when the selection is ${same ? "unchanged" : "different"}`,
+      () =>
+        Effect.gen(function* () {
+          const threadId = ThreadId.make("thread-1");
+          const saved = createModelSelection(ProviderInstanceId.make("codex"), "personal");
+          const shared = same
+            ? saved
+            : createModelSelection(saved.instanceId, "team", [
+                { id: "reasoningEffort", value: "high" },
+              ]);
+          const activeTurnId = asTurnId("first");
+          const createdAt = "2026-01-01T00:00:02.000Z";
+          const receipts = yield* Queue.unbounded<void>();
+          let count = 0;
+          const harness = yield* Effect.promise(() =>
+            createHarness({
+              threadModelSelection: saved,
+              outgoingProviderOverrides: {
+                models: ["personal", "team"].map((slug) => ({
+                  slug,
+                  name: slug,
+                  isCustom: false,
+                  capabilities: null,
+                })),
+              },
+              sendTurnEffect: () =>
+                Queue.offer(receipts, undefined).pipe(
+                  Effect.as({
+                    threadId,
+                    turnId: count++ === 0 ? activeTurnId : asTurnId("second"),
+                  }),
+                ),
+            }),
+          );
+          yield* harness.engine.dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make("first"),
             threadId,
-            status: "running",
-            activeTurnId,
-            providerName: "codex",
-            providerInstanceId: saved.instanceId,
+            message: {
+              messageId: asMessageId("first"),
+              role: "user",
+              text: "Continue the work",
+              attachments: [
+                {
+                  type: "image",
+                  id: "pasted-first",
+                  name: "pasted.png",
+                  mimeType: "image/png",
+                  sizeBytes: 4,
+                },
+              ],
+            },
+            modelSelection: saved,
             runtimeMode: "approval-required",
-            lastError: null,
-            updatedAt: createdAt,
-          },
-          createdAt,
-        });
-        yield* harness.policySettings.updateSettings({
-          chatMode: "shared-backend",
-          sharedBackend: { providerSelections: { [ProviderDriverKind.make("codex")]: shared } },
-        });
-        yield* Queue.take(receipts);
-        yield* Effect.promise(harness.drain);
-        expect(harness.interruptTurn).toHaveBeenCalledExactlyOnceWith({
-          threadId,
-          turnId: activeTurnId,
-        });
-        expect(harness.sendTurn).toHaveBeenCalledTimes(2);
-        expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({
-          modelSelection: shared,
-          input: expect.stringContaining("first unfinished step"),
-        });
-        const thread = (yield* Effect.promise(harness.readModel)).threads[0];
-        expect(thread?.modelSelection).toEqual(saved);
-        expect(
-          thread?.activities
-            .filter((a) => a.kind === "provider.shared.turn")
-            .map((a) => [a.turnId, a.payload]),
-        ).toEqual([
-          ["first", { state: "switching" }],
-          ["second", { state: "active" }],
-        ]);
-      }),
-  );
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+            createdAt,
+          });
+          yield* Queue.take(receipts);
+          yield* Effect.promise(harness.drain);
+          const session = harness.runtimeSessions[0];
+          if (!session) throw new Error("Expected the original provider session");
+          harness.runtimeSessions[0] = { ...session, status: "running", activeTurnId };
+          yield* harness.engine.dispatch({
+            type: "thread.session.set",
+            threadId,
+            commandId: CommandId.make("running"),
+            session: {
+              threadId,
+              status: "running",
+              activeTurnId,
+              providerName: "codex",
+              providerInstanceId: saved.instanceId,
+              runtimeMode: "approval-required",
+              lastError: null,
+              updatedAt: createdAt,
+            },
+            createdAt,
+          });
+          yield* harness.policySettings.updateSettings({
+            chatMode: "shared-backend",
+            sharedBackend: { providerSelections: { [ProviderDriverKind.make("codex")]: shared } },
+          });
+          yield* Queue.take(receipts);
+          yield* Effect.promise(harness.drain);
+          expect(harness.interruptTurn).toHaveBeenCalledExactlyOnceWith({
+            threadId,
+            turnId: activeTurnId,
+          });
+          expect(harness.sendTurn).toHaveBeenCalledTimes(2);
+          expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({
+            modelSelection: shared,
+            input: expect.stringContaining("first unfinished step"),
+            attachments: [{ id: "pasted-first" }],
+            imageMessageIds: [asMessageId("first")],
+          });
+          const thread = (yield* Effect.promise(harness.readModel)).threads[0];
+          expect(thread?.modelSelection).toEqual(saved);
+          expect(
+            thread?.activities
+              .filter((a) => a.kind === "provider.shared.turn")
+              .map((a) => [a.turnId, a.payload]),
+          ).toEqual([
+            ["first", { state: "switching" }],
+            ["second", { state: "active" }],
+          ]);
+        }),
+    );
 
   effectIt.effect(
     "rechecks a queued turn before native admission when effort changed while waiting",
@@ -1962,12 +1978,16 @@ describe("ProviderCommandReactor", () => {
           expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({
             liveSteerTarget: { providerInstanceId: account, activeTurnId },
           });
-          expect(harness.startSession).toHaveBeenCalledTimes(account === saved.instanceId ? 1 : 2);
+          expect(harness.startSession).toHaveBeenCalledTimes(2);
+          expect(ready.runtimeMode).toBe("full-access");
           harness.runtimeSessions[0] = ready;
           yield* send("followup");
           expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({ modelSelection: changed });
           yield* harness.policySettings.updateSettings({ chatMode: "standard" });
           yield* send("standard");
+          expect(harness.startSession.mock.lastCall?.[1]).toMatchObject({
+            runtimeMode: "approval-required",
+          });
           expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({ modelSelection: saved });
           expect(harness.interruptTurn).not.toHaveBeenCalled();
         }),

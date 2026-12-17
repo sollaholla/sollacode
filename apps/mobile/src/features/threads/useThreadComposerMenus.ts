@@ -104,7 +104,7 @@ export function useThreadComposerMenus(input: {
   );
   const configurationLabel = useMemo(
     () => providerOptionsConfigurationLabel(providerOptionDescriptors),
-    [providerOptionDescriptors],
+    [providerOptionDescriptors, shared],
   );
   const modelMenuActions = useMemo<MenuAction[]>(
     () =>
@@ -138,31 +138,35 @@ export function useThreadComposerMenus(input: {
   const optionsMenuActions = useMemo<MenuAction[]>(
     () => [
       ...buildProviderOptionMenuActions(providerOptionDescriptors),
-      {
-        id: "options-runtime",
-        title: "Runtime",
-        subtitle:
-          currentRuntimeMode === "approval-required"
-            ? "Approve actions"
-            : currentRuntimeMode === "auto-accept-edits"
-              ? "Auto-accept edits"
-              : currentRuntimeMode === "auto"
-                ? "Auto"
-                : "Full access",
-        subactions: [
-          { id: "options:runtime:approval-required", title: "Approve actions" },
-          { id: "options:runtime:auto-accept-edits", title: "Auto-accept edits" },
-          { id: "options:runtime:auto", title: "Auto" },
-          { id: "options:runtime:full-access", title: "Full access" },
-        ].map((option) => {
-          const value = option.id.replace("options:runtime:", "");
-          return {
-            id: option.id,
-            title: option.title,
-            state: currentRuntimeMode === value ? ("on" as const) : undefined,
-          };
-        }),
-      },
+      ...(shared
+        ? []
+        : [
+            {
+              id: "options-runtime",
+              title: "Runtime",
+              subtitle:
+                currentRuntimeMode === "approval-required"
+                  ? "Approve actions"
+                  : currentRuntimeMode === "auto-accept-edits"
+                    ? "Auto-accept edits"
+                    : currentRuntimeMode === "auto"
+                      ? "Auto"
+                      : "Full access",
+              subactions: [
+                { id: "options:runtime:approval-required", title: "Approve actions" },
+                { id: "options:runtime:auto-accept-edits", title: "Auto-accept edits" },
+                { id: "options:runtime:auto", title: "Auto" },
+                { id: "options:runtime:full-access", title: "Full access" },
+              ].map((option) => {
+                const value = option.id.replace("options:runtime:", "");
+                return {
+                  id: option.id,
+                  title: option.title,
+                  state: currentRuntimeMode === value ? ("on" as const) : undefined,
+                };
+              }),
+            },
+          ]),
       {
         id: "options-interaction",
         title: "Interaction",
@@ -180,7 +184,7 @@ export function useThreadComposerMenus(input: {
         }),
       },
     ],
-    [currentInteractionMode, currentRuntimeMode, providerOptionDescriptors],
+    [currentInteractionMode, currentRuntimeMode, providerOptionDescriptors, shared],
   );
 
   // ── Menu handlers ────────────────────────────────────────
@@ -214,7 +218,7 @@ export function useThreadComposerMenus(input: {
       });
       return;
     }
-    if (event.startsWith("options:runtime:")) {
+    if (!shared && event.startsWith("options:runtime:")) {
       const runtimeMode = event.slice("options:runtime:".length) as RuntimeMode;
       onUpdateRuntimeMode(runtimeMode);
       return;

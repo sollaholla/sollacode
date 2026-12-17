@@ -1,3 +1,4 @@
+import { isSharedCursor } from "../../../provider/Layers/sharedConversationProtocol.ts";
 import { getProviderOrchestrationCapabilities } from "../../../provider/providerCapabilities.ts";
 import { providerTextOfMessages } from "../../messageSender.ts";
 import { peekMessagesPermissionNotice } from "../../../messages/messagesPermissionNotices.ts";
@@ -195,6 +196,7 @@ export function makeTurnDispatch(
      */
     readonly providerText?: string;
     readonly attachments?: ReadonlyArray<ChatAttachment>;
+    readonly imageMessageIds?: ReadonlyArray<MessageId>;
     readonly modelSelection?: ModelSelection;
     readonly interactionMode?: "default" | "plan";
     /** Exact provider-native turn this input must join, or fail closed. */
@@ -299,8 +301,29 @@ export function makeTurnDispatch(
       requestedInstanceId !== undefined &&
       instanceChanged &&
       (yield* resumeCursorAcrossInstances(input.threadId, requestedInstanceId)) !== undefined;
-    if ((instanceChanged && !continuesNativeSession) || shouldHandoffForModelRestart) {
-      const requestedModelSelection = modelSelection;
+    const wasShared = isSharedCursor(
+      activeSessionBeforeStart?.resumeCursor ??
+        (!activeSessionBeforeStart && !shared && thread.session
+          ? (yield* base.providerSessionDirectory.getBinding(input.threadId).pipe(
+              Effect.map(Option.getOrUndefined),
+              Effect.orElseSucceed(() => undefined),
+            ))?.resumeCursor
+          : undefined),
+    );
+    const recoverConversation =
+      !input.liveSteerTarget &&
+      (wasShared !== !!shared ||
+        (!!shared &&
+          (instanceChanged ||
+            modelChangedOnSameInstance ||
+            settingsUpdateRequested ||
+            (sessionSelection !== undefined && !Equal.equals(sessionSelection, shared)))));
+    if (
+      (instanceChanged && !continuesNativeSession) ||
+      shouldHandoffForModelRestart ||
+      (recoverConversation && thread.messages.length > 1)
+    ) {
+      const requestedModelSelection = modelSelection ?? assigned;
       if (requestedModelSelection === undefined) {
         return yield* Effect.die(
           new Error("Provider switch was requested without a model selection."),
@@ -358,7 +381,7 @@ export function makeTurnDispatch(
         nowEpochMs: DateTime.toEpochMillis(now),
       });
       let generatedHandoff: GeneratedProviderHandoff | null = null;
-      if (!handoffEligibility.eligible || outgoingModelSelection === null) {
+      if (shared || wasShared || !handoffEligibility.eligible || outgoingModelSelection === null) {
         yield* Effect.logDebug("provider.handoff.generation-skipped", {
           threadId: thread.id,
           fromInstanceId: currentInstanceId,
@@ -547,7 +570,23 @@ export function makeTurnDispatch(
         withVibeWorkerQuestionGuidance(providerInput, thread, askFewerQuestionsEnabled),
       ),
     });
-    const normalizedAttachments = input.attachments ?? [];
+    // The settings continuation has no attachments of its own. Restore
+    // the recent image references with the original message ID.
+    const imageSource =
+      shared && recoverConversation && settingsUpdateRequested && !input.attachments?.length
+        ? boundedHistoryMessages()
+            .slice(-12)
+            .findLast(
+              (message) =>
+                message.role === "user" &&
+                message.attachments?.some((file) => file.type === "image"),
+            )
+        : undefined;
+    const normalizedAttachments =
+      imageSource?.attachments?.filter((file) => file.type === "image") ?? input.attachments ?? [];
+    const imageMessageIds = imageSource
+      ? normalizedAttachments.map(() => imageSource.id)
+      : input.imageMessageIds;
     const activeSession = input.liveSteerTarget
       ? activeSessionBeforeStart
       : yield* providerService
@@ -588,6 +627,7 @@ export function makeTurnDispatch(
       input.liveSteerTarget === undefined &&
       pendingContextRecovery === undefined &&
       !instanceChanged &&
+      !shared &&
       !shouldHandoffForModelRestart &&
       compactsBeforeNextMessage({
         driver: yield* providerService.getInstanceInfo(currentInstanceId).pipe(
@@ -613,6 +653,7 @@ export function makeTurnDispatch(
       ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
       ...(normalizedInput ? { input: normalizedInput } : {}),
       ...(normalizedAttachments.length > 0 ? { attachments: normalizedAttachments } : {}),
+      ...((shared || wasShared) && imageMessageIds?.length ? { imageMessageIds } : {}),
       ...(modelForTurn !== undefined ? { modelSelection: modelForTurn } : {}),
       ...(input.interactionMode !== undefined ? { interactionMode: input.interactionMode } : {}),
       ...(input.liveSteerTarget !== undefined ? { liveSteerTarget: input.liveSteerTarget } : {}),
@@ -700,6 +741,7 @@ export function makeTurnDispatch(
     const attachments = input.attachments ?? [];
     yield* Effect.gen(function* () {
       const settings = yield* serverSettingsService.getSettings;
+      if (settings.chatMode === "shared-backend") return;
       const modelSelection =
         settings.sourceControlWriterModelSelection === null
           ? resolveUtilityAiModelSelection(settings)
@@ -754,9 +796,9 @@ export function makeTurnDispatch(
     }) {
       const attachments = input.attachments ?? [];
       yield* Effect.gen(function* () {
-        const modelSelection = resolveUtilityAiModelSelection(
-          yield* serverSettingsService.getSettings,
-        );
+        const settings = yield* serverSettingsService.getSettings;
+        if (settings.chatMode === "shared-backend") return;
+        const modelSelection = resolveUtilityAiModelSelection(settings);
 
         const generated = yield* textGeneration.generateThreadTitle({
           cwd: input.cwd,
@@ -958,7 +1000,16 @@ export function makeTurnDispatch(
       messageId: input.message.id,
       messageText: outgoingText,
       ...(providerText !== undefined ? { providerText } : {}),
-      ...(carriedAttachments.length > 0 ? { attachments: carriedAttachments } : {}),
+      ...(carriedAttachments.length > 0
+        ? {
+            attachments: carriedAttachments,
+            imageMessageIds: [...undeliveredPredecessors, input.message].flatMap((message) =>
+              (message.attachments ?? [])
+                .filter((file) => file.type === "image")
+                .map(() => message.id),
+            ),
+          }
+        : {}),
       ...(input.context.modelSelection !== undefined
         ? { modelSelection: input.context.modelSelection }
         : {}),

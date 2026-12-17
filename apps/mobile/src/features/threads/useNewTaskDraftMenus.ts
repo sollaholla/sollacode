@@ -93,31 +93,35 @@ export function useNewTaskDraftMenus(input: {
   const optionsMenuActions = useMemo(
     () => [
       ...buildProviderOptionMenuActions(providerOptionDescriptors),
-      {
-        id: "options-runtime",
-        title: "Runtime",
-        subtitle:
-          flow.runtimeMode === "approval-required"
-            ? "Approve actions"
-            : flow.runtimeMode === "auto-accept-edits"
-              ? "Auto-accept edits"
-              : flow.runtimeMode === "auto"
-                ? "Auto"
-                : "Full access",
-        subactions: [
-          { id: "options:runtime:approval-required", title: "Approve actions" },
-          { id: "options:runtime:auto-accept-edits", title: "Auto-accept edits" },
-          { id: "options:runtime:auto", title: "Auto" },
-          { id: "options:runtime:full-access", title: "Full access" },
-        ].map((option) => {
-          const value = option.id.replace("options:runtime:", "");
-          return {
-            id: option.id,
-            title: option.title,
-            state: flow.runtimeMode === value ? ("on" as const) : undefined,
-          };
-        }),
-      },
+      ...(flow.sharedDisplay
+        ? []
+        : [
+            {
+              id: "options-runtime",
+              title: "Runtime",
+              subtitle:
+                flow.runtimeMode === "approval-required"
+                  ? "Approve actions"
+                  : flow.runtimeMode === "auto-accept-edits"
+                    ? "Auto-accept edits"
+                    : flow.runtimeMode === "auto"
+                      ? "Auto"
+                      : "Full access",
+              subactions: [
+                { id: "options:runtime:approval-required", title: "Approve actions" },
+                { id: "options:runtime:auto-accept-edits", title: "Auto-accept edits" },
+                { id: "options:runtime:auto", title: "Auto" },
+                { id: "options:runtime:full-access", title: "Full access" },
+              ].map((option) => {
+                const value = option.id.replace("options:runtime:", "");
+                return {
+                  id: option.id,
+                  title: option.title,
+                  state: flow.runtimeMode === value ? ("on" as const) : undefined,
+                };
+              }),
+            },
+          ]),
       {
         id: "options-interaction",
         title: "Interaction",
@@ -135,7 +139,7 @@ export function useNewTaskDraftMenus(input: {
         }),
       },
     ],
-    [flow.interactionMode, flow.runtimeMode, providerOptionDescriptors],
+    [flow.interactionMode, flow.runtimeMode, providerOptionDescriptors, flow.sharedDisplay],
   );
 
   const workspaceMenuActions = useMemo(() => {
@@ -210,7 +214,7 @@ export function useNewTaskDraftMenus(input: {
     null;
   const configurationLabel = useMemo(
     () => providerOptionsConfigurationLabel(providerOptionDescriptors),
-    [providerOptionDescriptors],
+    [providerOptionDescriptors, flow.sharedDisplay],
   );
   const workspaceLabel = useMemo(
     () =>
@@ -247,7 +251,7 @@ export function useNewTaskDraftMenus(input: {
       flow.setSelectedModelOptions(providerOptions);
       return;
     }
-    if (event.startsWith("options:runtime:")) {
+    if (!flow.sharedDisplay && event.startsWith("options:runtime:")) {
       flow.setRuntimeMode(
         event.slice("options:runtime:".length) as Parameters<typeof flow.setRuntimeMode>[0],
       );

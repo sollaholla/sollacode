@@ -443,6 +443,9 @@ export const PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY = "provider-capacity";
 
 export const PROVIDER_SHARED_TURN_KIND = "provider.shared.turn";
 export const ProviderSharedTurnState = Schema.Literals([
+  "working",
+  "waiting",
+  "checking",
   "active",
   "standard",
   "switching",

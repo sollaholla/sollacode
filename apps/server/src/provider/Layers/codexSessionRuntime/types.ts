@@ -96,12 +96,14 @@ export interface CodexSessionRuntimeOptions {
   readonly appServerArgs?: ReadonlyArray<string>;
 }
 
+export type CodexImageInput = Extract<
+  EffectCodexSchema.V2TurnStartParams__UserInput,
+  { readonly type: "image" | "localImage" }
+>;
+
 export interface CodexSessionRuntimeSendTurnInput {
   readonly input?: string;
-  readonly attachments?: ReadonlyArray<{
-    readonly type: "image";
-    readonly url: string;
-  }>;
+  readonly attachments?: ReadonlyArray<CodexImageInput>;
   readonly model?: string;
   readonly serviceTier?: CodexServiceTier | undefined;
   readonly effort?: EffectCodexSchema.V2TurnStartParams__ReasoningEffort | undefined;
@@ -136,10 +138,7 @@ export interface CodexSessionRuntimeShape {
   readonly steerTurn: (input: {
     readonly expectedTurnId: TurnId;
     readonly input?: string;
-    readonly attachments?: ReadonlyArray<{
-      readonly type: "image";
-      readonly url: string;
-    }>;
+    readonly attachments?: ReadonlyArray<CodexImageInput>;
   }) => Effect.Effect<ProviderTurnStartResult, CodexSessionRuntimeError>;
   readonly stopTask?: (taskId: string) => Effect.Effect<void, CodexSessionRuntimeError>;
   readonly interruptTurn: (turnId?: TurnId) => Effect.Effect<void, CodexSessionRuntimeError>;

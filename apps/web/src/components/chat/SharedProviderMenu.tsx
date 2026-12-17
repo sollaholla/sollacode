@@ -30,7 +30,10 @@ export function SharedProviderMenu(props: {
         />
         <span className="min-w-0 flex-1 truncate text-sm font-semibold">{shared.title}</span>
         <span className="rounded-md bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">
-          {shared.turnState === "active"
+          {shared.turnState === "active" ||
+          shared.turnState === "working" ||
+          shared.turnState === "waiting" ||
+          shared.turnState === "checking"
             ? "Shared mode active"
             : notice
               ? "Shared settings"

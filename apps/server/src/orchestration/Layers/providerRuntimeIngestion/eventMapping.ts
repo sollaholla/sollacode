@@ -1,5 +1,6 @@
 import {
   ApprovalRequestId,
+  PROVIDER_SHARED_TURN_KIND,
   EventId,
   MessageId,
   type OrchestrationEvent,
@@ -379,6 +380,20 @@ export function runtimeEventToActivities(
   })();
   switch (event.type) {
     case "session.state.changed": {
+      if (event.turnId && event.payload.sharedState) {
+        return [
+          {
+            id: event.eventId,
+            createdAt: event.createdAt,
+            tone: "info",
+            kind: PROVIDER_SHARED_TURN_KIND,
+            summary: "Shared agent status",
+            payload: { state: event.payload.sharedState },
+            turnId: event.turnId,
+            ...maybeSequence,
+          },
+        ];
+      }
       if (
         event.payload.state !== "running" ||
         !event.payload.reason?.startsWith(PROVIDER_OVERLOAD_RETRY_REASON_PREFIX)

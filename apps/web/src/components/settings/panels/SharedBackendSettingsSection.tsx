@@ -1,17 +1,12 @@
 import { useMemo, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
-import { BoxesIcon, ChevronDownIcon, GaugeIcon, LayersIcon, UserRoundIcon } from "lucide-react";
+import { BoxesIcon, GaugeIcon, UserRoundIcon } from "lucide-react";
 import {
-  providerCapacityRows,
-  providerLimitPatch,
-  providerLimits,
   sharedProviderRows,
   type SharedProviderRow,
 } from "@t3tools/client-runtime/state/provider-capacity";
-import { type ProviderInstanceId, type ServerSettingsPatch } from "@t3tools/contracts";
+import { type ServerSettingsPatch } from "@t3tools/contracts";
 import { usePrimarySettings, useUpdatePrimarySettings } from "../../../hooks/useSettings";
-import { useThreadShellsWhen } from "../../../state/entities";
-import { usePrimaryEnvironmentId } from "../../../state/environments";
 import { primaryServerProvidersAtom } from "../../../state/server";
 import { ProviderInstanceIcon } from "../../chat/ProviderInstanceIcon";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
@@ -121,13 +116,9 @@ export function GeneralChatModeRow() {
   const { chatMode, sharedBackend } = usePrimarySettings();
   const update = useUpdatePrimarySettings();
   const enabled = chatMode === "shared-backend";
-  const environment = usePrimaryEnvironmentId();
   const providers = useAtomValue(primaryServerProvidersAtom);
-  const [expanded, setExpanded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
-  const threads = useThreadShellsWhen(enabled && expanded);
-  const limit = sharedBackend.maxActiveThreads;
   const rows = useMemo(
     () => (enabled ? sharedProviderRows(sharedBackend, providers) : []),
     [enabled, sharedBackend, providers],
@@ -146,38 +137,11 @@ export function GeneralChatModeRow() {
     }
   };
 
-  const picker = (value: number | null, instanceId?: ProviderInstanceId) => (
-    <Select
-      disabled={saving}
-      value={String(value ?? "default")}
-      onValueChange={(next) => {
-        if (next) void save(providerLimitPatch(next, instanceId));
-      }}
-    >
-      <SelectTrigger
-        size="sm"
-        variant="ghost"
-        aria-label={instanceId ? "Provider limit" : "Default provider limit"}
-        className="shrink-0 gap-1.5 px-1.5 text-[13px] font-medium text-foreground sm:text-[13px]"
-      >
-        <SelectValue>{value ?? `Default (${limit})`}</SelectValue>
-      </SelectTrigger>
-      <SelectPopup align="end" alignItemWithTrigger={false} popupClassName="min-w-28">
-        {instanceId ? <SelectItem value="default">Default ({limit})</SelectItem> : null}
-        {providerLimits.map((count) => (
-          <SelectItem key={count} value={String(count)}>
-            {count}
-          </SelectItem>
-        ))}
-      </SelectPopup>
-    </Select>
-  );
-
   return (
     <SettingsRow
       id="setting-general-chat-mode"
       title="Shared Backend"
-      description="Use one account, model and effort for all chats on each provider."
+      description="All chats on a provider share one conversation and its context. The agent has full access to files your user account can reach."
       control={
         <Switch
           aria-label="Shared Backend"
@@ -215,43 +179,6 @@ export function GeneralChatModeRow() {
               Connect a provider in Settings to choose its shared model.
             </p>
           )}
-          <details onToggle={(event) => setExpanded(event.currentTarget.open)}>
-            <summary className="group flex min-h-9 cursor-pointer list-none items-center gap-2 text-[13px] font-medium [&::-webkit-details-marker]:hidden">
-              <LayersIcon aria-hidden className="size-4 text-muted-foreground" />
-              <span className="flex-1">Turn limits</span>
-              <span className="text-xs font-normal text-muted-foreground">
-                {limit} per account{Object.keys(sharedBackend.instances).length ? " · Custom" : ""}
-              </span>
-              <ChevronDownIcon
-                aria-hidden
-                className="size-3.5 text-muted-foreground group-open:rotate-180"
-              />
-            </summary>
-            {expanded && (
-              <div className="space-y-1 pb-1 text-[13px]">
-                <p className="mb-2 text-xs text-muted-foreground">
-                  When all slots are busy, chats wait their turn in order.
-                </p>
-                <div className="flex items-center justify-between">
-                  Default limit{picker(limit)}
-                </div>
-                {providerCapacityRows(environment, sharedBackend, providers, threads).map((row) => (
-                  <div
-                    key={row.instanceId}
-                    className="flex min-w-0 items-center justify-between gap-2"
-                  >
-                    <span className="min-w-0 truncate">
-                      <RedactedInlineText text={row.label} />
-                      <span className="ml-2 text-xs text-muted-foreground">
-                        {row.active} active
-                      </span>
-                    </span>
-                    {picker(row.override, row.instanceId)}
-                  </div>
-                ))}
-              </div>
-            )}
-          </details>
         </div>
       )}
     </SettingsRow>

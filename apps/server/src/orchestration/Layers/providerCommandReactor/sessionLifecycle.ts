@@ -1,3 +1,4 @@
+import { isSharedCursor } from "../../../provider/Layers/sharedConversationProtocol.ts";
 import {
   getProviderOrchestrationCapabilities,
   isSessionProcessOwnedBackgroundTask,
@@ -223,7 +224,10 @@ export function makeSessionLifecycle(
       return yield* Effect.die(new Error(`Thread '${threadId}' was not found in read model.`));
     }
 
-    const desiredRuntimeMode = thread.runtimeMode;
+    const { chatMode, autoCompactionThresholdPercentage, claudeTokenOptimizerEnabled } =
+      yield* serverSettingsService.getSettings;
+    const sharedMode = chatMode === "shared-backend";
+    const desiredRuntimeMode = sharedMode ? "full-access" : thread.runtimeMode;
     const requestedModelSelection = options?.modelSelection;
     const resolveActiveSession = (threadId: ThreadId) =>
       providerService
@@ -231,6 +235,8 @@ export function makeSessionLifecycle(
         .pipe(Effect.map((sessions) => sessions.find((session) => session.threadId === threadId)));
 
     const activeSession = yield* resolveActiveSession(threadId);
+    const backendChanged =
+      !!activeSession && isSharedCursor(activeSession.resumeCursor) !== sharedMode;
     const resetTrippedProvider = sessionNeedsProviderReset(thread.session);
     const activeThreadSession =
       thread.session !== null &&
@@ -325,15 +331,16 @@ export function makeSessionLifecycle(
       (requestedModelSelection.instanceId !== currentInstanceId ||
         (requestedModelSelection.model !== activeModel &&
           sessionModelSwitchMode === "unsupported") ||
-        (getProviderOrchestrationCapabilities(preferredProvider)
-          .restartsSessionOnModelSelectionChange &&
+        ((sharedMode ||
+          getProviderOrchestrationCapabilities(preferredProvider)
+            .restartsSessionOnModelSelectionChange) &&
           !Equal.equals(
             providerSessionModelSelections.get(threadId)?.selection,
             requestedModelSelection,
           )));
     const switchingProviderDuringActiveTurn =
       activeThreadSession !== null &&
-      restartsSessionForModel &&
+      (restartsSessionForModel || backendChanged) &&
       activeThreadSession.activeTurnId !== null;
     if (switchingProviderDuringActiveTurn) {
       // A provider change is an explicit handoff, not a validation error. Stop
@@ -373,8 +380,6 @@ export function makeSessionLifecycle(
       thread,
       projects: project ? [project] : [],
     });
-    const { autoCompactionThresholdPercentage, claudeTokenOptimizerEnabled } =
-      yield* serverSettingsService.getSettings;
 
     const startProviderSession = Effect.fn("startProviderSession")(function* (input?: {
       readonly resumeCursor?: unknown;
@@ -413,7 +418,7 @@ export function makeSessionLifecycle(
           // ensureSessionForThread already inspected the current session. If a
           // matching replacement appears while ProviderService waits for the
           // lifecycle lane, another restart won the race and must be adopted.
-          reuseMatchingSession: input?.resumeCursor !== null,
+          reuseMatchingSession: !backendChanged && input?.resumeCursor !== null,
         },
       );
     });
@@ -489,7 +494,7 @@ export function makeSessionLifecycle(
       yield* stopProviderSession({ threadId }).pipe(Effect.ignore);
     }
     if (existingSessionThreadId) {
-      const runtimeModeChanged = thread.runtimeMode !== thread.session?.runtimeMode;
+      const runtimeModeChanged = desiredRuntimeMode !== activeSession?.runtimeMode;
       const cwdChanged = effectiveCwd !== activeSession?.cwd;
       const sessionModelSwitch = sessionModelSwitchMode;
       const modelChanged =
@@ -501,12 +506,14 @@ export function makeSessionLifecycle(
       const shouldRestartForModelChange = modelChanged && sessionModelSwitch === "unsupported";
       const previousModelSelection = providerSessionModelSelections.get(threadId)?.selection;
       const shouldRestartForModelSelectionChange =
-        getProviderOrchestrationCapabilities(preferredProvider)
-          .restartsSessionOnModelSelectionChange &&
+        (sharedMode ||
+          getProviderOrchestrationCapabilities(preferredProvider)
+            .restartsSessionOnModelSelectionChange) &&
         requestedModelSelection !== undefined &&
         !Equal.equals(previousModelSelection, requestedModelSelection);
 
       if (
+        !backendChanged &&
         !runtimeModeChanged &&
         !cwdChanged &&
         !instanceChanged &&
@@ -532,7 +539,7 @@ export function makeSessionLifecycle(
         desiredInstanceId,
         desiredProvider: desiredModelSelection.instanceId,
         currentRuntimeMode: thread.session?.runtimeMode,
-        desiredRuntimeMode: thread.runtimeMode,
+        desiredRuntimeMode,
         runtimeModeChanged,
         previousCwd: activeSession?.cwd,
         desiredCwd: effectiveCwd,

@@ -20,6 +20,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import type * as EffectCodexSchema from "effect-codex-app-server/schema";
 
+import { isSharedHost } from "./sharedConversationProtocol.ts";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import { ProviderAdapterRequestError, ProviderAdapterValidationError } from "../Errors.ts";
@@ -77,6 +78,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         detail: `Invalid attachment id '${attachment.id}'.`,
       });
     }
+    if (isSharedHost(input.threadId)) return { type: "localImage" as const, path: attachmentPath };
     const bytes = yield* fileSystem.readFile(attachmentPath).pipe(
       Effect.mapError(
         (cause) =>

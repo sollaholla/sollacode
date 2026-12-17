@@ -262,7 +262,11 @@ export function mapToRuntimeEvents(
     ];
   }
 
-  if (event.method === "session/exited" || event.method === "session/closed") {
+  if (
+    event.method === "session/exited" ||
+    event.method === "session/closed" ||
+    event.method === "session/terminated"
+  ) {
     return [
       {
         ...runtimeEventBase(event, canonicalThreadId),

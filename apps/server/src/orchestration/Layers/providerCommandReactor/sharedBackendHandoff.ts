@@ -1,3 +1,4 @@
+import { isSharedCursor } from "../../../provider/Layers/sharedConversationProtocol.ts";
 import {
   CommandId,
   MessageId,
@@ -69,6 +70,7 @@ export const followSharedBackend = Effect.fn("followSharedBackend")(function* (
     const current = ctx.providerSessionModelSelections.get(threadId)?.selection ?? old ?? assigned;
     if (
       (session.providerInstanceId ?? current.instanceId) === target.instanceId &&
+      isSharedCursor(session.resumeCursor) === !!shared &&
       ctx.modelSelectionsEqual(current, target)
     ) {
       return yield* report(shared ? "active" : "standard");

@@ -8,22 +8,21 @@ Each provider starts with its main available account, its default model and **Hi
 
 Tap the provider icon in a chat to see the provider, model and account for the next turn. You can switch providers here when the chat allows it. Change shared choices in Settings. For example, changing the Codex model affects all Codex chats and leaves Claude chats alone.
 
-Changing Shared Backend moves active chats whose account, model or effort needs to change. Solla interrupts the affected turn and asks its replacement to recover the conversation, check completed work and continue. The chat keeps its own history. Idle chats use the new choice on their next message.
+## What gets shared
 
-The provider menu shows **Shared mode active** once the server confirms the current turn. While a switch is pending, the menu identifies the choices for the next turn. The status line tells you if the chat is waiting for background work, a question or an approval. Model restrictions still apply. A disabled provider must be enabled or changed before its chats can run.
+Each provider runs one conversation on the selected account. The agent sees the requests, files and context from all chats using that conversation. Use this mode only for work you trust together. The agent has **Full access** under your operating system account. Its starting directory is the filesystem root. Solla sends the working directory for each request and instructs the agent to work there.
 
-Reset a provider to use its defaults again. Turning off Shared Backend restores each chat’s own settings and keeps your shared choices for later. Each chat retains its own history, permissions, tools and working directory.
+Solla keeps separate transcripts. The agent addresses every status and reply to a particular chat and request. Attached images, including clipboard pastes, have a saved path on the host and a reference to their original message. The agent can use these paths even when several images have the same filename. Shared mode skips separate AI requests to name new chats and worktree branches.
 
-## Limit simultaneous turns
+Turning on Shared Backend moves running chats into the shared conversation, even when the model stays the same. Solla supplies context from each chat and asks the agent to verify completed work before continuing. Pending questions, approvals and background work can delay a move. Model restrictions still apply. Idle chats join when they next send a message.
 
-Open **Turn limits** to manage the number of turns each account can run at once.
+Turn off Shared Backend to restore each chat’s saved account, model, effort and access controls. Shared choices stay in Settings for next time.
 
-- Choose a default from 1 to 32 simultaneous turns. The initial limit is 4 per account.
-- Choose a different limit for an account, or select **Default** to follow the environment setting again.
-- Turn off **Shared Backend** to restore individual choices and remove the limit. Your saved limits remain available.
+## Follow a request
 
-When all slots are busy, new turns wait in arrival order. **Queued** means the message is still waiting. Once a provider confirms delivery, the chat can show **Received by Codex · Working** while the turn runs.
+- **Queued** means the provider hasn’t accepted the request. Codex can receive new messages while it works. Providers without live steering, including Kimi and Deep Code, have to finish their current turn first.
+- **Received** means the provider accepted the message. **Working** and **Waiting** come from the agent for this specific request.
+- **Checking progress** means Solla hasn’t heard about this request recently. When supported, Solla asks the agent to check just the outstanding work.
+- A final reply clears the working indicator. If the connection closes or the agent cannot identify the destination of a reply after a reminder, Solla reports the problem instead of displaying unaddressed text.
 
-Raising a limit lets more turns start immediately. Lowering it lets current work finish. The count beside an account covers running turns in chats visible on this device. Other work on the environment can also occupy slots.
-
-After upgrading, a chat that previously ran through a shared conversation may start a new provider session. Solla supplies a bounded history from that chat on its first turn. The transcript stays in the chat. Sharing capacity does not guarantee lower token usage.
+Stopping a chat removes its pending request. When others are active Solla asks the agent to stop that request and keeps the conversation running. A tool call already underway may finish.

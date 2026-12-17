@@ -29,7 +29,7 @@
  * ----------
  * Subscribe before reading the initial snapshot so updates during driver
  * startup are queued. The same watcher reconciles driver configs and
- * adjusts capacity in place for workers whose configs did not change.
+ * leaves unchanged accounts running.
  *
  * Failures inside the watcher are logged and swallowed so a single bad
  * settings emission cannot kill the registry. Unknown drivers and invalid
@@ -52,7 +52,10 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import { BUILT_IN_DRIVERS, type BuiltInDriversEnv } from "../builtInDrivers.ts";
 import { ProviderInstanceRegistry } from "../Services/ProviderInstanceRegistry.ts";
 import { ProviderInstanceRegistryMutator } from "../Services/ProviderInstanceRegistryMutator.ts";
-import { makeProviderTurnWorker } from "./providerTurnWorker.ts";
+import * as Path from "effect/Path";
+import * as FileSystem from "effect/FileSystem";
+import { ServerConfig } from "../../config.ts";
+import { makeSharedConversation } from "./sharedConversation.ts";
 import { ProviderInstanceRegistryMutableLayer } from "./ProviderInstanceRegistryLive.ts";
 
 /**
@@ -101,7 +104,7 @@ export const deriveProviderInstanceConfigMap = (
   return merged as ProviderInstanceConfigMap;
 };
 
-/** Keep provider lifetimes and capacity changes on one settings subscription. */
+/** Each provider account owns exactly one shared conversation. */
 export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
   ProviderInstanceRegistry,
   never,
@@ -110,7 +113,7 @@ export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
   Effect.gen(function* () {
     const serverSettings = yield* ServerSettingsService;
     const changes = yield* serverSettings.subscribeChanges;
-    let settings: ServerSettings | undefined = yield* serverSettings.getSettings.pipe(
+    const settings: ServerSettings | undefined = yield* serverSettings.getSettings.pipe(
       Effect.orElseSucceed(() => undefined),
     );
     const initialConfigMap =
@@ -118,22 +121,27 @@ export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
         ? ({} as ProviderInstanceConfigMap)
         : deriveProviderInstanceConfigMap(settings);
 
-    const workers = new Set<ReturnType<typeof makeProviderTurnWorker>>();
+    const path = yield* Path.Path;
+    const attachmentsDir = (yield* ServerConfig).attachmentsDir;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const root = path.parse(path.resolve(".")).root;
+    const enabled = serverSettings.getSettings.pipe(
+      Effect.map((settings) => settings.chatMode === "shared-backend"),
+      Effect.orElseSucceed(() => false),
+    );
     const mutableLayer = ProviderInstanceRegistryMutableLayer({
       drivers: BUILT_IN_DRIVERS.map((driver) => ({
         ...driver,
         create: Effect.fn("createProviderInstance")(function* (input) {
           const instance = yield* driver.create(input);
-          const worker = makeProviderTurnWorker(instance.adapter, instance.instanceId);
-          if (settings) worker.configure(settings);
-          workers.add(worker);
-          yield* Effect.addFinalizer(() =>
-            Effect.sync(() => {
-              workers.delete(worker);
-              worker.close();
-            }),
+          const adapter = yield* makeSharedConversation(
+            instance.adapter,
+            instance.instanceId,
+            root,
+            enabled,
+            { attachmentsDir, fileSystem, path },
           );
-          return { ...instance, adapter: worker.adapter };
+          return { ...instance, adapter };
         }),
       })),
       configMap: initialConfigMap,
@@ -145,7 +153,6 @@ export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
         yield* changes.pipe(
           Stream.runForEach((next) =>
             Effect.gen(function* () {
-              settings = next;
               yield* mutator
                 .reconcile(deriveProviderInstanceConfigMap(next))
                 .pipe(
@@ -153,7 +160,6 @@ export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
                     Effect.logError("ProviderInstanceRegistry reconcile failed", cause),
                   ),
                 );
-              for (const worker of workers) worker.configure(next);
             }),
           ),
           Effect.forkScoped,

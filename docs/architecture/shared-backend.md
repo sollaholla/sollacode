@@ -1,6 +1,6 @@
 # Shared Backend
 
-A chat always owns its native provider session. The [instance registry](../../apps/server/src/provider/Layers/ProviderInstanceRegistryHydration.ts) wraps each built-in provider instance in one [turn worker](../../apps/server/src/provider/Layers/providerTurnWorker.ts). Two accounts for the same driver have separate workers.
+The [instance registry](../../apps/server/src/provider/Layers/ProviderInstanceRegistryHydration.ts) wraps every driver in a [shared conversation adapter](../../apps/server/src/provider/Layers/sharedConversation.ts). Standard mode uses each driver's regular sessions. Shared mode keeps one native conversation on the selected provider account. The context and filesystem access are shared across projects. A Solla transcript is a display and routing boundary only.
 
 ## Provider choices
 
@@ -10,25 +10,14 @@ The composer previews the effective selection. [Turn dispatch](../../apps/server
 
 The [settings listener](../../apps/server/src/orchestration/Layers/providerCommandReactor/sharedBackendHandoff.ts) compares the new choices with live sessions. A changed running turn uses the ordinary settings-update handoff, guarded by its active turn ID. The command omits model selection so dispatch resolves the latest choice without persisting an override to the chat. Concurrent edits share a continuation per source turn. Background work holds the handoff. Pending approvals and questions keep their original session. A `provider.shared.turn` activity links status to the specific turn on each client.
 
-## Dispatch
+## Dispatch and replies
 
-1. The provider starts or resumes a native session with the effective account and model and the chat's working directory, access mode and tools.
-2. [Turn dispatch](../../apps/server/src/provider/Layers/providerService/turnDispatch.ts) passes the send attempt to the adapter's optional admission hook. The worker queues a wakeup in arrival order when the instance is full. The caller retains the request and its cancellation scope. After a wait the admission check compares the prepared choice with current settings. A change rebuilds the request before any native send. Binding checks, context recovery and delivery receipts stay on the ordinary send path.
-3. The adapter returns its native turn ID. Questions, approvals, tool calls, deltas, costs and terminal events use the existing provider stream. Steering an active turn and answering a request need no new slot.
-4. A matching completion, abort, session exit or stop releases capacity. The worker handles a completion that arrives before the send returns and ignores late completions with a different turn ID. A cancelled wait or failed send also releases its place.
+1. The adapter starts one native session in the filesystem root with full access. It keeps a local session record for each Solla chat. The persisted cursor is a marker that tells the next session to recover from the Solla transcript. The native conversation ID never becomes an individual chat’s resume or fork target.
+2. The [JSON protocol](../../apps/server/src/provider/Layers/sharedConversationProtocol.ts) carries the chat and request IDs, working directory, message, interaction mode and image references. Each chat's scoped shell client travels with its own instructions. The host never adopts a chat's process credentials. Images reference stored files, including for pasted content. Codex also receives native local image paths.
+3. The first request starts a native turn. Further requests steer that turn. The adapter serializes changes to the session and prompt acceptance, with no account capacity gate. Only drivers without live steering wait for native completion. The legacy concurrency fields still decode for settings compatibility.
+4. The agent sends newline-delimited JSON. Both IDs must match an outstanding request. A working or waiting report changes only that chat’s status. An update emits an assistant item. A final emits the reply and completes the logical turn immediately. The router discards raw host output, malformed frames, wrong IDs and late replies.
+5. Solla checks active requests every 30 seconds and groups reminders for silent requests after 90 seconds and five minutes. Ten minutes of silence ends the stale request. If the native turn ends with missing replies, the host gets one formatting reminder before the remaining requests fail. Stopping one request leaves its siblings active. A native disconnect ends outstanding turns.
 
-A worker that has to wait reports a `provider.capacity.changed` activity with the originating message ID and current limit. Admission or cancellation clears the wait with a null limit. Only a matching `message.delivered` receipt for the active turn confirms receipt to the user. These transitions stay out of the work log.
-
-The registry subscribes to settings before reading the initial snapshot. Changes to capacity update existing workers without replacing their sessions. Standard mode admits turns without a ceiling. Switching to a lower limit lets running turns finish, including turns already running when sharing was enabled. Raising the limit wakes waiting callers in order. Removing an instance closes its worker and cancels its waiters.
-
-## Native resources
-
-When sharing is enabled, new Claude sessions on an instance use one [loopback HTTP listener](../../apps/server/src/provider/Layers/ClaudeTokenOptimizerProxy.ts). Each session gets an opaque route with its own upstream handler, optimizer state, callbacks and outstanding responses. Closing a session retires just its route. The last close shuts down the listener. Existing sessions keep their original transport when the setting changes.
-
-Codex keeps its per-chat app-server and process-scoped tool configuration. Other drivers keep their native session and transport lifetimes. Sharing capacity does not imply a shared context window, prompt cache or lower token usage.
-
-## Upgrades
-
-[Migration 150](../../apps/server/src/persistence/Migrations/150_NativeProviderSessions.ts) removes the old routing marker. A former virtual session without a native cursor gets a one-time bounded handoff from that chat's own history. A native cursor or pending recovery takes precedence. Existing concurrency limits survive. Retired host model and context rotation settings no longer decide how a chat runs.
+The model can see content from every participating chat. Routing checks validate the destination. The model remains responsible for keeping the content of each reply relevant to that chat. Standard mode is appropriate for work that must stay separate.
 
 See [Shared Backend settings](../user/shared-backend-mode.md) for the controls.

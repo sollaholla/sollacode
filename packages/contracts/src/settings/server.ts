@@ -63,6 +63,7 @@ export const ChatMode = Schema.Literals(["standard", "shared-backend"]);
 export type ChatMode = typeof ChatMode.Type;
 export const DEFAULT_CHAT_MODE: ChatMode = "standard";
 
+/** Legacy limits remain readable for older clients. Shared conversations ignore them. */
 export const MIN_SHARED_BACKEND_CONCURRENCY = 1;
 export const MAX_SHARED_BACKEND_CONCURRENCY = 32;
 export const DEFAULT_SHARED_BACKEND_CONCURRENCY = 4;

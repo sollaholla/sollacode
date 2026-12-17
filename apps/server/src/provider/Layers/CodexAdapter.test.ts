@@ -98,7 +98,7 @@ class FakeCodexRuntime implements CodexSessionRuntimeShape {
     (_input: {
       readonly expectedTurnId: TurnId;
       readonly input?: string;
-      readonly attachments?: ReadonlyArray<{ readonly type: "image"; readonly url: string }>;
+      readonly attachments?: NonNullable<CodexSessionRuntimeSendTurnInput["attachments"]>;
     }): Promise<ProviderTurnStartResult> =>
       Promise.resolve({
         threadId: this.options.threadId,
@@ -163,7 +163,7 @@ class FakeCodexRuntime implements CodexSessionRuntimeShape {
   steerTurn(input: {
     readonly expectedTurnId: TurnId;
     readonly input?: string;
-    readonly attachments?: ReadonlyArray<{ readonly type: "image"; readonly url: string }>;
+    readonly attachments?: NonNullable<CodexSessionRuntimeSendTurnInput["attachments"]>;
   }) {
     return Effect.promise(() => this.steerTurnImpl(input));
   }

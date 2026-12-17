@@ -1,16 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  providerCapacityRows,
-  providerLimitPatch,
-  providerLimits,
-  sharedProviderRows,
-} from "@t3tools/client-runtime/state/provider-capacity";
-import type {
-  EnvironmentId,
-  ProviderInstanceId,
-  ServerConfig,
-  ServerSettingsPatch,
-} from "@t3tools/contracts";
+import { sharedProviderRows } from "@t3tools/client-runtime/state/provider-capacity";
+import type { EnvironmentId, ServerConfig, ServerSettingsPatch } from "@t3tools/contracts";
 import { containsInlineSensitiveText } from "@t3tools/shared/sensitiveTextRedaction";
 import { useMemo, useState } from "react";
 import { Pressable, Switch, View } from "react-native";
@@ -19,7 +9,6 @@ import { ProviderIcon } from "../../components/ProviderIcon";
 import { SymbolView } from "../../components/AppSymbol";
 import { ControlPillMenu } from "../../components/ControlPill";
 import { RedactedSensitiveText } from "../../components/RedactedSensitiveText";
-import { useThreadShellsWhen } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "./components/SettingsSection";
@@ -34,7 +23,7 @@ function label(value: string) {
   );
 }
 
-function ProviderLimits({
+function SharedProviderSettings({
   environmentId,
   config,
   name,
@@ -46,8 +35,6 @@ function ProviderLimits({
   const settings =
     useAtomValue(serverEnvironment.settingsValueAtom(environmentId)) ?? config.settings;
   const enabled = settings.chatMode === "shared-backend";
-  const [expanded, setExpanded] = useState(false);
-  const threads = useThreadShellsWhen(enabled && expanded);
   const providerRows = useMemo(
     () => (enabled ? sharedProviderRows(settings.sharedBackend, config.providers) : []),
     [enabled, settings.sharedBackend, config.providers],
@@ -68,28 +55,6 @@ function ProviderLimits({
       setSaving(false);
     }
   };
-  const limit = settings.sharedBackend.maxActiveThreads;
-  const menu = (value: number | null, instanceId?: ProviderInstanceId) => (
-    <ControlPillMenu
-      title="Simultaneous turns"
-      actions={[
-        ...(instanceId ? [{ id: "default", title: `Default (${limit})` }] : []),
-        ...providerLimits.map((count) => ({ id: String(count), title: String(count) })),
-      ].map((action) => ({
-        ...action,
-        state: action.id === String(value ?? "default") ? "on" : "off",
-      }))}
-      onPressAction={({ nativeEvent }) =>
-        void save(providerLimitPatch(nativeEvent.event, instanceId))
-      }
-    >
-      <View accessible accessibilityRole="button" className="rounded-full bg-subtle px-3 py-2">
-        <Text className="text-sm font-t3-medium text-foreground">
-          {value ?? `Default (${limit})`}
-        </Text>
-      </View>
-    </ControlPillMenu>
-  );
   return (
     <View className="gap-3 px-4 py-3">
       <View className="flex-row items-center justify-between gap-2">
@@ -102,7 +67,8 @@ function ProviderLimits({
         />
       </View>
       <Text className="text-sm text-foreground-muted">
-        Use one account, model and effort for all chats on each provider.
+        All chats on a provider share one conversation and its context. The agent has full access to
+        files your user account can reach.
       </Text>
       {failed ? (
         <Text accessibilityRole="alert" className="text-sm text-danger">
@@ -188,46 +154,6 @@ function ProviderLimits({
               Connect a provider to choose its shared model.
             </Text>
           )}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded }}
-            onPress={() => setExpanded(!expanded)}
-            className="flex-row items-center gap-2 py-1"
-          >
-            <Text className="flex-1 text-sm font-t3-medium text-foreground">Turn limits</Text>
-            <Text className="text-xs text-foreground-muted">
-              {limit} per account
-              {Object.keys(settings.sharedBackend.instances).length ? " · Custom" : ""}
-            </Text>
-            <SymbolView name={expanded ? "chevron.up" : "chevron.down"} size={12} />
-          </Pressable>
-          {expanded && (
-            <>
-              <Text className="text-xs text-foreground-muted">
-                When all slots are busy, chats wait their turn in order.
-              </Text>
-              <View className="flex-row items-center justify-between gap-2">
-                {label("Default limit")}
-                {menu(limit)}
-              </View>
-              {providerCapacityRows(
-                environmentId,
-                settings.sharedBackend,
-                config.providers,
-                threads,
-              ).map((row) => (
-                <View key={row.instanceId} className="flex-row items-center justify-between gap-2">
-                  <View className="flex-1">
-                    {label(row.label)}
-                    <Text className="text-xs text-foreground-muted">
-                      {row.active} active in visible chats
-                    </Text>
-                  </View>
-                  {menu(row.override, row.instanceId)}
-                </View>
-              ))}
-            </>
-          )}
         </>
       ) : null}
     </View>
@@ -242,7 +168,7 @@ export function SharedBackendSettingsSection(props: {
   return (
     <SettingsSection title="Shared Backend" card>
       {[...props.configs].map(([environmentId, config]) => (
-        <ProviderLimits
+        <SharedProviderSettings
           key={environmentId}
           name={props.labelFor(environmentId)}
           environmentId={environmentId}

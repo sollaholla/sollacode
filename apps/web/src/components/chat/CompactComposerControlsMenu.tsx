@@ -16,6 +16,7 @@ import {
 
 export const CompactComposerControlsMenu = memo(function CompactComposerControlsMenu(props: {
   activePlan: boolean;
+  hideAccess?: boolean;
   interactionMode: ProviderInteractionMode;
   planSidebarLabel: string;
   planSidebarOpen: boolean;
@@ -65,32 +66,36 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
                 </MenuRadioItem>
               ))}
             </MenuRadioGroup>
-            <MenuDivider />
+            {!props.hideAccess && <MenuDivider />}
           </>
         ) : null}
-        <div className="px-2 py-1.5 font-medium text-muted-foreground text-xs">Access</div>
-        <MenuRadioGroup
-          value={props.runtimeMode}
-          onValueChange={(value) => {
-            if (!value || value === props.runtimeMode) return;
-            props.onRuntimeModeChange(value as RuntimeMode);
-          }}
-        >
-          {runtimeModeOptions.map((mode) => {
-            const option = runtimeModeConfig[mode];
-            return (
-              <MenuRadioItem
-                key={mode}
-                value={mode}
-                className={
-                  option.tone === "danger" ? runtimeModeDangerClasses.compactItem : undefined
-                }
-              >
-                {option.label}
-              </MenuRadioItem>
-            );
-          })}
-        </MenuRadioGroup>
+        {!props.hideAccess && (
+          <>
+            <div className="px-2 py-1.5 font-medium text-muted-foreground text-xs">Access</div>
+            <MenuRadioGroup
+              value={props.runtimeMode}
+              onValueChange={(value) => {
+                if (!value || value === props.runtimeMode) return;
+                props.onRuntimeModeChange(value as RuntimeMode);
+              }}
+            >
+              {runtimeModeOptions.map((mode) => {
+                const option = runtimeModeConfig[mode];
+                return (
+                  <MenuRadioItem
+                    key={mode}
+                    value={mode}
+                    className={
+                      option.tone === "danger" ? runtimeModeDangerClasses.compactItem : undefined
+                    }
+                  >
+                    {option.label}
+                  </MenuRadioItem>
+                );
+              })}
+            </MenuRadioGroup>
+          </>
+        )}
         {props.activePlan ? (
           <>
             <MenuDivider />

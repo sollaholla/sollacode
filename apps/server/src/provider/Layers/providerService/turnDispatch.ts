@@ -21,6 +21,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 
+import { isSharedCursor } from "../sharedConversationProtocol.ts";
 import { REVIEWER_POLICY } from "../../../vibe/reviewerPolicy.ts";
 import { T3_BROWSER_CONTROL_POLICY } from "../../../browserControlPolicy.ts";
 import { ServerConfig } from "../../../config.ts";
@@ -257,9 +258,12 @@ export function makeProviderTurnDispatch(
                   messageDeliveryReceipts: adapter.capabilities.messageDeliveryReceipts === true,
                 }),
               );
-              const nativeHostTools = adapter.capabilities.nativeHostTools === true;
+              // A shared host has no chat credential of its own. Carry the scoped
+              // tool client and standing context in this request only.
+              const shared = isSharedCursor(bindingBeforeNativeDispatch.resumeCursor);
+              const nativeHostTools = !shared && adapter.capabilities.nativeHostTools === true;
               const routedInput =
-                adapter.capabilities.agentModeRulesInSession !== true &&
+                (shared || adapter.capabilities.agentModeRulesInSession !== true) &&
                 input.input?.endsWith(AGENT_CONTINUE_PROMPT)
                   ? `${input.input.slice(0, -AGENT_CONTINUE_PROMPT.length)}${AGENT_CONTINUE_PROMPT_WITH_RULES}`
                   : input.input;
@@ -268,7 +272,7 @@ export function makeProviderTurnDispatch(
                 {
                   threadId: input.threadId,
                   context: sessionContext,
-                  delivery: adapter.capabilities.sessionAgentContext,
+                  delivery: shared ? undefined : adapter.capabilities.sessionAgentContext,
                   vmAgentIdentity,
                   // Claude and Codex already hold the policy at session level.
                   includeBrowserPolicy: !nativeHostTools,

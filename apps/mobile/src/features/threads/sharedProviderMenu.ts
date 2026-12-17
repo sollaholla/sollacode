@@ -8,7 +8,10 @@ export function sharedProviderMenu(
   allowed?: (selection: ModelSelection) => boolean,
 ): MenuAction[] {
   const status =
-    shared.turnState === "active"
+    shared.turnState === "active" ||
+    shared.turnState === "working" ||
+    shared.turnState === "waiting" ||
+    shared.turnState === "checking"
       ? "Using shared settings"
       : shared.turnState === "unconfirmed" || shared.turnState === "standard"
         ? "Current turn unconfirmed"

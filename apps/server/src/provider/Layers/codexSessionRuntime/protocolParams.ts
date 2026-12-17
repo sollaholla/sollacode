@@ -19,6 +19,7 @@ import { buildCodexDeveloperInstructions } from "../../CodexDeveloperInstruction
 import {
   CODEX_EFFECTIVE_CONTEXT_WINDOW_TOKENS,
   type CodexServiceTier,
+  type CodexImageInput,
   type CodexThreadSnapshot,
   type CodexTurnStartParamsWithCollaborationMode,
   decodeCodexTurnStartParamsWithCollaborationMode,
@@ -226,10 +227,7 @@ export function buildTurnStartParams(input: {
   readonly threadId: string;
   readonly runtimeMode: RuntimeMode;
   readonly prompt?: string;
-  readonly attachments?: ReadonlyArray<{
-    readonly type: "image";
-    readonly url: string;
-  }>;
+  readonly attachments?: ReadonlyArray<CodexImageInput>;
   readonly model?: string;
   readonly serviceTier?: CodexServiceTier;
   readonly effort?: EffectCodexSchema.V2TurnStartParams__ReasoningEffort;

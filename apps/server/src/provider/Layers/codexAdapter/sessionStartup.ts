@@ -24,6 +24,7 @@ import {
   ProviderAdapterValidationError,
 } from "../../Errors.ts";
 import { type CodexAdapterShape } from "../../Services/CodexAdapter.ts";
+import { isSharedHost } from "../sharedConversationProtocol.ts";
 import { resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
 import {
   makeCodexSessionRuntime,
@@ -94,6 +95,16 @@ export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
             : {}),
           ...(serviceTier ? { serviceTier } : {}),
           ...(autoCompactionTokenLimit !== undefined ? { autoCompactionTokenLimit } : {}),
+          ...(isSharedHost(input.threadId)
+            ? {
+                appServerArgs: [
+                  "-c",
+                  "features.multi_agent=false",
+                  "-c",
+                  "features.multi_agent_v2=false",
+                ],
+              }
+            : {}),
           ...(mcpSession
             ? {
                 environment: {

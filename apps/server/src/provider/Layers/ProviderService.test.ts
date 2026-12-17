@@ -36,11 +36,14 @@ import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -62,7 +65,8 @@ import type {
 import * as ProviderAdapterRegistry from "../Services/ProviderAdapterRegistry.ts";
 import * as ProviderService from "../Services/ProviderService.ts";
 import * as ProviderSessionDirectory from "../Services/ProviderSessionDirectory.ts";
-import { makeProviderTurnWorker } from "./providerTurnWorker.ts";
+import { makeSharedConversation } from "./sharedConversation.ts";
+import * as Queue from "effect/Queue";
 import { makeProviderServiceLive } from "./ProviderService.ts";
 import * as ProviderEventLoggers from "./ProviderEventLoggers.ts";
 import { ProviderSessionDirectoryLive } from "./ProviderSessionDirectory.ts";
@@ -364,7 +368,7 @@ const hasMetricSnapshot = (
       Object.entries(attributes).every(([key, value]) => snapshot.attributes?.[key] === value),
   );
 
-function makeProviderServiceLayer(mode?: "standard" | "shared-backend") {
+function makeProviderServiceLayer() {
   const codex = makeFakeCodexAdapter();
   const claude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER, {
     messageDeliveryReceipts: true,
@@ -372,12 +376,9 @@ function makeProviderServiceLayer(mode?: "standard" | "shared-backend") {
   });
   const cursor = makeFakeCodexAdapter(CURSOR_DRIVER);
   const antigravity = makeFakeCodexAdapter(ANTIGRAVITY_DRIVER, { reusesExistingSession: true });
-  const worker = mode ? makeProviderTurnWorker(claude.adapter, claudeAgentInstanceId) : undefined;
-  if (mode)
-    worker?.configure({ chatMode: mode, sharedBackend: { maxActiveThreads: 2, instances: {} } });
   const registry = makeAdapterRegistryMock({
     [ProviderDriverKind.make("codex")]: codex.adapter,
-    [ProviderDriverKind.make("claudeAgent")]: worker?.adapter ?? claude.adapter,
+    [ProviderDriverKind.make("claudeAgent")]: claude.adapter,
     [ProviderDriverKind.make("cursor")]: cursor.adapter,
     [ProviderDriverKind.make("antigravity")]: antigravity.adapter,
   });
@@ -425,9 +426,9 @@ function makeProviderServiceLayer(mode?: "standard" | "shared-backend") {
   };
 }
 
-for (const mode of ["standard", "shared-backend"] as const) {
-  const nativeInstance = makeProviderServiceLayer(mode);
-  nativeInstance.layer(`ProviderService with ${mode} admission`, (it) => {
+{
+  const nativeInstance = makeProviderServiceLayer();
+  nativeInstance.layer("ProviderService in Standard mode", (it) => {
     it.effect("keeps native chat sessions, questions, tool items and receipts independent", () =>
       Effect.gen(function* () {
         const { claude } = nativeInstance;
@@ -573,161 +574,336 @@ for (const mode of ["standard", "shared-backend"] as const) {
   });
 }
 
-it.effect(
-  "resizes a native worker in FIFO order and cancels waiting sends without touching siblings",
-  () =>
+const encodeFrame = Schema.encodeSync(Schema.UnknownFromJsonString);
+const readSharedInput = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+const readReminder = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({ pending: Schema.Array(Schema.Struct({ chatId: ThreadId })) }),
+  ),
+);
+const sharedFixture = Effect.fnUntraced(function* (
+  driver = CODEX_DRIVER,
+  steering = true,
+  storage?: Parameters<typeof makeSharedConversation>[4],
+) {
+  const fake = makeFakeCodexAdapter(driver);
+  const instance = ProviderInstanceId.make(driver);
+  let enabled = true;
+  const incoming = yield* Queue.unbounded<ProviderRuntimeEvent>();
+  const adapter = yield* makeSharedConversation(
+    {
+      ...fake.adapter,
+      streamEvents: Stream.fromQueue(incoming),
+      capabilities: {
+        ...fake.adapter.capabilities,
+        liveSteering: steering ? "native" : "unsupported",
+      },
+    },
+    instance,
+    "/",
+    Effect.sync(() => enabled),
+    storage,
+  );
+  const queue = yield* Queue.unbounded<ProviderRuntimeEvent>();
+  yield* Stream.runForEach(adapter.streamEvents, (event) => Queue.offer(queue, event)).pipe(
+    Effect.forkScoped({ startImmediately: true }),
+  );
+  const next = Effect.fnUntraced(function* (type: ProviderRuntimeEvent["type"]) {
+    while (true) {
+      const event = yield* Queue.take(queue);
+      if (event.type === type) return event;
+    }
+  });
+  const a = asThreadId("chat-a");
+  const b = asThreadId("chat-b");
+  const start = (threadId: ThreadId, model = "example") =>
+    adapter.startSession({
+      threadId,
+      providerInstanceId: instance,
+      runtimeMode: "approval-required",
+      cwd: "/projects/" + threadId,
+      modelSelection: { instanceId: instance, model },
+    });
+  const send = (threadId: ThreadId) =>
+    adapter.sendTurn({
+      threadId,
+      input: "Request for " + threadId,
+      messageId: asMessageId("message-" + threadId),
+    });
+  const host = () => fake.startSession.mock.calls[0]![0].threadId;
+  let sequence = 0;
+  const emit = (type: string, payload: unknown) =>
+    Queue.offerUnsafe(incoming, {
+      type,
+      provider: driver,
+      eventId: asEventId("event-" + ++sequence),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      threadId: host(),
+      turnId: asTurnId("turn-" + host()),
+      payload,
+    } as ProviderRuntimeEvent);
+  const delta = (delta: string) => emit("content.delta", { streamKind: "assistant_text", delta });
+  const reply = (chatId: ThreadId, requestId: TurnId, type: string, text = "") =>
+    encodeFrame({ chatId, requestId, type, text }) + "\n";
+  return {
+    fake,
+    adapter,
+    queue,
+    next,
+    a,
+    b,
+    start,
+    send,
+    host,
+    emit,
+    delta,
+    reply,
+    standard: () => {
+      enabled = false;
+    },
+  };
+});
+
+for (const kind of [
+  "codex",
+  "claudeAgent",
+  "antigravity",
+  "cursor",
+  "grok",
+  "opencode",
+  "muse",
+  "mcpBridge",
+  "deepcode",
+  "kimi",
+]) {
+  it.effect(`routes addressed replies in a single ${kind} conversation`, () =>
     Effect.gen(function* () {
-      const native = makeFakeCodexAdapter();
-      const worker = makeProviderTurnWorker(native.adapter, codexInstanceId);
-      const adapter = worker.adapter;
-      const dispatch = adapter.withTurnAdmission;
-      if (!dispatch) return yield* Effect.die("missing worker");
-      const configure = (n: number) =>
-        worker.configure({
-          chatMode: "shared-backend",
-          sharedBackend: {
-            maxActiveThreads: 8,
-            instances: { [codexInstanceId]: { maxActiveThreads: n } },
-          },
-        });
-      configure(1);
-      const started: ThreadId[] = [];
-      const waits: Array<[ThreadId, number | null]> = [];
-      const [a, b, c, d] = [
-        asThreadId("worker-a"),
-        asThreadId("worker-b"),
-        asThreadId("worker-c"),
-        asThreadId("worker-d"),
-      ] as const;
-      const run = (threadId: ThreadId) =>
-        dispatch(
-          { threadId, input: "test" },
-          Effect.sync(() => {
-            started.push(threadId);
-            return { turn: { threadId, turnId: asTurnId(`turn-${threadId}`) } };
-          }),
-          (limit) =>
-            Effect.sync(() => {
-              waits.push([threadId, limit]);
-            }),
-        );
-      const fork = (id: ThreadId) => run(id).pipe(Effect.forkChild({ startImmediately: true }));
-      yield* run(a);
-      const second = yield* fork(b);
-      const third = yield* fork(c);
-      const last = yield* fork(d);
-      assert.deepEqual(started, [a]);
-      assert.deepEqual(waits, [
-        [b, 1],
-        [c, 1],
-        [d, 1],
-      ]);
-      yield* adapter.interruptTurn(c);
-      assert.equal(
-        (yield* Effect.flip(Fiber.join(third)))._tag,
-        "ProviderAdapterSessionClosedError",
+      const { fake, adapter, next, a, b, start, send, host, delta, reply } = yield* sharedFixture(
+        ProviderDriverKind.make(kind),
       );
-      assert.equal(native.interruptTurn.mock.calls.length, 0);
-      configure(2);
-      yield* Fiber.join(second);
-      assert.deepEqual(started, [a, b]);
-      configure(1);
-      yield* adapter.stopSession(a);
-      assert.deepEqual(started, [a, b]);
-      yield* adapter.stopSession(b);
-      yield* Fiber.join(last);
-      assert.deepEqual(started, [a, b, d]);
-      assert.deepEqual(waits, [
-        [b, 1],
-        [c, 1],
-        [d, 1],
-        [c, null],
-        [b, null],
-        [d, null],
-      ]);
-      const replaced = yield* fork(a);
-      yield* adapter.startSession({ threadId: a, runtimeMode: "full-access" });
-      assert.equal(
-        (yield* Effect.flip(Fiber.join(replaced)))._tag,
-        "ProviderAdapterSessionClosedError",
+      yield* Effect.all([start(a), start(b)], { concurrency: 2 });
+      assert.equal(fake.startSession.mock.calls.length, 1);
+      const session = fake.startSession.mock.calls[0]![0];
+      assert.equal(session.runtimeMode, "full-access");
+      assert.equal(session.cwd, "/");
+      const first = yield* send(a);
+      const second = yield* send(b);
+      assert.notEqual(first.turnId, second.turnId);
+      assert.deepEqual(
+        fake.sendTurn.mock.calls.map(([input]) => input.threadId),
+        [host(), host()],
       );
-      const unblocked = yield* fork(b);
-      worker.configure({
-        chatMode: "standard",
-        sharedBackend: { maxActiveThreads: 1, instances: {} },
+      const secondInput = fake.sendTurn.mock.calls[1]![0];
+      assert.equal(secondInput.liveSteerTarget?.activeTurnId, "turn-" + host());
+      assert.deepInclude(readSharedInput(secondInput.input!), {
+        workingDirectory: "/projects/chat-b",
+        chatId: b,
+        requestId: second.turnId,
       });
-      yield* Fiber.join(unblocked);
-      assert.deepEqual(started, [a, b, d, b]);
-      configure(1);
-      const pending = yield* fork(a);
-      worker.close();
-      assert.equal(
-        (yield* Effect.flip(Fiber.join(pending)))._tag,
-        "ProviderAdapterSessionClosedError",
+      assert.equal((yield* adapter.listSessions()).length, 2);
+      delta(
+        "unaddressed\n" +
+          reply(a, second.turnId, "final", "wrong") +
+          reply(a, first.turnId, "working"),
       );
-      assert.deepEqual(started, [a, b, d, b]);
+      assert.equal((yield* next("session.state.changed")).threadId, a);
+      const out = reply(b, second.turnId, "final", "second\nreply");
+      delta(out.slice(0, 10));
+      delta(out.slice(10) + out);
+      const response = yield* next("content.delta");
+      assert.equal(response.threadId, b);
+      assert.deepEqual(response.payload, { streamKind: "assistant_text", delta: "second\nreply" });
+      assert.equal((yield* next("turn.completed")).threadId, b);
+      assert.equal(
+        (yield* adapter.listSessions()).find((s) => s.threadId === a)?.status,
+        "running",
+      );
+      delta(reply(a, first.turnId, "final", "first"));
+      assert.equal((yield* next("content.delta")).threadId, a);
+      assert.equal((yield* next("turn.completed")).threadId, a);
+      assert.ok((yield* adapter.listSessions()).every((s) => s.status === "ready"));
     }),
+  );
+}
+it.effect("preserves sibling requests while shared model handoffs arrive separately", () =>
+  Effect.gen(function* () {
+    const { fake, adapter, next, a, b, start, send } = yield* sharedFixture();
+    yield* start(a);
+    yield* start(b);
+    yield* send(a);
+    const sibling = yield* send(b);
+    yield* start(a, "replacement");
+    yield* send(a);
+    assert.equal((yield* next("turn.completed")).threadId, a);
+    assert.equal(
+      (yield* adapter.listSessions()).find((s) => s.threadId === b)?.activeTurnId,
+      sibling.turnId,
+    );
+    yield* start(b, "replacement");
+    yield* send(b);
+    const done = yield* next("turn.completed");
+    assert.equal(done.threadId, b);
+    assert.deepInclude(done.payload, { state: "interrupted" });
+    assert.equal(fake.startSession.mock.calls.length, 2);
+    assert.equal(
+      fake.sendTurn.mock.calls.at(-1)![0].threadId,
+      fake.sendTurn.mock.calls.at(-2)![0].threadId,
+    );
+    assert.equal(fake.interruptTurn.mock.calls.length, 0);
+  }),
+);
+it.effect("reminds only silent chats, cancels one request and restores saved access", () =>
+  Effect.gen(function* () {
+    const { fake, adapter, next, a, b, start, send, delta, reply, standard } =
+      yield* sharedFixture();
+    yield* start(a);
+    yield* start(b);
+    yield* send(a);
+    const second = yield* send(b);
+    yield* TestClock.adjust("60 seconds");
+    delta(reply(b, second.turnId, "waiting"));
+    assert.equal((yield* next("session.state.changed")).threadId, b);
+    yield* TestClock.adjust("30 seconds");
+    assert.equal((yield* next("session.state.changed")).threadId, a);
+    assert.deepEqual(
+      readReminder(fake.sendTurn.mock.calls.at(-1)![0].input!).pending.map(
+        (row: { chatId: string }) => row.chatId,
+      ),
+      [a],
+    );
+    yield* adapter.stopSession(a);
+    assert.equal(fake.interruptTurn.mock.calls.length, 0);
+    assert.equal(fake.stopSession.mock.calls.length, 0);
+    assert.equal(readSharedInput(fake.sendTurn.mock.calls.at(-1)![0].input!).type, "cancel");
+    assert.equal((yield* next("turn.completed")).threadId, a);
+    delta(reply(b, second.turnId, "final", "done"));
+    assert.equal((yield* next("turn.completed")).threadId, b);
+    standard();
+    assert.equal((yield* start(b)).runtimeMode, "approval-required");
+    assert.equal(fake.stopSession.mock.calls.length, 1);
+  }),
+);
+it.effect("retries missing addresses once then ends the request without leaking prose", () =>
+  Effect.gen(function* () {
+    const { fake, adapter, next, a, start, send, delta, emit } = yield* sharedFixture();
+    yield* start(a);
+    yield* send(a);
+    delta("unroutable");
+    emit("turn.completed", { state: "completed" });
+    emit("turn.completed", { state: "completed" });
+    const failed = yield* next("turn.completed");
+    assert.deepInclude(failed.payload, { state: "failed" });
+    assert.equal(fake.sendTurn.mock.calls.length, 2);
+    assert.equal((yield* adapter.listSessions())[0]?.status, "ready");
+  }),
 );
 
 it.effect(
-  "a stale terminal event cannot release a successor and a failed or interrupted wait does not strand capacity",
+  "keeps pasted image names, paths and carried message IDs tied to the originating chat",
   () =>
     Effect.gen(function* () {
-      const native = makeFakeCodexAdapter();
-      const worker = makeProviderTurnWorker(native.adapter, codexInstanceId);
-      worker.configure({
-        chatMode: "shared-backend",
-        sharedBackend: { maxActiveThreads: 1, instances: {} },
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const attachmentsDir = yield* fileSystem.makeTempDirectoryScoped();
+      const { adapter, fake, start, a, b } = yield* sharedFixture(ANTIGRAVITY_DRIVER, true, {
+        attachmentsDir,
+        fileSystem,
+        path,
       });
-      const dispatch = worker.adapter.withTurnAdmission;
-      if (!dispatch) return yield* Effect.die("missing worker");
-      const a = asThreadId("one");
-      const b = asThreadId("two");
-      const first = { threadId: a, input: "test" };
-      const other = { threadId: b, input: "test" };
-      const starts: string[] = [];
-      const send = (threadId: ThreadId, turnId: TurnId) =>
-        Effect.sync(() => {
-          starts.push(turnId);
-          return { turn: { threadId, turnId } };
-        });
-      const emit = (turnId: TurnId) =>
-        Effect.gen(function* () {
-          const read = yield* worker.adapter.streamEvents.pipe(
-            Stream.take(1),
-            Stream.runDrain,
-            Effect.forkChild({ startImmediately: true }),
+      const image = (id: string) => ({
+        id,
+        type: "image" as const,
+        name: "pasted.png",
+        mimeType: "image/png",
+        sizeBytes: 3,
+      });
+      const previous = asMessageId("previous");
+      const current = asMessageId("current");
+      for (const threadId of [a, b]) {
+        yield* start(threadId);
+        const attachments = [image(threadId + "-first"), image(threadId + "-second")];
+        for (const attachment of attachments)
+          yield* fileSystem.writeFile(
+            path.join(attachmentsDir, attachment.id + ".png"),
+            new Uint8Array([1, 2, 3]),
           );
-          native.emit({
-            threadId: a,
-            provider: CODEX_DRIVER,
-            turnId,
-            type: "turn.completed",
-            eventId: asEventId(`complete-${turnId}`),
-            createdAt: "2026-01-01T00:00:00.000Z",
-            payload: { state: "completed" },
-          });
-          yield* Fiber.join(read);
+        const result = yield* adapter.sendTurn({
+          threadId,
+          messageId: current,
+          attachments,
+          imageMessageIds: [previous, current],
         });
-      const early = asTurnId("early");
-      yield* dispatch(first, emit(early).pipe(Effect.andThen(send(a, early))));
-      yield* Effect.flip(dispatch(first, Effect.fail("native failure")));
-      const current = asTurnId("current");
-      yield* dispatch(first, send(a, current));
-      const interrupted = yield* dispatch(other, send(b, asTurnId("bad"))).pipe(
-        Effect.forkChild({ startImmediately: true }),
+        const native = fake.sendTurn.mock.calls.at(-1)![0];
+        assert.isUndefined(native.attachments);
+        assert.notInclude(native.input!, "base64");
+        const dir = yield* fileSystem.realPath(attachmentsDir);
+        assert.deepEqual(
+          readSharedInput(native.input!).images,
+          attachments.map((file, index) => ({
+            position: index + 1,
+            chatId: threadId,
+            requestId: result.turnId,
+            messageId: index ? current : previous,
+            attachmentId: file.id,
+            name: file.name,
+            mimeType: file.mimeType,
+            path: path.join(dir, file.id + ".png"),
+          })),
+        );
+      }
+      const failure = yield* Effect.flip(
+        adapter.sendTurn({ threadId: a, attachments: [image("missing")] }),
       );
-      yield* Fiber.interrupt(interrupted);
-      const next = yield* dispatch(other, send(b, asTurnId("next"))).pipe(
-        Effect.forkChild({ startImmediately: true }),
+      assert.include(failure.message, "missing or unreadable");
+      assert.equal(fake.sendTurn.mock.calls.length, 2);
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "non-steerable providers resume on the same conversation only after native completion",
+  () =>
+    Effect.gen(function* () {
+      const { adapter, fake, start, send, a, b, emit, delta, reply } = yield* sharedFixture(
+        ProviderDriverKind.make("kimi"),
+        false,
       );
-      yield* emit(early);
-      assert.deepEqual(starts, ["early", "current"]);
-      yield* emit(current);
-      yield* Fiber.join(next);
-      assert.deepEqual(starts, ["early", "current", "next"]);
-      worker.close();
+      yield* start(a);
+      yield* start(b);
+      const first = yield* send(a);
+      const waiting = yield* Deferred.make<void>();
+      const next = yield* adapter.withTurnAdmission!(
+        { threadId: b },
+        send(b).pipe(Effect.map((turn) => ({ turn }))),
+        (limit) =>
+          limit === null ? Effect.void : Deferred.succeed(waiting, undefined).pipe(Effect.asVoid),
+      ).pipe(Effect.forkChild);
+      yield* Deferred.await(waiting);
+      assert.equal(fake.sendTurn.mock.calls.length, 1);
+      delta(reply(a, first.turnId, "final", "done"));
+      emit("turn.completed", { state: "completed" });
+      assert.equal((yield* Fiber.join(next)).turn.threadId, b);
+      assert.equal(fake.startSession.mock.calls.length, 1);
+      assert.isUndefined(fake.sendTurn.mock.calls.at(-1)?.[0].liveSteerTarget);
     }),
+);
+
+it.effect("clears only active routes on disconnect and reconnects once", () =>
+  Effect.gen(function* () {
+    const { adapter, fake, start, send, a, b, emit, next } = yield* sharedFixture();
+    yield* start(a);
+    yield* start(b);
+    yield* send(a);
+    yield* send(b);
+    emit("session.exited", { exitKind: "error" });
+    assert.deepInclude((yield* next("turn.completed")).payload, { state: "failed" });
+    assert.deepInclude((yield* next("turn.completed")).payload, { state: "failed" });
+    assert.isTrue((yield* adapter.listSessions()).every((s) => s.status === "ready"));
+    yield* send(a);
+    yield* send(b);
+    assert.equal(fake.startSession.mock.calls.length, 2);
+  }),
 );
 
 const vibeDeployRouting = makeProviderServiceLayer();

@@ -4,6 +4,7 @@
  *
  * @module providerService/bindingHelpers
  */
+import { isSharedCursor } from "../sharedConversationProtocol.ts";
 import * as NodeCrypto from "node:crypto";
 
 import {
@@ -71,6 +72,7 @@ export function forkResumeCursor(
   provider: ProviderDriverKind,
   value: unknown,
 ): unknown | undefined {
+  if (isSharedCursor(value)) return undefined;
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return undefined;
   }

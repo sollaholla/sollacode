@@ -133,11 +133,37 @@ export function sharedTurnState(
   activeTurnId: string | null | undefined,
 ): ProviderSharedTurnState | undefined {
   if (!activeTurnId) return undefined;
-  const activity = activities.findLast(
-    (entry) => entry.turnId === activeTurnId && entry.kind === PROVIDER_SHARED_TURN_KIND,
-  );
-  const state = payloadRecord(activity?.payload)?.state;
-  return isSharedTurnState(state) ? state : undefined;
+  let received = false;
+  // A very fast reply can reach ingestion before the send receipt.
+  for (let i = activities.length - 1; i >= 0; --i) {
+    const entry = activities[i];
+    if (entry?.turnId !== activeTurnId || entry.kind !== PROVIDER_SHARED_TURN_KIND) continue;
+    const state = payloadRecord(entry.payload)?.state;
+    if (state === "active") {
+      received = true;
+      continue;
+    }
+    if (received && state !== "working" && state !== "waiting" && state !== "checking") {
+      return "active";
+    }
+    return isSharedTurnState(state) ? state : undefined;
+  }
+  return received ? "active" : undefined;
+}
+
+export function sharedAgentStatus(state: ProviderSharedTurnState | undefined, provider: string) {
+  switch (state) {
+    case "active":
+      return `Received by ${provider} · Awaiting agent`;
+    case "working":
+      return `${provider} · Working`;
+    case "waiting":
+      return `${provider} · Waiting`;
+    case "checking":
+      return `Checking progress with ${provider}`;
+    default:
+      return sharedTurnNotice(state);
+  }
 }
 
 export function sharedTurnNotice(state: ProviderSharedTurnState | undefined): string | undefined {

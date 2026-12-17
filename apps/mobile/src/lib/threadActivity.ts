@@ -1,7 +1,7 @@
 import {
   providerMessageProgress,
   sharedTurnState,
-  sharedTurnNotice,
+  sharedAgentStatus,
 } from "@t3tools/client-runtime/state/queued-turn-promotion";
 import { formatAssignmentProviderName } from "@t3tools/client-runtime/state/thread-provider-assignments";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
@@ -316,7 +316,6 @@ export function buildThreadFeed(
   );
   const progress = providerMessageProgress(thread.activities, newest?.id, activeId);
   const sharedState = sharedTurnState(thread.activities, activeId);
-  const notice = sharedTurnNotice(sharedState);
   if (newest && (progress || sharedState)) {
     const name = redactSensitiveTextInline(
       formatAssignmentProviderName(
@@ -329,7 +328,7 @@ export function buildThreadFeed(
       createdAt: newest.createdAt,
       ...(sharedState ? { sharedState } : {}),
       label:
-        notice ??
+        sharedAgentStatus(sharedState, name) ??
         (progress === "waiting"
           ? `Queued · ${name} is busy in another chat`
           : progress === "received"

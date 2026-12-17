@@ -1,7 +1,7 @@
 import {
   providerMessageProgress,
   sharedTurnState,
-  sharedTurnNotice,
+  sharedAgentStatus,
 } from "@t3tools/client-runtime/state/queued-turn-promotion";
 import { useMemo } from "react";
 import { PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY } from "@t3tools/contracts";
@@ -360,7 +360,7 @@ export function ChatViewTimelinePane({
           pendingContinuation={visibleAgentAutoResumePending || visibleStartupAutoResumePending}
           receivedBy={progress === "received" && timelineIsWorking ? deliveryProvider.name : null}
           workingStatusLabel={
-            sharedTurnNotice(handoff) ??
+            sharedAgentStatus(handoff, deliveryProvider.name) ??
             (waitingForSlot
               ? `Queued · ${deliveryProvider.name} is busy in another chat`
               : // A steer held behind a running subagent stays plain "Working":
