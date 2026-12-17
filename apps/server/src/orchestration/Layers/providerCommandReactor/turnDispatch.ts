@@ -859,14 +859,11 @@ export function makeTurnDispatch(
     const held = isHeldMessageId(input.message.id);
     const heldReleasable =
       held && !removedIds.has(input.message.id) && !coveredIds.has(input.message.id);
-    // A pooled turn records no delivery receipts, so on a Shared Backend
-    // thread every earlier message would look undelivered.
-    const undeliveredPredecessors =
-      held ||
-      !getProviderOrchestrationCapabilities(carryInstanceId).emitsMessageDeliveryActivities ||
-      (yield* base.isSharedBackendThread(input.context.threadId))
-        ? []
-        : yield* collectUndeliveredPredecessors(input.thread, input.message);
+    const undeliveredPredecessors = held
+      ? []
+      : getProviderOrchestrationCapabilities(carryInstanceId).emitsMessageDeliveryActivities
+        ? yield* collectUndeliveredPredecessors(input.thread, input.message)
+        : [];
     const outgoingText =
       undeliveredPredecessors.length === 0
         ? input.message.text

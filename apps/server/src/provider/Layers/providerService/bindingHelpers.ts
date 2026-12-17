@@ -210,9 +210,6 @@ export function toRuntimePayloadFromSession(
     model: session.model ?? null,
     activeTurnId: session.activeTurnId ?? null,
     lastError: session.lastError ?? null,
-    // Only real adapter sessions are written here; pooled threads write their
-    // own binding with `sharedBackend: true`.
-    sharedBackend: false,
     ...(session.pendingContextRecovery !== undefined
       ? { pendingContextRecovery: session.pendingContextRecovery }
       : extra?.clearPendingContextRecovery === true

@@ -51,7 +51,6 @@ import {
 import { makeOrchestrationRpcHandlers } from "./ws/orchestrationHandlers.ts";
 import { makePreviewRpcHandlers, type PreviewRpcBrokers } from "./ws/previewHandlers.ts";
 import { makeServerRpcHandlers } from "./ws/serverHandlers.ts";
-import { makeSharedBackendRpcHandlers } from "./ws/sharedBackendHandlers.ts";
 import {
   agentRpcGroup,
   vibeRpcGroup,
@@ -60,7 +59,6 @@ import {
   orchestrationRpcGroup,
   previewRpcGroup,
   serverRpcGroup,
-  sharedBackendRpcGroup,
   workspaceRpcGroup,
 } from "./ws/shared.ts";
 import { makeWorkspaceRpcHandlers } from "./ws/workspaceHandlers.ts";
@@ -103,7 +101,6 @@ const makeWsRpcHandlers = (
     });
     const previewHandlers = yield* makePreviewRpcHandlers(ctx, brokers);
     const agentHandlers = yield* makeAgentRpcHandlers(ctx);
-    const sharedBackendHandlers = yield* makeSharedBackendRpcHandlers(ctx);
     const vibeHandlers = yield* makeVibeRpcHandlers(ctx);
 
     return Context.mergeAll(
@@ -111,7 +108,6 @@ const makeWsRpcHandlers = (
       yield* previewRpcGroup.toHandlers(enforceRpcGroupScopes(ctx, previewHandlers)),
       yield* orchestrationRpcGroup.toHandlers(enforceRpcGroupScopes(ctx, orchestrationHandlers)),
       yield* workspaceRpcGroup.toHandlers(enforceRpcGroupScopes(ctx, workspaceHandlers)),
-      yield* sharedBackendRpcGroup.toHandlers(enforceRpcGroupScopes(ctx, sharedBackendHandlers)),
       yield* vibeRpcGroup.toHandlers(enforceRpcGroupScopes(ctx, vibeHandlers)),
       yield* serverRpcGroup.toHandlers(enforceRpcGroupScopes(ctx, serverHandlers)),
     );

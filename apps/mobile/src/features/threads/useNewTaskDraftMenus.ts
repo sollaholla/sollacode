@@ -1,38 +1,15 @@
-import { useAtomValue } from "@effect/atom-react";
-import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
-import {
-  isProviderSharedBackendSupported,
-  isSharedBackendChatMode,
-  resolveSharedBackendModelSelection,
-} from "@t3tools/client-runtime/state/shared-backend-selectors";
-import {
-  EnvironmentId,
-  type ModelSelection,
-  type ServerProvider,
-  type SharedBackendStatusSnapshot,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts";
 import { useMemo } from "react";
-import { Alert } from "react-native";
 
-import { providerDisplayLabel } from "../../lib/modelOptions";
 import {
   applyProviderOptionMenuEvent,
+  buildProviderOptionMenuActions,
   providerOptionsConfigurationLabel,
   resolveProviderOptionDescriptors,
 } from "../../lib/providerOptions";
-import { sharedBackendEnvironment } from "../../state/sharedBackend";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { branchBadgeLabel, type useNewTaskFlow } from "./new-task-flow-provider";
-import {
-  buildComposerModelMenuActions,
-  buildComposerProviderOptionMenuActions,
-  buildSharedModelUpdateConfirmation,
-  formatComposerModelPillBadge,
-  parseComposerModelMenuEvent,
-} from "./sharedBackendComposer";
 
 type NewTaskFlowState = ReturnType<typeof useNewTaskFlow>;
-const EMPTY_PROVIDERS: ReadonlyArray<ServerProvider> = [];
 
 function formatWorkspaceLabel(input: {
   readonly workspaceMode: string;
@@ -53,36 +30,8 @@ function formatWorkspaceLabel(input: {
 export function useNewTaskDraftMenus(input: {
   readonly flow: NewTaskFlowState;
   readonly isIncomingShareTransferPending: boolean;
-  readonly sharedBackendSnapshot?: SharedBackendStatusSnapshot | null;
 }) {
   const { flow, isIncomingShareTransferPending } = input;
-  const activeEnvironmentId =
-    flow.selectedProject?.environmentId ?? flow.selectedEnvironmentId ?? null;
-  const liveSharedBackendSnapshot = useAtomValue(
-    sharedBackendEnvironment.statusValueAtom(activeEnvironmentId),
-  );
-  const sharedBackendSnapshot =
-    input.sharedBackendSnapshot !== undefined
-      ? input.sharedBackendSnapshot
-      : liveSharedBackendSnapshot;
-  const setSharedBackendInstanceModel = useAtomCommand(
-    sharedBackendEnvironment.setSharedBackendInstanceModel,
-  );
-
-  const serverConfig = flow.selectedEnvironmentServerConfig;
-  const settings = serverConfig?.settings ?? null;
-  const providers = serverConfig?.providers ?? EMPTY_PROVIDERS;
-  const sharedBackendMode = isSharedBackendChatMode(settings);
-  const currentProvider = useMemo(
-    () =>
-      flow.selectedModel
-        ? (providers.find((provider) => provider.instanceId === flow.selectedModel?.instanceId) ??
-          null)
-        : null,
-    [flow.selectedModel, providers],
-  );
-  const currentProviderUsesSharedBackend =
-    sharedBackendMode && isProviderSharedBackendSupported(currentProvider);
 
   const environmentMenuActions = useMemo(
     () =>
@@ -98,24 +47,27 @@ export function useNewTaskDraftMenus(input: {
 
   const modelMenuActions = useMemo(
     () =>
-      buildComposerModelMenuActions({
-        providerGroups: flow.providerGroups,
-        providers,
-        currentModelSelection: flow.selectedModel,
-        settings,
-        snapshot: sharedBackendSnapshot,
-      }),
-    [flow.providerGroups, flow.selectedModel, providers, settings, sharedBackendSnapshot],
-  );
-
-  const modelPillBadge = useMemo(
-    () =>
-      formatComposerModelPillBadge({
-        settings,
-        snapshot: sharedBackendSnapshot,
-        provider: currentProvider,
-      }),
-    [currentProvider, settings, sharedBackendSnapshot],
+      flow.providerGroups.map((group) => ({
+        id: `provider:${group.providerKey}`,
+        title: group.providerLabel,
+        subtitle: group.models.find(
+          (model) =>
+            flow.selectedModel &&
+            model.selection.instanceId === flow.selectedModel.instanceId &&
+            model.selection.model === flow.selectedModel.model,
+        )?.label,
+        subactions: group.models.map((option) => ({
+          id: `model:${option.key}`,
+          title: option.label,
+          state:
+            flow.selectedModel &&
+            option.selection.instanceId === flow.selectedModel.instanceId &&
+            option.selection.model === flow.selectedModel.model
+              ? ("on" as const)
+              : undefined,
+        })),
+      })),
+    [flow.providerGroups, flow.selectedModel],
   );
 
   const providerOptionDescriptors = useMemo(
@@ -129,11 +81,7 @@ export function useNewTaskDraftMenus(input: {
 
   const optionsMenuActions = useMemo(
     () => [
-      ...buildComposerProviderOptionMenuActions({
-        descriptors: providerOptionDescriptors,
-        settings,
-        provider: currentProvider,
-      }),
+      ...buildProviderOptionMenuActions(providerOptionDescriptors),
       {
         id: "options-runtime",
         title: "Runtime",
@@ -176,7 +124,7 @@ export function useNewTaskDraftMenus(input: {
         }),
       },
     ],
-    [currentProvider, flow.interactionMode, flow.runtimeMode, providerOptionDescriptors, settings],
+    [flow.interactionMode, flow.runtimeMode, providerOptionDescriptors],
   );
 
   const workspaceMenuActions = useMemo(() => {
@@ -264,74 +212,10 @@ export function useNewTaskDraftMenus(input: {
   );
 
   function handleModelMenuAction(event: string) {
-    if (isIncomingShareTransferPending) {
+    if (isIncomingShareTransferPending || !event.startsWith("model:")) {
       return;
     }
-    const parsed = parseComposerModelMenuEvent(event);
-    if (!parsed) {
-      return;
-    }
-    if (parsed.kind === "switch-shared-provider") {
-      const sharedSelection = resolveSharedBackendModelSelection(
-        settings,
-        providers,
-        parsed.instanceId,
-      );
-      if (sharedSelection) {
-        flow.setSelectedModelSelection(sharedSelection);
-      }
-      return;
-    }
-    if (parsed.kind === "change-shared-model") {
-      if (!activeEnvironmentId) {
-        return;
-      }
-      const option = flow.modelOptions.find((candidate) => candidate.key === parsed.modelKey);
-      if (!option) {
-        return;
-      }
-      const existingShared = resolveSharedBackendModelSelection(
-        settings,
-        providers,
-        option.selection.instanceId,
-      );
-      const nextSharedSelection = selectModelWithHighEffort(
-        existingShared,
-        option.selection,
-        option.capabilities,
-      );
-      const provider = providers.find((entry) => entry.instanceId === option.selection.instanceId);
-      const providerLabel = provider ? providerDisplayLabel(provider) : option.providerLabel;
-      const confirmation = buildSharedModelUpdateConfirmation({
-        providerLabel,
-        nextModelLabel: option.label,
-        nextSelection: nextSharedSelection,
-        threadModelPolicies: settings?.threadModelPolicies,
-      });
-      Alert.alert(confirmation.title, confirmation.message, [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Update shared model",
-          onPress: () => {
-            void setSharedBackendInstanceModel({
-              environmentId: activeEnvironmentId,
-              input: {
-                instanceId: option.selection.instanceId,
-                modelSelection: nextSharedSelection,
-              },
-            }).then((result) => {
-              if (result._tag === "Success") {
-                flow.setSelectedModelSelection(nextSharedSelection);
-              }
-            });
-          },
-        },
-      ]);
-      return;
-    }
-    if (parsed.kind === "select-model") {
-      flow.setSelectedModelKey(parsed.modelKey);
-    }
+    flow.setSelectedModelKey(event.slice("model:".length));
   }
 
   function handleEnvironmentMenuAction(event: string) {
@@ -347,49 +231,6 @@ export function useNewTaskDraftMenus(input: {
     }
     const providerOptions = applyProviderOptionMenuEvent(providerOptionDescriptors, event);
     if (providerOptions) {
-      if (
-        currentProviderUsesSharedBackend &&
-        currentProvider &&
-        flow.selectedModel &&
-        activeEnvironmentId
-      ) {
-        const nextSelection: ModelSelection = {
-          ...flow.selectedModel,
-          options: providerOptions,
-        };
-        const nextDescriptors = resolveProviderOptionDescriptors({
-          capabilities: flow.selectedModelOption?.capabilities,
-          selections: providerOptions,
-        });
-        const nextLabel = providerOptionsConfigurationLabel(nextDescriptors);
-        const confirmation = buildSharedModelUpdateConfirmation({
-          providerLabel: providerDisplayLabel(currentProvider),
-          nextModelLabel: flow.selectedModelOption?.label ?? flow.selectedModel.model,
-          nextSelection,
-          optionChangeSummary: `configuration to ${nextLabel}`,
-          threadModelPolicies: settings?.threadModelPolicies,
-        });
-        Alert.alert(confirmation.title, confirmation.message, [
-          { text: "Cancel", style: "cancel" },
-          {
-            text: "Update shared setting",
-            onPress: () => {
-              void setSharedBackendInstanceModel({
-                environmentId: activeEnvironmentId,
-                input: {
-                  instanceId: currentProvider.instanceId,
-                  modelSelection: nextSelection,
-                },
-              }).then((result) => {
-                if (result._tag === "Success") {
-                  flow.setSelectedModelOptions(providerOptions);
-                }
-              });
-            },
-          },
-        ]);
-        return;
-      }
       flow.setSelectedModelOptions(providerOptions);
       return;
     }
@@ -437,7 +278,6 @@ export function useNewTaskDraftMenus(input: {
     handleOptionsMenuAction,
     handleWorkspaceMenuAction,
     modelMenuActions,
-    modelPillBadge,
     optionsMenuActions,
     selectedEnvironmentLabel,
     workspaceLabel,

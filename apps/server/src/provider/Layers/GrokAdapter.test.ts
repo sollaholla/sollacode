@@ -39,13 +39,6 @@ import {
   preserveAcceptedGrokTurn,
 } from "./GrokAdapter.ts";
 import { GrokAuthFileStat } from "../acp/GrokAcpSupport.ts";
-import {
-  POOL_DISPATCH,
-  POOL_RULES,
-  POOL_SHELL_INSTRUCTIONS,
-  requestText,
-  runSharedBackendPoolDispatch,
-} from "../testUtils/sharedBackendAdapterHost.ts";
 const decodeGrokSettings = Schema.decodeSync(GrokSettings);
 const encodeUnknownJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
 
@@ -184,42 +177,6 @@ it.effect("preserves ACP acceptance when later local finalization fails", () =>
 );
 
 it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
-  it.effect("runs a Shared Backend pool dispatch on the real Grok adapter", () =>
-    Effect.gen(function* () {
-      const tempDir = yield* Effect.promise(() =>
-        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-pool-host-")),
-      );
-      const requestLogPath = NodePath.join(tempDir, "requests.ndjson");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({ T3_ACP_REQUEST_LOG_PATH: requestLogPath }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
-      const instanceId = ProviderInstanceId.make("grok");
-
-      // The dispatch ends on the adapter's own turn.completed.
-      const { result, hostSessionLeftOver } = yield* runSharedBackendPoolDispatch({
-        adapter,
-        instanceId,
-        driverKind: ProviderDriverKind.make("grok"),
-        anchorCwd: process.cwd(),
-        modelSelection: { instanceId, model: "grok-mock-alt" },
-      });
-      assert.equal(result.stopReason, "end_turn");
-      assert.isFalse(hostSessionLeftOver);
-
-      // Grok gets the rules and the pool's shell client on the prompt, whether
-      // or not the agent accepts the HTTP MCP server.
-      const requests = yield* Effect.promise(() => readJsonLines(requestLogPath));
-      const prompt = requestText(
-        requests.find((request) => request.method === "session/prompt")?.params,
-      );
-      assert.include(prompt, POOL_RULES);
-      assert.include(prompt, POOL_DISPATCH);
-      assert.include(prompt, POOL_SHELL_INSTRUCTIONS);
-      yield* Effect.promise(() => NodeFSP.rm(tempDir, { recursive: true, force: true }));
-    }),
-  );
-
   it.effect("starts a session and maps mock ACP prompt flow to runtime events", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-mock-thread");

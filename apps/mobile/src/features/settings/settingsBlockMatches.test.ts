@@ -19,9 +19,9 @@ describe("settingsBlockMatches", () => {
     expect(settingsBlockMatches(chatModeBlock, "chat mode")).toBe(true);
     expect(settingsBlockMatches(chatModeBlock, "shared backend")).toBe(true);
     expect(settingsBlockMatches(chatModeBlock, "concurrency pool")).toBe(true);
-    expect(settingsBlockMatches(chatModeBlock, "rotate pool")).toBe(true);
-    expect(settingsBlockMatches(chatModeBlock, "prompt cache")).toBe(true);
-    expect(settingsBlockMatches(chatModeBlock, "worktree")).toBe(true);
+    expect(settingsBlockMatches(chatModeBlock, "rotate pool")).toBe(false);
+    expect(settingsBlockMatches(chatModeBlock, "prompt cache")).toBe(false);
+    expect(settingsBlockMatches(chatModeBlock, "worktree")).toBe(false);
     expect(settingsBlockMatches(chatModeBlock, "appearance theme")).toBe(false);
   });
 });

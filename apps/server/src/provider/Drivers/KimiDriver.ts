@@ -33,7 +33,6 @@ import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { KIMI_DRIVER_KIND, kimiBinaryPath } from "../acp/KimiAcpSupport.ts";
 import { ProviderDriverError } from "../Errors.ts";
-import { sharedBackendRuntimeCapabilities } from "../providerCapabilities.ts";
 import { readKimiAccountUsage } from "../kimiUsage.ts";
 import { makeKimiAdapter } from "../Layers/KimiAdapter.ts";
 import {
@@ -104,7 +103,6 @@ const KIMI_RUNTIME_CAPABILITIES: ServerProviderRuntimeCapabilities = {
   threadRollback: false,
   threadFork: false,
   modelSwitchRequiresNewThread: false,
-  ...sharedBackendRuntimeCapabilities(KIMI_DRIVER_KIND),
 };
 
 const unavailableTextGeneration = (operation: string) =>

@@ -683,86 +683,28 @@ describe("serverSettings helpers", () => {
     expect(Object.hasOwn(merged, "prototype")).toBe(false);
   });
 
-  it("merges chatMode and sharedBackend settings without clobbering sibling instance fields or leaking old model options", () => {
-    const agyId = ProviderInstanceId.make("antigravity");
-    const step1 = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+  it("updates the provider limit without changing other instances", () => {
+    const instance = ProviderInstanceId.make("codex");
+    const other = ProviderInstanceId.make("claudeAgent");
+    const configured = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       chatMode: "shared-backend",
       sharedBackend: {
         maxActiveThreads: 6,
-        contextRotationTokens: 250_000,
-        defaultInstanceId: agyId,
         instances: {
-          [agyId]: {
-            modelSelection: {
-              instanceId: agyId,
-              model: "gemini-4-neon",
-              options: [{ id: "effort", value: "high" }],
-            },
-            maxActiveThreads: 8,
-          },
+          [instance]: { maxActiveThreads: 2 },
+          [other]: { maxActiveThreads: 8 },
         },
       },
     });
-    expect(step1.chatMode).toBe("shared-backend");
-    expect(step1.sharedBackend.maxActiveThreads).toBe(6);
-    expect(step1.sharedBackend.contextRotationTokens).toBe(250_000);
-    expect(step1.sharedBackend.defaultInstanceId).toBe(agyId);
-    expect(step1.sharedBackend.instances[agyId]).toEqual({
-      modelSelection: {
-        instanceId: agyId,
-        model: "gemini-4-neon",
-        options: [{ id: "effort", value: "high" }],
-      },
-      maxActiveThreads: 8,
+    const cleared = applyServerSettingsPatch(configured, {
+      sharedBackend: { instances: { [instance]: null } },
     });
-
-    // Updating only maxActiveThreads preserves modelSelection.
-    const step2 = applyServerSettingsPatch(step1, {
-      sharedBackend: {
-        instances: {
-          [agyId]: { maxActiveThreads: 10 },
-        },
-      },
+    expect(cleared.chatMode).toBe("shared-backend");
+    expect(cleared.sharedBackend).toEqual({
+      maxActiveThreads: 6,
+      instances: { [other]: { maxActiveThreads: 8 } },
     });
-    expect(step2.sharedBackend.instances[agyId]).toEqual({
-      modelSelection: {
-        instanceId: agyId,
-        model: "gemini-4-neon",
-        options: [{ id: "effort", value: "high" }],
-      },
-      maxActiveThreads: 10,
-    });
-
-    // Updating modelSelection replaces it atomically (does not keep stale options) while keeping maxActiveThreads.
-    const step3 = applyServerSettingsPatch(step2, {
-      sharedBackend: {
-        instances: {
-          [agyId]: {
-            modelSelection: {
-              instanceId: agyId,
-              model: "gemini-4-flash",
-            },
-          },
-        },
-      },
-    });
-    expect(step3.sharedBackend.instances[agyId]).toEqual({
-      modelSelection: {
-        instanceId: agyId,
-        model: "gemini-4-flash",
-      },
-      maxActiveThreads: 10,
-    });
-
-    // Clearing an instance override with null removes the entry cleanly.
-    const step4 = applyServerSettingsPatch(step3, {
-      sharedBackend: {
-        instances: {
-          [agyId]: null,
-        },
-      },
-    });
-    expect(step4.sharedBackend.instances[agyId]).toBeUndefined();
+    expect(configured.sharedBackend.instances[instance]?.maxActiveThreads).toBe(2);
 
     // Prototype-pollution keys in sharedBackend.instances are ignored defensively.
     const hostileInstances = JSON.parse(
@@ -770,13 +712,13 @@ describe("serverSettings helpers", () => {
     ) as NonNullable<
       NonNullable<Parameters<typeof applyServerSettingsPatch>[1]["sharedBackend"]>["instances"]
     >;
-    const step5 = applyServerSettingsPatch(step4, {
+    const sanitized = applyServerSettingsPatch(cleared, {
       sharedBackend: {
         instances: hostileInstances,
       },
     });
-    expect(Object.hasOwn(step5.sharedBackend.instances, "__proto__")).toBe(false);
-    expect(Object.hasOwn(step5.sharedBackend.instances, "constructor")).toBe(false);
-    expect(Object.hasOwn(step5.sharedBackend.instances, "prototype")).toBe(false);
+    expect(Object.hasOwn(sanitized.sharedBackend.instances, "__proto__")).toBe(false);
+    expect(Object.hasOwn(sanitized.sharedBackend.instances, "constructor")).toBe(false);
+    expect(Object.hasOwn(sanitized.sharedBackend.instances, "prototype")).toBe(false);
   });
 });

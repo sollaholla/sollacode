@@ -117,8 +117,6 @@ import { SqlitePersistenceMemory } from "./persistence/Layers/Sqlite.ts";
 import { OrchestrationCommandReceiptRepository } from "./persistence/Services/OrchestrationCommandReceipts.ts";
 import { PersistenceSqlError } from "./persistence/Errors.ts";
 import * as ProviderRegistry from "./provider/Services/ProviderRegistry.ts";
-import { SharedBackendServiceLive } from "./provider/Layers/SharedBackendService.ts";
-import { SharedBackendService } from "./provider/Services/SharedBackendService.ts";
 import { ProviderInstanceRegistry } from "./provider/Services/ProviderInstanceRegistry.ts";
 import type { ProviderInstance } from "./provider/ProviderDriver.ts";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "./provider/providerMaintenance.ts";
@@ -411,7 +409,6 @@ const buildAppUnderTest = (options?: {
     keybindings?: Partial<Keybindings.Keybindings["Service"]>;
     providerRegistry?: Partial<ProviderRegistry.ProviderRegistry["Service"]>;
     providerInstanceRegistry?: Partial<ProviderInstanceRegistry["Service"]>;
-    sharedBackend?: Partial<SharedBackendService["Service"]>;
     serverSettings?: Partial<ServerSettings.ServerSettingsService["Service"]>;
     externalLauncher?: Partial<ExternalLauncher.ExternalLauncher["Service"]>;
     vcsDriver?: Partial<VcsDriver.VcsDriver["Service"]>;
@@ -689,22 +686,15 @@ const buildAppUnderTest = (options?: {
           ),
         ),
         Layer.provide(
-          (options?.layers?.sharedBackend
-            ? Layer.mock(SharedBackendService)(options.layers.sharedBackend)
-            : SharedBackendServiceLive
-          ).pipe(
-            Layer.provideMerge(
-              Layer.mock(ServerSettings.ServerSettingsService)({
-                start: Effect.void,
-                ready: Effect.void,
-                getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
-                updateSettings: () => Effect.succeed(DEFAULT_SERVER_SETTINGS),
-                streamChanges: Stream.empty,
-                subscribeChanges: Effect.succeed(Stream.empty),
-                ...options?.layers?.serverSettings,
-              }),
-            ),
-          ),
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            start: Effect.void,
+            ready: Effect.void,
+            getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+            updateSettings: () => Effect.succeed(DEFAULT_SERVER_SETTINGS),
+            streamChanges: Stream.empty,
+            subscribeChanges: Effect.succeed(Stream.empty),
+            ...options?.layers?.serverSettings,
+          }),
         ),
         Layer.provide(
           Layer.mock(ExternalLauncher.ExternalLauncher)({
@@ -2972,67 +2962,6 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       assert.isDefined(next.providerInstances[created.instanceId]);
       assert.equal(next.sparkSummariesEnabled, original.sparkSummariesEnabled);
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
-  );
-
-  it.effect(
-    "serves sharedBackend WS RPCs end-to-end, persists concurrency updates, and pushes snapshots to subscribers",
-    () =>
-      Effect.gen(function* () {
-        const settings = yield* ServerSettings.ServerSettingsService.pipe(
-          Effect.provide(ServerSettings.layerTest()),
-        );
-        yield* buildAppUnderTest({ layers: { serverSettings: settings } });
-        const wsUrl = yield* getWsServerUrl("/ws");
-        const agyId = ProviderInstanceId.make("antigravity");
-
-        const initial = yield* Effect.scoped(
-          withWsRpcClient(wsUrl, (client) => client[WS_METHODS.sharedBackendGetStatus]({})),
-        );
-        assert.equal(initial.chatMode, "standard");
-        assert.deepEqual(initial.pools, []);
-        assert.deepEqual(initial.threads, []);
-
-        yield* Effect.scoped(
-          withWsRpcClient(wsUrl, (client) =>
-            Effect.gen(function* () {
-              const firstReceived = yield* Deferred.make<void>();
-              const streamFiber = yield* client[WS_METHODS.sharedBackendSubscribe]({}).pipe(
-                Stream.tap(() => Deferred.succeed(firstReceived, undefined)),
-                Stream.take(3),
-                Stream.runCollect,
-                Effect.forkScoped,
-              );
-              yield* Deferred.await(firstReceived);
-
-              yield* client[WS_METHODS.sharedBackendSetConcurrency]({
-                maxActiveThreads: 6,
-              });
-              yield* client[WS_METHODS.sharedBackendSetConcurrency]({
-                instanceId: agyId,
-                maxActiveThreads: 12,
-              });
-
-              const snapshots = yield* Fiber.join(streamFiber);
-              assert.equal(snapshots.length, 3);
-
-              const persisted = yield* client[WS_METHODS.serverGetSettings]({});
-              assert.equal(persisted.sharedBackend.maxActiveThreads, 6);
-              assert.equal(persisted.sharedBackend.instances[agyId]?.maxActiveThreads, 12);
-
-              const rotated = yield* client[WS_METHODS.sharedBackendRotatePool]({
-                instanceId: agyId,
-                reason: "End-to-end rotation check",
-              });
-              assert.deepEqual(rotated.pools, []);
-
-              const stopped = yield* client[WS_METHODS.sharedBackendStopPool]({
-                instanceId: agyId,
-              });
-              assert.deepEqual(stopped.pools, []);
-            }),
-          ),
-        );
-      }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
   it.effect(

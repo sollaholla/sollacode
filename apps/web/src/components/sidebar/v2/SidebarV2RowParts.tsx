@@ -159,7 +159,6 @@ export function SidebarV2ThreadTooltip({
   modelLabel,
   branchMismatch,
   sideChatActivity,
-  sharedBackendQueueLabel,
   providerEntryByInstanceId,
   fallbackProviders,
 }: {
@@ -175,7 +174,6 @@ export function SidebarV2ThreadTooltip({
     currentBranch: string;
   } | null;
   sideChatActivity: WorkingSideChatActivity | null;
-  sharedBackendQueueLabel?: string | null;
   providerEntryByInstanceId: ReadonlyMap<string, ProviderInstanceEntry>;
   fallbackProviders: ReadonlyArray<ProviderDescriptorLike>;
 }) {
@@ -233,12 +231,6 @@ export function SidebarV2ThreadTooltip({
                 iconClassName="size-3 shrink-0 grayscale opacity-60"
               />
               <div className="min-w-0 truncate text-foreground/75">{modelLabel}</div>
-            </div>
-          ) : null}
-          {sharedBackendQueueLabel ? (
-            <div className="flex min-w-0 items-center gap-2 text-amber-700 dark:text-amber-300">
-              <ClockIcon className="size-3 shrink-0 stroke-current" />
-              <div className="min-w-0 truncate">{sharedBackendQueueLabel}</div>
             </div>
           ) : null}
           {thread.session?.lastError ? (

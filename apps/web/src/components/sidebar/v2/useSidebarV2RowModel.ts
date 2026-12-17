@@ -1,5 +1,4 @@
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { selectThreadSharedBackendState } from "@t3tools/client-runtime/state/shared-backend-selectors";
 import {
   resolveThreadProviderDriverKind,
   type ProviderDescriptorLike,
@@ -12,11 +11,6 @@ import type { ProviderInstanceEntry } from "../../../providerInstances";
 import type { WorkingSideChatActivity } from "../../../sideChat";
 import { useEnvironment } from "../../../state/environments";
 import { useEnvironmentQuery } from "../../../state/query";
-import { useSharedBackendSnapshot } from "../../../state/sharedBackend";
-import {
-  formatSharedBackendSidebarQueueLabel,
-  formatSharedBackendThreadQueueLabel,
-} from "~/lib/sharedBackendPresentation";
 import { useKnownTerminalSessions } from "../../../state/terminalSessions";
 import { vcsEnvironment } from "../../../state/vcs";
 import { deriveWorkingTerminalActivity } from "../../../terminalActivity";
@@ -57,7 +51,6 @@ export interface UseSidebarV2RowModelInput {
   readonly onTerminalWorkingChange: (threadKey: string, working: boolean) => void;
   readonly sideChatActivity: WorkingSideChatActivity | null;
   readonly startupResumeStartedAt: string | null;
-  readonly sharedBackendMode?: boolean;
 }
 
 export function useSidebarV2RowModel(input: UseSidebarV2RowModelInput) {
@@ -71,22 +64,9 @@ export function useSidebarV2RowModel(input: UseSidebarV2RowModelInput) {
     providerEntryByInstanceId,
     sideChatActivity,
     startupResumeStartedAt,
-    sharedBackendMode = false,
     thread,
     wokeAt,
   } = input;
-
-  const sharedBackendSnapshot = useSharedBackendSnapshot(thread.environmentId, sharedBackendMode);
-  const sharedBackendThreadState = useMemo(
-    () =>
-      sharedBackendMode ? selectThreadSharedBackendState(sharedBackendSnapshot, thread.id) : null,
-    [sharedBackendMode, sharedBackendSnapshot, thread.id],
-  );
-  const isQueuedForSharedBackend = sharedBackendThreadState?.phase === "queued";
-  const sharedBackendQueueLabel =
-    isQueuedForSharedBackend && sharedBackendThreadState
-      ? formatSharedBackendThreadQueueLabel(sharedBackendThreadState)
-      : null;
 
   const threadRef = useMemo(
     () => scopeThreadRef(thread.environmentId, thread.id),
@@ -176,50 +156,44 @@ export function useSidebarV2RowModel(input: UseSidebarV2RowModelInput) {
   // mobile Live Activity/widgets (amber approval, indigo input, sky working)
   // so a thread reads the same color everywhere it surfaces.
   const topStatus =
-    isQueuedForSharedBackend && sharedBackendThreadState
+    status === "working"
       ? {
-          label: formatSharedBackendSidebarQueueLabel(sharedBackendThreadState),
-          icon: "queued" as const,
-          className: "text-amber-700 dark:text-amber-300",
+          label: autoResumeStartedAt !== null ? "Auto-resuming" : "Working",
+          icon: "working" as const,
+          className:
+            "animate-sidebar-working-text text-gold-700 motion-reduce:animate-none dark:text-gold-400",
         }
-      : status === "working"
+      : status === "approval"
         ? {
-            label: autoResumeStartedAt !== null ? "Auto-resuming" : "Working",
-            icon: "working" as const,
-            className:
-              "animate-sidebar-working-text text-gold-700 motion-reduce:animate-none dark:text-gold-400",
+            label: "Approval",
+            icon: null,
+            className: "text-amber-700 dark:text-amber-300",
           }
-        : status === "approval"
+        : status === "input"
           ? {
-              label: "Approval",
+              label: "Input",
               icon: null,
-              className: "text-amber-700 dark:text-amber-300",
+              className: "text-blue-600 dark:text-blue-300",
             }
-          : status === "input"
+          : status === "paused" || status === "failed"
             ? {
-                label: "Input",
-                icon: null,
-                className: "text-blue-600 dark:text-blue-300",
+                label: "Paused",
+                icon: status === "paused" ? ("pause" as const) : null,
+                className: "text-amber-700 dark:text-amber-300",
               }
-            : status === "paused" || status === "failed"
+            : isWoke
               ? {
-                  label: "Paused",
-                  icon: status === "paused" ? ("pause" as const) : null,
+                  label: "Woke",
+                  icon: "woke" as const,
                   className: "text-amber-700 dark:text-amber-300",
                 }
-              : isWoke
+              : isUnread
                 ? {
-                    label: "Woke",
-                    icon: "woke" as const,
-                    className: "text-amber-700 dark:text-amber-300",
+                    label: "Done",
+                    icon: "done" as const,
+                    className: "text-emerald-700 dark:text-emerald-300",
                   }
-                : isUnread
-                  ? {
-                      label: "Done",
-                      icon: "done" as const,
-                      className: "text-emerald-700 dark:text-emerald-300",
-                    }
-                  : null;
+                : null;
 
   const gitCwd = thread.worktreePath ?? projectCwd;
   const gitStatus = useEnvironmentQuery(
@@ -292,8 +266,6 @@ export function useSidebarV2RowModel(input: UseSidebarV2RowModelInput) {
     isInFlight,
     shouldRecede,
     topStatus,
-    isQueuedForSharedBackend,
-    sharedBackendQueueLabel,
     gitStatus,
     branchMismatch,
     pr,

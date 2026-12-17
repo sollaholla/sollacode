@@ -7,7 +7,6 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import type {
-  ModelSelection,
   ProviderApprovalDecision,
   ProviderRuntimeEvent,
   ProviderPendingContextRecovery,
@@ -63,6 +62,7 @@ import type {
 import * as ProviderAdapterRegistry from "../Services/ProviderAdapterRegistry.ts";
 import * as ProviderService from "../Services/ProviderService.ts";
 import * as ProviderSessionDirectory from "../Services/ProviderSessionDirectory.ts";
+import { makeProviderTurnWorker } from "./providerTurnWorker.ts";
 import { makeProviderServiceLive } from "./ProviderService.ts";
 import * as ProviderEventLoggers from "./ProviderEventLoggers.ts";
 import { ProviderSessionDirectoryLive } from "./ProviderSessionDirectory.ts";
@@ -92,11 +92,6 @@ import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 import { SOLLA_MCP_SERVER_INSTRUCTIONS } from "../../mcp/McpServerInstructions.ts";
 import { T3_BROWSER_CONTROL_POLICY } from "../../browserControlPolicy.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
-import { registerSharedBackendHostEventSink } from "../sharedBackend/hostThreads.ts";
-import {
-  SharedBackendPoolManager,
-  type SharedBackendPoolManagerShape,
-} from "../sharedBackend/SharedBackendPoolManager.ts";
 
 const defaultServerSettingsLayer = ServerSettings.ServerSettingsService.layerTest();
 
@@ -369,7 +364,7 @@ const hasMetricSnapshot = (
       Object.entries(attributes).every(([key, value]) => snapshot.attributes?.[key] === value),
   );
 
-function makeProviderServiceLayer() {
+function makeProviderServiceLayer(mode?: "standard" | "shared-backend") {
   const codex = makeFakeCodexAdapter();
   const claude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER, {
     messageDeliveryReceipts: true,
@@ -377,9 +372,12 @@ function makeProviderServiceLayer() {
   });
   const cursor = makeFakeCodexAdapter(CURSOR_DRIVER);
   const antigravity = makeFakeCodexAdapter(ANTIGRAVITY_DRIVER, { reusesExistingSession: true });
+  const worker = mode ? makeProviderTurnWorker(claude.adapter, claudeAgentInstanceId) : undefined;
+  if (mode)
+    worker?.configure({ chatMode: mode, sharedBackend: { maxActiveThreads: 2, instances: {} } });
   const registry = makeAdapterRegistryMock({
     [ProviderDriverKind.make("codex")]: codex.adapter,
-    [ProviderDriverKind.make("claudeAgent")]: claude.adapter,
+    [ProviderDriverKind.make("claudeAgent")]: worker?.adapter ?? claude.adapter,
     [ProviderDriverKind.make("cursor")]: cursor.adapter,
     [ProviderDriverKind.make("antigravity")]: antigravity.adapter,
   });
@@ -426,6 +424,293 @@ function makeProviderServiceLayer() {
     layer,
   };
 }
+
+for (const mode of ["standard", "shared-backend"] as const) {
+  const nativeInstance = makeProviderServiceLayer(mode);
+  nativeInstance.layer(`ProviderService with ${mode} admission`, (it) => {
+    it.effect("keeps native chat sessions, questions, tool items and receipts independent", () =>
+      Effect.gen(function* () {
+        const { claude } = nativeInstance;
+        const provider = yield* ProviderService.ProviderService;
+        const a = asThreadId("example-a");
+        const b = asThreadId("example-b");
+        const delivered: string[] = [];
+        const items: ThreadId[] = [];
+        const questions: ThreadId[] = [];
+        const approvals: ThreadId[] = [];
+        const finished = yield* Deferred.make<void>();
+        yield* Stream.runForEach(provider.streamEvents, (event) =>
+          Effect.gen(function* () {
+            if (event.type === "message.delivered") delivered.push(event.payload.messageId);
+            if (event.type === "item.started") items.push(event.threadId);
+            if (event.type === "user-input.requested") questions.push(event.threadId);
+            if (event.type === "request.opened") approvals.push(event.threadId);
+            if (event.type === "turn.completed" && event.threadId === b)
+              yield* Deferred.succeed(finished, undefined);
+          }),
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+        const sent = [];
+        for (const threadId of [a, b]) {
+          const cwd = NodePath.resolve("fixture", threadId);
+          const modelSelection = { instanceId: claudeAgentInstanceId, model: `model-${threadId}` };
+          const session = yield* provider.startSession(threadId, {
+            threadId,
+            providerInstanceId: claudeAgentInstanceId,
+            runtimeMode: "full-access",
+            cwd,
+            modelSelection,
+          });
+          assert.equal(session.cwd, cwd);
+          assert.deepEqual(session.resumeCursor, { opaque: `resume-${threadId}` });
+          const turn = yield* provider.sendTurn({
+            threadId,
+            messageId: asMessageId(`message-${threadId}`),
+            input: `prompt-${threadId}`,
+            modelSelection,
+          });
+          sent.push(turn);
+          claude.updateSession(threadId, (existing) => ({
+            ...existing,
+            status: "running",
+            activeTurnId: turn.turnId,
+          }));
+        }
+        const [first, second] = sent;
+        if (!first || !second) return yield* Effect.die("missing turn");
+        assert.deepEqual(
+          claude.sendTurn.mock.calls.map(([input]) => [
+            input.threadId,
+            input.input,
+            input.modelSelection?.model,
+          ]),
+          [
+            [a, `prompt-${a}`, `model-${a}`],
+            [b, `prompt-${b}`, `model-${b}`],
+          ],
+        );
+        assert.sameMembers(
+          (yield* provider.listSessions()).map((s) => s.threadId),
+          [a, b],
+        );
+        const stamp = { provider: CLAUDE_AGENT_DRIVER, createdAt: "2026-01-01T00:00:00.000Z" };
+        const requestId = asRequestId("question-a");
+        claude.emit({
+          ...stamp,
+          ...first,
+          type: "user-input.requested",
+          eventId: asEventId("ask-a"),
+          requestId,
+          payload: {
+            questions: [
+              {
+                id: "choice",
+                header: "Choice",
+                question: "Continue?",
+                options: [],
+                multiSelect: false,
+              },
+            ],
+          },
+        });
+        claude.emit({
+          ...stamp,
+          ...second,
+          type: "item.started",
+          eventId: asEventId("tool-b"),
+          itemId: "tool-b",
+          payload: { itemType: "command_execution", title: "Check build" },
+        });
+        const approvalId = asRequestId("approval-b");
+        claude.emit({
+          ...stamp,
+          ...second,
+          type: "request.opened",
+          eventId: asEventId("approve-b"),
+          requestId: approvalId,
+          payload: { requestType: "command_execution_approval" },
+        });
+        yield* provider.respondToUserInput({ threadId: a, requestId, answers: { choice: "yes" } });
+        yield* provider.respondToRequest({
+          threadId: b,
+          requestId: approvalId,
+          decision: "accept",
+        });
+        assert.deepEqual(claude.respondToRequest.mock.calls, [[b, approvalId, "accept"]]);
+        yield* provider.sendTurn({
+          threadId: b,
+          input: "correction",
+          messageId: asMessageId("steer-b"),
+          liveSteerTarget: {
+            providerInstanceId: claudeAgentInstanceId,
+            activeTurnId: second.turnId,
+          },
+        });
+        yield* provider.interruptTurn(first);
+        assert.deepEqual(claude.interruptTurn.mock.calls, [[a, first.turnId]]);
+        assert.deepEqual(claude.respondToUserInput.mock.calls, [[a, requestId, { choice: "yes" }]]);
+        claude.emit({
+          ...stamp,
+          ...first,
+          type: "turn.aborted",
+          eventId: asEventId("abort-a"),
+          payload: {},
+        });
+        claude.emit({
+          ...stamp,
+          ...second,
+          type: "turn.completed",
+          eventId: asEventId("done-b"),
+          payload: { state: "completed" },
+        });
+        yield* Deferred.await(finished);
+        assert.deepEqual(questions, [a]);
+        assert.deepEqual(approvals, [b]);
+        assert.deepEqual(items, [b]);
+        assert.deepEqual(delivered, [`message-${a}`, `message-${b}`, "steer-b"]);
+        for (const threadId of [a, b]) yield* provider.stopSession({ threadId });
+      }),
+    );
+  });
+}
+
+it.effect(
+  "resizes a native worker in FIFO order and cancels waiting sends without touching siblings",
+  () =>
+    Effect.gen(function* () {
+      const native = makeFakeCodexAdapter();
+      const worker = makeProviderTurnWorker(native.adapter, codexInstanceId);
+      const adapter = worker.adapter;
+      const dispatch = adapter.withTurnAdmission;
+      if (!dispatch) return yield* Effect.die("missing worker");
+      const configure = (n: number) =>
+        worker.configure({
+          chatMode: "shared-backend",
+          sharedBackend: {
+            maxActiveThreads: 8,
+            instances: { [codexInstanceId]: { maxActiveThreads: n } },
+          },
+        });
+      configure(1);
+      const started: ThreadId[] = [];
+      const [a, b, c, d] = [
+        asThreadId("worker-a"),
+        asThreadId("worker-b"),
+        asThreadId("worker-c"),
+        asThreadId("worker-d"),
+      ] as const;
+      const run = (threadId: ThreadId) =>
+        dispatch(
+          { threadId, input: "test" },
+          Effect.sync(() => {
+            started.push(threadId);
+            return { turn: { threadId, turnId: asTurnId(`turn-${threadId}`) } };
+          }),
+        );
+      const fork = (id: ThreadId) => run(id).pipe(Effect.forkChild({ startImmediately: true }));
+      yield* run(a);
+      const second = yield* fork(b);
+      const third = yield* fork(c);
+      const last = yield* fork(d);
+      assert.deepEqual(started, [a]);
+      yield* adapter.interruptTurn(c);
+      assert.equal(
+        (yield* Effect.flip(Fiber.join(third)))._tag,
+        "ProviderAdapterSessionClosedError",
+      );
+      assert.equal(native.interruptTurn.mock.calls.length, 0);
+      configure(2);
+      yield* Fiber.join(second);
+      assert.deepEqual(started, [a, b]);
+      configure(1);
+      yield* adapter.stopSession(a);
+      assert.deepEqual(started, [a, b]);
+      yield* adapter.stopSession(b);
+      yield* Fiber.join(last);
+      assert.deepEqual(started, [a, b, d]);
+      const replaced = yield* fork(a);
+      yield* adapter.startSession({ threadId: a, runtimeMode: "full-access" });
+      assert.equal(
+        (yield* Effect.flip(Fiber.join(replaced)))._tag,
+        "ProviderAdapterSessionClosedError",
+      );
+      const unblocked = yield* fork(b);
+      worker.configure({
+        chatMode: "standard",
+        sharedBackend: { maxActiveThreads: 1, instances: {} },
+      });
+      yield* Fiber.join(unblocked);
+      assert.deepEqual(started, [a, b, d, b]);
+      configure(1);
+      const pending = yield* fork(a);
+      worker.close();
+      assert.equal(
+        (yield* Effect.flip(Fiber.join(pending)))._tag,
+        "ProviderAdapterSessionClosedError",
+      );
+      assert.deepEqual(started, [a, b, d, b]);
+    }),
+);
+
+it.effect(
+  "a stale terminal event cannot release a successor and a failed or interrupted wait does not strand capacity",
+  () =>
+    Effect.gen(function* () {
+      const native = makeFakeCodexAdapter();
+      const worker = makeProviderTurnWorker(native.adapter, codexInstanceId);
+      worker.configure({
+        chatMode: "shared-backend",
+        sharedBackend: { maxActiveThreads: 1, instances: {} },
+      });
+      const dispatch = worker.adapter.withTurnAdmission;
+      if (!dispatch) return yield* Effect.die("missing worker");
+      const a = asThreadId("one");
+      const b = asThreadId("two");
+      const first = { threadId: a, input: "test" };
+      const other = { threadId: b, input: "test" };
+      const starts: string[] = [];
+      const send = (threadId: ThreadId, turnId: TurnId) =>
+        Effect.sync(() => {
+          starts.push(turnId);
+          return { turn: { threadId, turnId } };
+        });
+      const emit = (turnId: TurnId) =>
+        Effect.gen(function* () {
+          const read = yield* worker.adapter.streamEvents.pipe(
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkChild({ startImmediately: true }),
+          );
+          native.emit({
+            threadId: a,
+            provider: CODEX_DRIVER,
+            turnId,
+            type: "turn.completed",
+            eventId: asEventId(`complete-${turnId}`),
+            createdAt: "2026-01-01T00:00:00.000Z",
+            payload: { state: "completed" },
+          });
+          yield* Fiber.join(read);
+        });
+      const early = asTurnId("early");
+      yield* dispatch(first, emit(early).pipe(Effect.andThen(send(a, early))));
+      yield* Effect.flip(dispatch(first, Effect.fail("native failure")));
+      const current = asTurnId("current");
+      yield* dispatch(first, send(a, current));
+      const interrupted = yield* dispatch(other, send(b, asTurnId("bad"))).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* Fiber.interrupt(interrupted);
+      const next = yield* dispatch(other, send(b, asTurnId("next"))).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* emit(early);
+      assert.deepEqual(starts, ["early", "current"]);
+      yield* emit(current);
+      yield* Fiber.join(next);
+      assert.deepEqual(starts, ["early", "current", "next"]);
+      worker.close();
+    }),
+);
 
 const vibeDeployRouting = makeProviderServiceLayer();
 
@@ -801,111 +1086,6 @@ it.effect("ProviderServiceLive rejects new sessions for disabled custom instance
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.effect(
-  "ProviderServiceLive shows a running pooled turn and never stops it to send dedicated",
-  () =>
-    Effect.gen(function* () {
-      const threadId = asThreadId("thread-pooled-steer");
-      const codex = makeFakeCodexAdapter();
-      const stopThread = vi.fn((_threadId: ThreadId) => Effect.succeed(true));
-      const poolManagerLayer = Layer.succeed(SharedBackendPoolManager, {
-        hasActiveOrQueuedTurn: (requested: ThreadId) => Effect.succeed(requested === threadId),
-        hasThread: (requested: ThreadId) => Effect.succeed(requested === threadId),
-        stopThread,
-        streamEvents: Stream.empty,
-        listVirtualSessions: () =>
-          Effect.succeed([
-            {
-              threadId,
-              provider: CODEX_DRIVER,
-              providerInstanceId: codexInstanceId,
-              status: "running",
-              runtimeMode: "full-access",
-              activeTurnId: asTurnId("shared-mux-running"),
-              createdAt: "2026-01-01T00:00:00.000Z",
-              updatedAt: "2026-01-01T00:00:00.000Z",
-            } satisfies ProviderSession,
-          ]),
-        // This send must run dedicated (an attachment the pool cannot take).
-        evaluateRoute: (input: { readonly modelSelection: ModelSelection }) =>
-          Effect.succeed({
-            decision: {
-              eligible: false,
-              surface: "chat",
-              reason: "attachments_require_dedicated_session",
-            },
-            effectiveModelSelection: input.modelSelection,
-          }),
-      } as unknown as SharedBackendPoolManagerShape);
-      const registry: ProviderAdapterRegistry.ProviderAdapterRegistry["Service"] = {
-        getByInstance: () => Effect.succeed(codex.adapter),
-        getInstanceInfo: (instanceId) =>
-          Effect.succeed({
-            instanceId,
-            driverKind: CODEX_DRIVER,
-            displayName: "Codex",
-            enabled: true,
-            continuationIdentity: { driverKind: CODEX_DRIVER, continuationKey: "codex:/Users/me" },
-          }),
-        listInstances: () => Effect.succeed([codexInstanceId]),
-        listProviders: () => Effect.succeed([CODEX_DRIVER] as const),
-        streamChanges: Stream.empty,
-        subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), (pubsub) =>
-          PubSub.subscribe(pubsub),
-        ),
-      };
-      const runtimeRepositoryLayer = ProviderSessionRuntime.layer.pipe(
-        Layer.provide(SqlitePersistenceMemory),
-      );
-      const providerLayer = makeProviderServiceLive().pipe(
-        Layer.provide(Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistry, registry)),
-        Layer.provide(ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepositoryLayer))),
-        Layer.provide(defaultServerSettingsLayer),
-        Layer.provide(AnalyticsService.layerTest),
-        Layer.provide(poolManagerLayer),
-        Layer.provide(
-          Layer.succeed(
-            ProviderEventLoggers.ProviderEventLoggers,
-            ProviderEventLoggers.NoOpProviderEventLoggers,
-          ),
-        ),
-      );
-
-      // An idle dedicated session left over from an earlier turn.
-      yield* codex.adapter.startSession({
-        provider: CODEX_DRIVER,
-        providerInstanceId: codexInstanceId,
-        threadId,
-        runtimeMode: "full-access",
-      });
-      const listed = yield* Effect.gen(function* () {
-        const provider = yield* ProviderService.ProviderService;
-        return yield* provider.listSessions();
-      }).pipe(Effect.provide(providerLayer));
-      const shown = listed.find((session) => session.threadId === threadId);
-      assert.equal(shown?.status, "running");
-      assert.equal(shown?.activeTurnId, asTurnId("shared-mux-running"));
-
-      const failure = yield* Effect.flip(
-        Effect.gen(function* () {
-          const provider = yield* ProviderService.ProviderService;
-          return yield* provider.sendTurn({
-            threadId,
-            messageId: asMessageId("message-pooled-steer"),
-            input: "a correction typed while the pool works",
-            attachments: [],
-            modelSelection: { instanceId: codexInstanceId, model: "gpt-5" },
-          });
-        }).pipe(Effect.provide(providerLayer)),
-      );
-
-      assert.instanceOf(failure, ProviderValidationError);
-      assert.include(failure.issue, "waits for that turn to end");
-      assert.equal(stopThread.mock.calls.length, 0);
-      assert.equal(codex.sendTurn.mock.calls.length, 0);
-    }).pipe(Effect.provide(NodeServices.layer)),
-);
-
 const routing = makeProviderServiceLayer();
 
 it.effect("ProviderServiceLive writes canonical events to the emitting thread segment", () =>
@@ -962,90 +1142,6 @@ it.effect("ProviderServiceLive writes canonical events to the emitting thread se
     assert.equal(canonicalEvents.length, 1);
     assert.equal(canonicalEvents[0]?.threadId, "thread-canonical-thread-segment");
     assert.deepEqual(canonicalThreadIds, ["thread-canonical-thread-segment"]);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.effect("ProviderServiceLive hands Shared Backend host-thread events to the pool's host", () =>
-  Effect.gen(function* () {
-    const codex = makeFakeCodexAdapter();
-    const canonicalEvents: ProviderRuntimeEvent[] = [];
-    const hostEvents: ProviderRuntimeEvent[] = [];
-    const registry = makeAdapterRegistryMock({
-      [ProviderDriverKind.make("codex")]: codex.adapter,
-    });
-    const runtimeRepositoryLayer = ProviderSessionRuntime.layer.pipe(
-      Layer.provide(SqlitePersistenceMemory),
-    );
-    const directoryLayer = ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepositoryLayer));
-    const providerLayer = makeProviderServiceLive({
-      canonicalEventLogger: {
-        filePath: "memory://provider-canonical-events",
-        write: (event) => {
-          canonicalEvents.push(event as ProviderRuntimeEvent);
-          return Effect.void;
-        },
-        close: () => Effect.void,
-      },
-    }).pipe(
-      Layer.provide(Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistry, registry)),
-      Layer.provide(directoryLayer),
-      Layer.provide(defaultServerSettingsLayer),
-      Layer.provide(AnalyticsService.layerTest),
-      Layer.provide(
-        Layer.succeed(
-          ProviderEventLoggers.ProviderEventLoggers,
-          ProviderEventLoggers.NoOpProviderEventLoggers,
-        ),
-      ),
-    );
-    const hostThreadId = asThreadId("shared-backend-pool:pool-acme:host-1");
-    const unregister = registerSharedBackendHostEventSink(hostThreadId, (event) =>
-      Effect.sync(() => {
-        hostEvents.push(event);
-      }),
-    );
-
-    yield* Effect.gen(function* () {
-      const providerService = yield* ProviderService.ProviderService;
-      yield* advanceTestClock(10);
-      yield* codex.adapter.startSession({
-        threadId: hostThreadId,
-        provider: CODEX_DRIVER,
-        cwd: "/Users/me/acme",
-        runtimeMode: "full-access",
-      });
-      codex.emit({
-        eventId: asEventId("evt-host-turn-completed"),
-        provider: CODEX_DRIVER,
-        threadId: hostThreadId,
-        createdAt: "2026-01-01T00:00:00.000Z",
-        type: "turn.completed",
-        payload: { state: "completed" },
-      });
-      codex.emit({
-        eventId: asEventId("evt-host-rate-limits"),
-        provider: CODEX_DRIVER,
-        threadId: hostThreadId,
-        createdAt: "2026-01-01T00:00:01.000Z",
-        type: "account.rate-limits.updated",
-        payload: { rateLimits: {} },
-      });
-      yield* advanceTestClock(20);
-
-      // The pool's session is not a chat: it never shows up as one.
-      const sessions = yield* providerService.listSessions();
-      assert.isFalse(sessions.some((session) => session.threadId === hostThreadId));
-    }).pipe(Effect.provide(providerLayer), Effect.ensuring(Effect.sync(unregister)));
-
-    assert.deepEqual(
-      hostEvents.map((event) => event.type),
-      ["turn.completed", "account.rate-limits.updated"],
-    );
-    // Only the account-wide event reaches chat ingestion.
-    assert.deepEqual(
-      canonicalEvents.map((event) => event.type),
-      ["account.rate-limits.updated"],
-    );
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
@@ -3589,33 +3685,6 @@ routing.layer("ProviderServiceLive routing", (it) => {
       assert.equal(startPayload.cwd, "/tmp/project-send-turn-fresh");
       assert.equal(startPayload.resumeCursor, undefined);
       assert.equal(routing.codex.sendTurn.mock.calls.length, 1);
-    }),
-  );
-
-  it.effect("a turn on a dedicated session clears a stale Shared Backend mark", () =>
-    Effect.gen(function* () {
-      const provider = yield* ProviderService.ProviderService;
-      const directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
-      const threadId = asThreadId("thread-stale-shared-mark");
-
-      yield* provider.startSession(threadId, {
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId: codexInstanceId,
-        threadId,
-        cwd: "/tmp/project-stale-shared-mark",
-        runtimeMode: "full-access",
-      });
-      yield* directory.upsert({
-        threadId,
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId: codexInstanceId,
-        runtimePayload: { sharedBackend: true },
-      });
-
-      yield* provider.sendTurn({ threadId, input: "runs on its own session", attachments: [] });
-
-      const binding = Option.getOrThrow(yield* directory.getBinding(threadId));
-      assert.deepInclude(binding.runtimePayload as object, { sharedBackend: false });
     }),
   );
 

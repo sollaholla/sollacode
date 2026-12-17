@@ -161,6 +161,12 @@ export interface ProviderAdapterShape<TError> {
     input: ProviderSessionForkInput,
   ) => Effect.Effect<ProviderSession, TError>;
 
+  /** Reserve capacity before validating and preparing a native send attempt. */
+  readonly withTurnAdmission?: <A extends { readonly turn: ProviderTurnStartResult }, E, R>(
+    input: ProviderSendTurnInput,
+    send: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | TError, R>;
+
   /**
    * Send a turn to an active provider session.
    */

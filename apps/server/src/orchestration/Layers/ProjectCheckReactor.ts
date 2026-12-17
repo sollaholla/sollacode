@@ -3,8 +3,7 @@
  * for every provider that does not run Claude's native Stop hook.
  *
  * Watches canonical runtime events for `file_change` tool items. When a
- * non-Claude turn completes cleanly after editing files, or a Shared Backend
- * pooled turn's checkpoint diff shows changed files, the check runs on its
+ * non-Claude turn completes cleanly after editing files, the check runs on its
  * own per-thread fiber (never blocking runtime ingestion). A failing check logs
  * a work-log warning and dispatches a follow-up turn with the command output so
  * the agent keeps working until it passes (or gives up after the attempt cap).
@@ -12,7 +11,6 @@
 import {
   CommandId,
   EventId,
-  type OrchestrationEvent,
   type ProviderRuntimeEvent,
   type ThreadId,
   type TurnId,
@@ -48,26 +46,6 @@ import {
   type ProjectCheckReactorShape,
 } from "../Services/ProjectCheckReactor.ts";
 import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
-import { sharedBackendThreadCheck } from "../../provider/sharedBackend/SharedBackendPoolManager.ts";
-
-type ReactorInput =
-  | { readonly kind: "runtime"; readonly event: ProviderRuntimeEvent }
-  | {
-      readonly kind: "turn-diff";
-      readonly payload: Extract<
-        OrchestrationEvent,
-        { type: "thread.turn-diff-completed" }
-      >["payload"];
-    };
-
-const isCheckRelevantEvent = (event: ProviderRuntimeEvent): boolean =>
-  event.type === "turn.started" ||
-  event.type === "turn.completed" ||
-  event.type === "session.exited" ||
-  ((event.type === "item.started" ||
-    event.type === "item.updated" ||
-    event.type === "item.completed") &&
-    event.payload.itemType === "file_change");
 
 interface ThreadGateEntry {
   readonly signature: string;
@@ -88,14 +66,9 @@ export const makeProjectCheckReactor = (options?: { readonly runCheck?: typeof r
     const engine = yield* OrchestrationEngineService;
     const snapshotQuery = yield* Effect.serviceOption(ProjectionSnapshotQuery);
     const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
-    const isSharedBackendThread = yield* sharedBackendThreadCheck;
     const runCheck = options?.runCheck ?? runProjectCheck;
 
     const editedThreads = new Set<ThreadId>();
-    // Pooled turns whose checkpoint diff has not arrived yet, and diffs that
-    // arrived before their turn's completion event.
-    const pooledTurnsAwaitingDiff = new Map<ThreadId, TurnId>();
-    const changedTurnsByThread = new Map<ThreadId, TurnId>();
     const pendingCheckFollowUpThreads = new Set<ThreadId>();
     const gatesByThread = new Map<ThreadId, ThreadGateEntry>();
     const activeRunsByThread = new Map<ThreadId, ActiveCheckRun>();
@@ -111,8 +84,6 @@ export const makeProjectCheckReactor = (options?: { readonly runCheck?: typeof r
     const resetThreadState = (threadId: ThreadId) => {
       cancelActiveRun(threadId);
       editedThreads.delete(threadId);
-      pooledTurnsAwaitingDiff.delete(threadId);
-      changedTurnsByThread.delete(threadId);
       pendingCheckFollowUpThreads.delete(threadId);
       gatesByThread.delete(threadId);
     };
@@ -272,94 +243,11 @@ export const makeProjectCheckReactor = (options?: { readonly runCheck?: typeof r
       }
     });
 
-    const startCheckRun = (threadId: ThreadId, turnId: TurnId): Effect.Effect<void> => {
-      cancelActiveRun(threadId);
-      const controller = new AbortController();
-
-      return Effect.gen(function* () {
-        const fiber = yield* executeCheckForTurn(threadId, turnId, controller).pipe(
-          Effect.catchCause((cause) => {
-            if (Cause.hasInterruptsOnly(cause)) return Effect.void;
-            return Effect.logWarning("project-check.failed", {
-              threadId,
-              turnId,
-              cause: Cause.pretty(cause),
-            });
-          }),
-          Effect.ensuring(
-            Effect.sync(() => {
-              const current = activeRunsByThread.get(threadId);
-              if (current?.controller === controller) {
-                activeRunsByThread.delete(threadId);
-              }
-            }),
-          ),
-          Effect.forkDetach,
-        );
-        activeRunsByThread.set(threadId, { controller, fiber });
-        inFlightFibers.add(fiber);
-        fiber.addObserver(() => {
-          inFlightFibers.delete(fiber);
-        });
-      });
-    };
-
-    // A pooled turn runs on a Shared Backend session: no native Stop hook runs
-    // the check there and the pool reports no file-change items. The turn's
-    // checkpoint diff (`thread.turn-diff-completed`, captured against that
-    // chat's own worktree) says whether it changed files, so a pooled turn is
-    // checked only once its diff shows changes. Both arrival orders are handled.
-    const handleTurnDiff = (
-      payload: Extract<OrchestrationEvent, { type: "thread.turn-diff-completed" }>["payload"],
-    ): Effect.Effect<void> => {
-      // `missing` is a placeholder the checkpoint reactor replaces with a real capture.
-      if (payload.status === "missing") return Effect.void;
-      const { threadId, turnId } = payload;
-      const changed = payload.status === "ready" && payload.files.length > 0;
-      if (pooledTurnsAwaitingDiff.get(threadId) === turnId) {
-        pooledTurnsAwaitingDiff.delete(threadId);
-        return changed ? startCheckRun(threadId, turnId) : Effect.void;
-      }
-      if (!changed) return Effect.void;
-      // Only pooled chats wait on a diff; dedicated chats use file-change items.
-      return isSharedBackendThread(threadId).pipe(
-        Effect.map((pooled) => {
-          if (pooled) changedTurnsByThread.set(threadId, turnId);
-        }),
-      );
-    };
-
-    const handlePooledTurnCompleted = (threadId: ThreadId, turnId: TurnId): Effect.Effect<void> => {
-      if (editedThreads.delete(threadId)) return startCheckRun(threadId, turnId);
-      if (changedTurnsByThread.get(threadId) === turnId) {
-        changedTurnsByThread.delete(threadId);
-        return startCheckRun(threadId, turnId);
-      }
-      changedTurnsByThread.delete(threadId);
-      pooledTurnsAwaitingDiff.set(threadId, turnId);
-      return Effect.void;
-    };
-
     const handleRuntimeEvent = (event: ProviderRuntimeEvent): Effect.Effect<void> => {
-      const nativeHooks = getProviderOrchestrationCapabilities(
-        event.provider,
-      ).runsNativeProjectCheckHooks;
-      const completedTurn = event.type === "turn.completed" && event.payload.state === "completed";
-      // Native-hook providers only need the pool lookup for the events this
-      // reactor acts on, never for content deltas.
-      if (nativeHooks && !isCheckRelevantEvent(event)) return Effect.void;
-      if (!nativeHooks && !completedTurn) return handleDedicatedEvent(event);
-      return isSharedBackendThread(event.threadId).pipe(
-        Effect.flatMap((pooled) => {
-          if (pooled && completedTurn && event.turnId) {
-            return handlePooledTurnCompleted(event.threadId, event.turnId);
-          }
-          return nativeHooks && !pooled ? Effect.void : handleDedicatedEvent(event);
-        }),
-      );
-    };
+      if (getProviderOrchestrationCapabilities(event.provider).runsNativeProjectCheckHooks) {
+        return Effect.void;
+      }
 
-    const handleDedicatedEvent = (event: ProviderRuntimeEvent): Effect.Effect<void> => {
       if (
         (event.type === "item.started" ||
           event.type === "item.updated" ||
@@ -373,10 +261,6 @@ export const makeProjectCheckReactor = (options?: { readonly runCheck?: typeof r
 
       if (event.type === "turn.started") {
         cancelActiveRun(event.threadId);
-        // A new turn supersedes the previous one's pending check, as for
-        // dedicated turns: its late diff no longer starts a check. The new
-        // turn's own diff covers the worktree, so its edits are still checked.
-        pooledTurnsAwaitingDiff.delete(event.threadId);
         // Reset any stale failure counter when a fresh non-check turn starts.
         if (!pendingCheckFollowUpThreads.delete(event.threadId)) {
           gatesByThread.delete(event.threadId);
@@ -400,26 +284,43 @@ export const makeProjectCheckReactor = (options?: { readonly runCheck?: typeof r
       editedThreads.delete(event.threadId);
       const turnId = event.turnId;
       if (!turnId) return Effect.void;
-      return startCheckRun(event.threadId, turnId);
+
+      cancelActiveRun(event.threadId);
+      const controller = new AbortController();
+
+      return Effect.gen(function* () {
+        const fiber = yield* executeCheckForTurn(event.threadId, turnId, controller).pipe(
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.void;
+            return Effect.logWarning("project-check.failed", {
+              threadId: event.threadId,
+              turnId,
+              cause: Cause.pretty(cause),
+            });
+          }),
+          Effect.ensuring(
+            Effect.sync(() => {
+              const current = activeRunsByThread.get(event.threadId);
+              if (current?.controller === controller) {
+                activeRunsByThread.delete(event.threadId);
+              }
+            }),
+          ),
+          Effect.forkDetach,
+        );
+        activeRunsByThread.set(event.threadId, { controller, fiber });
+        inFlightFibers.add(fiber);
+        fiber.addObserver(() => {
+          inFlightFibers.delete(fiber);
+        });
+      });
     };
 
-    const handleInput = (input: ReactorInput): Effect.Effect<void> =>
-      input.kind === "runtime" ? handleRuntimeEvent(input.event) : handleTurnDiff(input.payload);
-
-    const worker = yield* makeDrainableWorker(handleInput);
+    const worker = yield* makeDrainableWorker(handleRuntimeEvent);
 
     const start: ProjectCheckReactorShape["start"] = Effect.fn("start")(function* () {
       yield* Effect.forkScoped(
-        Stream.runForEach(providerService.streamEvents, (event) =>
-          worker.enqueue({ kind: "runtime", event }),
-        ),
-      );
-      yield* Effect.forkScoped(
-        Stream.runForEach(engine.streamDomainEvents, (event) =>
-          event.type === "thread.turn-diff-completed"
-            ? worker.enqueue({ kind: "turn-diff", payload: event.payload })
-            : Effect.void,
-        ),
+        Stream.runForEach(providerService.streamEvents, (event) => worker.enqueue(event)),
       );
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {

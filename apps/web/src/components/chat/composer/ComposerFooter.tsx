@@ -39,11 +39,10 @@ import {
   ComposerPrimaryActions,
   type ComposerSendUnavailableReason,
 } from "../ComposerPrimaryActions";
-import { ContextWindowMeter, type SharedBackendContextMeterInfo } from "../ContextWindowMeter";
+import { ContextWindowMeter } from "../ContextWindowMeter";
 import { IdleCompactionChip } from "../IdleCompactionChip";
 import { ProviderAccountSwitcher } from "../ProviderAccountSwitcher";
 import { ProviderModelPicker } from "../ProviderModelPicker";
-import type { SharedBackendModelPickerConfig } from "../SharedBackendModelPickerView";
 import { interactionModeConfig, interactionModeOptions } from "../interactionModes";
 import { runtimeModeConfig, runtimeModeDangerClasses, runtimeModeOptions } from "../runtimeModes";
 import type { ChatComposerProps, PendingPrimaryActionState } from "./composerTypes";
@@ -274,7 +273,6 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   activeProviderInstanceId: ProviderInstanceId;
   activeProviderAccountSwitch: ProviderAccountSwitchState | null;
   activeContextWindow: ReturnType<typeof deriveLatestContextWindowSnapshot>;
-  sharedBackendContext?: SharedBackendContextMeterInfo | null | undefined;
   activeThreadProviderDisplayName: string | null;
   activeThreadSupportsConfigurableAutoCompaction: boolean;
   autoCompactionThresholdPercentage: UnifiedSettings["autoCompactionThresholdPercentage"];
@@ -327,10 +325,9 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   return (
     <>
-      {props.activeContextWindow || props.sharedBackendContext ? (
+      {props.activeContextWindow ? (
         <ContextWindowMeter
           usage={props.activeContextWindow}
-          sharedBackendContext={props.sharedBackendContext}
           providerDisplayName={props.activeThreadProviderDisplayName}
           configurableAutoCompaction={props.activeThreadSupportsConfigurableAutoCompaction}
           autoCompactionThresholdPercentage={props.autoCompactionThresholdPercentage}
@@ -445,9 +442,6 @@ export interface ComposerFooterProps {
   togglePlanSidebar: () => void;
   handleRuntimeModeChange: (mode: RuntimeMode) => void;
   activeContextWindow: ReturnType<typeof deriveLatestContextWindowSnapshot>;
-  sharedBackendPickerConfig?: SharedBackendModelPickerConfig | undefined;
-  sharedBackendContext?: SharedBackendContextMeterInfo | null | undefined;
-  sharedBackendCompactLabel?: string | null | undefined;
   activeThreadSupportsConfigurableAutoCompaction: boolean;
   autoCompactionThresholdPercentage: UnifiedSettings["autoCompactionThresholdPercentage"];
   onAutoCompactionThresholdChange: (
@@ -609,9 +603,6 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
               : {})}
             onInstanceModelChange={props.onProviderModelSelect}
             onSwitchProviderAccount={props.onSwitchProviderAccount}
-            {...(props.sharedBackendPickerConfig
-              ? { sharedBackend: props.sharedBackendPickerConfig }
-              : {})}
           />
         )}
 
@@ -624,12 +615,6 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
             runtimeMode={props.runtimeMode}
             showInteractionModeToggle={props.showInteractionModeToggle}
             traitsMenuContent={props.providerTraitsMenuContent}
-            {...(props.sharedBackendCompactLabel
-              ? { sharedBackendStatusLabel: props.sharedBackendCompactLabel }
-              : {})}
-            {...(props.sharedBackendPickerConfig?.onOpenSettings
-              ? { onOpenSharedBackendSettings: props.sharedBackendPickerConfig.onOpenSettings }
-              : {})}
             onInteractionModeChange={props.setInteractionMode}
             onTogglePlanSidebar={props.togglePlanSidebar}
             onRuntimeModeChange={props.handleRuntimeModeChange}
@@ -662,8 +647,7 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
             />
           </>
         )}
-        {props.composerFooterLayoutMode !== "full" &&
-        (props.activeContextWindow || props.sharedBackendContext) ? (
+        {props.composerFooterLayoutMode !== "full" && props.activeContextWindow ? (
           // Once the footer is too narrow for labels, the context
           // meter joins the secondary controls instead of sitting
           // between the two clusters. The right cluster cannot shrink
@@ -675,7 +659,6 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
           <ContextWindowMeter
             align="start"
             usage={props.activeContextWindow}
-            sharedBackendContext={props.sharedBackendContext}
             providerDisplayName={props.activeThreadProviderDisplayName}
             configurableAutoCompaction={props.activeThreadSupportsConfigurableAutoCompaction}
             autoCompactionThresholdPercentage={props.autoCompactionThresholdPercentage}
@@ -714,9 +697,6 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
           activeProviderAccountSwitch={props.activeProviderAccountSwitch}
           activeContextWindow={
             props.composerFooterLayoutMode === "full" ? props.activeContextWindow : null
-          }
-          sharedBackendContext={
-            props.composerFooterLayoutMode === "full" ? props.sharedBackendContext : null
           }
           activeThreadProviderDisplayName={props.activeThreadProviderDisplayName}
           activeThreadSupportsConfigurableAutoCompaction={

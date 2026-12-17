@@ -147,34 +147,17 @@ function mergeSharedBackendSettings(
     const nextInstances: Record<string, SharedBackendInstanceConfig> = { ...current.instances };
     for (const [instanceId, instancePatch] of Object.entries(patch.instances)) {
       if (FORBIDDEN_INSTANCE_KEYS.has(instanceId)) continue;
-      if (instancePatch === null) {
+      if (instancePatch === null || instancePatch.maxActiveThreads === null) {
         delete nextInstances[instanceId];
-        continue;
+      } else if (instancePatch.maxActiveThreads !== undefined) {
+        nextInstances[instanceId] = { maxActiveThreads: instancePatch.maxActiveThreads };
       }
-      const existing = Object.hasOwn(current.instances, instanceId)
-        ? current.instances[instanceId as keyof typeof current.instances]
-        : undefined;
-      const modelSelection =
-        instancePatch.modelSelection !== undefined
-          ? instancePatch.modelSelection
-          : (existing?.modelSelection ?? null);
-      const maxActiveThreads =
-        instancePatch.maxActiveThreads !== undefined
-          ? instancePatch.maxActiveThreads
-          : existing?.maxActiveThreads;
-      nextInstances[instanceId] = {
-        modelSelection,
-        ...(maxActiveThreads !== undefined ? { maxActiveThreads } : {}),
-      };
     }
     instances = nextInstances as SharedBackendSettings["instances"];
   }
 
   return {
     maxActiveThreads: patch.maxActiveThreads ?? current.maxActiveThreads,
-    contextRotationTokens: patch.contextRotationTokens ?? current.contextRotationTokens,
-    defaultInstanceId:
-      patch.defaultInstanceId !== undefined ? patch.defaultInstanceId : current.defaultInstanceId,
     instances,
   };
 }

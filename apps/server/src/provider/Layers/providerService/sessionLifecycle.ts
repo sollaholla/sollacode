@@ -48,7 +48,6 @@ import {
   withSollaKnownToolsForProvider,
   type ProviderServiceMethod,
 } from "./bindingHelpers.ts";
-import { isSharedBackendHostThreadId } from "../../sharedBackend/hostThreads.ts";
 import type { ProviderServiceRuntime } from "./serviceRuntime.ts";
 
 export interface RecoverSessionForThreadInput {
@@ -62,8 +61,6 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
     analytics,
     registry,
     directory,
-    sharedBackendPoolManager,
-    resolveSharedBackendRoute,
     nowIso,
     withSessionLifecycleLock,
     removeSessionShellBridge,
@@ -452,66 +449,6 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
       });
       const adapter = yield* registry.getByInstance(resolvedInstanceId);
       yield* validateDeployAdmission(threadId, effectiveCwd);
-
-      // Shared Backend routing: when `chatMode === "shared-backend"`, the
-      // provider supports Shared Backend, and the thread passes
-      // `SharedBackendEligibilityPolicy`, bind it to a virtual shared session
-      // (with `resumeCursor: null` and per-thread `cwd = workingDirectory`).
-      // In Standard mode or for isolated/unsupported threads, this stays
-      // transparently on the existing dedicated-session path.
-      const sharedRoute = yield* resolveSharedBackendRoute({
-        threadId,
-        instanceId: resolvedInstanceId,
-        driverKind: resolvedProvider,
-        runtimeMode: input.runtimeMode,
-        modelSelection: input.modelSelection,
-        cwd: effectiveCwd,
-      });
-      if (sharedRoute?.decision.eligible && sharedBackendPoolManager !== undefined) {
-        yield* stopStaleSessionsForThread({
-          threadId,
-          currentInstanceId: resolvedInstanceId,
-        });
-        const hadDedicatedOnCurrent = yield* adapter.hasSession(threadId);
-        if (hadDedicatedOnCurrent) {
-          yield* adapter.stopSession(threadId).pipe(Effect.ignore);
-        }
-        yield* clearMcpSession(threadId);
-        const virtualSession = yield* sharedBackendPoolManager.registerVirtualSession(
-          sharedRoute.routingInput,
-        );
-        yield* directory.upsert({
-          threadId,
-          provider: resolvedProvider,
-          providerInstanceId: resolvedInstanceId,
-          runtimeMode: input.runtimeMode,
-          status: "running",
-          // Never persist a shared pool's native session ID as resumeCursor.
-          resumeCursor: null,
-          runtimePayload: {
-            cwd: virtualSession.cwd ?? null,
-            model: virtualSession.model ?? null,
-            modelSelection: sharedRoute.effectiveModelSelection,
-            activeTurnId: null,
-            lastError: null,
-            sessionGeneration: NodeCrypto.randomUUID(),
-            sharedBackend: true,
-          },
-        });
-        return virtualSession;
-      } else if (
-        sharedBackendPoolManager !== undefined &&
-        (yield* sharedBackendPoolManager.hasThread(threadId)) &&
-        // A pooled turn still working keeps its registration; its sends wait
-        // for it (see sendTurn), and Stop ends it through interruptTurn.
-        !(yield* sharedBackendPoolManager.hasActiveOrQueuedTurn(threadId))
-      ) {
-        // Switching back to Standard mode or an isolated surface: detach this
-        // thread's virtual shared-backend registration without disrupting sibling
-        // threads, then proceed on the clean dedicated-session path.
-        yield* sharedBackendPoolManager.stopThread(threadId);
-      }
-
       const ownerChanged =
         persistedBinding !== undefined &&
         (persistedBinding.providerInstanceId !== resolvedInstanceId ||
@@ -783,29 +720,6 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
       return yield* withSessionLifecycleLock(
         input.threadId,
         Effect.gen(function* () {
-          if (
-            sharedBackendPoolManager !== undefined &&
-            (yield* sharedBackendPoolManager.hasThread(input.threadId))
-          ) {
-            const binding = Option.getOrUndefined(yield* directory.getBinding(input.threadId));
-            yield* sharedBackendPoolManager.stopThread(input.threadId);
-            if (binding?.providerInstanceId !== undefined) {
-              metricProvider = binding.provider;
-              yield* directory.upsert({
-                threadId: input.threadId,
-                provider: binding.provider,
-                providerInstanceId: binding.providerInstanceId,
-                status: "stopped",
-                runtimePayload: {
-                  activeTurnId: null,
-                },
-              });
-              yield* analytics.record("provider.session.stopped", {
-                provider: binding.provider,
-              });
-            }
-            return;
-          }
           const routed = yield* resolveRoutableSession({
             threadId: input.threadId,
             operation: "ProviderService.stopSession",
@@ -881,34 +795,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
           ),
         ),
       );
-      // A Shared Backend pool's hidden host thread is not a chat; its pooled
-      // chats are listed through their virtual sessions below.
-      const activeDedicatedSessions = sessionsByProvider
-        .flatMap((sessions) => sessions)
-        .filter((session) => !isSharedBackendHostThreadId(session.threadId));
-      const sharedVirtualSessions =
-        sharedBackendPoolManager !== undefined
-          ? yield* sharedBackendPoolManager.listVirtualSessions()
-          : [];
-      // A chat that moved onto a pool can keep an idle dedicated session from
-      // an earlier turn. The pool's running turn is the chat's real state, so
-      // it wins over that idle session; listing the idle one hid the running
-      // turn and let the next send stop it.
-      const pooledRunningThreadIds = new Set(
-        sharedVirtualSessions
-          .filter((session) => session.status === "running")
-          .map((session) => session.threadId),
-      );
-      const visibleDedicatedSessions = activeDedicatedSessions.filter(
-        (session) => session.status === "running" || !pooledRunningThreadIds.has(session.threadId),
-      );
-      const dedicatedThreadIds = new Set(
-        visibleDedicatedSessions.map((session) => session.threadId),
-      );
-      const activeSessions = [
-        ...visibleDedicatedSessions,
-        ...sharedVirtualSessions.filter((session) => !dedicatedThreadIds.has(session.threadId)),
-      ];
+      const activeSessions = sessionsByProvider.flatMap((sessions) => sessions);
       if (options?.includeStale) return activeSessions;
       const persistedBindings = yield* directory.listThreadIds().pipe(
         Effect.flatMap((threadIds) =>
@@ -1006,23 +893,12 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
           })),
         ),
       ),
-    ).pipe(
-      Effect.map((sessionsByAdapter) =>
-        sessionsByAdapter
-          .flatMap((sessions) => sessions)
-          .filter((session) => !isSharedBackendHostThreadId(session.threadId)),
-      ),
-    );
+    ).pipe(Effect.map((sessionsByAdapter) => sessionsByAdapter.flatMap((sessions) => sessions)));
     // Stop provider runtimes before persistence and telemetry work. During an
     // intentional server shutdown their pipes can close while those slower
     // steps are running; without this ordering the adapters misclassify that
     // teardown as a provider stream failure and paint a false red error before
     // startup auto-resume takes over.
-    // Pools first: their hosts run on adapter sessions, and a pool that saw
-    // its host die under adapter.stopAll would try to restart it.
-    if (sharedBackendPoolManager !== undefined) {
-      yield* sharedBackendPoolManager.stopAll.pipe(Effect.ignore);
-    }
     yield* Effect.forEach(currentAdapters, ([, adapter]) => adapter.stopAll(), {
       concurrency: "unbounded",
       discard: true,

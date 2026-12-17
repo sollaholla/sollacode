@@ -3,13 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  MessageId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderRuntimeEvent,
-  ThreadId,
-} from "@t3tools/contracts";
+import { MessageId, ProviderInstanceId, ProviderRuntimeEvent, ThreadId } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -18,12 +12,6 @@ import * as Stream from "effect/Stream";
 import * as Ref from "effect/Ref";
 import { describe, expect } from "vite-plus/test";
 import { it } from "@effect/vitest";
-import {
-  POOL_DISPATCH,
-  POOL_RULES,
-  POOL_SHELL_INSTRUCTIONS,
-  runSharedBackendPoolDispatch,
-} from "../testUtils/sharedBackendAdapterHost.ts";
 import { makeDeepCodeAdapter } from "./DeepCodeAdapter.ts";
 import { watchFileUntil } from "./testFileWait.ts";
 import {
@@ -39,7 +27,6 @@ const encodeEventsJson = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Array(ProviderRuntimeEvent)),
 );
 const SESSION_ID = "123e4567-e89b-12d3-a456-426614174000";
-const decodePromptLine = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.String));
 
 async function fixture(mode = "success") {
   const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-deepcode-test-"));
@@ -269,35 +256,6 @@ describe("Deep Code adapter process lifecycle", () => {
           .map((event) => event.payload.state),
       ).toEqual(["completed", "completed"]);
     }).pipe(Effect.provide(NodeServices.layer)),
-  );
-
-  it.live("runs Shared Backend pool dispatches on the real Deep Code adapter", () =>
-    Effect.gen(function* () {
-      const { adapter, dir, argsPath, promptsPath } = yield* setup();
-      const driverKind = ProviderDriverKind.make("deepcode");
-
-      // The dispatch ends on the adapter's own turn.completed.
-      const { result, hostSessionLeftOver } = yield* runSharedBackendPoolDispatch({
-        adapter,
-        instanceId,
-        driverKind,
-        anchorCwd: dir,
-        modelSelection: { instanceId, model: "deepseek-v4" },
-      });
-      expect(result.assistantText).toContain(POOL_DISPATCH);
-      expect(hostSessionLeftOver).toBe(false);
-
-      // Deep Code reaches the mux tools through the shell client; the rules
-      // ride on the prompt, which `--exec` receives whole.
-      const [prompt] = (yield* Effect.promise(() => NodeFSP.readFile(promptsPath, "utf8")))
-        .trim()
-        .split("\n")
-        .map((line) => decodePromptLine(line));
-      expect(prompt).toContain(POOL_RULES);
-      expect(prompt).toContain(POOL_SHELL_INSTRUCTIONS);
-      const args = yield* Effect.promise(() => NodeFSP.readFile(argsPath, "utf8"));
-      expect(args).toContain("--exec");
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.live("declares that a mid-turn message cannot join the running exec turn", () =>
@@ -554,7 +512,7 @@ describe("Deep Code adapter process lifecycle", () => {
       // Untitled on purpose: the client draws an untitled reasoning row as a
       // thought outside the work group. A provider title keeps it inline among
       // the tool calls instead.
-      expect((thinking?.payload as { title?: string }).title).toBeUndefined();
+      expect(thinking?.payload.title).toBeUndefined();
       expect(String(thinking?.itemId)).toBe("stream-assistant");
 
       yield* Effect.promise(() => NodeFSP.writeFile(releasePath, ""));
