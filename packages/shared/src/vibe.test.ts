@@ -75,6 +75,7 @@ import {
   vibeItemTakesAgentSlot,
   vibeMergeParkedBehindHold,
   describeVibeBoardHold,
+  formatVibeHeldMergeWait,
   isVibeUsageLimitedAttention,
   vibeReleaseDeployScopeKey,
   vibeReviewPasses,
@@ -236,6 +237,23 @@ describe("vibe columns", () => {
     );
     expect(hold({ status: "needs-you", mergeResolution: null, deployRecovery })).toBe(
       "It stopped and needs you. Open it to see why and retry, or decide on the hold.",
+    );
+    // Recoveries that cannot be retried or escalated say what does work.
+    expect(
+      hold({ status: "needs-you", deployRecovery: { ...deployRecovery, capacityHold: true } }),
+    ).toBe(
+      "It has no recovery to run. Investigate the failures in Release History, then Cancel blocker to leave them open, or Abandon deploy & delete.",
+    );
+    expect(
+      hold({ status: "queued", deployRecovery: { ...deployRecovery, targetBranch: null } }),
+    ).toBe(
+      "Release History has no Git target for this deploy, so Vibe cannot run the recovery. Resolve the deploy directly, then Cancel blocker or Veto hold.",
+    );
+    expect(formatVibeHeldMergeWait({ title: "Fix auth race", status: "needs-you" })).toBe(
+      'waiting for priority item "Fix auth race", which stopped and needs you. Open it to retry, or decide on its hold',
+    );
+    expect(formatVibeHeldMergeWait({ title: "Fix auth race", status: "queued" })).toBe(
+      'waiting for priority item "Fix auth race" to finish first',
     );
     expect(isVibeUsageLimitedAttention(usagePause.attention)).toBe(true);
     expect(isVibeUsageLimitedAttention(null)).toBe(false);

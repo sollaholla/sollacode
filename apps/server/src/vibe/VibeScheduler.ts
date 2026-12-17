@@ -84,6 +84,7 @@ import {
   vibeItemHoldsAgentSlot,
   vibeCanActivate,
   isVibeUsageLimitedAttention,
+  formatVibeHeldMergeWait,
   vibeItemHoldVetoed,
   vibeReviewPasses,
   resolveVibeFastMode,
@@ -5641,9 +5642,10 @@ export const make = Effect.gen(function* () {
             : waitToMerge(
                 item,
                 "held-by-blocker",
-                gate.blockerStatus === "needs-you"
-                  ? `waiting for priority item "${gate.blockerTitle ?? gate.blockerId}", which stopped and needs you. Open it to retry, or decide on its hold`
-                  : `waiting for priority item "${gate.blockerTitle ?? gate.blockerId}" to finish first`,
+                formatVibeHeldMergeWait({
+                  title: gate.blockerTitle ?? gate.blockerId ?? "",
+                  status: gate.blockerStatus,
+                }),
               );
           return;
         }

@@ -1237,7 +1237,7 @@ export const VibeItemCounts = Schema.Struct({
   waitingResource: Schema.optionalKey(NonNegativeInt),
   waitingMerge: Schema.optionalKey(NonNegativeInt),
   reviewing: NonNegativeInt,
-  /** Items in Done that still hold an agent slot. */
+  /** Items in Done that still hold an agent slot; merges parked behind the board hold do not. */
   merging: Schema.optionalKey(NonNegativeInt),
   readyToRelease: Schema.optionalKey(NonNegativeInt),
   /** Items in the Done column, including merging and ready-to-release items. */

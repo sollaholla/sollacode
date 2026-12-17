@@ -4022,12 +4022,9 @@ export function VibeBoardPage({
     }
   }
 
+  // Merges parked behind the hold run no agent and give their slots back,
+  // matching the server's pickup and its board summary counts.
   const activeAgents = useMemo(
-    () => countActiveVibeAgentsFromItems(snapshot?.items ?? []),
-    [snapshot?.items],
-  );
-  // Merges parked behind the hold give their slots back, matching the server.
-  const slotsTaken = useMemo(
     () => countActiveVibeAgentsFromItems(snapshot?.items ?? [], blocker?.itemId ?? null),
     [blocker?.itemId, snapshot?.items],
   );
@@ -4035,8 +4032,8 @@ export function VibeBoardPage({
     () => (snapshot?.usesWorktrees ? Math.max(1, board?.maxConcurrentAgents ?? 1) : 1),
     [board?.maxConcurrentAgents, snapshot?.usesWorktrees],
   );
-  const slotsFull = slotsTaken >= effectiveCapacity;
-  const capacityLabel = `${slotsTaken}/${effectiveCapacity}`;
+  const slotsFull = activeAgents >= effectiveCapacity;
+  const capacityLabel = `${activeAgents}/${effectiveCapacity}`;
   const swappableActiveItems = useMemo<ReadonlyArray<SwappableActiveOption>>(
     () =>
       (snapshot?.items ?? [])

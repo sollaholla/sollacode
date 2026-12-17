@@ -1203,6 +1203,13 @@ export function describeVibeBoardHold(input: {
 }): string {
   const { blocker } = input;
   const until = blocker.deployRecovery ? "it finishes" : "it lands";
+  // Neither of these can be retried or escalated, whatever their lane.
+  if (!vibeItemHoldsAgentSlot(blocker.status) && blocker.deployRecovery?.capacityHold) {
+    return "It has no recovery to run. Investigate the failures in Release History, then Cancel blocker to leave them open, or Abandon deploy & delete.";
+  }
+  if (!vibeItemHoldsAgentSlot(blocker.status) && blocker.deployRecovery?.targetBranch === null) {
+    return "Release History has no Git target for this deploy, so Vibe cannot run the recovery. Resolve the deploy directly, then Cancel blocker or Veto hold.";
+  }
   switch (blocker.status) {
     case "needs-you":
       return blocker.mergeResolution && !blocker.deployRecovery
@@ -1225,6 +1232,20 @@ export function describeVibeBoardHold(input: {
     default:
       return `It is running now. Other board work waits until ${until}.`;
   }
+}
+
+/**
+ * Why a merging item is parked behind the board's blocker, for its "Still
+ * merging" activity note. Matches `describeVibeBoardHold` when the blocker
+ * stopped and needs the owner.
+ */
+export function formatVibeHeldMergeWait(blocker: {
+  readonly title: string;
+  readonly status: VibeItemStatus | null;
+}): string {
+  return blocker.status === "needs-you"
+    ? `waiting for priority item "${blocker.title}", which stopped and needs you. Open it to retry, or decide on its hold`
+    : `waiting for priority item "${blocker.title}" to finish first`;
 }
 
 /** Starting work is exclusive to the current blocker, after pending interrupts clear. */

@@ -15627,7 +15627,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
       makeRepository(repo);
       world.workspaceRoot = repo;
       return Effect.gen(function* () {
-        yield* setUp;
+        const boards = yield* setUp;
         const scheduler = yield* VibeScheduler;
         const store = yield* VibeStore;
         const { blocker, first, second } = yield* parkMergesBehindQueuedBlocker(world);
@@ -15643,6 +15643,12 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         // Its Builder chat gets the merge brief.
         yield* scheduler.drain;
         assert.isAbove(blockerTurns(), turnsBefore);
+        // The board summary counts only the running blocker against its 2 slots.
+        const summary = (yield* boards.overview).boards.find(
+          (entry) => entry.projectId === projectId,
+        );
+        assert.strictEqual(summary?.counts.working, 1);
+        assert.strictEqual(summary?.counts.merging, 0);
         // The parked merges still wait, untouched, behind the running blocker.
         for (const item of [first, second]) {
           assert.strictEqual((yield* getItem(item.itemId)).status, "merging");

@@ -4243,6 +4243,13 @@ export const make = Effect.gen(function* () {
       store.deployAlertCandidates(),
       store.activeDeployCounts(),
     ]).pipe(Effect.mapError(storeFailure("reading the boards")));
+    // `merging` counts only merges holding a slot, like pickup, so a blocker
+    // running beside merges parked behind it never reads as over capacity.
+    const slotMergesByProject = new Map<ProjectId, number>();
+    for (const item of yield* slotHolders()) {
+      if (item.status !== "merging") continue;
+      slotMergesByProject.set(item.projectId, (slotMergesByProject.get(item.projectId) ?? 0) + 1);
+    }
     const scheduledByProject = new Map(scheduledCounts.map((row) => [row.projectId, row.count]));
     const candidatesByProject = Map.groupBy(candidates, (row) => row.projectId);
     const failuresByProject = new Map<ProjectId, ReadonlyArray<VibeDeployAlertCandidate>>();
@@ -4301,7 +4308,7 @@ export const make = Effect.gen(function* () {
           ...(waitingResource > 0 ? { waitingResource } : {}),
           ...(waitingMerge > 0 ? { waitingMerge } : {}),
           reviewing: count("reviewing"),
-          merging: count("merging"),
+          merging: slotMergesByProject.get(board.projectId) ?? 0,
           ...(readyToRelease > 0 ? { readyToRelease } : {}),
           done,
           needsYou: count("needs-you"),

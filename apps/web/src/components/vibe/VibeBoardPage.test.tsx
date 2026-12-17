@@ -4323,6 +4323,47 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("does not count merges parked behind a running blocker as agents in the status light", async () => {
+    const runningBlocker: VibeItem = {
+      ...stoppedPriorityMerge(),
+      status: "working",
+      attention: null,
+      workspaceKind: "worktree",
+    };
+    const parked = (id: string): VibeItem => ({
+      ...makeItem(id, "merging"),
+      workspaceKind: "worktree",
+    });
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        usesWorktrees: true,
+        items: [runningBlocker, parked("parked-a"), parked("parked-b")],
+      }),
+    );
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const statusLight = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-status-light"]',
+      )!;
+      expect(statusLight.getAttribute("aria-label")).toContain("1 active agent running");
+      await act(async () => statusLight.click());
+      const popover = document.querySelector<HTMLElement>(
+        '[data-testid="vibe-board-status-popover"]',
+      )!;
+      expect(popover.textContent).toContain("Running");
+      expect(popover.textContent).toContain("1/2 agents");
+      expect(popover.textContent).not.toContain("3/2");
+      expect(popover.textContent).not.toContain("3 active agents");
+      await act(async () => statusLight.click());
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   it("keeps a stopped priority merge holding the board, says why, and offers its hold decisions", async () => {
     fixture.boardResult = AsyncResult.success(
       makeSnapshot({ items: [stoppedPriorityMerge(), makeItem("waiting", "queued")] }),
