@@ -36,7 +36,7 @@ import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { ownedCommand } from "../vibe/processHost.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
-import { SOLLA_THREAD_ENV } from "./sollaThreadTag.ts";
+import { SOLLA_SCRATCH_DIR_ENV, SOLLA_THREAD_ENV } from "./sollaThreadTag.ts";
 const encodeUnknownJsonStringExit = Schema.encodeUnknownExit(Schema.UnknownFromJsonString);
 const OPENCODE_EMPTY_CONFIG_CONTENT = "{}";
 
@@ -134,6 +134,8 @@ export interface OpenCodeRuntimeShape {
     readonly environment?: NodeJS.ProcessEnv;
     /** The chat the server works for, set as `SOLLA_THREAD_ID` for what it starts. */
     readonly sollaThreadId?: string;
+    /** Managed out-of-worktree scratch root, set as `SOLLA_SCRATCH_DIR`. */
+    readonly sollaScratchDir?: string;
     readonly port?: number;
     readonly hostname?: string;
     readonly timeoutMs?: number;
@@ -148,6 +150,7 @@ export interface OpenCodeRuntimeShape {
     readonly serverUrl?: string | null;
     readonly environment?: NodeJS.ProcessEnv;
     readonly sollaThreadId?: string;
+    readonly sollaScratchDir?: string;
     readonly port?: number;
     readonly hostname?: string;
     readonly timeoutMs?: number;
@@ -496,6 +499,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         // providers/models.
         OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(input.environment),
         ...(input.sollaThreadId ? { [SOLLA_THREAD_ENV]: input.sollaThreadId } : {}),
+        ...(input.sollaScratchDir ? { [SOLLA_SCRATCH_DIR_ENV]: input.sollaScratchDir } : {}),
       };
       const resolvedLaunch = yield* resolveCommand(input.binaryPath, args, serverEnv).pipe(
         Effect.mapError(
@@ -655,6 +659,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
       binaryPath: input.binaryPath,
       ...(input.environment !== undefined ? { environment: input.environment } : {}),
       ...(input.sollaThreadId !== undefined ? { sollaThreadId: input.sollaThreadId } : {}),
+      ...(input.sollaScratchDir !== undefined ? { sollaScratchDir: input.sollaScratchDir } : {}),
       ...(input.port !== undefined ? { port: input.port } : {}),
       ...(input.hostname !== undefined ? { hostname: input.hostname } : {}),
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),

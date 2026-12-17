@@ -53,7 +53,11 @@ import { isSharedHost } from "../../sharedConversationProtocol.ts";
 import * as SessionAgentContext from "../../../sessionAgentContext.ts";
 import { SOLLA_MCP_AGENT_CONTEXT } from "../../../sideChatContext.ts";
 import { ensureSollaSkillsPlugin, resolveBundledSkillsDir } from "../../../sollaSkills.ts";
-import { LOCAL_SERVER_POLICY, SOLLA_THREAD_ENV } from "../../../sollaThreadTag.ts";
+import {
+  LOCAL_SERVER_POLICY,
+  SOLLA_SCRATCH_DIR_ENV,
+  SOLLA_THREAD_ENV,
+} from "../../../sollaThreadTag.ts";
 import {
   SYSTEM_PROMPT_MEMORY_POLICY,
   WORKSPACE_STORAGE_POLICY,
@@ -545,6 +549,7 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
     // Servers the agent starts inherit this, so the browser's server list
     // can say which chat started them.
     [SOLLA_THREAD_ENV]: input.threadId,
+    ...(input.scratchDir ? { [SOLLA_SCRATCH_DIR_ENV]: input.scratchDir } : {}),
     // Solla owns retries below the SDK. Disabling the CLI's bounded retry
     // batch prevents its 10-attempt exhaustion result from entering chat.
     CLAUDE_CODE_MAX_RETRIES: "0",

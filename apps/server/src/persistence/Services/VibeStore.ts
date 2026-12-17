@@ -760,10 +760,11 @@ export interface VibeStoreShape {
     Option.Option<{ readonly turnId: TurnId; readonly state: string }>,
     ProjectionRepositoryError
   >;
-  /** Only the failed automatic startup turn may be continued, never a manual retry. */
-  readonly failedStartupResume: (
+  /** Only an automatic startup resume or the current numbered builder prompt may continue. */
+  readonly failedAutomaticBuilderTurn: (
     threadId: ThreadId,
     turnId: TurnId,
+    builderMessageId: MessageId,
   ) => Effect.Effect<boolean, ProjectionRepositoryError>;
   /** Open `user-input.requested` cards for one Vibe thread, oldest first. */
   readonly listOpenUserInputRequests: (

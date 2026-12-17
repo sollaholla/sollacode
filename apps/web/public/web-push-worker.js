@@ -5,7 +5,7 @@
 // worker only steps in when a top-level page load fails outright.
 
 // Bump the version after editing offline.html so installed apps fetch it again.
-const OFFLINE_CACHE = "solla-offline-v1";
+const OFFLINE_CACHE = "solla-offline-v2";
 const OFFLINE_PAGE = "/offline.html";
 // A dropped tailnet often hangs instead of refusing, and Safari then shows a
 // blank page for over a minute. The app's HTML arrives in about 2 s even on

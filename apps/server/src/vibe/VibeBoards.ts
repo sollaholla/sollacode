@@ -41,7 +41,6 @@ import {
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
   VIBE_SNAPSHOT_NOTES_PER_ITEM,
   VIBE_STEER_THREAD_ID_PREFIX,
-  VIBE_TAG_THREAD_ID_PREFIX,
   VibeInvalidRequestError,
   VibeAutoIntakeRunId,
   VibeItemId,
@@ -65,8 +64,6 @@ import {
   type VibeAutoIntakeRetryResult,
   type VibeAutoIntakeRoutedOutcome,
   type VibeAutoIntakeRun,
-  type VibeAutoTagInput,
-  type VibeAutoTagResult,
   type VibeBoard,
   type VibeBoardSnapshot,
   type VibeBoardSteerInput,
@@ -207,6 +204,7 @@ import {
   lowestVibeGrade,
   vibeCheckLabel,
   vibeReviewPasses,
+  deriveVibeItemTags,
   normalizeVibeAllowedTags,
   normalizeVibeDeployWorkflowFiles,
   normalizeVibeHostResources,
@@ -221,7 +219,6 @@ import {
   vibeItemAwaitsReviewerEditDecision,
   vibeHoldDecisionRefusal,
   vibeHoldStaleToken,
-  vibeItemHasLegacyTags,
   vibeItemHoldVetoed,
   vibeItemHoldsAgentSlot,
   vibeCanActivate,
@@ -303,6 +300,16 @@ import {
 } from "../persistence/Services/VibeStore.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import {
+  cleanupDeletedWorktreeProcesses,
+  DEFAULT_EPHEMERAL_ARTIFACT_POLICIES,
+  deriveWorktreeScratchDir,
+  enforceBoundedArtifactRetention,
+  resolveManagedScratchRoot,
+  retireManagedScratchDir,
+  sweepObsoletePreRenameCaches,
+  sweepOrphanedScratchDirs,
+} from "./vibeScratch.ts";
+import {
   buildWorktreePathMatcher,
   cleanUpOrphanedVibeWorktree,
   cleanUpVibeItemDetailed,
@@ -369,7 +376,6 @@ import {
   QUEUED_STEER_NOTE_PREFIX,
   STEERED_BUILDER_NOTE_PREFIX,
   vibeAutoIntakePrompt,
-  vibeAutoTagPrompt,
   vibeBoardSteerPrompt,
   vibeWorkerMergeResolutionPrompt,
 } from "./vibePrompts.ts";
@@ -874,14 +880,10 @@ export interface VibeBoardsShape {
     readonly targetThreadId?: ThreadId | null;
   }) => Effect.Effect<void>;
   readonly reconcileAutoIntakeRuns: (projectId?: ProjectId) => Effect.Effect<void>;
-  readonly autoTag: (input: VibeAutoTagInput) => Effect.Effect<VibeAutoTagResult, VibeError>;
   readonly renameTag: (
     input: VibeTagRenameInput,
     options?: { readonly enforceAllowedTags?: boolean },
   ) => Effect.Effect<VibeBoardSnapshot, VibeError>;
-  /** Recently launched auto-tag thread IDs awaiting completion/settlement. */
-  readonly listTrackedAutoTagThreads: () => Effect.Effect<ReadonlyArray<ThreadId>>;
-  readonly untrackAutoTagThread: (threadId: ThreadId) => Effect.Effect<void>;
   readonly repositorySuggestions: (
     projectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<string>, VibeError>;
@@ -1730,11 +1732,6 @@ export const make = Effect.gen(function* () {
   >();
   /** Recently persisted intake image attachments so the triage agent can attach them by ID. */
   const intakeAttachmentsById = new Map<string, ChatImageAttachment>();
-  /** Latest auto-tag thread launched per project, used to prevent duplicate concurrent runs and auto-settle on completion. */
-  const activeAutoTagByProject = new Map<
-    string,
-    { readonly threadId: ThreadId; readonly startedAtMs: number }
-  >();
   /** Ref-counted paths and branches currently undergoing `git worktree add` before DB persistence. */
   const inFlightWorktreePathCounts = new Map<string, number>();
   const inFlightWorktreeBranchCounts = new Map<string, number>();
@@ -1817,6 +1814,135 @@ export const make = Effect.gen(function* () {
       protectedItemIdPrefixes,
     };
   });
+
+  const configuredScratchRoot = (): string | null =>
+    Option.isSome(serverConfig)
+      ? serverConfig.value.scratchRootDir ||
+        resolveManagedScratchRoot({
+          stateDir: serverConfig.value.stateDir,
+          baseDir: serverConfig.value.baseDir,
+          ...(hostPlatform ? { platform: hostPlatform } : {}),
+        })
+      : null;
+
+  const retireWorktreeScratchBestEffort = (
+    worktreePath: string | null | undefined,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (!worktreePath) return;
+      const scratchRootDir = configuredScratchRoot();
+      if (scratchRootDir) {
+        const scratchDir = deriveWorktreeScratchDir(scratchRootDir, worktreePath);
+        yield* Effect.tryPromise(() => retireManagedScratchDir(scratchDir)).pipe(
+          Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+          Effect.ignoreCause({ log: false }),
+        );
+      }
+      if (Option.isSome(serverConfig) && hostPlatform !== "win32") {
+        const managedDirs = yield* loadManagedWorktreesDirs;
+        yield* Effect.tryPromise(() =>
+          cleanupDeletedWorktreeProcesses({
+            managedWorktreesDirs: managedDirs,
+            targetWorktreePath: worktreePath,
+            ...(hostPlatform ? { platform: hostPlatform } : {}),
+          }),
+        ).pipe(
+          Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+          Effect.ignoreCause({ log: false }),
+        );
+      }
+    }).pipe(Effect.ignoreCause({ log: false }));
+
+  const runManagedScratchAndCacheHygiene = (options?: {
+    readonly includeNotes?: boolean;
+  }): Effect.Effect<ReadonlyArray<string>> =>
+    Effect.gen(function* () {
+      const notes: Array<string> = [];
+      if (Option.isNone(serverConfig)) return notes;
+      const { stateDir } = serverConfig.value;
+      const scratchRoot = configuredScratchRoot();
+      const managedDirs = yield* loadManagedWorktreesDirs;
+      const ownership = yield* loadWorktreeOwnershipState.pipe(Effect.orElseSucceed(() => null));
+      const activeWorktreePaths = new Set<string>(ownership?.orphanScanExcludedPaths ?? []);
+      const activeRunPaths = activeVerificationRunPaths();
+      for (const runPath of activeRunPaths) activeWorktreePaths.add(runPath);
+
+      if (scratchRoot) {
+        const sweptScratch = yield* Effect.tryPromise(() =>
+          sweepOrphanedScratchDirs({
+            scratchRoot,
+            activeWorktreePaths,
+            activeJobIds: activeRunPaths,
+            ...(hostPlatform ? { platform: hostPlatform } : {}),
+          }),
+        ).pipe(
+          Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS * 2)),
+          Effect.orElseSucceed(() => null),
+        );
+        if (options?.includeNotes && sweptScratch) {
+          if (sweptScratch.removed.length > 0) {
+            notes.push(
+              `Removed ${sweptScratch.removed.length} orphaned managed scratch directory(ies).`,
+            );
+          }
+        }
+      }
+
+      if (hostPlatform !== "win32" && managedDirs.length > 0) {
+        const procResult = yield* Effect.tryPromise(() =>
+          cleanupDeletedWorktreeProcesses({
+            managedWorktreesDirs: managedDirs,
+            ...(hostPlatform ? { platform: hostPlatform } : {}),
+          }),
+        ).pipe(
+          Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+          Effect.orElseSucceed(() => null),
+        );
+        if (options?.includeNotes && procResult) {
+          if (procResult.terminatedPids.length > 0) {
+            notes.push(
+              `Ended ${procResult.terminatedPids.length} leftover process(es) pointing into deleted Vibe worktrees.`,
+            );
+          }
+          if (procResult.failedPids.length > 0) {
+            notes.push(
+              `${procResult.failedPids.length} process(es) pointing into deleted Vibe worktrees could not be terminated automatically.`,
+            );
+          }
+        }
+      }
+
+      const legacyResult = yield* Effect.tryPromise(() =>
+        sweepObsoletePreRenameCaches(hostPlatform ? { platform: hostPlatform } : {}),
+      ).pipe(
+        Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+        Effect.orElseSucceed(() => null),
+      );
+      if (options?.includeNotes && legacyResult && legacyResult.removedPaths.length > 0) {
+        notes.push(
+          `Removed ${legacyResult.removedPaths.length} obsolete pre-rename cache directory(ies).`,
+        );
+      }
+
+      let prunedArtifacts = 0;
+      for (const dirName of ["browser-artifacts", "review-evidence", "thumbnails"] as const) {
+        const artifactResult = yield* Effect.tryPromise(() =>
+          enforceBoundedArtifactRetention({
+            directory: NodePath.join(stateDir, dirName),
+            policy: DEFAULT_EPHEMERAL_ARTIFACT_POLICIES[dirName],
+          }),
+        ).pipe(
+          Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+          Effect.orElseSucceed(() => null),
+        );
+        if (artifactResult) prunedArtifacts += artifactResult.removedPaths.length;
+      }
+      if (options?.includeNotes && prunedArtifacts > 0) {
+        notes.push(`Pruned ${prunedArtifacts} expired ephemeral artifact(s) under Solla storage.`);
+      }
+
+      return notes;
+    }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
   const recordIntakeAttachments = (attachments: ReadonlyArray<ChatImageAttachment>) => {
     for (const attachment of attachments) {
       intakeAttachmentsById.set(attachment.id, attachment);
@@ -2491,6 +2617,7 @@ export const make = Effect.gen(function* () {
       );
       if (!worktreeExists) {
         yield* git.run(root, ["worktree", "prune"]).pipe(Effect.ignoreCause({ log: false }));
+        yield* retireWorktreeScratchBestEffort(worktree);
         if ("checkoutId" in item) {
           yield* store.forgetDeletedWorktree(item).pipe(Effect.ignoreCause({ log: false }));
           return { worktreeRemoved: true, branchDeleted: false, notes: [] };
@@ -2547,6 +2674,7 @@ export const make = Effect.gen(function* () {
         return message ? { ...result, notes: [...result.notes, message] } : result;
       }
       if (result.worktreeRemoved) {
+        yield* retireWorktreeScratchBestEffort(worktree);
         if (Option.isSome(serverConfig) && serverConfig.value.stateDir) {
           yield* Effect.tryPromise(() =>
             NodeFSP.unlink(journalPath(serverConfig.value.stateDir, item.itemId, worktree)),
@@ -5525,11 +5653,21 @@ export const make = Effect.gen(function* () {
             detail: `A board holds at most ${VIBE_MAX_ITEMS_PER_BOARD} items. Delete finished ones to add more.`,
           });
         }
-        const resolvedTags = yield* resolveItemTags(
+        const validatedTags = yield* resolveItemTags(
           input.tags,
           board.allowedTags,
           options?.enforceAllowedTags,
         );
+        const resolvedTags =
+          options?.enforceAllowedTags && validatedTags.length === 0
+            ? deriveVibeItemTags({
+                title: input.title,
+                description: input.description,
+                itemType: input.itemType ?? null,
+                priority: input.priority ?? null,
+                allowedTags: board.allowedTags,
+              })
+            : validatedTags;
         const bounds = yield* store
           .queuePositionBounds(input.projectId)
           .pipe(Effect.mapError(storeFailure("reading the queue")));
@@ -6049,6 +6187,7 @@ export const make = Effect.gen(function* () {
         repositoryRoot: item.repositoryRoot,
         worktreePath: reviewPath,
       });
+      yield* retireWorktreeScratchBestEffort(reviewPath);
     }).pipe(Effect.ignoreCause({ log: true }));
 
   const abandonActiveReview = Effect.fn("VibeBoards.abandonActiveReview")(function* (
@@ -9344,11 +9483,14 @@ export const make = Effect.gen(function* () {
               })),
             );
             if (removed.worktreeRemoved) {
+              yield* retireWorktreeScratchBestEffort(orphan.worktreePath);
               touched.add(storedBoard.projectId);
             }
           }
         }
       }
+
+      yield* runManagedScratchAndCacheHygiene({ includeNotes: false });
 
       for (const projectId of touched) yield* changed(projectId);
       return [];
@@ -9760,6 +9902,7 @@ export const make = Effect.gen(function* () {
               })),
             );
             if (res.worktreeRemoved) {
+              yield* retireWorktreeScratchBestEffort(orphan.worktreePath);
               removedWorktrees += 1;
               if (res.branchDeleted) removedBranches += 1;
             }
@@ -9843,6 +9986,8 @@ export const make = Effect.gen(function* () {
             notes.push(`Pruned ${pruned.length} stale locked Git worktree registration(s).`);
           }
         }
+        const hygieneNotes = yield* runManagedScratchAndCacheHygiene({ includeNotes: true });
+        notes.push(...hygieneNotes);
       }
 
       const remainingDone = yield* store
@@ -10832,175 +10977,6 @@ export const make = Effect.gen(function* () {
           })
           .pipe(Effect.mapError(storeFailure("dismissing the Auto-route error")));
         yield* changed(input.projectId);
-      }),
-    );
-
-  const listTrackedAutoTagThreads: VibeBoardsShape["listTrackedAutoTagThreads"] = () =>
-    Effect.sync(() => [...activeAutoTagByProject.values()].map((entry) => entry.threadId));
-
-  const untrackAutoTagThread: VibeBoardsShape["untrackAutoTagThread"] = (threadId) =>
-    Effect.sync(() => {
-      for (const [key, entry] of activeAutoTagByProject) {
-        if (entry.threadId === threadId) {
-          activeAutoTagByProject.delete(key);
-        }
-      }
-    });
-
-  const autoTag: VibeBoardsShape["autoTag"] = (input) =>
-    withLock(
-      Effect.gen(function* () {
-        if (Option.isNone(engine)) {
-          return yield* new VibeOperationError({
-            operation: "auto-applying tags",
-            detail: "Orchestration engine is unavailable on this host.",
-          });
-        }
-        const existingRun = activeAutoTagByProject.get(input.projectId);
-        if (existingRun) {
-          const nowMs = yield* Clock.currentTimeMillis;
-          const existingShell = yield* projections
-            .getThreadShellById(existingRun.threadId)
-            .pipe(Effect.orElseSucceed(() => Option.none()));
-          const stillActive = Option.isSome(existingShell)
-            ? existingShell.value.archivedAt === null &&
-              (existingShell.value.session?.status === "starting" ||
-                existingShell.value.session?.status === "running" ||
-                existingShell.value.session?.activeTurnId != null ||
-                existingShell.value.latestTurn?.state === "running" ||
-                existingShell.value.pendingWork != null ||
-                (existingShell.value.latestTurn === null &&
-                  nowMs - existingRun.startedAtMs < 15_000))
-            : nowMs - existingRun.startedAtMs < 15_000;
-          if (stillActive) {
-            return yield* new VibeInvalidRequestError({
-              detail: "An auto-tag chat is already running for this board.",
-            });
-          }
-          activeAutoTagByProject.delete(input.projectId);
-        }
-
-        const context = yield* requireProject(input.projectId);
-        const board = yield* ensureBoard(input.projectId);
-        const allowedTags = resolveVibeAllowedTags(board.allowedTags);
-        const allItems = yield* store
-          .listItems(input.projectId)
-          .pipe(Effect.mapError(storeFailure("listing items")));
-        const needsTags = (item: VibeItemRecord) =>
-          item.itemType == null ||
-          item.priority == null ||
-          (item.tags?.length ?? 0) === 0 ||
-          (input.retagLegacy === true && vibeItemHasLegacyTags(item.tags, allowedTags));
-        const targets =
-          input.itemId !== undefined
-            ? allItems.filter((item) => item.itemId === input.itemId)
-            : allItems.filter(needsTags).slice(0, 40);
-        if (targets.length === 0) {
-          return yield* new VibeInvalidRequestError({
-            detail:
-              input.itemId !== undefined
-                ? "That item no longer exists."
-                : input.retagLegacy === true
-                  ? "Every item on this board already uses curated tags and metadata."
-                  : "Every item on this board already has tags applied.",
-          });
-        }
-        const latestModel = yield* store
-          .latestProjectModelSelection(input.projectId)
-          .pipe(Effect.orElseSucceed(() => Option.none<ModelSelection>()));
-        const modelSelection =
-          board.modelSelection ??
-          context.defaultModelSelection ??
-          board.advisorModelSelection ??
-          Option.getOrNull(latestModel);
-        if (modelSelection === null) {
-          return yield* new VibeInvalidRequestError({
-            detail:
-              "Choose a Builder or Advisor model on the Vibe board before auto-applying tags.",
-          });
-        }
-
-        const tagRunId = NodeCrypto.randomBytes(6).toString("hex");
-        const threadId = ThreadId.make(
-          `${VIBE_TAG_THREAD_ID_PREFIX}${input.projectId}:${tagRunId}`,
-        );
-        const title =
-          targets.length === 1
-            ? clip(`Auto-tag: ${targets[0]!.title}`, 80)
-            : `Auto-tag ${targets.length} Vibe items`;
-        const now = yield* nowIso;
-        yield* engine.value
-          .dispatch({
-            type: "thread.create",
-            commandId: CommandId.make(`vibe-tag-thread:${threadId}`),
-            threadId,
-            projectId: input.projectId,
-            title: title as VibeItem["title"],
-            modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "agent",
-            branch: null,
-            worktreePath: null,
-            createdAt: now,
-          })
-          .pipe(
-            Effect.mapError(
-              (error) =>
-                new VibeOperationError({
-                  operation: "creating Auto-tag chat",
-                  detail: error.message,
-                }),
-            ),
-          );
-
-        const messageId = MessageId.make(`${VIBE_PROMPT_MESSAGE_ID_PREFIX}tag:${tagRunId}`);
-        yield* engine.value
-          .dispatch({
-            type: "thread.turn.start",
-            commandId: CommandId.make(`vibe-tag-turn:${tagRunId}`),
-            threadId,
-            message: {
-              messageId,
-              role: "user",
-              text: vibeAutoTagPrompt({
-                projectTitle: context.title,
-                allowedTags,
-                items: targets.map((item) => ({
-                  itemId: item.itemId,
-                  title: item.title,
-                  description: item.description,
-                  itemType: item.itemType ?? null,
-                  priority: item.priority ?? null,
-                  tags: item.tags ?? [],
-                })),
-              }),
-              inputOrigin: "agent-loop",
-              attachments: [],
-            },
-            modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "agent",
-            createdAt: now,
-          })
-          .pipe(
-            Effect.mapError(
-              (error) =>
-                new VibeOperationError({
-                  operation: "starting Auto-tag turn",
-                  detail: error.message,
-                }),
-            ),
-          );
-
-        activeAutoTagByProject.set(input.projectId, {
-          threadId,
-          startedAtMs: yield* Clock.currentTimeMillis,
-        });
-
-        return {
-          threadId,
-          itemCount: NonNegativeInt.make(targets.length),
-        } satisfies VibeAutoTagResult;
       }),
     );
 
@@ -12448,14 +12424,24 @@ export const make = Effect.gen(function* () {
           ]
         : []),
     ].join("\n\n");
+    const blockerTitle = clip(
+      overflow ? "Investigate failed deployments" : `Resolve failed deploy for ${releaseLabel}`,
+      VIBE_ITEM_TITLE_MAX_LENGTH,
+    );
+    const derivedBlockerTags = deriveVibeItemTags({
+      title: blockerTitle,
+      description,
+      itemType: "bug",
+      priority: blocksBoard ? "blocker" : "high",
+      kind: "deploy-recovery",
+      failureCategory: failureCategory ?? null,
+      allowedTags: board.allowedTags,
+    });
     const item = newQueuedItem({
       itemId,
       keepWorktree: prior?.keepWorktree ?? (yield* defaultRetention(board)),
       projectId: release.projectId,
-      title: clip(
-        overflow ? "Investigate failed deployments" : `Resolve failed deploy for ${releaseLabel}`,
-        VIBE_ITEM_TITLE_MAX_LENGTH,
-      ),
+      title: blockerTitle,
       description,
       position: paused.firstPosition - 1,
       reviewRoundLimit: board.maxReviewRounds,
@@ -12463,7 +12449,7 @@ export const make = Effect.gen(function* () {
       deployRecovery,
       itemType: "bug",
       priority: blocksBoard ? "blocker" : "high",
-      tags: [],
+      tags: derivedBlockerTags,
       attachments: [],
       createdAt: prior?.createdAt ?? now,
       updatedAt: now,
@@ -12473,6 +12459,8 @@ export const make = Effect.gen(function* () {
       prior && prior.status !== "done" && !overflow
         ? Option.getOrUndefined(yield* store.getItem(itemId))
         : undefined;
+    const retainedTags: ReadonlyArray<VibeTag> =
+      retained?.tags && retained.tags.length > 0 ? retained.tags : derivedBlockerTags;
     const next: VibeItemRecord = {
       ...(retained ?? item),
       repositoryRoot:
@@ -12480,6 +12468,7 @@ export const make = Effect.gen(function* () {
       releaseTargetBranch: targetBranch,
       title: item.title,
       description,
+      tags: retainedTags,
       deployRecovery,
       mergePriority: blocksBoard,
       priority: blocksBoard ? "blocker" : "high",
@@ -13376,10 +13365,7 @@ export const make = Effect.gen(function* () {
     dismissAutoIntake,
     recordAutoIntakeRouting,
     reconcileAutoIntakeRuns,
-    autoTag,
     renameTag,
-    listTrackedAutoTagThreads,
-    untrackAutoTagThread,
     repositorySuggestions,
     releasePreview,
     shipRelease,

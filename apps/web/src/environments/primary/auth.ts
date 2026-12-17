@@ -169,6 +169,7 @@ type ServerAuthGateState =
     };
 
 let bootstrapPromise: Promise<ServerAuthGateState> | null = null;
+let bootstrapPromiseStartedAtMs: number | null = null;
 let resolvedAuthenticatedGateState: ServerAuthGateState | null = null;
 const AUTH_SESSION_ESTABLISH_TIMEOUT_MS = 2_000;
 const AUTH_SESSION_ESTABLISH_STEP_MS = 100;
@@ -549,12 +550,17 @@ export async function resolveInitialServerAuthGateState(): Promise<ServerAuthGat
     return resolvedAuthenticatedGateState;
   }
 
-  if (bootstrapPromise) {
+  if (
+    bootstrapPromise &&
+    bootstrapPromiseStartedAtMs !== null &&
+    Date.now() - bootstrapPromiseStartedAtMs < BOOTSTRAP_RETRY_TIMEOUT_MS + 2_000
+  ) {
     return bootstrapPromise;
   }
 
   const nextPromise = bootstrapServerAuth();
   bootstrapPromise = nextPromise;
+  bootstrapPromiseStartedAtMs = Date.now();
   return nextPromise
     .then((result) => {
       if (result.status === "authenticated") {
@@ -565,8 +571,19 @@ export async function resolveInitialServerAuthGateState(): Promise<ServerAuthGat
     .finally(() => {
       if (bootstrapPromise === nextPromise) {
         bootstrapPromise = null;
+        bootstrapPromiseStartedAtMs = null;
       }
     });
+}
+
+/**
+ * Supersedes a stalled in-flight startup bootstrap attempt (for example a fetch
+ * frozen across iOS/macOS installed-app suspension) so an explicit or post-wake
+ * retry starts a fresh probe instead of awaiting the pre-sleep request.
+ */
+export function resetInFlightServerAuthBootstrap(): void {
+  bootstrapPromise = null;
+  bootstrapPromiseStartedAtMs = null;
 }
 
 // Used by the WSL backend swap: invalidate the cached authenticated state
@@ -576,10 +593,12 @@ export async function resolveInitialServerAuthGateState(): Promise<ServerAuthGat
 export async function reauthenticatePrimaryEnvironment(): Promise<ServerAuthGateState> {
   resolvedAuthenticatedGateState = null;
   bootstrapPromise = null;
+  bootstrapPromiseStartedAtMs = null;
   return resolveInitialServerAuthGateState();
 }
 
 export function __resetServerAuthBootstrapForTests() {
   bootstrapPromise = null;
+  bootstrapPromiseStartedAtMs = null;
   resolvedAuthenticatedGateState = null;
 }

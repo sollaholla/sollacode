@@ -5364,6 +5364,59 @@ describe("VibeScheduler deploy failure recovery", () => {
     ),
   );
 
+  it.effect("continues a dropped shared deploy reply once before failing the release", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const deploy = yield* launchTestDeploy("v2.0.9");
+        const droppedError =
+          "The provider did not return an addressed JSON reply. No other chat’s response was used.";
+
+        yield* settleTurn(world, {
+          threadId: deploy.threadId,
+          messageId: deploy.messageId,
+          state: "error",
+          lastError: droppedError,
+        });
+        yield* scheduler.drain;
+        yield* TestClock.adjust(Duration.millis(VIBE_TURN_ERROR_GRACE_MS + 1));
+        yield* scheduler.drain;
+
+        const afterRecovery = (yield* boards.snapshot(projectId)).recentReleases.find(
+          (release) => release.releaseId === deploy.releaseId,
+        );
+        assert.strictEqual(afterRecovery?.deployStatus, "running");
+        assert.strictEqual(afterRecovery?.deployThreadId, deploy.threadId);
+        const deployTurns = turnStarts(world).filter((turn) => turn.threadId === deploy.threadId);
+        assert.lengthOf(deployTurns, 2);
+        assert.include(deployTurns[1]!.message.text, "resume/idempotency check first");
+        assert.notEqual(deployTurns[1]!.message.messageId, deploy.messageId);
+
+        // If the single recovery turn also fails with a dropped shared reply, fail the deploy.
+        yield* settleTurn(world, {
+          threadId: deploy.threadId,
+          messageId: deployTurns[1]!.message.messageId,
+          state: "error",
+          lastError: droppedError,
+        });
+        yield* scheduler.drain;
+        yield* TestClock.adjust(Duration.millis(VIBE_TURN_ERROR_GRACE_MS + 1));
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+
+        const afterSecondFailure = (yield* boards.snapshot(projectId)).recentReleases.find(
+          (release) => release.releaseId === deploy.releaseId,
+        );
+        assert.strictEqual(afterSecondFailure?.deployStatus, "failed");
+        assert.lengthOf(
+          turnStarts(world).filter((turn) => turn.threadId === deploy.threadId),
+          2,
+        );
+      }),
+    ),
+  );
+
   it.effect(
     "prioritizes a deploy thread crash and bounds failures of deploy retries and recovery releases",
     () =>
@@ -9922,7 +9975,7 @@ describe("VibeBoards", () => {
   );
 
   it.effect(
-    "auto-intake and auto-tag prefer the Builder model over the heavier Advisor model when both are set",
+    "auto-intake prefers the Builder model over the heavier Advisor model when both are set",
     () => {
       const world = newWorld();
       return Effect.gen(function* () {
@@ -9948,67 +10001,101 @@ describe("VibeBoards", () => {
           prompt: "Fix button spacing",
         });
         assert.strictEqual(world.shells.get(intake.threadId)?.modelSelection.model, "gpt-builder");
-
-        const item = yield* boards.createItem({
-          projectId,
-          title: "Untagged item",
-          description: "Needs classification.",
-        });
-        const tag = yield* boards.autoTag({ projectId, itemId: item.itemId });
-        assert.strictEqual(world.shells.get(tag.threadId)?.modelSelection.model, "gpt-builder");
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );
 
   it.effect(
-    "auto-tag launches an AI tagging chat for untagged items on a board or a single item",
+    "derives tags from the board's allowed set on agent creation when absent or empty, preserves valid supplied tags, and handles empty allowed sets gracefully",
     () => {
       const world = newWorld();
       return Effect.gen(function* () {
         const boards = yield* setUp;
-        const untagged = yield* boards.createItem({
-          projectId,
-          title: "Fix crash on startup when config is empty",
-          description: "App exits immediately with a null pointer when settings.json is empty.",
-        });
-        yield* boards.createItem({
-          projectId,
-          title: "Already tagged item",
-          description: "Has full metadata.",
-          itemType: "feature",
-          priority: "low",
-          tags: ["ui" as VibeTag],
-        });
+        const sql = yield* SqlClient.SqlClient;
 
-        const single = yield* boards.autoTag({ projectId, itemId: untagged.itemId });
-        assert.isTrue(single.threadId.startsWith("vibe-tag:"));
-        assert.strictEqual(single.itemCount, 1);
-        const turn = lastTurnStart(world);
-        assert.strictEqual(turn.threadId, single.threadId);
-        assert.include(turn.message.text, untagged.itemId);
-        assert.include(turn.message.text, "Fix crash on startup");
-
-        // While that auto-tag chat is still running, duplicate requests are refused.
-        const duplicate = yield* boards.autoTag({ projectId }).pipe(Effect.flip);
-        assert.strictEqual(duplicate._tag, "VibeInvalidRequestError");
-
-        // Once the first auto-tag turn completes, the scheduler settles it and a fresh batch run is allowed.
-        yield* settleTurn(world, {
-          threadId: single.threadId,
-          messageId: turn.message.messageId,
-          state: "completed",
-        });
-        const scheduler = yield* VibeScheduler;
-        yield* scheduler.drain;
-        assert.ok(
-          world.commands.some(
-            (command) => command.type === "thread.settle" && command.threadId === single.threadId,
-          ),
+        // Absent tags on agent creation derives 1-3 tags from default allowed set.
+        const omitted = yield* boards.createItem(
+          {
+            projectId,
+            title: "Fix mobile navigation drawer clipping",
+            description: "Header menu overlaps on narrow viewports in dark mode.",
+            itemType: "bug",
+            priority: "high",
+          },
+          { enforceAllowedTags: true },
         );
+        const omittedTags = omitted.tags ?? [];
+        assert.isAbove(omittedTags.length, 0);
+        assert.isAtMost(omittedTags.length, 3);
+        assert.include(omittedTags, "ui");
+        assert.include(omittedTags, "mobile");
 
-        // Board-wide auto-tag only selects items missing metadata.
-        const batch = yield* boards.autoTag({ projectId });
-        assert.strictEqual(batch.itemCount, 1);
+        // Empty array tags also derive from the board's allowed set.
+        const emptyTags = yield* boards.createItem(
+          {
+            projectId,
+            title: "Add OAuth token refresh endpoint test coverage",
+            description: "Ensure expired bearer sessions renew cleanly.",
+            tags: [],
+          },
+          { enforceAllowedTags: true },
+        );
+        const derivedEmptyTags = emptyTags.tags ?? [];
+        assert.isAbove(derivedEmptyTags.length, 0);
+        assert.isAtMost(derivedEmptyTags.length, 3);
+        assert.include(derivedEmptyTags, "auth");
+
+        // Valid caller-supplied tags are preserved untouched (no extra tags appended).
+        const explicit = yield* boards.createItem(
+          {
+            projectId,
+            title: "Fix mobile modal focus trap",
+            description: "Keyboard accessibility issue.",
+            tags: ["ux" as VibeTag],
+          },
+          { enforceAllowedTags: true },
+        );
+        assert.deepStrictEqual(explicit.tags, ["ux"]);
+
+        // Non-agent (human) createItem with no tags stays untagged without error.
+        const humanUntagged = yield* boards.createItem({
+          projectId,
+          title: "Untagged manual ticket",
+          description: "Human left tags blank intentionally.",
+        });
+        assert.deepStrictEqual(humanUntagged.tags, []);
+
+        // Custom board allowedTags governs creation-time derivation without inventing default tags.
+        yield* boards.updateBoard({
+          projectId,
+          allowedTags: ["rendering" as VibeTag, "shaders" as VibeTag, "audio" as VibeTag],
+        });
+        const customDerived = yield* boards.createItem(
+          {
+            projectId,
+            title: "Fix terrain shader banding",
+            description: "Specular artifacts in coastal rendering.",
+            tags: [],
+          },
+          { enforceAllowedTags: true },
+        );
+        assert.deepStrictEqual(customDerived.tags, ["shaders", "rendering"]);
+
+        // A board with no usable allowedTags (e.g. legacy empty array) succeeds with [] without inventing tags.
+        yield* sql`
+          UPDATE vibe_boards
+          SET allowed_tags_json = '[]'
+          WHERE project_id = ${projectId}
+        `;
+        const noUsableTags = yield* boards.createItem(
+          {
+            projectId,
+            title: "Urgent database migration hotfix",
+            description: "Needs immediate rollout.",
+          },
+          { enforceAllowedTags: true },
+        );
+        assert.deepStrictEqual(noUsableTags.tags, []);
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );
@@ -10123,15 +10210,6 @@ describe("VibeBoards", () => {
         });
         assert.deepStrictEqual(humanEdited.tags, ["physics"]);
 
-        // Board-wide autoTag with retagLegacy=true picks up items carrying legacy tags and includes allowed tags in the prompt.
-        const retagRun = yield* boards.autoTag({ projectId, retagLegacy: true });
-        assert.strictEqual(retagRun.itemCount, 1);
-        const retagTurn = lastTurnStart(world);
-        assert.include(retagTurn.message.text, legacyItem.itemId);
-        assert.include(retagTurn.message.text, "legacy tags to replace: physics");
-        assert.include(retagTurn.message.text, "`ui`, `ux`, `mobile`");
-        assert.notInclude(retagTurn.message.text, aliased.itemId);
-
         // Board settings reject reserved itemType/priority tags in custom allowedTags.
         const badBoardTags = yield* boards
           .updateBoard({
@@ -10184,53 +10262,62 @@ describe("VibeBoards", () => {
     },
   );
 
-  it.effect(
-    "continues a dropped shared startup reply once without replaying the builder brief",
-    () => {
-      const world = newWorld();
-      return Effect.gen(function* () {
-        yield* setUp;
-        const scheduler = yield* VibeScheduler;
-        const store = yield* VibeStore;
-        const item = yield* startItem(world);
-        const threadId = item.workerThreadId!;
-        const lastError =
-          "The provider did not return an addressed JSON reply. No other chat’s response was used.";
-        const pause = (messageId: string) =>
-          Effect.gen(function* () {
-            yield* settleTurn(world, { threadId, messageId, state: "error", lastError });
-            const now = DateTime.formatIso(yield* DateTime.now);
-            yield* store.saveItem({
-              ...(yield* getItem(item.itemId)),
-              status: "needs-you",
-              attention: { kind: "turn-failed", message: lastError, at: now },
+  for (const origin of ["startup", "builder"] as const) {
+    it.effect(
+      `continues a dropped shared ${origin} reply once without replaying the builder brief`,
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const item = yield* startItem(world);
+          const threadId = item.workerThreadId!;
+          const lastError =
+            "The provider did not return an addressed JSON reply. No other chat’s response was used.";
+          const pause = (messageId: string) =>
+            Effect.gen(function* () {
+              yield* settleTurn(world, { threadId, messageId, state: "error", lastError });
+              const now = DateTime.formatIso(yield* DateTime.now);
+              yield* store.saveItem({
+                ...(yield* getItem(item.itemId)),
+                status: "needs-you",
+                attention: { kind: "turn-failed", message: lastError, at: now },
+              });
             });
-          });
-        yield* pause("manual-retry");
-        yield* scheduler.drain;
-        assert.equal((yield* getItem(item.itemId)).status, "needs-you");
-        yield* pause("startup-auto-resume-message:builder:first");
-        const shell = world.shells.get(threadId)!;
-        world.shells.set(threadId, { ...shell, hasPendingUserInput: true });
-        yield* scheduler.drain;
-        assert.equal((yield* getItem(item.itemId)).status, "needs-you");
-        world.shells.set(threadId, shell);
-        yield* scheduler.drain;
-        yield* scheduler.drain;
-        const recovered = yield* getItem(item.itemId);
-        assert.equal(recovered.status, "working");
-        assert.equal(recovered.workerThreadId, threadId);
-        assert.include(recovered.promptText!, "Never repeat a recorded action");
-        assert.notEqual(recovered.promptMessageId, item.promptMessageId);
-        assert.lengthOf(turnStarts(world), 2);
-        yield* pause("startup-auto-resume-message:builder:second");
-        yield* scheduler.drain;
-        assert.equal((yield* getItem(item.itemId)).status, "needs-you");
-        assert.lengthOf(turnStarts(world), 2);
-      }).pipe(Effect.provide(makeLayer(world)));
-    },
-  );
-
+          yield* pause("manual-retry");
+          yield* scheduler.drain;
+          assert.equal((yield* getItem(item.itemId)).status, "needs-you");
+          yield* pause(
+            origin === "startup"
+              ? "startup-auto-resume-message:builder:first"
+              : item.promptMessageId!,
+          );
+          const shell = world.shells.get(threadId)!;
+          world.shells.set(threadId, { ...shell, hasPendingUserInput: true });
+          yield* scheduler.drain;
+          assert.equal((yield* getItem(item.itemId)).status, "needs-you");
+          world.shells.set(threadId, shell);
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const recovered = yield* getItem(item.itemId);
+          assert.equal(recovered.status, "working");
+          assert.equal(recovered.workerThreadId, threadId);
+          assert.include(recovered.promptText!, "Never repeat a recorded action");
+          assert.notEqual(recovered.promptMessageId, item.promptMessageId);
+          assert.lengthOf(turnStarts(world), 2);
+          yield* pause(
+            origin === "startup"
+              ? "startup-auto-resume-message:builder:second"
+              : recovered.promptMessageId!,
+          );
+          yield* scheduler.drain;
+          assert.equal((yield* getItem(item.itemId)).status, "needs-you");
+          assert.lengthOf(turnStarts(world), 2);
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+  }
   it.effect(
     "clears needs-you automatically when the user resumes the chat or switches the Builder model",
     () => {
@@ -23293,6 +23380,10 @@ describe("VibeBoards deploy-recovery hold decisions", () => {
         assert.strictEqual(stored.status, "queued");
         assert.isFalse(stored.mergePriority);
         assert.ok(stored.deployRecovery?.holdVetoedAt);
+        // Automatic deploy-recovery blockers derive appropriate tags from the board's allowed set on creation.
+        const recoveryTags = recovery.tags ?? [];
+        assert.isAbove(recoveryTags.length, 0);
+        assert.include(recoveryTags, "infra");
         assert.strictEqual(stored.deployRecovery?.releaseId, recovery.deployRecovery.releaseId);
         assert.isNull(yield* store.activationBlocker(projectId));
         assert.lengthOf(yield* store.listDeployHolds(projectId), 1);

@@ -10,7 +10,7 @@ import {
   useNavigate,
   useRouter,
 } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { APP_BASE_NAME, APP_DISPLAY_NAME, APP_STAGE_LABEL } from "../branding";
 import { resolveServerBackedAppDisplayName } from "../branding.logic";
@@ -50,6 +50,7 @@ import { configureClientTracing } from "../observability/clientTracing";
 import {
   isPrimaryEnvironmentRequestError,
   isTransientBootstrapError,
+  resetInFlightServerAuthBootstrap,
   resolveInitialServerAuthGateState,
 } from "../environments/primary";
 import { hasHostedPairingRequest, isHostedStaticApp } from "../hostedPairing";
@@ -427,8 +428,9 @@ export function RootNotFound() {
   );
 }
 
-function RootRouteErrorView({ error }: ErrorComponentProps) {
+function RootRouteErrorView({ error, reset }: ErrorComponentProps) {
   const router = useRouter();
+  const retryingRef = useRef(false);
   const dynamicImportFailure = isDynamicImportFailure(error);
   // The server was out of reach, not broken: try again on our own.
   const unreachable = isPrimaryEnvironmentRequestError(error) && isTransientBootstrapError(error);
@@ -442,6 +444,21 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
       : errorMessage(error);
   const details = errorDetails(error);
 
+  const retryRouteLoad = useCallback(
+    (supersedeBootstrap: boolean) => {
+      if (retryingRef.current && !supersedeBootstrap) return;
+      retryingRef.current = true;
+      if (supersedeBootstrap) {
+        resetInFlightServerAuthBootstrap();
+      }
+      reset();
+      void Promise.resolve(router.invalidate()).finally(() => {
+        retryingRef.current = false;
+      });
+    },
+    [reset, router],
+  );
+
   useEffect(() => {
     recordWebPageLifecycleEvent(dynamicImportFailure ? "module-error" : "route-error");
   }, [error, dynamicImportFailure]);
@@ -451,9 +468,9 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
     return installRootErrorAutoRetry({
       window,
       document,
-      retry: () => void router.invalidate(),
+      retry: () => retryRouteLoad(false),
     });
-  }, [unreachable, router]);
+  }, [unreachable, retryRouteLoad]);
 
   return (
     <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-background px-4 py-10 text-foreground sm:px-6">
@@ -481,9 +498,9 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
                 reloadWithFreshAppShell(window.location, Date.now());
                 return;
               }
-              // `reset` alone only re-renders this boundary; a failure while
-              // the root route loaded needs the route to run again.
-              void router.invalidate();
+              // Reset the error boundary, supersede any pre-sleep hung auth
+              // bootstrap, and re-run the root route loader.
+              retryRouteLoad(true);
             }}
           >
             {dynamicImportFailure ? "Reload app" : "Try again"}

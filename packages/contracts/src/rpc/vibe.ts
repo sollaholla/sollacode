@@ -8,8 +8,6 @@ import {
   VibeAutoIntakeResult,
   VibeAutoIntakeRetryInput,
   VibeAutoIntakeRetryResult,
-  VibeAutoTagInput,
-  VibeAutoTagResult,
   VibeBoardRef,
   VibeBoardSnapshot,
   VibeBoardSteerInput,
@@ -255,13 +253,6 @@ export const WsVibeAutoIntakeRetryRpc = Rpc.make(WS_METHODS.vibeAutoIntakeRetry,
 export const WsVibeAutoIntakeDismissRpc = Rpc.make(WS_METHODS.vibeAutoIntakeDismiss, {
   payload: VibeAutoIntakeDismissInput,
   success: Schema.Void,
-  error: VibeRpcError,
-});
-
-/** Uses an AI pass to automatically assign missing type, priority, and tags to Vibe items. */
-export const WsVibeAutoTagRpc = Rpc.make(WS_METHODS.vibeAutoTag, {
-  payload: VibeAutoTagInput,
-  success: VibeAutoTagResult,
   error: VibeRpcError,
 });
 

@@ -29,7 +29,7 @@ import { resolveVibeAllowedTags } from "@t3tools/shared/vibe";
  * defects without adversarial nitpicking or moving goalposts.
  */
 export const VIBE_REVIEWER_PERSONA =
-  "a pragmatic staff-level expert with 10+ years of industry experience. They hold a high bar for correctness, maintainability, security, performance, accessibility, and UX polish, distinguish blocking defects from minor polish, and judge the work fairly against the item's acceptance criteria and codebase conventions.";
+  "a pragmatic staff-level expert with 10+ years of experience: uphold correctness, maintainability, security, performance, accessibility, and UX polish, distinguish blocking defects from minor polish, and judge fairly against acceptance criteria and repo conventions.";
 
 /**
  * Prompts the Vibe loop sends. Worker and fresh-reviewer prompts stand on their
@@ -59,7 +59,7 @@ export interface VibeItemBrief {
 
 /** Tells a fast-mode Builder what fast mode changes, in every prompt it receives. */
 export const VIBE_FAST_BUILDER_NOTE =
-  "Fast mode: the owner opted this item into fast (expedited) delivery. Deliver a clean, direct one-shot implementation. Do not run unit tests, test suites, browsers, simulators or visual verification, and do not start dev servers for checking. Quick typecheck or lint runs on touched files are fine. The reviewer grades the change statically against the same standards, so keep it correct, minimal and well structured.";
+  "Fast mode (owner-selected): deliver a clean one-shot implementation without running tests, browsers, simulators, visual checks, or dev servers (quick typecheck/lint on touched files is fine). The reviewer grades statically against the same standards.";
 
 const fastBuilderLines = (item: VibeItemBrief): ReadonlyArray<string> =>
   item.fast ? [VIBE_FAST_BUILDER_NOTE, ""] : [];
@@ -70,10 +70,10 @@ const STANDARD_SUBMIT_LINE =
 const TOOLS_FOR_WORKER = [
   builderStorageGuidance,
   VIBE_BUILDER_SCRATCH_RULE,
-  "Report progress as you go with the t3-code MCP tool `vibe_report_progress`: one short note per meaningful step, so the person watching the board can follow along.",
-  'If you need another active or queued Vibe item on this same board to merge first (for example prerequisite changes, shared schema/API updates, or overlapping edits), do NOT ask the user to coordinate or unblock it: inspect sibling item IDs with `vibe_board` (`action: "get_board"`) and call `vibe_merge_wait` with `action: "wait"`, `itemId: "<target item id>"`, and a short `reason`. If `wait` returns `status: "waiting"`, end your turn immediately with AGENT_STOP on its own line so Solla frees your board concurrency slot and resumes this chat automatically once that item merges (or wakes you if it is deleted or cancelled). If `wait` returns `status: "already_merged"`, pull/merge the target branch into your worktree branch and continue immediately. Use `action: "status"` or `action: "clear"` if you need to inspect or clear your wait.',
+  "Report progress with `vibe_report_progress` (one short note per meaningful step).",
+  'If another active/queued item on this board must merge first, do NOT ask the user: check sibling IDs via `vibe_board` (`action: "get_board"`), call `vibe_merge_wait` (`action: "wait"`, `itemId`, `reason`). On `status: "waiting"`, end immediately with AGENT_STOP so Solla resumes you after it merges; on `already_merged`, merge target branch and continue (`status`/`clear` also supported).',
   STANDARD_SUBMIT_LINE,
-  `${VIBE_ASK_ONLY_WHEN_BLOCKED} When you must ask, use your question tool and wait, without calling \`vibe_submit_work\`. The item stays in its lane with a Question tag and the owner can answer from the board; their answer resumes this chat. Mark the option you recommend with "(Recommended)" in its label. Add "${VIBE_IN_BRIEF_MARKER}" to a question only when the brief and acceptance criteria already settle it: Agent mode may then pick your recommendation for the owner, unless the question names a location, data, a credential, an external action or an owner decision. Leave the marker off for any product or scope choice the brief leaves open.`,
+  `${VIBE_ASK_ONLY_WHEN_BLOCKED} When asking, use your question tool without calling \`vibe_submit_work\` and wait (owner answers resume this chat). Mark your recommended option "(Recommended)". Add "${VIBE_IN_BRIEF_MARKER}" only when the brief settles the choice (Agent mode may pick your recommendation unless it touches a location, data, credential, external action, or owner decision).`,
 ];
 
 const FAST_SUBMIT_LINE =
@@ -108,26 +108,26 @@ export function withVibeWorkerQuestionGuidance(
   return [
     text,
     "",
-    "Ask fewer questions. Choose sensible defaults for routine decisions and mention them. Proceed with already permitted checks without asking for authorization or staging.",
+    "Ask fewer questions: pick sensible defaults for routine choices, note them, and run already-permitted checks without asking.",
     ...(thread.worktreePath?.trim()
       ? [
-          "Keep edits, commands and outputs in your assigned worktree or a folder you create in the OS temp dir. The only other exception to Vibe’s worktree boundary is the permitted read below. Never access peer worktrees.",
-          "If required generated assets or exports are missing here, first check the same project's main checkout read-only for those inputs. Identify the primary checkout from the first record of `git worktree list --porcelain -z` and verify the corresponding project directory. Skip ambiguous or bare roots, secrets and links escaping the project. Use only relevant, compatible data files as read-only verification inputs. Never execute files there, write there or link outputs back there. Run verification from your worktree using read-only input paths.",
+          "Keep edits, commands, and outputs in your worktree or an OS temp dir. Never access peer worktrees.",
+          "If required generated assets/exports are missing, check the project's primary checkout read-only (first record of `git worktree list --porcelain -z`; skip ambiguous/bare roots, secrets, and escaping links) for compatible data inputs only — never execute, write, or link back there.",
         ]
       : []),
-    "Respect explicit restrictions, sandbox denials and mandatory approvals. This preference grants no access. Try safe alternatives within scope. If still blocked, explain what failed and ask once for the specific missing access or decision. Use the required approval flow for gated actions.",
+    "Respect explicit restrictions, sandbox denials, and mandatory approvals (this preference grants no access). Try safe in-scope alternatives; if blocked, state what failed and ask once via the required approval flow.",
   ].join("\n");
 }
 
 const workspaceLines = (workspace: VibeWorkspaceBrief): ReadonlyArray<string> =>
   workspace.kind === "worktree"
     ? [
-        `You work in your own git worktree at ${workspace.directory}, on branch \`${workspace.branch}\`, made from \`${workspace.baseBranch}\`.`,
-        "Other agents work on other items in their own worktrees at the same time. Keep all edits, generated output and commits in your assigned worktree on your branch; only scratch may also go to a folder you create in the OS temp dir. Never switch branches, rebase, merge into the base/target branch, push, modify the main checkout or access peer worktrees. Solla's Release workflow handles merging after review.",
+        `Worktree: ${workspace.directory} (branch \`${workspace.branch}\`, base \`${workspace.baseBranch}\`).`,
+        "Other agents run concurrently in their own worktrees. Keep all edits, generated output, and commits in your worktree/branch (scratch may also go to an OS temp dir). Never switch branches, rebase, merge into the base/target branch, push, edit the main checkout, or access peer worktrees — Solla Release handles merging.",
       ]
     : [
-        `You work directly in the project folder at ${workspace.directory}.${workspace.folderReason ? ` ${workspace.folderReason}` : ""}`,
-        "Only one item is worked on at a time here. Keep your changes to what this item needs.",
+        `Workspace: ${workspace.directory}.${workspace.folderReason ? ` ${workspace.folderReason}` : ""}`,
+        "Single active item here; keep changes scoped to this item.",
       ];
 
 const itemBlock = (item: VibeItemBrief): ReadonlyArray<string> => [
@@ -895,7 +895,7 @@ export function vibeDeployAgentPrompt(input: {
         ]
       : []),
     "- Pre-authorized deployment: This deployment was explicitly authorized by the Vibe release workflow. Proceed directly with executing the configured deploy steps without calling `present_ship_it` or asking for another ship-it confirmation, unless a workflow step explicitly requires user credentials, 2FA, or interactive verification.",
-    "- Storage hygiene: Check available disk space before large builds or packaging steps, stop any temporary background processes you started, and remove temporary staging files you created outside expected release outputs.",
+    "- Storage hygiene: Check available disk space before large builds or packaging steps, put temporary staging/scratch outputs in `$SOLLA_SCRATCH_DIR` (when set) or a folder you create in the OS temp dir, stop any temporary background processes you started, and remove temporary staging files you created outside expected release outputs.",
     ...(input.fast
       ? [
           "- Fast deploy: the owner opted this deploy directory into fast (expedited) deploys. Run only the steps that build, package, install or publish the release. Skip optional test suites, smoke tests, visual checks and extended post-deploy verification, even where the workflow lists them, unless a step cannot proceed without one. Still deploy the exact commit or branch named above and report the real outcome of every step you ran.",
@@ -1049,48 +1049,6 @@ export function vibeAutoIntakePrompt(input: {
   ].join("\n");
 }
 
-/** Prompt for an AI pass that assigns missing type, priority, and concise tags on Vibe items. */
-export function vibeAutoTagPrompt(input: {
-  readonly projectTitle: string;
-  readonly allowedTags?: ReadonlyArray<string> | null;
-  readonly items: ReadonlyArray<{
-    readonly itemId: string;
-    readonly title: string;
-    readonly description: string;
-    readonly itemType: string | null;
-    readonly priority: string | null;
-    readonly tags: ReadonlyArray<string>;
-  }>;
-}): string {
-  const effectiveAllowed = resolveVibeAllowedTags(input.allowedTags);
-  const allowedSet = new Set(effectiveAllowed.map((tag) => tag.toLowerCase()));
-  const allowedTagsFormatted = formatAllowedTagsList(effectiveAllowed);
-  const itemLines = input.items.flatMap((entry, index) => {
-    const snippet = entry.description.trim().slice(0, 600);
-    const legacyTags = entry.tags.filter((tag) => !allowedSet.has(tag.trim().toLowerCase()));
-    return [
-      `${index + 1}. itemId: \`${entry.itemId}\``,
-      `   Title: ${entry.title}`,
-      ...(snippet.length > 0 ? [`   Brief: ${snippet.replace(/\s+/gu, " ")}`] : []),
-      `   Current: itemType=${entry.itemType ?? "(unset)"}, priority=${entry.priority ?? "(unset)"}, tags=${entry.tags.length > 0 ? entry.tags.join(", ") : "(none)"}${legacyTags.length > 0 ? ` (legacy tags to replace: ${legacyTags.join(", ")})` : ""}`,
-    ];
-  });
-  return [
-    `Automatically classify and tag ${input.items.length === 1 ? "this Vibe item" : `these ${input.items.length} Vibe items`} on project "${input.projectTitle}".`,
-    "",
-    ...itemLines,
-    "",
-    "Instructions:",
-    '- For each item above, call the `vibe_board` MCP tool with `action: "update_item"` and `itemId` set to that item\'s exact `itemId`.',
-    "- Keep any `itemType` or `priority` that is already set; only fill in missing fields (and update `tags` when missing or when an item has legacy tags outside the allowed list).",
-    "- `itemType`: choose the best fit from `bug`, `feature`, `perf`, `refactor`, `chore`, or `docs`.",
-    "- `priority`: choose from `blocker`, `high`, `medium`, or `low` based on user impact and urgency.",
-    `- \`tags\`: choose 1–3 tags STRICTLY from this board's allowed tag list: ${allowedTagsFormatted}. Keep existing tags that are already in this list, and replace any legacy tags outside this list with the closest allowed tags. Do NOT invent new tags or repeat \`itemType\`/\`priority\` labels (such as \`perf\`/\`performance\`, \`bug\`, \`feature\`, \`high\`) as tags — \`vibe_board\` rejects disallowed tags.`,
-    "- Do NOT edit code, create files, or run commands — only call `vibe_board` `update_item`.",
-    "- Once all items are updated, reply with a one-line summary and end with AGENT_STOP on its own line.",
-  ].join("\n");
-}
-
 /** Prompt for a project-scoped board-level steering chat with full `vibe_board` management capability. */
 export function vibeBoardSteerPrompt(input: {
   readonly projectTitle: string;
@@ -1142,7 +1100,7 @@ export function vibeBoardSteerPrompt(input: {
     ...openItemsBlock,
     "",
     "Instructions:",
-    "- Use the `vibe_board` MCP tool (`get_board`, `get_item_detail`, `create_item`, `update_item`, `move_item`, `delete_item`, `clear_done`, `retry_item`, `requeue_item`, `start_item`, `auto_tag`, `rename_tag`, `update_board`, etc.) to inspect and carry out the user's directive across this project's Vibe board.",
+    "- Use the `vibe_board` MCP tool (`get_board`, `get_item_detail`, `create_item`, `update_item`, `move_item`, `delete_item`, `clear_done`, `retry_item`, `requeue_item`, `start_item`, `rename_tag`, `update_board`, etc.) to inspect and carry out the user's directive across this project's Vibe board.",
     "- Inspect full item details (`get_item_detail`) or repository/git history before deleting or heavily modifying tickets so you do not remove valid work by mistake.",
     '- When writing or editing briefs, scope acceptance criteria to what each item actually changes and its real dependencies: include a conditional project instruction ("when touching X, do Y") only when the item actually touches X, and never paste project-wide checklists or unrelated suite requirements into criteria.',
     `- When creating or updating tags, choose 1–3 tags STRICTLY from this board's allowed tag list: ${allowedTagsFormatted}.`,

@@ -387,7 +387,6 @@ export const VibeBoardToolAction = Schema.Literals([
   "deploy_release",
   "acknowledge_deploy_failure",
   "release_history",
-  "auto_tag",
   "rename_tag",
   "revoke_resource_lease",
   "clear_merge_wait",
@@ -399,7 +398,7 @@ export const VibeBoardToolInput = Schema.Struct({
   durableJobs: Schema.optionalKey(DurableJobControl),
   action: VibeBoardToolAction.annotate({
     description:
-      "Operation on the Vibe board. Read: get_board, get_item_detail (full notes & review findings for one item), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item (pass abandonDeploy true for a deploy-recovery item that still holds a failed deploy), cancel_merge (stop a merging item before it lands and return it to Needs you; nothing on the target branch changes), clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), attest_criterion (only when the owner tells you they verified an [owner] criterion themselves: relay their note on what they ran and the result; recorded as relayed by this chat), decide_hold (only when the owner asks: Escalate, Cancel blocker, Veto hold or Reinstate on a deploy-recovery or merge-priority item holding the board; pass holdDecision and expectedFailedAt), auto_tag, rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, releaseApproval 'auto'|'manual', fastMode/fastRelease/fastDeploy, builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Owner: check_verification_config (validate vibe-verification.json: located schema errors, repositoryRoot, pinned codex and git, each command's program and include roots, and whether this host can run commands; runs no command). Vibe worker threads may call list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history, durable_jobs (own jobs only; request asks a person to launch one), or create_item (for separate follow-up bugs). Vibe reviewer, advisor, release, and deploy threads may call read-only inspection actions (list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history).",
+      "Operation on the Vibe board. Read: get_board, get_item_detail (full notes & review findings for one item), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item (pass abandonDeploy true for a deploy-recovery item that still holds a failed deploy), cancel_merge (stop a merging item before it lands and return it to Needs you; nothing on the target branch changes), clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), attest_criterion (only when the owner tells you they verified an [owner] criterion themselves: relay their note on what they ran and the result; recorded as relayed by this chat), decide_hold (only when the owner asks: Escalate, Cancel blocker, Veto hold or Reinstate on a deploy-recovery or merge-priority item holding the board; pass holdDecision and expectedFailedAt), rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, releaseApproval 'auto'|'manual', fastMode/fastRelease/fastDeploy, builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Owner: check_verification_config (validate vibe-verification.json: located schema errors, repositoryRoot, pinned codex and git, each command's program and include roots, and whether this host can run commands; runs no command). Vibe worker threads may call list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history, durable_jobs (own jobs only; request asks a person to launch one), or create_item (for separate follow-up bugs). Vibe reviewer, advisor, release, and deploy threads may call read-only inspection actions (list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history).",
   }),
   projectId: Schema.optional(Schema.NullOr(ProjectId)).annotate({
     description: "Target project id. Omit to use the calling chat's current project.",
@@ -410,7 +409,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   itemId: Schema.optional(Schema.NullOr(VibeItemId)).annotate({
     description:
-      "Target item id for update_item, move_item, delete_item, cancel_merge, retry_item, requeue_item, accept_item, decide_hold, reject_release, clear_merge_wait, or single-item auto_tag.",
+      "Target item id for update_item, move_item, delete_item, cancel_merge, retry_item, requeue_item, accept_item, decide_hold, reject_release, or clear_merge_wait.",
   }),
   itemIds: Schema.optional(Schema.NullOr(Schema.Array(VibeItemId))).annotate({
     description:
@@ -504,11 +503,7 @@ export const VibeBoardToolInput = Schema.Struct({
   tags: Schema.optional(
     Schema.NullOr(Schema.Array(VibeTag).check(Schema.isMaxLength(VIBE_MAX_TAGS_PER_ITEM))),
   ).annotate({
-    description: `Optional list of curated tags for create_item or update_item. Must be chosen strictly from the board's curated allowedTags list (defaults to: ${VIBE_DEFAULT_TAGS.join(", ")}; call get_board to inspect custom board tags). Do NOT invent free-form tags or repeat itemType/priority labels (such as 'perf'/'performance', 'bug', 'feature', 'high', 'blocker') as tags.`,
-  }),
-  retagLegacy: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
-    description:
-      "For board-wide auto_tag (when itemId is omitted): pass true to also include items carrying legacy tags outside the board's curated allowedTags list.",
+    description: `Optional list of curated tags for create_item or update_item. Must be chosen strictly from the board's curated allowedTags list (defaults to: ${VIBE_DEFAULT_TAGS.join(", ")}; call get_board to inspect custom board tags). On create_item, omitting or passing an empty tags list automatically derives appropriate tags from the board's allowed set (or leaves tags empty if the board has no usable tags). Do NOT invent free-form tags or repeat itemType/priority labels (such as 'perf'/'performance', 'bug', 'feature', 'high', 'blocker') as tags.`,
   }),
   allowedTags: Schema.optional(
     Schema.NullOr(Schema.Array(VibeTag).check(Schema.isMaxLength(VIBE_MAX_ALLOWED_TAGS))),
@@ -728,11 +723,5 @@ export const VibeBoardToolResult = Schema.Struct({
   releaseHistory: Schema.optionalKey(VibeReleaseHistoryPage),
   verificationConfig: Schema.optionalKey(VibeVerificationConfigReport),
   release: Schema.optional(VibeReleaseHistoryEntry),
-  autoTag: Schema.optional(
-    Schema.Struct({
-      threadId: ThreadId,
-      itemCount: Schema.Number,
-    }),
-  ),
 });
 export type VibeBoardToolResult = typeof VibeBoardToolResult.Type;

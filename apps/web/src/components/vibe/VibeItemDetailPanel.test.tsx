@@ -132,7 +132,6 @@ vi.mock("../../state/vibe", () => ({
     acceptItem: { _tag: "acceptItem" },
     shipRelease: { _tag: "shipRelease" },
     rejectReleaseItem: { _tag: "rejectReleaseItem" },
-    autoTag: { _tag: "autoTag" },
     decideHold: { _tag: "decideHold" },
   },
 }));
@@ -2510,7 +2509,7 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
       allowedTags: ["ui", "backend", "testing"] as ReadonlyArray<VibeTag>,
     });
     try {
-      // Legacy tag renders with dashed border and remains removable.
+      // Legacy tag renders with dashed border and remains removable without any retired Auto-tag prompt.
       const legacyChip = Array.from(container.querySelectorAll("span")).find(
         (el) =>
           el.getAttribute("title")?.includes("Legacy tag") && el.textContent?.includes("collision"),
@@ -2518,14 +2517,7 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
       expect(legacyChip).toBeDefined();
       expect(legacyChip?.classList.contains("border-dashed")).toBe(true);
       expect(container.querySelector('button[aria-label="Remove tag collision"]')).not.toBeNull();
-
-      // Auto-tag button stays visible with its "Auto-tag" label when legacy tags are present.
-      const autoTagBtn = container.querySelector<HTMLButtonElement>(
-        'button[aria-label="Auto-tag item"]',
-      );
-      expect(autoTagBtn).not.toBeNull();
-      expect(autoTagBtn?.textContent?.trim()).toBe("Auto-tag");
-      expect(autoTagBtn?.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      expect(container.querySelector('button[aria-label="Auto-tag item"]')).toBeNull();
 
       // Curated quick-pick strip lists remaining allowed tags (excluding already-applied "ui") without 44px bloat.
       const curatedGroup = container.querySelector('[role="group"][aria-label="Curated tags"]');

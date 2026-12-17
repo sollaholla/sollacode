@@ -3190,15 +3190,15 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         builderContinuationRow(input).pipe(
           Effect.mapError(mapStoreError("VibeStore.getBuilderContinuation")),
         ),
-      failedStartupResume: (threadId, turnId) =>
+      failedAutomaticBuilderTurn: (threadId, turnId, builderMessageId) =>
         sql`
           SELECT 1 FROM projection_turns
           WHERE thread_id = ${threadId} AND turn_id = ${turnId} AND state = 'error'
-            AND pending_message_id LIKE 'startup-auto-resume-message:%'
+            AND (pending_message_id LIKE 'startup-auto-resume-message:%' OR pending_message_id = ${builderMessageId})
           LIMIT 1
         `.pipe(
           Effect.map((rows) => rows.length === 1),
-          Effect.mapError(mapStoreError("VibeStore.failedStartupResume")),
+          Effect.mapError(mapStoreError("VibeStore.failedAutomaticBuilderTurn")),
         ),
       listOpenUserInputRequests: (threadId) =>
         loadOpenUserInputRequestsForThread(threadId).pipe(

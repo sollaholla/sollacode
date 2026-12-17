@@ -27,7 +27,6 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { selectRunningSubprocessTerminalIds } from "@t3tools/client-runtime/state/terminal";
-import { isThreadWorking } from "@t3tools/client-runtime/state/thread-activity";
 import {
   countActiveVibeAgentsFromItems,
   resolveVibeBoardDisplayStatus,
@@ -40,7 +39,6 @@ import {
 } from "@t3tools/client-runtime/state/vibe-schedule";
 import { isVibeItemHeldBySchedule } from "@t3tools/shared/vibeSchedule";
 import {
-  isVibeTagThreadId,
   ProviderDriverKind,
   VIBE_DEFAULT_RELEASE_APPROVAL,
   VIBE_GRADES,
@@ -2196,7 +2194,6 @@ export function VibeBoardPage({
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
   });
-  const autoTag = useAtomCommand(vibeEnvironment.autoTag, { reportFailure: false });
   const shipRelease = useAtomCommand(vibeEnvironment.shipRelease, { reportFailure: false });
   const deployRelease = useAtomCommand(vibeEnvironment.deployRelease, { reportFailure: false });
   const acceptItem = useAtomCommand(vibeEnvironment.acceptItem, { reportFailure: false });
@@ -2705,7 +2702,6 @@ export function VibeBoardPage({
     null,
   );
   const manualDeployingReleaseIdRef = useRef<VibeReleaseId | null>(null);
-  const [autoTaggingBoard, setAutoTaggingBoard] = useState(false);
   const [boardSteerOpen, setBoardSteerOpen] = useState(false);
   const [stoppingBoardSteer, setStoppingBoardSteer] = useState(false);
   const [customAgentsOpen, setCustomAgentsOpen] = useState(false);
@@ -4776,15 +4772,6 @@ export function VibeBoardPage({
       }
     }
   }, [boardSteering, environmentId, interruptThreadTurn, steeringThread, stoppingBoardSteer]);
-  const autoTagRunning = useNowMinuteValue(() => {
-    const nowMs = Date.now();
-    return projectThreads.some(
-      (thread) =>
-        isVibeTagThreadId(thread.id) &&
-        thread.archivedAt === null &&
-        isThreadWorking(thread, nowMs),
-    );
-  });
   const activeAutoIntakeKey = useNowMinuteValue(() =>
     selectActiveAutoIntakeThreads(projectThreads, Date.now())
       .map((thread) => thread.id)
@@ -5099,40 +5086,6 @@ export function VibeBoardPage({
       ),
     [snapshot?.items],
   );
-  const untaggedItemCount = useMemo(
-    () =>
-      (snapshot?.items ?? []).filter(
-        (item) => item.itemType == null || item.priority == null || (item.tags?.length ?? 0) === 0,
-      ).length,
-    [snapshot?.items],
-  );
-
-  const handleAutoTagBoard = async () => {
-    if (untaggedItemCount === 0 || autoTaggingBoard || autoTagRunning) return;
-    setAutoTaggingBoard(true);
-    try {
-      const result = await autoTag({
-        environmentId,
-        input: { projectId },
-      });
-      if (result._tag === "Failure") {
-        const failure = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: "Could not auto-apply tags",
-          description: failure instanceof Error ? failure.message : String(failure),
-        });
-      } else {
-        toastManager.add({
-          type: "success",
-          title: `Auto-applying tags to ${untaggedItemCount} ${untaggedItemCount === 1 ? "item" : "items"}`,
-          description: "AI is assigning type, priority, and tags across untagged board items.",
-        });
-      }
-    } finally {
-      setAutoTaggingBoard(false);
-    }
-  };
 
   const handleQuickShipAll = async () => {
     if (readyToReleaseItems.length === 0 || quickShipping) return;
@@ -5722,31 +5675,6 @@ export function VibeBoardPage({
                             </span>
                           </button>
                         ) : null}
-
-                        {untaggedItemCount > 0 ? (
-                          <button
-                            type="button"
-                            disabled={autoTaggingBoard || autoTagRunning}
-                            aria-label={
-                              autoTagRunning
-                                ? "Auto-tag is already running"
-                                : "Auto-tag untagged items"
-                            }
-                            className={MOBILE_MENU_ROW_CLASS}
-                            onClick={() => void handleAutoTagBoard()}
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <SparklesIcon
-                                className="size-3.5 shrink-0 text-muted-foreground"
-                                aria-hidden="true"
-                              />
-                              <span>Auto-tag</span>
-                            </span>
-                            <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-muted px-1.5 text-[10px] font-semibold leading-none tabular-nums text-muted-foreground">
-                              {autoTagRunning ? "Running…" : untaggedItemCount}
-                            </span>
-                          </button>
-                        ) : null}
                       </div>
 
                       {/* Consolidated board settings (no duplicate controls in the models drawer) */}
@@ -6159,38 +6087,6 @@ export function VibeBoardPage({
                   <span>Steer</span>
                 </button>
                 <VibeBoardSteeringChatLink environmentId={environmentId} steering={boardSteering} />
-                {untaggedItemCount > 0 ? (
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={autoTaggingBoard || autoTagRunning}
-                          aria-label={
-                            autoTagRunning
-                              ? "Auto-tag is already running"
-                              : "Auto-tag untagged items"
-                          }
-                          className={cn(
-                            VIBE_TOPBAR_OUTLINE_BUTTON_CLASS,
-                            "gap-1.5 bg-background/80 dark:bg-background/80",
-                          )}
-                          onClick={() => void handleAutoTagBoard()}
-                        />
-                      }
-                    >
-                      <SparklesIcon className="size-3.5" aria-hidden="true" />
-                      <span>Auto-tag</span>
-                    </TooltipTrigger>
-                    <TooltipPopup>
-                      {autoTagRunning
-                        ? "Auto-apply is already running…"
-                        : `Auto-apply tags (${untaggedItemCount} untagged)`}
-                    </TooltipPopup>
-                  </Tooltip>
-                ) : null}
                 {openQuestionItemCount > 0 ? (
                   <button
                     type="button"
@@ -8176,7 +8072,6 @@ export function VibeBoardPage({
           heldDeployReleaseIds={selectedHeldDeployReleaseIds}
           tagStyles={board?.tagStyles}
           allowedTags={board?.allowedTags}
-          autoTagRunning={autoTagRunning}
           roleModelConfig={itemRoleModelConfig}
           mobileLayoutOverride={releaseOpen ? detailMobileLayoutAtReleaseOpen : undefined}
           onOpenRelease={(resolveTarget) => openReleaseDialog("current", resolveTarget)}
@@ -8223,7 +8118,6 @@ export function VibeBoardPage({
           allowedTags={board?.allowedTags}
           tagStyles={board?.tagStyles}
           items={snapshot.items}
-          autoTagRunning={autoTagRunning}
         />
       ) : null}
 

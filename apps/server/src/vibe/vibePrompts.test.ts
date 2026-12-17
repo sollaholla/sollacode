@@ -24,7 +24,6 @@ import {
   vibeAdvisorStartPrompt,
   vibeAdvisorStuckPrompt,
   vibeAutoIntakePrompt,
-  vibeAutoTagPrompt,
   vibeBoardSteerPrompt,
   vibeDeployAgentPrompt,
   vibeReleaseAgentPrompt,
@@ -65,9 +64,9 @@ describe("withVibeWorkerQuestionGuidance", () => {
     const input = withVibeWorkerQuestionGuidance(prompt, worker, true);
     expect(input.startsWith(prompt)).toBe(true);
     expect(input).not.toContain("or touch other worktrees");
-    expect(input).toContain("Choose sensible defaults");
-    expect(input).toContain("same project's main checkout read-only");
-    expect(input).toContain("This preference grants no access");
+    expect(input).toContain("pick sensible defaults");
+    expect(input).toContain("primary checkout read-only");
+    expect(input).toContain("this preference grants no access");
     expect(withVibeWorkerQuestionGuidance(prompt, worker, false)).toBe(prompt);
     expect(withVibeWorkerQuestionGuidance(prompt, worker, undefined)).toBe(prompt);
   });
@@ -75,8 +74,8 @@ describe("withVibeWorkerQuestionGuidance", () => {
   it("keeps folder workers and unrelated chats inside their own scope", () => {
     for (const worktreePath of [null, "", " "]) {
       const input = withVibeWorkerQuestionGuidance("Verify", { ...worker, worktreePath }, true);
-      expect(input).toContain("Choose sensible defaults");
-      expect(input).not.toContain("main checkout");
+      expect(input).toContain("pick sensible defaults");
+      expect(input).not.toContain("primary checkout");
     }
     for (const id of [
       "ordinary",
@@ -420,7 +419,7 @@ describe("vibeRestartPendingPrompt", () => {
   });
 });
 
-describe("vibeAutoIntakePrompt & vibeAutoTagPrompt", () => {
+describe("vibeAutoIntakePrompt & vibeBoardSteerPrompt", () => {
   it("lists the canonical allowed tags in vibeAutoIntakePrompt and forbids free-form or duplicate tags", () => {
     const defaultPrompt = vibeAutoIntakePrompt({
       projectTitle: "Acme",
@@ -441,25 +440,15 @@ describe("vibeAutoIntakePrompt & vibeAutoTagPrompt", () => {
     expect(customPrompt).not.toContain("`auth`");
   });
 
-  it("lists allowed tags and flags legacy tags to replace in vibeAutoTagPrompt", () => {
-    const prompt = vibeAutoTagPrompt({
+  it("omits retired auto_tag instructions from board steering prompts", () => {
+    const prompt = vibeBoardSteerPrompt({
       projectTitle: "Acme",
+      prompt: "Tidy up queue priorities",
+      boardStatus: "running",
       allowedTags: ["ui", "backend", "testing"],
-      items: [
-        {
-          itemId: "item-1",
-          title: "Consolidate QA checks",
-          description: "Run E2E tests in CI.",
-          itemType: "chore",
-          priority: "medium",
-          tags: ["qa", "hygiene"],
-        },
-      ],
     });
     expect(prompt).toContain("`ui`, `backend`, `testing`");
-    expect(prompt).toContain("legacy tags to replace: qa, hygiene");
-    expect(prompt).toContain("Do NOT invent new tags");
-    expect(prompt).not.toContain("shader`, `git`, `perf`");
+    expect(prompt).not.toContain("auto_tag");
   });
 
   it("embeds preloaded open board items in vibeAutoIntakePrompt to skip redundant get_board calls", () => {
@@ -681,7 +670,6 @@ describe("fast (expedited) prompts", () => {
 });
 
 describe("change-scoped verification policy", () => {
-  const scopeMark = "Scope all verification to this change.";
   // A non-game, non-UI project item: the policy is project-agnostic.
   const invoiceItem: VibeItemBrief = {
     title: "Fix invoice rounding on partial refunds",
@@ -709,13 +697,13 @@ describe("change-scoped verification policy", () => {
         vibeWorkerRevisionPrompt({ item, grades: [], summary: null }),
         vibeWorkerResumePrompt({ item, note: null, openFindings: [] }),
       ]) {
-        expect(prompt).toContain(scopeMark);
+        expect(prompt).toContain("Scope verification to");
         expect(prompt).toContain(
-          "Run the smallest set of checks that proves the affected behavior and credible shared regressions",
+          "Run the smallest check set proving affected behavior and credible regressions",
         );
         expect(prompt).toContain(PREEXISTING_FAILURE_POLICY);
         expect(prompt).toContain(OWNER_WAIVER_POLICY);
-        expect(prompt).toContain("never treat them as blanket mandates");
+        expect(prompt).toContain("only when touching X");
       }
     }
     expect(vibeWorkerStartPrompt(invoiceItem)).toContain(
@@ -751,7 +739,7 @@ describe("change-scoped verification policy", () => {
     const prompt = vibeAdvisorStartPrompt(sampleItem);
     expect(prompt).toContain("The smallest sufficient tests and visual/runtime checks");
     expect(prompt).toContain("never unrelated suites or setup");
-    expect(prompt).toContain(scopeMark);
+    expect(prompt).toContain("Scope verification to");
     expect(prompt).toContain(PREEXISTING_FAILURE_POLICY);
   });
 
@@ -791,7 +779,7 @@ describe("change-scoped verification policy", () => {
     );
     expect(prompt).toContain("Custom deploy instructions:");
     expect(prompt).toContain("Upload the installer to the staging bucket.");
-    expect(prompt).toContain(scopeMark);
+    expect(prompt).toContain("Scope verification to");
   });
 
   it("reviewer and release prompts surface owner steering so explicit waivers survive the handoff", () => {
@@ -1016,12 +1004,12 @@ describe("scratch files and owner questions", () => {
 
   it("lets Builders write scratch without asking and says what hand-in commits", () => {
     expect(VIBE_BUILDER_SCRATCH_RULE).toContain(`\`${VIBE_SCRATCH_DIR}<task>/\``);
-    expect(VIBE_BUILDER_SCRATCH_RULE).toContain("OS temp dir");
-    expect(VIBE_BUILDER_SCRATCH_RULE).toContain(`Vibe never commits \`${VIBE_SCRATCH_DIR}\``);
+    expect(VIBE_BUILDER_SCRATCH_RULE).toContain("OS temp folder");
+    expect(VIBE_BUILDER_SCRATCH_RULE).toContain(`Vibe ignores \`${VIBE_SCRATCH_DIR}\``);
     for (const prompt of builderPrompts) {
       expect(prompt).toContain(VIBE_BUILDER_SCRATCH_RULE);
       expect(prompt).toContain(VIBE_ASK_ONLY_WHEN_BLOCKED);
-      expect(prompt).toContain("When you must ask, use your question tool");
+      expect(prompt).toContain("When asking, use your question tool");
       expect(prompt).not.toContain("grant access");
     }
     expect(vibeWorkerStartPrompt(sampleItem)).toContain(
@@ -1032,21 +1020,21 @@ describe("scratch files and owner questions", () => {
       vibeWorkerResumePrompt({ item: sampleItem, note: null, openFindings: [] }),
     ]) {
       expect(prompt).toContain(
-        "commits in your assigned worktree on your branch; only scratch may also go to a folder you create in the OS temp dir.",
+        "Keep all edits, generated output, and commits in your worktree/branch (scratch may also go to an OS temp dir).",
       );
     }
   });
 
   it("asks only when truly blocked, never for scratch or the project's own checks", () => {
     expect(VIBE_ASK_ONLY_WHEN_BLOCKED).toContain("sensible defaults for minor choices");
-    expect(VIBE_ASK_ONLY_WHEN_BLOCKED).toContain("truly blocked");
+    expect(VIBE_ASK_ONLY_WHEN_BLOCKED).toContain("only when blocked on an owner decision");
     expect(VIBE_ASK_ONLY_WHEN_BLOCKED).toContain(
-      "Never ask before using scratch or temp files, or before running the project's own test, lint, typecheck or build commands",
+      "Never ask before using scratch/temp files or running project tests, lint, typecheck, or builds",
     );
     // Consequential actions still go to the owner.
     for (const owner of [
-      "credential",
-      "external send, publish, push or purchase",
+      "credentials/sign-in",
+      "external send/publish/push/purchase",
       "live user data",
     ])
       expect(VIBE_ASK_ONLY_WHEN_BLOCKED).toContain(owner);
@@ -1059,8 +1047,8 @@ describe("scratch files and owner questions", () => {
       expect(prompt).toContain(VIBE_TEMP_SCRATCH_RULE);
       expect(prompt).toContain(VIBE_ASK_ONLY_WHEN_BLOCKED);
     }
-    expect(VIBE_TEMP_SCRATCH_RULE).toContain("Read-only commands are fine");
-    expect(VIBE_TEMP_SCRATCH_RULE).toContain("OS temp dir");
+    expect(VIBE_TEMP_SCRATCH_RULE).toContain("Read-only commands and OS temp scratch files");
+    expect(VIBE_TEMP_SCRATCH_RULE).toContain("delete your temp folder before finishing");
   });
 
   it("gives reviewers without a review worktree OS temp scratch only", () => {
@@ -1097,10 +1085,10 @@ describe("scratch files and owner questions", () => {
       true,
     );
     expect(input).toContain(
-      "Keep edits, commands and outputs in your assigned worktree or a folder you create in the OS temp dir.",
+      "Keep edits, commands, and outputs in your worktree or an OS temp dir.",
     );
     expect(input).not.toContain("outputs in your assigned worktree. ");
     expect(input).toContain("Never access peer worktrees");
-    expect(input).toContain("This preference grants no access");
+    expect(input).toContain("this preference grants no access");
   });
 });

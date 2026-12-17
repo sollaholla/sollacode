@@ -73,6 +73,7 @@ export function makeOpenCodeSessionStartup(
               serverUrl,
               ...(options?.environment ? { environment: options.environment } : {}),
               sollaThreadId: input.threadId,
+              ...(input.scratchDir ? { sollaScratchDir: input.scratchDir } : {}),
             });
             const client = openCodeRuntime.createOpenCodeSdkClient({
               baseUrl: server.url,

@@ -15,6 +15,8 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import { resolveManagedScratchRoot } from "./vibe/vibeScratch.ts";
+
 export const DEFAULT_PORT = 3773;
 
 export const RuntimeMode = Schema.Literals(["web", "desktop"]);
@@ -33,6 +35,8 @@ export interface ServerDerivedPaths {
   readonly settingsPath: string;
   readonly providerStatusCacheDir: string;
   readonly worktreesDir: string;
+  /** Managed private (0700) per-worktree / per-job scratch root outside both repos and `stateDir` (`userdata`). */
+  readonly scratchRootDir: string;
   readonly attachmentsDir: string;
   /** Immutable, revisioned files published by thread agents for remote viewing. */
   readonly artifactsDir: string;
@@ -131,6 +135,7 @@ export const deriveServerPaths = Effect.fn(function* (
   const logsDir = join(stateDir, "logs");
   const providerLogsDir = join(logsDir, "provider");
   const providerStatusCacheDir = join(baseDir, "caches");
+  const scratchRootDir = resolveManagedScratchRoot({ baseDir, stateDir });
   return {
     stateDir,
     dbPath,
@@ -138,6 +143,7 @@ export const deriveServerPaths = Effect.fn(function* (
     settingsPath: join(stateDir, "settings.json"),
     providerStatusCacheDir,
     worktreesDir: join(baseDir, "worktrees"),
+    scratchRootDir,
     attachmentsDir,
     artifactsDir,
     logsDir,
@@ -201,6 +207,7 @@ export const ensureServerDirectories = Effect.fn(function* (
       fs.makeDirectory(derivedPaths.attachmentsDir, { recursive: true }),
       fs.makeDirectory(derivedPaths.artifactsDir, { recursive: true }),
       fs.makeDirectory(derivedPaths.worktreesDir, { recursive: true }),
+      fs.makeDirectory(derivedPaths.scratchRootDir, { recursive: true, mode: 0o700 }),
       fs.makeDirectory(path.dirname(derivedPaths.keybindingsConfigPath), { recursive: true }),
       fs.makeDirectory(path.dirname(derivedPaths.settingsPath), { recursive: true }),
       fs.makeDirectory(derivedPaths.providerStatusCacheDir, { recursive: true }),

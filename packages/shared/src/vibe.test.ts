@@ -13,6 +13,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  deriveVibeItemTags,
   vibeCheckLabel,
   buildLatestActiveDeployByScope,
   buildLatestDeployedByScope,
@@ -50,6 +51,7 @@ import {
   normalizeVibeHumanTags,
   normalizeVibePathForCompare,
   normalizeVibeReleaseBranch,
+  resolveUsableVibeAllowedTags,
   resolveVibeAllowedTags,
   resolveVibeItemWorkflowChats,
   resolveVibePendingManualDeploy,
@@ -1143,6 +1145,76 @@ describe("vibe curated tags", () => {
     expect(isVibeTagAllowed("rendering", ["rendering", "shaders"])).toBe(true);
     expect(vibeItemHasLegacyTags(["ui", "mobile"], null)).toBe(false);
     expect(vibeItemHasLegacyTags(["ui", "collision"], null)).toBe(true);
+  });
+
+  it("distinguishes explicit empty allowedTags from unset defaults in resolveUsableVibeAllowedTags", () => {
+    expect(resolveUsableVibeAllowedTags(null)).toEqual(VIBE_DEFAULT_TAGS);
+    expect(resolveUsableVibeAllowedTags(undefined)).toEqual(VIBE_DEFAULT_TAGS);
+    expect(resolveUsableVibeAllowedTags([])).toEqual([]);
+    expect(resolveUsableVibeAllowedTags(["  ", "perf", "high"])).toEqual([]);
+    expect(resolveUsableVibeAllowedTags([" Rendering ", "perf", "SHADERS"])).toEqual([
+      "rendering",
+      "shaders",
+    ]);
+  });
+
+  it("derives appropriate tags from default and custom allowed sets without inventing tags", () => {
+    // Default board vocabulary: UI/mobile bug
+    const uiTags = deriveVibeItemTags({
+      title: "Fix mobile modal focus trap in dark theme",
+      description: "Keyboard accessibility fails on narrow screen viewports.",
+      itemType: "bug",
+      allowedTags: null,
+    });
+    expect(uiTags.length).toBeGreaterThanOrEqual(1);
+    expect(uiTags.length).toBeLessThanOrEqual(3);
+    expect(uiTags).toContain("ui");
+    expect(uiTags).toContain("mobile");
+
+    // Default board vocabulary: deploy-recovery auth blocker
+    const authBlocker = deriveVibeItemTags({
+      title: "Deploy failed for release v1.2.3: OAuth login token expired",
+      description: "Authentication credential expired during deploy.",
+      kind: "deploy-recovery",
+      failureCategory: "authentication",
+      allowedTags: null,
+    });
+    expect(authBlocker).toContain("auth");
+    expect(authBlocker).toContain("infra");
+
+    // Custom board vocabulary only selects from custom tags, never inventing defaults
+    const custom = deriveVibeItemTags({
+      title: "Fix specular shader seam in terrain rendering",
+      description: "Normal map seams appear on sloped chunks.",
+      allowedTags: ["rendering", "shaders", "audio"],
+    });
+    expect(custom).toEqual(["rendering", "shaders"]);
+
+    // Custom vocabulary with no direct keyword hit still derives a valid tag from the allowed list
+    const customFallback = deriveVibeItemTags({
+      title: "Adjust default retry backoff",
+      description: "Tune backoff curve.",
+      allowedTags: ["gameplay", "audio"],
+    });
+    expect(customFallback).toEqual(["gameplay"]);
+
+    // Board with no usable tags returns [] gracefully without inventing tags
+    expect(
+      deriveVibeItemTags({
+        title: "Urgent deploy blocker",
+        description: "Production deploy failed.",
+        kind: "deploy-recovery",
+        failureCategory: "code",
+        allowedTags: [],
+      }),
+    ).toEqual([]);
+    expect(
+      deriveVibeItemTags({
+        title: "Urgent fix",
+        description: "All configured tags are invalid reserved names.",
+        allowedTags: ["perf", "high"],
+      }),
+    ).toEqual([]);
   });
 });
 

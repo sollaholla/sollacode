@@ -145,6 +145,7 @@ export const RUNNER_ENV = new Set([
   "TMPDIR",
   "TEMP",
   "TMP",
+  "SOLLA_SCRATCH_DIR",
   "CODEX_HOME",
   "LOCALAPPDATA",
 ]);

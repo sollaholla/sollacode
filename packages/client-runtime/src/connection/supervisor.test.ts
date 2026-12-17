@@ -1018,4 +1018,96 @@ describe("EnvironmentSupervisor", () => {
       yield* awaitState(supervisor.state, (state) => state.phase === "connected");
     }).pipe(Effect.provide(TestClock.layer())),
   );
+
+  it.effect(
+    "explicit retryNow dials past a stale offline network hint and promotes network to online once the live session connects",
+    () =>
+      Effect.gen(function* () {
+        // Simulate an iOS standalone PWA where `navigator.onLine` stays stale
+        // `false` even after real network connectivity returned.
+        const harness = yield* makeHarness({ networkStatus: "offline" });
+        const supervisor = yield* EnvironmentSupervisor.make(TARGET_ENTRY, {
+          initiallyDesired: true,
+        }).pipe(Effect.provide(harness.dependencies));
+
+        yield* awaitState(supervisor.state, (state) => state.phase === "offline");
+        expect(yield* Ref.get(harness.prepareCount)).toBe(0);
+
+        yield* supervisor.retryNow;
+        const ready = yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+        expect(ready).toMatchObject({
+          desired: true,
+          network: "online",
+          phase: "connected",
+          generation: 1,
+          lastFailure: null,
+        });
+        expect(yield* Ref.get(harness.sessionCount)).toBe(1);
+      }),
+  );
+
+  it.effect(
+    "explicit retryNow while truly unreachable stays offline without duplicating connections",
+    () =>
+      Effect.gen(function* () {
+        const dialAttempted = yield* Deferred.make<void>();
+        const harness = yield* makeHarness({
+          networkStatus: "offline",
+          prepare: () =>
+            Deferred.succeed(dialAttempted, undefined).pipe(
+              Effect.andThen(Effect.fail(transient("Still offline."))),
+            ),
+        });
+        const supervisor = yield* EnvironmentSupervisor.make(TARGET_ENTRY, {
+          initiallyDesired: true,
+        }).pipe(Effect.provide(harness.dependencies));
+
+        yield* awaitState(supervisor.state, (state) => state.phase === "offline");
+        yield* supervisor.retryNow;
+        yield* Deferred.await(dialAttempted);
+        yield* eventuallyState(
+          supervisor.state,
+          (state) => state.phase === "offline" && state.attempt === 0,
+        );
+        expect(yield* Ref.get(harness.prepareCount)).toBe(1);
+        expect(yield* Ref.get(harness.sessionCount)).toBe(0);
+      }),
+  );
+
+  it.effect(
+    "fences late reportProgress callbacks so an older attempt cannot overwrite a connected session",
+    () =>
+      Effect.gen(function* () {
+        let leakedReportProgress:
+          | ((progress: ConnectionDriver.ConnectionDriverProgress) => Effect.Effect<void>)
+          | null = null;
+        const harness = yield* makeHarness();
+        const customDriver = Layer.effect(
+          ConnectionDriver.ConnectionDriver,
+          Effect.gen(function* () {
+            const inner = yield* ConnectionDriver.ConnectionDriver;
+            return ConnectionDriver.ConnectionDriver.of({
+              connect: (entry, reportProgress) => {
+                if (leakedReportProgress === null) {
+                  leakedReportProgress = reportProgress;
+                }
+                return inner.connect(entry, reportProgress);
+              },
+            });
+          }),
+        ).pipe(Layer.provide(harness.dependencies));
+        const supervisor = yield* EnvironmentSupervisor.make(TARGET_ENTRY, {
+          initiallyDesired: true,
+        }).pipe(Effect.provide(Layer.merge(harness.dependencies, customDriver)));
+
+        yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+        expect(leakedReportProgress).not.toBeNull();
+
+        // Emit a stale progress update after the session is already live.
+        yield* leakedReportProgress!({ stage: "opening", prepared: PREPARED_CONNECTION });
+        const afterLateProgress = yield* SubscriptionRef.get(supervisor.state);
+        expect(afterLateProgress.phase).toBe("connected");
+        expect(afterLateProgress.stage).toBeNull();
+      }),
+  );
 });

@@ -226,7 +226,7 @@ describe("McpToolCatalog", () => {
     expect(paramDescription).not.toMatch(/restarts?\s+Solla/i);
     expect(toolDescription).toContain("preInstallDrainMinutes");
     expect(toolDescription).not.toMatch(/restarts?\s+Solla/i);
-    expect(SOLLA_MCP_SERVER_INSTRUCTIONS).toContain("preInstallDrainMinutes");
+    expect(SOLLA_MCP_SERVER_INSTRUCTIONS).toContain("vibe_board");
     expect(SOLLA_MCP_SERVER_INSTRUCTIONS).not.toMatch(/restarts?\s+Solla/i);
   });
 });
