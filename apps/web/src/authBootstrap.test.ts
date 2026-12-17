@@ -490,6 +490,30 @@ describe("resolveInitialServerAuthGateState", () => {
     expect(testApi.calls.session).toBe(1);
   });
 
+  it("supersedes a hung pre-sleep bootstrap attempt when resetInFlightServerAuthBootstrap is called", async () => {
+    let call = 0;
+    const testApi = await installAuthApi({
+      session: () => {
+        call += 1;
+        if (call === 1) {
+          return Effect.never;
+        }
+        return authenticatedSession(LOOPBACK_AUTH);
+      },
+    });
+    const { resetInFlightServerAuthBootstrap, resolveInitialServerAuthGateState } =
+      await import("./environments/primary");
+
+    const stalledAttempt = resolveInitialServerAuthGateState();
+    // Simulate installed PWA waking and pressing Try again while the pre-sleep request is still hung.
+    resetInFlightServerAuthBootstrap();
+    const freshAttempt = resolveInitialServerAuthGateState();
+
+    await expect(freshAttempt).resolves.toEqual({ status: "authenticated" });
+    expect(testApi.calls.session).toBeGreaterThanOrEqual(2);
+    void stalledAttempt;
+  });
+
   it("creates a pairing credential from the authenticated auth endpoint", async () => {
     const testApi = await installAuthApi({
       pairingCredential: (payload) =>
