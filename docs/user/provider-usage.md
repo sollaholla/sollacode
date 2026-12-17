@@ -177,7 +177,7 @@ a provider usage bar.
 
 ## Simultaneous turns
 
-[Shared Backend](./shared-backend-mode.md) controls how many chats can run at once per provider instance. The limit is independent of your account quota.
+[Shared Backend](./shared-backend-mode.md) routes chats for each provider through one conversation on its selected account. Your account quota still applies.
 
 ## Agents can read usage and move chats
 

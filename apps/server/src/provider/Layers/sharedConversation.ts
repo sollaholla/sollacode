@@ -30,6 +30,7 @@ import {
 } from "../Errors.ts";
 import type { ProviderAdapterShape } from "../Services/ProviderAdapter.ts";
 import {
+  completionHint,
   encodeSharedMessage,
   isSharedCursor,
   isSharedHost,
@@ -58,7 +59,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const events = yield* Queue.unbounded<ProviderRuntimeEvent>();
   const reports = new Map<
     ThreadId,
-    { last: number; hints: number; state?: "working" | "waiting" | "checking" }
+    { last: number; hints: number; lastUpdate?: string; state?: "working" | "waiting" | "checking" }
   >();
   let wake = Deferred.makeUnsafe<void>();
   const reader = sharedReplyReader();
@@ -233,7 +234,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             type: "statusCheck",
             pending: silent,
             message:
-              "These requests have gone quiet. Report working, waiting or final for each using its JSON IDs. Verify completed steps, do not repeat them, then continue unfinished work.",
+              "Report working or waiting for unfinished requests using their JSON IDs. " +
+              completionHint,
           }),
         })
         .pipe(Effect.isSuccess);
@@ -287,6 +289,13 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       const threadId = frame.chatId;
       const turnId = pending.get(threadId);
       if (!turnId || frame.requestId !== turnId) continue;
+      // Repeated progress must not hide a missing final or keep extending the silence timer.
+      // A follow-up replaces this report, and a final with the same text always gets through.
+      const info = reports.get(threadId);
+      if (info && frame.type === "update" && frame.text) {
+        if (info.lastUpdate === frame.text) continue;
+        info.lastUpdate = frame.text;
+      }
       if (frame.type !== "final")
         yield* report(threadId, turnId, frame.type === "waiting" ? "waiting" : "working");
       if (!frame.text) continue;

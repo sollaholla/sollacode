@@ -1,3 +1,4 @@
+import { VibeSharedProvider } from "./VibeSharedProvider";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
@@ -2322,7 +2323,9 @@ export function VibeReleaseDialog({
                       <div className="flex flex-col gap-1.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                            Deploy Agent model
+                            {environmentSettings?.chatMode === "shared-backend"
+                              ? "Deploy Agent provider"
+                              : "Deploy Agent model"}
                           </span>
                           {explicitDeployModelSelection ? (
                             <button
@@ -2337,83 +2340,97 @@ export function VibeReleaseDialog({
                         </div>
                         {effectiveDeploySelection && instanceEntries && envProviders ? (
                           <div className="flex min-w-0 items-center gap-1.5">
-                            <ProviderModelPicker
-                              environmentId={environmentId}
-                              activeInstanceId={effectiveDeploySelection.instanceId}
-                              model={effectiveDeploySelection.model}
-                              lockedProvider={null}
-                              instanceEntries={instanceEntries}
-                              modelOptionsByInstance={deployModelOptionsByInstance}
-                              triggerVariant="outline"
-                              triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
-                              triggerAriaLabel="Deploy Agent model"
-                              onSwitchProviderAccount={onSwitchDeployProviderAccount}
-                              onInstanceModelChange={(
-                                instanceId: ProviderInstanceId,
-                                model: string,
-                              ) => {
-                                const nextSelection = selectAppModelWithHighEffort(
-                                  effectiveDeploySelection,
-                                  createModelSelection(instanceId, model),
-                                  envProviders,
-                                );
-                                void handleSaveDeployModel(nextSelection);
-                              }}
-                            />
-                            <TraitsPicker
-                              provider={
-                                activeDeployEntry?.driverKind ?? ProviderDriverKind.make("codex")
-                              }
-                              models={activeDeployEntry?.models ?? []}
-                              model={effectiveDeploySelection.model}
-                              prompt=""
-                              onPromptChange={() => {}}
-                              modelOptions={effectiveDeploySelection.options}
-                              allowPromptInjectedEffort={false}
-                              triggerVariant="outline"
-                              triggerClassName="h-9 shrink-0 bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
-                              onModelOptionsChange={(nextOptions) => {
-                                void handleSaveDeployModel(
-                                  createModelSelection(
-                                    effectiveDeploySelection.instanceId,
-                                    effectiveDeploySelection.model,
-                                    nextOptions,
-                                  ),
-                                );
-                              }}
-                            />
-                            {onSwitchDeployProviderAccount ? (
-                              <ProviderAccountSwitcher
+                            {environmentSettings?.chatMode === "shared-backend" ? (
+                              <VibeSharedProvider
+                                settings={environmentSettings}
                                 providers={envProviders}
-                                activeInstanceId={effectiveDeploySelection.instanceId}
-                                activeSwitch={activeAccountSwitch ?? null}
-                                activeModel={effectiveDeploySelection.model}
-                                environmentId={environmentId}
-                                side="bottom"
-                                triggerLabel="Deploy Agent provider account"
-                                onSwitchUser={onSwitchDeployProviderAccount}
-                                onUseAccount={(instanceId, model) => {
-                                  const nextSelection = selectAppModelWithHighEffort(
-                                    effectiveDeploySelection,
-                                    createModelSelection(instanceId, model),
-                                    envProviders,
-                                  );
-                                  void handleSaveDeployModel(nextSelection);
-                                }}
-                                {...(onSignInAccount ? { onSignInAccount } : {})}
-                                {...(onAddDeployAccount
-                                  ? {
-                                      addingAccount: addingAccount === true,
-                                      onAddAccount: () =>
-                                        onAddDeployAccount(effectiveDeploySelection.model),
-                                    }
-                                  : {})}
-                                selectionContext={`Choose an account for Deploy on ${environmentLabel ? notificationDisplayText(environmentLabel) : "this environment"}. Your selection is saved for this project.`}
-                                {...(onRemoveAccount ? { onRemoveAccount } : {})}
-                                {...(onManageAccounts ? { onManageAccounts } : {})}
-                                {...(onShowAccountSwitch ? { onShowAccountSwitch } : {})}
+                                assigned={effectiveDeploySelection}
+                                label="Deploy Agent"
+                                disabled={busy}
+                                onSelect={(next) => void handleSaveDeployModel(next)}
                               />
-                            ) : null}
+                            ) : (
+                              <>
+                                <ProviderModelPicker
+                                  environmentId={environmentId}
+                                  activeInstanceId={effectiveDeploySelection.instanceId}
+                                  model={effectiveDeploySelection.model}
+                                  lockedProvider={null}
+                                  instanceEntries={instanceEntries}
+                                  modelOptionsByInstance={deployModelOptionsByInstance}
+                                  triggerVariant="outline"
+                                  triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
+                                  triggerAriaLabel="Deploy Agent model"
+                                  onSwitchProviderAccount={onSwitchDeployProviderAccount}
+                                  onInstanceModelChange={(
+                                    instanceId: ProviderInstanceId,
+                                    model: string,
+                                  ) => {
+                                    const nextSelection = selectAppModelWithHighEffort(
+                                      effectiveDeploySelection,
+                                      createModelSelection(instanceId, model),
+                                      envProviders,
+                                    );
+                                    void handleSaveDeployModel(nextSelection);
+                                  }}
+                                />
+                                <TraitsPicker
+                                  provider={
+                                    activeDeployEntry?.driverKind ??
+                                    ProviderDriverKind.make("codex")
+                                  }
+                                  models={activeDeployEntry?.models ?? []}
+                                  model={effectiveDeploySelection.model}
+                                  prompt=""
+                                  onPromptChange={() => {}}
+                                  modelOptions={effectiveDeploySelection.options}
+                                  allowPromptInjectedEffort={false}
+                                  triggerVariant="outline"
+                                  triggerClassName="h-9 shrink-0 bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
+                                  onModelOptionsChange={(nextOptions) => {
+                                    void handleSaveDeployModel(
+                                      createModelSelection(
+                                        effectiveDeploySelection.instanceId,
+                                        effectiveDeploySelection.model,
+                                        nextOptions,
+                                      ),
+                                    );
+                                  }}
+                                />
+                                {onSwitchDeployProviderAccount ? (
+                                  <ProviderAccountSwitcher
+                                    providers={envProviders}
+                                    activeInstanceId={effectiveDeploySelection.instanceId}
+                                    activeSwitch={activeAccountSwitch ?? null}
+                                    activeModel={effectiveDeploySelection.model}
+                                    environmentId={environmentId}
+                                    side="bottom"
+                                    triggerLabel="Deploy Agent provider account"
+                                    onSwitchUser={onSwitchDeployProviderAccount}
+                                    onUseAccount={(instanceId, model) => {
+                                      const nextSelection = selectAppModelWithHighEffort(
+                                        effectiveDeploySelection,
+                                        createModelSelection(instanceId, model),
+                                        envProviders,
+                                      );
+                                      void handleSaveDeployModel(nextSelection);
+                                    }}
+                                    {...(onSignInAccount ? { onSignInAccount } : {})}
+                                    {...(onAddDeployAccount
+                                      ? {
+                                          addingAccount: addingAccount === true,
+                                          onAddAccount: () =>
+                                            onAddDeployAccount(effectiveDeploySelection.model),
+                                        }
+                                      : {})}
+                                    selectionContext={`Choose an account for Deploy on ${environmentLabel ? notificationDisplayText(environmentLabel) : "this environment"}. Your selection is saved for this project.`}
+                                    {...(onRemoveAccount ? { onRemoveAccount } : {})}
+                                    {...(onManageAccounts ? { onManageAccounts } : {})}
+                                    {...(onShowAccountSwitch ? { onShowAccountSwitch } : {})}
+                                  />
+                                ) : null}{" "}
+                              </>
+                            )}
                           </div>
                         ) : (
                           <div className="flex h-9 items-center rounded-lg border border-border/60 bg-background/60 px-2.5 text-xs text-muted-foreground sm:h-8">
@@ -3144,83 +3161,97 @@ export function VibeReleaseDialog({
                           instanceEntries &&
                           envProviders ? (
                             <div className="flex min-w-0 items-center gap-1.5">
-                              <ProviderModelPicker
-                                environmentId={environmentId}
-                                activeInstanceId={effectiveReleaseSelection.instanceId}
-                                model={effectiveReleaseSelection.model}
-                                lockedProvider={null}
-                                instanceEntries={instanceEntries}
-                                modelOptionsByInstance={releaseModelOptionsByInstance}
-                                triggerVariant="outline"
-                                triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
-                                triggerAriaLabel="Release Agent model"
-                                onSwitchProviderAccount={onSwitchReleaseProviderAccount}
-                                onInstanceModelChange={(
-                                  instanceId: ProviderInstanceId,
-                                  model: string,
-                                ) => {
-                                  const nextSelection = selectAppModelWithHighEffort(
-                                    effectiveReleaseSelection,
-                                    createModelSelection(instanceId, model),
-                                    envProviders,
-                                  );
-                                  void handleSaveReleaseModel(nextSelection);
-                                }}
-                              />
-                              <TraitsPicker
-                                provider={
-                                  activeReleaseEntry?.driverKind ?? ProviderDriverKind.make("codex")
-                                }
-                                models={activeReleaseEntry?.models ?? []}
-                                model={effectiveReleaseSelection.model}
-                                prompt=""
-                                onPromptChange={() => {}}
-                                modelOptions={effectiveReleaseSelection.options}
-                                allowPromptInjectedEffort={false}
-                                triggerVariant="outline"
-                                triggerClassName="h-9 shrink-0 bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
-                                onModelOptionsChange={(nextOptions) => {
-                                  void handleSaveReleaseModel(
-                                    createModelSelection(
-                                      effectiveReleaseSelection.instanceId,
-                                      effectiveReleaseSelection.model,
-                                      nextOptions,
-                                    ),
-                                  );
-                                }}
-                              />
-                              {onSwitchReleaseProviderAccount ? (
-                                <ProviderAccountSwitcher
+                              {environmentSettings?.chatMode === "shared-backend" ? (
+                                <VibeSharedProvider
+                                  settings={environmentSettings}
                                   providers={envProviders}
-                                  activeInstanceId={effectiveReleaseSelection.instanceId}
-                                  activeSwitch={activeAccountSwitch ?? null}
-                                  activeModel={effectiveReleaseSelection.model}
-                                  environmentId={environmentId}
-                                  side="bottom"
-                                  triggerLabel="Release Agent provider account"
-                                  onSwitchUser={onSwitchReleaseProviderAccount}
-                                  onUseAccount={(instanceId, model) => {
-                                    const nextSelection = selectAppModelWithHighEffort(
-                                      effectiveReleaseSelection,
-                                      createModelSelection(instanceId, model),
-                                      envProviders,
-                                    );
-                                    void handleSaveReleaseModel(nextSelection);
-                                  }}
-                                  {...(onSignInAccount ? { onSignInAccount } : {})}
-                                  {...(onAddReleaseAccount
-                                    ? {
-                                        addingAccount: addingAccount === true,
-                                        onAddAccount: () =>
-                                          onAddReleaseAccount(effectiveReleaseSelection.model),
-                                      }
-                                    : {})}
-                                  selectionContext={`Choose an account for Release on ${environmentLabel ? notificationDisplayText(environmentLabel) : "this environment"}. Your selection is saved for this project.`}
-                                  {...(onRemoveAccount ? { onRemoveAccount } : {})}
-                                  {...(onManageAccounts ? { onManageAccounts } : {})}
-                                  {...(onShowAccountSwitch ? { onShowAccountSwitch } : {})}
+                                  assigned={effectiveReleaseSelection}
+                                  label="Release Agent"
+                                  disabled={busy}
+                                  onSelect={(next) => void handleSaveReleaseModel(next)}
                                 />
-                              ) : null}
+                              ) : (
+                                <>
+                                  <ProviderModelPicker
+                                    environmentId={environmentId}
+                                    activeInstanceId={effectiveReleaseSelection.instanceId}
+                                    model={effectiveReleaseSelection.model}
+                                    lockedProvider={null}
+                                    instanceEntries={instanceEntries}
+                                    modelOptionsByInstance={releaseModelOptionsByInstance}
+                                    triggerVariant="outline"
+                                    triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
+                                    triggerAriaLabel="Release Agent model"
+                                    onSwitchProviderAccount={onSwitchReleaseProviderAccount}
+                                    onInstanceModelChange={(
+                                      instanceId: ProviderInstanceId,
+                                      model: string,
+                                    ) => {
+                                      const nextSelection = selectAppModelWithHighEffort(
+                                        effectiveReleaseSelection,
+                                        createModelSelection(instanceId, model),
+                                        envProviders,
+                                      );
+                                      void handleSaveReleaseModel(nextSelection);
+                                    }}
+                                  />
+                                  <TraitsPicker
+                                    provider={
+                                      activeReleaseEntry?.driverKind ??
+                                      ProviderDriverKind.make("codex")
+                                    }
+                                    models={activeReleaseEntry?.models ?? []}
+                                    model={effectiveReleaseSelection.model}
+                                    prompt=""
+                                    onPromptChange={() => {}}
+                                    modelOptions={effectiveReleaseSelection.options}
+                                    allowPromptInjectedEffort={false}
+                                    triggerVariant="outline"
+                                    triggerClassName="h-9 shrink-0 bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
+                                    onModelOptionsChange={(nextOptions) => {
+                                      void handleSaveReleaseModel(
+                                        createModelSelection(
+                                          effectiveReleaseSelection.instanceId,
+                                          effectiveReleaseSelection.model,
+                                          nextOptions,
+                                        ),
+                                      );
+                                    }}
+                                  />
+                                  {onSwitchReleaseProviderAccount ? (
+                                    <ProviderAccountSwitcher
+                                      providers={envProviders}
+                                      activeInstanceId={effectiveReleaseSelection.instanceId}
+                                      activeSwitch={activeAccountSwitch ?? null}
+                                      activeModel={effectiveReleaseSelection.model}
+                                      environmentId={environmentId}
+                                      side="bottom"
+                                      triggerLabel="Release Agent provider account"
+                                      onSwitchUser={onSwitchReleaseProviderAccount}
+                                      onUseAccount={(instanceId, model) => {
+                                        const nextSelection = selectAppModelWithHighEffort(
+                                          effectiveReleaseSelection,
+                                          createModelSelection(instanceId, model),
+                                          envProviders,
+                                        );
+                                        void handleSaveReleaseModel(nextSelection);
+                                      }}
+                                      {...(onSignInAccount ? { onSignInAccount } : {})}
+                                      {...(onAddReleaseAccount
+                                        ? {
+                                            addingAccount: addingAccount === true,
+                                            onAddAccount: () =>
+                                              onAddReleaseAccount(effectiveReleaseSelection.model),
+                                          }
+                                        : {})}
+                                      selectionContext={`Choose an account for Release on ${environmentLabel ? notificationDisplayText(environmentLabel) : "this environment"}. Your selection is saved for this project.`}
+                                      {...(onRemoveAccount ? { onRemoveAccount } : {})}
+                                      {...(onManageAccounts ? { onManageAccounts } : {})}
+                                      {...(onShowAccountSwitch ? { onShowAccountSwitch } : {})}
+                                    />
+                                  ) : null}{" "}
+                                </>
+                              )}
                             </div>
                           ) : (
                             <div className="flex h-9 items-center rounded-lg border border-border/60 bg-background/60 px-2.5 text-xs text-muted-foreground sm:h-8">

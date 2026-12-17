@@ -1,3 +1,4 @@
+import { VibeSharedProvider, vibeSharedRoute } from "./VibeSharedProvider";
 import {
   ProviderDriverKind,
   type EnvironmentId,
@@ -300,52 +301,66 @@ function VibeTicketRoleRow({
       </div>
 
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <ProviderModelPicker
-          environmentId={config.environmentId}
-          activeInstanceId={pickerSelection.instanceId}
-          model={pickerSelection.model}
-          lockedProvider={null}
-          instanceEntries={config.instanceEntries}
-          modelOptionsByInstance={modelOptionsByInstance}
-          {...(isAdvisorOff ? { placeholderLabel: "Off (board default)" } : {})}
-          disabled={disabled}
-          triggerVariant="outline"
-          triggerClassName="h-7 sm:h-7 min-w-0 flex-[1_1_9rem] max-w-none bg-background/85 text-xs sm:text-xs text-foreground/90 hover:text-foreground"
-          triggerAriaLabel={`${roleLabel} model for ${itemTitle}`}
-          onSwitchProviderAccount={config.onSwitchProviderAccount}
-          onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
-            const nextSelection = selectAppModelWithHighEffort(
-              pickerSelection,
-              createModelSelection(instanceId, model),
-              config.envProviders,
-            );
-            onSelectModel(state.role, nextSelection);
-          }}
-        />
-        {!isAdvisorOff && state.effective !== null ? (
-          <TraitsPicker
-            provider={activeDriverKind}
-            models={activeEntry?.models ?? []}
-            model={state.effective.model}
-            prompt=""
-            onPromptChange={() => {}}
-            modelOptions={state.effective.options}
-            allowPromptInjectedEffort={false}
-            triggerVariant="outline"
-            triggerClassName="h-7 sm:h-7 max-w-full shrink-0 bg-background/85 text-xs sm:text-xs text-foreground/90 hover:text-foreground"
-            onModelOptionsChange={(nextOptions) => {
-              if (!state.effective) return;
-              onSelectModel(
-                state.role,
-                createModelSelection(
-                  state.effective.instanceId,
-                  state.effective.model,
-                  nextOptions,
-                ),
-              );
-            }}
+        {config.environmentSettings.chatMode === "shared-backend" ? (
+          <VibeSharedProvider
+            settings={config.environmentSettings}
+            providers={config.envProviders}
+            assigned={pickerSelection}
+            label={roleLabel}
+            off={isAdvisorOff}
+            disabled={disabled}
+            onSelect={(next) => onSelectModel(state.role, next)}
           />
-        ) : null}
+        ) : (
+          <>
+            <ProviderModelPicker
+              environmentId={config.environmentId}
+              activeInstanceId={pickerSelection.instanceId}
+              model={pickerSelection.model}
+              lockedProvider={null}
+              instanceEntries={config.instanceEntries}
+              modelOptionsByInstance={modelOptionsByInstance}
+              {...(isAdvisorOff ? { placeholderLabel: "Off (board default)" } : {})}
+              disabled={disabled}
+              triggerVariant="outline"
+              triggerClassName="h-7 sm:h-7 min-w-0 flex-[1_1_9rem] max-w-none bg-background/85 text-xs sm:text-xs text-foreground/90 hover:text-foreground"
+              triggerAriaLabel={`${roleLabel} model for ${itemTitle}`}
+              onSwitchProviderAccount={config.onSwitchProviderAccount}
+              onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
+                const nextSelection = selectAppModelWithHighEffort(
+                  pickerSelection,
+                  createModelSelection(instanceId, model),
+                  config.envProviders,
+                );
+                onSelectModel(state.role, nextSelection);
+              }}
+            />
+            {!isAdvisorOff && state.effective !== null ? (
+              <TraitsPicker
+                provider={activeDriverKind}
+                models={activeEntry?.models ?? []}
+                model={state.effective.model}
+                prompt=""
+                onPromptChange={() => {}}
+                modelOptions={state.effective.options}
+                allowPromptInjectedEffort={false}
+                triggerVariant="outline"
+                triggerClassName="h-7 sm:h-7 max-w-full shrink-0 bg-background/85 text-xs sm:text-xs text-foreground/90 hover:text-foreground"
+                onModelOptionsChange={(nextOptions) => {
+                  if (!state.effective) return;
+                  onSelectModel(
+                    state.role,
+                    createModelSelection(
+                      state.effective.instanceId,
+                      state.effective.model,
+                      nextOptions,
+                    ),
+                  );
+                }}
+              />
+            ) : null}{" "}
+          </>
+        )}
       </div>
     </div>
   );
@@ -447,12 +462,16 @@ export function VibeItemRoleModelChip({
     return counts;
   }, [config.instanceEntries]);
 
+  const sharedMode = config.environmentSettings.chatMode === "shared-backend";
   const summary = useMemo(
     () =>
       summarizeVibeTicketModelChip({
         resolved: committedResolved,
         formatModel: (selection, options) =>
-          formatTicketCompactModel(selection, config.instanceEntries, options),
+          sharedMode
+            ? (vibeSharedRoute(config.environmentSettings, config.envProviders, selection)?.model ??
+              "Unavailable")
+            : formatTicketCompactModel(selection, config.instanceEntries, options),
         shouldShowInstanceForRole: (state) => {
           if (!state.effective) return false;
           if (
@@ -470,7 +489,14 @@ export function VibeItemRoleModelChip({
           return state.isOverridden && (enabledInstancesPerDriver.get(entry.driverKind) ?? 0) > 1;
         },
       }),
-    [committedResolved, config.instanceEntries, enabledInstancesPerDriver],
+    [
+      committedResolved,
+      config.instanceEntries,
+      enabledInstancesPerDriver,
+      sharedMode,
+      config.environmentSettings,
+      config.envProviders,
+    ],
   );
 
   const primaryEntry = useMemo(
@@ -653,7 +679,9 @@ export function VibeItemRoleModelChip({
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
-            <span className="text-xs font-semibold text-foreground">Role models</span>
+            <span className="text-xs font-semibold text-foreground">
+              {sharedMode ? "Role providers" : "Role models"}
+            </span>
             {draftResolved.hasOverrides ? (
               <span className="rounded-full bg-primary/12 px-1.5 py-0.5 text-[10px] font-medium leading-none text-primary">
                 {draftResolved.overrideCount}{" "}
@@ -666,7 +694,9 @@ export function VibeItemRoleModelChip({
             )}
           </div>
           <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-            Override provider, account, model, or effort for this ticket. Select Apply to commit.
+            {sharedMode
+              ? "Choose a provider for each role. Shared Backend settings control its account, model and effort."
+              : "Override provider, account, model, or effort for this ticket. Select Apply to commit."}
           </p>
         </div>
         {draftResolved.hasOverrides ? (
@@ -812,7 +842,9 @@ export function VibeItemRoleModelChip({
             <SheetHeader className="pb-2">
               <SheetTitle className="text-sm">{item.title}</SheetTitle>
               <SheetDescription className="text-xs">
-                Per-ticket Builder, Reviewer, and Advisor overrides.
+                {sharedMode
+                  ? "Shared mode"
+                  : "Per-ticket Builder, Reviewer, and Advisor overrides."}
               </SheetDescription>
             </SheetHeader>
             <SheetPanel className="pb-5">{editorBody}</SheetPanel>

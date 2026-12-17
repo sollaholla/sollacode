@@ -754,6 +754,37 @@ it.effect("preserves sibling requests while shared model handoffs arrive separat
     assert.equal(fake.interruptTurn.mock.calls.length, 0);
   }),
 );
+it.effect("keeps a missing final visible when the same submission update repeats", () =>
+  Effect.gen(function* () {
+    const { fake, adapter, next, a, b, start, send, delta, reply } = yield* sharedFixture();
+    yield* start(a);
+    yield* start(b);
+    const first = yield* send(a);
+    const second = yield* send(b);
+    const update = reply(a, first.turnId, "update", "Recorded");
+    delta(update);
+    assert.equal((yield* next("content.delta")).threadId, a);
+    yield* TestClock.adjust("60 seconds");
+    delta(update + reply(b, second.turnId, "update", "Recorded"));
+    assert.equal((yield* next("content.delta")).threadId, b);
+    yield* TestClock.adjust("30 seconds");
+    const reminder = fake.sendTurn.mock.calls.at(-1)![0].input!;
+    assert.deepEqual(
+      readReminder(reminder).pending.map((row) => row.chatId),
+      [a],
+    );
+    assert.include(reminder, "Never repeat a recorded action");
+    assert.include(reminder, "AGENT_STOP");
+    delta(reply(a, first.turnId, "final", "Recorded"));
+    assert.equal((yield* next("turn.completed")).threadId, a);
+    assert.equal(
+      (yield* adapter.listSessions()).find((s) => s.threadId === b)?.activeTurnId,
+      second.turnId,
+    );
+    delta(reply(b, second.turnId, "final", "Done\nAGENT_STOP"));
+    assert.equal((yield* next("turn.completed")).threadId, b);
+  }),
+);
 it.effect("reminds only silent chats, cancels one request and restores saved access", () =>
   Effect.gen(function* () {
     const { fake, adapter, next, a, b, start, send, delta, reply, standard } =

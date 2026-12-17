@@ -8,6 +8,12 @@ Each provider starts with its main available account, its default model and **Hi
 
 Tap the provider icon in a chat to see the provider, model and account for the next turn. You can switch providers here when the chat allows it. Change shared choices in Settings. For example, changing the Codex model affects all Codex chats and leaves Claude chats alone.
 
+## Vibe roles
+
+In Shared Backend mode, choose a provider on the board, ticket, release or deployment. The model and account shown beside it come from Shared Backend settings. A role assigned to Antigravity still uses Antigravity, even if you also configured Codex. To move that role to Codex, change the provider and apply the change.
+
+Submitting work and closing the chat request are separate steps. If a submission is recorded, the agent should send its final reply without resubmitting. Solla hides repeated identical progress updates for that request. Other chats can keep working.
+
 ## What gets shared
 
 Each provider runs one conversation on the selected account. The agent sees the requests, files and context from all chats using that conversation. Use this mode only for work you trust together. The agent has **Full access** under your operating system account. Its starting directory is the filesystem root. Solla sends the working directory for each request and instructs the agent to work there.

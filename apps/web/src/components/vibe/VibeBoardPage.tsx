@@ -1,3 +1,4 @@
+import { VibeSharedProvider, vibeSharedRoute } from "./VibeSharedProvider";
 import { Radio } from "@base-ui/react/radio";
 import { RadioGroup } from "@base-ui/react/radio-group";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
@@ -912,7 +913,7 @@ function RoleModelCard({
   const activeDriverKind = activeEntry?.driverKind ?? DEFAULT_DRIVER_KIND;
   const showPlaceholder = !isCustom && Boolean(placeholderLabel);
   const providerProblem =
-    !showPlaceholder && activeProvider
+    environmentSettings.chatMode !== "shared-backend" && !showPlaceholder && activeProvider
       ? providerNeedsAccountRepair(activeProvider)
         ? "Sign-in needs repair"
         : activeProvider.auth.status === "unauthenticated"
@@ -1021,59 +1022,31 @@ function RoleModelCard({
       </div>
 
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <ProviderModelPicker
-          environmentId={environmentId}
-          activeInstanceId={effectiveSelection.instanceId}
-          model={effectiveSelection.model}
-          lockedProvider={null}
-          instanceEntries={instanceEntries}
-          modelOptionsByInstance={modelOptionsByInstance}
-          {...(showPlaceholder && placeholderLabel ? { placeholderLabel } : {})}
-          triggerVariant="outline"
-          triggerClassName="h-8 max-md:min-h-9 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
-          triggerAriaLabel={`${role} model`}
-          onSwitchProviderAccount={onSwitchProviderAccount}
-          onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
-            const nextSelection = selectAppModelWithHighEffort(
-              effectiveSelection,
-              createModelSelection(instanceId, model),
-              envProviders,
-            );
-            onChangeDraft(nextSelection);
-          }}
-        />
-        {!showPlaceholder ? (
+        {environmentSettings.chatMode === "shared-backend" ? (
+          <VibeSharedProvider
+            settings={environmentSettings}
+            providers={envProviders}
+            assigned={effectiveSelection}
+            label={role}
+            off={showPlaceholder}
+            disabled={applying}
+            onSelect={onChangeDraft}
+          />
+        ) : (
           <>
-            <TraitsPicker
-              provider={activeDriverKind}
-              models={activeEntry?.models ?? []}
-              model={effectiveSelection.model}
-              prompt=""
-              onPromptChange={() => {}}
-              modelOptions={effectiveSelection.options}
-              allowPromptInjectedEffort={false}
-              triggerVariant="outline"
-              triggerClassName="h-8 max-md:min-h-9 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
-              onModelOptionsChange={(nextOptions) => {
-                onChangeDraft(
-                  createModelSelection(
-                    effectiveSelection.instanceId,
-                    effectiveSelection.model,
-                    nextOptions,
-                  ),
-                );
-              }}
-            />
-            <ProviderAccountSwitcher
-              providers={envProviders}
-              activeInstanceId={effectiveSelection.instanceId}
-              triggerLabel={`${role} provider account`}
-              activeSwitch={activeAccountSwitch}
-              activeModel={effectiveSelection.model}
+            <ProviderModelPicker
               environmentId={environmentId}
-              side="bottom"
-              onSwitchUser={onSwitchProviderAccount}
-              onUseAccount={(instanceId, model) => {
+              activeInstanceId={effectiveSelection.instanceId}
+              model={effectiveSelection.model}
+              lockedProvider={null}
+              instanceEntries={instanceEntries}
+              modelOptionsByInstance={modelOptionsByInstance}
+              {...(showPlaceholder && placeholderLabel ? { placeholderLabel } : {})}
+              triggerVariant="outline"
+              triggerClassName="h-8 max-md:min-h-9 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+              triggerAriaLabel={`${role} model`}
+              onSwitchProviderAccount={onSwitchProviderAccount}
+              onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
                 const nextSelection = selectAppModelWithHighEffort(
                   effectiveSelection,
                   createModelSelection(instanceId, model),
@@ -1081,16 +1054,58 @@ function RoleModelCard({
                 );
                 onChangeDraft(nextSelection);
               }}
-              onSignInAccount={onSignInAccount}
-              addingAccount={addingAccount === true}
-              onAddAccount={() => onAddAccount(effectiveSelection.model)}
-              selectionContext={roleAccountSelectionContext(role, environmentLabel)}
-              onRemoveAccount={onRemoveAccount}
-              onManageAccounts={onManageAccounts}
-              onShowAccountSwitch={onShowAccountSwitch}
             />
+            {!showPlaceholder ? (
+              <>
+                <TraitsPicker
+                  provider={activeDriverKind}
+                  models={activeEntry?.models ?? []}
+                  model={effectiveSelection.model}
+                  prompt=""
+                  onPromptChange={() => {}}
+                  modelOptions={effectiveSelection.options}
+                  allowPromptInjectedEffort={false}
+                  triggerVariant="outline"
+                  triggerClassName="h-8 max-md:min-h-9 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+                  onModelOptionsChange={(nextOptions) => {
+                    onChangeDraft(
+                      createModelSelection(
+                        effectiveSelection.instanceId,
+                        effectiveSelection.model,
+                        nextOptions,
+                      ),
+                    );
+                  }}
+                />
+                <ProviderAccountSwitcher
+                  providers={envProviders}
+                  activeInstanceId={effectiveSelection.instanceId}
+                  triggerLabel={`${role} provider account`}
+                  activeSwitch={activeAccountSwitch}
+                  activeModel={effectiveSelection.model}
+                  environmentId={environmentId}
+                  side="bottom"
+                  onSwitchUser={onSwitchProviderAccount}
+                  onUseAccount={(instanceId, model) => {
+                    const nextSelection = selectAppModelWithHighEffort(
+                      effectiveSelection,
+                      createModelSelection(instanceId, model),
+                      envProviders,
+                    );
+                    onChangeDraft(nextSelection);
+                  }}
+                  onSignInAccount={onSignInAccount}
+                  addingAccount={addingAccount === true}
+                  onAddAccount={() => onAddAccount(effectiveSelection.model)}
+                  selectionContext={roleAccountSelectionContext(role, environmentLabel)}
+                  onRemoveAccount={onRemoveAccount}
+                  onManageAccounts={onManageAccounts}
+                  onShowAccountSwitch={onShowAccountSwitch}
+                />
+              </>
+            ) : null}{" "}
           </>
-        ) : null}
+        )}
       </div>
     </div>
   );
@@ -3095,9 +3110,16 @@ export function VibeBoardPage({
       ) ?? null,
     [effectiveAutoIntakeSelection.instanceId, instanceEntries],
   );
+  const roleLabel = useCallback(
+    (assigned: ModelSelection) =>
+      environmentSettings.chatMode === "shared-backend"
+        ? (vibeSharedRoute(environmentSettings, envProviders, assigned)?.model ?? "Unavailable")
+        : formatCompactRoleModel(assigned, instanceEntries),
+    [environmentSettings, envProviders, instanceEntries],
+  );
   const autoIntakeCompactModelLabel = useMemo(
-    () => formatCompactRoleModel(effectiveAutoIntakeSelection, instanceEntries),
-    [effectiveAutoIntakeSelection, instanceEntries],
+    () => roleLabel(effectiveAutoIntakeSelection),
+    [effectiveAutoIntakeSelection, roleLabel],
   );
   const manualMetaCompactLabel = useMemo(() => {
     const parts: string[] = [];
@@ -3619,12 +3641,12 @@ export function VibeBoardPage({
   }, [board, draftAdvisor, draftBuilder, draftDeploy, draftRelease, draftReviewer, rolePresets]);
 
   const builderSummaryLabel = useMemo(
-    () => formatCompactRoleModel(effectiveBuilderSelection, instanceEntries),
-    [effectiveBuilderSelection, instanceEntries],
+    () => roleLabel(effectiveBuilderSelection),
+    [effectiveBuilderSelection, roleLabel],
   );
   const reviewerSummaryLabel = useMemo(
-    () => formatCompactRoleModel(effectiveReviewerSelection, instanceEntries),
-    [effectiveReviewerSelection, instanceEntries],
+    () => roleLabel(effectiveReviewerSelection),
+    [effectiveReviewerSelection, roleLabel],
   );
   const reviewerDiffersFromBuilder = !sameNullableSelection(
     effectiveReviewerSelection,
@@ -5796,9 +5818,7 @@ export function VibeBoardPage({
                     </div>
                     <div>
                       <span className="font-medium">Advisor:</span>{" "}
-                      {effectiveAdvisorSelection
-                        ? formatCompactRoleModel(effectiveAdvisorSelection, instanceEntries)
-                        : "Off"}
+                      {effectiveAdvisorSelection ? roleLabel(effectiveAdvisorSelection) : "Off"}
                     </div>
                     <div>
                       <span className="font-medium">Reviewer:</span>{" "}
@@ -5806,11 +5826,11 @@ export function VibeBoardPage({
                     </div>
                     <div>
                       <span className="font-medium">Release:</span>{" "}
-                      {formatCompactRoleModel(effectiveReleaseSelection, instanceEntries)}
+                      {roleLabel(effectiveReleaseSelection)}
                     </div>
                     <div>
                       <span className="font-medium">Deploy:</span>{" "}
-                      {formatCompactRoleModel(effectiveDeploySelection, instanceEntries)}
+                      {roleLabel(effectiveDeploySelection)}
                     </div>
                     <div>
                       <span className="font-medium">Chat mode:</span>{" "}
@@ -5856,12 +5876,22 @@ export function VibeBoardPage({
                       environmentId={environmentId}
                       providers={envProviders}
                       activities={[]}
-                      selectedModelSelection={fallbackUsageHeaderTarget.selection}
+                      selectedModelSelection={
+                        vibeSharedRoute(
+                          environmentSettings,
+                          envProviders,
+                          fallbackUsageHeaderTarget.selection,
+                        )?.selection ?? fallbackUsageHeaderTarget.selection
+                      }
                       detailsSide="bottom"
                       onRefreshProvider={handleRefreshProvider}
-                      onSwitchUser={handleUsageSwitchUser}
+                      {...(environmentSettings.chatMode !== "shared-backend"
+                        ? {
+                            onSwitchUser: handleUsageSwitchUser,
+                            renderAccounts: renderUsageClaudeAccounts,
+                          }
+                        : {})}
                       onUseReset={handleUseProviderReset}
-                      renderAccounts={renderUsageClaudeAccounts}
                       activeSwitch={accountSwitch.providerAccountSwitch}
                       onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
                     />
@@ -6092,12 +6122,22 @@ export function VibeBoardPage({
                       environmentId={environmentId}
                       providers={envProviders}
                       activities={[]}
-                      selectedModelSelection={fallbackUsageHeaderTarget.selection}
+                      selectedModelSelection={
+                        vibeSharedRoute(
+                          environmentSettings,
+                          envProviders,
+                          fallbackUsageHeaderTarget.selection,
+                        )?.selection ?? fallbackUsageHeaderTarget.selection
+                      }
                       detailsSide="bottom"
                       onRefreshProvider={handleRefreshProvider}
-                      onSwitchUser={handleUsageSwitchUser}
+                      {...(environmentSettings.chatMode !== "shared-backend"
+                        ? {
+                            onSwitchUser: handleUsageSwitchUser,
+                            renderAccounts: renderUsageClaudeAccounts,
+                          }
+                        : {})}
                       onUseReset={handleUseProviderReset}
-                      renderAccounts={renderUsageClaudeAccounts}
                       activeSwitch={accountSwitch.providerAccountSwitch}
                       onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
                     />
@@ -8990,87 +9030,103 @@ export function VibeBoardPage({
                     >
                       <div className="flex items-center justify-between gap-2 max-md:[[data-keyboard-open=true]_&]:hidden">
                         <span className="text-xs font-medium text-foreground">
-                          Auto-route model &amp; account
+                          {environmentSettings.chatMode === "shared-backend"
+                            ? "Auto-route provider"
+                            : "Auto-route model & account"}
                         </span>
                         <span className="text-[11px] text-muted-foreground">
                           Remembered for this project
                         </span>
                       </div>
                       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                        <ProviderModelPicker
-                          environmentId={environmentId}
-                          activeInstanceId={effectiveAutoIntakeSelection.instanceId}
-                          model={effectiveAutoIntakeSelection.model}
-                          lockedProvider={null}
-                          instanceEntries={instanceEntries}
-                          modelOptionsByInstance={autoIntakeModelOptionsByInstance}
-                          triggerVariant="outline"
-                          triggerClassName="h-9 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
-                          triggerAriaLabel="Auto-route model"
-                          onSwitchProviderAccount={requestRoleProviderAccountSwitch("autoIntake")}
-                          onInstanceModelChange={(
-                            instanceId: ProviderInstanceId,
-                            model: string,
-                          ) => {
-                            const nextSelection = selectAppModelWithHighEffort(
-                              effectiveAutoIntakeSelection,
-                              createModelSelection(instanceId, model),
-                              envProviders,
-                            );
-                            updateAutoIntakeModel(nextSelection);
-                          }}
-                        />
-                        <TraitsPicker
-                          provider={activeAutoIntakeEntry?.driverKind ?? DEFAULT_DRIVER_KIND}
-                          models={activeAutoIntakeEntry?.models ?? []}
-                          model={effectiveAutoIntakeSelection.model}
-                          prompt=""
-                          onPromptChange={() => {}}
-                          modelOptions={effectiveAutoIntakeSelection.options}
-                          allowPromptInjectedEffort={false}
-                          triggerVariant="outline"
-                          triggerClassName="h-9 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
-                          onModelOptionsChange={(nextOptions) => {
-                            updateAutoIntakeModel(
-                              createModelSelection(
-                                effectiveAutoIntakeSelection.instanceId,
-                                effectiveAutoIntakeSelection.model,
-                                nextOptions,
-                              ),
-                            );
-                          }}
-                        />
-                        <ProviderAccountSwitcher
-                          providers={envProviders}
-                          activeInstanceId={effectiveAutoIntakeSelection.instanceId}
-                          activeSwitch={accountSwitch.providerAccountSwitch}
-                          activeModel={effectiveAutoIntakeSelection.model}
-                          environmentId={environmentId}
-                          triggerLabel="Auto-route provider account"
-                          onSwitchUser={requestRoleProviderAccountSwitch("autoIntake")}
-                          onUseAccount={(instanceId, model) => {
-                            const nextSelection = selectAppModelWithHighEffort(
-                              effectiveAutoIntakeSelection,
-                              createModelSelection(instanceId, model),
-                              envProviders,
-                            );
-                            updateAutoIntakeModel(nextSelection);
-                          }}
-                          onSignInAccount={(instanceId) =>
-                            void accountSwitch.beginProviderAccountSwitch(instanceId)
-                          }
-                          addingAccount={claudeAccounts.addingClaudeAccount}
-                          onAddAccount={() =>
-                            triggerAddClaudeAccount(
-                              "autoIntake",
-                              effectiveAutoIntakeSelection.model,
-                            )
-                          }
-                          selectionContext={`Choose an account for Auto-route on ${boardEnvironmentLabel ? notificationDisplayText(boardEnvironmentLabel) : "this environment"}. Your selection is saved for this project.`}
-                          onRemoveAccount={claudeAccounts.removeClaudeAccount}
-                          onManageAccounts={manageProviderAccounts}
-                          onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
-                        />
+                        {environmentSettings.chatMode === "shared-backend" ? (
+                          <VibeSharedProvider
+                            settings={environmentSettings}
+                            providers={envProviders}
+                            assigned={effectiveAutoIntakeSelection}
+                            label="Auto-route"
+                            onSelect={updateAutoIntakeModel}
+                          />
+                        ) : (
+                          <>
+                            <ProviderModelPicker
+                              environmentId={environmentId}
+                              activeInstanceId={effectiveAutoIntakeSelection.instanceId}
+                              model={effectiveAutoIntakeSelection.model}
+                              lockedProvider={null}
+                              instanceEntries={instanceEntries}
+                              modelOptionsByInstance={autoIntakeModelOptionsByInstance}
+                              triggerVariant="outline"
+                              triggerClassName="h-9 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+                              triggerAriaLabel="Auto-route model"
+                              onSwitchProviderAccount={requestRoleProviderAccountSwitch(
+                                "autoIntake",
+                              )}
+                              onInstanceModelChange={(
+                                instanceId: ProviderInstanceId,
+                                model: string,
+                              ) => {
+                                const nextSelection = selectAppModelWithHighEffort(
+                                  effectiveAutoIntakeSelection,
+                                  createModelSelection(instanceId, model),
+                                  envProviders,
+                                );
+                                updateAutoIntakeModel(nextSelection);
+                              }}
+                            />
+                            <TraitsPicker
+                              provider={activeAutoIntakeEntry?.driverKind ?? DEFAULT_DRIVER_KIND}
+                              models={activeAutoIntakeEntry?.models ?? []}
+                              model={effectiveAutoIntakeSelection.model}
+                              prompt=""
+                              onPromptChange={() => {}}
+                              modelOptions={effectiveAutoIntakeSelection.options}
+                              allowPromptInjectedEffort={false}
+                              triggerVariant="outline"
+                              triggerClassName="h-9 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+                              onModelOptionsChange={(nextOptions) => {
+                                updateAutoIntakeModel(
+                                  createModelSelection(
+                                    effectiveAutoIntakeSelection.instanceId,
+                                    effectiveAutoIntakeSelection.model,
+                                    nextOptions,
+                                  ),
+                                );
+                              }}
+                            />
+                            <ProviderAccountSwitcher
+                              providers={envProviders}
+                              activeInstanceId={effectiveAutoIntakeSelection.instanceId}
+                              activeSwitch={accountSwitch.providerAccountSwitch}
+                              activeModel={effectiveAutoIntakeSelection.model}
+                              environmentId={environmentId}
+                              triggerLabel="Auto-route provider account"
+                              onSwitchUser={requestRoleProviderAccountSwitch("autoIntake")}
+                              onUseAccount={(instanceId, model) => {
+                                const nextSelection = selectAppModelWithHighEffort(
+                                  effectiveAutoIntakeSelection,
+                                  createModelSelection(instanceId, model),
+                                  envProviders,
+                                );
+                                updateAutoIntakeModel(nextSelection);
+                              }}
+                              onSignInAccount={(instanceId) =>
+                                void accountSwitch.beginProviderAccountSwitch(instanceId)
+                              }
+                              addingAccount={claudeAccounts.addingClaudeAccount}
+                              onAddAccount={() =>
+                                triggerAddClaudeAccount(
+                                  "autoIntake",
+                                  effectiveAutoIntakeSelection.model,
+                                )
+                              }
+                              selectionContext={`Choose an account for Auto-route on ${boardEnvironmentLabel ? notificationDisplayText(boardEnvironmentLabel) : "this environment"}. Your selection is saved for this project.`}
+                              onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                              onManageAccounts={manageProviderAccounts}
+                              onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                            />{" "}
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>

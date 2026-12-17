@@ -246,6 +246,54 @@ describe("VibeItemRoleModelChip", () => {
     vi.restoreAllMocks();
   });
 
+  it("shows the shared route while preserving the saved model and advisor off state", async () => {
+    const config = makeConfig();
+    const shared = makeConfig({
+      environmentSettings: {
+        ...DEFAULT_UNIFIED_SETTINGS,
+        chatMode: "shared-backend",
+        sharedBackend: {
+          ...DEFAULT_UNIFIED_SETTINGS.sharedBackend,
+          providerSelections: {
+            [ProviderDriverKind.make("codex")]: {
+              instanceId: codexInstanceId,
+              model: "shared-choice",
+            },
+          },
+        },
+      },
+    });
+    const item = makeItem();
+    const view = await renderChip({ item, config: shared });
+    const chip = view.container.querySelector<HTMLButtonElement>(
+      '[data-slot="vibe-ticket-model-chip"]',
+    );
+    expect(chip?.textContent).toContain("shared-choice");
+    expect(chip?.textContent).not.toContain("Med");
+    await act(async () => chip?.click());
+    const editor = document.querySelector('[data-slot="vibe-ticket-role-models-editor"]');
+    expect(editor?.querySelectorAll('[data-slot="vibe-shared-provider"]')).toHaveLength(3);
+    expect(editor?.textContent).not.toContain("Override provider, account");
+    const advisor = editor?.querySelector<HTMLSelectElement>(
+      'select[aria-label="Advisor provider"]',
+    );
+    expect(advisor?.value).toBe("");
+    const selector = editor?.querySelector<HTMLSelectElement>(
+      'select[aria-label="Builder provider"]',
+    );
+    expect(selector?.options).toHaveLength(2);
+    if (!selector) throw new Error("Builder provider missing");
+    await act(async () => {
+      selector.value = "claudeAgent";
+      selector.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(editor?.textContent).toContain("Claude Opus 4.6");
+    expect(shared.onUpdateRoleModels).not.toHaveBeenCalled();
+    await view.rerender({ item, config });
+    expect(chip?.textContent).toContain("GPT-5.4 (Med)");
+    await view.unmount();
+  });
+
   it("displays inherited board default compactly and highlights per-ticket overrides with account label", async () => {
     const config = makeConfig();
     const view = await renderChip({
