@@ -1,3 +1,4 @@
+import { missingSharedReply } from "../../provider/Errors.ts";
 import { makeProcessRegistry } from "../../vibe/processRegistry.ts";
 import { processHost as defaultProcessHost } from "../../vibe/processHost.ts";
 import { collectRestartImpact } from "../../vibe/restartImpact.ts";
@@ -3121,7 +3122,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       getThreadState,
       getPromptTurn: (input) =>
         promptTurnRow(input).pipe(Effect.mapError(mapStoreError("VibeStore.getPromptTurn"))),
-      reviewInterruption: ({ threadId, messageId, beforeStart }) =>
+      reviewInterruption: ({ threadId, messageId, beforeStart, sharedReplyDropped }) =>
         // A bound turn masks the delivery cancellation in getPromptTurn. Check both
         // records and order by event sequence, since client clocks can disagree.
         sql<{ outcome: "stop-requested" | "unknown" | "recoverable" | "unrecorded" }>`
@@ -3149,7 +3150,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           -- A bound interruption only resumes for the supervisor's exact reason.
           -- Before binding, the caller separately checks the cancellation receipt.
           WHEN source.seq IS NULL OR (${beforeStart ? 0 : 1} AND EXISTS (
-            SELECT 1 FROM cancellation WHERE blocked_reason IS NOT 'turn was interrupted'
+            SELECT 1 FROM cancellation WHERE blocked_reason IS NOT ${sharedReplyDropped ? missingSharedReply : "turn was interrupted"}
           )) OR EXISTS (
             SELECT 1 FROM orchestration_events
             WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
