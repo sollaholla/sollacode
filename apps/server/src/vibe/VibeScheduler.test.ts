@@ -2176,62 +2176,51 @@ describe("VibeScheduler in a folder project", () => {
     },
   );
 
-  it.effect(
-    "counts a manual resume before a cancellation frees the only slot in the same drain",
-    () => {
-      const world = newWorld();
-      return Effect.gen(function* () {
-        const boards = yield* setUp;
-        const scheduler = yield* VibeScheduler;
-        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1, autoDequeue: true });
-        const first = yield* startItem(world, "Interrupted");
-        assert.ok(first.workerThreadId && first.promptMessageId);
-        yield* settleTurn(world, {
-          threadId: first.workerThreadId,
-          messageId: first.promptMessageId,
-          state: "interrupted",
-        });
-        yield* drainSettled;
-        assert.strictEqual((yield* getItem(first.itemId)).status, "needs-you");
-        const second = yield* startItem(world, "Starting");
-        assert.ok(second.workerThreadId && second.promptMessageId);
-        const third = yield* boards.createItem({ projectId, title: "Waiting", description: "" });
-        const queued = yield* getItem(third.itemId);
-        const stoppedShell = world.shells.get(first.workerThreadId)!;
-        resumeBuilderChat(world, first.workerThreadId);
-        const sql = yield* SqlClient.SqlClient;
-        const now = DateTime.formatIso(yield* DateTime.now);
-        yield* sql`
-          INSERT INTO thread_work_obligations
-            (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
-             blocked_reason, created_at, updated_at)
-          VALUES ('delivery', ${second.workerThreadId}, ${`turn-start:${second.promptMessageId}`},
-            'active-turn-recovery', 'cancelled', 'codex', 'Gave up after 8 failed attempts', ${now}, ${now})
-        `;
-        yield* TestClock.adjust(Duration.millis(VIBE_SETTLE_STABLE_MS + 1_000));
-        yield* scheduler.drain;
-        assert.strictEqual((yield* getItem(second.itemId)).attention?.kind, "dispatch-failed");
-        assert.deepStrictEqual(yield* getItem(third.itemId), queued);
-        const resumed = yield* getItem(first.itemId);
-        assert.strictEqual(resumed.status, "working");
-        assert.isNull(resumed.attention);
-        assert.strictEqual(resumed.promptMessageId, first.promptMessageId);
-        yield* drainSettled;
-        assert.strictEqual((yield* getItem(first.itemId)).status, "working");
-        assert.deepStrictEqual(yield* getItem(third.itemId), queued);
-        assert.lengthOf(turnStarts(world), 2);
+  it.effect("keeps the only slot through Needs you and manual resume until requeue", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1, autoDequeue: true });
+      const first = yield* startItem(world, "Interrupted");
+      assert.ok(first.workerThreadId && first.promptMessageId);
+      yield* settleTurn(world, {
+        threadId: first.workerThreadId,
+        messageId: first.promptMessageId,
+        state: "interrupted",
+      });
+      yield* drainSettled;
+      assert.strictEqual((yield* getItem(first.itemId)).status, "needs-you");
+      const waiting = yield* boards.createItem({ projectId, title: "Waiting", description: "" });
+      const queued = yield* getItem(waiting.itemId);
+      const stoppedShell = world.shells.get(first.workerThreadId)!;
+      yield* Effect.all([scheduler.drain, scheduler.drain], { concurrency: "unbounded" });
+      assert.deepStrictEqual(yield* getItem(waiting.itemId), queued);
+      resumeBuilderChat(world, first.workerThreadId);
+      yield* scheduler.drain;
+      const resumed = yield* getItem(first.itemId);
+      assert.strictEqual(resumed.status, "working");
+      assert.isNull(resumed.attention);
+      assert.strictEqual(resumed.promptMessageId, first.promptMessageId);
+      yield* drainSettled;
+      assert.strictEqual((yield* getItem(first.itemId)).status, "working");
+      assert.deepStrictEqual(yield* getItem(waiting.itemId), queued);
+      assert.lengthOf(turnStarts(world), 1);
 
-        world.shells.set(first.workerThreadId, stoppedShell);
-        yield* drainSettled;
-        yield* scheduler.drain;
-        assert.strictEqual((yield* getItem(first.itemId)).status, "needs-you");
-        const picked = yield* getItem(third.itemId);
-        assert.strictEqual(picked.status, "working");
-        assert.strictEqual(lastTurnStart(world).threadId, picked.workerThreadId);
-        assert.lengthOf(turnStarts(world), 3);
-      }).pipe(Effect.provide(makeLayer(world)));
-    },
-  );
+      world.shells.set(first.workerThreadId, stoppedShell);
+      yield* drainSettled;
+      yield* scheduler.drain;
+      assert.strictEqual((yield* getItem(first.itemId)).status, "needs-you");
+      assert.deepStrictEqual(yield* getItem(waiting.itemId), queued);
+      yield* boards.retryItem(first.itemId, "end");
+      yield* scheduler.drain;
+      yield* scheduler.drain;
+      const picked = yield* getItem(waiting.itemId);
+      assert.strictEqual(picked.status, "working");
+      assert.strictEqual(lastTurnStart(world).threadId, picked.workerThreadId);
+      assert.lengthOf(turnStarts(world), 2);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
 
   it.effect("retains the same delivery through a missing shell and provider sign-in", () => {
     const world = newWorld();
@@ -2325,7 +2314,18 @@ describe("VibeScheduler in a folder project", () => {
       yield* drainSettled;
       const paused = yield* getItem(item.itemId);
       assert.include(paused.attention?.message ?? "", "exhausted its provider retries");
-      const active = yield* startItem(world, "Occupies the slot");
+      // A legacy board may already have more paused items than available slots.
+      const other = yield* boards.createItem({
+        projectId,
+        title: "Another paused item",
+        description: "",
+      });
+      const active = {
+        ...(yield* getItem(other.itemId)),
+        status: "needs-you" as const,
+        attention: { kind: "no-submit" as const, message: "Awaiting retry", at: now },
+      };
+      yield* boards.store.saveItem(active);
       const nextModel = { instanceId: ProviderInstanceId.make("codex"), model: "replacement" };
       yield* boards.updateBoard({ projectId, modelSelection: nextModel });
       const burst = Effect.all([scheduler.drain, scheduler.drain], { concurrency: "unbounded" });
@@ -5934,12 +5934,6 @@ describe("VibeScheduler deploy failure recovery", () => {
           const store = yield* VibeStore;
           yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
           const working = yield* startItem(world, "Unrelated feature work");
-          const queued = yield* boards.createItem({
-            projectId,
-            title: "Queued next item",
-            description: "",
-          });
-
           const deploy = yield* launchTestDeploy("v9.0.0");
           yield* boards.submitDeployResult({
             threadId: deploy.threadId,
@@ -5947,6 +5941,12 @@ describe("VibeScheduler deploy failure recovery", () => {
             failureCategory: "configuration",
             summary: "Insufficient disk space on host volume.",
             error: "4.7 GiB free, 5.0 GiB required.",
+          });
+
+          const queued = yield* boards.createItem({
+            projectId,
+            title: "Queued next item",
+            description: "",
           });
 
           // Active item stays working, no interrupt dispatched, and the non-code alert sits in Needs you without blocking the board.
@@ -5970,13 +5970,15 @@ describe("VibeScheduler deploy failure recovery", () => {
             alert.itemId,
           );
 
-          // Second slot can still claim queued work while the host config alert is open.
+          // The alert reserves the second slot without interrupting existing work.
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(queued.itemId)).status, "queued");
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 3 });
           yield* scheduler.drain;
           assert.strictEqual((yield* getItem(queued.itemId)).status, "working");
 
           // If the user explicitly retries the non-code alert and it fails with another non-code failure while active,
           // only the recovery item itself is interrupted and moved back to Needs you — unrelated active work stays running.
-          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 3 });
           yield* boards.retryItem(alert.itemId, "front");
           yield* scheduler.drain;
           yield* scheduler.drain;

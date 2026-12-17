@@ -968,7 +968,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       execute: (includeReservations) => sql`
       SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
       WHERE status IN ('working', 'reviewing', 'merging')
-        OR (${includeReservations ? 1 : 0} = 1 AND status = 'needs-you' AND attention_kind IN ('reviewer-edited', 'review-commit-blocked', 'release-commit-blocked'))
+        OR (${includeReservations ? 1 : 0} = 1 AND status = 'needs-you' AND COALESCE(attention_kind, '') <> 'reviewer-edit-cancelled')
       ORDER BY started_at ASC, position ASC, item_id ASC
     `,
     });

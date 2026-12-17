@@ -1119,12 +1119,14 @@ export function describeVibeAcceptOutcome(input: {
   };
 }
 
-/** Running work and checkout decisions or commit retries retain pickup capacity. */
-export function vibeItemReservesAgentCapacity(item: Pick<VibeItem, "status" | "attention">) {
+/** Paused work keeps its slot until it is resolved or returned to the queue.
+ * Keep this separate from live turns so a paused item stays editable and retryable. */
+export function vibeItemReservesAgentCapacity(
+  item: Pick<VibeItem, "status"> & Partial<Pick<VibeItem, "attention">>,
+) {
   return (
     vibeItemHoldsAgentSlot(item.status) ||
-    vibeItemAwaitsReviewerEditDecision(item) ||
-    vibeItemHasBlockedCheckoutCommit(item)
+    (item.status === "needs-you" && item.attention?.kind !== "reviewer-edit-cancelled")
   );
 }
 
@@ -1149,11 +1151,12 @@ export function vibeMergeParkedBehindHold(
 }
 
 /**
- * Items that take one of the board's agent slots: running work and checkout
- * decisions, but not merges parked behind the hold (`vibeMergeParkedBehindHold`).
+ * Items that take one of the board's agent slots: running work and Needs you
+ * items, but not merges parked behind the hold (`vibeMergeParkedBehindHold`).
  */
 export function vibeItemTakesAgentSlot(
-  item: Pick<VibeItem, "itemId" | "status" | "attention" | "workspaceKind">,
+  item: Pick<VibeItem, "itemId" | "status" | "workspaceKind"> &
+    Partial<Pick<VibeItem, "attention">>,
   blockerId: VibeItemId | null,
 ): boolean {
   return vibeItemReservesAgentCapacity(item) && !vibeMergeParkedBehindHold(item, blockerId);
@@ -1194,7 +1197,11 @@ export function vibeActivationBlocker(items: ReadonlyArray<VibeItem>): VibeItem 
   const holders = items.filter(vibeItemHoldsBoard);
   return (
     holders.find(
-      (item) => item.status === "waiting-resource" || vibeItemReservesAgentCapacity(item),
+      (item) =>
+        item.status === "waiting-resource" ||
+        vibeItemHoldsAgentSlot(item.status) ||
+        vibeItemAwaitsReviewerEditDecision(item) ||
+        vibeItemHasBlockedCheckoutCommit(item),
     ) ??
     holders.find((item) => item.status === "queued") ??
     holders[0]
@@ -1428,7 +1435,7 @@ export function isVibeReleaseOpen(status: VibeReleaseHistoryEntry["status"]): bo
   return status === "shipping" || status === "changes-requested";
 }
 
-/** Whether an item is active in the scheduler and board counts. */
+/** Whether the workflow is running. Capacity also includes paused Needs you items. */
 export function vibeItemHoldsAgentSlot(status: VibeItemStatus): boolean {
   return status === "working" || status === "reviewing" || status === "merging";
 }

@@ -721,6 +721,10 @@ for (const kind of [
         [host(), host()],
       );
       const secondInput = fake.sendTurn.mock.calls[1]![0];
+      assert.include(
+        String(readSharedInput(secondInput.input!).protocol),
+        "Never spawn subagents, delegate or open more chats.",
+      );
       assert.equal(secondInput.liveSteerTarget?.activeTurnId, "turn-" + host());
       assert.deepInclude(readSharedInput(secondInput.input!), {
         workingDirectory: "/projects/chat-b",

@@ -11,6 +11,9 @@ import {
 
 describe("countActiveVibeAgentsFromSummary", () => {
   it("sums working, reviewing, and merging counts and clamps negative values", () => {
+    expect(
+      countActiveVibeAgentsFromSummary({ working: 1, reviewing: 1, merging: 1, needsYou: 2 }),
+    ).toBe(5);
     expect(countActiveVibeAgentsFromSummary({ working: 0, reviewing: 0 })).toBe(0);
     expect(countActiveVibeAgentsFromSummary({ working: 2, reviewing: 1 })).toBe(3);
     expect(countActiveVibeAgentsFromSummary({ working: 1, reviewing: 1, merging: 2 })).toBe(4);
@@ -46,7 +49,7 @@ const slotItem = (
 ) => ({ itemId: VibeItemId.make(id), status, workspaceKind });
 
 describe("countActiveVibeAgentsFromItems", () => {
-  it("counts only items that hold an agent slot (working, reviewing, merging)", () => {
+  it("counts only items that hold an agent slot (working, reviewing, merging, needs-you)", () => {
     const statuses: ReadonlyArray<VibeItemStatus> = [
       "queued",
       "working",
@@ -63,10 +66,10 @@ describe("countActiveVibeAgentsFromItems", () => {
       countActiveVibeAgentsFromItems(
         statuses.map((status, index) => slotItem(`i${index}`, status)),
       ),
-    ).toBe(3);
+    ).toBe(4);
   });
 
-  it("returns 0 when no items are actively worked, reviewed, or merging", () => {
+  it("returns 0 when no items reserve capacity", () => {
     const statuses: ReadonlyArray<VibeItemStatus> = [
       "queued",
       "waiting-resource",
@@ -74,7 +77,6 @@ describe("countActiveVibeAgentsFromItems", () => {
       "waiting-deploy",
       "ready-to-release",
       "done",
-      "needs-you",
     ];
     expect(
       countActiveVibeAgentsFromItems(

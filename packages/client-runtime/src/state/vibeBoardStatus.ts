@@ -1,5 +1,5 @@
 import type { VibeBoardStatus, VibeItem, VibeItemCounts, VibeItemId } from "@t3tools/contracts";
-import { vibeItemHoldsAgentSlot, vibeMergeParkedBehindHold } from "@t3tools/shared/vibe";
+import { vibeItemTakesAgentSlot } from "@t3tools/shared/vibe";
 
 export type VibeBoardDisplayStatusKind = "deploying" | "running" | "idle" | "paused";
 
@@ -10,7 +10,7 @@ export interface VibeBoardDisplayStatus {
   readonly label: VibeBoardDisplayStatusLabel;
   /** Persisted scheduler toggle: true unless explicitly paused (uninitialized boards default to enabled on open). */
   readonly isSchedulerEnabled: boolean;
-  /** Active items currently holding an agent slot (working, reviewing, or merging). */
+  /** Active items currently holding an agent slot (including Needs you). */
   readonly activeAgents: number;
   /** Queued or running release deployments. */
   readonly activeDeployCount: number;
@@ -24,12 +24,14 @@ function sanitizeNonNegativeInt(value: number): number {
 
 /** Older environments include merging items in reviewing and omit the separate count. */
 export function countActiveVibeAgentsFromSummary(
-  counts: Pick<VibeItemCounts, "working" | "reviewing" | "merging">,
+  counts: Pick<VibeItemCounts, "working" | "reviewing" | "merging"> &
+    Partial<Pick<VibeItemCounts, "needsYou">>,
 ): number {
   return (
     sanitizeNonNegativeInt(counts.working) +
     sanitizeNonNegativeInt(counts.reviewing) +
-    sanitizeNonNegativeInt(counts.merging ?? 0)
+    sanitizeNonNegativeInt(counts.merging ?? 0) +
+    sanitizeNonNegativeInt(counts.needsYou ?? 0)
   );
 }
 
@@ -39,12 +41,14 @@ export function countActiveVibeAgentsFromSummary(
  * back (`vibeMergeParkedBehindHold`).
  */
 export function countActiveVibeAgentsFromItems(
-  items: ReadonlyArray<Pick<VibeItem, "itemId" | "status" | "workspaceKind">>,
+  items: ReadonlyArray<
+    Pick<VibeItem, "itemId" | "status" | "workspaceKind"> & Partial<Pick<VibeItem, "attention">>
+  >,
   blockerId: VibeItemId | null = null,
 ): number {
   let count = 0;
   for (const item of items) {
-    if (vibeItemHoldsAgentSlot(item.status) && !vibeMergeParkedBehindHold(item, blockerId)) {
+    if (vibeItemTakesAgentSlot(item, blockerId)) {
       count += 1;
     }
   }

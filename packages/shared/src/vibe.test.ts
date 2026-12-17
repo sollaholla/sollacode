@@ -152,6 +152,7 @@ describe("vibe columns", () => {
     expect(vibeItemHoldsAgentSlot("merging")).toBe(true);
     expect(vibeItemHoldsAgentSlot("queued")).toBe(false);
     expect(vibeItemHoldsAgentSlot("needs-you")).toBe(false);
+    expect(vibeItemReservesAgentCapacity({ status: "needs-you" })).toBe(true);
     expect(vibeItemHoldsAgentSlot("done")).toBe(false);
   });
 
@@ -1710,7 +1711,7 @@ describe("waiting-merge status and labels", () => {
   it("places waiting-merge items in In progress without holding an agent slot", () => {
     expect(vibeColumnForStatus("waiting-merge")).toBe("in-progress");
     expect(vibeItemHoldsAgentSlot("waiting-merge")).toBe(false);
-    expect(vibeItemReservesAgentCapacity({ status: "waiting-merge", attention: null })).toBe(false);
+    expect(vibeItemReservesAgentCapacity({ status: "waiting-merge" })).toBe(false);
   });
 
   it("formats merge wait badge labels for waiting and ready resolutions", () => {
@@ -1764,9 +1765,7 @@ describe("unknown future VibeItemStatus fallbacks", () => {
   it("maps unknown future statuses to In progress without reserving an agent slot", () => {
     expect(vibeColumnForStatus("waiting-deploy")).toBe("in-progress");
     expect(vibeItemHoldsAgentSlot("waiting-deploy")).toBe(false);
-    expect(vibeItemReservesAgentCapacity({ status: "waiting-deploy", attention: null })).toBe(
-      false,
-    );
+    expect(vibeItemReservesAgentCapacity({ status: "waiting-deploy" })).toBe(false);
   });
 
   it("formats readable fallback labels for known and unknown statuses", () => {
