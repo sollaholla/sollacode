@@ -68,6 +68,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       continuations?: number;
       progressed?: boolean;
       resumed?: boolean;
+      answeredCheck?: boolean;
       state?: "working" | "waiting" | "checking";
     }
   >();
@@ -186,6 +187,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     const previous = reports.get(threadId);
     if (!previous) return;
     if (state !== "checking") {
+      // A reply to our silence probe is stronger than an unsolicited status loop.
+      // Credit only this request and only after a substantive update.
+      if (previous.state === "checking" && previous.lastUpdate) previous.answeredCheck = true;
       previous.last = yield* Clock.currentTimeMillis;
       previous.hints = 0;
     }
@@ -347,13 +351,18 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           count === 1 &&
           info?.resumed &&
           (info.state === "waiting" || (info.state === "working" && info.lastUpdate !== undefined));
-        if (!info || count >= 4 || (count > 0 && !info.progressed && !resumedAtBoundary)) {
+        if (
+          !info ||
+          count >= 4 ||
+          (count > 0 && !info.progressed && !resumedAtBoundary && !info.answeredCheck)
+        ) {
           yield* finish(id, "failed", missingSharedReply);
           continue;
         }
         info.continuations = count + 1;
         info.progressed = false;
         info.resumed = false;
+        info.answeredCheck = false;
       }
     }
     if (pending.size && completed) {

@@ -951,6 +951,47 @@ it.effect("allows one fresh work-to-wait transition without text and stops a sta
     assert.equal(fake.sendTurn.mock.calls.length, 4);
   }),
 );
+it.effect("keeps separately checked long-running shared requests alive at a tool boundary", () =>
+  Effect.gen(function* () {
+    const { fake, next, a, b, start, send, delta, emit, reply } =
+      yield* sharedFixture(ANTIGRAVITY_DRIVER);
+    yield* start(a);
+    yield* start(b);
+    const first = yield* send(a);
+    const second = yield* send(b);
+    delta(
+      reply(a, first.turnId, "update", "Reviewing") +
+        reply(b, second.turnId, "update", "Checking storage"),
+    );
+    yield* next("content.delta");
+    yield* next("content.delta");
+    emit("turn.completed", { state: "completed" });
+    delta(reply(a, first.turnId, "working") + reply(b, second.turnId, "working"));
+    emit("turn.completed", { state: "completed" });
+    yield* TestClock.adjust("90 seconds");
+    yield* next("session.state.changed");
+    yield* next("session.state.changed");
+    delta(reply(a, first.turnId, "working") + reply(b, second.turnId, "working"));
+    yield* next("session.state.changed");
+    yield* next("session.state.changed");
+    emit("turn.completed", { state: "completed" });
+    delta(reply(a, first.turnId, "final", "Finished"));
+    emit("turn.completed", { state: "completed" });
+    const done = yield* next("turn.completed");
+    assert.equal(done.threadId, a);
+    assert.deepInclude(done.payload, { state: "completed" });
+    // No second check was answered. Never extend a sibling on the other's activity.
+    const failed = yield* next("turn.completed");
+    assert.equal(failed.threadId, b);
+    assert.deepInclude(failed.payload, { state: "failed" });
+    const repair = fake.sendTurn.mock.calls.at(-1)![0].input!;
+    assert.deepEqual(readSharedInput(repair).pending, [
+      { chatId: a, requestId: first.turnId },
+      { chatId: b, requestId: second.turnId },
+    ]);
+    assert.notInclude(repair, "Checking storage");
+  }),
+);
 it.effect("bounds shared continuations even when each update changes", () =>
   Effect.gen(function* () {
     const { fake, next, a, start, send, delta, emit, reply } = yield* sharedFixture();
