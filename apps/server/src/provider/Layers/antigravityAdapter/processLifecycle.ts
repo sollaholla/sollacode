@@ -152,8 +152,12 @@ export function makeProcessLifecycle(
       skipPermissions: launchConfig.skipPermissions,
       redirectLogToStderr: platform !== "win32",
     });
-    // Servers AGY starts inherit the chat's tag.
-    const turnEnvironment = withSollaThreadTag(config.environment, context.session.threadId);
+    // Servers AGY starts inherit the chat's tag and managed scratch root.
+    const turnEnvironment = withSollaThreadTag(
+      config.environment,
+      context.session.threadId,
+      context.scratchDir,
+    );
     const procScope = yield* Scope.make();
     const stdinQueue = yield* Queue.unbounded<string, Cause.Done>();
     const closedDone = yield* Deferred.make<void>();

@@ -11,20 +11,20 @@
 export const VIBE_SCRATCH_DIR = ".solla-cache/";
 
 /** Builders: where scratch goes and what hand-in does with everything else. */
-export const VIBE_BUILDER_SCRATCH_RULE = `Scratch/temp files need no permission: put them under \`${VIBE_SCRATCH_DIR}<task>/\` or an OS temp folder you create, and delete them when done. Vibe ignores \`${VIBE_SCRATCH_DIR}\`; other untracked files are committed at hand-in, and untracked archives (.zip/.tar/.tgz) outside \`${VIBE_SCRATCH_DIR}\` block hand-in.`;
+export const VIBE_BUILDER_SCRATCH_RULE = `Scratch/temp files need no permission: put them under \`${VIBE_SCRATCH_DIR}<task>/\`, under \`$SOLLA_SCRATCH_DIR\` when exported (Solla retires it with your worktree), or in an OS temp folder you create, and delete them when done. Vibe ignores \`${VIBE_SCRATCH_DIR}\`; other untracked files are committed at hand-in, and untracked archives (.zip/.tar/.tgz) outside \`${VIBE_SCRATCH_DIR}\` block hand-in.`;
 
 /**
  * Advisors and reviewers without their own review worktree: the checkout is
  * the Builder's, so scratch only goes to the OS temp dir.
  */
 export const VIBE_TEMP_SCRATCH_RULE =
-  "Read-only commands and OS temp scratch files need no permission; delete your temp folder before finishing.";
+  "Read-only commands and OS temp scratch files (or `$SOLLA_SCRATCH_DIR` when exported) need no permission; delete your temp folder before finishing.";
 
 /**
  * Release agents: `.solla-cache/` is also safe, because the checkout
  * fingerprint that guards against release edits ignores it.
  */
-export const VIBE_RELEASE_SCRATCH_RULE = `Scratch files need no permission: use \`${VIBE_SCRATCH_DIR}\` or an OS temp folder you create, and delete them before finishing.`;
+export const VIBE_RELEASE_SCRATCH_RULE = `Scratch files need no permission: use \`${VIBE_SCRATCH_DIR}\`, \`$SOLLA_SCRATCH_DIR\` when exported, or an OS temp folder you create, and delete them before finishing.`;
 
 /** Every Vibe role that can ask the owner: ask only when truly blocked. */
 export const VIBE_ASK_ONLY_WHEN_BLOCKED =

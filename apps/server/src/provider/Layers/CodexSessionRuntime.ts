@@ -23,7 +23,7 @@ import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexErrors from "effect-codex-app-server/errors";
 
 import { expandHomePath } from "../../pathExpansion.ts";
-import { SOLLA_THREAD_ENV } from "../sollaThreadTag.ts";
+import { SOLLA_SCRATCH_DIR_ENV, SOLLA_THREAD_ENV } from "../sollaThreadTag.ts";
 import type { CodexBackgroundTask } from "./CodexSubagentRouting.ts";
 import { codexSessionAppServerArgs } from "./codexLaunchArgs.ts";
 import { registerCodexSessionHandlers } from "./codexSessionRuntime/serverHandlers.ts";
@@ -116,6 +116,7 @@ export const makeCodexSessionRuntime = (
       ...(resolvedHomePath ? { CODEX_HOME: resolvedHomePath } : {}),
       // Inherited by the servers Codex starts, so they can be traced to this chat.
       [SOLLA_THREAD_ENV]: options.threadId,
+      ...(options.scratchDir ? { [SOLLA_SCRATCH_DIR_ENV]: options.scratchDir } : {}),
     };
     const appServerArgs = codexSessionAppServerArgs(options.appServerArgs, options.launchArgs);
     const resolvedLaunch = yield* resolveSpawnCommand(options.binaryPath, appServerArgs, {

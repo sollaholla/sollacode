@@ -9,7 +9,7 @@ import * as ChildProcess from "effect/unstable/process/ChildProcess";
 import type * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
 import * as EffectAcpErrors from "effect-acp/errors";
 
-import { SOLLA_THREAD_ENV } from "../../sollaThreadTag.ts";
+import { SOLLA_SCRATCH_DIR_ENV, SOLLA_THREAD_ENV } from "../../sollaThreadTag.ts";
 import type { AcpSessionRuntimeOptions } from "./types.ts";
 
 interface ProcessTableEntry {
@@ -76,6 +76,7 @@ export function spawnAcpChildProcess(deps: {
       ...scrubServerProcessEnv(process.env),
       ...options.spawn.env,
       ...(options.sollaThreadId ? { [SOLLA_THREAD_ENV]: options.sollaThreadId } : {}),
+      ...(options.sollaScratchDir ? { [SOLLA_SCRATCH_DIR_ENV]: options.sollaScratchDir } : {}),
     };
     const resolvedLaunch = yield* resolveSpawnCommand(options.spawn.command, options.spawn.args, {
       env: spawnEnv,

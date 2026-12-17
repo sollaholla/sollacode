@@ -130,6 +130,7 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
     };
     sessions.set(input.threadId, {
       session,
+      ...(input.scratchDir ? { scratchDir: input.scratchDir } : {}),
       admissionLock: Semaphore.makeUnsafe(1),
       pendingApprovals: new Map(),
       pendingUserInputs: new Map(),

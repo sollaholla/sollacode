@@ -82,6 +82,7 @@ export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
           threadId: input.threadId,
           providerInstanceId: boundInstanceId,
           cwd: input.cwd ?? process.cwd(),
+          ...(input.scratchDir ? { scratchDir: input.scratchDir } : {}),
           binaryPath: codexConfig.binaryPath,
           launchArgs: resolveCodexLaunchArgs(codexConfig.launchArgs, options?.environment),
           ...(options?.environment ? { environment: options.environment } : {}),

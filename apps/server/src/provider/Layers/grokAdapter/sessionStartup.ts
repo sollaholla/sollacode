@@ -142,6 +142,7 @@ export function makeGrokSessionStartup(runtime: GrokAdapterRuntime) {
         const acp = yield* makeGrokAcpRuntime({
           grokSettings,
           sollaThreadId: input.threadId,
+          ...(input.scratchDir ? { sollaScratchDir: input.scratchDir } : {}),
           ...(options?.environment ? { environment: options.environment } : {}),
           childProcessSpawner,
           cwd,

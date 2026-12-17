@@ -307,6 +307,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
     const acp = yield* makeCursorAcpRuntime({
       cursorSettings: effectiveCursorSettings,
       sollaThreadId: input.threadId,
+      ...(input.scratchDir ? { sollaScratchDir: input.scratchDir } : {}),
       ...(options?.environment ? { environment: options.environment } : {}),
       childProcessSpawner,
       cwd,

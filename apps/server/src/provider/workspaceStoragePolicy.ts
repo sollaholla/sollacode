@@ -5,7 +5,7 @@
 export const WORKSPACE_STORAGE_POLICY =
   "Manage disk space and workspace hygiene proactively: check free space before large builds, downloads, captures, or test sweeps; delete your own obsolete caches, temp downloads, scratch outputs, duplicate builds, and unused generated files once inactive (never delete source, uncommitted edits, user files, credentials, live app databases/userdata, or another chat's active outputs). " +
   "Follow project conventions first (keep Unity Library/Temp, Unreal Intermediate/DerivedDataCache, Godot .godot, Minecraft mod Gradle build/.gradle, and web framework caches in place; never treat saves, assets, shared caches, or deliverables as disposable). " +
-  "For custom or unknown projects without a convention, put reproducible scratch under ignored .solla-cache/<task>/ (cache/builds/logs/captures/tmp), keep deliverables in the agreed output folder, report relative paths safe to regenerate (visible in Settings > Projects), keep only useful evidence, and verify reclaimed space.";
+  "For custom or unknown projects without a convention, put reproducible scratch under ignored .solla-cache/<task>/ (or $SOLLA_SCRATCH_DIR when exported by Solla for out-of-repo engine/build caches) with cache/builds/logs/captures/tmp subfolders, keep deliverables in the agreed output folder, report relative paths safe to regenerate (visible in Settings > Projects), keep only useful evidence, and verify reclaimed space.";
 
 /**
  * Standing guidance telling agents to retain Solla Code's session instructions
