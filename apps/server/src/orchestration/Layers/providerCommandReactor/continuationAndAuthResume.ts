@@ -25,7 +25,7 @@ import {
   AGENT_LOOP_MAX_CONSECUTIVE_CONTINUATIONS,
   classifyAuthenticationResumeDispatch,
   countContinuationsSinceUserIntent,
-  providerTurnProducedOutput,
+  providerTurnFinishedWork,
   providerInteractionMode,
 } from "../ProviderCommandReactor.logic.ts";
 import type { ProviderCommandReactorContext } from "./reactorContext.ts";
@@ -304,7 +304,7 @@ export function makeContinuationAndAuthResume(
             });
       if (
         persistedWorkTurn?.state === "completed" &&
-        providerTurnProducedOutput(refreshed, persistedWorkTurn.turnId)
+        providerTurnFinishedWork(refreshed, persistedWorkTurn.turnId)
       ) {
         return { state: "completed" as const };
       }
@@ -496,7 +496,7 @@ export function makeContinuationAndAuthResume(
         }
       } else if (
         deliveryTurn.state === "completed" &&
-        providerTurnProducedOutput(thread, deliveryTurn.turnId)
+        providerTurnFinishedWork(thread, deliveryTurn.turnId)
       ) {
         return { state: "completed" as const };
       } else if (deliveryTurn.state === "interrupted") {

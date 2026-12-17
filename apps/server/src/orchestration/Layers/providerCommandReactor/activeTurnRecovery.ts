@@ -50,7 +50,7 @@ import {
   isProviderContextRecoveryRequired,
   isSyntheticDispatchSuperseded,
   classifyTurnStartRecovery,
-  providerTurnProducedOutput,
+  providerTurnFinishedWork,
   providerInteractionMode,
 } from "../ProviderCommandReactor.logic.ts";
 import type { ProviderCommandReactorContext } from "./reactorContext.ts";
@@ -775,11 +775,11 @@ export function makeActiveTurnRecovery(
               turnId: boundProviderTurnId,
               state: context.providerTurnState,
             });
-      const completedTurnWasEmpty =
+      const completedTurnNeedsResume =
         isResumeWork &&
         persistedWorkTurn?.state === "completed" &&
-        !providerTurnProducedOutput(thread, persistedWorkTurn.turnId);
-      if (persistedWorkTurn?.state === "completed" && !completedTurnWasEmpty) {
+        !providerTurnFinishedWork(thread, persistedWorkTurn.turnId);
+      if (persistedWorkTurn?.state === "completed" && !completedTurnNeedsResume) {
         return { state: "completed" as const };
       }
       if (persistedWorkTurn?.state === "interrupted") {

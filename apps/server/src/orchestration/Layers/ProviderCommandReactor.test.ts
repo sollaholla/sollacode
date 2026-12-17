@@ -108,6 +108,7 @@ import {
   countContinuationsSinceUserIntent,
   isDirectUserSteerCandidate,
   providerTurnProducedOutput,
+  providerTurnFinishedWork,
   needsMuseTranscriptReplay,
   PROVIDER_SILENCE_RESTART_ACTIVITY_KIND,
   providerSilenceRestartSummary,
@@ -510,6 +511,43 @@ describe("ProviderCommandReactor", () => {
         providerTurnProducedOutput(
           threadWith({ messages: [{ turnId: "resume-turn" }] }),
           asTurnId("resume-turn"),
+        ),
+      ).toBe(true);
+    });
+
+    it("resumes a silent restart even when progress was projected as a completed reply", () => {
+      const turnId = asTurnId("resume-turn");
+      const interrupted = {
+        ...threadWith({
+          messages: [{ turnId, text: "Checking the changes" }],
+          activities: [{ turnId, kind: PROVIDER_SILENCE_RESTART_ACTIVITY_KIND }],
+        }),
+        latestTurn: { turnId, state: "completed" },
+        session: { status: "interrupted" },
+      } as Parameters<typeof providerTurnProducedOutput>[0];
+      expect(providerTurnFinishedWork(interrupted, turnId)).toBe(false);
+      expect(providerTurnFinishedWork({ ...interrupted, activities: [] }, turnId)).toBe(true);
+      expect(providerTurnFinishedWork({ ...interrupted, session: null }, turnId)).toBe(true);
+      expect(providerTurnFinishedWork({ ...interrupted, latestTurn: null }, turnId)).toBe(true);
+      expect(
+        providerTurnFinishedWork(
+          {
+            ...interrupted,
+            ...threadWith({
+              activities: [{ turnId: "older", kind: PROVIDER_SILENCE_RESTART_ACTIVITY_KIND }],
+              messages: [{ turnId }],
+            }),
+          },
+          turnId,
+        ),
+      ).toBe(true);
+      expect(
+        providerTurnFinishedWork(
+          {
+            ...interrupted,
+            messages: threadWith({ messages: [{ turnId, text: "Done\nAGENT_STOP" }] }).messages,
+          },
+          turnId,
         ),
       ).toBe(true);
     });
