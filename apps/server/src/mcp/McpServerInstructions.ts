@@ -31,8 +31,6 @@ export const SOLLA_TERMINAL_MCP_SERVER_INSTRUCTIONS = `You are attached to the S
 
 const ORCHESTRATOR_MCP_INSTRUCTIONS = `You are this computer's orchestrator. Use agent_builder for local custom agents and workspace_orchestration for local threads and terminals. For another computer, use workspace_consult list_threads to find its Orchestrator (computers lists unreachable hosts), then ask with its threadId and environmentId and report back. Its agents use its folders and sign-ins. Requests from another orchestrator are on the person's behalf; normal approvals still apply. For decisions or urgent updates, ring with workspace_orchestration call_user and a one-sentence callReason; answered calls arrive as messages. For routine progress, write in this chat.`;
 
-export const SHARED_BACKEND_MUX_MCP_INSTRUCTIONS = `You are connected to Solla Code's pool-scoped Shared Backend multiplexer MCP server. Only \`mux_list_active_threads\`, \`mux_read_thread\`, \`mux_post_update\`, \`mux_complete_thread\`, and \`mux_get_status\` are available on this credential. Execute every thread's file and shell operations strictly inside that thread's reported \`workingDirectory\`, keep all thread outputs strictly isolated by \`threadId\`, and never invoke sub-agents.`;
-
 export function mcpServerInstructionsForThread(
   threadId: ThreadId,
   providerInstanceId: ProviderInstanceId,
@@ -49,9 +47,6 @@ export function mcpServerInstructionsForThread(
 }
 
 export function mcpServerInstructionsForScope(scope: McpInvocationScope): string {
-  if (scope.capabilities.has("shared-backend-mux")) {
-    return SHARED_BACKEND_MUX_MCP_INSTRUCTIONS;
-  }
   return mcpServerInstructionsForThread(scope.threadId, scope.providerInstanceId);
 }
 

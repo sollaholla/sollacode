@@ -20,7 +20,6 @@ import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { makeManagedServerProvider } from "../makeManagedServerProvider.ts";
 import { ProviderAdapterRequestError, ProviderDriverError } from "../Errors.ts";
-import { sharedBackendRuntimeCapabilities } from "../providerCapabilities.ts";
 import { providerModelsFromSettings, spawnAndCollect } from "../providerSnapshot.ts";
 import { defaultProviderContinuationIdentity, type ProviderDriver } from "../ProviderDriver.ts";
 import { mergeProviderInstanceEnvironment } from "../ProviderInstanceEnvironment.ts";
@@ -291,7 +290,6 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
           threadFork: false,
           textGeneration: false,
           modelSwitchRequiresNewThread: false,
-          ...sharedBackendRuntimeCapabilities(MUSE_DRIVER_KIND),
         },
       };
     });

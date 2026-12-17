@@ -21,6 +21,7 @@ import {
   latestIdleCompactionReading,
 } from "@t3tools/shared/idleCompaction";
 import { SETTINGS_UPDATE_MESSAGE_PREFIX } from "@t3tools/shared/settingsPrompt";
+import { sharedProviderSelection } from "@t3tools/shared/serverSettings";
 import { buildVoiceTranscriptTurnInput } from "../../voiceTranscriptContext.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -214,16 +215,27 @@ export function makeTurnDispatch(
       activeSessionBeforeStart?.providerInstanceId ??
       thread.session?.providerInstanceId ??
       thread.modelSelection.instanceId;
+    const assigned =
+      input.modelSelection ?? threadModelSelections.get(input.threadId) ?? thread.modelSelection;
+    const sessionSelection = providerSessionModelSelections.get(thread.id)?.selection;
+    const shared =
+      input.liveSteerTarget === undefined
+        ? sharedProviderSelection(yield* serverSettingsService.getSettings, assigned.instanceId)
+        : undefined;
     const modelSelection =
+      shared ??
       input.modelSelection ??
       (input.liveSteerTarget === undefined
         ? savedAssignmentForTurn({
-            assigned: threadModelSelections.get(input.threadId) ?? thread.modelSelection,
+            assigned,
             currentInstanceId,
-            sessionSelection: providerSessionModelSelections.get(thread.id),
+            sessionSelection,
           })
         : undefined);
-    yield* checkModelPolicy(input.threadId, modelSelection ?? thread.modelSelection);
+    yield* checkModelPolicy(
+      input.threadId,
+      modelSelection ?? sessionSelection ?? thread.modelSelection,
+    );
     const requestedInstanceId = modelSelection?.instanceId;
     const instanceChanged =
       requestedInstanceId !== undefined && requestedInstanceId !== currentInstanceId;
@@ -301,7 +313,7 @@ export function makeTurnDispatch(
       );
       const historyMessages = boundedHistoryMessages();
       const handoffReason = instanceChanged ? "manual_provider_switch" : "manual_model_switch";
-      const rememberedOutgoingSelection = providerSessionModelSelections.get(thread.id);
+      const rememberedOutgoingSelection = sessionSelection;
       const outgoingModel =
         activeSessionBeforeStart?.providerInstanceId === currentInstanceId &&
         activeSessionBeforeStart.model !== undefined
@@ -469,6 +481,7 @@ export function makeTurnDispatch(
         }
       : yield* ensureSessionForThread(input.threadId, input.createdAt, {
           ...(modelSelection !== undefined ? { modelSelection } : {}),
+          assigned,
           pendingTurnStart: true,
           recoverResumeTimeout: true,
         });
@@ -514,8 +527,8 @@ export function makeTurnDispatch(
             : requestText,
       });
     }
-    if (modelSelection !== undefined) {
-      threadModelSelections.set(input.threadId, modelSelection);
+    if (input.modelSelection !== undefined) {
+      threadModelSelections.set(input.threadId, assigned);
     }
     const {
       askFewerQuestionsEnabled,
@@ -553,7 +566,7 @@ export function makeTurnDispatch(
           : (yield* providerService.getCapabilities(activeSession.providerInstanceId))
               .sessionModelSwitch;
     const requestedModelSelection =
-      modelSelection ?? threadModelSelections.get(input.threadId) ?? thread.modelSelection;
+      modelSelection ?? (input.liveSteerTarget ? sessionSelection : undefined) ?? assigned;
     const modelForTurn =
       sessionModelSwitch === "unsupported" && modelSelection === undefined
         ? activeSession?.model !== undefined
@@ -859,14 +872,11 @@ export function makeTurnDispatch(
     const held = isHeldMessageId(input.message.id);
     const heldReleasable =
       held && !removedIds.has(input.message.id) && !coveredIds.has(input.message.id);
-    // A pooled turn records no delivery receipts, so on a Shared Backend
-    // thread every earlier message would look undelivered.
-    const undeliveredPredecessors =
-      held ||
-      !getProviderOrchestrationCapabilities(carryInstanceId).emitsMessageDeliveryActivities ||
-      (yield* base.isSharedBackendThread(input.context.threadId))
-        ? []
-        : yield* collectUndeliveredPredecessors(input.thread, input.message);
+    const undeliveredPredecessors = held
+      ? []
+      : getProviderOrchestrationCapabilities(carryInstanceId).emitsMessageDeliveryActivities
+        ? yield* collectUndeliveredPredecessors(input.thread, input.message)
+        : [];
     const outgoingText =
       undeliveredPredecessors.length === 0
         ? input.message.text
@@ -956,18 +966,17 @@ export function makeTurnDispatch(
         }
         return Effect.gen(function* () {
           if (
-            modelSelectionStillRequested(
-              input.thread.id,
-              input.context.modelSelection ?? input.thread.modelSelection,
-            )
+            input.context.modelSelection !== undefined &&
+            modelSelectionStillRequested(input.thread.id, input.context.modelSelection)
           ) {
             yield* orchestrationEngine.dispatch({
               type: "thread.meta.update",
               commandId: yield* serverCommandId("provider-selection-accepted"),
               threadId: input.thread.id,
-              modelSelection: requestedModelSelection,
+              // A temporary provider choice must never replace the chat's saved model.
+              modelSelection: input.context.modelSelection,
             });
-          } else {
+          } else if (input.context.modelSelection !== undefined) {
             yield* Effect.logInfo("provider.selection-accepted.superseded", {
               threadId: input.thread.id,
               messageId: input.message.id,

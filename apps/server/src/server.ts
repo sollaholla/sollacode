@@ -126,9 +126,6 @@ import { ProjectCheckReactorLive } from "./orchestration/Layers/ProjectCheckReac
 import { ResponseApprovalReactorLive } from "./orchestration/Layers/ResponseApprovalReactor.ts";
 import { ThreadDeletionReactorLive } from "./orchestration/Layers/ThreadDeletionReactor.ts";
 import { ProviderRegistryLive } from "./provider/Layers/ProviderRegistry.ts";
-import { SharedBackendServiceLive } from "./provider/Layers/SharedBackendService.ts";
-import { SharedBackendMuxBrokerLive } from "./provider/sharedBackend/SharedBackendMuxBroker.ts";
-import { SharedBackendPoolManagerLive } from "./provider/sharedBackend/SharedBackendPoolManager.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "./project/T3ProjectFileLoader.ts";
@@ -520,11 +517,6 @@ const AuthLayerLive = EnvironmentAuth.layer.pipe(
   Layer.provide(ServerSecretStore.layer),
 );
 
-const SharedBackendRuntimeLayerLive = SharedBackendPoolManagerLive.pipe(
-  Layer.provideMerge(SharedBackendMuxBrokerLive),
-  Layer.provide(ServerSettingsLayerLive),
-);
-
 const ProviderRuntimeLayerLive = ProviderSessionReaperLive.pipe(
   Layer.provideMerge(BackgroundThreadWorkLayerLive),
   Layer.provideMerge(ProviderLayerLive),
@@ -543,15 +535,7 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   Layer.provideMerge(Layer.merge(VmAgentTaskSchedulerLayerLive, VibeLayerLive)),
   Layer.provideMerge(PersistenceLayerLive),
   Layer.provideMerge(Keybindings.layer),
-  Layer.provideMerge(
-    Layer.mergeAll(
-      ProviderRegistryLive,
-      SharedBackendServiceLive.pipe(
-        Layer.provide(ServerSettingsLayerLive),
-        Layer.provideMerge(SharedBackendRuntimeLayerLive),
-      ),
-    ),
-  ),
+  Layer.provideMerge(ProviderRegistryLive),
   // The instance registry is the new routing keystone — text generation,
   // adapter lookup, and runtime ingestion all resolve `ProviderInstanceId`
   // through this layer. Built-in drivers come from `BUILT_IN_DRIVERS`;

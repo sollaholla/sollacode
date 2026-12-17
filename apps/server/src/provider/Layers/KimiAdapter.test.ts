@@ -27,13 +27,6 @@ import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { KIMI_EMPTY_TURN_MESSAGE, KIMI_NOT_SIGNED_IN_MESSAGE } from "../acp/KimiAcpSupport.ts";
 import type { KimiAdapterShape } from "../Services/KimiAdapter.ts";
-import {
-  POOL_DISPATCH,
-  POOL_RULES,
-  POOL_SHELL_INSTRUCTIONS,
-  requestText,
-  runSharedBackendPoolDispatch,
-} from "../testUtils/sharedBackendAdapterHost.ts";
 import { makeKimiAdapter } from "./KimiAdapter.ts";
 
 const decodeKimiSettings = Schema.decodeSync(KimiSettings);
@@ -328,36 +321,6 @@ layer("KimiAdapterLive", (it) => {
 
         yield* adapter.stopAll();
       }),
-  );
-
-  it.effect("runs a Shared Backend pool dispatch on the real Kimi adapter", () =>
-    Effect.gen(function* () {
-      const adapter = yield* KimiAdapter;
-      const settings = yield* ServerSettingsService;
-      const mock = yield* Effect.promise(() => makeMockKimi());
-      yield* settings.updateSettings({ providers: { kimi: { binaryPath: mock.wrapperPath } } });
-
-      // The dispatch ends on the adapter's own turn.completed.
-      const { result, hostSessionLeftOver } = yield* runSharedBackendPoolDispatch({
-        adapter,
-        instanceId: KIMI_INSTANCE,
-        driverKind: KIMI_DRIVER,
-        anchorCwd: process.cwd(),
-        modelSelection: { instanceId: KIMI_INSTANCE, model: "kimi-code/kimi-for-coding" },
-      });
-      assert.equal(result.assistantText, "hello from kimi mock");
-      assert.isFalse(hostSessionLeftOver);
-
-      // Kimi reaches the pool's mux tools through the shell client on the prompt.
-      const prompt = requestText(
-        (yield* Effect.promise(() => readLog(mock.logPath))).find(
-          (entry) => entry.method === "session/prompt",
-        )?.params,
-      );
-      assert.include(prompt, POOL_RULES);
-      assert.include(prompt, POOL_DISPATCH);
-      assert.include(prompt, POOL_SHELL_INSTRUCTIONS);
-    }),
   );
 
   it.effect("routes AskUserQuestion to the person even in full access", () =>

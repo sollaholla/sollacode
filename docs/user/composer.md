@@ -13,6 +13,8 @@ attachments already in the composer.
 A quick tap still applies changes. Releasing a hold does not apply them, and moving your finger
 or starting a scroll cancels the hold.
 
+When the composer shows **Shared**, check [Shared Backend](./shared-backend-mode.md) in Settings. A shared account, model and effort take precedence for that provider's next turn. Choose **Use chat settings** there to return to the chat's saved choices.
+
 ## Suggested follow-ups
 
 When an agent finishes a reply and the composer is empty, Solla Code drafts the message you would
@@ -361,8 +363,6 @@ limits; when one of them is held because the provider is already running as many
 as Solla starts at once, the chat says **Waiting for a free Codex slot** instead of
 **Queued for Codex**. Provider-side rate limits and connection failures can still delay a
 response.
-
-When **Shared Backend** Chat Mode is enabled in **Settings → Chat Mode**, the model selector displays the provider's shared model and compact pool status (`Shared · active/max` or `Dedicated` for non-supporting providers), pool-scoped model or effort changes confirm before updating all chats on that provider, and threads waiting for a concurrency slot show their live queue position (`Queued #N of M on Shared Backend`) with a responsive Stop/Cancel action. See [Shared Backend Chat Mode](./shared-backend-mode.md).
 
 Claude API timeout diagnostics are failures, not completed assistant replies. Temporary upstream
 failures remain under automatic retry supervision, including failures that occur before streaming

@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import { useIsFocused } from "@react-navigation/native";
 import { useKeyboardChatComposerInset, useKeyboardScrollToEnd } from "@legendapp/list/keyboard";
 import type { LegendListRef } from "@legendapp/list/react-native";
@@ -12,11 +11,8 @@ import { recordMobileBackgroundInteraction } from "../../connection/background-a
 import { retainMobileBackgroundScope } from "../../connection/background-activity-scopes";
 import { CHAT_CONTENT_MAX_WIDTH } from "../../lib/layout";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { sharedBackendThreadStateAtom } from "../../state/sharedBackend";
 import { SwitchUsageLockedThreadsModal } from "./SwitchUsageLockedThreadsModal";
 import { COMPOSER_COLLAPSED_CHROME, COMPOSER_EXPANDED_CHROME } from "./ThreadComposer";
-import { SHARED_BACKEND_QUEUE_BANNER_HEIGHT } from "./ThreadComposerChrome";
-import { resolveSharedBackendQueueBanner } from "./sharedBackendComposer";
 import { ThreadFeed } from "./ThreadFeed";
 import { ThreadDetailComposerDock } from "./detail/ThreadDetailComposerDock";
 import {
@@ -49,19 +45,10 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
   const selectedThreadKeyRef = useRef(selectedThreadKey);
   const [composerExpanded, setComposerExpanded] = useState(false);
 
-  const threadSharedBackendState = useAtomValue(
-    sharedBackendThreadStateAtom(props.environmentId, props.selectedThread.id),
-  );
-  const sharedBackendQueueBannerHeight =
-    resolveSharedBackendQueueBanner(threadSharedBackendState) !== null
-      ? SHARED_BACKEND_QUEUE_BANNER_HEIGHT
-      : 0;
   const composerBottomInset = composerExpanded ? 0 : Math.max(insets.bottom, 12);
   const contentPresentationKind = props.contentPresentation.kind;
   const threadSyncPhase = deriveThreadSyncPhase(props.threadSyncStatus, contentPresentationKind);
-  const composerChrome =
-    (composerExpanded ? COMPOSER_EXPANDED_CHROME : COMPOSER_COLLAPSED_CHROME) +
-    sharedBackendQueueBannerHeight;
+  const composerChrome = composerExpanded ? COMPOSER_EXPANDED_CHROME : COMPOSER_COLLAPSED_CHROME;
   const estimatedOverlayHeight = composerChrome + composerBottomInset;
   // The overlay's measured height includes the home-indicator inset (the
   // composer pads it), but contentInsetAdjustmentBehavior="automatic" makes

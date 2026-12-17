@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./state/provider-capacity": {
+      "types": "./src/state/providerCapacity.ts",
+      "default": "./src/state/providerCapacity.ts"
+    },
     "./state/message-replies": {
       "types": "./src/state/messageReplies.ts",
       "default": "./src/state/messageReplies.ts"
@@ -282,14 +286,6 @@
     "./state/server": {
       "types": "./src/state/server.ts",
       "default": "./src/state/server.ts"
-    },
-    "./state/shared-backend": {
-      "types": "./src/state/sharedBackend.ts",
-      "default": "./src/state/sharedBackend.ts"
-    },
-    "./state/shared-backend-selectors": {
-      "types": "./src/state/sharedBackendSelectors.ts",
-      "default": "./src/state/sharedBackendSelectors.ts"
     },
     "./state/session": {
       "types": "./src/state/session.ts",

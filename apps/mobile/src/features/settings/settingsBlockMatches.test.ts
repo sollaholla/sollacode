@@ -18,10 +18,11 @@ describe("settingsBlockMatches", () => {
     const chatModeBlock = { terms: CHAT_MODE_SETTINGS_SEARCH_TERMS };
     expect(settingsBlockMatches(chatModeBlock, "chat mode")).toBe(true);
     expect(settingsBlockMatches(chatModeBlock, "shared backend")).toBe(true);
+    expect(settingsBlockMatches(chatModeBlock, "shared account model effort")).toBe(true);
     expect(settingsBlockMatches(chatModeBlock, "concurrency pool")).toBe(true);
-    expect(settingsBlockMatches(chatModeBlock, "rotate pool")).toBe(true);
-    expect(settingsBlockMatches(chatModeBlock, "prompt cache")).toBe(true);
-    expect(settingsBlockMatches(chatModeBlock, "worktree")).toBe(true);
+    expect(settingsBlockMatches(chatModeBlock, "rotate pool")).toBe(false);
+    expect(settingsBlockMatches(chatModeBlock, "prompt cache")).toBe(false);
+    expect(settingsBlockMatches(chatModeBlock, "worktree")).toBe(false);
     expect(settingsBlockMatches(chatModeBlock, "appearance theme")).toBe(false);
   });
 });

@@ -157,15 +157,6 @@ function parseCallArguments(action, name, json) {
   }
   const verifyCallArg =
     platform === "win32" ? `'{\\"action\\":\\"list\\"}'` : `'{"action":"list"}'`;
-  if (config.capabilities?.has("shared-backend-mux") === true) {
-    return `[Shared Backend pool tools]
-If your provider does not expose the \`t3-code\` mux tools natively, run them through your shell tool with this pool-scoped MCP client:
-${command} list${windowsSuffix}
-${command} call mux_list_active_threads '{}'${windowsSuffix}
-${command} call mux_complete_thread '{"threadId":"<threadId>","response":"<final answer>"}'${windowsSuffix}
-Only mux_list_active_threads, mux_read_thread, mux_post_update, mux_complete_thread and mux_get_status exist here.${windowsNote} The client uses the pool's credential; do not read, copy or print the helper's source.
-[/Shared Backend pool tools]`;
-  }
   if (isVibeReviewThreadId(config.threadId)) {
     return `[Solla host tools]
 You have access to this review thread's MCP tools, including review tools (vibe_submit_review, vibe_verification, vibe_report_progress, vibe_ci_receipts), read-only vibe_board inspection, artifacts (thread_artifact list/get), persisted history, workspace consultation, collaboration, terminal and preview tools. Prefer the native t3-code tools when present. If your provider does not expose them natively, use your shell tool to run this session-scoped MCP client:

@@ -188,7 +188,6 @@ export function SidebarV2ThreadsList(props: SidebarV2ThreadsListProps) {
         snoozeSupported={
           serverConfigs.get(thread.environmentId)?.environment.capabilities.threadSnooze === true
         }
-        sharedBackendMode={serverConfigs.get(thread.environmentId)?.chatMode === "shared-backend"}
         snoozeWakeLabelText={
           section === "snoozed" && thread.snoozedUntil != null
             ? snoozeWakeLabel(thread.snoozedUntil, new Date())

@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import {
   CLAUDE_UPSTREAM_RETRY_DELAY_CAP_MS,
   claudeUpstreamRetryDelayMs,
+  makeClaudeTransport,
   rememberReportedRequest,
   shouldReportTokenOptimizerSummary,
   startClaudeTokenOptimizerProxy,
@@ -700,6 +701,47 @@ describe("claudeUpstreamRetryDelayMs", () => {
       if (previous === undefined) delete process.env["PXPIPE_GPT_PROFILES"];
       else process.env["PXPIPE_GPT_PROFILES"] = previous;
     }
+  });
+
+  it("shares one Claude listener while routing each request and session close independently", async () => {
+    const transport = makeClaudeTransport();
+    const start = async (name: string) => {
+      const upstream = NodeHttp.createServer((_req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ name }));
+      });
+      const url = await listen(upstream);
+      cleanup.push(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            upstream.close((error) => (error ? reject(error) : resolve()));
+            upstream.closeAllConnections();
+          }),
+      );
+      const channel = await startClaudeTokenOptimizerProxy({
+        threadId: ThreadId.make(name),
+        attachmentsDir: NodeOS.tmpdir(),
+        state: { enabled: false, activeTurnId: TurnId.make(name) },
+        upstream: url,
+        transport,
+        onApplied: () => undefined,
+      });
+      cleanup.push(channel.close);
+      return channel;
+    };
+    const [a, b] = await Promise.all([start("alpha"), start("beta")]);
+    expect(new URL(a.baseUrl).origin).toBe(new URL(b.baseUrl).origin);
+    expect(a.baseUrl).not.toBe(b.baseUrl);
+    const request = (channel: ClaudeTokenOptimizerProxy) =>
+      postJson(`${channel.baseUrl}/v1/messages`, { model: "test", messages: [] });
+    const results = await Promise.all([request(a), request(b)]);
+    expect(results.map((result) => result.body)).toEqual([{ name: "alpha" }, { name: "beta" }]);
+    await a.close();
+    expect((await request(a)).status).toBe(403);
+    expect((await request(b)).body).toEqual({ name: "beta" });
+    await b.close();
+    const c = await start("gamma");
+    expect((await request(c)).body).toEqual({ name: "gamma" });
   });
 
   it("requires the per-session secret path prefix and rejects unauthenticated loopback requests", async () => {

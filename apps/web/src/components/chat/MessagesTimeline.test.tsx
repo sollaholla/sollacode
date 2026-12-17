@@ -712,36 +712,6 @@ describe("MessagesTimeline", () => {
     expect(continuingMarkup).toContain("Continuing conversation");
   });
 
-  it("renders an honest static queued row without a spinning working indicator when queued for Shared Backend", () => {
-    const queuedMarkup = renderToStaticMarkup(
-      <MessagesTimeline
-        {...buildProps()}
-        isWorking
-        workingStatusKind="queued"
-        workingStatusLabel="Queued #2 of 3 for Shared Backend"
-        timelineEntries={[]}
-      />,
-    );
-    expect(queuedMarkup).toContain('data-timeline-working-kind="queued"');
-    expect(queuedMarkup).toContain("Queued #2 of 3 for Shared Backend");
-    expect(queuedMarkup).not.toContain("working-pillars");
-    expect(queuedMarkup).not.toContain("Working for");
-    // The static queued label is announced once as a polite status.
-    expect(queuedMarkup).toMatch(/<span role="status">Queued #2 of 3 for Shared Backend<\/span>/u);
-  });
-
-  it("keeps the Standard working row out of a live region so its 1 Hz timer is not announced", () => {
-    const workingMarkup = renderToStaticMarkup(
-      <MessagesTimeline {...buildProps()} isWorking timelineEntries={[]} />,
-    );
-    const workingRow = workingMarkup.slice(
-      workingMarkup.indexOf('data-timeline-working-kind="working"'),
-    );
-    expect(workingMarkup).toContain('data-timeline-working-kind="working"');
-    expect(workingRow).toContain("working-pillars");
-    expect(workingRow.slice(0, workingRow.indexOf("</div></div>"))).not.toContain('role="status"');
-  });
-
   it("highlights only direct assistant low-context warnings as an accessible action", () => {
     const compact = vi.fn();
     const warningMarkup = renderToStaticMarkup(

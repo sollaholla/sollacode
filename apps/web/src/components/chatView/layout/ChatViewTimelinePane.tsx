@@ -1,7 +1,6 @@
 import { PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY } from "@t3tools/contracts";
 import { describeRunningBackgroundTasks } from "@t3tools/client-runtime/state/thread-activity";
 import { beginComposerImageDrag, endComposerImageDrag } from "~/lib/composerImageDrop";
-import { formatSharedBackendThreadQueueLabel } from "~/lib/sharedBackendPresentation";
 import { cn } from "~/lib/utils";
 import { describePendingTurnStart } from "../../ChatView.logic";
 import { ChatNotificationHighlight } from "../../chat/ChatNotificationHighlight";
@@ -104,7 +103,6 @@ export function ChatViewTimelinePane({
     sendingNowIdSet,
     visibleAgentAutoResumePending,
     timelineIsWorking,
-    threadSharedBackendState,
     showsBackgroundWork,
     timelineWorkStartedAt,
     timelineEntries,
@@ -333,49 +331,41 @@ export function ChatViewTimelinePane({
           // turn being recovered — is not `running`, so the timeline stayed
           // silent while the composer showed a red stop: a state that
           // looked active but never said "Working" (reported 2026-09-01).
-          isWorking={
-            timelineIsWorking ||
-            isThreadInterruptible ||
-            showsBackgroundWork ||
-            threadSharedBackendState?.phase === "queued"
-          }
+          isWorking={timelineIsWorking || isThreadInterruptible || showsBackgroundWork}
           pendingContinuation={visibleAgentAutoResumePending || visibleStartupAutoResumePending}
-          workingStatusKind={threadSharedBackendState?.phase === "queued" ? "queued" : "working"}
           workingStatusLabel={
             // A steer held behind a running subagent stays plain "Working":
             // the user doesn't need the plumbing (asked 2026-11-16).
-            threadSharedBackendState?.phase === "queued"
-              ? formatSharedBackendThreadQueueLabel(threadSharedBackendState)
-              : compactionOperationStage === "compacting"
-                ? "Compacting context"
-                : compactionOperationStage === "continuing"
-                  ? "Continuing conversation"
-                  : visibleStartupAutoResumePending
-                    ? "Auto-resuming thread"
-                    : visibleAgentAutoResumePending
-                      ? "Agent auto-resuming"
-                      : showsBackgroundWork
-                        ? describeRunningBackgroundTasks(runningBackgroundTasks.length)
-                        : !timelineIsWorking && isThreadInterruptible
-                          ? // Reached only via the branch above: nothing is
-                            // streaming, but a queued send is being started
-                            // or an interrupted turn recovered. "Working for
-                            // X" would be wrong — no work is going out — so
-                            // say what it is.
-                            (describePendingTurnStart({
-                              pendingWork: serverPendingWork,
-                              latestTurnState: activeLatestTurn?.state ?? null,
-                              sessionProviderInstanceId:
-                                activeThread.session?.providerInstanceId ?? null,
-                              requestedProviderInstanceId: activeThread.modelSelection.instanceId,
-                              providerName: deliveryProvider.requestedName,
-                            }) ?? "Recovering the interrupted response")
-                          : // A turn that happens to have compacted earlier is just a
-                            // turn; labelling the rest of it "Continuing after
-                            // compaction" pins an implementation detail to the status
-                            // line long after it stopped being what is happening. The
-                            // default elapsed "Working for X" is the honest read.
-                            null
+            compactionOperationStage === "compacting"
+              ? "Compacting context"
+              : compactionOperationStage === "continuing"
+                ? "Continuing conversation"
+                : visibleStartupAutoResumePending
+                  ? "Auto-resuming thread"
+                  : visibleAgentAutoResumePending
+                    ? "Agent auto-resuming"
+                    : showsBackgroundWork
+                      ? describeRunningBackgroundTasks(runningBackgroundTasks.length)
+                      : !timelineIsWorking && isThreadInterruptible
+                        ? // Reached only via the branch above: nothing is
+                          // streaming, but a queued send is being started
+                          // or an interrupted turn recovered. "Working for
+                          // X" would be wrong — no work is going out — so
+                          // say what it is.
+                          (describePendingTurnStart({
+                            pendingWork: serverPendingWork,
+                            latestTurnState: activeLatestTurn?.state ?? null,
+                            sessionProviderInstanceId:
+                              activeThread.session?.providerInstanceId ?? null,
+                            requestedProviderInstanceId: activeThread.modelSelection.instanceId,
+                            providerName: deliveryProvider.requestedName,
+                          }) ?? "Recovering the interrupted response")
+                        : // A turn that happens to have compacted earlier is just a
+                          // turn; labelling the rest of it "Continuing after
+                          // compaction" pins an implementation detail to the status
+                          // line long after it stopped being what is happening. The
+                          // default elapsed "Working for X" is the honest read.
+                          null
           }
           activeTurnInProgress={timelineIsWorking || !latestTurnSettled}
           activeTurnStartedAt={timelineWorkStartedAt}

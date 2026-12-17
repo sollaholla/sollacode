@@ -47,13 +47,6 @@ import {
   sessionErrorMessage,
   unwrapOpenCodeErrorBody,
 } from "./OpenCodeAdapter.ts";
-import {
-  POOL_DISPATCH,
-  POOL_RULES,
-  POOL_SHELL_INSTRUCTIONS,
-  requestText,
-  runSharedBackendPoolDispatch,
-} from "../testUtils/sharedBackendAdapterHost.ts";
 
 // Test-local service tag so the rest of the file can keep using `yield* OpenCodeAdapter`.
 class OpenCodeAdapter extends Context.Service<OpenCodeAdapter, OpenCodeAdapterShape>()(
@@ -81,8 +74,6 @@ const runtimeMock = {
     revertMessageID: undefined as string | undefined,
     revertCalls: [] as Array<{ sessionID: string; messageID?: string }>,
     promptCalls: [] as Array<unknown>,
-    mcpAddCalls: [] as Array<unknown>,
-    onPromptAsync: undefined as (() => void) | undefined,
     promptAsyncError: null as Error | null,
     abortGate: undefined as Promise<void> | undefined,
     onAbort: undefined as (() => void) | undefined,
@@ -111,8 +102,6 @@ const runtimeMock = {
     this.state.revertMessageID = undefined;
     this.state.revertCalls.length = 0;
     this.state.promptCalls.length = 0;
-    this.state.mcpAddCalls.length = 0;
-    this.state.onPromptAsync = undefined;
     this.state.promptAsyncError = null;
     this.state.abortGate = undefined;
     this.state.onAbort = undefined;
@@ -233,7 +222,6 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntimeShape = {
         },
         promptAsync: async (input: unknown) => {
           runtimeMock.state.promptCalls.push(input);
-          runtimeMock.state.onPromptAsync?.();
           if (runtimeMock.state.promptAsyncError) {
             throw runtimeMock.state.promptAsyncError;
           }
@@ -255,12 +243,6 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntimeShape = {
               break;
             }
           }
-        },
-      },
-      mcp: {
-        add: async (input: unknown) => {
-          runtimeMock.state.mcpAddCalls.push(input);
-          return { data: {} };
         },
       },
       event: {
@@ -465,48 +447,6 @@ it.layer(OpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
       yield* adapter.stopSession(threadId);
       return { events, turn };
     });
-
-  it.effect("runs a Shared Backend pool dispatch on the real OpenCode adapter", () =>
-    Effect.gen(function* () {
-      const adapter = yield* OpenCodeAdapter;
-      let release!: () => void;
-      runtimeMock.state.subscribedEventsGate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      runtimeMock.state.subscribedEvents = [
-        message(),
-        update({
-          ...textPart,
-          text: "Every admitted thread is complete.",
-          time: { start: 1, end: 2 },
-        }),
-        { type: "session.status", properties: { sessionID, status: { type: "idle" } } },
-      ];
-      const instanceId = ProviderInstanceId.make("opencode");
-      // The native events replay once the prompt is in.
-      runtimeMock.state.onPromptAsync = release;
-      const dispatch = yield* runSharedBackendPoolDispatch({
-        adapter,
-        instanceId,
-        driverKind: ProviderDriverKind.make("opencode"),
-        anchorCwd: process.cwd(),
-        modelSelection: { instanceId, model: "opencode/big-pickle" },
-      }).pipe(Effect.forkChild);
-
-      // The dispatch ends on the adapter's own turn.completed.
-      const { result, hostSessionLeftOver } = yield* Fiber.join(dispatch);
-      NodeAssert.equal(result.assistantText, "Every admitted thread is complete.");
-      NodeAssert.equal(hostSessionLeftOver, false);
-      // This instance points at a server the person runs, so the pool's
-      // credential is never registered there: the agent reaches the mux tools
-      // through the shell client on the prompt instead.
-      NodeAssert.deepEqual(runtimeMock.state.mcpAddCalls, []);
-      const prompt = requestText(runtimeMock.state.promptCalls[0]);
-      NodeAssert.ok(prompt.includes(POOL_RULES));
-      NodeAssert.ok(prompt.includes(POOL_DISPATCH));
-      NodeAssert.ok(prompt.includes(POOL_SHELL_INSTRUCTIONS));
-    }),
-  );
 
   it.effect("preserves deltas that arrive before the assistant message metadata", () =>
     Effect.gen(function* () {

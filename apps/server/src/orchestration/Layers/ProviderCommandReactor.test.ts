@@ -138,7 +138,6 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import { VcsStatusBroadcaster } from "../../vcs/VcsStatusBroadcaster.ts";
 import * as GitWorkflowService from "../../git/GitWorkflowService.ts";
 import * as ActionApprovalBroker from "../../mcp/toolkits/actionApproval/ActionApprovalBroker.ts";
-import { SharedBackendPoolManager } from "../../provider/sharedBackend/SharedBackendPoolManager.ts";
 
 const asProjectId = (value: string): ProjectId => ProjectId.make(value);
 const asApprovalRequestId = (value: string): ApprovalRequestId => ApprovalRequestId.make(value);
@@ -612,8 +611,6 @@ describe("ProviderCommandReactor", () => {
     /** Instances no longer configured, such as a removed Claude login. */
     readonly removedInstanceIds?: ReadonlyArray<string>;
     readonly serializeSessionLifecycle?: boolean;
-    /** Threads the Shared Backend pool manager reports as pooled. */
-    readonly sharedBackendThreads?: ReadonlyArray<ThreadId>;
     readonly providerSilenceRestartMs?: number;
     readonly providerMidTurnSilenceRestartMs?: number;
     readonly staleSteerReconcileGraceMs?: number;
@@ -1040,12 +1037,6 @@ describe("ProviderCommandReactor", () => {
       Layer.provideMerge(vibeStoreLayer),
       Layer.provideMerge(projectionSnapshotLayer),
       Layer.provideMerge(Layer.succeed(ProviderService, service)),
-      Layer.provideMerge(
-        Layer.mock(SharedBackendPoolManager)({
-          hasThread: (threadId) =>
-            Effect.succeed(input?.sharedBackendThreads?.includes(threadId) ?? false),
-        }),
-      ),
       Layer.provideMerge(
         Layer.mock(ProviderSessionDirectory)({
           getBinding: () =>
@@ -1639,54 +1630,167 @@ describe("ProviderCommandReactor", () => {
     };
   }
 
-  effectIt.effect(
-    "model restrictions stop a blocked turn before creating a provider session and preserve its message",
-    () =>
-      Effect.gen(function* () {
-        const harness = yield* Effect.promise(() =>
-          createHarness({
-            serverSettings: { threadModelPolicies: { "thread-1": { mode: "allow", models: [] } } },
-          }),
-        );
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const events = yield* Stream.toQueue(harness.engine.streamDomainEvents, {
-              capacity: "unbounded",
-            });
+  for (const accountId of ["codex", "codex-work"]) {
+    effectIt.effect(
+      `shared settings route an existing chat through ${accountId} and restore the chat's selection`,
+      () =>
+        Effect.gen(function* () {
+          const threadId = ThreadId.make("thread-1");
+          const saved = createModelSelection(ProviderInstanceId.make("codex"), "original");
+          const account = ProviderInstanceId.make(accountId);
+          const driver = ProviderDriverKind.make("codex");
+          const shared = createModelSelection(account, "chosen", [
+            { id: "reasoningEffort", value: "high" },
+          ]);
+          const receipts = yield* Queue.unbounded<void>();
+          let turn = 0;
+          const harness = yield* Effect.promise(() =>
+            createHarness({
+              threadModelSelection: saved,
+              serverSettings: { providerInstances: { [account]: { driver } } },
+              // ProviderService retires the previous owner before exposing a replacement.
+              startSessionEffect: (session, sessions) =>
+                Effect.sync(() => {
+                  const previous = sessions.findIndex(
+                    (entry) => entry.threadId === session.threadId,
+                  );
+                  if (previous !== -1) sessions.splice(previous, 1);
+                  return session;
+                }),
+              sendTurnEffect: () =>
+                Queue.offer(receipts, undefined).pipe(
+                  Effect.as({ threadId, turnId: asTurnId(`live-${++turn}`) }),
+                ),
+            }),
+          );
+          const send = Effect.fn("test.send")(function* (
+            id: string,
+            modelSelection?: ModelSelection,
+          ) {
             yield* harness.engine.dispatch({
               type: "thread.turn.start",
-              commandId: CommandId.make("blocked-turn"),
-              threadId: ThreadId.make("thread-1"),
-              message: {
-                messageId: asMessageId("blocked-message"),
-                role: "user",
-                text: "Keep my message",
-                attachments: [],
-              },
+              commandId: CommandId.make(id),
+              threadId,
+              ...(modelSelection ? { modelSelection } : {}),
+              message: { messageId: asMessageId(id), role: "user", text: id, attachments: [] },
               interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
               runtimeMode: "approval-required",
               createdAt: "2026-01-01T00:00:02.000Z",
             });
-            while (true) {
-              const event = yield* Queue.take(events);
-              if (
-                event.type === "thread.activity-appended" &&
-                event.payload.activity.kind === "provider.turn.start.failed"
-              )
-                break;
-            }
-          }),
-        );
-        yield* Effect.promise(harness.drain);
-        expect(harness.startSession).not.toHaveBeenCalled();
-        expect(harness.sendTurn).not.toHaveBeenCalled();
-        const thread = (yield* Effect.promise(harness.readModel)).threads.find(
-          (entry) => entry.id === "thread-1",
-        );
-        expect(thread?.messages.some((message) => message.text === "Keep my message")).toBe(true);
-        expect(thread?.session?.lastError).toContain("model restrictions");
-      }),
-  );
+            yield* Queue.take(receipts);
+            yield* Effect.promise(harness.drain);
+          });
+          yield* send("initial", saved);
+          expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({ modelSelection: saved });
+          yield* harness.policySettings.updateSettings({
+            chatMode: "shared-backend",
+            sharedBackend: { providerSelections: { [driver]: shared } },
+          });
+          yield* send("explicit", saved);
+          if (account !== saved.instanceId) {
+            expect(harness.startSession.mock.lastCall?.[1]).toMatchObject({
+              providerInstanceId: account,
+              modelSelection: shared,
+            });
+          }
+          expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({ modelSelection: shared });
+          expect((yield* Effect.promise(harness.readModel)).threads[0]?.modelSelection).toEqual(
+            saved,
+          );
+          const changed = { ...shared, options: [{ id: "reasoningEffort", value: "low" }] };
+          yield* harness.policySettings.updateSettings({
+            sharedBackend: { providerSelections: { [driver]: changed } },
+          });
+          const ready = harness.runtimeSessions[0];
+          if (!ready) throw new Error("Expected the shared session");
+          expect(ready.providerInstanceId).toBe(account);
+          const activeTurnId = asTurnId("live-2");
+          harness.runtimeSessions[0] = { ...ready, status: "running", activeTurnId };
+          yield* send("steer", saved);
+          expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({
+            liveSteerTarget: { providerInstanceId: account, activeTurnId },
+          });
+          expect(harness.startSession).toHaveBeenCalledTimes(account === saved.instanceId ? 1 : 2);
+          harness.runtimeSessions[0] = ready;
+          yield* send("followup");
+          expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({ modelSelection: changed });
+          yield* harness.policySettings.updateSettings({ chatMode: "standard" });
+          yield* send("standard");
+          expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({ modelSelection: saved });
+          expect(harness.interruptTurn).not.toHaveBeenCalled();
+        }),
+    );
+  }
+
+  for (const shared of [false, true]) {
+    effectIt.effect(
+      `model restrictions block the ${shared ? "shared" : "chat"} model before session setup and preserve the message`,
+      () =>
+        Effect.gen(function* () {
+          const saved = createModelSelection(ProviderInstanceId.make("codex"), "allowed");
+          const harness = yield* Effect.promise(() =>
+            createHarness({
+              threadModelSelection: saved,
+              serverSettings: {
+                threadModelPolicies: {
+                  "thread-1": { mode: "allow", models: shared ? [saved] : [] },
+                },
+              },
+            }),
+          );
+          if (shared) {
+            yield* harness.policySettings.updateSettings({
+              chatMode: "shared-backend",
+              sharedBackend: {
+                providerSelections: {
+                  [ProviderDriverKind.make("codex")]: createModelSelection(
+                    saved.instanceId,
+                    "blocked",
+                  ),
+                },
+              },
+            });
+          }
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const events = yield* Stream.toQueue(harness.engine.streamDomainEvents, {
+                capacity: "unbounded",
+              });
+              yield* harness.engine.dispatch({
+                type: "thread.turn.start",
+                commandId: CommandId.make("blocked-turn"),
+                threadId: ThreadId.make("thread-1"),
+                message: {
+                  messageId: asMessageId("blocked-message"),
+                  role: "user",
+                  text: "Keep my message",
+                  attachments: [],
+                },
+                interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+                runtimeMode: "approval-required",
+                createdAt: "2026-01-01T00:00:02.000Z",
+              });
+              while (true) {
+                const event = yield* Queue.take(events);
+                if (
+                  event.type === "thread.activity-appended" &&
+                  event.payload.activity.kind === "provider.turn.start.failed"
+                )
+                  break;
+              }
+            }),
+          );
+          yield* Effect.promise(harness.drain);
+          expect(harness.startSession).not.toHaveBeenCalled();
+          expect(harness.sendTurn).not.toHaveBeenCalled();
+          const thread = (yield* Effect.promise(harness.readModel)).threads.find(
+            (entry) => entry.id === "thread-1",
+          );
+          expect(thread?.messages.some((message) => message.text === "Keep my message")).toBe(true);
+          expect(thread?.session?.lastError).toContain("model restrictions");
+        }),
+    );
+  }
 
   effectIt.effect(
     "model restrictions changed during session setup are checked again before delivery",
@@ -5336,129 +5440,116 @@ describe("ProviderCommandReactor", () => {
     ).toBe(true);
   });
 
-  it.each([{ pooled: false }, { pooled: true }])(
-    "does not re-carry a steered predecessor that already has a delivery receipt (pooled: $pooled)",
-    async ({ pooled }) => {
-      // A message steered into a running turn never starts its own provider
-      // turn, so the carry-fold's providerTurnId probe reads it as stranded
-      // forever. Observed 2026-08-30 on thread 66e462cc: the same steered
-      // messages (screenshots included) were re-sent by every later turn for
-      // the whole carry window. The durable message.delivered receipt is the
-      // proof of consumption and must exclude it from the carry. A thread on a
-      // Shared Backend pool records no receipts at all, so nothing is carried.
-      const harness = await createHarness({
-        startReactor: false,
-        threadModelSelection: {
-          instanceId: ProviderInstanceId.make("claudeAgent"),
-          model: "test-model",
-        },
-        ...(pooled ? { sharedBackendThreads: [ThreadId.make("thread-1")] } : {}),
-      });
-      const threadId = ThreadId.make("thread-1");
-      const steeredMessageId = asMessageId("user-steered-delivered");
-      const strandedMessageId = asMessageId("user-stranded");
-      const queuedMessageId = asMessageId("user-final-queued");
-      const startTurn = (messageId: MessageId, text: string, createdAt: string) =>
-        Effect.runPromise(
-          harness.engine.dispatch({
-            type: "thread.turn.start",
-            commandId: CommandId.make(`cmd-carry-${messageId}`),
-            threadId,
-            message: { messageId, role: "user", text, attachments: [] },
-            interactionMode: "default",
-            runtimeMode: "approval-required",
-            createdAt,
-          }),
-        );
-      const readObligation = (messageId: MessageId) =>
-        Effect.runPromise(
-          harness.threadWorkObligations
-            .getByKey({
-              threadId,
-              sourceTurnId: activeTurnWorkSourceId(messageId),
-              kind: "active-turn-recovery",
-            })
-            .pipe(Effect.map(Option.getOrUndefined)),
-        );
-      const retire = async (messageId: MessageId, state: "completed" | "cancelled") => {
-        const row = await readObligation(messageId);
-        if (row === undefined) throw new Error(`no obligation for ${messageId}`);
-        await Effect.runPromise(
-          harness.threadWorkObligations.transition({
-            obligationId: row.obligationId,
-            expectedState: row.state,
-            expectedAttempt: row.attempt,
-            state,
-            nextAttemptAt: null,
-            claimedAt: null,
-            leaseExpiresAt: null,
-            blockedReason: null,
-            updatedAt: "2026-01-01T00:00:03.000Z",
-          }),
-        );
-      };
-
-      // The steered message: consumed by the live turn, receipt persisted, its
-      // steer pre-claimed the parked delivery as completed.
-      await startTurn(
-        steeredMessageId,
-        "Steered and already answered.",
-        "2026-01-01T00:00:00.000Z",
-      );
-      await retire(steeredMessageId, "completed");
-      await Effect.runPromise(
+  it("does not re-carry a steered predecessor that already has a delivery receipt", async () => {
+    // A message steered into a running turn never starts its own provider
+    // turn, so the carry-fold's providerTurnId probe reads it as stranded
+    // forever. Observed 2026-08-30 on thread 66e462cc: the same steered
+    // messages (screenshots included) were re-sent by every later turn for
+    // the whole carry window. The durable message.delivered receipt is the
+    // proof of consumption and must exclude it from the carry.
+    const harness = await createHarness({
+      startReactor: false,
+      threadModelSelection: {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "test-model",
+      },
+    });
+    const threadId = ThreadId.make("thread-1");
+    const steeredMessageId = asMessageId("user-steered-delivered");
+    const strandedMessageId = asMessageId("user-stranded");
+    const queuedMessageId = asMessageId("user-final-queued");
+    const startTurn = (messageId: MessageId, text: string, createdAt: string) =>
+      Effect.runPromise(
         harness.engine.dispatch({
-          type: "thread.activity.append",
-          commandId: CommandId.make("cmd-carry-steered-receipt"),
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-carry-${messageId}`),
           threadId,
-          activity: {
-            id: EventId.make("activity-carry-steered-receipt"),
-            tone: "info",
-            kind: "message.delivered",
-            summary: "Message delivered to the provider",
-            payload: { messageId: steeredMessageId },
-            turnId: null,
-            createdAt: "2026-01-01T00:00:01.000Z",
-          },
+          message: { messageId, role: "user", text, attachments: [] },
+          interactionMode: "default",
+          runtimeMode: "approval-required",
+          createdAt,
+        }),
+      );
+    const readObligation = (messageId: MessageId) =>
+      Effect.runPromise(
+        harness.threadWorkObligations
+          .getByKey({
+            threadId,
+            sourceTurnId: activeTurnWorkSourceId(messageId),
+            kind: "active-turn-recovery",
+          })
+          .pipe(Effect.map(Option.getOrUndefined)),
+      );
+    const retire = async (messageId: MessageId, state: "completed" | "cancelled") => {
+      const row = await readObligation(messageId);
+      if (row === undefined) throw new Error(`no obligation for ${messageId}`);
+      await Effect.runPromise(
+        harness.threadWorkObligations.transition({
+          obligationId: row.obligationId,
+          expectedState: row.state,
+          expectedAttempt: row.attempt,
+          state,
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: null,
+          updatedAt: "2026-01-01T00:00:03.000Z",
+        }),
+      );
+    };
+
+    // The steered message: consumed by the live turn, receipt persisted, its
+    // steer pre-claimed the parked delivery as completed.
+    await startTurn(steeredMessageId, "Steered and already answered.", "2026-01-01T00:00:00.000Z");
+    await retire(steeredMessageId, "completed");
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.activity.append",
+        commandId: CommandId.make("cmd-carry-steered-receipt"),
+        threadId,
+        activity: {
+          id: EventId.make("activity-carry-steered-receipt"),
+          tone: "info",
+          kind: "message.delivered",
+          summary: "Message delivered to the provider",
+          payload: { messageId: steeredMessageId },
+          turnId: null,
           createdAt: "2026-01-01T00:00:01.000Z",
-        }),
-      );
-      // The stranded message: supersede-collapsed, no receipt — must be carried.
-      await startTurn(strandedMessageId, "Stranded burst message.", "2026-01-01T00:00:02.000Z");
-      await retire(strandedMessageId, "cancelled");
-      // The winning delivery.
-      await startTurn(queuedMessageId, "Latest message.", "2026-01-01T00:00:04.000Z");
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.session.set",
-          commandId: CommandId.make("cmd-carry-session-ready"),
+        },
+        createdAt: "2026-01-01T00:00:01.000Z",
+      }),
+    );
+    // The stranded message: supersede-collapsed, no receipt — must be carried.
+    await startTurn(strandedMessageId, "Stranded burst message.", "2026-01-01T00:00:02.000Z");
+    await retire(strandedMessageId, "cancelled");
+    // The winning delivery.
+    await startTurn(queuedMessageId, "Latest message.", "2026-01-01T00:00:04.000Z");
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-carry-session-ready"),
+        threadId,
+        session: {
           threadId,
-          session: {
-            threadId,
-            status: "ready",
-            providerName: "claudeAgent",
-            providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-            runtimeMode: "approval-required",
-            activeTurnId: null,
-            lastError: null,
-            updatedAt: "2026-01-01T00:00:04.000Z",
-          },
-          createdAt: "2026-01-01T00:00:04.000Z",
-        }),
-      );
-      await harness.startReactor();
+          status: "ready",
+          providerName: "claudeAgent",
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          runtimeMode: "approval-required",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: "2026-01-01T00:00:04.000Z",
+        },
+        createdAt: "2026-01-01T00:00:04.000Z",
+      }),
+    );
+    await harness.startReactor();
 
-      await waitFor(() => harness.sendTurn.mock.calls.length >= 1);
-      const request = harness.sendTurn.mock.calls[0]?.[0] as { input: string };
-      expect(request.input).toContain("Latest message.");
-      if (pooled) {
-        expect(request.input).not.toContain("Stranded burst message.");
-      } else {
-        expect(request.input).toContain("Stranded burst message.");
-      }
-      expect(request.input).not.toContain("Steered and already answered.");
-    },
-  );
+    await waitFor(() => harness.sendTurn.mock.calls.length >= 1);
+    const request = harness.sendTurn.mock.calls[0]?.[0] as { input: string };
+    expect(request.input).toContain("Latest message.");
+    expect(request.input).toContain("Stranded burst message.");
+    expect(request.input).not.toContain("Steered and already answered.");
+  });
 
   it.each([
     { recordsCancelledDelivery: true, carried: true },
@@ -13134,84 +13225,73 @@ describe("ProviderCommandReactor", () => {
     });
   });
 
-  it.each([{ pooled: false }, { pooled: true }])(
-    "restarts claude sessions when claude effort changes (pooled: $pooled)",
-    async ({ pooled }) => {
-      // A pooled thread has no Claude session of its own; its pool rotates on a
-      // model change instead.
-      const harness = await createHarness({
-        threadModelSelection: {
-          instanceId: ProviderInstanceId.make("claudeAgent"),
-          model: "claude-sonnet-4-6",
+  it("restarts claude sessions when claude effort changes", async () => {
+    const harness = await createHarness({
+      threadModelSelection: {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-sonnet-4-6",
+      },
+    });
+    const now = "2026-01-01T00:00:00.000Z";
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-turn-start-claude-effort-1"),
+        threadId: ThreadId.make("thread-1"),
+        message: {
+          messageId: asMessageId("user-message-claude-effort-1"),
+          role: "user",
+          text: "first claude turn",
+          attachments: [],
         },
-        ...(pooled ? { sharedBackendThreads: [ThreadId.make("thread-1")] } : {}),
-      });
-      const now = "2026-01-01T00:00:00.000Z";
+        modelSelection: createModelSelection(
+          ProviderInstanceId.make("claudeAgent"),
+          "claude-sonnet-4-6",
+          [{ id: "effort", value: "medium" }],
+        ),
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        createdAt: now,
+      }),
+    );
 
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.turn.start",
-          commandId: CommandId.make("cmd-turn-start-claude-effort-1"),
-          threadId: ThreadId.make("thread-1"),
-          message: {
-            messageId: asMessageId("user-message-claude-effort-1"),
-            role: "user",
-            text: "first claude turn",
-            attachments: [],
-          },
-          modelSelection: createModelSelection(
-            ProviderInstanceId.make("claudeAgent"),
-            "claude-sonnet-4-6",
-            [{ id: "effort", value: "medium" }],
-          ),
-          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-          runtimeMode: "approval-required",
-          createdAt: now,
-        }),
-      );
+    await waitFor(() => harness.startSession.mock.calls.length === 1);
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
 
-      await waitFor(() => harness.startSession.mock.calls.length === 1);
-      await waitFor(() => harness.sendTurn.mock.calls.length === 1);
-
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.turn.start",
-          commandId: CommandId.make("cmd-turn-start-claude-effort-2"),
-          threadId: ThreadId.make("thread-1"),
-          message: {
-            messageId: asMessageId("user-message-claude-effort-2"),
-            role: "user",
-            text: "second claude turn",
-            attachments: [],
-          },
-          modelSelection: createModelSelection(
-            ProviderInstanceId.make("claudeAgent"),
-            "claude-sonnet-4-6",
-            [{ id: "effort", value: "max" }],
-          ),
-          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-          runtimeMode: "approval-required",
-          createdAt: now,
-        }),
-      );
-
-      if (pooled) {
-        await waitFor(() => harness.sendTurn.mock.calls.length === 2);
-        expect(harness.startSession).toHaveBeenCalledTimes(1);
-        return;
-      }
-      await waitFor(() => harness.startSession.mock.calls.length === 2);
-      await waitFor(() => harness.sendTurn.mock.calls.length === 2);
-      expect(harness.startSession.mock.calls[1]?.[1]).toMatchObject({
-        resumeCursor: { opaque: "resume-1" },
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-turn-start-claude-effort-2"),
+        threadId: ThreadId.make("thread-1"),
+        message: {
+          messageId: asMessageId("user-message-claude-effort-2"),
+          role: "user",
+          text: "second claude turn",
+          attachments: [],
+        },
         modelSelection: createModelSelection(
           ProviderInstanceId.make("claudeAgent"),
           "claude-sonnet-4-6",
           [{ id: "effort", value: "max" }],
         ),
-      });
-    },
-  );
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        createdAt: now,
+      }),
+    );
+
+    await waitFor(() => harness.startSession.mock.calls.length === 2);
+    await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+    expect(harness.startSession.mock.calls[1]?.[1]).toMatchObject({
+      resumeCursor: { opaque: "resume-1" },
+      modelSelection: createModelSelection(
+        ProviderInstanceId.make("claudeAgent"),
+        "claude-sonnet-4-6",
+        [{ id: "effort", value: "max" }],
+      ),
+    });
+  });
 
   it.each([
     {
@@ -15946,121 +16026,110 @@ describe("ProviderCommandReactor", () => {
     ).toBe(true);
   });
 
-  it.each([{ pooled: false }, { pooled: true }])(
-    "stops open Claude Monitor tasks on non-housekeeping AGENT_STOP without touching bash or agents (pooled: $pooled)",
-    async ({ pooled }) => {
-      // A pooled thread's monitors belong to the shared session, never to it.
-      const harness = await createHarness(
-        pooled ? { sharedBackendThreads: [ThreadId.make("thread-1")] } : undefined,
-      );
-      const threadId = ThreadId.make("thread-1");
-      const turnId = asTurnId("turn-agent-stop-monitors");
-      harness.runtimeSessions.push({
+  it("stops open Claude Monitor tasks on non-housekeeping AGENT_STOP without touching bash or agents", async () => {
+    const harness = await createHarness();
+    const threadId = ThreadId.make("thread-1");
+    const turnId = asTurnId("turn-agent-stop-monitors");
+    harness.runtimeSessions.push({
+      threadId,
+      provider: ProviderDriverKind.make("claudeAgent"),
+      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+      status: "ready",
+      runtimeMode: "full-access",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-monitor-stop-session"),
         threadId,
-        provider: ProviderDriverKind.make("claudeAgent"),
-        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-        status: "ready",
-        runtimeMode: "full-access",
+        session: {
+          threadId,
+          status: "running",
+          providerName: "claudeAgent",
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          runtimeMode: "full-access",
+          activeTurnId: turnId,
+          lastError: null,
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
         createdAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: "2026-01-01T00:00:00.000Z",
-      });
+      }),
+    );
 
+    for (const [index, taskId, taskType] of [
+      [1, "watch-1", "local_monitor"],
+      [2, "bash-1", "local_bash"],
+      [3, "agent-1", "local_agent"],
+    ] as const) {
       await Effect.runPromise(
         harness.engine.dispatch({
-          type: "thread.session.set",
-          commandId: CommandId.make("cmd-monitor-stop-session"),
+          type: "thread.activity.append",
+          commandId: CommandId.make(`cmd-monitor-start-${index}`),
           threadId,
-          session: {
-            threadId,
-            status: "running",
-            providerName: "claudeAgent",
-            providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-            runtimeMode: "full-access",
-            activeTurnId: turnId,
-            lastError: null,
-            updatedAt: "2026-01-01T00:00:00.000Z",
-          },
-          createdAt: "2026-01-01T00:00:00.000Z",
-        }),
-      );
-
-      for (const [index, taskId, taskType] of [
-        [1, "watch-1", "local_monitor"],
-        [2, "bash-1", "local_bash"],
-        [3, "agent-1", "local_agent"],
-      ] as const) {
-        await Effect.runPromise(
-          harness.engine.dispatch({
-            type: "thread.activity.append",
-            commandId: CommandId.make(`cmd-monitor-start-${index}`),
-            threadId,
-            activity: {
-              id: EventId.make(`evt-monitor-start-${index}`),
-              tone: "info",
-              kind: "task.started",
-              summary: `${taskType} task started`,
-              payload: { taskId, taskType, detail: `Task ${taskId}` },
-              turnId: null,
-              createdAt: `2026-01-01T00:00:0${index}.000Z`,
-            },
+          activity: {
+            id: EventId.make(`evt-monitor-start-${index}`),
+            tone: "info",
+            kind: "task.started",
+            summary: `${taskType} task started`,
+            payload: { taskId, taskType, detail: `Task ${taskId}` },
+            turnId: null,
             createdAt: `2026-01-01T00:00:0${index}.000Z`,
-          }),
-        );
-      }
-
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.message.assistant.delta",
-          commandId: CommandId.make("cmd-monitor-stop-delta"),
-          threadId,
-          messageId: MessageId.make("assistant-monitor-stop"),
-          delta: "All work is complete.\n\nAGENT_STOP",
-          turnId,
-          createdAt: "2026-01-01T00:00:10.000Z",
+          },
+          createdAt: `2026-01-01T00:00:0${index}.000Z`,
         }),
       );
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.message.assistant.complete",
-          commandId: CommandId.make("cmd-monitor-stop-complete"),
-          threadId,
-          messageId: MessageId.make("assistant-monitor-stop"),
-          turnId,
-          createdAt: "2026-01-01T00:00:11.000Z",
-        }),
-      );
+    }
 
-      if (pooled) {
-        await harness.drain();
-        expect(harness.stopTask).not.toHaveBeenCalled();
-        return;
-      }
-      await waitFor(() => harness.stopTask.mock.calls.length === 1);
-      expect(harness.stopTask.mock.calls).toEqual([[{ threadId: "thread-1", taskId: "watch-1" }]]);
-      await harness.drain();
-      const readModel = await harness.readModel();
-      const thread = readModel.threads.find((entry) => entry.id === threadId);
-      expect(
-        thread?.activities.some(
-          (entry) =>
-            entry.kind === "task.completed" &&
-            (entry.payload as { taskId?: string; status?: string; summary?: string } | null)
-              ?.taskId === "watch-1" &&
-            (entry.payload as { status?: string } | null)?.status === "stopped" &&
-            (entry.payload as { summary?: string } | null)?.summary ===
-              "Stopped when the agent finished",
-        ),
-      ).toBe(true);
-      expect(
-        thread?.activities.some(
-          (entry) =>
-            entry.kind === "task.completed" &&
-            ((entry.payload as { taskId?: string } | null)?.taskId === "bash-1" ||
-              (entry.payload as { taskId?: string } | null)?.taskId === "agent-1"),
-        ),
-      ).toBe(false);
-    },
-  );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.message.assistant.delta",
+        commandId: CommandId.make("cmd-monitor-stop-delta"),
+        threadId,
+        messageId: MessageId.make("assistant-monitor-stop"),
+        delta: "All work is complete.\n\nAGENT_STOP",
+        turnId,
+        createdAt: "2026-01-01T00:00:10.000Z",
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.message.assistant.complete",
+        commandId: CommandId.make("cmd-monitor-stop-complete"),
+        threadId,
+        messageId: MessageId.make("assistant-monitor-stop"),
+        turnId,
+        createdAt: "2026-01-01T00:00:11.000Z",
+      }),
+    );
+
+    await waitFor(() => harness.stopTask.mock.calls.length === 1);
+    expect(harness.stopTask.mock.calls).toEqual([[{ threadId: "thread-1", taskId: "watch-1" }]]);
+    await harness.drain();
+    const readModel = await harness.readModel();
+    const thread = readModel.threads.find((entry) => entry.id === threadId);
+    expect(
+      thread?.activities.some(
+        (entry) =>
+          entry.kind === "task.completed" &&
+          (entry.payload as { taskId?: string; status?: string; summary?: string } | null)
+            ?.taskId === "watch-1" &&
+          (entry.payload as { status?: string } | null)?.status === "stopped" &&
+          (entry.payload as { summary?: string } | null)?.summary ===
+            "Stopped when the agent finished",
+      ),
+    ).toBe(true);
+    expect(
+      thread?.activities.some(
+        (entry) =>
+          entry.kind === "task.completed" &&
+          ((entry.payload as { taskId?: string } | null)?.taskId === "bash-1" ||
+            (entry.payload as { taskId?: string } | null)?.taskId === "agent-1"),
+      ),
+    ).toBe(false);
+  });
 
   it("keeps Monitors open on browser-tab-cleanup AGENT_STOP and for non-Claude providers", async () => {
     const harness = await createHarness();

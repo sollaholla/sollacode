@@ -68,7 +68,6 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     analytics,
     registry,
     directory,
-    sharedBackendPoolManager,
     runtimeEventPubSub,
     nowIso,
     requireBindingInstanceId,
@@ -86,25 +85,6 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       });
       let metricProvider = "unknown";
       return yield* Effect.gen(function* () {
-        if (
-          sharedBackendPoolManager !== undefined &&
-          (yield* sharedBackendPoolManager.hasActiveOrQueuedTurn(input.threadId))
-        ) {
-          const binding = Option.getOrUndefined(yield* directory.getBinding(input.threadId));
-          metricProvider = binding?.provider ?? "shared-backend";
-          yield* Effect.annotateCurrentSpan({
-            "provider.operation": "interrupt-turn",
-            "provider.kind": metricProvider,
-            "provider.thread_id": input.threadId,
-            "provider.turn_id": input.turnId,
-            "provider.shared_backend": true,
-          });
-          yield* sharedBackendPoolManager.interruptTurn(input.threadId, input.turnId);
-          yield* analytics.record("provider.turn.interrupted", {
-            provider: metricProvider,
-          });
-          return;
-        }
         const routed = yield* resolveRoutableSession({
           threadId: input.threadId,
           operation: "ProviderService.interruptTurn",

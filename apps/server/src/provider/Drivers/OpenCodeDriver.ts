@@ -12,12 +12,7 @@
  *
  * @module provider/Drivers/OpenCodeDriver
  */
-import {
-  OpenCodeSettings,
-  ProviderDriverKind,
-  type ServerProvider,
-  type ServerProviderRuntimeCapabilities,
-} from "@t3tools/contracts";
+import { OpenCodeSettings, ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -31,7 +26,6 @@ import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { ProviderDriverError } from "../Errors.ts";
-import { sharedBackendRuntimeCapabilities } from "../providerCapabilities.ts";
 import { makeOpenCodeAdapter } from "../Layers/OpenCodeAdapter.ts";
 import {
   checkOpenCodeProviderStatus,
@@ -94,15 +88,6 @@ export type OpenCodeDriverEnv =
   | ServerConfig
   | ServerSettingsService;
 
-const OPENCODE_RUNTIME_CAPABILITIES: ServerProviderRuntimeCapabilities = {
-  taskStop: false,
-  textGeneration: true,
-  threadRollback: true,
-  threadFork: true,
-  modelSwitchRequiresNewThread: false,
-  ...sharedBackendRuntimeCapabilities(DRIVER_KIND),
-};
-
 const withInstanceIdentity =
   (input: {
     readonly instanceId: ProviderInstance["instanceId"];
@@ -117,7 +102,6 @@ const withInstanceIdentity =
     ...(input.displayName ? { displayName: input.displayName } : {}),
     ...(input.accentColor ? { accentColor: input.accentColor } : {}),
     continuation: { groupKey: input.continuationGroupKey },
-    runtimeCapabilities: OPENCODE_RUNTIME_CAPABILITIES,
   });
 
 export const OpenCodeDriver: ProviderDriver<OpenCodeSettings, OpenCodeDriverEnv> = {
