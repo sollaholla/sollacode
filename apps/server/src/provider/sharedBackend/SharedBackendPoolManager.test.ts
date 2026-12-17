@@ -291,8 +291,14 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
             const threadEvents = events.filter((e) => e.threadId === tid);
             const types = threadEvents.map((e) => e.type);
             expect(types).toContain("turn.started");
-            expect(types).toContain("task.progress");
-            expect(types).toContain("task.completed");
+            // Progress posts are timeline messages, never background tasks.
+            expect(types).not.toContain("task.progress");
+            expect(types).not.toContain("task.completed");
+            const progressItemIds = threadEvents.flatMap((e) =>
+              e.type === "item.completed" && e.itemId?.includes(":progress:") ? [e.itemId] : [],
+            );
+            expect(progressItemIds.length).toBeGreaterThan(0);
+            expect(new Set(progressItemIds).size).toBe(progressItemIds.length);
             expect(types).toContain("content.delta");
             expect(types).toContain("item.completed");
             expect(types).toContain("thread.token-usage.updated");

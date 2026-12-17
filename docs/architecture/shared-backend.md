@@ -70,13 +70,13 @@ Each `SharedBackendPool` owns a `SharedThreadMultiplexer` ([`SharedThreadMultipl
 
 Calls to `/mcp` authenticate that token through [`McpHttpServer.ts`](../../apps/server/src/mcp/McpHttpServer.ts) and [`SharedBackendMuxBroker.ts`](../../apps/server/src/provider/sharedBackend/SharedBackendMuxBroker.ts), exposing five tools in [`SharedBackendMuxToolkit`](../../apps/server/src/mcp/toolkits/sharedBackendMux/tools.ts):
 
-| Tool                      | Purpose                                                                                                                                                                                                 |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mux_list_active_threads` | Lists currently admitted threads with `prompt`, `previousMessages`, `workingDirectory`, `worktreePath`, `projectWorkspaceRoot`, `branch`, and live concurrency state.                                   |
-| `mux_read_thread`         | Reads the full payload for one currently active `threadId`, returning `newlyAdmitted` threads and concurrency state.                                                                                    |
-| `mux_post_update`         | Posts a non-terminal `"working"` or `"waiting"` progress update for an active `threadId` (mapped to `ProviderRuntimeEvent`s on that thread).                                                            |
-| `mux_complete_thread`     | Delivers the final assistant response for an active `threadId`, releases its concurrency slot, promotes queued threads up to `maxActiveThreads`, and returns `{ newlyAdmitted, concurrency, allDone }`. |
-| `mux_get_status`          | Reads live `{ maxActiveThreads, activeCount, queuedCount, completedCount, drainingOverLimit }` and any `newlyAdmitted` threads.                                                                         |
+| Tool                      | Purpose                                                                                                                                                                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `mux_list_active_threads` | Lists currently admitted threads with `prompt`, `previousMessages`, `workingDirectory`, `worktreePath`, `projectWorkspaceRoot`, `branch`, and live concurrency state.                                                          |
+| `mux_read_thread`         | Reads the full payload for one currently active `threadId`, returning `newlyAdmitted` threads and concurrency state.                                                                                                           |
+| `mux_post_update`         | Posts a non-terminal `"working"` or `"waiting"` progress update for an active `threadId` (emitted on that thread as its own completed `assistant_message` item, `<turnId>:progress:<n>`, never as a `task.*` background task). |
+| `mux_complete_thread`     | Delivers the final assistant response for an active `threadId`, releases its concurrency slot, promotes queued threads up to `maxActiveThreads`, and returns `{ newlyAdmitted, concurrency, allDone }`.                        |
+| `mux_get_status`          | Reads live `{ maxActiveThreads, activeCount, queuedCount, completedCount, drainingOverLimit }` and any `newlyAdmitted` threads.                                                                                                |
 
 ### Admission, live concurrency scaling, and routing protection
 
@@ -164,3 +164,8 @@ export interface SharedBackendSessionHost {
 - **Shared client runtime (`packages/client-runtime`):**
   - `createSharedBackendEnvironmentAtoms` manages per-`environmentId` subscriptions across local, remote, and relay connections, marks snapshots `stale` across reconnects, and degrades cleanly to `support: "unsupported"` when connected to an older server without `sharedBackend.*` handlers.
   - Pure selectors in `sharedBackendSelectors.ts` (`isSharedBackendChatMode`, `isProviderSharedBackendSupported`, `resolveSharedBackendModelSelection`, `resolveSharedBackendConcurrency`, `selectThreadSharedBackendState`, `selectInstanceSharedBackendSummary`, `findSharedBackendPolicyConflicts`) and Chat Mode-aware helpers in `modelSelection.ts`, `modelSelectionSync.ts`, `threadProviderAssignments.ts`, and `threadActivity.ts` keep Web, Desktop, and Mobile behavior consistent.
+
+## Pooled turns and a chat's own session
+
+- A chat that moved onto a pool can keep an idle dedicated session from an earlier turn. `ProviderService.listSessions` lists the pool's running virtual session over that idle one, so orchestration sees the pooled turn as the chat's active turn.
+- `sendTurn` and `startSession` never detach a thread whose pooled turn is still active or queued. A send that has to run dedicated fails with a validation error instead, which leaves the message parked until the pooled turn ends. Stop and provider switches end the pooled turn through `interruptTurn` first.

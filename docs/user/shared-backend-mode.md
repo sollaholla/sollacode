@@ -112,6 +112,8 @@ These controls apply right away:
 ### Honest queued-for-slot indicators and Stop/Cancel
 
 - When all concurrency slots in a pool are occupied, additional turns wait in FIFO order and display an honest status pill above the composer — for example **`Queued #2 of 3 on Shared Backend`** (or **`Draining on Shared Backend`** during a rotation or mode switch).
+- **Pool progress shows in the chat:** when the pool agent posts progress for a chat, it appears in that chat's timeline as a message, the same way a dedicated session's interim text does, followed by the final reply. It is not listed under Background tasks. The pool agent's own file reads, edits and commands are not shown per chat, because one pool session can work on several chats at once.
+- **Messages sent while a pooled turn runs wait for it:** a pool can't take a message in the middle of a turn, so a message you send then waits and goes out as the next turn once the current one ends. It never stops the running turn. Press **Stop** first if you want to replace the running turn.
 - **Stop / Cancel stays responsive while queued:** Pressing **Cancel** on the queue pill or the composer's **Stop** button immediately removes the queued thread from the pool (or interrupts it if already admitted) without affecting other threads sharing the pool.
 
 ## See also

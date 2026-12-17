@@ -9,7 +9,6 @@
 import {
   EventId,
   RuntimeItemId,
-  RuntimeTaskId,
   ThreadId,
   type ProviderRuntimeEvent,
   type ProviderTurnUsage,
@@ -187,7 +186,8 @@ export const makeSharedBackendPool = Effect.fn("SharedBackendPool.make")(functio
     cachedWriteTokens: 0,
     thoughtTokens: 0,
   };
-  const turnsWithProgressTask = new Set<string>();
+  /** Progress posts already shown per `threadId:turnId`, for unique item ids. */
+  const progressPostsByTurn = new Map<string, number>();
 
   const claimTurnUsageDelta = (): {
     readonly rawUsage: {
@@ -351,35 +351,38 @@ export const makeSharedBackendPool = Effect.fn("SharedBackendPool.make")(functio
         }),
       onUpdate: ({ submission, progress, at }) =>
         Effect.gen(function* () {
-          const taskKey = `${submission.threadId}:${submission.turnId}`;
-          turnsWithProgressTask.add(taskKey);
+          // A progress post is the pool agent talking to this chat mid-turn,
+          // so it lands in the timeline as its own assistant message, the way
+          // a dedicated session's interim text does. Each post gets its own
+          // item id so it never merges into the final reply (`:assistant:0`).
+          const turnKey = `${submission.threadId}:${submission.turnId}`;
+          const postIndex = progressPostsByTurn.get(turnKey) ?? 0;
+          progressPostsByTurn.set(turnKey, postIndex + 1);
+          const itemId = RuntimeItemId.make(`${submission.turnId}:progress:${postIndex}`);
           yield* input.callbacks.emitRuntimeEvent({
             ...baseEventFields(submission.threadId, submission.turnId, at),
-            eventId: nextEventId("task.progress", submission.threadId, submission.turnId),
-            type: "task.progress",
+            eventId: nextEventId("content.delta", submission.threadId, submission.turnId),
+            itemId,
+            type: "content.delta",
             payload: {
-              taskId: RuntimeTaskId.make(`shared-mux:${submission.turnId}`),
-              title: "Shared backend progress",
-              description: progress,
-              summary: progress,
+              streamKind: "assistant_text",
+              delta: progress,
+            },
+          });
+          yield* input.callbacks.emitRuntimeEvent({
+            ...baseEventFields(submission.threadId, submission.turnId, at),
+            eventId: nextEventId("item.completed", submission.threadId, submission.turnId),
+            itemId,
+            type: "item.completed",
+            payload: {
+              itemType: "assistant_message",
+              status: "completed",
             },
           });
         }),
-      onCompleted: ({ submission, response, summary, at }) =>
+      onCompleted: ({ submission, response, at }) =>
         Effect.gen(function* () {
-          const taskKey = `${submission.threadId}:${submission.turnId}`;
-          if (turnsWithProgressTask.delete(taskKey)) {
-            yield* input.callbacks.emitRuntimeEvent({
-              ...baseEventFields(submission.threadId, submission.turnId, at),
-              eventId: nextEventId("task.completed", submission.threadId, submission.turnId),
-              type: "task.completed",
-              payload: {
-                taskId: RuntimeTaskId.make(`shared-mux:${submission.turnId}`),
-                status: "completed",
-                summary: summary ?? "Completed",
-              },
-            });
-          }
+          progressPostsByTurn.delete(`${submission.threadId}:${submission.turnId}`);
           const itemId = RuntimeItemId.make(`${submission.turnId}:assistant:0`);
           yield* input.callbacks.emitRuntimeEvent({
             ...baseEventFields(submission.threadId, submission.turnId, at),
@@ -434,19 +437,7 @@ export const makeSharedBackendPool = Effect.fn("SharedBackendPool.make")(functio
         }),
       onCancelled: ({ submission, reason, at }) =>
         Effect.gen(function* () {
-          const taskKey = `${submission.threadId}:${submission.turnId}`;
-          if (turnsWithProgressTask.delete(taskKey)) {
-            yield* input.callbacks.emitRuntimeEvent({
-              ...baseEventFields(submission.threadId, submission.turnId, at),
-              eventId: nextEventId("task.completed", submission.threadId, submission.turnId),
-              type: "task.completed",
-              payload: {
-                taskId: RuntimeTaskId.make(`shared-mux:${submission.turnId}`),
-                status: "stopped",
-                summary: reason,
-              },
-            });
-          }
+          progressPostsByTurn.delete(`${submission.threadId}:${submission.turnId}`);
           yield* input.callbacks.emitRuntimeEvent({
             ...baseEventFields(submission.threadId, submission.turnId, at),
             eventId: nextEventId("turn.completed", submission.threadId, submission.turnId),
@@ -460,19 +451,7 @@ export const makeSharedBackendPool = Effect.fn("SharedBackendPool.make")(functio
         }),
       onFailed: ({ submission, errorMessage, at }) =>
         Effect.gen(function* () {
-          const taskKey = `${submission.threadId}:${submission.turnId}`;
-          if (turnsWithProgressTask.delete(taskKey)) {
-            yield* input.callbacks.emitRuntimeEvent({
-              ...baseEventFields(submission.threadId, submission.turnId, at),
-              eventId: nextEventId("task.completed", submission.threadId, submission.turnId),
-              type: "task.completed",
-              payload: {
-                taskId: RuntimeTaskId.make(`shared-mux:${submission.turnId}`),
-                status: "failed",
-                summary: errorMessage,
-              },
-            });
-          }
+          progressPostsByTurn.delete(`${submission.threadId}:${submission.turnId}`);
           yield* input.callbacks.emitRuntimeEvent({
             ...baseEventFields(submission.threadId, submission.turnId, at),
             eventId: nextEventId("runtime.error", submission.threadId, submission.turnId),

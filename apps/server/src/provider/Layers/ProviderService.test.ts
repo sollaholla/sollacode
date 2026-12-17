@@ -7,6 +7,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import type {
+  ModelSelection,
   ProviderApprovalDecision,
   ProviderRuntimeEvent,
   ProviderPendingContextRecovery,
@@ -92,6 +93,10 @@ import { SOLLA_MCP_SERVER_INSTRUCTIONS } from "../../mcp/McpServerInstructions.t
 import { T3_BROWSER_CONTROL_POLICY } from "../../browserControlPolicy.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import { registerSharedBackendHostEventSink } from "../sharedBackend/hostThreads.ts";
+import {
+  SharedBackendPoolManager,
+  type SharedBackendPoolManagerShape,
+} from "../sharedBackend/SharedBackendPoolManager.ts";
 
 const defaultServerSettingsLayer = ServerSettings.ServerSettingsService.layerTest();
 
@@ -794,6 +799,111 @@ it.effect("ProviderServiceLive rejects new sessions for disabled custom instance
     assert.include(failure.issue, "Provider instance 'codex_personal' is disabled");
     assert.equal(codex.startSession.mock.calls.length, 0);
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "ProviderServiceLive shows a running pooled turn and never stops it to send dedicated",
+  () =>
+    Effect.gen(function* () {
+      const threadId = asThreadId("thread-pooled-steer");
+      const codex = makeFakeCodexAdapter();
+      const stopThread = vi.fn((_threadId: ThreadId) => Effect.succeed(true));
+      const poolManagerLayer = Layer.succeed(SharedBackendPoolManager, {
+        hasActiveOrQueuedTurn: (requested: ThreadId) => Effect.succeed(requested === threadId),
+        hasThread: (requested: ThreadId) => Effect.succeed(requested === threadId),
+        stopThread,
+        streamEvents: Stream.empty,
+        listVirtualSessions: () =>
+          Effect.succeed([
+            {
+              threadId,
+              provider: CODEX_DRIVER,
+              providerInstanceId: codexInstanceId,
+              status: "running",
+              runtimeMode: "full-access",
+              activeTurnId: asTurnId("shared-mux-running"),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            } satisfies ProviderSession,
+          ]),
+        // This send must run dedicated (an attachment the pool cannot take).
+        evaluateRoute: (input: { readonly modelSelection: ModelSelection }) =>
+          Effect.succeed({
+            decision: {
+              eligible: false,
+              surface: "chat",
+              reason: "attachments_require_dedicated_session",
+            },
+            effectiveModelSelection: input.modelSelection,
+          }),
+      } as unknown as SharedBackendPoolManagerShape);
+      const registry: ProviderAdapterRegistry.ProviderAdapterRegistry["Service"] = {
+        getByInstance: () => Effect.succeed(codex.adapter),
+        getInstanceInfo: (instanceId) =>
+          Effect.succeed({
+            instanceId,
+            driverKind: CODEX_DRIVER,
+            displayName: "Codex",
+            enabled: true,
+            continuationIdentity: { driverKind: CODEX_DRIVER, continuationKey: "codex:/Users/me" },
+          }),
+        listInstances: () => Effect.succeed([codexInstanceId]),
+        listProviders: () => Effect.succeed([CODEX_DRIVER] as const),
+        streamChanges: Stream.empty,
+        subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), (pubsub) =>
+          PubSub.subscribe(pubsub),
+        ),
+      };
+      const runtimeRepositoryLayer = ProviderSessionRuntime.layer.pipe(
+        Layer.provide(SqlitePersistenceMemory),
+      );
+      const providerLayer = makeProviderServiceLive().pipe(
+        Layer.provide(Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistry, registry)),
+        Layer.provide(ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepositoryLayer))),
+        Layer.provide(defaultServerSettingsLayer),
+        Layer.provide(AnalyticsService.layerTest),
+        Layer.provide(poolManagerLayer),
+        Layer.provide(
+          Layer.succeed(
+            ProviderEventLoggers.ProviderEventLoggers,
+            ProviderEventLoggers.NoOpProviderEventLoggers,
+          ),
+        ),
+      );
+
+      // An idle dedicated session left over from an earlier turn.
+      yield* codex.adapter.startSession({
+        provider: CODEX_DRIVER,
+        providerInstanceId: codexInstanceId,
+        threadId,
+        runtimeMode: "full-access",
+      });
+      const listed = yield* Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService;
+        return yield* provider.listSessions();
+      }).pipe(Effect.provide(providerLayer));
+      const shown = listed.find((session) => session.threadId === threadId);
+      assert.equal(shown?.status, "running");
+      assert.equal(shown?.activeTurnId, asTurnId("shared-mux-running"));
+
+      const failure = yield* Effect.flip(
+        Effect.gen(function* () {
+          const provider = yield* ProviderService.ProviderService;
+          return yield* provider.sendTurn({
+            threadId,
+            messageId: asMessageId("message-pooled-steer"),
+            input: "a correction typed while the pool works",
+            attachments: [],
+            modelSelection: { instanceId: codexInstanceId, model: "gpt-5" },
+          });
+        }).pipe(Effect.provide(providerLayer)),
+      );
+
+      assert.instanceOf(failure, ProviderValidationError);
+      assert.include(failure.issue, "waits for that turn to end");
+      assert.equal(stopThread.mock.calls.length, 0);
+      assert.equal(codex.sendTurn.mock.calls.length, 0);
+    }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 const routing = makeProviderServiceLayer();
