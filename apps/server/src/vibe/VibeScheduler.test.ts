@@ -10209,53 +10209,62 @@ describe("VibeBoards", () => {
     },
   );
 
-  it.effect(
-    "continues a dropped shared startup reply once without replaying the builder brief",
-    () => {
-      const world = newWorld();
-      return Effect.gen(function* () {
-        yield* setUp;
-        const scheduler = yield* VibeScheduler;
-        const store = yield* VibeStore;
-        const item = yield* startItem(world);
-        const threadId = item.workerThreadId!;
-        const lastError =
-          "The provider did not return an addressed JSON reply. No other chat’s response was used.";
-        const pause = (messageId: string) =>
-          Effect.gen(function* () {
-            yield* settleTurn(world, { threadId, messageId, state: "error", lastError });
-            const now = DateTime.formatIso(yield* DateTime.now);
-            yield* store.saveItem({
-              ...(yield* getItem(item.itemId)),
-              status: "needs-you",
-              attention: { kind: "turn-failed", message: lastError, at: now },
+  for (const origin of ["startup", "builder"] as const) {
+    it.effect(
+      `continues a dropped shared ${origin} reply once without replaying the builder brief`,
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const item = yield* startItem(world);
+          const threadId = item.workerThreadId!;
+          const lastError =
+            "The provider did not return an addressed JSON reply. No other chat’s response was used.";
+          const pause = (messageId: string) =>
+            Effect.gen(function* () {
+              yield* settleTurn(world, { threadId, messageId, state: "error", lastError });
+              const now = DateTime.formatIso(yield* DateTime.now);
+              yield* store.saveItem({
+                ...(yield* getItem(item.itemId)),
+                status: "needs-you",
+                attention: { kind: "turn-failed", message: lastError, at: now },
+              });
             });
-          });
-        yield* pause("manual-retry");
-        yield* scheduler.drain;
-        assert.equal((yield* getItem(item.itemId)).status, "needs-you");
-        yield* pause("startup-auto-resume-message:builder:first");
-        const shell = world.shells.get(threadId)!;
-        world.shells.set(threadId, { ...shell, hasPendingUserInput: true });
-        yield* scheduler.drain;
-        assert.equal((yield* getItem(item.itemId)).status, "needs-you");
-        world.shells.set(threadId, shell);
-        yield* scheduler.drain;
-        yield* scheduler.drain;
-        const recovered = yield* getItem(item.itemId);
-        assert.equal(recovered.status, "working");
-        assert.equal(recovered.workerThreadId, threadId);
-        assert.include(recovered.promptText!, "Never repeat a recorded action");
-        assert.notEqual(recovered.promptMessageId, item.promptMessageId);
-        assert.lengthOf(turnStarts(world), 2);
-        yield* pause("startup-auto-resume-message:builder:second");
-        yield* scheduler.drain;
-        assert.equal((yield* getItem(item.itemId)).status, "needs-you");
-        assert.lengthOf(turnStarts(world), 2);
-      }).pipe(Effect.provide(makeLayer(world)));
-    },
-  );
-
+          yield* pause("manual-retry");
+          yield* scheduler.drain;
+          assert.equal((yield* getItem(item.itemId)).status, "needs-you");
+          yield* pause(
+            origin === "startup"
+              ? "startup-auto-resume-message:builder:first"
+              : item.promptMessageId!,
+          );
+          const shell = world.shells.get(threadId)!;
+          world.shells.set(threadId, { ...shell, hasPendingUserInput: true });
+          yield* scheduler.drain;
+          assert.equal((yield* getItem(item.itemId)).status, "needs-you");
+          world.shells.set(threadId, shell);
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const recovered = yield* getItem(item.itemId);
+          assert.equal(recovered.status, "working");
+          assert.equal(recovered.workerThreadId, threadId);
+          assert.include(recovered.promptText!, "Never repeat a recorded action");
+          assert.notEqual(recovered.promptMessageId, item.promptMessageId);
+          assert.lengthOf(turnStarts(world), 2);
+          yield* pause(
+            origin === "startup"
+              ? "startup-auto-resume-message:builder:second"
+              : recovered.promptMessageId!,
+          );
+          yield* scheduler.drain;
+          assert.equal((yield* getItem(item.itemId)).status, "needs-you");
+          assert.lengthOf(turnStarts(world), 2);
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+  }
   it.effect(
     "clears needs-you automatically when the user resumes the chat or switches the Builder model",
     () => {

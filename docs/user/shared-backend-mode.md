@@ -28,7 +28,7 @@ Turn off Shared Backend to restore each chat’s saved account, model, effort an
 
 - **Queued** means the provider hasn’t accepted the request. Codex can receive new messages while it works. Providers without live steering, including Kimi and Deep Code, have to finish their current turn first.
 - **Received** means the provider accepted the message. **Working** and **Waiting** come from the agent for this specific request.
-- **Checking progress** means Solla hasn’t heard about this request recently. When supported, Solla asks the agent to check just the outstanding work.
+- **Checking progress** means a progress check has gone unanswered for at least 30 seconds. When the provider supports reminders, Solla first checks quietly after 90 seconds of silence. If the agent replies only with Working or Waiting, Solla waits five minutes before checking again. A new written update restores the usual timing.
 - A final reply clears the working indicator. If the connection closes or the agent cannot identify the destination of a reply after a reminder, Solla reports the problem instead of displaying unaddressed text.
 
 Stopping a chat removes its pending request. When others are active Solla asks the agent to stop that request and keeps the conversation running. A tool call already underway may finish.
