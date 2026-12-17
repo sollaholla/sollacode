@@ -362,9 +362,11 @@ export const VIBE_NO_SUBMIT_GRACE_MS = 60_000;
 export const VIBE_TURN_ERROR_GRACE_MS = 120_000;
 // Leave older failures for the owner. A new installation should not bring
 // back a long-abandoned queue.
-const SHARED_STARTUP_RECOVERY_WINDOW_MS = 60 * 60_000;
-const SHARED_STARTUP_RECOVERY =
-  "The shared provider ended during startup recovery. Continue this item in the existing checkout. Check persisted history, tool receipts and live state first. Never repeat a recorded action or hand-in. Finish the remaining work and follow the original submission instructions.";
+const SHARED_RECOVERY_WINDOW_MS = 60 * 60_000;
+// Recognize the original marker across upgrades to avoid continuing a recovery twice.
+const LEGACY_SHARED_RECOVERY = "The shared provider ended during startup recovery.";
+const SHARED_RECOVERY =
+  "The shared provider ended without an addressed reply. Continue this item in the existing checkout. Check persisted history, tool receipts and live state first. Never repeat a recorded action or hand-in. Finish the remaining work and follow the original submission instructions.";
 /**
  * An incomplete turn (cut short by a Solla restart or crash) waits this long
  * so Solla's startup auto-resume gets first dibs before Vibe resumes it directly.
@@ -7479,7 +7481,7 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const canContinueSharedStartup = (chat: OrchestrationThreadShell) =>
+  const canContinueSharedBuilder = (chat: OrchestrationThreadShell) =>
     !vibeThreadHasActiveTurn(chat) &&
     chat.session?.status === "error" &&
     chat.session.lastError === missingSharedReply &&
@@ -7501,7 +7503,7 @@ export const make = Effect.gen(function* () {
       item: VibeItemRecord;
       prompt: string;
       reason: string;
-      startupTurn?: string;
+      failedBuilderTurn?: string;
     }> = [];
     const allBoards = yield* store.listBoards().pipe(Effect.orElseSucceed(() => []));
     for (const board of allBoards) {
@@ -7716,41 +7718,47 @@ export const make = Effect.gen(function* () {
           continue;
         }
 
-        // A shared host can drop the final for every builder resumed at startup.
-        // Continue only that automatic turn, once. The numbered continuation
-        // and its stored prompt survive another scheduler pass or restart.
+        // An automatic builder turn can lose its final during startup or regular work.
+        // The stored recovery prompt survives another scheduler pass or restart.
         const chat = shell.value;
         if (
           board.status === "running" &&
           board.autoDequeue !== false &&
           item.attention?.kind === "turn-failed" &&
           item.attention.message === missingSharedReply &&
-          nowMs - Date.parse(item.attention.at) < SHARED_STARTUP_RECOVERY_WINDOW_MS &&
+          nowMs - Date.parse(item.attention.at) < SHARED_RECOVERY_WINDOW_MS &&
           item.submittedAt === null &&
           !item.activeReviewId &&
           !item.releaseThreadId &&
           !item.deployRecovery &&
           !item.mergePriority &&
           item.promptMessageId &&
-          !item.promptText?.startsWith(SHARED_STARTUP_RECOVERY) &&
-          canContinueSharedStartup(chat) &&
+          item.promptMessageId ===
+            `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${item.itemId}:${item.promptSeq}` &&
+          !item.promptText?.startsWith(LEGACY_SHARED_RECOVERY) &&
+          !item.promptText?.startsWith(SHARED_RECOVERY) &&
+          canContinueSharedBuilder(chat) &&
           chat.latestTurn &&
           (yield* store
-            .failedStartupResume(item.workerThreadId, chat.latestTurn.turnId)
+            .failedAutomaticBuilderTurn(
+              item.workerThreadId,
+              chat.latestTurn.turnId,
+              item.promptMessageId,
+            )
             .pipe(Effect.orElseSucceed(() => false)))
         ) {
           recoveries.push({
             item,
-            startupTurn: chat.latestTurn.turnId,
-            prompt: SHARED_STARTUP_RECOVERY,
+            failedBuilderTurn: chat.latestTurn.turnId,
+            prompt: SHARED_RECOVERY,
             reason:
-              "Continuing the existing builder once after the shared provider dropped its startup reply.",
+              "Continuing the existing builder once after the shared provider dropped its addressed reply.",
           });
         }
       }
     }
 
-    for (const { item, prompt, reason, startupTurn } of recoveries) {
+    for (const { item, prompt, reason, failedBuilderTurn } of recoveries) {
       if (item.workerThreadId === null) continue;
       const threadId = item.workerThreadId;
       const saved = yield* patchItem(
@@ -7775,12 +7783,12 @@ export const make = Effect.gen(function* () {
             : null,
         (current) =>
           Effect.gen(function* () {
-            if (startupTurn) {
+            if (failedBuilderTurn) {
               const fresh = yield* getShell(threadId);
               if (
                 Option.isNone(fresh) ||
-                fresh.value.latestTurn?.turnId !== startupTurn ||
-                !canContinueSharedStartup(fresh.value)
+                fresh.value.latestTurn?.turnId !== failedBuilderTurn ||
+                !canContinueSharedBuilder(fresh.value)
               )
                 return false;
             }
