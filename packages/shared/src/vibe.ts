@@ -34,8 +34,10 @@ import {
   type VibeHostResourceName,
   type VibeItem,
   type VibeItemMergeWait,
+  type VibeItemPriority,
   type VibeItemResourceWait,
   type VibeItemStatus,
+  type VibeItemType,
   type VibeKnownItemStatus,
   type VibeReleaseApprovalMode,
   type VibeReleaseHistoryEntry,
@@ -1626,6 +1628,385 @@ export function resolveVibeAllowedTags(
     if (resolved.length >= VIBE_MAX_ALLOWED_TAGS) break;
   }
   return resolved.length > 0 ? resolved : VIBE_DEFAULT_TAGS;
+}
+
+/**
+ * Resolves the board's usable curated tags for creation-time derivation without
+ * falling back to `VIBE_DEFAULT_TAGS` when an explicit `allowedTags` list has
+ * zero usable entries (so boards with empty or unusable tag configurations never
+ * invent tags or block item/blocker creation).
+ */
+export function resolveUsableVibeAllowedTags(
+  allowedTags: ReadonlyArray<string> | null | undefined,
+): ReadonlyArray<VibeTag> {
+  if (allowedTags == null) {
+    return VIBE_DEFAULT_TAGS;
+  }
+  const seen = new Set<string>();
+  const resolved: Array<VibeTag> = [];
+  for (const raw of allowedTags) {
+    const cleaned = raw.trim().toLowerCase();
+    if (
+      !cleaned ||
+      cleaned.length > VIBE_TAG_MAX_LENGTH ||
+      containsControlChar(cleaned) ||
+      VIBE_RESERVED_TAG_NAMES.has(cleaned)
+    ) {
+      continue;
+    }
+    if (seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    resolved.push(cleaned as VibeTag);
+    if (resolved.length >= VIBE_MAX_ALLOWED_TAGS) break;
+  }
+  return resolved;
+}
+
+const VIBE_TAG_DERIVATION_KEYWORDS: Readonly<Record<VibeDefaultTag, ReadonlyArray<string>>> = {
+  ui: [
+    "ui",
+    "frontend",
+    "front-end",
+    "css",
+    "layout",
+    "button",
+    "dialog",
+    "modal",
+    "panel",
+    "card",
+    "header",
+    "topbar",
+    "toolbar",
+    "drawer",
+    "sidebar",
+    "chip",
+    "pill",
+    "badge",
+    "theme",
+    "dark",
+    "light",
+    "icon",
+    "style",
+    "render",
+    "component",
+    "visual",
+    "board",
+    "filter",
+  ],
+  ux: [
+    "ux",
+    "a11y",
+    "accessibility",
+    "design",
+    "usability",
+    "keyboard",
+    "focus",
+    "aria",
+    "screen-reader",
+    "prompt",
+    "copy",
+    "tooltip",
+    "banner",
+    "toast",
+    "onboarding",
+    "recovery",
+    "dismiss",
+    "empty",
+    "error",
+    "announce",
+  ],
+  mobile: [
+    "mobile",
+    "ios",
+    "android",
+    "react-native",
+    "responsive",
+    "narrow",
+    "touch",
+    "viewport",
+    "phone",
+    "tablet",
+  ],
+  backend: [
+    "backend",
+    "back-end",
+    "server",
+    "worker",
+    "scheduler",
+    "queue",
+    "daemon",
+    "process",
+    "service",
+    "orchestration",
+    "handler",
+    "runtime",
+    "sync",
+    "engine",
+  ],
+  api: [
+    "api",
+    "rpc",
+    "rest",
+    "graphql",
+    "mcp",
+    "websocket",
+    "ws",
+    "http",
+    "endpoint",
+    "webhook",
+    "contract",
+    "payload",
+    "schema",
+    "tool",
+  ],
+  auth: [
+    "auth",
+    "authentication",
+    "authorization",
+    "oauth",
+    "login",
+    "signin",
+    "sign-in",
+    "sso",
+    "token",
+    "credential",
+    "credentials",
+    "session",
+    "account",
+  ],
+  data: [
+    "data",
+    "db",
+    "database",
+    "sql",
+    "sqlite",
+    "persistence",
+    "storage",
+    "store",
+    "migration",
+    "migrations",
+    "cache",
+    "query",
+    "snapshot",
+    "record",
+  ],
+  infra: [
+    "infra",
+    "devops",
+    "infrastructure",
+    "ci",
+    "cd",
+    "deploy",
+    "deployment",
+    "deployments",
+    "release",
+    "build",
+    "packaging",
+    "docker",
+    "worktree",
+    "host",
+    "disk",
+    "pipeline",
+    "merge",
+    "git",
+    "ops",
+    "env",
+  ],
+  testing: [
+    "testing",
+    "test",
+    "tests",
+    "qa",
+    "e2e",
+    "unit",
+    "vitest",
+    "playwright",
+    "spec",
+    "fixture",
+    "regression",
+    "harness",
+    "verify",
+    "verification",
+  ],
+  security: [
+    "security",
+    "sec",
+    "privacy",
+    "permissions",
+    "permission",
+    "secret",
+    "secrets",
+    "xss",
+    "csrf",
+    "injection",
+    "sanitize",
+    "encrypt",
+    "vulnerability",
+    "audit",
+  ],
+};
+
+function tokenizeTagText(text: string): ReadonlySet<string> {
+  const tokens = new Set<string>();
+  const lower = text.toLowerCase();
+  const matches = lower.match(/[a-z0-9]+(?:[-_][a-z0-9]+)*/gu);
+  if (!matches) return tokens;
+  for (const token of matches) {
+    tokens.add(token);
+    if (token.includes("-") || token.includes("_")) {
+      for (const part of token.split(/[-_]+/u)) {
+        if (part.length >= 2) tokens.add(part);
+      }
+    }
+    if (token.length >= 4 && token.endsWith("s") && !token.endsWith("ss")) {
+      tokens.add(token.slice(0, -1));
+    }
+    if (token.length >= 5 && token.endsWith("ing")) {
+      tokens.add(token.slice(0, -3));
+    }
+  }
+  return tokens;
+}
+
+function tagStemVariants(tag: string): ReadonlyArray<string> {
+  const lower = tag.toLowerCase();
+  const variants = new Set<string>([lower]);
+  if (lower.includes("-") || lower.includes("_")) {
+    for (const part of lower.split(/[-_]+/u)) {
+      if (part.length >= 2) variants.add(part);
+    }
+  }
+  if (lower.length >= 4 && lower.endsWith("s") && !lower.endsWith("ss")) {
+    variants.add(lower.slice(0, -1));
+  }
+  if (lower.length >= 5 && lower.endsWith("ing")) {
+    variants.add(lower.slice(0, -3));
+  }
+  return [...variants];
+}
+
+export interface DeriveVibeItemTagsInput {
+  readonly title: string;
+  readonly description?: string | null | undefined;
+  readonly itemType?: VibeItemType | null | undefined;
+  readonly priority?: VibeItemPriority | null | undefined;
+  readonly kind?: "default" | "deploy-recovery" | "merge-blocker" | undefined;
+  readonly failureCategory?: string | null | undefined;
+  readonly allowedTags: ReadonlyArray<string> | null | undefined;
+  readonly maxTags?: number | undefined;
+}
+
+/**
+ * Deterministically derives 1–3 appropriate tags strictly from the board's usable
+ * allowed tags for agent-created items and automatic system blockers when caller
+ * tags are absent or empty. Returns `[]` gracefully when the board has no usable
+ * allowed tags, without inventing tags or throwing.
+ */
+export function deriveVibeItemTags(input: DeriveVibeItemTagsInput): ReadonlyArray<VibeTag> {
+  const usable = resolveUsableVibeAllowedTags(input.allowedTags);
+  if (usable.length === 0) return [];
+  const cap = Math.max(1, Math.min(input.maxTags ?? 3, VIBE_MAX_TAGS_PER_ITEM));
+
+  const titleTokens = tokenizeTagText(input.title);
+  const descTokens = tokenizeTagText(input.description ?? "");
+  const scored: Array<{ readonly tag: VibeTag; readonly index: number; readonly score: number }> =
+    [];
+
+  for (let index = 0; index < usable.length; index += 1) {
+    const tag = usable[index]!;
+    const lower = tag.toLowerCase();
+    let score = 0;
+
+    // 1. Direct tag / sub-token / simple stem matches (works for both custom and default tags).
+    // Take the strongest direct match per surface so an exact token match does not double-count
+    // its own stem variant (e.g. `rendering` matching both `rendering` and `render`).
+    let titleDirectScore = 0;
+    let descDirectScore = 0;
+    for (const variant of tagStemVariants(lower)) {
+      if (titleTokens.has(variant)) {
+        titleDirectScore = Math.max(titleDirectScore, variant === lower ? 10 : 6);
+      }
+      if (descTokens.has(variant)) {
+        descDirectScore = Math.max(descDirectScore, variant === lower ? 4 : 2);
+      }
+    }
+    score += titleDirectScore + descDirectScore;
+
+    // 2. Canonical domain lexicon matches (including reverse-aliased custom tags like `frontend`/`ops`/`qa`).
+    const canonicalTarget: VibeDefaultTag | undefined = Object.hasOwn(
+      VIBE_TAG_DERIVATION_KEYWORDS,
+      lower,
+    )
+      ? (lower as VibeDefaultTag)
+      : Object.hasOwn(VIBE_DEFAULT_TAG_ALIASES, lower)
+        ? VIBE_DEFAULT_TAG_ALIASES[lower]
+        : undefined;
+    if (canonicalTarget) {
+      const keywords = VIBE_TAG_DERIVATION_KEYWORDS[canonicalTarget];
+      let titleHits = 0;
+      let descHits = 0;
+      for (const keyword of keywords) {
+        if (titleTokens.has(keyword)) titleHits += 1;
+        else if (descTokens.has(keyword)) descHits += 1;
+      }
+      score += Math.min(titleHits, 3) * 5 + Math.min(descHits, 4) * 2;
+    }
+
+    // 3. System-blocker domain priors (only when that tag exists in the board's usable set).
+    if (input.kind === "deploy-recovery") {
+      const isAuthFailure = input.failureCategory === "authentication";
+      if (isAuthFailure) {
+        if (canonicalTarget === "auth") score += 12;
+        if (canonicalTarget === "security") score += 6;
+        if (canonicalTarget === "infra") score += 5;
+      } else {
+        if (canonicalTarget === "infra") score += 12;
+        if (canonicalTarget === "backend") score += 3;
+      }
+      if (lower === "ops" || lower === "deploy" || lower === "deployment" || lower === "release") {
+        score += 12;
+      }
+    } else if (input.kind === "merge-blocker") {
+      if (canonicalTarget === "infra") score += 8;
+      if (canonicalTarget === "backend") score += 4;
+    }
+
+    if (score > 0) {
+      scored.push({ tag, index, score });
+    }
+  }
+
+  if (scored.length > 0) {
+    scored.sort((left, right) => right.score - left.score || left.index - right.index);
+    const topScore = scored[0]!.score;
+    const minScore = Math.max(4, Math.ceil(topScore * 0.4));
+    const chosen: Array<VibeTag> = [scored[0]!.tag];
+    for (const candidate of scored.slice(1)) {
+      if (chosen.length >= cap) break;
+      if (candidate.score >= minScore) {
+        chosen.push(candidate.tag);
+      }
+    }
+    return chosen;
+  }
+
+  // 4. Deterministic fallback when board has usable allowed tags but text had zero keyword hits.
+  const usableByLower = new Map<string, VibeTag>(usable.map((tag) => [tag.toLowerCase(), tag]));
+  const fallbackOrder: ReadonlyArray<string> =
+    input.kind === "deploy-recovery"
+      ? input.failureCategory === "authentication"
+        ? ["auth", "security", "infra", "backend"]
+        : ["infra", "backend", "api"]
+      : input.itemType === "chore"
+        ? ["infra", "backend", "ui"]
+        : input.itemType === "docs"
+          ? ["ux", "api", "backend"]
+          : ["backend", "ui", "infra"];
+  for (const preferred of fallbackOrder) {
+    const found = usableByLower.get(preferred);
+    if (found) return [found];
+  }
+  return [usable[0]!];
 }
 
 /** True when `tag` matches one of the board's effective curated tags (case-insensitive). */

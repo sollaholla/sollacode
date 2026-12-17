@@ -24,7 +24,6 @@ import {
   vibeAdvisorStartPrompt,
   vibeAdvisorStuckPrompt,
   vibeAutoIntakePrompt,
-  vibeAutoTagPrompt,
   vibeBoardSteerPrompt,
   vibeDeployAgentPrompt,
   vibeReleaseAgentPrompt,
@@ -420,7 +419,7 @@ describe("vibeRestartPendingPrompt", () => {
   });
 });
 
-describe("vibeAutoIntakePrompt & vibeAutoTagPrompt", () => {
+describe("vibeAutoIntakePrompt & vibeBoardSteerPrompt", () => {
   it("lists the canonical allowed tags in vibeAutoIntakePrompt and forbids free-form or duplicate tags", () => {
     const defaultPrompt = vibeAutoIntakePrompt({
       projectTitle: "Acme",
@@ -441,25 +440,15 @@ describe("vibeAutoIntakePrompt & vibeAutoTagPrompt", () => {
     expect(customPrompt).not.toContain("`auth`");
   });
 
-  it("lists allowed tags and flags legacy tags to replace in vibeAutoTagPrompt", () => {
-    const prompt = vibeAutoTagPrompt({
+  it("omits retired auto_tag instructions from board steering prompts", () => {
+    const prompt = vibeBoardSteerPrompt({
       projectTitle: "Acme",
+      prompt: "Tidy up queue priorities",
+      boardStatus: "running",
       allowedTags: ["ui", "backend", "testing"],
-      items: [
-        {
-          itemId: "item-1",
-          title: "Consolidate QA checks",
-          description: "Run E2E tests in CI.",
-          itemType: "chore",
-          priority: "medium",
-          tags: ["qa", "hygiene"],
-        },
-      ],
     });
     expect(prompt).toContain("`ui`, `backend`, `testing`");
-    expect(prompt).toContain("legacy tags to replace: qa, hygiene");
-    expect(prompt).toContain("Do NOT invent new tags");
-    expect(prompt).not.toContain("shader`, `git`, `perf`");
+    expect(prompt).not.toContain("auto_tag");
   });
 
   it("embeds preloaded open board items in vibeAutoIntakePrompt to skip redundant get_board calls", () => {

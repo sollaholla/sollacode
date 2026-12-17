@@ -1566,21 +1566,6 @@ export const VibeAutoIntakeResult = Schema.Struct({
 });
 export type VibeAutoIntakeResult = typeof VibeAutoIntakeResult.Type;
 
-export const VibeAutoTagInput = Schema.Struct({
-  projectId: ProjectId,
-  /** When omitted, auto-tags all items on the board missing type, priority, or tags. */
-  itemId: Schema.optional(VibeItemId),
-  /** When true (and `itemId` is omitted), also includes items whose tags fall outside the board's curated list. */
-  retagLegacy: Schema.optional(Schema.Boolean),
-});
-export type VibeAutoTagInput = typeof VibeAutoTagInput.Type;
-
-export const VibeAutoTagResult = Schema.Struct({
-  threadId: ThreadId,
-  itemCount: NonNegativeInt,
-});
-export type VibeAutoTagResult = typeof VibeAutoTagResult.Type;
-
 export const VibeTagRenameInput = Schema.Struct({
   projectId: ProjectId,
   fromTag: VibeTag,

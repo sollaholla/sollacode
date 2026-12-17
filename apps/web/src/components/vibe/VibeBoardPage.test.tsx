@@ -6,7 +6,6 @@ import {
   VIBE_INTAKE_THREAD_ID_PREFIX,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_STEER_THREAD_ID_PREFIX,
-  VIBE_TAG_THREAD_ID_PREFIX,
   VibeBoardStreamItem,
   type EnvironmentId,
   type HostVitals,
@@ -123,7 +122,6 @@ const fixture = vi.hoisted(() => ({
       >
     >(),
   renameTag: vi.fn(async () => ({ _tag: "Success" })),
-  autoTag: vi.fn(async () => ({ _tag: "Success" })),
   autoIntake: vi.fn(async (_args?: unknown) => ({
     _tag: "Success" as const,
     value: { threadId: "thread-intake-1" as ThreadId },
@@ -497,7 +495,6 @@ vi.mock("../../state/vibe", () => ({
     createItem: { _tag: "createItem" },
     autoIntake: { _tag: "autoIntake" },
     renameTag: { _tag: "renameTag" },
-    autoTag: { _tag: "autoTag" },
     shipRelease: { _tag: "shipRelease" },
     deployRelease: { _tag: "deployRelease" },
     acceptItem: { _tag: "acceptItem" },
@@ -519,7 +516,6 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "updateBoard") return fixture.updateBoard;
     if (cmd?._tag === "steerBoard") return fixture.steerBoard;
     if (cmd?._tag === "renameTag") return fixture.renameTag;
-    if (cmd?._tag === "autoTag") return fixture.autoTag;
     if (cmd?._tag === "autoIntake") return fixture.autoIntake;
     if (cmd?._tag === "interruptTurn") return fixture.interruptTurn;
     if (cmd?._tag === "setWorktreeRetention") return fixture.setWorktreeRetention;
@@ -809,7 +805,6 @@ describe("VibeBoardPage", () => {
         value: { itemId, updatedAt: "2026-12-10T12:05:00.000Z" },
       };
     });
-    fixture.autoTag.mockClear();
     fixture.renameTag.mockReset();
     fixture.renameTag.mockResolvedValue({ _tag: "Success" });
     fixture.autoIntake.mockReset();
@@ -1466,14 +1461,12 @@ describe("VibeBoardPage", () => {
       expect(mobileMenuToggle.getAttribute("aria-expanded")).toBe("false");
       expect(document.querySelector("#vibe-board-mobile-menu")).toBeNull();
 
-      // Consolidated mobile three-dots menu exposes primary actions, Filter, Auto-tag, Settings, and Host status without duplicates.
+      // Consolidated mobile three-dots menu exposes primary actions, Filter, Settings, and Host status without duplicates or retired Auto-tag controls.
       await act(async () => mobileMenuToggle.click());
       expect(mobileMenuToggle.getAttribute("aria-expanded")).toBe("true");
       const mobileMenu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
       expect(mobileMenu).not.toBeNull();
-      expect(
-        mobileMenu.querySelector('button[aria-label="Auto-tag untagged items"]'),
-      ).not.toBeNull();
+      expect(mobileMenu.querySelector('button[aria-label="Auto-tag untagged items"]')).toBeNull();
       expect(
         mobileMenu.querySelectorAll('button[role="switch"][aria-label="Toggle automatic dequeue"]'),
       ).toHaveLength(1);
@@ -2440,99 +2433,41 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  it("derives autoTagRunning via isThreadWorking and expires stale backgroundTasks on minute ticks", async () => {
-    const tagThreadId = `${VIBE_TAG_THREAD_ID_PREFIX}123` as ThreadId;
+  it("omits retired Auto-tag migration controls across board, mobile drawer, and remount/refresh even when untagged and legacy items exist", async () => {
+    const legacyItem: VibeItem = {
+      ...makeItem("item-legacy", "queued"),
+      tags: ["collision"],
+    };
     fixture.boardResult = AsyncResult.success(
-      makeSnapshot({ status: "running", items: [makeItem("item-untagged", "queued")] }),
+      makeSnapshot({
+        status: "running",
+        items: [makeItem("item-untagged", "queued"), legacyItem],
+      }),
     );
-    // Stopped vibe-tag thread with a stale incomplete turn and non-running pendingWork
-    fixture.projectThreads = [
-      {
-        id: tagThreadId,
-        archivedAt: null,
-        session: { status: "stopped", activeTurnId: null },
-        latestTurn: {
-          state: "running",
-          startedAt: "2026-12-10T11:50:00.000Z",
-          completedAt: null,
-        },
-        pendingWork: { state: "parked" },
-        backgroundTasks: null,
-      },
-    ];
 
-    const container = document.createElement("div");
-    document.body.append(container);
-    const { render, unmount } = renderBoard(container);
-    try {
-      await render();
+    const mountAndAssertNoAutoTag = async () => {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        await render();
+        expect(container.querySelector('button[aria-label="Auto-tag untagged items"]')).toBeNull();
+        expect(
+          container.querySelector('button[aria-label="Auto-tag is already running"]'),
+        ).toBeNull();
+        expect(container.textContent).not.toContain("Auto-tag");
+        // Both untagged and legacy-tagged items remain visible and selectable.
+        expect(container.textContent).toContain("item-untagged");
+        expect(container.textContent).toContain("item-legacy");
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    };
 
-      const autoTagBtn = container.querySelector<HTMLButtonElement>(
-        'button[aria-label="Auto-tag untagged items"]',
-      );
-      expect(autoTagBtn).not.toBeNull();
-      expect(autoTagBtn?.disabled).toBe(false);
-
-      // Active running vibe-tag thread disables the button with the running aria-label.
-      fixture.projectThreads = [
-        {
-          id: tagThreadId,
-          archivedAt: null,
-          session: { status: "running", activeTurnId: "turn-1" },
-          latestTurn: {
-            state: "running",
-            startedAt: "2026-12-10T11:59:00.000Z",
-            completedAt: null,
-          },
-          pendingWork: null,
-          backgroundTasks: null,
-        },
-      ];
-      await render();
-
-      const runningAutoTagBtn = container.querySelector<HTMLButtonElement>(
-        'button[aria-label="Auto-tag is already running"]',
-      );
-      expect(runningAutoTagBtn).not.toBeNull();
-      expect(runningAutoTagBtn?.disabled).toBe(true);
-
-      // Live backgroundTasks keeps autoTagRunning true, then advancing the clock clears it.
-      fixture.projectThreads = [
-        {
-          id: tagThreadId,
-          archivedAt: null,
-          session: { status: "ready", activeTurnId: null },
-          latestTurn: {
-            state: "completed",
-            startedAt: "2026-12-10T11:59:00.000Z",
-            completedAt: "2026-12-10T11:59:30.000Z",
-          },
-          pendingWork: null,
-          backgroundTasks: {
-            count: 1,
-            startedAt: "2026-12-10T11:59:00.000Z",
-            lastActivityAt: "2026-12-10T11:59:30.000Z",
-          },
-        },
-      ];
-      await render();
-      expect(
-        container.querySelector<HTMLButtonElement>(
-          'button[aria-label="Auto-tag is already running"]',
-        )?.disabled,
-      ).toBe(true);
-
-      // Advance clock past background task staleness threshold without mutating projectThreads.
-      fixture.nowMs = Date.parse("2026-12-10T13:00:00.000Z");
-      await render();
-      expect(
-        container.querySelector<HTMLButtonElement>('button[aria-label="Auto-tag untagged items"]')
-          ?.disabled,
-      ).toBe(false);
-    } finally {
-      await unmount();
-      container.remove();
-    }
+    await mountAndAssertNoAutoTag();
+    // Simulate a page refresh/remount and confirm the migration control stays gone.
+    await mountAndAssertNoAutoTag();
   });
 
   it("attaches a pasted screenshot once in both Auto and Manual tabs when clipboardData exposes files and items", async () => {
@@ -5600,32 +5535,20 @@ describe("VibeBoardPage", () => {
         "itemType or priority",
       );
 
-      // Consolidate legacy tags triggers autoTag with retagLegacy: true.
+      // Retired AI consolidation migration button is no longer shown in Manage Tags.
       const consolidateBtn = Array.from(
         manageDialog.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((btn) => btn.textContent?.includes("Consolidate (1)"))!;
-      await act(async () => {
-        consolidateBtn.click();
-      });
-      expect(fixture.autoTag).toHaveBeenCalledWith({
-        environmentId: ENV_ID,
-        input: { projectId: PROJECT_ID, retagLegacy: true },
-      });
+      ).find((btn) => btn.textContent?.includes("Consolidate"));
+      expect(consolidateBtn).toBeUndefined();
 
-      // Reopen dialog, promote legacy tag "collision", and save custom board allowedTags.
-      await act(async () => {
-        manageBtn.click();
-      });
-      const reopened = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
-        el.textContent?.includes("Curated agent tags"),
-      )!;
-      const allowLegacyBtn = reopened.querySelector<HTMLButtonElement>(
+      // Promote legacy tag "collision", and save custom board allowedTags.
+      const allowLegacyBtn = manageDialog.querySelector<HTMLButtonElement>(
         'button[aria-label="Allow legacy tag collision"]',
       )!;
       await act(async () => {
         allowLegacyBtn.click();
       });
-      const saveBtn = Array.from(reopened.querySelectorAll<HTMLButtonElement>("button")).find(
+      const saveBtn = Array.from(manageDialog.querySelectorAll<HTMLButtonElement>("button")).find(
         (btn) => btn.textContent?.trim() === "Save",
       )!;
       await act(async () => {
@@ -7219,17 +7142,16 @@ describe("VibeBoardPage", () => {
           );
           expect(container.querySelector("#vibe-board-model-settings")).toBeNull();
 
-          // Reopen consolidated mobile menu and verify all grouped controls (Resume, Release, Auto-tag, Settings badge, Project tools, Host vitals).
+          // Reopen consolidated mobile menu and verify all grouped controls (Resume, Release, Settings badge, Project tools, Host vitals) and absence of retired Auto-tag.
           const menu2 = await openMobileMenu();
           expect(menu2.innerText).toContain("100%");
           expect(menu2.innerText).toContain("8.8 GB");
           expect(
             menu2.querySelector('[aria-label="Models and board settings"]')?.textContent,
           ).toMatch(/Models & settings\s*1/);
-          const autoTagBtn = menu2.querySelector<HTMLButtonElement>(
-            'button[aria-label="Auto-tag untagged items"]',
-          )!;
-          expect(autoTagBtn.innerText).toContain("Auto-tag");
+          expect(
+            menu2.querySelector<HTMLButtonElement>('button[aria-label="Auto-tag untagged items"]'),
+          ).toBeNull();
           expect(menu2.querySelector('button[aria-label="Show project terminal"]')).not.toBeNull();
           expect(menu2.querySelector('button[aria-label="Actions"]')).not.toBeNull();
           expect(menu2.querySelector('button[aria-label="Git actions"]')).not.toBeNull();
@@ -7241,8 +7163,6 @@ describe("VibeBoardPage", () => {
             environmentId: ENV_ID,
             input: { projectId: PROJECT_ID, status: "running" },
           });
-          await act(async () => autoTagBtn.click());
-          expect(fixture.autoTag).toHaveBeenCalledTimes(1);
           await act(async () => menuBtn.click());
 
           for (const width of [320, 360, 375, 390, 402, 430, 680, 767]) {
@@ -7375,7 +7295,7 @@ describe("VibeBoardPage", () => {
           }
         }
 
-        // 5. Desktop (1280px with normal project title): consolidated single-row primary header + summary bar with Auto-tag.
+        // 5. Desktop (1280px with normal project title): consolidated single-row primary header + summary bar without retired Auto-tag.
         fixture.projects = [
           {
             environmentId: ENV_ID,
@@ -7403,22 +7323,18 @@ describe("VibeBoardPage", () => {
           const desktopRelease = desktopHeader.querySelector<HTMLButtonElement>(
             '[data-testid="vibe-board-desktop-release-button"]',
           );
-          const desktopAutoTag = summaryBar.querySelector<HTMLButtonElement>(
-            'button[aria-label="Auto-tag untagged items"]',
-          );
           expect(
             desktopHeader.querySelectorAll('[data-testid="vibe-board-desktop-release-button"]'),
           ).toHaveLength(1);
           expect(
             desktopHeader.querySelector('button[aria-label="Auto-tag untagged items"]'),
           ).toBeNull();
+          expect(
+            summaryBar.querySelector('button[aria-label="Auto-tag untagged items"]'),
+          ).toBeNull();
           expect(desktopNew).toBeDefined();
           expect(desktopPause).toBeDefined();
           expect(desktopRelease).not.toBeNull();
-          expect(desktopAutoTag).not.toBeNull();
-          expect(desktopAutoTag!.innerText).toContain("Auto-tag");
-          expect(desktopAutoTag!.getBoundingClientRect().width).toBeGreaterThan(56);
-          expect(desktopAutoTag!.querySelector("svg")!.getBoundingClientRect().width).toBe(14);
           expect(desktopRelease!.textContent).not.toContain("Deploying");
           expect(desktopHeader.textContent?.match(/Deploying/g)).toHaveLength(1);
           expect(
@@ -9514,9 +9430,7 @@ describe("VibeBoardPage", () => {
       const steeringChatLink = summaryTools.querySelector<HTMLAnchorElement>(
         '[data-testid="vibe-board-steering-chat-link"]',
       )!;
-      const autoTagBtn = summaryTools.querySelector<HTMLButtonElement>(
-        'button[aria-label="Auto-tag untagged items"]',
-      )!;
+      expect(summaryTools.querySelector('button[aria-label="Auto-tag untagged items"]')).toBeNull();
       const filterToggle = summaryTools.querySelector<HTMLButtonElement>(
         '[data-testid="vibe-board-filter-toggle"]',
       )!;
@@ -9548,17 +9462,6 @@ describe("VibeBoardPage", () => {
         expect(control.className).not.toContain("h-8");
         expect(control.className).not.toContain("border-zinc-500");
       }
-
-      expect(autoTagBtn.className).toContain("h-7");
-      expect(autoTagBtn.className).toContain("rounded-[10px]");
-      expect(autoTagBtn.className).toContain("px-2.5");
-      expect(autoTagBtn.className).toContain("border-[var(--line-strong)]");
-      expect(autoTagBtn.className).not.toContain("md:size-7");
-      expect(autoTagBtn.className).not.toContain("md:px-0");
-      expect(autoTagBtn.className).not.toContain("md:size-8");
-      const autoTagLabel = autoTagBtn.querySelector("span");
-      expect(autoTagLabel?.textContent).toBe("Auto-tag");
-      expect(autoTagLabel?.className).not.toContain("md:hidden");
 
       expect(gitInfoChip.className).toContain("h-7");
       expect(gitInfoChip.className).toContain("rounded-[10px]");
@@ -9681,9 +9584,9 @@ describe("VibeBoardPage", () => {
           const steeringChatLink = summaryTools.querySelector<HTMLAnchorElement>(
             '[data-testid="vibe-board-steering-chat-link"]',
           )!;
-          const autoTagBtn = summaryTools.querySelector<HTMLButtonElement>(
-            'button[aria-label="Auto-tag untagged items"]',
-          )!;
+          expect(
+            summaryTools.querySelector('button[aria-label="Auto-tag untagged items"]'),
+          ).toBeNull();
           const filterToggle = summaryTools.querySelector<HTMLButtonElement>(
             '[data-testid="vibe-board-filter-toggle"]',
           )!;
@@ -9737,7 +9640,6 @@ describe("VibeBoardPage", () => {
             gradeSelect,
             steerBtn,
             steeringChatLink,
-            autoTagBtn,
             filterToggle,
           ];
           const allDesktopControls = [...headerDesktopControls, ...summaryBarControls];
@@ -9747,7 +9649,6 @@ describe("VibeBoardPage", () => {
             gradeSelect,
             steerBtn,
             steeringChatLink,
-            autoTagBtn,
             filterToggle,
             runScriptBtn,
             scriptActionsBtn,
@@ -9822,7 +9723,6 @@ describe("VibeBoardPage", () => {
             gradeSelect,
             steerBtn,
             steeringChatLink,
-            autoTagBtn,
             filterToggle,
             gitInfoChip,
             releaseBtn,
@@ -9837,13 +9737,6 @@ describe("VibeBoardPage", () => {
           expect(getComputedStyle(scriptActionsBtn).borderTopRightRadius).toBe("10px");
           expect(getComputedStyle(pushBtn).borderTopLeftRadius).toBe("10px");
           expect(getComputedStyle(gitOptionsBtn).borderTopRightRadius).toBe("10px");
-
-          // Auto-tag shows both sparkles icon and "Auto-tag" text label on desktop (not a square icon-only button).
-          expect(autoTagBtn.innerText).toContain("Auto-tag");
-          expect(autoTagBtn.getBoundingClientRect().width).toBeGreaterThan(56);
-          const autoTagIconRect = autoTagBtn.querySelector("svg")!.getBoundingClientRect();
-          expect(autoTagIconRect.width).toBe(14);
-          expect(autoTagIconRect.height).toBe(14);
 
           // Semantic accent on + New item is preserved (non-transparent primary fill).
           expect(getComputedStyle(newItemBtn).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
@@ -9955,7 +9848,7 @@ describe("VibeBoardPage", () => {
         }
         container.style.width = "";
 
-        // Narrow desktop widths (md=768px and 1024px): summary bar Auto-tag keeps its icon + text label without horizontal overflow.
+        // Narrow desktop widths (md=768px and 1024px): summary bar stays free of horizontal overflow and retired Auto-tag stays absent.
         document.documentElement.classList.remove("dark");
         fixture.boardResult = AsyncResult.success(baseSnapshot);
         for (const desktopWidth of [768, 1024]) {
@@ -9969,17 +9862,9 @@ describe("VibeBoardPage", () => {
             narrowDesktopHeader.clientWidth,
           );
           expect(narrowSummaryBar.scrollWidth).toBeLessThanOrEqual(narrowSummaryBar.clientWidth);
-          const narrowDesktopAutoTag = narrowSummaryBar.querySelector<HTMLButtonElement>(
-            'button[aria-label="Auto-tag untagged items"]',
-          )!;
-          const autoTagRect = narrowDesktopAutoTag.getBoundingClientRect();
-          expect(narrowDesktopAutoTag.innerText).toContain("Auto-tag");
-          expect(autoTagRect.width).toBeGreaterThan(56);
-          expect(Math.abs(autoTagRect.height - 28)).toBeLessThanOrEqual(0.5);
-          expect(autoTagRect.right).toBeLessThanOrEqual(
-            narrowSummaryBar.getBoundingClientRect().right + 0.5,
-          );
-          expect(narrowDesktopAutoTag.querySelector("svg")!.getBoundingClientRect().width).toBe(14);
+          expect(
+            narrowSummaryBar.querySelector('button[aria-label="Auto-tag untagged items"]'),
+          ).toBeNull();
         }
 
         // Mobile viewport (375x812): single-row header controls stay proportional (28px, never 44px)
@@ -12072,7 +11957,7 @@ describe("VibeBoardPage", () => {
         await act(async () => light.click());
       }
 
-      // Desktop consolidation: Concurrent agents, Target grade, and Auto-tag live once in summary bar (not duplicated in header or models drawer), and workspace mode badge lives once in the models drawer.
+      // Desktop consolidation: Concurrent agents and Target grade live once in summary bar (not duplicated in header or models drawer), retired Auto-tag stays absent, and workspace mode badge lives once in the models drawer.
       const header = container.querySelector<HTMLElement>("header")!;
       const summaryBar = container.querySelector<HTMLElement>(
         '[data-slot="vibe-board-summary-bar"]',

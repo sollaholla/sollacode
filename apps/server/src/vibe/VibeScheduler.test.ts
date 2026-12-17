@@ -9922,7 +9922,7 @@ describe("VibeBoards", () => {
   );
 
   it.effect(
-    "auto-intake and auto-tag prefer the Builder model over the heavier Advisor model when both are set",
+    "auto-intake prefers the Builder model over the heavier Advisor model when both are set",
     () => {
       const world = newWorld();
       return Effect.gen(function* () {
@@ -9948,67 +9948,101 @@ describe("VibeBoards", () => {
           prompt: "Fix button spacing",
         });
         assert.strictEqual(world.shells.get(intake.threadId)?.modelSelection.model, "gpt-builder");
-
-        const item = yield* boards.createItem({
-          projectId,
-          title: "Untagged item",
-          description: "Needs classification.",
-        });
-        const tag = yield* boards.autoTag({ projectId, itemId: item.itemId });
-        assert.strictEqual(world.shells.get(tag.threadId)?.modelSelection.model, "gpt-builder");
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );
 
   it.effect(
-    "auto-tag launches an AI tagging chat for untagged items on a board or a single item",
+    "derives tags from the board's allowed set on agent creation when absent or empty, preserves valid supplied tags, and handles empty allowed sets gracefully",
     () => {
       const world = newWorld();
       return Effect.gen(function* () {
         const boards = yield* setUp;
-        const untagged = yield* boards.createItem({
-          projectId,
-          title: "Fix crash on startup when config is empty",
-          description: "App exits immediately with a null pointer when settings.json is empty.",
-        });
-        yield* boards.createItem({
-          projectId,
-          title: "Already tagged item",
-          description: "Has full metadata.",
-          itemType: "feature",
-          priority: "low",
-          tags: ["ui" as VibeTag],
-        });
+        const sql = yield* SqlClient.SqlClient;
 
-        const single = yield* boards.autoTag({ projectId, itemId: untagged.itemId });
-        assert.isTrue(single.threadId.startsWith("vibe-tag:"));
-        assert.strictEqual(single.itemCount, 1);
-        const turn = lastTurnStart(world);
-        assert.strictEqual(turn.threadId, single.threadId);
-        assert.include(turn.message.text, untagged.itemId);
-        assert.include(turn.message.text, "Fix crash on startup");
-
-        // While that auto-tag chat is still running, duplicate requests are refused.
-        const duplicate = yield* boards.autoTag({ projectId }).pipe(Effect.flip);
-        assert.strictEqual(duplicate._tag, "VibeInvalidRequestError");
-
-        // Once the first auto-tag turn completes, the scheduler settles it and a fresh batch run is allowed.
-        yield* settleTurn(world, {
-          threadId: single.threadId,
-          messageId: turn.message.messageId,
-          state: "completed",
-        });
-        const scheduler = yield* VibeScheduler;
-        yield* scheduler.drain;
-        assert.ok(
-          world.commands.some(
-            (command) => command.type === "thread.settle" && command.threadId === single.threadId,
-          ),
+        // Absent tags on agent creation derives 1-3 tags from default allowed set.
+        const omitted = yield* boards.createItem(
+          {
+            projectId,
+            title: "Fix mobile navigation drawer clipping",
+            description: "Header menu overlaps on narrow viewports in dark mode.",
+            itemType: "bug",
+            priority: "high",
+          },
+          { enforceAllowedTags: true },
         );
+        const omittedTags = omitted.tags ?? [];
+        assert.isAbove(omittedTags.length, 0);
+        assert.isAtMost(omittedTags.length, 3);
+        assert.include(omittedTags, "ui");
+        assert.include(omittedTags, "mobile");
 
-        // Board-wide auto-tag only selects items missing metadata.
-        const batch = yield* boards.autoTag({ projectId });
-        assert.strictEqual(batch.itemCount, 1);
+        // Empty array tags also derive from the board's allowed set.
+        const emptyTags = yield* boards.createItem(
+          {
+            projectId,
+            title: "Add OAuth token refresh endpoint test coverage",
+            description: "Ensure expired bearer sessions renew cleanly.",
+            tags: [],
+          },
+          { enforceAllowedTags: true },
+        );
+        const derivedEmptyTags = emptyTags.tags ?? [];
+        assert.isAbove(derivedEmptyTags.length, 0);
+        assert.isAtMost(derivedEmptyTags.length, 3);
+        assert.include(derivedEmptyTags, "auth");
+
+        // Valid caller-supplied tags are preserved untouched (no extra tags appended).
+        const explicit = yield* boards.createItem(
+          {
+            projectId,
+            title: "Fix mobile modal focus trap",
+            description: "Keyboard accessibility issue.",
+            tags: ["ux" as VibeTag],
+          },
+          { enforceAllowedTags: true },
+        );
+        assert.deepStrictEqual(explicit.tags, ["ux"]);
+
+        // Non-agent (human) createItem with no tags stays untagged without error.
+        const humanUntagged = yield* boards.createItem({
+          projectId,
+          title: "Untagged manual ticket",
+          description: "Human left tags blank intentionally.",
+        });
+        assert.deepStrictEqual(humanUntagged.tags, []);
+
+        // Custom board allowedTags governs creation-time derivation without inventing default tags.
+        yield* boards.updateBoard({
+          projectId,
+          allowedTags: ["rendering" as VibeTag, "shaders" as VibeTag, "audio" as VibeTag],
+        });
+        const customDerived = yield* boards.createItem(
+          {
+            projectId,
+            title: "Fix terrain shader banding",
+            description: "Specular artifacts in coastal rendering.",
+            tags: [],
+          },
+          { enforceAllowedTags: true },
+        );
+        assert.deepStrictEqual(customDerived.tags, ["shaders", "rendering"]);
+
+        // A board with no usable allowedTags (e.g. legacy empty array) succeeds with [] without inventing tags.
+        yield* sql`
+          UPDATE vibe_boards
+          SET allowed_tags_json = '[]'
+          WHERE project_id = ${projectId}
+        `;
+        const noUsableTags = yield* boards.createItem(
+          {
+            projectId,
+            title: "Urgent database migration hotfix",
+            description: "Needs immediate rollout.",
+          },
+          { enforceAllowedTags: true },
+        );
+        assert.deepStrictEqual(noUsableTags.tags, []);
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );
@@ -10122,15 +10156,6 @@ describe("VibeBoards", () => {
           tags: ["physics" as VibeTag],
         });
         assert.deepStrictEqual(humanEdited.tags, ["physics"]);
-
-        // Board-wide autoTag with retagLegacy=true picks up items carrying legacy tags and includes allowed tags in the prompt.
-        const retagRun = yield* boards.autoTag({ projectId, retagLegacy: true });
-        assert.strictEqual(retagRun.itemCount, 1);
-        const retagTurn = lastTurnStart(world);
-        assert.include(retagTurn.message.text, legacyItem.itemId);
-        assert.include(retagTurn.message.text, "legacy tags to replace: physics");
-        assert.include(retagTurn.message.text, "`ui`, `ux`, `mobile`");
-        assert.notInclude(retagTurn.message.text, aliased.itemId);
 
         // Board settings reject reserved itemType/priority tags in custom allowedTags.
         const badBoardTags = yield* boards
@@ -23293,6 +23318,10 @@ describe("VibeBoards deploy-recovery hold decisions", () => {
         assert.strictEqual(stored.status, "queued");
         assert.isFalse(stored.mergePriority);
         assert.ok(stored.deployRecovery?.holdVetoedAt);
+        // Automatic deploy-recovery blockers derive appropriate tags from the board's allowed set on creation.
+        const recoveryTags = recovery.tags ?? [];
+        assert.isAbove(recoveryTags.length, 0);
+        assert.include(recoveryTags, "infra");
         assert.strictEqual(stored.deployRecovery?.releaseId, recovery.deployRecovery.releaseId);
         assert.isNull(yield* store.activationBlocker(projectId));
         assert.lengthOf(yield* store.listDeployHolds(projectId), 1);

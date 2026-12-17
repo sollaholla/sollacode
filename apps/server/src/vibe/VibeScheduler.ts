@@ -1195,13 +1195,12 @@ export const make = Effect.gen(function* () {
       yield* settleSingleThreadIfReady(threadId, "vibe-settle-deploy");
     }
 
-    // Also auto-settle finished auto-intake (`vibe-intake:`) and auto-tag (`vibe-tag:`)
+    // Also auto-settle finished auto-intake (`vibe-intake:`) and legacy auto-tag (`vibe-tag:`)
     // helper chats once their turn completes (including ones left idle before a restart).
-    const trackedAutoTags = yield* boards.listTrackedAutoTagThreads();
     const dbUnsettledHelpers = yield* store
       .listUnsettledHelperThreads()
       .pipe(Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []));
-    const helperCandidates = new Set<ThreadId>([...trackedAutoTags, ...dbUnsettledHelpers]);
+    const helperCandidates = new Set<ThreadId>(dbUnsettledHelpers);
     for (const threadId of helperCandidates) {
       const shell = yield* getShell(threadId);
       if (Option.isNone(shell)) continue;
@@ -1209,7 +1208,6 @@ export const make = Effect.gen(function* () {
         shell.value.archivedAt !== null ||
         (shell.value.settledOverride === "settled" && shell.value.settledAt !== null)
       ) {
-        yield* boards.untrackAutoTagThread(threadId);
         continue;
       }
       const turnState = shell.value.latestTurn?.state ?? null;
@@ -1224,16 +1222,13 @@ export const make = Effect.gen(function* () {
       ) {
         continue;
       }
-      const settled = yield* engine
+      yield* engine
         .dispatch({
           type: "thread.settle",
           commandId: CommandId.make(`vibe-settle-helper:${threadId}:${randomSuffix()}`),
           threadId,
         })
         .pipe(Effect.result);
-      if (settled._tag === "Success") {
-        yield* boards.untrackAutoTagThread(threadId);
-      }
     }
   });
 

@@ -1043,13 +1043,6 @@ it.effect(
               availableBranches: ["main"],
             });
           },
-          autoTag: (input) => {
-            calls.push({ op: "auto_tag", enforceAllowedTags: undefined, payload: input });
-            return Effect.succeed({
-              threadId: ThreadId.make("vibe-tag:project-acme:1"),
-              itemCount: 1 as never,
-            });
-          },
           updateBoard: (input) => {
             calls.push({ op: "update_board", enforceAllowedTags: undefined, payload: input });
             return Effect.succeed({
@@ -1156,9 +1149,15 @@ it.effect(
       }).pipe(Effect.provide(layer));
       assert.include(renamedRes.detail, 'Updated tag "legacy-lighting" -> "rendering".');
 
+      // Omitted or empty tags on create_item still route through enforceAllowedTags so VibeBoards derives tags.
       yield* handleVibeBoard({
-        action: "auto_tag",
-        retagLegacy: true,
+        action: "create_item",
+        title: "Fix shader shadow acne",
+      }).pipe(Effect.provide(layer));
+      yield* handleVibeBoard({
+        action: "create_item",
+        title: "Fix terrain LOD pop",
+        tags: [],
       }).pipe(Effect.provide(layer));
 
       const updatedBoardRes = yield* handleVibeBoard({
@@ -1173,8 +1172,11 @@ it.effect(
       assert.strictEqual(calls[2]?.enforceAllowedTags, true);
       assert.strictEqual(calls[3]?.op, "rename_tag");
       assert.strictEqual(calls[3]?.enforceAllowedTags, true);
-      assert.deepStrictEqual(calls[4]?.payload, { projectId, retagLegacy: true });
-      assert.deepStrictEqual(calls[5]?.payload, {
+      assert.strictEqual(calls[4]?.op, "create_item");
+      assert.strictEqual(calls[4]?.enforceAllowedTags, true);
+      assert.strictEqual(calls[5]?.op, "create_item");
+      assert.strictEqual(calls[5]?.enforceAllowedTags, true);
+      assert.deepStrictEqual(calls[6]?.payload, {
         projectId,
         allowedTags: ["rendering", "shaders", "ui"],
       });

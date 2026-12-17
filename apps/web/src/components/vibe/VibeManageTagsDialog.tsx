@@ -13,9 +13,8 @@ import {
   normalizeVibeAllowedTags,
   resolveVibeAllowedTags,
   VIBE_RESERVED_TAG_NAMES,
-  vibeItemHasLegacyTags,
 } from "@t3tools/shared/vibe";
-import { PlusIcon, RotateCcwIcon, SparklesIcon, TagIcon, XIcon } from "lucide-react";
+import { PlusIcon, RotateCcwIcon, TagIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
@@ -47,7 +46,6 @@ export function VibeManageTagsDialog({
   allowedTags,
   tagStyles,
   items,
-  autoTagRunning,
 }: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -56,17 +54,14 @@ export function VibeManageTagsDialog({
   readonly allowedTags: ReadonlyArray<VibeTag> | null | undefined;
   readonly tagStyles: VibeTagStylesMap | undefined;
   readonly items: ReadonlyArray<VibeItem>;
-  readonly autoTagRunning?: boolean | undefined;
 }) {
   const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
-  const autoTag = useAtomCommand(vibeEnvironment.autoTag, { reportFailure: false });
 
   const effectiveSaved = useMemo(() => resolveVibeAllowedTags(allowedTags), [allowedTags]);
   const [draftTags, setDraftTags] = useState<ReadonlyArray<VibeTag>>(effectiveSaved);
   const [newTagInput, setNewTagInput] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [consolidating, setConsolidating] = useState(false);
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
@@ -79,10 +74,6 @@ export function VibeManageTagsDialog({
   }, [effectiveSaved, open]);
 
   const legacyTags = useMemo(() => collectBoardLegacyTags(items, draftTags), [draftTags, items]);
-  const legacyItemCount = useMemo(
-    () => items.filter((item) => vibeItemHasLegacyTags(item.tags, draftTags)).length,
-    [draftTags, items],
-  );
   const isDirty = !sameTagList(draftTags, effectiveSaved);
   const matchesDefaults = sameTagList(draftTags, VIBE_DEFAULT_TAGS);
   const canResetDefaults = !matchesDefaults || allowedTags != null;
@@ -141,48 +132,13 @@ export function VibeManageTagsDialog({
   }
 
   async function handleSave() {
-    if (saving || consolidating) return;
+    if (saving) return;
     setSaving(true);
     try {
       const ok = await persistAllowedTags();
       if (ok) onOpenChange(false);
     } finally {
       setSaving(false);
-    }
-  }
-
-  async function handleConsolidateLegacyTags() {
-    if (saving || consolidating || autoTagRunning || legacyItemCount === 0) return;
-    setConsolidating(true);
-    setValidationError(null);
-    try {
-      if (isDirty) {
-        const saved = await persistAllowedTags();
-        if (!saved) return;
-      }
-      const result = await autoTag({
-        environmentId,
-        input: { projectId, retagLegacy: true },
-      });
-      if (result._tag === "Failure") {
-        const failure = squashAtomCommandFailure(result);
-        const message = failure instanceof Error ? failure.message : String(failure);
-        toastManager.add({
-          type: "error",
-          title: "Could not consolidate legacy tags",
-          description: message,
-        });
-        return;
-      }
-      const taggedCount = result.value?.itemCount ?? legacyItemCount;
-      toastManager.add({
-        type: "success",
-        title: `Consolidating tags on ${taggedCount} ${taggedCount === 1 ? "item" : "items"}`,
-        description: "AI is re-tagging legacy items using this board's curated tag list.",
-      });
-      onOpenChange(false);
-    } finally {
-      setConsolidating(false);
     }
   }
 
@@ -195,8 +151,8 @@ export function VibeManageTagsDialog({
             Curated agent tags
           </DialogTitle>
           <DialogDescription className="text-xs leading-relaxed">
-            Vibe agents, Auto intake, and Auto-tag can only apply tags from this list. Item types
-            and priorities remain separate fields.
+            Vibe agents and Auto intake can only apply tags from this list. Item types and
+            priorities remain separate fields.
           </DialogDescription>
         </DialogHeader>
         <DialogPanel className="flex flex-col gap-4">
@@ -219,7 +175,7 @@ export function VibeManageTagsDialog({
                   <span className="min-w-0 truncate">{tag}</span>
                   <button
                     type="button"
-                    disabled={draftTags.length <= 1 || saving || consolidating}
+                    disabled={draftTags.length <= 1 || saving}
                     aria-label={`Remove curated tag ${tag}`}
                     onClick={() => removeDraftAllowedTag(tag)}
                     className="grid size-4 shrink-0 place-items-center rounded-full opacity-70 hover:opacity-100 disabled:pointer-events-none disabled:opacity-35"
@@ -243,7 +199,7 @@ export function VibeManageTagsDialog({
                   }
                 }}
                 maxLength={VIBE_TAG_MAX_LENGTH}
-                disabled={saving || consolidating || draftTags.length >= VIBE_MAX_ALLOWED_TAGS}
+                disabled={saving || draftTags.length >= VIBE_MAX_ALLOWED_TAGS}
                 placeholder="Add curated tag (e.g. rendering, shaders)"
                 aria-label="Add curated tag"
                 className="min-w-0 flex-1 sm:max-md:[&_input]:text-base"
@@ -254,7 +210,6 @@ export function VibeManageTagsDialog({
                 variant="outline"
                 disabled={
                   saving ||
-                  consolidating ||
                   newTagInput.trim().length === 0 ||
                   draftTags.length >= VIBE_MAX_ALLOWED_TAGS
                 }
@@ -279,32 +234,16 @@ export function VibeManageTagsDialog({
                     Legacy tags on existing items ({legacyTags.length})
                   </div>
                   <p className="text-[11px] leading-snug text-muted-foreground">
-                    Still displayed and filterable. Allow tags you want to keep, or consolidate the
-                    rest with AI.
+                    Still displayed and filterable. Allow tags you want to keep, or edit and rename
+                    them directly.
                   </p>
                 </div>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={saving || consolidating || Boolean(autoTagRunning)}
-                  className="shrink-0 text-[11px]"
-                  onClick={() => void handleConsolidateLegacyTags()}
-                >
-                  <SparklesIcon className="size-3 text-primary" />
-                  {autoTagRunning || consolidating
-                    ? "Consolidating…"
-                    : `Consolidate (${legacyItemCount})`}
-                </Button>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 {legacyTags.map((entry) => {
                   const isReserved = VIBE_RESERVED_TAG_NAMES.has(entry.lower);
                   const canPromote =
-                    !isReserved &&
-                    draftTags.length < VIBE_MAX_ALLOWED_TAGS &&
-                    !saving &&
-                    !consolidating;
+                    !isReserved && draftTags.length < VIBE_MAX_ALLOWED_TAGS && !saving;
                   return (
                     <span
                       key={entry.lower}
@@ -314,7 +253,7 @@ export function VibeManageTagsDialog({
                       )}
                       title={
                         isReserved
-                          ? "Duplicates an itemType or priority label — use rename or consolidate instead"
+                          ? "Duplicates an itemType or priority label — edit or rename this tag directly instead"
                           : `${entry.display} (${entry.count} ${entry.count === 1 ? "item" : "items"})`
                       }
                     >
@@ -344,7 +283,7 @@ export function VibeManageTagsDialog({
             type="button"
             size="sm"
             variant="ghost"
-            disabled={saving || consolidating || !canResetDefaults}
+            disabled={saving || !canResetDefaults}
             onClick={() => {
               setDraftTags(VIBE_DEFAULT_TAGS);
               setValidationError(null);
@@ -358,7 +297,7 @@ export function VibeManageTagsDialog({
               type="button"
               size="sm"
               variant="ghost"
-              disabled={saving || consolidating}
+              disabled={saving}
               onClick={() => onOpenChange(false)}
             >
               Cancel
@@ -366,7 +305,7 @@ export function VibeManageTagsDialog({
             <Button
               type="button"
               size="sm"
-              disabled={saving || consolidating || draftTags.length === 0 || !hasChanges}
+              disabled={saving || draftTags.length === 0 || !hasChanges}
               onClick={() => void handleSave()}
             >
               {saving ? "Saving…" : "Save"}

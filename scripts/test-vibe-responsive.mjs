@@ -228,12 +228,15 @@ async function checkPhone(width, height) {
       /^Release.*Deploy failed/,
       /^Filter/,
       /^Models and board settings$/,
-      /^Auto-tag untagged items$/,
       /^Resume Vibe board$/,
       /^New item$/,
     ]) {
       await checkBounds(boardMenu.getByRole("button", { name }), { maxHeight: 38 });
     }
+    NodeAssert.equal(
+      await boardMenu.getByRole("button", { name: /^Auto-tag untagged items$/ }).count(),
+      0,
+    );
     await page.keyboard.press("Escape");
 
     const inspect = page.getByRole("button", { name: "Inspect item", exact: true });
