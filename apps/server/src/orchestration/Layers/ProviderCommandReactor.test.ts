@@ -8945,7 +8945,7 @@ describe("ProviderCommandReactor", () => {
   // looked like it had simply stopped mid-work.
   it("names the silence when the watchdog restarts a quiet provider", () => {
     expect(providerSilenceRestartSummary(15 * 60_000 + 1_000)).toBe(
-      "The provider sent nothing for 15 minutes, so the session was restarted and this turn resumed.",
+      "The provider sent nothing for 15 minutes, so Solla is attempting to restart the session.",
     );
     expect(providerSilenceRestartSummary(60_000)).toContain("1 minute,");
     expect(PROVIDER_SILENCE_RESTART_ACTIVITY_KIND).toBe("provider.silence.restart");

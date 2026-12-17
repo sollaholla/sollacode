@@ -111,7 +111,7 @@ export const PROVIDER_HISTORY_COMPACTED_SUMMARY =
 export const PROVIDER_SILENCE_RESTART_ACTIVITY_KIND = "provider.silence.restart";
 export function providerSilenceRestartSummary(silentForMs: number): string {
   const minutes = Math.max(1, Math.round(silentForMs / 60_000));
-  return `The provider sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}, so the session was restarted and this turn resumed.`;
+  return `The provider sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}, so Solla is attempting to restart the session.`;
 }
 
 /**

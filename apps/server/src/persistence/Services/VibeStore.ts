@@ -732,6 +732,11 @@ export interface VibeStoreShape {
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
   }) => Effect.Effect<Option.Option<VibePromptTurn>, ProjectionRepositoryError>;
+  /** Explicit stop target or the watchdog's measured silence in milliseconds. */
+  readonly builderInterruption: (
+    threadId: ThreadId,
+    turnId: TurnId,
+  ) => Effect.Effect<"turn" | "session" | number | null, ProjectionRepositoryError>;
   /** Check durable stop intent relative to this prompt, even in a reused chat. */
   readonly reviewInterruption: (input: {
     /** Startup recovery checks the exact unbound cancellation separately. */

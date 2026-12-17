@@ -3122,6 +3122,48 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       getThreadState,
       getPromptTurn: (input) =>
         promptTurnRow(input).pipe(Effect.mapError(mapStoreError("VibeStore.getPromptTurn"))),
+      builderInterruption: (threadId, turnId) =>
+        // Startup resumes have their own message. Anchor the stop to the actual
+        // interrupted turn, never to the initial prompt in a reused chat.
+        sql<{ stop: string | null; silentForMs: number | null }>`
+          WITH source AS (
+            SELECT MAX(sequence) AS seq FROM orchestration_events
+            INDEXED BY idx_orch_events_turn_start_message
+            WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
+              AND event_type = 'thread.turn-start-requested'
+              AND json_extract(payload_json, '$.messageId') = (
+                SELECT pending_message_id FROM projection_turns
+                WHERE thread_id = ${threadId} AND turn_id = ${turnId}
+                LIMIT 1
+              )
+          )
+          SELECT (
+            SELECT event_type FROM orchestration_events
+            WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
+              AND sequence > source.seq AND event_type IN (
+                'thread.turn-interrupt-requested','thread.session-stop-requested',
+                'thread.turn-start-requested'
+              )
+              AND (event_type <> 'thread.turn-interrupt-requested'
+                OR json_extract(payload_json, '$.turnId') IS NULL
+                OR json_extract(payload_json, '$.turnId') = ${turnId})
+            ORDER BY sequence LIMIT 1
+          ) AS stop, (
+            SELECT json_extract(payload_json, '$.silentForMs')
+            FROM projection_thread_activities
+            WHERE thread_id = ${threadId} AND turn_id = ${turnId}
+              AND kind = 'provider.silence.restart'
+            ORDER BY created_at DESC LIMIT 1
+          ) AS silentForMs FROM source
+        `.pipe(
+          Effect.map(([row]) => {
+            if (row?.stop === "thread.turn-interrupt-requested") return "turn" as const;
+            if (row?.stop === "thread.session-stop-requested") return "session" as const;
+            const ms = row?.silentForMs;
+            return typeof ms === "number" && Number.isSafeInteger(ms) && ms > 0 ? ms : null;
+          }),
+          Effect.mapError(mapStoreError("VibeStore.builderInterruption")),
+        ),
       reviewInterruption: ({ threadId, messageId, beforeStart, sharedReplyDropped }) =>
         // A bound turn masks the delivery cancellation in getPromptTurn. Check both
         // records and order by event sequence, since client clocks can disagree.

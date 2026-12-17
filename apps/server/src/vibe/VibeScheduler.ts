@@ -4107,7 +4107,20 @@ export const make = Effect.gen(function* () {
           )
             return;
           if (observed.state === "interrupted") {
-            yield* needsYou(item, "stopped", "Someone stopped the agent in its chat.", {
+            const turnId = observed.builderTurnId ?? observed.shell.latestTurn?.turnId;
+            const reason = turnId
+              ? yield* store
+                  .builderInterruption(item.workerThreadId, turnId)
+                  .pipe(Effect.orElseSucceed(() => null))
+              : null;
+            let message = "The builder was interrupted. No reason was recorded.";
+            if (reason === "turn") message = "A stop was requested for this builder turn.";
+            if (reason === "session") message = "A stop was requested for the builder session.";
+            if (typeof reason === "number") {
+              const minutes = Math.max(1, Math.round(reason / 60_000));
+              message = `The provider sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}. Solla tried to restart it, but the builder did not resume.`;
+            }
+            yield* needsYou(item, "stopped", message, {
               builderAttempt: true,
             });
             return;

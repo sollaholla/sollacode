@@ -1693,23 +1693,57 @@ describe("VibeScheduler in a folder project", () => {
     },
   );
 
-  it.effect("needs the person when someone stops the agent", () => {
-    const world = newWorld();
-    return Effect.gen(function* () {
-      yield* setUp;
-      const item = yield* startItem(world);
-      assert.ok(item.workerThreadId && item.promptMessageId);
-      yield* settleTurn(world, {
-        threadId: item.workerThreadId,
-        messageId: item.promptMessageId,
-        state: "interrupted",
-      });
-      yield* drainSettled;
-      const stopped = yield* getItem(item.itemId);
-      assert.strictEqual(stopped.status, "needs-you");
-      assert.strictEqual(stopped.attention?.kind, "stopped");
-    }).pipe(Effect.provide(makeLayer(world)));
-  });
+  for (const [event, expected] of [
+    [
+      "silence",
+      "The provider sent nothing for 15 minutes. Solla tried to restart it, but the builder did not resume.",
+    ],
+    ["turn", "A stop was requested for this builder turn."],
+    ["session", "A stop was requested for the builder session."],
+    ["older", "The builder was interrupted. No reason was recorded."],
+    ["unknown", "The builder was interrupted. No reason was recorded."],
+  ] as const) {
+    it.effect(`explains a builder interruption from its own receipts: ${event}`, () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        yield* setUp;
+        const item = yield* startItem(world);
+        assert.ok(item.workerThreadId && item.promptMessageId);
+        const threadId = item.workerThreadId;
+        const messageId = item.promptMessageId;
+        const sql = yield* SqlClient.SqlClient;
+        const at = DateTime.formatIso(yield* DateTime.now);
+        const events = ["thread.turn-start-requested"];
+        if (event === "turn") events.push("thread.turn-interrupt-requested");
+        if (event === "session") events.push("thread.session-stop-requested");
+        if (event === "older") events.unshift("thread.session-stop-requested");
+        for (const [i, kind] of events.entries()) {
+          yield* sql`INSERT INTO orchestration_events
+            (event_id,aggregate_kind,stream_id,stream_version,event_type,occurred_at,command_id,actor_kind,payload_json,metadata_json)
+            VALUES (${"event-" + i},'thread',${threadId},${i + 1},${kind},${at},${"command-" + i},'client',
+              ${yield* encodeUnknownJson({ threadId, messageId })},'{}')`;
+        }
+        if (event !== "unknown") {
+          yield* sql`INSERT INTO projection_thread_activities
+            (activity_id,thread_id,turn_id,kind,tone,summary,payload_json,created_at)
+            VALUES ('restart',${threadId},${event === "older" ? "old" : "turn-" + messageId},
+              'provider.silence.restart','info','private diagnostic','{"silentForMs":900045}',${at})`;
+        }
+        yield* settleTurn(world, {
+          threadId,
+          messageId,
+          state: "interrupted",
+          lastError: "private diagnostic",
+        });
+        yield* drainSettled;
+        const paused = yield* getItem(item.itemId);
+        assert.strictEqual(paused.status, "needs-you");
+        assert.strictEqual(paused.attention?.kind, "stopped");
+        assert.strictEqual(paused.attention?.message, expected);
+        assert.lengthOf(turnStarts(world), 1);
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+  }
 
   it.effect("starts review for handed-in work even when the builder's turn was interrupted", () => {
     const world = newWorld();
