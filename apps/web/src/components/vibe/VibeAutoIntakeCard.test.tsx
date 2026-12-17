@@ -1,18 +1,57 @@
-import {
-  VIBE_INTAKE_THREAD_ID_PREFIX,
-  VIBE_TAG_THREAD_ID_PREFIX,
-  type ThreadId,
-} from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+// @vitest-environment happy-dom
 
 import {
+  EnvironmentId,
+  IsoDateTime,
+  ProjectId,
+  ThreadId,
+  VIBE_INTAKE_THREAD_ID_PREFIX,
+  VIBE_TAG_THREAD_ID_PREFIX,
+  VibeAutoIntakeRunId,
+  type VibeAutoIntakeRun,
+} from "@t3tools/contracts";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+vi.mock("@tanstack/react-router", () => ({
+  Link: ({
+    to,
+    params,
+    children,
+    ...rest
+  }: {
+    readonly to?: string;
+    readonly params?: Record<string, string>;
+    readonly children?: ReactNode;
+    readonly [key: string]: unknown;
+  }) => {
+    const href =
+      to === "/$environmentId/$threadId" && params?.environmentId && params?.threadId
+        ? `/${encodeURIComponent(params.environmentId)}/${encodeURIComponent(params.threadId)}`
+        : (to ?? "#");
+    return (
+      <a href={href} {...rest}>
+        {children}
+      </a>
+    );
+  },
+}));
+
+import {
+  VibeFailedAutoIntakeCard,
+  describeAutoIntakeFailure,
   describeAutoIntakeStatus,
+  formatAutoIntakeFailureTitle,
   formatAutoIntakeTitle,
   selectActiveAutoIntakeThreads,
+  selectFailedAutoIntakeRuns,
   type VibeAutoIntakeThread,
 } from "./VibeAutoIntakeCard";
 
 const NOW_MS = Date.parse("2026-12-10T12:00:00.000Z");
+const ENV_ID = EnvironmentId.make("env-1");
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 function makeIntakeThread(
   id: string,
@@ -160,6 +199,230 @@ describe("describeAutoIntakeStatus", () => {
     ).toEqual({
       statusLabel: "Routing…",
       summaryText: "Matching request to active work or creating a queued item…",
+    });
+  });
+});
+
+function makeFailedRun(
+  intakeId: string,
+  overrides: Partial<VibeAutoIntakeRun> = {},
+): VibeAutoIntakeRun {
+  return {
+    intakeId: VibeAutoIntakeRunId.make(intakeId),
+    projectId: ProjectId.make("proj-1"),
+    prompt: "Fix broken header spacing on mobile",
+    attachments: [],
+    keepWorktree: null,
+    modelSelection: null,
+    status: "failed",
+    failureKind: "turn_failed",
+    failureMessage: "Auto-route ran into a problem before routing your request.",
+    threadId: ThreadId.make(`${VIBE_INTAKE_THREAD_ID_PREFIX}proj-1:${intakeId}`),
+    threadExists: true,
+    routedOutcome: null,
+    routedItemId: null,
+    routedThreadId: null,
+    createdAt: IsoDateTime.make("2026-12-10T11:55:00.000Z"),
+    updatedAt: IsoDateTime.make("2026-12-10T11:56:00.000Z"),
+    ...overrides,
+  };
+}
+
+describe("selectFailedAutoIntakeRuns", () => {
+  it("filters only failed runs and sorts newest failure first with deterministic ID tie-break", () => {
+    const older = makeFailedRun("intake-old", {
+      updatedAt: IsoDateTime.make("2026-12-10T11:50:00.000Z"),
+    });
+    const newerA = makeFailedRun("intake-a", {
+      updatedAt: IsoDateTime.make("2026-12-10T11:58:00.000Z"),
+    });
+    const newerB = makeFailedRun("intake-b", {
+      updatedAt: IsoDateTime.make("2026-12-10T11:58:00.000Z"),
+    });
+    const running = makeFailedRun("intake-running", { status: "running" });
+    const succeeded = makeFailedRun("intake-ok", { status: "succeeded" });
+    const dismissed = makeFailedRun("intake-dismissed", { status: "dismissed" });
+
+    const selected = selectFailedAutoIntakeRuns([
+      older,
+      running,
+      newerB,
+      succeeded,
+      newerA,
+      dismissed,
+    ]);
+    expect(selected.map((run) => run.intakeId)).toEqual(["intake-a", "intake-b", "intake-old"]);
+    expect(selectFailedAutoIntakeRuns(undefined)).toEqual([]);
+  });
+});
+
+describe("formatAutoIntakeFailureTitle", () => {
+  it("uses first non-empty prompt line or attachment count fallback", () => {
+    expect(formatAutoIntakeFailureTitle("\n  Fix header bug\nMore details", 0)).toBe(
+      "Fix header bug",
+    );
+    expect(formatAutoIntakeFailureTitle("   ", 1)).toBe("1 image attachment");
+    expect(formatAutoIntakeFailureTitle("", 3)).toBe("3 image attachments");
+    expect(formatAutoIntakeFailureTitle("", 0)).toBe("Auto-route request");
+  });
+});
+
+describe("describeAutoIntakeFailure", () => {
+  it("distinguishes intact triage chat, missing chat, and no-chat startup failures", () => {
+    const withChat = describeAutoIntakeFailure(
+      makeFailedRun("with-chat", {
+        failureMessage: "Provider quota exceeded.",
+        threadId: ThreadId.make(`${VIBE_INTAKE_THREAD_ID_PREFIX}proj-1:c1`),
+        threadExists: true,
+      }),
+    );
+    expect(withChat).toEqual({
+      reasonText: "Provider quota exceeded.",
+      chatFallbackNote: null,
+    });
+
+    const noChat = describeAutoIntakeFailure(
+      makeFailedRun("no-chat", {
+        failureKind: "start_failed",
+        failureMessage: "Choose a Builder or Advisor model first.",
+        threadId: null,
+        threadExists: false,
+      }),
+    );
+    expect(noChat.reasonText).toBe("Choose a Builder or Advisor model first.");
+    expect(noChat.chatFallbackNote).toMatch(/No triage chat was started/i);
+
+    const missingChat = describeAutoIntakeFailure(
+      makeFailedRun("missing-chat", {
+        failureMessage: "  ",
+        threadId: ThreadId.make(`${VIBE_INTAKE_THREAD_ID_PREFIX}proj-1:gone`),
+        threadExists: false,
+      }),
+    );
+    expect(missingChat.reasonText).toMatch(/could not finish routing/i);
+    expect(missingChat.chatFallbackNote).toMatch(/no longer available/i);
+  });
+});
+
+describe("VibeFailedAutoIntakeCard", () => {
+  let host: HTMLDivElement;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+  });
+
+  afterEach(() => {
+    host.remove();
+  });
+
+  it("renders alert semantics, plain-language reason, attachment count, Open chat link, and triggers Retry/Edit/Dismiss", () => {
+    const onRetry = vi.fn();
+    const onEditRetry = vi.fn();
+    const onDismiss = vi.fn();
+    const run = makeFailedRun("ui-with-chat", {
+      prompt: "Fix broken dark mode badge contrast",
+      failureMessage: "The Auto-route model hit a usage limit. Switch models and retry.",
+      attachments: [
+        {
+          type: "image",
+          id: "att-1",
+          name: "screenshot.png",
+          mimeType: "image/png",
+          sizeBytes: 1234,
+        },
+      ],
+      threadExists: true,
+    });
+
+    const root = createRoot(host);
+    act(() => {
+      root.render(
+        <VibeFailedAutoIntakeCard
+          environmentId={ENV_ID}
+          run={run}
+          retrying={false}
+          dismissing={false}
+          onRetry={onRetry}
+          onEditRetry={onEditRetry}
+          onDismiss={onDismiss}
+        />,
+      );
+    });
+
+    const alert = host.querySelector('[role="alert"][data-slot="vibe-failed-auto-intake-card"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain("Auto-route failed");
+    expect(alert?.textContent).toContain("Fix broken dark mode badge contrast");
+    expect(alert?.textContent).toContain("1 attachment");
+    expect(alert?.textContent).toContain(
+      "The Auto-route model hit a usage limit. Switch models and retry.",
+    );
+
+    const openChatLink = host.querySelector("a");
+    expect(openChatLink?.textContent).toContain("Open chat");
+    expect(openChatLink?.getAttribute("href")).toContain(encodeURIComponent(run.threadId!));
+
+    const buttons = [...host.querySelectorAll("button")];
+    const retryBtn = buttons.find(
+      (button) => button.textContent?.includes("Retry") && !button.textContent?.includes("Edit"),
+    );
+    const editBtn = buttons.find((button) => button.textContent?.includes("Edit & retry"));
+    const dismissBtn = buttons.find((button) => button.textContent?.includes("Dismiss"));
+    expect(retryBtn).toBeDefined();
+    expect(editBtn).toBeDefined();
+    expect(dismissBtn).toBeDefined();
+
+    // Compact controls must not inflate visible surfaces to 44px chrome.
+    for (const button of [retryBtn, editBtn, dismissBtn]) {
+      expect(button?.className ?? "").not.toMatch(/\b(?:h-11|min-h-11|size-11)\b/u);
+    }
+
+    act(() => {
+      retryBtn?.click();
+      editBtn?.click();
+      dismissBtn?.click();
+    });
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onEditRetry).toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("omits Open chat and shows a safe fallback note when no intake thread exists", () => {
+    const run = makeFailedRun("ui-no-chat", {
+      failureKind: "start_failed",
+      failureMessage: "Choose a Builder or Advisor model on the board, then try again.",
+      threadId: null,
+      threadExists: false,
+    });
+
+    const root = createRoot(host);
+    act(() => {
+      root.render(
+        <VibeFailedAutoIntakeCard
+          environmentId={ENV_ID}
+          run={run}
+          retrying={false}
+          dismissing={false}
+          onRetry={() => {}}
+          onEditRetry={() => {}}
+          onDismiss={() => {}}
+        />,
+      );
+    });
+
+    expect(host.querySelector("a")).toBeNull();
+    expect(host.textContent).toContain("No triage chat was started for this attempt.");
+    expect(host.textContent).toContain(
+      "Choose a Builder or Advisor model on the board, then try again.",
+    );
+
+    act(() => {
+      root.unmount();
     });
   });
 });

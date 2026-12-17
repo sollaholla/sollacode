@@ -18,6 +18,10 @@ import {
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
   VibeAttentionKind,
+  VibeAutoIntakeFailureKind,
+  VibeAutoIntakeRoutedOutcome,
+  VibeAutoIntakeRunId,
+  VibeAutoIntakeStatus,
   VibeBoardStatus,
   VibeDeployAttempt,
   VibeDeployAttemptsInput,
@@ -83,6 +87,7 @@ import {
   type VibeResourceLeaseRow,
   VibeStore,
   type VibeActiveDeploySummary,
+  type VibeAutoIntakeRunRecord,
   type VibeImageRow,
   type VibeItemRecord,
   type DeletedWorktree,
@@ -179,6 +184,71 @@ const toBoard = (row: BoardDbRow): VibeStoredBoard => ({
   steeringStartedAt: row.steeringStartedAt,
   steeringPromptSummary: nonEmptyOrNull(row.steeringPromptSummary),
   steeringActive: row.steeringActive !== 0,
+});
+
+const AUTO_INTAKE_RUN_COLUMNS = `
+  intake_id AS "intakeId",
+  project_id AS "projectId",
+  prompt,
+  attachments_json AS "attachments",
+  keep_worktree AS "keepWorktree",
+  model_selection_json AS "modelSelection",
+  thread_id AS "threadId",
+  status,
+  failure_kind AS "failureKind",
+  failure_message AS "errorSummary",
+  routed_outcome AS "routedOutcome",
+  routed_item_id AS "routedItemId",
+  routed_thread_id AS "routedThreadId",
+  attempt_count AS "attemptCount",
+  created_at AS "createdAt",
+  updated_at AS "updatedAt",
+  failed_at AS "failedAt",
+  dismissed_at AS "dismissedAt"
+`;
+
+const AutoIntakeRunDbRow = Schema.Struct({
+  intakeId: VibeAutoIntakeRunId,
+  projectId: ProjectId,
+  prompt: Schema.String,
+  attachments: Schema.String,
+  keepWorktree: Schema.NullOr(Schema.Number),
+  modelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
+  threadId: Schema.NullOr(ThreadId),
+  status: VibeAutoIntakeStatus,
+  failureKind: Schema.NullOr(VibeAutoIntakeFailureKind),
+  errorSummary: NullableString,
+  routedOutcome: Schema.NullOr(VibeAutoIntakeRoutedOutcome),
+  routedItemId: Schema.NullOr(VibeItemId),
+  routedThreadId: Schema.NullOr(ThreadId),
+  attemptCount: NonNegativeInt,
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  failedAt: Schema.NullOr(IsoDateTime),
+  dismissedAt: Schema.NullOr(IsoDateTime),
+});
+type AutoIntakeRunDbRow = typeof AutoIntakeRunDbRow.Type;
+const decodeAutoIntakeRunRow = Schema.decodeUnknownEffect(AutoIntakeRunDbRow);
+
+const toAutoIntakeRunRecord = (row: AutoIntakeRunDbRow): VibeAutoIntakeRunRecord => ({
+  intakeId: row.intakeId,
+  projectId: row.projectId,
+  prompt: row.prompt,
+  attachments: Option.getOrElse(decodeAttachmentsJson(row.attachments), () => []),
+  keepWorktree: row.keepWorktree == null ? null : row.keepWorktree !== 0,
+  modelSelection: row.modelSelection,
+  threadId: row.threadId,
+  status: row.status,
+  failureKind: row.failureKind,
+  errorSummary: row.errorSummary,
+  routedOutcome: row.routedOutcome,
+  routedItemId: row.routedItemId,
+  routedThreadId: row.routedThreadId,
+  attemptCount: row.attemptCount,
+  createdAt: row.createdAt,
+  updatedAt: row.updatedAt,
+  failedAt: row.failedAt,
+  dismissedAt: row.dismissedAt,
 });
 
 const TagsJson = Schema.fromJsonString(Schema.Array(VibeTag));
@@ -4449,6 +4519,138 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ),
           Effect.mapError(mapStoreError("VibeStore.listReadyMergeWaiters")),
         ),
+
+      insertAutoIntakeRun: (run) =>
+        sql`
+        INSERT INTO vibe_auto_intake_runs (
+          intake_id,
+          project_id,
+          prompt,
+          attachments_json,
+          keep_worktree,
+          model_selection_json,
+          thread_id,
+          status,
+          failure_kind,
+          failure_message,
+          routed_outcome,
+          routed_item_id,
+          routed_thread_id,
+          attempt_count,
+          created_at,
+          updated_at,
+          failed_at,
+          dismissed_at
+        ) VALUES (
+          ${run.intakeId},
+          ${run.projectId},
+          ${run.prompt},
+          ${JSON.stringify(run.attachments)},
+          ${run.keepWorktree == null ? null : run.keepWorktree ? 1 : 0},
+          ${run.modelSelection ? JSON.stringify(run.modelSelection) : null},
+          ${run.threadId},
+          ${run.status},
+          ${run.failureKind},
+          ${run.errorSummary},
+          ${run.routedOutcome},
+          ${run.routedItemId},
+          ${run.routedThreadId},
+          ${run.attemptCount},
+          ${run.createdAt},
+          ${run.updatedAt},
+          ${run.failedAt},
+          ${run.dismissedAt}
+        )
+      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.insertAutoIntakeRun"))),
+
+      updateAutoIntakeRun: (run) =>
+        sql`
+        UPDATE vibe_auto_intake_runs
+        SET
+          prompt = ${run.prompt},
+          attachments_json = ${JSON.stringify(run.attachments)},
+          keep_worktree = ${run.keepWorktree == null ? null : run.keepWorktree ? 1 : 0},
+          model_selection_json = ${run.modelSelection ? JSON.stringify(run.modelSelection) : null},
+          thread_id = ${run.threadId},
+          status = ${run.status},
+          failure_kind = ${run.failureKind},
+          failure_message = ${run.errorSummary},
+          routed_outcome = ${run.routedOutcome},
+          routed_item_id = ${run.routedItemId},
+          routed_thread_id = ${run.routedThreadId},
+          attempt_count = ${run.attemptCount},
+          updated_at = ${run.updatedAt},
+          failed_at = ${run.failedAt},
+          dismissed_at = ${run.dismissedAt}
+        WHERE intake_id = ${run.intakeId}
+      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.updateAutoIntakeRun"))),
+
+      getAutoIntakeRun: (intakeId) =>
+        SqlSchema.findOneOption({
+          Request: VibeAutoIntakeRunId,
+          Result: AutoIntakeRunDbRow,
+          execute: (id) => sql`
+            SELECT ${sql.unsafe(AUTO_INTAKE_RUN_COLUMNS)}
+            FROM vibe_auto_intake_runs
+            WHERE intake_id = ${id}
+            LIMIT 1
+          `,
+        })(intakeId).pipe(
+          Effect.map(Option.map(toAutoIntakeRunRecord)),
+          Effect.mapError(mapStoreError("VibeStore.getAutoIntakeRun")),
+        ),
+
+      getAutoIntakeRunByThreadId: (threadId) =>
+        SqlSchema.findOneOption({
+          Request: ThreadId,
+          Result: AutoIntakeRunDbRow,
+          execute: (id) => sql`
+            SELECT ${sql.unsafe(AUTO_INTAKE_RUN_COLUMNS)}
+            FROM vibe_auto_intake_runs
+            WHERE thread_id = ${id}
+            ORDER BY updated_at DESC
+            LIMIT 1
+          `,
+        })(threadId).pipe(
+          Effect.map(Option.map(toAutoIntakeRunRecord)),
+          Effect.mapError(mapStoreError("VibeStore.getAutoIntakeRunByThreadId")),
+        ),
+
+      listAutoIntakeRuns: (input) =>
+        Effect.gen(function* () {
+          const projectId = input?.projectId;
+          const includeDismissed = input?.includeDismissed ?? false;
+          const statuses = input?.statuses;
+          const rows =
+            projectId !== undefined
+              ? yield* sql`
+                  SELECT ${sql.unsafe(AUTO_INTAKE_RUN_COLUMNS)}
+                  FROM vibe_auto_intake_runs
+                  WHERE project_id = ${projectId}
+                  ORDER BY COALESCE(failed_at, updated_at) DESC, created_at DESC, intake_id DESC
+                `
+              : yield* sql`
+                  SELECT ${sql.unsafe(AUTO_INTAKE_RUN_COLUMNS)}
+                  FROM vibe_auto_intake_runs
+                  ORDER BY COALESCE(failed_at, updated_at) DESC, created_at DESC, intake_id DESC
+                `;
+          const decoded = yield* Effect.forEach(rows, (row) =>
+            decodeAutoIntakeRunRow(row).pipe(
+              Effect.map(toAutoIntakeRunRecord),
+              Effect.mapError(toPersistenceDecodeError("VibeStore.listAutoIntakeRuns")),
+            ),
+          );
+          const statusSet = statuses && statuses.length > 0 ? new Set(statuses) : null;
+          return decoded.filter((entry) => {
+            if (!includeDismissed && (entry.status === "dismissed" || entry.dismissedAt !== null)) {
+              return false;
+            }
+            if (statusSet !== null && !statusSet.has(entry.status)) {
+              return false;
+            }
+            return true;
+          });
+        }).pipe(Effect.mapError(mapStoreError("VibeStore.listAutoIntakeRuns"))),
     };
     return store;
   });

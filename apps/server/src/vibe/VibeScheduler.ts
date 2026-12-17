@@ -9010,6 +9010,7 @@ export const make = Effect.gen(function* () {
     yield* inStep({ phase: "load" }, boards.reconcileResourceLeases());
     yield* inStep({ phase: "load" }, boards.reconcileMergeWaits());
     yield* inStep({ phase: "load" }, boards.reconcileBoardSteering());
+    yield* inStep({ phase: "load" }, boards.reconcileAutoIntakeRuns());
     const active = yield* inStep({ phase: "load" }, store.listActiveItems());
     for (const item of active) yield* stepItemNow(item);
     yield* inStep({ phase: "load" }, boards.reconcileResourceLeases());

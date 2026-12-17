@@ -2,6 +2,7 @@ import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import { parseRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import {
   CommandId,
+  isVibeIntakeThreadId,
   MessageId,
   type ModelSelection,
   type OrchestrationProjectShell,
@@ -32,6 +33,7 @@ import {
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
+import { VibeBoards } from "../../../vibe/VibeBoards.ts";
 import {
   availableAlternativeProviders,
   detectThreadUsageLimit,
@@ -236,6 +238,18 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
         if (waiters.length === 0) directReplies.delete(key);
         const delivered = yield* Deferred.succeed(waiter.deferred, question);
         if (delivered) {
+          if (actor.kind === "local" && isVibeIntakeThreadId(actor.threadId)) {
+            const boardsOpt = yield* Effect.serviceOption(VibeBoards);
+            if (Option.isSome(boardsOpt)) {
+              yield* boardsOpt.value
+                .recordAutoIntakeRouting({
+                  intakeThreadId: actor.threadId,
+                  outcome: "notified_thread",
+                  targetThreadId: destination.thread.id,
+                })
+                .pipe(Effect.ignoreCause({ log: true }));
+            }
+          }
           return consultResult({
             action: "ask",
             status: `Delivered your reply directly to "${destination.thread.title}" (it was waiting on your answer).`,
@@ -475,6 +489,18 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
               createdAt: askedAt,
             })
             .pipe(Effect.mapError(failed("asking the question")));
+        }
+        if (actor.kind === "local" && isVibeIntakeThreadId(actor.threadId)) {
+          const boardsOpt = yield* Effect.serviceOption(VibeBoards);
+          if (Option.isSome(boardsOpt)) {
+            yield* boardsOpt.value
+              .recordAutoIntakeRouting({
+                intakeThreadId: actor.threadId,
+                outcome: "notified_thread",
+                targetThreadId: targetId,
+              })
+              .pipe(Effect.ignoreCause({ log: true }));
+          }
         }
 
         /**

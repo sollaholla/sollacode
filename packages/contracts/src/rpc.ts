@@ -254,6 +254,8 @@ import {
 } from "./rpc/workspace.ts";
 
 import {
+  WsVibeAutoIntakeDismissRpc,
+  WsVibeAutoIntakeRetryRpc,
   WsVibeAutoIntakeRpc,
   WsVibeAutoTagRpc,
   WsVibeBoardSteerRpc,
@@ -573,6 +575,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsVibeCleanupStorageRpc,
   WsVibeSetWorktreeRetentionRpc,
   WsVibeAutoIntakeRpc,
+  WsVibeAutoIntakeRetryRpc,
+  WsVibeAutoIntakeDismissRpc,
   WsVibeAutoTagRpc,
   WsVibeTagRenameRpc,
   WsVibeReleasePreviewRpc,

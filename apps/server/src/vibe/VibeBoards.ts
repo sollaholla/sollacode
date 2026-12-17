@@ -43,6 +43,7 @@ import {
   VIBE_STEER_THREAD_ID_PREFIX,
   VIBE_TAG_THREAD_ID_PREFIX,
   VibeInvalidRequestError,
+  VibeAutoIntakeRunId,
   VibeItemId,
   VibeNoteId,
   VibeNotFoundError,
@@ -56,8 +57,14 @@ import {
   type TurnId,
   type ProjectId,
   type UploadChatImageAttachment,
+  type VibeAutoIntakeDismissInput,
+  type VibeAutoIntakeFailureKind,
   type VibeAutoIntakeInput,
   type VibeAutoIntakeResult,
+  type VibeAutoIntakeRetryInput,
+  type VibeAutoIntakeRetryResult,
+  type VibeAutoIntakeRoutedOutcome,
+  type VibeAutoIntakeRun,
   type VibeAutoTagInput,
   type VibeAutoTagResult,
   type VibeBoard,
@@ -281,6 +288,7 @@ import {
   VibeStore,
   VIBE_PAUSE_COMMAND_PREFIX,
   type VibeActiveDeploySummary,
+  type VibeAutoIntakeRunRecord,
   type VibeCarryCandidate,
   type VibeDeployAlertCandidate,
   type VibeItemRecord,
@@ -695,7 +703,7 @@ export interface VibeBoardsShape {
   ) => Effect.Effect<VibeItem, VibeError>;
   readonly updateItem: (
     input: VibeItemUpdateInput,
-    options?: { readonly enforceAllowedTags?: boolean },
+    options?: { readonly enforceAllowedTags?: boolean; readonly intakeThreadId?: ThreadId },
   ) => Effect.Effect<VibeItem, VibeError>;
   readonly moveItem: (input: VibeItemMoveInput) => Effect.Effect<VibeItem, VibeError>;
   /**
@@ -855,6 +863,17 @@ export interface VibeBoardsShape {
   readonly autoIntake: (
     input: VibeAutoIntakeInput,
   ) => Effect.Effect<VibeAutoIntakeResult, VibeError>;
+  readonly retryAutoIntake: (
+    input: VibeAutoIntakeRetryInput,
+  ) => Effect.Effect<VibeAutoIntakeRetryResult, VibeError>;
+  readonly dismissAutoIntake: (input: VibeAutoIntakeDismissInput) => Effect.Effect<void, VibeError>;
+  readonly recordAutoIntakeRouting: (input: {
+    readonly intakeThreadId: ThreadId;
+    readonly outcome: VibeAutoIntakeRoutedOutcome;
+    readonly itemId?: VibeItemId | null;
+    readonly targetThreadId?: ThreadId | null;
+  }) => Effect.Effect<void>;
+  readonly reconcileAutoIntakeRuns: (projectId?: ProjectId) => Effect.Effect<void>;
   readonly autoTag: (input: VibeAutoTagInput) => Effect.Effect<VibeAutoTagResult, VibeError>;
   readonly renameTag: (
     input: VibeTagRenameInput,
@@ -3885,6 +3904,115 @@ export const make = Effect.gen(function* () {
    * board snapshots and item details never advertise Review chat links for pending,
    * never-created, or deleted reviewer threads.
    */
+  const formatPlainAutoIntakeFailure = (
+    kind: VibeAutoIntakeFailureKind,
+    detail: string | null | undefined,
+    hasChat: boolean,
+  ): string => {
+    const lower = (detail ?? "").toLowerCase();
+    if (kind === "start_failed") {
+      if (lower.includes("choose a builder or advisor model") || lower.includes("model")) {
+        return "Choose a Builder or Advisor model on the board, then try again.";
+      }
+      if (
+        lower.includes("unavailable") ||
+        lower.includes("offline") ||
+        lower.includes("connection")
+      ) {
+        return "Could not reach the Auto-route runner right now. Your request was kept so you can retry.";
+      }
+      return hasChat
+        ? "Could not start the Auto-route request. Open the chat for details or retry."
+        : "Could not start Auto-route before a chat was created. Your request and attachments were kept so you can retry or edit.";
+    }
+    if (kind === "interrupted") {
+      return hasChat
+        ? "Auto-route stopped before creating or routing an item. Open the chat for details or retry."
+        : "Auto-route stopped before creating or routing an item. Retry or edit your request.";
+    }
+    if (kind === "no_routing_result") {
+      return hasChat
+        ? "Auto-route finished without creating or matching a Vibe item. Open the chat for details, or retry or edit your request."
+        : "Auto-route finished without creating or matching a Vibe item. Retry or edit your request.";
+    }
+    if (lower.includes("usage limit") || lower.includes("quota") || lower.includes("rate limit")) {
+      return hasChat
+        ? "The Auto-route model hit a usage limit. Open the chat for details, or switch models and retry."
+        : "The Auto-route model hit a usage limit. Edit the request or pick another model and retry.";
+    }
+    return hasChat
+      ? "Auto-route ran into a problem before routing your request. Open the chat for technical details, or retry."
+      : "Auto-route ran into a problem and no chat log is available. Your request and attachments were kept so you can retry or edit.";
+  };
+
+  const markAutoIntakeRoutedInStore = Effect.fn("VibeBoards.markAutoIntakeRoutedInStore")(
+    function* (input: {
+      readonly intakeThreadId: ThreadId;
+      readonly outcome: VibeAutoIntakeRoutedOutcome;
+      readonly itemId: VibeItemId | null;
+      readonly targetThreadId: ThreadId | null;
+      readonly now: IsoDateTime;
+    }) {
+      const existing = yield* store
+        .getAutoIntakeRunByThreadId(input.intakeThreadId)
+        .pipe(Effect.orElseSucceed(() => Option.none<VibeAutoIntakeRunRecord>()));
+      if (Option.isNone(existing)) return null;
+      const run = existing.value;
+      const next: VibeAutoIntakeRunRecord = {
+        ...run,
+        status: "succeeded",
+        failureKind: null,
+        errorSummary: null,
+        routedOutcome: input.outcome,
+        routedItemId: input.itemId ?? run.routedItemId,
+        routedThreadId: input.targetThreadId ?? run.routedThreadId,
+        failedAt: null,
+        dismissedAt: null,
+        updatedAt: input.now,
+      };
+      yield* store.updateAutoIntakeRun(next).pipe(Effect.ignoreCause({ log: true }));
+      return run.projectId;
+    },
+  );
+
+  const resolveAutoIntakeRunsForSnapshot = Effect.fn("VibeBoards.resolveAutoIntakeRunsForSnapshot")(
+    function* (projectId: ProjectId) {
+      const runs = yield* store
+        .listAutoIntakeRuns({ projectId, statuses: ["failed"] })
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeAutoIntakeRunRecord> => []));
+      if (runs.length === 0) return [] as ReadonlyArray<VibeAutoIntakeRun>;
+      const results: Array<VibeAutoIntakeRun> = [];
+      for (const run of runs) {
+        let threadExists: boolean | undefined;
+        if (run.threadId !== null) {
+          threadExists = yield* projections.getThreadShellById(run.threadId).pipe(
+            Effect.map(Option.isSome),
+            Effect.orElseSucceed(() => undefined),
+          );
+        }
+        results.push({
+          intakeId: run.intakeId,
+          projectId: run.projectId,
+          prompt: run.prompt,
+          attachments: [...run.attachments],
+          keepWorktree: run.keepWorktree,
+          modelSelection: run.modelSelection,
+          threadId: run.threadId,
+          ...(threadExists !== undefined ? { threadExists } : {}),
+          status: run.status,
+          failureKind: run.failureKind,
+          failureMessage: run.errorSummary,
+          routedOutcome: run.routedOutcome,
+          routedItemId: run.routedItemId,
+          routedThreadId: run.routedThreadId,
+          createdAt: run.createdAt,
+          updatedAt: run.updatedAt,
+        });
+      }
+      return results;
+    },
+  );
+
   const resolveExistingReviewerThreads = Effect.fn("VibeBoards.resolveExistingReviewerThreads")(
     function* (reviews: ReadonlyArray<VibeReviewRecord>, skipItemIds?: ReadonlySet<VibeItemId>) {
       const threadIds = new Set<ThreadId>();
@@ -4213,6 +4341,7 @@ export const make = Effect.gen(function* () {
       const steering = yield* resolveBoardSteering(storedBoard);
       const reviewerThreadExistsById = yield* resolveExistingReviewerThreads(reviews, doneItemIds);
       const openQuestionsById = yield* resolveOpenQuestions(items, reviews);
+      const failedAutoIntakeRuns = yield* resolveAutoIntakeRunsForSnapshot(projectId);
       return {
         board,
         ...(Option.isSome(context) ? repositoryFields(context.value) : {}),
@@ -4270,6 +4399,7 @@ export const make = Effect.gen(function* () {
         availableBranches,
         keptWorktreeCount,
         ...(boardResources ? { hostResources: boardResources } : {}),
+        ...(failedAutoIntakeRuns.length > 0 ? { autoIntakeRuns: failedAutoIntakeRuns } : {}),
       } satisfies VibeBoardSnapshot;
     });
 
@@ -5486,6 +5616,15 @@ export const make = Effect.gen(function* () {
             Effect.tapError(() => removeAttachmentFiles(uploadedAttachments)),
             Effect.mapError(storeFailure("adding the item")),
           );
+        if (intake?.startsWith(VIBE_INTAKE_THREAD_ID_PREFIX)) {
+          yield* markAutoIntakeRoutedInStore({
+            intakeThreadId: intake,
+            outcome: "created_item",
+            itemId: item.itemId,
+            targetThreadId: null,
+            now,
+          });
+        }
         return item;
       }),
     ).pipe(
@@ -5838,6 +5977,15 @@ export const make = Effect.gen(function* () {
             item: next,
             kind: "system",
             text: `Attachments updated (${parts.join("; ")})${targetThreadId !== null ? "; notified active agent." : "."}`,
+          });
+        }
+        if (options?.intakeThreadId?.startsWith(VIBE_INTAKE_THREAD_ID_PREFIX)) {
+          yield* markAutoIntakeRoutedInStore({
+            intakeThreadId: options.intakeThreadId,
+            outcome: "updated_item",
+            itemId: next.itemId,
+            targetThreadId: null,
+            now,
           });
         }
         return { next, roleModelsChanged };
@@ -10029,6 +10177,192 @@ export const make = Effect.gen(function* () {
       }),
     );
 
+  const buildAutoIntakePreloadedOpenItems = Effect.fn(
+    "VibeBoards.buildAutoIntakePreloadedOpenItems",
+  )(function* (projectId: ProjectId) {
+    const openStatuses = [
+      "working",
+      "reviewing",
+      "waiting-resource",
+      "waiting-merge",
+      "merging",
+      "ready-to-release",
+      "needs-you",
+      "queued",
+    ] as const;
+    const openItemRecords = yield* store
+      .listProjectItemsByStatus(projectId, [...openStatuses])
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => []));
+    const statusOrder = new Map<string, number>(
+      openStatuses.map((status, index) => [status, index]),
+    );
+    const orderedOpenItems = [...openItemRecords].toSorted(
+      (left, right) =>
+        (statusOrder.get(left.status) ?? 99) - (statusOrder.get(right.status) ?? 99) ||
+        left.position - right.position,
+    );
+    const INTAKE_OPEN_ITEMS_LIMIT = 25;
+    const preloadedOpenItems = orderedOpenItems.slice(0, INTAKE_OPEN_ITEMS_LIMIT).map((entry) => ({
+      itemId: entry.itemId,
+      status: entry.status,
+      title: entry.title,
+      itemType: entry.itemType ?? null,
+      priority: entry.priority ?? null,
+      tags: entry.tags ?? [],
+      workerThreadId: entry.workerThreadId,
+    }));
+    return {
+      preloadedOpenItems,
+      openItemsTruncatedCount: Math.max(0, orderedOpenItems.length - preloadedOpenItems.length),
+    };
+  });
+
+  const dispatchAutoIntakeAttempt = Effect.fn("VibeBoards.dispatchAutoIntakeAttempt")(
+    function* (params: {
+      readonly run: VibeAutoIntakeRunRecord;
+      readonly projectTitle: string;
+      readonly board: VibeStoredBoard;
+      readonly modelSelection: ModelSelection;
+      readonly keepWorktree: boolean;
+      readonly attemptSuffix: string;
+    }) {
+      if (Option.isNone(engine)) {
+        const now = yield* nowIso;
+        const detail = "Orchestration engine is unavailable on this host.";
+        yield* store
+          .updateAutoIntakeRun({
+            ...params.run,
+            threadId: null,
+            status: "failed",
+            failureKind: "start_failed",
+            errorSummary: formatPlainAutoIntakeFailure("start_failed", detail, false),
+            failedAt: now,
+            updatedAt: now,
+          })
+          .pipe(Effect.ignoreCause({ log: true }));
+        yield* changed(params.run.projectId);
+        return yield* new VibeOperationError({
+          operation: "starting Auto intake",
+          detail,
+        });
+      }
+
+      const { preloadedOpenItems, openItemsTruncatedCount } =
+        yield* buildAutoIntakePreloadedOpenItems(params.run.projectId);
+
+      const threadId = ThreadId.make(
+        `${VIBE_INTAKE_THREAD_ID_PREFIX}${params.run.projectId}:${params.attemptSuffix}:${params.keepWorktree ? "keep" : "clean"}`,
+      );
+      const firstLine = params.run.prompt.split(/\r?\n/u)[0]?.trim() ?? "";
+      const title = clip(firstLine.length > 0 ? `Auto: ${firstLine}` : "Auto: Media request", 80);
+      const now = yield* nowIso;
+
+      const createResult = yield* engine.value
+        .dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`vibe-intake-thread:${threadId}`),
+          threadId,
+          projectId: params.run.projectId,
+          title: title as VibeItem["title"],
+          modelSelection: params.modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "agent",
+          branch: null,
+          worktreePath: null,
+          createdAt: now,
+        })
+        .pipe(Effect.result);
+
+      if (createResult._tag === "Failure") {
+        const failedNow = yield* nowIso;
+        const detail = createResult.failure.message;
+        yield* store
+          .updateAutoIntakeRun({
+            ...params.run,
+            threadId: null,
+            status: "failed",
+            failureKind: "start_failed",
+            errorSummary: formatPlainAutoIntakeFailure("start_failed", detail, false),
+            failedAt: failedNow,
+            updatedAt: failedNow,
+          })
+          .pipe(Effect.ignoreCause({ log: true }));
+        yield* changed(params.run.projectId);
+        return yield* new VibeOperationError({
+          operation: "creating Auto intake chat",
+          detail,
+        });
+      }
+
+      const runningWithThread: VibeAutoIntakeRunRecord = {
+        ...params.run,
+        threadId,
+        status: "running",
+        failureKind: null,
+        errorSummary: null,
+        failedAt: null,
+        dismissedAt: null,
+        updatedAt: now,
+      };
+      yield* store.updateAutoIntakeRun(runningWithThread).pipe(Effect.ignoreCause({ log: true }));
+
+      const messageId = MessageId.make(
+        `${VIBE_PROMPT_MESSAGE_ID_PREFIX}intake:${params.attemptSuffix}`,
+      );
+      const startResult = yield* engine.value
+        .dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`vibe-intake-turn:${params.attemptSuffix}`),
+          threadId,
+          message: {
+            messageId,
+            role: "user",
+            text: vibeAutoIntakePrompt({
+              projectTitle: params.projectTitle,
+              prompt: params.run.prompt,
+              attachments: params.run.attachments.map((entry) => ({
+                id: entry.id,
+                name: entry.name,
+              })),
+              allowedTags: resolveVibeAllowedTags(params.board.allowedTags),
+              openItems: preloadedOpenItems,
+              openItemsTruncatedCount,
+            }),
+            inputOrigin: "agent-loop",
+            attachments: [...params.run.attachments],
+          },
+          modelSelection: params.modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "agent",
+          createdAt: now,
+        })
+        .pipe(Effect.result);
+
+      if (startResult._tag === "Failure") {
+        const failedNow = yield* nowIso;
+        const detail = startResult.failure.message;
+        yield* store
+          .updateAutoIntakeRun({
+            ...runningWithThread,
+            status: "failed",
+            failureKind: "start_failed",
+            errorSummary: formatPlainAutoIntakeFailure("start_failed", detail, true),
+            failedAt: failedNow,
+            updatedAt: failedNow,
+          })
+          .pipe(Effect.ignoreCause({ log: true }));
+        yield* changed(params.run.projectId);
+        return yield* new VibeOperationError({
+          operation: "starting Auto intake turn",
+          detail,
+        });
+      }
+
+      yield* changed(params.run.projectId);
+      return threadId;
+    },
+  );
+
   const autoIntake: VibeBoardsShape["autoIntake"] = (input) =>
     Effect.gen(function* () {
       const prompt = input.prompt.trim();
@@ -10036,12 +10370,6 @@ export const make = Effect.gen(function* () {
       if (prompt.length === 0 && uploadCount === 0) {
         return yield* new VibeInvalidRequestError({
           detail: "Enter a request or attach media before submitting.",
-        });
-      }
-      if (Option.isNone(engine)) {
-        return yield* new VibeOperationError({
-          operation: "starting Auto intake",
-          detail: "Orchestration engine is unavailable on this host.",
         });
       }
       const context = yield* requireProject(input.projectId);
@@ -10057,130 +10385,455 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.orElseSucceed(() => Option.none<ModelSelection>()));
         modelSelection = Option.getOrNull(latestModel);
       }
-      if (modelSelection === null) {
-        return yield* new VibeInvalidRequestError({
-          detail: "Choose a Builder or Advisor model on the Vibe board before using Auto intake.",
+
+      const rawId = NodeCrypto.randomBytes(6).toString("hex");
+      const intakeId = VibeAutoIntakeRunId.make(`intake-${rawId}`);
+      const attachments = yield* persistUploadedAttachments(`intake-${rawId}`, input.attachments);
+      recordIntakeAttachments(attachments);
+
+      const keep = input.keepWorktree ?? (yield* defaultRetention(board));
+      const now = yield* nowIso;
+
+      if (Option.isNone(engine)) {
+        const detail = "Orchestration engine is unavailable on this host.";
+        yield* store
+          .insertAutoIntakeRun({
+            intakeId,
+            projectId: input.projectId,
+            prompt,
+            attachments,
+            modelSelection,
+            keepWorktree: keep,
+            threadId: null,
+            status: "failed",
+            failureKind: "start_failed",
+            errorSummary: formatPlainAutoIntakeFailure("start_failed", detail, false),
+            routedOutcome: null,
+            routedItemId: null,
+            routedThreadId: null,
+            attemptCount: NonNegativeInt.make(1),
+            createdAt: now,
+            updatedAt: now,
+            failedAt: now,
+            dismissedAt: null,
+          })
+          .pipe(Effect.ignoreCause({ log: true }));
+        yield* changed(input.projectId);
+        return yield* new VibeOperationError({
+          operation: "starting Auto intake",
+          detail,
         });
       }
 
-      const intakeId = NodeCrypto.randomBytes(6).toString("hex");
-      const attachments = yield* persistUploadedAttachments(
-        `intake-${intakeId}`,
-        input.attachments,
-      );
-      recordIntakeAttachments(attachments);
+      if (modelSelection === null) {
+        const detail =
+          "Choose a Builder or Advisor model on the Vibe board before using Auto intake.";
+        yield* store
+          .insertAutoIntakeRun({
+            intakeId,
+            projectId: input.projectId,
+            prompt,
+            attachments,
+            modelSelection: null,
+            keepWorktree: keep,
+            threadId: null,
+            status: "failed",
+            failureKind: "start_failed",
+            errorSummary: formatPlainAutoIntakeFailure("start_failed", detail, false),
+            routedOutcome: null,
+            routedItemId: null,
+            routedThreadId: null,
+            attemptCount: NonNegativeInt.make(1),
+            createdAt: now,
+            updatedAt: now,
+            failedAt: now,
+            dismissedAt: null,
+          })
+          .pipe(Effect.ignoreCause({ log: true }));
+        yield* changed(input.projectId);
+        return yield* new VibeInvalidRequestError({ detail });
+      }
 
-      // Preload a compact list of open board items so the intake agent can route
-      // directly in a single LLM turn without an extra `get_board` round-trip.
-      const openStatuses = [
-        "working",
-        "reviewing",
-        "waiting-resource",
-        "waiting-merge",
-        "merging",
-        "ready-to-release",
-        "needs-you",
-        "queued",
-      ] as const;
-      const openItemRecords = yield* store
-        .listProjectItemsByStatus(input.projectId, [...openStatuses])
-        .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => []));
-      const statusOrder = new Map<string, number>(
-        openStatuses.map((status, index) => [status, index]),
-      );
-      const orderedOpenItems = [...openItemRecords].toSorted(
-        (left, right) =>
-          (statusOrder.get(left.status) ?? 99) - (statusOrder.get(right.status) ?? 99) ||
-          left.position - right.position,
-      );
-      const INTAKE_OPEN_ITEMS_LIMIT = 25;
-      const preloadedOpenItems = orderedOpenItems
-        .slice(0, INTAKE_OPEN_ITEMS_LIMIT)
-        .map((entry) => ({
-          itemId: entry.itemId,
-          status: entry.status,
-          title: entry.title,
-          itemType: entry.itemType ?? null,
-          priority: entry.priority ?? null,
-          tags: entry.tags ?? [],
-          workerThreadId: entry.workerThreadId,
-        }));
-      const openItemsTruncatedCount = Math.max(
-        0,
-        orderedOpenItems.length - preloadedOpenItems.length,
-      );
+      const initialRun: VibeAutoIntakeRunRecord = {
+        intakeId,
+        projectId: input.projectId,
+        prompt,
+        attachments,
+        modelSelection,
+        keepWorktree: keep,
+        threadId: null,
+        status: "running",
+        failureKind: null,
+        errorSummary: null,
+        routedOutcome: null,
+        routedItemId: null,
+        routedThreadId: null,
+        attemptCount: NonNegativeInt.make(1),
+        createdAt: now,
+        updatedAt: now,
+        failedAt: null,
+        dismissedAt: null,
+      };
+      yield* store.insertAutoIntakeRun(initialRun).pipe(Effect.ignoreCause({ log: true }));
 
-      const keep = input.keepWorktree ?? (yield* defaultRetention(board));
-      const threadId = ThreadId.make(
-        `${VIBE_INTAKE_THREAD_ID_PREFIX}${input.projectId}:${intakeId}:${keep ? "keep" : "clean"}`,
-      );
-      const firstLine = prompt.split(/\r?\n/u)[0]?.trim() ?? "";
-      const title = clip(firstLine.length > 0 ? `Auto: ${firstLine}` : "Auto: Media request", 80);
-      const now = yield* nowIso;
-      yield* engine.value
-        .dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`vibe-intake-thread:${threadId}`),
-          threadId,
-          projectId: input.projectId,
-          title: title as VibeItem["title"],
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "agent",
-          branch: null,
-          worktreePath: null,
-          createdAt: now,
-        })
-        .pipe(
-          Effect.mapError(
-            (error) =>
-              new VibeOperationError({
-                operation: "creating Auto intake chat",
-                detail: error.message,
-              }),
-          ),
-        );
-
-      const messageId = MessageId.make(`${VIBE_PROMPT_MESSAGE_ID_PREFIX}intake:${intakeId}`);
-      yield* engine.value
-        .dispatch({
-          type: "thread.turn.start",
-          commandId: CommandId.make(`vibe-intake-turn:${intakeId}`),
-          threadId,
-          message: {
-            messageId,
-            role: "user",
-            text: vibeAutoIntakePrompt({
-              projectTitle: context.title,
-              prompt,
-              attachments: attachments.map((entry) => ({ id: entry.id, name: entry.name })),
-              allowedTags: resolveVibeAllowedTags(board.allowedTags),
-              openItems: preloadedOpenItems,
-              openItemsTruncatedCount,
-            }),
-            inputOrigin: "agent-loop",
-            attachments: [...attachments],
-          },
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "agent",
-          createdAt: now,
-        })
-        .pipe(
-          Effect.mapError(
-            (error) =>
-              new VibeOperationError({
-                operation: "starting Auto intake turn",
-                detail: error.message,
-              }),
-          ),
-        );
+      const threadId = yield* dispatchAutoIntakeAttempt({
+        run: initialRun,
+        projectTitle: context.title,
+        board,
+        modelSelection,
+        keepWorktree: keep,
+        attemptSuffix: rawId,
+      });
 
       if (input.keepWorktree !== undefined && board.keepWorktreeDefault !== input.keepWorktree) {
         yield* updateBoard({ projectId: input.projectId, keepWorktreeDefault: input.keepWorktree });
       }
-      return { threadId };
+      return { threadId, intakeId };
     });
+
+  const recordAutoIntakeRouting: VibeBoardsShape["recordAutoIntakeRouting"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        if (!input.intakeThreadId.startsWith(VIBE_INTAKE_THREAD_ID_PREFIX)) return null;
+        const now = yield* nowIso;
+        return yield* markAutoIntakeRoutedInStore({
+          intakeThreadId: input.intakeThreadId,
+          outcome: input.outcome,
+          itemId: input.itemId ?? null,
+          targetThreadId: input.targetThreadId ?? null,
+          now,
+        });
+      }),
+    ).pipe(
+      Effect.tap((projectId) => (projectId !== null ? changed(projectId) : Effect.void)),
+      Effect.asVoid,
+      Effect.ignoreCause({ log: true }),
+    );
+
+  const isAutoIntakeShellStillActive = (
+    shell: Pick<
+      OrchestrationThreadShell,
+      "archivedAt" | "session" | "latestTurn" | "pendingWork" | "hasPendingApprovals"
+    >,
+    runAgeMs: number,
+  ): boolean => {
+    if (shell.archivedAt !== null) return false;
+    if (
+      shell.session?.status === "starting" ||
+      shell.session?.status === "running" ||
+      shell.session?.activeTurnId != null ||
+      shell.latestTurn?.state === "running" ||
+      shell.pendingWork != null ||
+      shell.hasPendingApprovals
+    ) {
+      return true;
+    }
+    if (shell.latestTurn === null && shell.session?.status !== "error" && runAgeMs < 15_000) {
+      return true;
+    }
+    return false;
+  };
+
+  const reconcileAutoIntakeRuns: VibeBoardsShape["reconcileAutoIntakeRuns"] = (projectId) =>
+    Effect.gen(function* () {
+      const runs = yield* store
+        .listAutoIntakeRuns({
+          ...(projectId !== undefined ? { projectId } : {}),
+          statuses: ["running"],
+        })
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeAutoIntakeRunRecord> => []));
+      if (runs.length === 0) return;
+
+      const nowMs = yield* Clock.currentTimeMillis;
+      const touchedProjects = new Set<ProjectId>();
+      for (const run of runs) {
+        const updatedMs = Date.parse(run.updatedAt);
+        const ageMs = Number.isFinite(updatedMs) ? Math.max(0, nowMs - updatedMs) : 0;
+        if (run.threadId === null) {
+          if (ageMs < 15_000) continue;
+          const updatedProject = yield* withLock(
+            Effect.gen(function* () {
+              const latest = yield* store
+                .getAutoIntakeRun(run.intakeId)
+                .pipe(Effect.orElseSucceed(() => Option.none<VibeAutoIntakeRunRecord>()));
+              if (
+                Option.isNone(latest) ||
+                latest.value.status !== "running" ||
+                latest.value.threadId !== null
+              ) {
+                return null;
+              }
+              const now = yield* nowIso;
+              yield* store
+                .updateAutoIntakeRun({
+                  ...latest.value,
+                  status: "failed",
+                  failureKind: "start_failed",
+                  errorSummary: formatPlainAutoIntakeFailure("start_failed", null, false),
+                  failedAt: now,
+                  updatedAt: now,
+                })
+                .pipe(Effect.ignoreCause({ log: true }));
+              return latest.value.projectId;
+            }),
+          );
+          if (updatedProject !== null) touchedProjects.add(updatedProject);
+          continue;
+        }
+
+        const shellOpt = yield* projections
+          .getThreadShellById(run.threadId)
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        if (Option.isNone(shellOpt)) {
+          if (ageMs < 15_000) continue;
+          const updatedProject = yield* withLock(
+            Effect.gen(function* () {
+              const latest = yield* store
+                .getAutoIntakeRun(run.intakeId)
+                .pipe(Effect.orElseSucceed(() => Option.none<VibeAutoIntakeRunRecord>()));
+              if (Option.isNone(latest) || latest.value.status !== "running") return null;
+              const now = yield* nowIso;
+              yield* store
+                .updateAutoIntakeRun({
+                  ...latest.value,
+                  status: "failed",
+                  failureKind: "start_failed",
+                  errorSummary: formatPlainAutoIntakeFailure("start_failed", null, false),
+                  failedAt: now,
+                  updatedAt: now,
+                })
+                .pipe(Effect.ignoreCause({ log: true }));
+              return latest.value.projectId;
+            }),
+          );
+          if (updatedProject !== null) touchedProjects.add(updatedProject);
+          continue;
+        }
+
+        const shell = shellOpt.value;
+        if (isAutoIntakeShellStillActive(shell, ageMs)) continue;
+
+        const turnState = shell.latestTurn?.state ?? null;
+        const failureKind: VibeAutoIntakeFailureKind =
+          turnState === "error" || shell.session?.status === "error"
+            ? "turn_failed"
+            : turnState === "interrupted"
+              ? "interrupted"
+              : "no_routing_result";
+        const rawError = shell.session?.lastError ?? null;
+        const summary = formatPlainAutoIntakeFailure(failureKind, rawError, true);
+
+        const updatedProject = yield* withLock(
+          Effect.gen(function* () {
+            const latest = yield* store
+              .getAutoIntakeRun(run.intakeId)
+              .pipe(Effect.orElseSucceed(() => Option.none<VibeAutoIntakeRunRecord>()));
+            if (Option.isNone(latest) || latest.value.status !== "running") return null;
+            if (latest.value.threadId !== run.threadId) return null;
+            const now = yield* nowIso;
+            yield* store
+              .updateAutoIntakeRun({
+                ...latest.value,
+                status: "failed",
+                failureKind,
+                errorSummary: summary,
+                failedAt: now,
+                updatedAt: now,
+              })
+              .pipe(Effect.ignoreCause({ log: true }));
+            return latest.value.projectId;
+          }),
+        );
+        if (updatedProject !== null) touchedProjects.add(updatedProject);
+      }
+
+      for (const touched of touchedProjects) {
+        yield* changed(touched);
+      }
+    }).pipe(Effect.ignoreCause({ log: true }));
+
+  const retryAutoIntake: VibeBoardsShape["retryAutoIntake"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        const existingOpt = yield* store
+          .getAutoIntakeRun(input.intakeId)
+          .pipe(Effect.mapError(storeFailure("reading the Auto-route request")));
+        if (Option.isNone(existingOpt) || existingOpt.value.projectId !== input.projectId) {
+          return yield* new VibeNotFoundError({
+            detail: `Auto-route request ${input.intakeId} was not found on this board.`,
+          });
+        }
+        const existing = existingOpt.value;
+
+        // Reconcile already-routed requests rather than creating a duplicate item.
+        if (existing.status === "succeeded" || existing.routedOutcome !== null) {
+          const now = yield* nowIso;
+          if (existing.status !== "succeeded") {
+            yield* store
+              .updateAutoIntakeRun({
+                ...existing,
+                status: "succeeded",
+                failureKind: null,
+                errorSummary: null,
+                failedAt: null,
+                dismissedAt: null,
+                updatedAt: now,
+              })
+              .pipe(Effect.ignoreCause({ log: true }));
+            yield* changed(existing.projectId);
+          }
+          return {
+            status: "reconciled",
+            intakeId: existing.intakeId,
+            threadId: existing.threadId,
+            routedOutcome: existing.routedOutcome,
+            routedItemId: existing.routedItemId,
+            routedThreadId: existing.routedThreadId,
+          } satisfies VibeAutoIntakeRetryResult;
+        }
+
+        // Prevent duplicate concurrent retries while an attempt is still active.
+        if (existing.status === "running" && existing.threadId !== null) {
+          const shellOpt = yield* projections
+            .getThreadShellById(existing.threadId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          const nowMs = yield* Clock.currentTimeMillis;
+          const updatedMs = Date.parse(existing.updatedAt);
+          const ageMs = Number.isFinite(updatedMs) ? Math.max(0, nowMs - updatedMs) : 0;
+          if (Option.isSome(shellOpt) && isAutoIntakeShellStillActive(shellOpt.value, ageMs)) {
+            return yield* new VibeInvalidRequestError({
+              detail: "This Auto-route request is already running.",
+            });
+          }
+        }
+
+        const context = yield* requireProject(input.projectId);
+        const board = yield* ensureBoard(input.projectId);
+        const nextPrompt =
+          input.prompt !== undefined ? input.prompt.trim() : existing.prompt.trim();
+
+        const keptAttachments =
+          input.keepAttachmentIds !== undefined
+            ? existing.attachments.filter((att) => input.keepAttachmentIds!.includes(att.id))
+            : [...existing.attachments];
+        const attemptSuffix = NodeCrypto.randomBytes(6).toString("hex");
+        const uploadedAttachments = yield* persistUploadedAttachments(
+          `intake-${attemptSuffix}`,
+          input.attachments,
+        );
+        const nextAttachments = [...keptAttachments, ...uploadedAttachments].slice(
+          0,
+          VIBE_MAX_ITEM_ATTACHMENTS,
+        );
+        if (nextPrompt.length === 0 && nextAttachments.length === 0) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Enter a request or keep an attachment before retrying.",
+          });
+        }
+        recordIntakeAttachments(nextAttachments);
+
+        let modelSelection: ModelSelection | null =
+          input.modelSelection !== undefined
+            ? input.modelSelection
+            : (existing.modelSelection ??
+              board.modelSelection ??
+              context.defaultModelSelection ??
+              board.advisorModelSelection);
+        if (modelSelection === null) {
+          const latestModel = yield* store
+            .latestProjectModelSelection(input.projectId)
+            .pipe(Effect.orElseSucceed(() => Option.none<ModelSelection>()));
+          modelSelection = Option.getOrNull(latestModel);
+        }
+        if (modelSelection === null) {
+          const now = yield* nowIso;
+          const detail =
+            "Choose a Builder or Advisor model on the Vibe board before using Auto intake.";
+          yield* store
+            .updateAutoIntakeRun({
+              ...existing,
+              prompt: nextPrompt,
+              attachments: nextAttachments,
+              status: "failed",
+              failureKind: "start_failed",
+              errorSummary: formatPlainAutoIntakeFailure("start_failed", detail, false),
+              failedAt: now,
+              updatedAt: now,
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+          yield* changed(input.projectId);
+          return yield* new VibeInvalidRequestError({ detail });
+        }
+
+        const keepWorktree =
+          input.keepWorktree ?? existing.keepWorktree ?? (yield* defaultRetention(board));
+        const now = yield* nowIso;
+        const retryingRun: VibeAutoIntakeRunRecord = {
+          ...existing,
+          prompt: nextPrompt,
+          attachments: nextAttachments,
+          keepWorktree,
+          modelSelection,
+          status: "running",
+          failureKind: null,
+          errorSummary: null,
+          failedAt: null,
+          dismissedAt: null,
+          attemptCount: NonNegativeInt.make(existing.attemptCount + 1),
+          updatedAt: now,
+        };
+        yield* store.updateAutoIntakeRun(retryingRun).pipe(Effect.ignoreCause({ log: true }));
+
+        const threadId = yield* dispatchAutoIntakeAttempt({
+          run: retryingRun,
+          projectTitle: context.title,
+          board,
+          modelSelection,
+          keepWorktree,
+          attemptSuffix,
+        });
+
+        if (input.keepWorktree !== undefined && board.keepWorktreeDefault !== input.keepWorktree) {
+          yield* updateBoard({
+            projectId: input.projectId,
+            keepWorktreeDefault: input.keepWorktree,
+          });
+        }
+
+        return {
+          status: "started",
+          intakeId: existing.intakeId,
+          threadId,
+          routedOutcome: null,
+          routedItemId: null,
+          routedThreadId: null,
+        } satisfies VibeAutoIntakeRetryResult;
+      }),
+    );
+
+  const dismissAutoIntake: VibeBoardsShape["dismissAutoIntake"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        const existingOpt = yield* store
+          .getAutoIntakeRun(input.intakeId)
+          .pipe(Effect.mapError(storeFailure("reading the Auto-route request")));
+        if (Option.isNone(existingOpt) || existingOpt.value.projectId !== input.projectId) {
+          return yield* new VibeNotFoundError({
+            detail: `Auto-route request ${input.intakeId} was not found on this board.`,
+          });
+        }
+        const now = yield* nowIso;
+        yield* store
+          .updateAutoIntakeRun({
+            ...existingOpt.value,
+            status: "dismissed",
+            dismissedAt: now,
+            updatedAt: now,
+          })
+          .pipe(Effect.mapError(storeFailure("dismissing the Auto-route error")));
+        yield* changed(input.projectId);
+      }),
+    );
 
   const listTrackedAutoTagThreads: VibeBoardsShape["listTrackedAutoTagThreads"] = () =>
     Effect.sync(() => [...activeAutoTagByProject.values()].map((entry) => entry.threadId));
@@ -12719,6 +13372,10 @@ export const make = Effect.gen(function* () {
     archiveOrphanedItemThreads,
     withInFlightWorktree,
     autoIntake,
+    retryAutoIntake,
+    dismissAutoIntake,
+    recordAutoIntakeRouting,
+    reconcileAutoIntakeRuns,
     autoTag,
     renameTag,
     listTrackedAutoTagThreads,

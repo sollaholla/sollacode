@@ -176,6 +176,14 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeAutoIntake, boards.autoIntake(input), {
           "rpc.aggregate": "vibe-board",
         }),
+      [WS_METHODS.vibeAutoIntakeRetry]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeAutoIntakeRetry, boards.retryAutoIntake(input), {
+          "rpc.aggregate": "vibe-board",
+        }),
+      [WS_METHODS.vibeAutoIntakeDismiss]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeAutoIntakeDismiss, boards.dismissAutoIntake(input), {
+          "rpc.aggregate": "vibe-board",
+        }),
       [WS_METHODS.vibeAutoTag]: (input) =>
         observeRpcEffect(WS_METHODS.vibeAutoTag, boards.autoTag(input), {
           "rpc.aggregate": "vibe-item",
