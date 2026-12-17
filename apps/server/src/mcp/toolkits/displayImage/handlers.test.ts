@@ -7,25 +7,34 @@ import {
   IsoDateTime,
   MessageId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
+  TurnId,
   type OrchestrationCommand,
+  type ProviderRuntimeEvent,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 
+import { createAttachmentId } from "../../../attachmentStore.ts";
 import { ServerConfig } from "../../../config.ts";
 import { decideOrchestrationCommand } from "../../../orchestration/decider.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { SqlitePersistenceMemory } from "../../../persistence/Layers/Sqlite.ts";
+import { makeSharedConversation } from "../../../provider/Layers/sharedConversation.ts";
+import type { ProviderAdapterShape } from "../../../provider/Services/ProviderAdapter.ts";
 import {
   clearSharedHost,
   registerSharedHostChat,
   unregisterSharedHostChat,
 } from "../../../provider/sharedConversationRegistry.ts";
+import { deriveWorktreeScratchDir } from "../../../vibe/vibeScratch.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import {
   detectImageMimeFromBytes,
@@ -454,5 +463,310 @@ describe("DisplayImageToolkit.displayImage", () => {
           assert.equal(emitted.payload.attachments?.length, 1);
         }
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "isolates cross-chat attachments, artifacts, and peer worktree scratch directories while allowing own-chat stores",
+    () => {
+      const tmpRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-display-iso-"));
+      const worktreeA = NodePath.join(tmpRoot, "wt-a");
+      const worktreeB = NodePath.join(tmpRoot, "wt-b");
+      const attachmentsDir = NodePath.join(tmpRoot, "attachments");
+      const artifactsDir = NodePath.join(tmpRoot, "artifacts");
+      const scratchRootDir = NodePath.join(tmpRoot, "scratch");
+      NodeFS.mkdirSync(worktreeA, { recursive: true });
+      NodeFS.mkdirSync(worktreeB, { recursive: true });
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+
+      const chatA = ThreadId.make("thread-iso-a");
+      const chatB = ThreadId.make("thread-iso-b");
+
+      const attIdA = createAttachmentId(chatA)!;
+      const attIdB = createAttachmentId(chatB)!;
+      const ownAttPath = NodePath.join(attachmentsDir, `${attIdA}.png`);
+      const foreignAttPath = NodePath.join(attachmentsDir, `${attIdB}.png`);
+      NodeFS.writeFileSync(ownAttPath, SAMPLE_PNG);
+      NodeFS.writeFileSync(foreignAttPath, SAMPLE_PNG);
+
+      const ownArtDir = NodePath.join(artifactsDir, "art-owned-a", "revisions", "1");
+      const foreignArtDir = NodePath.join(artifactsDir, "art-owned-b", "revisions", "1");
+      NodeFS.mkdirSync(ownArtDir, { recursive: true });
+      NodeFS.mkdirSync(foreignArtDir, { recursive: true });
+      const ownArtPath = NodePath.join(ownArtDir, "preview.png");
+      const foreignArtPath = NodePath.join(foreignArtDir, "secret.png");
+      NodeFS.writeFileSync(ownArtPath, SAMPLE_PNG);
+      NodeFS.writeFileSync(foreignArtPath, SAMPLE_PNG);
+
+      const ownScratchDir = deriveWorktreeScratchDir(scratchRootDir, worktreeA);
+      const foreignScratchDir = deriveWorktreeScratchDir(scratchRootDir, worktreeB);
+      NodeFS.mkdirSync(ownScratchDir, { recursive: true });
+      NodeFS.mkdirSync(foreignScratchDir, { recursive: true });
+      const ownScratchPath = NodePath.join(ownScratchDir, "capture.png");
+      const foreignScratchPath = NodePath.join(foreignScratchDir, "peer.png");
+      NodeFS.writeFileSync(ownScratchPath, SAMPLE_PNG);
+      NodeFS.writeFileSync(foreignScratchPath, SAMPLE_PNG);
+
+      const dispatched: Array<OrchestrationCommand> = [];
+
+      return Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const now = IsoDateTime.make("2026-12-17T00:00:00.000Z");
+        yield* seedProjectAndThread({
+          projectId: ProjectId.make("proj-iso"),
+          workspaceRoot: worktreeA,
+          threadId: chatA,
+          worktreePath: worktreeA,
+        });
+        yield* seedProjectAndThread({
+          projectId: ProjectId.make("proj-iso"),
+          workspaceRoot: worktreeB,
+          threadId: chatB,
+          worktreePath: worktreeB,
+        });
+        yield* sql`
+          INSERT INTO thread_artifacts (
+            artifact_id, thread_id, artifact_key, title, description, kind,
+            current_revision, archived_at, created_at, updated_at
+          ) VALUES
+            ('art-owned-a', ${chatA}, 'k-a', 'A', NULL, 'image', 1, NULL, ${now}, ${now}),
+            ('art-owned-b', ${chatB}, 'k-b', 'B', NULL, 'image', 1, NULL, ${now}, ${now})
+        `;
+
+        // Foreign attachment, artifact, and peer worktree scratch MUST be rejected.
+        assert.equal(
+          (yield* displayImage({ path: foreignAttPath }).pipe(Effect.exit))._tag,
+          "Failure",
+        );
+        assert.equal(
+          (yield* displayImage({ path: foreignArtPath }).pipe(Effect.exit))._tag,
+          "Failure",
+        );
+        assert.equal(
+          (yield* displayImage({ path: foreignScratchPath }).pipe(Effect.exit))._tag,
+          "Failure",
+        );
+        assert.equal(dispatched.length, 0);
+
+        // Target chat's own attachment, own artifact, and own worktree scratch MUST succeed.
+        const okAtt = yield* displayImage({ path: ownAttPath });
+        const okArt = yield* displayImage({ path: ownArtPath });
+        const okScratch = yield* displayImage({ path: ownScratchPath });
+        assert.equal(okAtt.chatId, chatA);
+        assert.equal(okArt.chatId, chatA);
+        assert.equal(okScratch.chatId, chatA);
+        assert.equal(dispatched.length, 3);
+      }).pipe(
+        Effect.provide(
+          makeHarness({
+            invocationThreadId: chatA,
+            attachmentsDir,
+            artifactsDir,
+            scratchRootDir,
+            dispatched,
+          }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "end-to-end makeSharedConversation lifecycle registers chats on lazy open and reopen and revokes on detach/stopAll",
+    () => {
+      const tmpRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-display-e2e-"));
+      const worktreeA = NodePath.join(tmpRoot, "wt-a");
+      const worktreeB = NodePath.join(tmpRoot, "wt-b");
+      const worktreeC = NodePath.join(tmpRoot, "wt-c");
+      const attachmentsDir = NodePath.join(tmpRoot, "attachments");
+      const artifactsDir = NodePath.join(tmpRoot, "artifacts");
+      const scratchRootDir = NodePath.join(tmpRoot, "scratch");
+      NodeFS.mkdirSync(worktreeA, { recursive: true });
+      NodeFS.mkdirSync(worktreeB, { recursive: true });
+      NodeFS.mkdirSync(worktreeC, { recursive: true });
+      const imgA = NodePath.join(worktreeA, "a.png");
+      const imgB = NodePath.join(worktreeB, "b.jpg");
+      const imgC = NodePath.join(worktreeC, "c.png");
+      NodeFS.writeFileSync(imgA, SAMPLE_PNG);
+      NodeFS.writeFileSync(imgB, SAMPLE_JPEG);
+      NodeFS.writeFileSync(imgC, SAMPLE_PNG);
+
+      const chatA = ThreadId.make("e2e-chat-a");
+      const chatB = ThreadId.make("e2e-chat-b");
+      const chatC = ThreadId.make("e2e-chat-c");
+      const startedHosts: Array<ThreadId> = [];
+      const dispatched: Array<OrchestrationCommand> = [];
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const incoming = yield* Queue.unbounded<ProviderRuntimeEvent>();
+          const codexProvider = ProviderDriverKind.make("codex");
+          let turnCounter = 0;
+          const nativeAdapter: ProviderAdapterShape<never> = {
+            provider: codexProvider,
+            capabilities: {
+              sessionModelSwitch: "in-session",
+              liveSteering: "native",
+            },
+            startSession: (input) =>
+              Effect.sync(() => {
+                startedHosts.push(input.threadId);
+                return {
+                  provider: codexProvider,
+                  status: "ready",
+                  runtimeMode: input.runtimeMode,
+                  threadId: input.threadId,
+                  createdAt: "2026-12-17T00:00:00.000Z",
+                  updatedAt: "2026-12-17T00:00:00.000Z",
+                };
+              }),
+            sendTurn: (input) =>
+              Effect.sync(() => ({
+                threadId: input.threadId,
+                turnId: TurnId.make(`native-turn-${++turnCounter}`),
+              })),
+            interruptTurn: () => Effect.void,
+            respondToRequest: () => Effect.void,
+            respondToUserInput: () => Effect.void,
+            stopSession: () => Effect.void,
+            listSessions: () => Effect.succeed([]),
+            hasSession: () => Effect.succeed(false),
+            readThread: () => Effect.succeed({ threadId: chatA, turns: [] }),
+            rollbackThread: () => Effect.succeed({ threadId: chatA, turns: [] }),
+            stopAll: () => Effect.void,
+            streamEvents: Stream.fromQueue(incoming),
+          };
+
+          const codexInstanceId = ProviderInstanceId.make("codex");
+          const shared = yield* makeSharedConversation(
+            nativeAdapter,
+            codexInstanceId,
+            tmpRoot,
+            Effect.succeed(true),
+          );
+
+          yield* seedProjectAndThread({
+            projectId: ProjectId.make("proj-e2e"),
+            workspaceRoot: worktreeA,
+            threadId: chatA,
+            worktreePath: worktreeA,
+          });
+          yield* seedProjectAndThread({
+            projectId: ProjectId.make("proj-e2e"),
+            workspaceRoot: worktreeB,
+            threadId: chatB,
+            worktreePath: worktreeB,
+          });
+          yield* seedProjectAndThread({
+            projectId: ProjectId.make("proj-e2e"),
+            workspaceRoot: worktreeC,
+            threadId: chatC,
+            worktreePath: worktreeC,
+          });
+
+          const invokeOnHost = (hostId: ThreadId, input: Parameters<typeof displayImage>[0]) =>
+            displayImage(input).pipe(
+              Effect.provideService(McpInvocationContext.McpInvocationContext, {
+                environmentId: "env-test" as never,
+                threadId: hostId,
+                providerSessionId: "sess-e2e",
+                providerInstanceId: codexInstanceId,
+                capabilities: new Set<McpInvocationContext.McpCapability>(),
+                issuedAt: 0,
+              }),
+            );
+
+          // Attach both chatA and chatB onto the shared host.
+          yield* shared.startSession({
+            threadId: chatA,
+            provider: codexProvider,
+            cwd: worktreeA,
+            runtimeMode: "full-access",
+            modelSelection: { instanceId: codexInstanceId, model: "gpt-5" },
+          });
+          yield* shared.startSession({
+            threadId: chatB,
+            provider: codexProvider,
+            cwd: worktreeB,
+            runtimeMode: "full-access",
+            modelSelection: { instanceId: codexInstanceId, model: "gpt-5" },
+          });
+          assert.equal(startedHosts.length, 1);
+          const host1 = startedHosts[0]!;
+
+          // Send a turn on chatA and verify BOTH chatA and chatB work on host1.
+          yield* shared.sendTurn({
+            threadId: chatA,
+            input: "Show preview",
+            modelSelection: { instanceId: codexInstanceId, model: "gpt-5" },
+          });
+
+          const resA = yield* invokeOnHost(host1, { chatId: chatA, path: imgA, caption: "A" });
+          const resB = yield* invokeOnHost(host1, { chatId: chatB, path: imgB, caption: "B" });
+          assert.equal(resA.chatId, chatA);
+          assert.equal(resB.chatId, chatB);
+          assert.equal(dispatched.length, 2);
+
+          // Unattached chatC must be rejected (no sibling leak).
+          assert.equal(
+            (yield* invokeOnHost(host1, { chatId: chatC, path: imgC }).pipe(Effect.exit))._tag,
+            "Failure",
+          );
+
+          // Switching model selection via startSession reopens a replacement host2; host1 is cleared and open() syncs both chatA and non-restarted chatB onto host2.
+          yield* shared.startSession({
+            threadId: chatA,
+            provider: codexProvider,
+            cwd: worktreeA,
+            runtimeMode: "full-access",
+            modelSelection: { instanceId: codexInstanceId, model: "gpt-5-mini" },
+          });
+          assert.equal(startedHosts.length, 2);
+          const host2 = startedHosts[1]!;
+
+          assert.equal(
+            (yield* invokeOnHost(host1, { chatId: chatA, path: imgA }).pipe(Effect.exit))._tag,
+            "Failure",
+          );
+          const resB2 = yield* invokeOnHost(host2, { chatId: chatB, path: imgB });
+          assert.equal(resB2.chatId, chatB);
+
+          // Detaching chatA revokes only chatA while chatB remains valid on host2.
+          yield* shared.stopSession(chatA);
+          assert.equal(
+            (yield* invokeOnHost(host2, { chatId: chatA, path: imgA }).pipe(Effect.exit))._tag,
+            "Failure",
+          );
+          const resB3 = yield* invokeOnHost(host2, { chatId: chatB, path: imgB });
+          assert.equal(resB3.chatId, chatB);
+
+          // stopAll clears remaining host ownership.
+          yield* shared.stopAll();
+          assert.equal(
+            (yield* invokeOnHost(host2, { chatId: chatB, path: imgB }).pipe(Effect.exit))._tag,
+            "Failure",
+          );
+        }),
+      ).pipe(
+        Effect.provide(
+          makeHarness({
+            invocationThreadId: chatA,
+            attachmentsDir,
+            artifactsDir,
+            scratchRootDir,
+            dispatched,
+          }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            for (const hostId of startedHosts) clearSharedHost(hostId);
+            NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
+          }),
+        ),
+      );
+    },
   );
 });

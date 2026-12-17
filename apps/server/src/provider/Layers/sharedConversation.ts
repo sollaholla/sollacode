@@ -159,6 +159,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       tokenOptimizerEnabled: input.tokenOptimizerEnabled,
     });
     host = { id, selection: input.modelSelection };
+    for (const sessionThreadId of sessions.keys()) {
+      registerSharedHostChat(id, sessionThreadId);
+    }
   });
   const cancel = Effect.fnUntraced(function* (threadId: ThreadId, expected?: TurnId) {
     const requestId = sessions.get(threadId)?.activeTurnId;

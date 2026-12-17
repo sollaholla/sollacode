@@ -9,11 +9,17 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import { SqlClient } from "effect/unstable/sql";
 
-import { createAttachmentId, resolveAttachmentPath } from "../../../attachmentStore.ts";
+import {
+  createAttachmentId,
+  parseThreadSegmentFromAttachmentId,
+  resolveAttachmentPath,
+  toSafeThreadAttachmentSegment,
+} from "../../../attachmentStore.ts";
 import { ServerConfig } from "../../../config.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { isSharedHost } from "../../../provider/Layers/sharedConversationProtocol.ts";
 import { sharedHostOwnsChat } from "../../../provider/sharedConversationRegistry.ts";
+import { deriveWorktreeScratchDir } from "../../../vibe/vibeScratch.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { DisplayImageToolkit } from "./tools.ts";
 import {
@@ -296,27 +302,99 @@ export const displayImage = Effect.fn("DisplayImageToolkit.displayImage")(functi
     });
   }
 
-  const rawAllowedRoots = [
-    threadRow.worktreePath,
-    threadRow.workspaceRoot,
-    NodeOS.tmpdir(),
-    config.attachmentsDir,
-    config.artifactsDir,
-    config.scratchRootDir,
-  ].filter((root): root is string => typeof root === "string" && root.trim().length > 0);
+  const resolveRootOpt = (root: string | null | undefined) =>
+    typeof root === "string" && root.trim().length > 0
+      ? fs.realPath(root).pipe(
+          Effect.map(Option.some),
+          Effect.orElseSucceed(() => Option.none<string>()),
+        )
+      : Effect.succeed(Option.none<string>());
 
-  const resolvedAllowedRoots = yield* Effect.forEach(rawAllowedRoots, (root) =>
-    fs.realPath(root).pipe(
-      Effect.map(Option.some),
-      Effect.orElseSucceed(() => Option.none<string>()),
-    ),
-  ).pipe(
-    Effect.map((options) => options.flatMap((opt) => (Option.isSome(opt) ? [opt.value] : []))),
-  );
+  const attachmentsRootOpt = yield* resolveRootOpt(config.attachmentsDir);
+  const artifactsRootOpt = yield* resolveRootOpt(config.artifactsDir);
+  const scratchRootOpt = yield* resolveRootOpt(config.scratchRootDir);
 
-  const withinAllowedRoot = resolvedAllowedRoots.some((root) =>
-    isPathInsideRoot(pathSvc, resolvedFilePath, root),
-  );
+  let withinAllowedRoot = false;
+
+  // Enforce strict per-chat ownership BEFORE falling back to workspace/tmpdir so
+  // foreign chat stores can never be bypassed even when rooted under tmpdir.
+  if (
+    Option.isSome(attachmentsRootOpt) &&
+    isPathInsideRoot(pathSvc, resolvedFilePath, attachmentsRootOpt.value)
+  ) {
+    const expectedSegment = toSafeThreadAttachmentSegment(targetThreadId);
+    const baseNameNoExt = pathSvc.basename(resolvedFilePath, pathSvc.extname(resolvedFilePath));
+    if (
+      pathSvc.dirname(resolvedFilePath) !== attachmentsRootOpt.value ||
+      expectedSegment === null ||
+      parseThreadSegmentFromAttachmentId(baseNameNoExt) !== expectedSegment
+    ) {
+      return yield* new DisplayImageError({
+        code: "path_outside_allowed_roots",
+        detail: "Refused to read an attachment belonging to another chat.",
+      });
+    }
+    withinAllowedRoot = true;
+  } else if (
+    Option.isSome(artifactsRootOpt) &&
+    isPathInsideRoot(pathSvc, resolvedFilePath, artifactsRootOpt.value)
+  ) {
+    const rel = pathSvc.relative(artifactsRootOpt.value, resolvedFilePath);
+    const artifactId = rel.split(pathSvc.sep)[0];
+    const ownedRows =
+      artifactId && artifactId.length > 0
+        ? yield* sql<{ readonly owned: number }>`
+            SELECT 1 AS "owned"
+            FROM thread_artifacts
+            WHERE artifact_id = ${artifactId}
+              AND thread_id = ${targetThreadId}
+            LIMIT 1
+          `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly owned: number }>))
+        : [];
+    if (ownedRows.length === 0) {
+      return yield* new DisplayImageError({
+        code: "path_outside_allowed_roots",
+        detail: "Refused to read an artifact belonging to another chat.",
+      });
+    }
+    withinAllowedRoot = true;
+  } else if (
+    Option.isSome(scratchRootOpt) &&
+    isPathInsideRoot(pathSvc, resolvedFilePath, scratchRootOpt.value)
+  ) {
+    const ownScratchCandidates = [threadRow.worktreePath, threadRow.workspaceRoot]
+      .filter((root): root is string => typeof root === "string" && root.trim().length > 0)
+      .map((root) => deriveWorktreeScratchDir(config.scratchRootDir, root));
+    const resolvedOwnScratchRoots = yield* Effect.forEach(ownScratchCandidates, (root) =>
+      resolveRootOpt(root),
+    ).pipe(
+      Effect.map((options) => options.flatMap((opt) => (Option.isSome(opt) ? [opt.value] : []))),
+    );
+    if (
+      !resolvedOwnScratchRoots.some((root) => isPathInsideRoot(pathSvc, resolvedFilePath, root))
+    ) {
+      return yield* new DisplayImageError({
+        code: "path_outside_allowed_roots",
+        detail: "Refused to read from another worktree's scratch directory.",
+      });
+    }
+    withinAllowedRoot = true;
+  } else {
+    const rawAllowedRoots = [
+      threadRow.worktreePath,
+      threadRow.workspaceRoot,
+      NodeOS.tmpdir(),
+    ].filter((root): root is string => typeof root === "string" && root.trim().length > 0);
+    const resolvedAllowedRoots = yield* Effect.forEach(rawAllowedRoots, (root) =>
+      resolveRootOpt(root),
+    ).pipe(
+      Effect.map((options) => options.flatMap((opt) => (Option.isSome(opt) ? [opt.value] : []))),
+    );
+    withinAllowedRoot = resolvedAllowedRoots.some((root) =>
+      isPathInsideRoot(pathSvc, resolvedFilePath, root),
+    );
+  }
+
   if (!withinAllowedRoot) {
     return yield* new DisplayImageError({
       code: "path_outside_allowed_roots",
