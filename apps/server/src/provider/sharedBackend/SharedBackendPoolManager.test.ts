@@ -223,6 +223,7 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
             branch: "feat/alpha",
             workingDirectory: wtAlpha,
             prompt: "Edit alpha worktree",
+            messageId: MessageId.make("message-wt-alpha"),
           });
           const subBeta = yield* poolManager.submitTurn({
             threadId: tBeta,
@@ -315,6 +316,12 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
               model: "gemini-4-neon",
             });
           }
+
+          // The chat's message reads "Received" once the pool agent has it.
+          const receipts = events.flatMap((e) =>
+            e.type === "message.delivered" ? [[e.threadId, e.payload.messageId]] : [],
+          );
+          expect(receipts).toEqual([[tAlpha, "message-wt-alpha"]]);
 
           yield* poolManager.stopAll;
           expect(yield* Ref.get(closeCountRef)).toBe(1);

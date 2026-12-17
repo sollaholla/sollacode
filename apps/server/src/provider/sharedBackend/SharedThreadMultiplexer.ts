@@ -66,6 +66,8 @@ export type MuxToolResult<T> =
 
 export interface SharedThreadMultiplexerCallbacks {
   readonly onAdmitted?: (submission: SharedMuxTurnSubmission) => Effect.Effect<void>;
+  /** The pool agent was shown this turn's prompt for the first time. */
+  readonly onAnnounced?: (submission: SharedMuxTurnSubmission) => Effect.Effect<void>;
   readonly onUpdate?: (input: {
     readonly submission: SharedMuxTurnSubmission;
     readonly progress: string;
@@ -225,6 +227,25 @@ function collectAndMarkUnannounced(state: MultiplexerState): {
   };
 }
 
+/** Active turns the pool agent saw for the first time in this state change. */
+function newlyAnnouncedSubmissions(
+  previous: MultiplexerState,
+  next: MultiplexerState,
+): ReadonlyArray<SharedMuxTurnSubmission> {
+  if (previous.entries === next.entries) return [];
+  const announced: SharedMuxTurnSubmission[] = [];
+  for (const threadId of next.activeOrder) {
+    const entry = next.entries.get(threadId);
+    if (entry?.status !== "active" || !entry.announcedToBackend) continue;
+    const before = previous.entries.get(threadId);
+    if (before?.announcedToBackend && before.submission.turnId === entry.submission.turnId) {
+      continue;
+    }
+    announced.push(entry.submission);
+  }
+  return announced;
+}
+
 export interface MigratedMuxTurnEntry {
   readonly submission: SharedMuxTurnSubmission;
   readonly completionDeferred: Deferred.Deferred<SharedMuxTurnOutcome>;
@@ -372,6 +393,25 @@ export const makeSharedThreadMultiplexer = Effect.fn("SharedThreadMultiplexer.ma
       );
 
     const notifyStateChanged = () => callbacks?.onStateChanged?.() ?? Effect.void;
+
+    const notifyAnnounced = (submissions: ReadonlyArray<SharedMuxTurnSubmission>) =>
+      Effect.forEach(
+        submissions,
+        (submission) => callbacks?.onAnnounced?.(submission) ?? Effect.void,
+        { discard: true },
+      );
+
+    /**
+     * Applies a state change from a pool agent tool call and returns, beside
+     * its result, the turns that call showed the agent for the first time.
+     */
+    const modifyAnnouncing = <A>(
+      change: (state: MultiplexerState) => readonly [A, MultiplexerState],
+    ) =>
+      SynchronizedRef.modify(stateRef, (state) => {
+        const [result, nextState] = change(state);
+        return [[result, newlyAnnouncedSubmissions(state, nextState)] as const, nextState] as const;
+      });
 
     const submitTurn: SharedThreadMultiplexerShape["submitTurn"] = Effect.fn(
       "SharedThreadMultiplexer.submitTurn",
@@ -549,7 +589,7 @@ export const makeSharedThreadMultiplexer = Effect.fn("SharedThreadMultiplexer.ma
       "SharedThreadMultiplexer.listActiveThreads",
     )(function* (options) {
       const includeHistory = options?.includeHistory ?? true;
-      return yield* SynchronizedRef.modify(stateRef, (state) => {
+      const [listed, announced] = yield* modifyAnnouncing((state) => {
         const nextEntries = new Map(state.entries);
         const activeThreads: ActiveMuxThreadView[] = [];
         let changed = false;
@@ -573,6 +613,8 @@ export const makeSharedThreadMultiplexer = Effect.fn("SharedThreadMultiplexer.ma
           nextState,
         ] as const;
       });
+      yield* notifyAnnounced(announced);
+      return listed;
     });
 
     const recordViolation = (
@@ -598,8 +640,7 @@ export const makeSharedThreadMultiplexer = Effect.fn("SharedThreadMultiplexer.ma
             readonly newlyAdmitted: ReadonlyArray<ActiveMuxThreadView>;
             readonly concurrency: SharedMuxConcurrencyView;
           };
-      const modified = yield* SynchronizedRef.modify(
-        stateRef,
+      const [modified, announced] = yield* modifyAnnouncing(
         (state): readonly [ReadModifyResult, MultiplexerState] => {
           const entry = state.entries.get(threadId);
           if (!entry) {
@@ -669,6 +710,7 @@ export const makeSharedThreadMultiplexer = Effect.fn("SharedThreadMultiplexer.ma
         };
       }
 
+      yield* notifyAnnounced(announced);
       return {
         ok: true as const,
         thread: modified.thread,
@@ -696,8 +738,7 @@ export const makeSharedThreadMultiplexer = Effect.fn("SharedThreadMultiplexer.ma
             readonly newlyAdmitted: ReadonlyArray<ActiveMuxThreadView>;
             readonly concurrency: SharedMuxConcurrencyView;
           };
-      const modified = yield* SynchronizedRef.modify(
-        stateRef,
+      const [modified, announced] = yield* modifyAnnouncing(
         (state): readonly [PostUpdateModifyResult, MultiplexerState] => {
           const entry = state.entries.get(updateInput.threadId);
           if (!entry) {
@@ -783,6 +824,7 @@ export const makeSharedThreadMultiplexer = Effect.fn("SharedThreadMultiplexer.ma
           at,
         }) ?? Effect.void
       );
+      yield* notifyAnnounced(announced);
 
       return {
         ok: true as const,
@@ -815,8 +857,7 @@ export const makeSharedThreadMultiplexer = Effect.fn("SharedThreadMultiplexer.ma
             readonly concurrency: SharedMuxConcurrencyView;
             readonly allDone: boolean;
           };
-      const modified = yield* SynchronizedRef.modify(
-        stateRef,
+      const [modified, announced] = yield* modifyAnnouncing(
         (state): readonly [CompleteModifyResult, MultiplexerState] => {
           const entry = state.entries.get(completeInput.threadId);
           if (!entry) {
@@ -933,6 +974,7 @@ export const makeSharedThreadMultiplexer = Effect.fn("SharedThreadMultiplexer.ma
       if (modified.admitted.length > 0) {
         yield* notifyAdmitted(modified.admitted);
       }
+      yield* notifyAnnounced(announced);
       yield* notifyStateChanged();
 
       return {
@@ -1090,7 +1132,7 @@ export const makeSharedThreadMultiplexer = Effect.fn("SharedThreadMultiplexer.ma
       "SharedThreadMultiplexer.getStatus",
     )(function* (options) {
       const includeNewlyAdmitted = options?.includeNewlyAdmitted ?? true;
-      return yield* SynchronizedRef.modify(stateRef, (state) => {
+      const [status, announced] = yield* modifyAnnouncing((state) => {
         if (!includeNewlyAdmitted) {
           return [
             {
@@ -1111,6 +1153,8 @@ export const makeSharedThreadMultiplexer = Effect.fn("SharedThreadMultiplexer.ma
           nextState,
         ] as const;
       });
+      yield* notifyAnnounced(announced);
+      return status;
     });
 
     const getSnapshot: SharedThreadMultiplexerShape["getSnapshot"] = Effect.fn(

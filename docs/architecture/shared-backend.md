@@ -121,13 +121,17 @@ Each provider's own sub-agent tools (`sharedBackendSubagentToolsFor`: Claude `Ta
 
 `AdapterSharedBackendHost.test.ts` covers the host contract for each driver and runs pool admission, per-worktree isolation, per-chat usage and Drain & Stop through a real mux MCP endpoint. Each provider's adapter test also runs one pool dispatch on the real adapter with its existing mock shell (`runSharedBackendPoolDispatch` in `provider/testUtils`): the pool endpoint or shell client reaches the provider, the rules reach the session, the dispatch ends on the adapter's own `turn.completed`, and closing the host ends the session.
 
+### Delivery receipts
+
+A pooled turn's `message.delivered` receipt is published when the pool agent is first shown that turn's prompt: by `mux_list_active_threads`, `mux_read_thread`, or the `newlyAdmitted` list on any other mux tool result (`onAnnounced` in `SharedThreadMultiplexer`). Admission alone is not receipt, since the agent may still be busy with other chats. The dispatch route still reports `messageDeliveryReceipts: false`, so nothing waits on the receipt; it only moves the chat's message from **Queued** to **Received** and keeps a delivered message from being carried into a later dedicated turn.
+
 ### Reactors on pooled threads
 
 Some reactors assume a dedicated session. They ask `sharedBackendThreadCheck` (a thread counts as pooled from its first shared turn until it goes back to a dedicated session or Chat Mode returns to Standard) and adjust:
 
 - `ProjectCheckReactor` runs the project's check after a completed pooled turn whose checkpoint diff (`thread.turn-diff-completed`, captured against that thread's worktree) lists changed files, in whichever order the diff and the turn completion arrive. Claude's native Stop hook is not on a pool session, and the pool reports no file-change items. Non-git workspaces have no checkpoint diff, so their pooled turns are not checked.
 - `IdleCompactionService` skips pooled threads; their pool rotates instead.
-- The provider command reactor does not carry "undelivered" earlier messages into a pooled turn (pools record no delivery receipts), does not stop Claude monitors on `AGENT_STOP`, and does not restart a session when the model selection changes.
+- The provider command reactor does not carry "undelivered" earlier messages into a pooled turn, does not stop Claude monitors on `AGENT_STOP`, and does not restart a session when the model selection changes.
 
 ## Dedicated-only providers
 

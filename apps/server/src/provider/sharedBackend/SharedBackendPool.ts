@@ -349,6 +349,18 @@ export const makeSharedBackendPool = Effect.fn("SharedBackendPool.make")(functio
           });
           yield* signalWake();
         }),
+      onAnnounced: (submission) =>
+        Effect.gen(function* () {
+          // The pool agent now has the prompt in hand, which is the pooled
+          // equivalent of a provider pulling a message from its queue.
+          if (submission.messageId === undefined) return;
+          yield* input.callbacks.emitRuntimeEvent({
+            ...baseEventFields(submission.threadId, submission.turnId, yield* nowIso),
+            eventId: nextEventId("message.delivered", submission.threadId, submission.turnId),
+            type: "message.delivered",
+            payload: { messageId: submission.messageId },
+          });
+        }),
       onUpdate: ({ submission, progress, at }) =>
         Effect.gen(function* () {
           // A progress post is the pool agent talking to this chat mid-turn,
