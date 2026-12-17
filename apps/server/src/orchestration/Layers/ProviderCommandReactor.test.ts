@@ -9599,11 +9599,20 @@ describe("ProviderCommandReactor", () => {
     expect(handoff.currentRequest).toBe(RESUME_PROMPT);
   });
 
-  effectIt.effect(
-    "dispatches an eligible durable startup resume and retries an empty acknowledgement",
-    () =>
+  for (const [scenario, description] of [
+    ["builder", "dispatches an eligible durable startup resume and retries a silent builder"],
+    ["reviewer", "recovers a reviewer watchdog interruption after a startup resume"],
+    ["graded", "ignores a watchdog interruption after grades arrive"],
+    ["superseded", "ignores a watchdog interruption of a superseded review"],
+    ["closed", "ignores a watchdog interruption after the review closes"],
+    ["submitted", "ignores a watchdog interruption after builder hand-in"],
+  ] as const) {
+    effectIt.effect(description, () =>
       Effect.gen(function* () {
-        const threadId = ThreadId.make("vibe-item:example:worker");
+        const reviewer = scenario !== "builder" && scenario !== "submitted";
+        const threadId = ThreadId.make(
+          reviewer ? "vibe-review:example" : "vibe-item:example:worker",
+        );
         const harness = yield* Effect.promise(() => createHarness({ initialThreadId: threadId }));
         const now = "2026-01-01T00:00:00.000Z";
         yield* harness.vibeSql`INSERT INTO vibe_boards
@@ -9612,7 +9621,16 @@ describe("ProviderCommandReactor", () => {
         yield* harness.vibeSql`INSERT INTO vibe_items
           (item_id, project_id, title, description, status, position, worker_thread_id, review_round_limit, created_at, updated_at)
           VALUES ('example','project-1','Example','','working',1,${threadId},4,${now},${now})`;
-        const sourceMessageId = asMessageId("user-message-before-durable-startup-resume");
+        const sourceMessageId = asMessageId(
+          reviewer ? "vibe:review:example" : "user-message-before-durable-startup-resume",
+        );
+        if (reviewer) {
+          yield* harness.vibeSql`UPDATE vibe_items SET status='reviewing',worker_thread_id=NULL,
+            active_review_id='review-example' WHERE item_id='example'`;
+          yield* harness.vibeSql`INSERT INTO vibe_reviews
+            (review_id,item_id,round,reviewer_thread_id,status,target_grade,grades_json,prompt_message_id,created_at)
+            VALUES ('review-example','example',1,${threadId},'running','A','[]',${sourceMessageId},${now})`;
+        }
         const sourceTurnId = asTurnId("turn-1");
         const stoppedAt = "2026-01-01T00:00:03.000Z";
 
@@ -9844,6 +9862,20 @@ describe("ProviderCommandReactor", () => {
         });
         yield* projectResume("interrupted");
         yield* Effect.promise(() => harness.drain());
+        if (scenario === "closed") {
+          yield* harness.vibeSql`UPDATE vibe_items SET status='needs-you', active_review_id=NULL WHERE item_id='example'`;
+        }
+        if (scenario === "submitted") {
+          yield* harness.vibeSql`UPDATE vibe_items SET submitted_at=${at} WHERE item_id='example'`;
+        }
+        if (scenario === "graded") {
+          yield* harness.vibeSql`UPDATE vibe_reviews SET grades_json='[{"discipline":"Code","grade":"A","findings":""}]'
+            WHERE review_id='review-example'`;
+        }
+        if (scenario === "superseded") {
+          yield* harness.vibeSql`UPDATE vibe_reviews SET prompt_message_id='vibe:review:newer'
+            WHERE review_id='review-example'`;
+        }
         yield* harness.threadWorkObligations.transition({
           obligationId,
           expectedState: "sleeping",
@@ -9863,14 +9895,18 @@ describe("ProviderCommandReactor", () => {
             return row?.state === "cancelled" || harness.sendTurn.mock.calls.length >= 2;
           }),
         );
+        const expected = [startupIds.messageId];
+        if (scenario === "reviewer" || scenario === "builder") {
+          expected.push(
+            MessageId.make(`active-turn-recovery-delivery:${threadId}:${startupIds.messageId}`),
+          );
+        }
         expect(
-          harness.sendTurn.mock.calls.map((c) => (c[0] as ProviderSendTurnInput).messageId),
-        ).toEqual([
-          startupIds.messageId,
-          MessageId.make(`active-turn-recovery-delivery:${threadId}:${startupIds.messageId}`),
-        ]);
+          harness.sendTurn.mock.calls.map((call) => (call[0] as ProviderSendTurnInput).messageId),
+        ).toEqual(expected);
       }),
-  );
+    );
+  }
 
   it("retries a route-created recovery marker without surfacing a terminal error", async () => {
     const threadId = ThreadId.make("thread-1");

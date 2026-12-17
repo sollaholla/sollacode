@@ -3122,7 +3122,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       getThreadState,
       getPromptTurn: (input) =>
         promptTurnRow(input).pipe(Effect.mapError(mapStoreError("VibeStore.getPromptTurn"))),
-      builderInterruption: (threadId, turnId) =>
+      turnInterruption: (threadId, turnId) =>
         // Startup resumes have their own message. Anchor the stop to the actual
         // interrupted turn, never to the initial prompt in a reused chat.
         sql<{ stop: string | null; silentForMs: number | null }>`
@@ -3154,15 +3154,16 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             WHERE thread_id = ${threadId} AND turn_id = ${turnId}
               AND kind = 'provider.silence.restart'
             ORDER BY created_at DESC LIMIT 1
-          ) AS silentForMs FROM source
+          ) AS silentForMs FROM source WHERE source.seq IS NOT NULL
         `.pipe(
           Effect.map(([row]) => {
             if (row?.stop === "thread.turn-interrupt-requested") return "turn" as const;
             if (row?.stop === "thread.session-stop-requested") return "session" as const;
-            const ms = row?.silentForMs;
+            if (row?.stop !== null) return null;
+            const ms = row.silentForMs;
             return typeof ms === "number" && Number.isSafeInteger(ms) && ms > 0 ? ms : null;
           }),
-          Effect.mapError(mapStoreError("VibeStore.builderInterruption")),
+          Effect.mapError(mapStoreError("VibeStore.turnInterruption")),
         ),
       reviewInterruption: ({ threadId, messageId, beforeStart, sharedReplyDropped }) =>
         // A bound turn masks the delivery cancellation in getPromptTurn. Check both

@@ -790,7 +790,6 @@ export function makeActiveTurnRecovery(
         // Do not revive a second interruption of the recovery delivery itself.
         if (
           recoveryTurn !== undefined ||
-          (isVibeThreadId(thread.id) && !isVibeWorkerThreadId(thread.id)) ||
           !sourceTurnAlreadyStarted ||
           context.hasLaterRealUserTurn ||
           !interruptedBySilenceWatchdog(
@@ -806,9 +805,29 @@ export function makeActiveTurnRecovery(
           if (!item || item.status !== "working" || item.submittedAt !== null) {
             return { state: "cancelled" as const, reason: "builder no longer awaiting work" };
           }
-          const cause = yield* vibeStore.builderInterruption(thread.id, persistedWorkTurn.turnId);
+        } else if (isVibeReviewThreadId(thread.id)) {
+          // A startup resume has a synthetic message id. Its original prompt
+          // must still own the active ungraded round, even in a reused chat.
+          const review = Option.getOrUndefined(yield* vibeStore.getReviewByThread(thread.id));
+          if (
+            !review ||
+            review.status !== "running" ||
+            review.grades.length > 0 ||
+            review.promptMessageId !== (admissionSourceMessageId ?? messageId)
+          ) {
+            return { state: "cancelled" as const, reason: "review no longer awaiting grades" };
+          }
+          const item = Option.getOrUndefined(yield* vibeStore.getItem(review.itemId));
+          if (item?.status !== "reviewing" || item.activeReviewId !== review.reviewId) {
+            return { state: "cancelled" as const, reason: "review no longer active" };
+          }
+        } else if (isVibeThreadId(thread.id)) {
+          return { state: "cancelled" as const, reason: "recovery turn was interrupted" };
+        }
+        if (isVibeThreadId(thread.id)) {
+          const cause = yield* vibeStore.turnInterruption(thread.id, persistedWorkTurn.turnId);
           if (typeof cause !== "number") {
-            return { state: "cancelled" as const, reason: "builder restart no longer current" };
+            return { state: "cancelled" as const, reason: "Vibe restart no longer current" };
           }
         }
       }

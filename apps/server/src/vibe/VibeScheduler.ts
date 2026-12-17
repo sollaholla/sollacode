@@ -348,6 +348,11 @@ const VIBE_RESTART_IMPACT_WRITE_TIMEOUT_MS = 15_000;
 const VIBE_STEP_TIMEOUT_NOTE_TIMEOUT_MS = 10_000;
 /** A chat must look finished this long, across polls, before the loop acts on it. */
 export const VIBE_SETTLE_STABLE_MS = 3_000;
+
+function silenceRestartFailure(ms: number, role: "builder" | "reviewer"): string {
+  const minutes = Math.max(1, Math.round(ms / 60_000));
+  return `The provider sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}. Solla tried to restart it, but the ${role} did not resume.`;
+}
 /** Retry only a dispatch with no provider turn or durable delivery owner. */
 export const VIBE_PROMPT_START_STALL_MS = 120_000;
 /** Re-sends of one prompt before the item needs the person. */
@@ -4110,15 +4115,14 @@ export const make = Effect.gen(function* () {
             const turnId = observed.builderTurnId ?? observed.shell.latestTurn?.turnId;
             const reason = turnId
               ? yield* store
-                  .builderInterruption(item.workerThreadId, turnId)
+                  .turnInterruption(item.workerThreadId, turnId)
                   .pipe(Effect.orElseSucceed(() => null))
               : null;
             let message = "The builder was interrupted. No reason was recorded.";
             if (reason === "turn") message = "A stop was requested for this builder turn.";
             if (reason === "session") message = "A stop was requested for the builder session.";
             if (typeof reason === "number") {
-              const minutes = Math.max(1, Math.round(reason / 60_000));
-              message = `The provider sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}. Solla tried to restart it, but the builder did not resume.`;
+              message = silenceRestartFailure(reason, "builder");
             }
             yield* needsYou(item, "stopped", message, {
               builderAttempt: true,
@@ -5583,10 +5587,18 @@ export const make = Effect.gen(function* () {
               prompt.state !== observed.state ||
               review.promptAttempts >= VIBE_MAX_PROMPT_RETRIES
             ) {
+              const cause =
+                interrupted && latestTurnId
+                  ? yield* store
+                      .turnInterruption(threadId, latestTurnId)
+                      .pipe(Effect.orElseSucceed(() => null))
+                  : null;
               const reason =
                 review.promptAttempts >= VIBE_MAX_PROMPT_RETRIES
                   ? "The review was interrupted before grades were submitted and automatic retries are exhausted."
-                  : "The review was interrupted before grades were submitted. Vibe could not confirm it was safe to resume.";
+                  : typeof cause === "number"
+                    ? silenceRestartFailure(cause, "reviewer")
+                    : "The review was interrupted before grades were submitted. Vibe could not confirm it was safe to resume.";
               yield* invalidateVerdict(
                 item,
                 review,

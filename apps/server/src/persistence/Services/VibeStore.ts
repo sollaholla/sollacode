@@ -733,7 +733,7 @@ export interface VibeStoreShape {
     readonly messageId: MessageId;
   }) => Effect.Effect<Option.Option<VibePromptTurn>, ProjectionRepositoryError>;
   /** Explicit stop target or the watchdog's measured silence in milliseconds. */
-  readonly builderInterruption: (
+  readonly turnInterruption: (
     threadId: ThreadId,
     turnId: TurnId,
   ) => Effect.Effect<"turn" | "session" | number | null, ProjectionRepositoryError>;

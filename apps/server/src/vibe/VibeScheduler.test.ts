@@ -1275,6 +1275,40 @@ describe("interrupted reviewer", () => {
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
+  it.effect(
+    "explains a watchdog interruption on a startup resume without replaying the original review",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const { review, threadId, itemId, starts } = yield* start(world);
+        yield* recordEvent(threadId, 2, review.promptMessageId);
+        yield* settleTurn(world, {
+          threadId,
+          messageId: review.promptMessageId,
+          state: "incomplete",
+        });
+        const resume = MessageId.make(
+          `startup-auto-resume-message:${threadId}:turn-${review.promptMessageId}`,
+        );
+        yield* recordEvent(threadId, 3, resume);
+        yield* settleTurn(world, { threadId, messageId: resume, state: "interrupted" });
+        const sql = yield* SqlClient.SqlClient;
+        const at = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`INSERT INTO projection_thread_activities
+        (activity_id,thread_id,turn_id,kind,tone,summary,payload_json,created_at)
+        VALUES ('restart',${threadId},${"turn-" + resume},'provider.silence.restart','info',
+        'private diagnostic','{"silentForMs":900045}',${at})`;
+        yield* drainSettled;
+        const item = yield* getItem(itemId);
+        assert.strictEqual(turnStarts(world).length, starts);
+        assert.strictEqual(item.status, "needs-you");
+        assert.include(item.attention?.message ?? "", "15 minutes");
+        assert.include(item.attention?.message ?? "", "reviewer did not resume");
+        assert.notInclude(item.attention?.message ?? "", "private diagnostic");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
   it.effect("resumes the same round once per interruption and stops at the retry limit", () => {
     const world = newWorld();
     return Effect.gen(function* () {
