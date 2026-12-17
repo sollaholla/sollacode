@@ -35,6 +35,8 @@ export interface AcpSessionRuntimeOptions {
    * spawn environment, so servers the agent starts can be traced back to it.
    */
   readonly sollaThreadId?: string;
+  /** Managed out-of-worktree scratch root, set as `SOLLA_SCRATCH_DIR`. */
+  readonly sollaScratchDir?: string;
   readonly cwd: string;
   readonly resumeSessionId?: string;
   readonly forkSessionId?: string;

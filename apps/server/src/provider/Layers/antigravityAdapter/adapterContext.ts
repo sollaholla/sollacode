@@ -266,6 +266,7 @@ export interface LiveProcess {
 
 export interface SessionContext {
   session: ProviderSession;
+  readonly scratchDir?: string;
   readonly admissionLock: Semaphore.Semaphore;
   readonly pendingApprovals: Map<ApprovalRequestId, PendingApproval>;
   readonly pendingUserInputs: Map<ApprovalRequestId, PendingUserInput>;

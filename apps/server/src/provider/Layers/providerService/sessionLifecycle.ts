@@ -39,6 +39,7 @@ import {
   readPendingContextRecovery,
   readPersistedCwd,
   readPersistedModelSelection,
+  readPersistedScratchDir,
   readSollaInstructionHashForProvider,
   readSollaKnownToolsForProvider,
   resumeChangedSessionId,
@@ -66,6 +67,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
     removeSessionShellBridge,
     boundAgentRules,
     validateDeployAdmission,
+    resolveAndProvisionScratchDir,
     prepareMcpSession,
     prepareSessionAgentContext,
     clearMcpSession,
@@ -118,6 +120,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
       }
 
       const persistedCwd = readPersistedCwd(input.binding.runtimePayload);
+      const persistedScratchDir = readPersistedScratchDir(input.binding.runtimePayload);
       const persistedModelSelection = readPersistedModelSelection(input.binding.runtimePayload);
       if (!hasResumeCursor && persistedCwd === undefined) {
         return yield* toValidationError(
@@ -125,6 +128,11 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
           `Cannot recover thread '${input.binding.threadId}' because no provider resume state is persisted.`,
         );
       }
+      const effectiveScratchDir = yield* resolveAndProvisionScratchDir(
+        input.binding.threadId,
+        persistedCwd,
+        persistedScratchDir,
+      );
 
       const startRecoveredSession = Effect.fn("startRecoveredSession")(function* (
         resumeCursor: unknown | undefined,
@@ -143,6 +151,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
               provider: input.binding.provider,
               providerInstanceId: bindingInstanceId,
               ...(persistedCwd ? { cwd: persistedCwd } : {}),
+              ...(effectiveScratchDir ? { scratchDir: effectiveScratchDir } : {}),
               ...(persistedModelSelection ? { modelSelection: persistedModelSelection } : {}),
               ...(resumeCursor !== undefined && resumeCursor !== null ? { resumeCursor } : {}),
               runtimeMode: input.binding.runtimeMode ?? "full-access",
@@ -208,6 +217,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
         (hasResumeCursor &&
           resumeChangedSessionId(input.binding.resumeCursor, resumed.resumeCursor));
       yield* upsertSessionBinding(resumedWithBinding, input.binding.threadId, {
+        ...(effectiveScratchDir !== undefined ? { scratchDir: effectiveScratchDir } : {}),
         sessionGeneration: NodeCrypto.randomUUID(),
         ...(effectiveStartedFreshSession
           ? {
@@ -473,6 +483,11 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
         threadId,
         currentInstanceId: resolvedInstanceId,
       });
+      const effectiveScratchDir = yield* resolveAndProvisionScratchDir(
+        threadId,
+        effectiveCwd,
+        input.scratchDir ?? readPersistedScratchDir(persistedBinding?.runtimePayload),
+      );
       yield* prepareMcpSession(threadId, resolvedInstanceId);
       yield* prepareSessionAgentContext(threadId);
       const { resumeCursor: _requestedResumeCursor, ...adapterInput } = input;
@@ -488,6 +503,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
           ...adapterInput,
           providerInstanceId: resolvedInstanceId,
           ...(effectiveCwd !== undefined ? { cwd: effectiveCwd } : {}),
+          ...(effectiveScratchDir !== undefined ? { scratchDir: effectiveScratchDir } : {}),
           ...(effectiveResumeCursor !== undefined && effectiveResumeCursor !== null
             ? { resumeCursor: effectiveResumeCursor }
             : {}),
@@ -597,6 +613,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
             })()
           : undefined;
       yield* upsertSessionBinding(sessionWithInstance, threadId, {
+        ...(effectiveScratchDir !== undefined ? { scratchDir: effectiveScratchDir } : {}),
         modelSelection: input.modelSelection,
         sessionGeneration: NodeCrypto.randomUUID(),
         clearPendingContextRecovery: ownerChanged,

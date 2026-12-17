@@ -295,6 +295,16 @@ import {
 } from "../persistence/Services/VibeStore.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import {
+  cleanupDeletedWorktreeProcesses,
+  DEFAULT_EPHEMERAL_ARTIFACT_POLICIES,
+  deriveWorktreeScratchDir,
+  enforceBoundedArtifactRetention,
+  resolveManagedScratchRoot,
+  retireManagedScratchDir,
+  sweepObsoletePreRenameCaches,
+  sweepOrphanedScratchDirs,
+} from "./vibeScratch.ts";
+import {
   buildWorktreePathMatcher,
   cleanUpOrphanedVibeWorktree,
   cleanUpVibeItemDetailed,
@@ -1798,6 +1808,135 @@ export const make = Effect.gen(function* () {
       protectedItemIdPrefixes,
     };
   });
+
+  const configuredScratchRoot = (): string | null =>
+    Option.isSome(serverConfig)
+      ? serverConfig.value.scratchRootDir ||
+        resolveManagedScratchRoot({
+          stateDir: serverConfig.value.stateDir,
+          baseDir: serverConfig.value.baseDir,
+          ...(hostPlatform ? { platform: hostPlatform } : {}),
+        })
+      : null;
+
+  const retireWorktreeScratchBestEffort = (
+    worktreePath: string | null | undefined,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (!worktreePath) return;
+      const scratchRootDir = configuredScratchRoot();
+      if (scratchRootDir) {
+        const scratchDir = deriveWorktreeScratchDir(scratchRootDir, worktreePath);
+        yield* Effect.tryPromise(() => retireManagedScratchDir(scratchDir)).pipe(
+          Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+          Effect.ignoreCause({ log: false }),
+        );
+      }
+      if (Option.isSome(serverConfig) && hostPlatform !== "win32") {
+        const managedDirs = yield* loadManagedWorktreesDirs;
+        yield* Effect.tryPromise(() =>
+          cleanupDeletedWorktreeProcesses({
+            managedWorktreesDirs: managedDirs,
+            targetWorktreePath: worktreePath,
+            ...(hostPlatform ? { platform: hostPlatform } : {}),
+          }),
+        ).pipe(
+          Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+          Effect.ignoreCause({ log: false }),
+        );
+      }
+    }).pipe(Effect.ignoreCause({ log: false }));
+
+  const runManagedScratchAndCacheHygiene = (options?: {
+    readonly includeNotes?: boolean;
+  }): Effect.Effect<ReadonlyArray<string>> =>
+    Effect.gen(function* () {
+      const notes: Array<string> = [];
+      if (Option.isNone(serverConfig)) return notes;
+      const { stateDir } = serverConfig.value;
+      const scratchRoot = configuredScratchRoot();
+      const managedDirs = yield* loadManagedWorktreesDirs;
+      const ownership = yield* loadWorktreeOwnershipState.pipe(Effect.orElseSucceed(() => null));
+      const activeWorktreePaths = new Set<string>(ownership?.orphanScanExcludedPaths ?? []);
+      const activeRunPaths = activeVerificationRunPaths();
+      for (const runPath of activeRunPaths) activeWorktreePaths.add(runPath);
+
+      if (scratchRoot) {
+        const sweptScratch = yield* Effect.tryPromise(() =>
+          sweepOrphanedScratchDirs({
+            scratchRoot,
+            activeWorktreePaths,
+            activeJobIds: activeRunPaths,
+            ...(hostPlatform ? { platform: hostPlatform } : {}),
+          }),
+        ).pipe(
+          Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS * 2)),
+          Effect.orElseSucceed(() => null),
+        );
+        if (options?.includeNotes && sweptScratch) {
+          if (sweptScratch.removed.length > 0) {
+            notes.push(
+              `Removed ${sweptScratch.removed.length} orphaned managed scratch directory(ies).`,
+            );
+          }
+        }
+      }
+
+      if (hostPlatform !== "win32" && managedDirs.length > 0) {
+        const procResult = yield* Effect.tryPromise(() =>
+          cleanupDeletedWorktreeProcesses({
+            managedWorktreesDirs: managedDirs,
+            ...(hostPlatform ? { platform: hostPlatform } : {}),
+          }),
+        ).pipe(
+          Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+          Effect.orElseSucceed(() => null),
+        );
+        if (options?.includeNotes && procResult) {
+          if (procResult.terminatedPids.length > 0) {
+            notes.push(
+              `Ended ${procResult.terminatedPids.length} leftover process(es) pointing into deleted Vibe worktrees.`,
+            );
+          }
+          if (procResult.failedPids.length > 0) {
+            notes.push(
+              `${procResult.failedPids.length} process(es) pointing into deleted Vibe worktrees could not be terminated automatically.`,
+            );
+          }
+        }
+      }
+
+      const legacyResult = yield* Effect.tryPromise(() =>
+        sweepObsoletePreRenameCaches(hostPlatform ? { platform: hostPlatform } : {}),
+      ).pipe(
+        Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+        Effect.orElseSucceed(() => null),
+      );
+      if (options?.includeNotes && legacyResult && legacyResult.removedPaths.length > 0) {
+        notes.push(
+          `Removed ${legacyResult.removedPaths.length} obsolete pre-rename cache directory(ies).`,
+        );
+      }
+
+      let prunedArtifacts = 0;
+      for (const dirName of ["browser-artifacts", "review-evidence", "thumbnails"] as const) {
+        const artifactResult = yield* Effect.tryPromise(() =>
+          enforceBoundedArtifactRetention({
+            directory: NodePath.join(stateDir, dirName),
+            policy: DEFAULT_EPHEMERAL_ARTIFACT_POLICIES[dirName],
+          }),
+        ).pipe(
+          Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+          Effect.orElseSucceed(() => null),
+        );
+        if (artifactResult) prunedArtifacts += artifactResult.removedPaths.length;
+      }
+      if (options?.includeNotes && prunedArtifacts > 0) {
+        notes.push(`Pruned ${prunedArtifacts} expired ephemeral artifact(s) under Solla storage.`);
+      }
+
+      return notes;
+    }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
   const recordIntakeAttachments = (attachments: ReadonlyArray<ChatImageAttachment>) => {
     for (const attachment of attachments) {
       intakeAttachmentsById.set(attachment.id, attachment);
@@ -2472,6 +2611,7 @@ export const make = Effect.gen(function* () {
       );
       if (!worktreeExists) {
         yield* git.run(root, ["worktree", "prune"]).pipe(Effect.ignoreCause({ log: false }));
+        yield* retireWorktreeScratchBestEffort(worktree);
         if ("checkoutId" in item) {
           yield* store.forgetDeletedWorktree(item).pipe(Effect.ignoreCause({ log: false }));
           return { worktreeRemoved: true, branchDeleted: false, notes: [] };
@@ -2528,6 +2668,7 @@ export const make = Effect.gen(function* () {
         return message ? { ...result, notes: [...result.notes, message] } : result;
       }
       if (result.worktreeRemoved) {
+        yield* retireWorktreeScratchBestEffort(worktree);
         if (Option.isSome(serverConfig) && serverConfig.value.stateDir) {
           yield* Effect.tryPromise(() =>
             NodeFSP.unlink(journalPath(serverConfig.value.stateDir, item.itemId, worktree)),
@@ -5901,6 +6042,7 @@ export const make = Effect.gen(function* () {
         repositoryRoot: item.repositoryRoot,
         worktreePath: reviewPath,
       });
+      yield* retireWorktreeScratchBestEffort(reviewPath);
     }).pipe(Effect.ignoreCause({ log: true }));
 
   const abandonActiveReview = Effect.fn("VibeBoards.abandonActiveReview")(function* (
@@ -9196,11 +9338,14 @@ export const make = Effect.gen(function* () {
               })),
             );
             if (removed.worktreeRemoved) {
+              yield* retireWorktreeScratchBestEffort(orphan.worktreePath);
               touched.add(storedBoard.projectId);
             }
           }
         }
       }
+
+      yield* runManagedScratchAndCacheHygiene({ includeNotes: false });
 
       for (const projectId of touched) yield* changed(projectId);
       return [];
@@ -9612,6 +9757,7 @@ export const make = Effect.gen(function* () {
               })),
             );
             if (res.worktreeRemoved) {
+              yield* retireWorktreeScratchBestEffort(orphan.worktreePath);
               removedWorktrees += 1;
               if (res.branchDeleted) removedBranches += 1;
             }
@@ -9695,6 +9841,8 @@ export const make = Effect.gen(function* () {
             notes.push(`Pruned ${pruned.length} stale locked Git worktree registration(s).`);
           }
         }
+        const hygieneNotes = yield* runManagedScratchAndCacheHygiene({ includeNotes: true });
+        notes.push(...hygieneNotes);
       }
 
       const remainingDone = yield* store

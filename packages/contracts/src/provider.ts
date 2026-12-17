@@ -79,6 +79,8 @@ export const ProviderSessionStartInput = Schema.Struct({
   // See ProviderSession for the migration story.
   providerInstanceId: Schema.optional(ProviderInstanceId),
   cwd: Schema.optional(TrimmedNonEmptyString),
+  /** Optional managed private (0700) per-worktree or per-job scratch root exported as `SOLLA_SCRATCH_DIR`. */
+  scratchDir: Schema.optional(TrimmedNonEmptyString),
   modelSelection: Schema.optional(ModelSelection),
   /** `null` explicitly starts fresh instead of inheriting a persisted cursor. */
   resumeCursor: Schema.optional(Schema.Unknown),

@@ -193,6 +193,7 @@ export function toRuntimeStatus(
 }
 
 export interface SessionRuntimePayloadExtra {
+  readonly scratchDir?: string | null;
   readonly modelSelection?: unknown;
   readonly lastRuntimeEvent?: string;
   readonly lastRuntimeEventAt?: string;
@@ -209,6 +210,7 @@ export function toRuntimePayloadFromSession(
 ): Record<string, unknown> {
   return {
     cwd: session.cwd ?? null,
+    ...(extra?.scratchDir !== undefined ? { scratchDir: extra.scratchDir } : {}),
     model: session.model ?? null,
     activeTurnId: session.activeTurnId ?? null,
     lastError: session.lastError ?? null,
@@ -264,6 +266,18 @@ export function readPersistedCwd(
   const rawCwd = "cwd" in runtimePayload ? runtimePayload.cwd : undefined;
   if (typeof rawCwd !== "string") return undefined;
   const trimmed = rawCwd.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function readPersistedScratchDir(
+  runtimePayload: ProviderSessionDirectory.ProviderRuntimeBinding["runtimePayload"],
+): string | undefined {
+  if (!runtimePayload || typeof runtimePayload !== "object" || Array.isArray(runtimePayload)) {
+    return undefined;
+  }
+  const raw = "scratchDir" in runtimePayload ? runtimePayload.scratchDir : undefined;
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
   return trimmed.length > 0 ? trimmed : undefined;
 }
 

@@ -62,6 +62,13 @@ import {
   validateVibeDeployExecution,
   vibeDirectoryIdentity,
 } from "../../../vibe/vibeRepository.ts";
+import {
+  deriveJobScratchDir,
+  deriveWorktreeScratchDir,
+  extractManagedVibeWorktreePath,
+  provisionManagedScratchDir,
+  resolveManagedScratchRoot,
+} from "../../../vibe/vibeScratch.ts";
 import { resolveOwningVmAgent } from "../../../vm/owningAgent.ts";
 import { VM_AGENT_MANAGE_AGENTS_CAPABILITY } from "../../../vm/VmAgentCollaboration.ts";
 import { boundVmAgentClaudeRules, resolveVmAgentRulesPath } from "../../../vm/VmAgentRules.ts";
@@ -111,6 +118,75 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
   const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
   const sollaSkillsStore = Option.getOrUndefined(yield* Effect.serviceOption(SollaSkillsStore));
   const vibeStore = Option.getOrUndefined(yield* Effect.serviceOption(VibeStore));
+  const resolveAndProvisionScratchDir = Effect.fn("ProviderService.resolveScratchDir")(function* (
+    threadId: ThreadId,
+    cwd: string | undefined,
+    explicitScratchDir: string | undefined,
+  ) {
+    if (explicitScratchDir && explicitScratchDir.trim().length > 0) {
+      return explicitScratchDir.trim();
+    }
+    const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig));
+    const isVibeRoleThread =
+      isVibeWorkerThreadId(threadId) ||
+      isVibeReviewThreadId(threadId) ||
+      isVibeAdvisorThreadId(threadId) ||
+      isVibeReleaseThreadId(threadId) ||
+      isVibeDeployThreadId(threadId);
+    const managedWorktreeRoots = config?.worktreesDir ? [config.worktreesDir] : [];
+    const matchedWorktree =
+      cwd && managedWorktreeRoots.length > 0
+        ? extractManagedVibeWorktreePath(cwd, managedWorktreeRoots)
+        : null;
+    if (!isVibeRoleThread && matchedWorktree === null) {
+      return undefined;
+    }
+    const scratchRoot =
+      config?.scratchRootDir ??
+      resolveManagedScratchRoot({
+        ...(config?.baseDir !== undefined ? { baseDir: config.baseDir } : {}),
+        ...(config?.stateDir !== undefined ? { stateDir: config.stateDir } : {}),
+      });
+    const isReview =
+      isVibeReviewThreadId(threadId) ||
+      (matchedWorktree !== null && matchedWorktree.includes("vibe-review-"));
+    const scratchDir =
+      matchedWorktree !== null
+        ? deriveWorktreeScratchDir(scratchRoot, matchedWorktree, {
+            kind: isReview ? "review" : "worktree",
+          })
+        : deriveJobScratchDir(
+            scratchRoot,
+            isVibeDeployThreadId(threadId) ? "deploy" : "release",
+            threadId,
+          );
+    const ownerKind =
+      matchedWorktree !== null
+        ? isReview
+          ? ("review" as const)
+          : ("worktree" as const)
+        : isVibeDeployThreadId(threadId)
+          ? ("deploy" as const)
+          : ("release" as const);
+    return yield* Effect.tryPromise(() =>
+      provisionManagedScratchDir({
+        scratchRoot,
+        scratchDir,
+        owner: {
+          kind: ownerKind,
+          worktreePath: matchedWorktree,
+          jobId: matchedWorktree === null ? threadId : null,
+          threadId,
+        },
+      }),
+    ).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("provider.scratchDir.provision-failed", { threadId, scratchDir, cause }),
+      ),
+      Effect.orElseSucceed(() => undefined),
+    );
+  });
+
   const validateDeployAdmission = Effect.fn("ProviderService.validateVibeDeploy")(function* (
     threadId: ThreadId,
     cwd: string | undefined,
@@ -854,6 +930,7 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
           ),
         ) ?? Effect.succeed(undefined),
     validateDeployAdmission,
+    resolveAndProvisionScratchDir,
     prepareMcpSession,
     prepareSessionAgentContext,
     clearMcpSession,

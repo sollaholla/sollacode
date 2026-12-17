@@ -383,6 +383,7 @@ export function sandboxEnv(
     TMPDIR: layout.tmp,
     TEMP: layout.tmp,
     TMP: layout.tmp,
+    SOLLA_SCRATCH_DIR: layout.tmp,
     CODEX_HOME: layout.codexHome,
     ...(windows ? { LOCALAPPDATA: layout.localAppData } : {}),
   };
@@ -456,6 +457,7 @@ export function isSensitiveVerificationEnvKey(name: string): boolean {
  */
 export function hostVerificationEnv(options: {
   readonly tmpDir: string;
+  readonly scratchDir?: string;
   readonly owner?: Readonly<Record<string, string>>;
   readonly windows?: boolean;
   readonly extraPath?: ReadonlyArray<string>;
@@ -503,6 +505,7 @@ export function hostVerificationEnv(options: {
   env.TMPDIR = options.tmpDir;
   env.TEMP = options.tmpDir;
   env.TMP = options.tmpDir;
+  env.SOLLA_SCRATCH_DIR = options.scratchDir ?? options.tmpDir;
   if (windows) {
     if (!Object.keys(env).some((k) => k.toUpperCase() === "SYSTEMROOT")) {
       env.SystemRoot = systemRoot();
