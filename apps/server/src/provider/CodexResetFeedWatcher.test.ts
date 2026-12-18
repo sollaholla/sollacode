@@ -5,6 +5,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   type ServerSettings,
 } from "@t3tools/contracts";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -255,5 +256,94 @@ it.effect(
       assert.lengthOf(retargeted, 1);
       assert.equal(retargeted[0]?.tweetId, "2002");
       assert.equal(retargeted[0]?.handle, "OpenAIDevs");
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+class TestFeedFetchError extends Data.TaggedError("TestFeedFetchError")<{
+  readonly message: string;
+}> {}
+
+it.effect(
+  "handles feed fetch errors and HTTP 429 rate limits cleanly without corrupting state and recovers on subsequent polls",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "codex-reset-feed-errors-" });
+      const settingsRef = yield* Ref.make<ServerSettings>(
+        withCodexResetFeed(DEFAULT_SERVER_SETTINGS, {
+          resetFeedEnabled: true,
+          resetFeedHandle: "@OpenAI",
+        }),
+      );
+
+      let mode: "seed" | "rate-limit" | "network-error" | "recover" = "seed";
+      const testLayer = Layer.mergeAll(
+        Layer.succeed(ServerConfig, { stateDir: tmpDir } as never),
+        Layer.succeed(ServerSettingsService, {
+          getSettings: Ref.get(settingsRef),
+        } as never),
+      );
+
+      const watcher = yield* makeCodexResetFeedWatcher({
+        disableBackgroundLoop: true,
+        fetcher: (handle) => {
+          if (mode === "rate-limit") {
+            return Effect.fail(new TestFeedFetchError({ message: "HTTP 429 Too Many Requests" }));
+          }
+          if (mode === "network-error") {
+            return Effect.fail(
+              new TestFeedFetchError({ message: "ECONNRESET transient network error" }),
+            );
+          }
+          if (mode === "seed") {
+            return Effect.succeed([
+              {
+                tweetId: "3001",
+                handle,
+                authorName: "OpenAI",
+                text: "Previous reset announcement.",
+                url: `https://x.com/${handle}/status/3001`,
+              },
+            ]);
+          }
+          return Effect.succeed([
+            {
+              tweetId: "3002",
+              handle,
+              authorName: "OpenAI",
+              text: "Codex usage limits reset after outage!",
+              url: `https://x.com/${handle}/status/3002`,
+            },
+            {
+              tweetId: "3001",
+              handle,
+              authorName: "OpenAI",
+              text: "Previous reset announcement.",
+              url: `https://x.com/${handle}/status/3001`,
+            },
+          ]);
+        },
+      }).pipe(Effect.provide(testLayer));
+
+      // Seed initial state cleanly.
+      assert.lengthOf(yield* watcher.pollOnce, 0);
+
+      // HTTP 429 rate-limit response returns [] cleanly without crashing or dropping seeded state.
+      mode = "rate-limit";
+      assert.lengthOf(yield* watcher.pollOnce, 0);
+
+      // Transient network error also returns [] cleanly without corrupting persisted dedup state.
+      mode = "network-error";
+      assert.lengthOf(yield* watcher.pollOnce, 0);
+
+      // Recovery poll emits only the new reset tweet (3002) and does not replay seeded tweet (3001).
+      mode = "recover";
+      const recovered = yield* watcher.pollOnce;
+      assert.lengthOf(recovered, 1);
+      assert.equal(recovered[0]?.tweetId, "3002");
+      assert.equal(recovered[0]?.url, "https://x.com/OpenAI/status/3002");
+
+      // Subsequent poll does not duplicate 3002.
+      assert.lengthOf(yield* watcher.pollOnce, 0);
     }).pipe(Effect.provide(NodeServices.layer)),
 );

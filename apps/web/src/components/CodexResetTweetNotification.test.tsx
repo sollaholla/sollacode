@@ -30,6 +30,9 @@ import {
   CodexResetTweetNotificationHost,
   isSafeCodexResetTweetUrl,
 } from "./CodexResetTweetNotification";
+import { ProviderDriverKind } from "@t3tools/contracts";
+import { ProviderSettingsForm } from "./settings/ProviderSettingsForm";
+import { DRIVER_OPTION_BY_VALUE } from "./settings/providerDriverMeta";
 
 afterEach(() => {
   fixture.event = null;
@@ -102,6 +105,71 @@ it("shows a clickable reset tweet toast, deduplicates by tweetId, and opens/clos
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     });
     expect(container.querySelector('[data-testid="codex-reset-tweet-lightbox"]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("renders Codex-only reset feed switch and handle input in ProviderSettingsForm and omits them for non-Codex providers", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const codex = DRIVER_OPTION_BY_VALUE[ProviderDriverKind.make("codex")];
+  const claude = DRIVER_OPTION_BY_VALUE[ProviderDriverKind.make("claudeAgent")];
+  expect(codex).toBeDefined();
+  expect(claude).toBeDefined();
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const onChange = vi.fn();
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProviderSettingsForm
+          definition={codex!}
+          value={{ resetFeedEnabled: false, resetFeedHandle: "@OpenAI" }}
+          idPrefix="test-codex"
+          variant="card"
+          onChange={onChange}
+        />,
+      );
+    });
+
+    const resetSwitch = container.querySelector<HTMLButtonElement>(
+      '[role="switch"][aria-label="Watch X feed for usage resets"]',
+    );
+    expect(resetSwitch).not.toBeNull();
+    expect(resetSwitch?.getAttribute("aria-checked")).toBe("false");
+
+    const handleInput = container.querySelector<HTMLInputElement>("#test-codex-resetFeedHandle");
+    expect(handleInput).not.toBeNull();
+    expect(handleInput?.value).toBe("@OpenAI");
+
+    await act(async () => {
+      resetSwitch?.click();
+    });
+    expect(onChange).toHaveBeenCalledWith({
+      resetFeedEnabled: true,
+      resetFeedHandle: "@OpenAI",
+    });
+
+    // Non-Codex providers must not render the Codex reset feed fields.
+    await act(async () => {
+      root.render(
+        <ProviderSettingsForm
+          definition={claude!}
+          value={{}}
+          idPrefix="test-claude"
+          variant="card"
+          onChange={onChange}
+        />,
+      );
+    });
+    expect(
+      container.querySelector('[role="switch"][aria-label="Watch X feed for usage resets"]'),
+    ).toBeNull();
+    expect(container.querySelector("#test-claude-resetFeedHandle")).toBeNull();
   } finally {
     await act(async () => root.unmount());
     container.remove();
