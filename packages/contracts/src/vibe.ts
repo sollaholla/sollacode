@@ -525,11 +525,16 @@ export const VibeReviewerEditPause = Schema.Struct({
   verificationFailed: Schema.optionalKey(Schema.Boolean),
 });
 
+export const VibeAttentionResumeStatus = Schema.Literals(["queued", "reviewing", "merging"]);
+export type VibeAttentionResumeStatus = typeof VibeAttentionResumeStatus.Type;
+
 export const VibeAttention = Schema.Struct({
   kind: VibeAttentionKind,
   message: TrimmedNonEmptyString,
   at: IsoDateTime,
   reviewerEditPause: Schema.optionalKey(VibeReviewerEditPause),
+  /** Stage to restore automatically once a transient pause (such as low-disk) clears. */
+  resumeStatus: Schema.optionalKey(VibeAttentionResumeStatus),
 });
 export type VibeAttention = typeof VibeAttention.Type;
 

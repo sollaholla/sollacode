@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { describe, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import {
@@ -85,7 +86,8 @@ describe("sweepBrowserArtifacts", () => {
           NodeFSP.symlink(outside, NodePath.join(root, "linked-outside")),
         );
 
-        const expiredTime = new Date(Date.now() - 10 * DAY);
+        const now = yield* DateTime.now;
+        const expiredTime = DateTime.toDate(DateTime.subtract(now, { days: 10 }));
         yield* Effect.promise(() => NodeFSP.utimes(oldFile, expiredTime, expiredTime));
 
         const result = yield* sweepBrowserArtifacts({ artifactsDir: root });

@@ -56,7 +56,10 @@ function SurfaceMenuItem(props: {
 }
 
 const SURFACE_CARD_CLASS_NAME =
-  "flex min-h-28 w-full flex-col items-start rounded-lg border border-border bg-card p-4 text-left transition hover:border-border hover:bg-accent/60 dark:border-transparent dark:shadow-none dark:inset-ring-1 dark:inset-ring-white/5";
+  "flex min-h-26 w-full flex-col items-start rounded-lg border border-border/75 bg-card/70 p-3.5 text-left transition-colors hover:border-border hover:bg-accent/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:border-white/[0.08] dark:bg-card/50 dark:hover:border-white/[0.14] dark:hover:bg-accent/45";
+
+const RIGHT_PANEL_HEADER_ICON_BUTTON_CLASS =
+  "relative inline-flex size-[var(--workspace-titlebar-control-size)] max-sm:size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors [-webkit-app-region:no-drag] hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11";
 
 export function RightPanelEmptyState(props: {
   onAddBrowser: () => void;
@@ -173,7 +176,7 @@ export function RightPanelEmptyState(props: {
               const disabledCard = (
                 <button
                   type="button"
-                  className="flex min-h-28 w-full cursor-not-allowed flex-col items-start rounded-lg border border-border bg-card p-4 text-left opacity-40 dark:border-transparent dark:shadow-none dark:inset-ring-1 dark:inset-ring-white/5"
+                  className="flex min-h-26 w-full cursor-not-allowed flex-col items-start rounded-lg border border-border/60 bg-card/50 p-3.5 text-left opacity-40 dark:border-white/[0.06]"
                   aria-disabled="true"
                 >
                   {content}
@@ -226,11 +229,8 @@ export function AddSurfaceMenu(props: {
 }) {
   return (
     <Menu>
-      <MenuTrigger
-        className="relative inline-flex size-7 max-md:size-11 pointer-coarse:size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground [-webkit-app-region:no-drag] hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        aria-label="Add panel surface"
-      >
-        <Plus className="size-4" aria-hidden />
+      <MenuTrigger className={RIGHT_PANEL_HEADER_ICON_BUTTON_CLASS} aria-label="Add panel surface">
+        <Plus className="size-3.5" aria-hidden />
       </MenuTrigger>
       <MenuPopup align="end" side="bottom" sideOffset={6} className="min-w-44">
         {rightPanelNewSurfaceKinds(props.artifactMenu != null).map((kind) => {
@@ -366,10 +366,9 @@ export function SplitSurfaceControl(props: {
               aria-pressed={Boolean(props.secondarySurfaceId)}
               data-right-panel-split-toggle
               className={cn(
-                "inline-flex size-7 pointer-coarse:size-11 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [-webkit-app-region:no-drag]",
-                props.secondarySurfaceId
-                  ? "bg-[var(--gold-tint)] text-foreground"
-                  : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                RIGHT_PANEL_HEADER_ICON_BUTTON_CLASS,
+                props.secondarySurfaceId &&
+                  "bg-foreground/[0.08] text-foreground hover:bg-foreground/[0.12] dark:bg-white/[0.10] dark:hover:bg-white/[0.14]",
               )}
               onClick={props.onToggleSplit}
             >
@@ -395,7 +394,7 @@ export function SplitSurfaceControl(props: {
             <MenuTrigger
               aria-label="Open surface in split pane"
               data-right-panel-split-toggle
-              className="inline-flex size-7 pointer-coarse:size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [-webkit-app-region:no-drag]"
+              className={RIGHT_PANEL_HEADER_ICON_BUTTON_CLASS}
             >
               <Columns2 className="size-3.5" />
             </MenuTrigger>

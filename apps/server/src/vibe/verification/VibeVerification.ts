@@ -15,6 +15,7 @@ import type { ThreadId } from "@t3tools/contracts";
 import { ServerConfig } from "../../config.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VibeStore } from "../../persistence/Services/VibeStore.ts";
+import { sweepSafeHostCaches } from "../vibeStorage.ts";
 import {
   CommandCriteria,
   type VerificationCommand,
@@ -43,7 +44,12 @@ import { type VerificationConfigReport, checkVerificationConfig, hostCheck } fro
 import { reapProcessesReferencing } from "./reap.ts";
 import { removeRunFolder } from "./removal.ts";
 import { repoPathProblem } from "./repoPaths.ts";
-import { receiptKey, runVerification, startingReceipt } from "./runner.ts";
+import {
+  activeVerificationRunPaths,
+  receiptKey,
+  runVerification,
+  startingReceipt,
+} from "./runner.ts";
 import {
   preferredRunsDirectory,
   repoVolumeRunsDirectory,
@@ -904,6 +910,8 @@ export interface VerificationOptions {
   readonly runner?: typeof runVerification;
   /** Tests only: called once a run has settled and released its command. */
   readonly onSettled?: (receiptId: string) => void;
+  /** Optional hook to reclaim host storage when a run hits low-disk preflight. */
+  readonly onLowDisk?: () => Promise<void>;
 }
 
 export { resolveVerificationRunsDirectory };
@@ -920,6 +928,15 @@ export const makeWith = (options: VerificationOptions = {}) =>
       legacyRunsDirectory !== runsDirectory
         ? [runsDirectory, legacyRunsDirectory]
         : [runsDirectory];
+    const onLowDisk =
+      options.onLowDisk ??
+      (async () => {
+        await sweepSafeHostCaches({
+          stateDir,
+          runsDirectories: startupSweepDirectories,
+          activeRunPaths: activeVerificationRunPaths(),
+        }).catch(() => undefined);
+      });
     const now = () => DateTime.formatIso(DateTime.nowUnsafe());
 
     const store = openReceiptStore(stateDir);
@@ -1330,6 +1347,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
             key,
             receiptId,
             now,
+            onLowDisk,
           };
           const first = startingReceipt(request);
           yield* Effect.try({
@@ -1473,6 +1491,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
             linkNodeModules: resolved.linkNodeModules,
             ...(input.cwd ? { cwdRelative: input.cwd } : {}),
             ...(resolved.extraPath.length > 0 ? { extraPath: resolved.extraPath } : {}),
+            onLowDisk,
           };
           const first = startingReceipt(request);
           yield* Effect.try({

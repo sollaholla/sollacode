@@ -99,8 +99,11 @@ import * as VmManager from "./vm/VmManager.ts";
 import * as VmAgentWorkspace from "./vm/VmAgentWorkspace.ts";
 import { VmAgentTaskSchedulerLive } from "./vm/VmAgentTaskScheduler.ts";
 import { VibeStoreLive } from "./persistence/Layers/VibeStore.ts";
-import { VibeBoardsLive } from "./vibe/VibeBoards.ts";
-import { VibeVerificationLive } from "./vibe/verification/VibeVerification.ts";
+import { VibeBoards, VibeBoardsLive } from "./vibe/VibeBoards.ts";
+import {
+  VibeVerification,
+  makeWith as makeVibeVerification,
+} from "./vibe/verification/VibeVerification.ts";
 import { VibeSchedulerLive } from "./vibe/VibeScheduler.ts";
 import { VmAgentStoreLive } from "./persistence/Layers/VmAgents.ts";
 import { PreviewSessionStoreLive } from "./persistence/Layers/PreviewSessions.ts";
@@ -473,13 +476,26 @@ const VmAgentTaskSchedulerLayerLive = VmAgentTaskSchedulerLive.pipe(
   Layer.provide(VmAgentTaskSchedulerDependenciesLive),
 );
 
+const VibeVerificationWithReclaimLive = Layer.effect(
+  VibeVerification,
+  Effect.gen(function* () {
+    const boards = yield* VibeBoards;
+    return yield* makeVibeVerification({
+      onLowDisk: () =>
+        Effect.runPromise(
+          boards.reclaimStorageUnderPressure({ force: true }).pipe(Effect.asVoid, Effect.ignore),
+        ),
+    });
+  }),
+);
+
 // Vibe boards: the store, the board service and the loop that runs items.
 // Self-contained like the agent task scheduler, so the runtime chain's type
 // stays small enough for the compiler to resolve.
+const VibeBoardsWithPersistenceLive = VibeBoardsLive.pipe(Layer.provideMerge(VibePersistenceLive));
 const VibeLayerLive = VibeSchedulerLive.pipe(
-  Layer.provideMerge(VibeBoardsLive),
-  Layer.provideMerge(VibeVerificationLive),
-  Layer.provideMerge(VibePersistenceLive),
+  Layer.provideMerge(VibeVerificationWithReclaimLive),
+  Layer.provideMerge(VibeBoardsWithPersistenceLive),
   Layer.provide(
     Layer.mergeAll(
       OrchestrationLayerLive,

@@ -393,7 +393,7 @@ export function RightPanelSplitLayout({
                 </Select>
               </div>
 
-              <div className="flex shrink-0 items-center gap-1 pointer-coarse:gap-5">
+              <div className="flex shrink-0 items-center gap-0.5 pointer-coarse:gap-4">
                 <Tooltip>
                   <TooltipTrigger
                     render={
@@ -404,7 +404,7 @@ export function RightPanelSplitLayout({
                             ? "Stack split panes vertically"
                             : "Arrange split panes side by side"
                         }
-                        className="relative inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="relative inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         onClick={onToggleDirection}
                       >
                         {isHorizontal ? (
@@ -426,7 +426,7 @@ export function RightPanelSplitLayout({
                       <button
                         type="button"
                         aria-label="Swap split panes"
-                        className="relative inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="relative inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         onClick={onSwapPanes}
                       >
                         <ArrowLeftRight className="size-3.5" aria-hidden />
@@ -442,7 +442,7 @@ export function RightPanelSplitLayout({
                       <button
                         type="button"
                         aria-label="Close split pane"
-                        className="relative inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="relative inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         onClick={onCloseSplit}
                       >
                         <X className="size-3.5" aria-hidden />

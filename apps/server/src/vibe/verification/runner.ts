@@ -161,9 +161,21 @@ export interface RunRequest {
   /** Optional trusted host binary directories appended to sandbox PATH for ad-hoc commands. */
   readonly extraPath?: ReadonlyArray<string>;
   /**
+   * Optional preflight hook invoked once when disk headroom is below reserve so
+   * the host can reclaim obsolete worktrees/caches before failing the run.
+   */
+  readonly onLowDisk?: () => Promise<void>;
+  /**
    * Tests only: override host containment detection.
    */
   readonly allowUncontainedHostForTests?: boolean;
+  /**
+   * Tests only: override filesystem free-space probing for deterministic low-disk preflight tests.
+   */
+  readonly statfsForTests?: (path: string) => {
+    readonly bavail: number;
+    readonly bsize: number;
+  };
 }
 
 const WRITABLE_NODE_MODULES_SKIP = new Set([
@@ -622,9 +634,17 @@ export async function runVerification(request: RunRequest): Promise<Verification
     try {
       const identity = await resolveCommit(project, request.commit, signal);
       if (stopped()) return interrupted();
-      const diskStats = NodeFS.statfsSync(runsRoot);
+      const readDiskStats = request.statfsForTests ?? NodeFS.statfsSync;
+      let diskStats = readDiskStats(runsRoot);
       if (diskStats.bavail * diskStats.bsize < limits.diskReserveBytes) {
-        return finish("unsupported", "free disk space is below the reserve");
+        if (request.onLowDisk) {
+          await request.onLowDisk().catch(() => undefined);
+          if (stopped()) return interrupted();
+          diskStats = readDiskStats(runsRoot);
+        }
+        if (diskStats.bavail * diskStats.bsize < limits.diskReserveBytes) {
+          return finish("unsupported", "free disk space is below the reserve");
+        }
       }
       const runRoot = createRunRootDirectory(
         runsRoot,
@@ -953,7 +973,17 @@ export async function runVerification(request: RunRequest): Promise<Verification
     // a later run's snapshot. Slot reuse is a host-worktree concern.
     runRoot = createRunRootDirectory(runsRoot, receipt.receiptId);
     activeRunPaths.add(runRoot);
-    checkDiskBudget(runRoot, plan, limits.diskReserveBytes);
+    try {
+      checkDiskBudget(runRoot, plan, limits.diskReserveBytes);
+    } catch (error) {
+      if (error instanceof SnapshotRefused && request.onLowDisk) {
+        await request.onLowDisk().catch(() => undefined);
+        if (stopped()) return interrupted();
+        checkDiskBudget(runRoot, plan, limits.diskReserveBytes);
+      } else {
+        throw error;
+      }
+    }
     runTmp =
       createRunTempDirectory(runsRoot, {
         stateDir: request.stateDir,

@@ -19,6 +19,7 @@ import {
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
   VibeAttentionKind,
+  VibeAttentionResumeStatus,
   VibeAutoIntakeFailureKind,
   VibeAutoIntakeRoutedOutcome,
   VibeAutoIntakeRunId,
@@ -406,6 +407,7 @@ const ItemDbRow = Schema.Struct({
   attentionKind: Schema.NullOr(VibeAttentionKind),
   attentionMessage: NullableString,
   attentionAt: Schema.NullOr(IsoDateTime),
+  attentionResumeStatus: Schema.NullOr(VibeAttentionResumeStatus),
   reviewerEditPause: Schema.NullOr(Schema.fromJsonString(VibeReviewerEditPause)),
   releaseAudit: Schema.NullOr(Schema.fromJsonString(VibeReleaseAudit)),
   reviewAcknowledgment: Schema.NullOr(Schema.fromJsonString(VibeCheckoutSnapshot)),
@@ -514,6 +516,9 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
             kind: row.attentionKind,
             message: attentionMessage as NonNullable<VibeItemRecord["attention"]>["message"],
             at: row.attentionAt,
+            ...(row.attentionResumeStatus !== null
+              ? { resumeStatus: row.attentionResumeStatus }
+              : {}),
             ...(row.reviewerEditPause !== null ? { reviewerEditPause: row.reviewerEditPause } : {}),
           }
         : null,
@@ -616,6 +621,7 @@ const ITEM_COLUMNS = `
   attention_kind AS "attentionKind",
   attention_message AS "attentionMessage",
   attention_at AS "attentionAt",
+  attention_resume_status AS "attentionResumeStatus",
   reviewer_edit_pause_json AS "reviewerEditPause",
   release_audit_json AS "releaseAudit",
   review_acknowledgment_json AS "reviewAcknowledgment",
@@ -1485,6 +1491,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         attentionKind: item.attention?.kind ?? null,
         attentionMessage: item.attention?.message ?? null,
         attentionAt: item.attention?.at ?? null,
+        attentionResumeStatus: item.attention?.resumeStatus ?? null,
         reviewerEditPause: item.attention?.reviewerEditPause
           ? JSON.stringify(item.attention.reviewerEditPause)
           : null,
@@ -1533,7 +1540,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             review_round_limit, review_invalidated_through_round, active_review_id, prompt_seq, prompt_text, prompt_message_id,
             prompt_dispatched_at, prompt_attempts, resume_note, submitted_summary, submitted_at,
             advisor_prompt_message_id, advisor_prompt_dispatched_at, advisor_prompt_attempts,
-            advisor_reason, attention_kind, attention_message, attention_at, reviewer_edit_pause_json,
+            advisor_reason, attention_kind, attention_message, attention_at, attention_resume_status, reviewer_edit_pause_json,
             release_audit_json, review_acknowledgment_json, merged_commit,
             accepted_release_id, owner_accepted_fingerprint, release_approved_at, release_thread_id, release_decision, release_summary,
             release_version, merge_priority, release_prompt_message_id, release_prompt_dispatched_at,
@@ -1554,7 +1561,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             ${values.submittedAt}, ${values.advisorPromptMessageId},
             ${values.advisorPromptDispatchedAt}, ${values.advisorPromptAttempts},
             ${values.advisorReason}, ${values.attentionKind}, ${values.attentionMessage},
-            ${values.attentionAt}, ${values.reviewerEditPause}, ${values.releaseAudit}, ${values.reviewAcknowledgment},
+            ${values.attentionAt}, ${values.attentionResumeStatus}, ${values.reviewerEditPause}, ${values.releaseAudit}, ${values.reviewAcknowledgment},
             ${values.mergedCommit}, ${values.acceptedReleaseId}, ${values.ownerAcceptedFingerprint}, ${values.releaseApprovedAt},
             ${values.releaseThreadId}, ${values.releaseDecision}, ${values.releaseSummary},
             ${values.releaseVersion}, ${values.mergePriority}, ${values.releasePromptMessageId},
@@ -1602,6 +1609,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             attention_kind = ${values.attentionKind},
             attention_message = ${values.attentionMessage},
             attention_at = ${values.attentionAt},
+            attention_resume_status = ${values.attentionResumeStatus},
             reviewer_edit_pause_json = ${values.reviewerEditPause},
             release_audit_json = ${values.releaseAudit},
             review_acknowledgment_json = ${values.reviewAcknowledgment},
