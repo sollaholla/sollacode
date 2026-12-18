@@ -114,6 +114,7 @@ import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import { ActivityFullOutputCompressionLive } from "./orchestration/Layers/ActivityFullOutputCompression.ts";
 import { ActivityPayloadCompactionLive } from "./orchestration/Layers/ActivityPayloadCompaction.ts";
+import { EventStoreRetentionCompactionLive } from "./orchestration/Layers/EventStoreRetentionCompaction.ts";
 import { OrchestrationReactorLive } from "./orchestration/Layers/OrchestrationReactor.ts";
 import { RuntimeReceiptBusLive } from "./orchestration/Layers/RuntimeReceiptBus.ts";
 import { ThreadWorkSchedulerLive } from "./orchestration/Layers/ThreadWorkScheduler.ts";
@@ -803,6 +804,7 @@ export const makeServerLayer = Layer.unwrap(
       }),
       ActivityPayloadCompactionLive,
       ActivityFullOutputCompressionLive,
+      EventStoreRetentionCompactionLive,
     );
 
     return serverApplicationLayer.pipe(

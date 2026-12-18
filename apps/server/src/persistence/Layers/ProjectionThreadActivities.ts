@@ -10,6 +10,7 @@ import { toPersistenceDecodeError, toPersistenceSqlError } from "../Errors.ts";
 
 import {
   DeleteProjectionThreadActivitiesInput,
+  DeleteSupersededEphemeralTelemetryInput,
   DeleteSupersededToolUpdatesInput,
   ListProjectionThreadActivitiesInput,
   ProjectionThreadActivity,
@@ -177,11 +178,34 @@ const makeProjectionThreadActivityRepository = Effect.gen(function* () {
         ),
       );
 
+  const deleteSupersededEphemeralTelemetryRows = SqlSchema.void({
+    Request: DeleteSupersededEphemeralTelemetryInput,
+    execute: ({ threadId, kind, keepActivityId }) =>
+      sql`
+        DELETE FROM projection_thread_activities
+        WHERE thread_id = ${threadId}
+          AND kind = ${kind}
+          AND activity_id != ${keepActivityId}
+      `,
+  });
+
+  const deleteSupersededEphemeralTelemetry: ProjectionThreadActivityRepositoryShape["deleteSupersededEphemeralTelemetry"] =
+    (input) =>
+      deleteSupersededEphemeralTelemetryRows(input).pipe(
+        Effect.mapError(
+          toPersistenceSqlOrDecodeError(
+            "ProjectionThreadActivityRepository.deleteSupersededEphemeralTelemetry:query",
+            "ProjectionThreadActivityRepository.deleteSupersededEphemeralTelemetry:encodeRequest",
+          ),
+        ),
+      );
+
   return {
     upsert,
     listByThreadId,
     deleteByThreadId,
     deleteSupersededToolUpdates,
+    deleteSupersededEphemeralTelemetry,
   } satisfies ProjectionThreadActivityRepositoryShape;
 });
 
