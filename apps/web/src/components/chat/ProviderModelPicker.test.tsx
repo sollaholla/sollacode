@@ -45,6 +45,7 @@ describe("ProviderModelPicker", () => {
               ? {
                   title: "Claude",
                   driver: provider.driver,
+                  available: true,
                   model: "Opus 5",
                   account: "Studio",
                   alternatives: [],

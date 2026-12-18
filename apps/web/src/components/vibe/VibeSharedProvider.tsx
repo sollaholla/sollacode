@@ -37,13 +37,24 @@ export function VibeSharedProvider({
   const options = route
     ? [route, ...route.alternatives]
     : sharedProviderChoices(settings, providers);
+  const noEligibleChoice =
+    options.length === 0 ||
+    (route !== undefined && !route.available && route.alternatives.length === 0);
+  const isDisabled = Boolean(disabled || noEligibleChoice);
   const placeholder = off ? "Off" : options.length ? "Choose provider" : "No providers available";
   return (
     <div
       className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1"
       data-slot="vibe-shared-provider"
     >
-      <label className="relative flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-border/80 bg-background/80 px-2 text-xs font-medium focus-within:ring-2 focus-within:ring-ring hover:bg-accent">
+      <label
+        data-disabled={isDisabled ? "" : undefined}
+        className={`relative flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-border/80 bg-background/80 px-2 text-xs font-medium focus-within:ring-2 focus-within:ring-ring ${
+          isDisabled
+            ? "cursor-default text-muted-foreground opacity-60"
+            : "cursor-pointer hover:bg-accent"
+        }`}
+      >
         {!off && route && (
           <ProviderInstanceIcon
             driverKind={route.driver}
@@ -57,7 +68,7 @@ export function VibeSharedProvider({
           aria-label={label + " provider"}
           className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default"
           value={!off && route ? route.driver : ""}
-          disabled={disabled || options.length === 0}
+          disabled={isDisabled}
           onChange={(event) => {
             const choice = options.find((option) => option.driver === event.currentTarget.value);
             if (choice) onSelect(choice.selection);

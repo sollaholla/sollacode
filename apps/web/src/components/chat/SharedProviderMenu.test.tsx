@@ -51,6 +51,7 @@ it("opens details for the shared account and offers only provider switches", asy
               turnState,
               title: "Codex",
               driver: codex.driver,
+              available: true,
               account: "Account 2",
               model: "Example model",
               selection: {

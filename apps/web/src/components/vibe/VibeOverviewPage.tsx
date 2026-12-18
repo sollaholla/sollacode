@@ -360,8 +360,11 @@ function VibeProjectCard({
           <span>/ {maxAgents} agents</span>
         </span>
         {scheduled > 0 && (
-          <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground">
-            <ClockIcon className="size-3" aria-hidden />
+          <span
+            data-slot="vibe-overview-scheduled-chip"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground"
+          >
+            <ClockIcon className="size-3 shrink-0" aria-hidden />
             {scheduled} scheduled
           </span>
         )}
@@ -380,7 +383,7 @@ function VibeProjectCard({
       )}
 
       <div className="grid grid-cols-4 gap-1.5 wrap-anywhere text-center text-[11px]">
-        <div className="rounded-lg bg-muted/45 px-1.5 py-1.5">
+        <div data-slot="vibe-overview-queue-tile" className="rounded-lg bg-muted/45 px-1.5 py-1.5">
           <div className="tabular-nums font-semibold text-foreground">{ready}</div>
           <div className="text-[10px] text-muted-foreground">Queue</div>
         </div>
