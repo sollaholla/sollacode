@@ -1,7 +1,11 @@
 import {
   EnvironmentId,
+  IsoDateTime,
+  ProviderDriverKind,
   ProviderInstanceId,
+  TrimmedNonEmptyString,
   type ProviderAccountSwitchState,
+  type ProviderNewModelsAlert,
   type ServerConfig,
   type ServerConfigStreamEvent,
   type ServerLifecycleWelcomePayload,
@@ -262,6 +266,52 @@ describe("server state projection", () => {
     const result = Option.getOrThrow(projected);
     expect(result.config.availableEditors).toEqual(["vscode"]);
     expect(result.latestEvent.type).toBe("editorsUpdated");
+  });
+
+  it("accumulates deduplicated providerNewModels alerts and preserves them across subsequent config events", () => {
+    const makeAlert = (id: string, driver: string, slug: string): ProviderNewModelsAlert => ({
+      id: TrimmedNonEmptyString.make(id),
+      providerDriver: ProviderDriverKind.make(driver),
+      providerName: TrimmedNonEmptyString.make(driver),
+      models: [
+        {
+          slug: TrimmedNonEmptyString.make(slug),
+          name: TrimmedNonEmptyString.make(slug.toUpperCase()),
+        },
+      ],
+      detectedAt: IsoDateTime.make("2026-12-18T12:00:00.000Z"),
+    });
+
+    const first = makeAlert("codex:gpt-5.4", "codex", "gpt-5.4");
+    const second = makeAlert("claude:opus-4.7", "claudeAgent", "claude-opus-4-7");
+
+    let state = applyServerConfigProjection(Option.none(), snapshotEvent(CONFIG));
+    state = applyServerConfigProjection(state, {
+      version: 1,
+      type: "providerNewModels",
+      payload: { alert: first },
+    });
+    state = applyServerConfigProjection(state, {
+      version: 1,
+      type: "providerNewModels",
+      payload: { alert: second },
+    });
+    // Replaying an already-captured alert ID is deduplicated.
+    state = applyServerConfigProjection(state, {
+      version: 1,
+      type: "providerNewModels",
+      payload: { alert: first },
+    });
+    // Subsequent unrelated stream events overwrite latestEvent without dropping accumulated alerts.
+    state = applyServerConfigProjection(state, {
+      version: 1,
+      type: "editorsUpdated",
+      payload: { availableEditors: ["vscode"] },
+    });
+
+    const projected = Option.getOrThrow(state);
+    expect(projected.latestEvent.type).toBe("editorsUpdated");
+    expect(projected.providerNewModelAlerts).toEqual([first, second]);
   });
 
   it("retains welcome when a ready event follows in the same stream chunk", () => {

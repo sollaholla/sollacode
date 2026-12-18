@@ -9,6 +9,7 @@
  */
 
 import * as Migrator from "effect/unstable/sql/Migrator";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as Layer from "effect/Layer";
 import * as Effect from "effect/Effect";
 
@@ -354,6 +355,33 @@ const run = Migrator.make({});
 export interface RunMigrationsOptions {
   readonly toMigrationInclusive?: number | undefined;
 }
+
+/**
+ * Returns `true` when at least one migration in the requested range has not
+ * yet been recorded in `effect_sql_migrations`.
+ */
+export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* ({
+  toMigrationInclusive,
+}: RunMigrationsOptions = {}) {
+  const expectedIds = migrationEntries
+    .filter(([id]) => toMigrationInclusive === undefined || id <= toMigrationInclusive)
+    .map(([id]) => id);
+  if (expectedIds.length === 0) return false;
+
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql<{ readonly name: string }>`
+    SELECT name
+    FROM sqlite_master
+    WHERE type = 'table' AND name = 'effect_sql_migrations'
+  `;
+  if (tables.length === 0) return true;
+
+  const appliedRows = yield* sql<{ readonly migration_id: number }>`
+    SELECT migration_id FROM effect_sql_migrations
+  `;
+  const applied = new Set(appliedRows.map((row) => Number(row.migration_id)));
+  return expectedIds.some((id) => !applied.has(id));
+});
 
 /**
  * Run all pending migrations.

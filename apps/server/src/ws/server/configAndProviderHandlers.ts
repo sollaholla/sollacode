@@ -24,6 +24,7 @@ import * as Keybindings from "../../keybindings.ts";
 import { listAllCatalogMcpTools } from "../../mcp/McpToolCatalog.ts";
 import * as ExternalLauncher from "../../process/externalLauncher.ts";
 import { CodexResetFeedWatcher } from "../../provider/CodexResetFeedWatcher.ts";
+import { ProviderNewModelWatcher } from "../../provider/ProviderNewModelWatcher.ts";
 import * as ProviderRegistry from "../../provider/Services/ProviderRegistry.ts";
 import type * as ProviderAccountSwitch from "../../provider/providerAccountSwitch.ts";
 import * as ProviderMaintenanceRunner from "../../provider/providerMaintenanceRunner.ts";
@@ -81,6 +82,7 @@ export const makeConfigAndProviderServerHandlers = (
     const followUpSuggestions = yield* FollowUpSuggestions;
     const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
     const codexResetFeedWatcher = yield* Effect.serviceOption(CodexResetFeedWatcher);
+    const providerNewModelWatcher = yield* Effect.serviceOption(ProviderNewModelWatcher);
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const config = yield* ServerConfig.ServerConfig;
@@ -470,11 +472,24 @@ export const makeConfigAndProviderServerHandlers = (
                 )
               : Stream.empty;
 
+            const providerNewModelsUpdates = Option.isSome(providerNewModelWatcher)
+              ? (yield* providerNewModelWatcher.value.subscribeAlerts).pipe(
+                  Stream.map((alert) => ({
+                    version: 1 as const,
+                    type: "providerNewModels" as const,
+                    payload: { alert },
+                  })),
+                )
+              : Stream.empty;
+
             const liveUpdates = Stream.merge(
-              codexResetTweetUpdates,
+              providerNewModelsUpdates,
               Stream.merge(
-                editorUpdates,
-                Stream.merge(keybindingsUpdates, Stream.merge(providerStatuses, settingsUpdates)),
+                codexResetTweetUpdates,
+                Stream.merge(
+                  editorUpdates,
+                  Stream.merge(keybindingsUpdates, Stream.merge(providerStatuses, settingsUpdates)),
+                ),
               ),
             );
 
