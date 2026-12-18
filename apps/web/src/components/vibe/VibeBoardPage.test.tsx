@@ -1692,7 +1692,7 @@ describe("VibeBoardPage", () => {
         '[data-testid="vibe-board-status-popover"]',
       )!;
       expect(statusPopover).not.toBeNull();
-      expect(statusPopover.textContent).toContain("Running");
+      expect(statusPopover.textContent).toContain("Board held");
       expect(statusPopover.textContent).toContain("Deploy failed");
       expect(statusPopover.textContent).toContain("View deploy failure");
       // Status light popover does not duplicate Pause/Resume controls from the three-dots menu.
@@ -7514,7 +7514,7 @@ describe("VibeBoardPage", () => {
           container.querySelector('[role="dialog"][aria-label="Release & Deploy"]'),
         ).toBeNull();
 
-        // 3. Standard phone (390px) in Paused state + Deploy failed stays single-row (<= 48px) with amber status light and indicator dot.
+        // 3. Standard phone (390px) in Paused state + Deploy failed resolves to Board held and stays single-row (<= 48px) with amber status light and indicator dot.
         await page.viewport(390, 844);
         fixture.boardResult = AsyncResult.success({
           ...snapshotWithAMinus,
@@ -7530,7 +7530,7 @@ describe("VibeBoardPage", () => {
           header390
             .querySelector('[data-testid="vibe-board-status-light"]')
             ?.getAttribute("data-status-kind"),
-        ).toBe("paused");
+        ).toBe("held");
         expect(
           header390.querySelector('[data-testid="vibe-board-mobile-menu-indicator"]'),
         ).not.toBeNull();
