@@ -3,7 +3,12 @@ import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { answerRequestsWhileStarting, setStartupStage } from "./httpStartupResponder.ts";
+import {
+  answerRequestsWhileStarting,
+  clearStartupStage,
+  getStartupStage,
+  setStartupStage,
+} from "./httpStartupResponder.ts";
 
 describe("answerRequestsWhileStarting", () => {
   let server: NodeHttp.Server | undefined;
@@ -41,7 +46,19 @@ describe("answerRequestsWhileStarting", () => {
     const page = await fetch(`${origin}/`, { headers: { accept: "text/html" } });
     expect(await page.text()).toContain("compacting its database");
 
-    setStartupStage(null);
+    setStartupStage("running-migrations");
+    const migrating = await fetch(`${origin}/.well-known/t3/environment`);
+    expect(migrating.status).toBe(503);
+    expect(migrating.headers.get("x-solla-startup-stage")).toBe("running-migrations");
+    expect(await migrating.text()).toContain("updating its database");
+    expect(getStartupStage()).toBe("running-migrations");
+
+    // Clearing a different stage must not wipe the active stage.
+    clearStartupStage("compacting-database");
+    expect(getStartupStage()).toBe("running-migrations");
+    clearStartupStage("running-migrations");
+    expect(getStartupStage()).toBeNull();
+
     const after = await fetch(`${origin}/`);
     expect(after.headers.get("x-solla-startup-stage")).toBeNull();
     expect(await after.text()).toBe("Solla Code is starting.");

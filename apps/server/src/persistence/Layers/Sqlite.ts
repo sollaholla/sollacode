@@ -2,10 +2,13 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Reactivity from "effect/unstable/reactivity/Reactivity";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import type { SqlError } from "effect/unstable/sql/SqlError";
 
-import { runMigrations } from "../Migrations.ts";
+import { clearStartupStage, setStartupStage } from "../../httpStartupResponder.ts";
+import { hasPendingMigrations, runMigrations } from "../Migrations.ts";
+import { makeWorkerSqliteClient } from "../SqliteMigrationWorker.ts";
 import { ServerConfig } from "../../config.ts";
 
 type RuntimeSqliteLayerConfig = {
@@ -32,9 +35,8 @@ const makeRuntimeSqliteLayer = Effect.fn("makeRuntimeSqliteLayer")(function* (
 
 const WAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024;
 
-const setup = Layer.effectDiscard(
+const applyConnectionPragmas = (sql: SqlClient.SqlClient) =>
   Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
     // Another process (the CLI, a second server) may hold the write lock
     // briefly; wait for it rather than fail with SQLITE_BUSY.
     yield* sql`PRAGMA busy_timeout = 5000;`;
@@ -55,9 +57,50 @@ const setup = Layer.effectDiscard(
     // PASSIVE checkpoints never shrink the -wal file, so without a limit it
     // keeps its largest size until the last connection closes.
     yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
+  });
+
+const pragmaSetup = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* applyConnectionPragmas(sql);
+  }),
+);
+
+const setup = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* applyConnectionPragmas(sql);
     yield* runMigrations();
   }),
 );
+
+/**
+ * Runs pending schema migrations on a worker thread before the main-thread
+ * `node:sqlite` client opens the file. Because `node:sqlite` is synchronous,
+ * slow migrations (such as building full-table expression indexes on a
+ * multi-gigabyte `state.sqlite`) would otherwise freeze the Node event loop
+ * and prevent the startup HTTP responder from answering `503`.
+ */
+const runFileMigrationsInWorker = Effect.fn("runFileMigrationsInWorker")(function* (
+  config: RuntimeSqliteLayerConfig,
+) {
+  yield* Effect.scoped(
+    Effect.gen(function* () {
+      const workerSql = yield* makeWorkerSqliteClient(config);
+      yield* applyConnectionPragmas(workerSql);
+      const pending = yield* hasPendingMigrations().pipe(
+        Effect.provideService(SqlClient.SqlClient, workerSql),
+      );
+      if (!pending) return;
+
+      setStartupStage("running-migrations");
+      yield* runMigrations().pipe(
+        Effect.provideService(SqlClient.SqlClient, workerSql),
+        Effect.ensuring(Effect.sync(() => clearStartupStage("running-migrations"))),
+      );
+    }),
+  ).pipe(Effect.provide(Reactivity.layer));
+});
 
 export const makeSqlitePersistenceLive = Effect.fn("makeSqlitePersistenceLive")(function* (
   dbPath: string,
@@ -66,15 +109,22 @@ export const makeSqlitePersistenceLive = Effect.fn("makeSqlitePersistenceLive")(
   const path = yield* Path.Path;
   yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
 
+  const config: RuntimeSqliteLayerConfig = {
+    filename: dbPath,
+    spanAttributes: {
+      "db.name": path.basename(dbPath),
+      "service.name": "t3-server",
+    },
+  };
+
+  const useWorkerMigrations = process.versions.bun === undefined && dbPath !== ":memory:";
+  if (useWorkerMigrations) {
+    yield* runFileMigrationsInWorker(config);
+  }
+
   return Layer.provideMerge(
-    setup,
-    makeRuntimeSqliteLayer({
-      filename: dbPath,
-      spanAttributes: {
-        "db.name": path.basename(dbPath),
-        "service.name": "t3-server",
-      },
-    }),
+    useWorkerMigrations ? pragmaSetup : setup,
+    makeRuntimeSqliteLayer(config),
   );
 }, Layer.unwrap);
 

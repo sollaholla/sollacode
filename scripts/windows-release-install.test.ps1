@@ -219,23 +219,68 @@ Assert-Throws { Invoke-SilentInstaller -Path 'C:\stage\setup.exe' -TimeoutSecond
 
 # --- Readiness names the first unmet condition ---
 $script:readyRoots = @([pscustomobject]@{ ProcessId = 500; ParentProcessId = 1; SessionId = 1; CommandLine = '"C:\Example\Solla Code.exe" --auto-resume' })
-$script:httpStatus = 200
+$script:httpProbe = [pscustomobject]@{ StatusCode = 200; StartupStage = $null; Error = $null }
 function Get-AppRoots { $script:readyRoots }
 function Get-Process($Name) { [pscustomobject]@{ SessionId = 1 } }
 function Get-NetTCPConnection { [pscustomobject]@{ OwningProcess = 501 } }
-function Get-LocalHttpStatus { $script:httpStatus }
+function Get-LocalHttpProbe { $script:httpProbe }
 function Get-CimInstance($ClassName, $Filter) {
   if ($Filter -eq 'ProcessId = 501') { return [pscustomobject]@{ ProcessId = 501; ParentProcessId = 500; ExecutablePath = $appExecutable } }
   [pscustomobject]@{ ProcessId = 1; Name = 'svchost.exe' }
 }
 $state = Get-ReadyState
 if (-not $state.Ready -or $null -ne $state.NotReady) { throw "Expected ready, got [$($state.NotReady)]" }
-$script:httpStatus = 0
+$script:httpProbe = [pscustomobject]@{ StatusCode = 0; StartupStage = $null; Error = 'The operation was canceled.' }
 $state = Get-ReadyState
-if ($state.Ready -or $state.NotReady -ne 'HTTP 0') { throw "Expected 'HTTP 0', got [$($state.NotReady)]" }
+if ($state.Ready -or $state.NotReady -ne 'HTTP 0 (The operation was canceled.)') { throw "Expected 'HTTP 0 (The operation was canceled.)', got [$($state.NotReady)]" }
+if ((Test-StartupMaintenanceInProgress $state)) { throw 'HTTP 0 must not count as startup maintenance' }
+$diag = Format-ReadyStateDiagnostic $state
+if ($diag -notmatch 'NotReady: HTTP 0 \(The operation was canceled\.\)' -or $diag -notmatch 'parent 500' -or $diag -notmatch 'error=The operation was canceled\.') {
+  throw "Unexpected ready-state diagnostic: [$diag]"
+}
+$script:httpProbe = [pscustomobject]@{ StatusCode = 503; StartupStage = 'running-migrations'; Error = $null }
+$state = Get-ReadyState
+if ($state.Ready -or $state.NotReady -ne 'HTTP 503 (running-migrations)') { throw "Expected 'HTTP 503 (running-migrations)', got [$($state.NotReady)]" }
+if (-not (Test-StartupMaintenanceInProgress $state)) { throw 'HTTP 503 with running-migrations should count as startup maintenance' }
+$script:httpProbe = [pscustomobject]@{ StatusCode = 503; StartupStage = $null; Error = $null }
+$state = Get-ReadyState
+if ((Test-StartupMaintenanceInProgress $state)) { throw 'Generic HTTP 503 without maintenance header must not extend deadline' }
 $script:readyRoots = @($script:readyRoots[0], $script:readyRoots[0])
 $state = Get-ReadyState
 if ($state.Ready -or $state.NotReady -ne '2 app roots') { throw "Expected '2 app roots', got [$($state.NotReady)]" }
+
+# Wait-AppReady keeps the 120s deadline for unresponsive HTTP 0, extends up to
+# 600s while verified startup maintenance (compacting-database / running-migrations)
+# is active, and stops after the post-maintenance grace window if it stalls.
+$script:readyRoots = @([pscustomobject]@{ ProcessId = 500; ParentProcessId = 1; SessionId = 1; CommandLine = '"C:\Example\Solla Code.exe" --auto-resume' })
+$script:elapsed = 0
+function Get-LocalHttpProbe { [pscustomobject]@{ StatusCode = 0; StartupStage = $null; Error = 'timeout' } }
+$stalled = Wait-AppReady -BaseTimeoutSeconds 120 -MaintenanceMaxSeconds 600 -PostMaintenanceGraceSeconds 60
+if ($stalled.Ready -or $script:elapsed -ne 120000) { throw "Expected 120s timeout on HTTP 0, got ready=$($stalled.Ready) elapsed=$($script:elapsed)" }
+
+$script:elapsed = 0
+function Get-LocalHttpProbe {
+  if ($script:elapsed -lt 180000) {
+    return [pscustomobject]@{ StatusCode = 503; StartupStage = 'running-migrations'; Error = $null }
+  }
+  if ($script:elapsed -lt 200000) {
+    return [pscustomobject]@{ StatusCode = 503; StartupStage = $null; Error = $null }
+  }
+  [pscustomobject]@{ StatusCode = 200; StartupStage = $null; Error = $null }
+}
+$recovered = Wait-AppReady -BaseTimeoutSeconds 120 -MaintenanceMaxSeconds 600 -PostMaintenanceGraceSeconds 60
+if (-not $recovered.Ready -or $script:elapsed -ne 200000) {
+  throw "Expected recovery at 200s after running-migrations, got ready=$($recovered.Ready) elapsed=$($script:elapsed)"
+}
+
+$script:elapsed = 0
+function Get-LocalHttpProbe {
+  [pscustomobject]@{ StatusCode = 503; StartupStage = 'compacting-database'; Error = $null }
+}
+$capped = Wait-AppReady -BaseTimeoutSeconds 120 -MaintenanceMaxSeconds 600 -PostMaintenanceGraceSeconds 60
+if ($capped.Ready -or $script:elapsed -ne 600000 -or $capped.NotReady -ne 'HTTP 503 (compacting-database)') {
+  throw "Expected 600s maintenance cap, got ready=$($capped.Ready) elapsed=$($script:elapsed) notReady=$($capped.NotReady)"
+}
 
 # --- The restart-impact list is display only and never fails the install ---
 $impactDir = Join-Path ([IO.Path]::GetTempPath()) ("vibe-impact-" + [guid]::NewGuid())
