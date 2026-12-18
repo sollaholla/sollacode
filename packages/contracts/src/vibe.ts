@@ -659,6 +659,9 @@ export const VibeDeployFailureCategory = Schema.Literals([
 ]);
 export type VibeDeployFailureCategory = typeof VibeDeployFailureCategory.Type;
 
+export const VIBE_DEPLOY_RECOVERY_LINKED_RELEASES_MAX = 64;
+export const VIBE_DEPLOY_RECOVERY_SUPERSEDED_ITEMS_MAX = 32;
+
 export const VibeDeployRecovery = Schema.Struct({
   releaseId: VibeReleaseId,
   targetBranch: Schema.NullOr(Schema.String),
@@ -668,6 +671,14 @@ export const VibeDeployRecovery = Schema.Struct({
   /** A person must decide whether to retry the recovery or handle the deploy separately. */
   manual: Schema.Boolean,
   capacityHold: Schema.optionalKey(Schema.Boolean),
+  /** All failed/held release IDs attached to this single chain blocker (deduped, bounded). */
+  linkedReleaseIds: Schema.optionalKey(
+    Schema.Array(VibeReleaseId).check(Schema.isMaxLength(VIBE_DEPLOY_RECOVERY_LINKED_RELEASES_MAX)),
+  ),
+  /** Duplicate queued recovery item IDs retired and merged into this blocker. */
+  supersededRecoveryItemIds: Schema.optionalKey(
+    Schema.Array(VibeItemId).check(Schema.isMaxLength(VIBE_DEPLOY_RECOVERY_SUPERSEDED_ITEMS_MAX)),
+  ),
   /**
    * Set when the owner vetoed this recovery's board hold: the item stays visible
    * but no longer blocks other work (`mergePriority` is false) and nothing starts
