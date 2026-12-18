@@ -190,6 +190,22 @@ describe("vibeQuestionDecision", () => {
     ).toBe("no-recommendation");
   });
 
+  it("never guesses on duplicate IDs, partial cards or conflicting recommendations", () => {
+    const input = card("Use the fixture? (In brief)");
+    const q = input.questions[0]!;
+    for (const questions of [
+      [q, q],
+      [q, null],
+      [{ ...q, id: " decision " }],
+      [{ ...q, options: [...q.options, null] }],
+    ]) {
+      expect(reasonFor({ ...input, questions })).toBe("unsupported");
+    }
+    expect(reasonFor(card("Choose (In brief)", ["A (Recommended)", "B (Recommended)"]))).toBe(
+      "unsupported",
+    );
+  });
+
   it("never approves an action-approval card", () => {
     expect(
       reasonFor({

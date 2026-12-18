@@ -10,6 +10,7 @@ import {
   CircleCheckIcon,
   CircleDashedIcon,
   GitBranchIcon,
+  LayersIcon,
   MessageSquareIcon,
   PauseIcon,
   ServerIcon,
@@ -136,6 +137,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
     soleTerminalDriverKind,
     modelLabel,
     isRemote,
+    isSharedMode = false,
   } = useSidebarV2RowModel({
     thread,
     wokeAt: props.wokeAt,
@@ -166,6 +168,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
       sideChatActivity={props.sideChatActivity}
       providerEntryByInstanceId={props.providerEntryByInstanceId}
       fallbackProviders={props.fallbackProviders}
+      isSharedMode={isSharedMode}
     />
   );
 
@@ -462,9 +465,11 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
   const aheadCount = gitStatus.data?.aheadCount ?? 0;
   const behindCount = gitStatus.data?.behindCount ?? 0;
 
+  const showToolPreview = !isSharedMode;
   const hasMetaRow = prBadge !== null || diff !== null;
+  const compactSingleRow = !showToolPreview && !hasMetaRow;
   const trailingIcons = (
-    <span className="ml-auto inline-flex shrink-0 items-center gap-1">
+    <span className={cn("inline-flex shrink-0 items-center gap-1", !compactSingleRow && "ml-auto")}>
       {isRemote ? (
         <span
           aria-hidden
@@ -488,7 +493,8 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
                   setBranchTooltipOpen((open) => !open);
                 }}
                 className={cn(
-                  "pointer-events-auto relative z-10 inline-flex size-6 max-md:size-7 shrink-0 cursor-pointer items-center justify-center rounded-sm transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
+                  "pointer-events-auto relative z-10 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-sm transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
+                  compactSingleRow ? "size-5" : "size-6 max-md:size-7",
                   branchMismatch ? "text-warning" : "text-sidebar-muted-foreground",
                 )}
               />
@@ -577,6 +583,16 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
             displayName={soleTerminalSession?.state.summary?.label ?? null}
           />
         </span>
+      ) : isSharedMode ? (
+        <span
+          data-testid="sidebar-v2-shared-mode-icon"
+          role="img"
+          aria-label="Shared Mode"
+          title="Shared Mode"
+          className="pointer-events-none inline-flex shrink-0 items-center text-sidebar-muted-foreground/75"
+        >
+          <LayersIcon aria-hidden className="size-3.5" />
+        </span>
       ) : driverKind ? (
         <span
           aria-hidden
@@ -595,7 +611,12 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
   return (
     <li
       data-thread-item
-      className="relative list-none overflow-hidden py-0.5 [content-visibility:auto] [contain-intrinsic-size:auto_64px]"
+      className={cn(
+        "relative list-none overflow-hidden py-0.5 [content-visibility:auto]",
+        compactSingleRow
+          ? "[contain-intrinsic-size:auto_44px]"
+          : "[contain-intrinsic-size:auto_64px]",
+      )}
     >
       {swipeAffordanceCard}
       <Tooltip open={rowTooltipOpen && !branchTooltipOpen} onOpenChange={setRowTooltipOpen}>
@@ -629,7 +650,13 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
           <div
             className={cn(
               "pointer-events-none relative z-10 px-2.5 py-2",
-              hasMetaRow ? "h-[4.875rem]" : "h-[3.75rem]",
+              showToolPreview
+                ? hasMetaRow
+                  ? "h-[4.875rem]"
+                  : "h-[3.75rem]"
+                : hasMetaRow
+                  ? "h-[3.75rem]"
+                  : "h-10",
             )}
           >
             <div className="flex h-6 min-w-0 items-center gap-1.5">
@@ -645,6 +672,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
               <ThreadProvenanceIndicators thread={thread} />
               <ThreadServersIndicator environmentId={thread.environmentId} threadId={thread.id} />
               {title}
+              {compactSingleRow ? trailingIcons : null}
               {/* The visible state owns this slot's width: status at rest,
                   actions on hover/focus or while the popover is open. Keeping
                   the hidden state out of flow lets the thread title reclaim
@@ -708,7 +736,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
                     <span
                       className={cn(
                         "pointer-events-none absolute inset-y-0 right-0 z-10 flex items-stretch gap-1 opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:static focus-within:opacity-100 group-hover/v2-row:pointer-events-auto group-hover/v2-row:static group-hover/v2-row:opacity-100",
-                        showBranchIndicator && "max-md:mr-16",
+                        showBranchIndicator && !compactSingleRow && "max-md:mr-16",
                         snoozeMenuOpen && "pointer-events-auto static opacity-100",
                       )}
                     >
@@ -735,38 +763,40 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
                 </span>
               </span>
             </div>
-            <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
-              {(() => {
-                const latestToolText =
-                  thread.latestToolSummary?.trim() ||
-                  props.sideChatActivity?.recentRequests[0]?.latestToolSummary?.trim() ||
-                  null;
-                if (latestToolText) {
+            {showToolPreview ? (
+              <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+                {(() => {
+                  const latestToolText =
+                    thread.latestToolSummary?.trim() ||
+                    props.sideChatActivity?.recentRequests[0]?.latestToolSummary?.trim() ||
+                    null;
+                  if (latestToolText) {
+                    return (
+                      <span
+                        data-testid="sidebar-v2-row-latest-tool"
+                        className={cn(
+                          "min-w-0 flex-1 truncate text-xs font-normal",
+                          isUnread || isWoke || status === "failed" || status === "paused"
+                            ? "text-foreground"
+                            : "text-muted-foreground",
+                        )}
+                      >
+                        {latestToolText}
+                      </span>
+                    );
+                  }
                   return (
                     <span
                       data-testid="sidebar-v2-row-latest-tool"
-                      className={cn(
-                        "min-w-0 flex-1 truncate text-xs font-normal",
-                        isUnread || isWoke || status === "failed" || status === "paused"
-                          ? "text-foreground"
-                          : "text-muted-foreground",
-                      )}
+                      className="min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground"
                     >
-                      {latestToolText}
+                      {status === "working" ? "Thinking…" : "No tool calls yet"}
                     </span>
                   );
-                }
-                return (
-                  <span
-                    data-testid="sidebar-v2-row-latest-tool"
-                    className="min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground"
-                  >
-                    {status === "working" ? "Thinking…" : "No tool calls yet"}
-                  </span>
-                );
-              })()}
-              {hasMetaRow ? null : trailingIcons}
-            </div>
+                })()}
+                {hasMetaRow ? null : trailingIcons}
+              </div>
+            ) : null}
             {hasMetaRow ? (
               <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                 {prBadge}

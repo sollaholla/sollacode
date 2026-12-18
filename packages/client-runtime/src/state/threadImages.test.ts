@@ -77,4 +77,40 @@ describe("thread images", () => {
       "shot.png",
     ]);
   });
+
+  it("deduplicates by canonical attachmentId across message and work-log paths without collapsing distinct same-named images", () => {
+    const [displayed1, displayed2] = collectWorkLogImages([
+      {
+        id: "wl-1",
+        displayedImageAttachmentId: "att-1",
+        displayedImageName: "screenshot.png",
+      },
+      {
+        id: "wl-2",
+        displayedImageAttachmentId: "att-2",
+        displayedImageName: "screenshot.png",
+      },
+    ]);
+    const [previewDup] = collectWorkLogImages([
+      {
+        id: "wl-3",
+        snapshotAttachmentId: "att-1",
+      },
+    ]);
+    const inlineMessageImage = {
+      id: "message-attachment:att-1",
+      name: "screenshot.png",
+      source: { kind: "src" as const, src: "https://host/api/attachments/att-1" },
+    };
+    const collected = collectThreadImages([
+      inlineMessageImage,
+      workLogThreadImage(displayed1!, threadId),
+      workLogThreadImage(previewDup!, threadId),
+      workLogThreadImage(displayed2!, threadId),
+    ]);
+    expect(collected.map((img) => ({ id: img.id, name: img.name }))).toEqual([
+      { id: "message-attachment:att-1", name: "screenshot.png" },
+      { id: "attachment:att-2", name: "screenshot.png" },
+    ]);
+  });
 });

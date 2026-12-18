@@ -1,7 +1,11 @@
+import { useCallback } from "react";
+
 import { PullRequestThreadDialog } from "../../PullRequestThreadDialog";
 import { ChatOverviewCollapsedToggle, ChatOverviewPanel } from "../../chat/ChatOverviewPanel";
+import type { ExpandedImagePreview } from "../../chat/ExpandedImagePreview";
 import { ProviderAccountActionDialog } from "../../chat/ProviderAccountActionDialog";
 import { SwitchUsageLockedThreadsDialog } from "../../chat/SwitchUsageLockedThreadsDialog";
+import { timelineImagePreview } from "../../chat/timelineImageGallery";
 import { ThreadPreviewMiniPlayer } from "../../preview/ThreadPreviewMiniPlayer";
 import { EMPTY_OVERVIEW_SIDE_CHATS, EMPTY_OVERVIEW_TERMINALS } from "../chatViewTypes";
 import type { ChatViewActions } from "../useChatViewActions";
@@ -65,6 +69,10 @@ export function ChatViewPaneOverlays({
     visibleProviderStatus,
     activeThreadWorktreePath,
     isGitRepo,
+    timelineEntries,
+    timelineImages,
+    unavailableImageIds,
+    onMarkImageUnavailable,
   } = timelineState;
   const {
     addDiffSurface,
@@ -94,7 +102,27 @@ export function ChatViewPaneOverlays({
     resumeUsageLockedChoices,
     applySimilarConfigChoices,
     renderUsageClaudeAccounts,
+    onExpandTimelineImage,
   } = actions;
+
+  const openOverviewImage = useCallback(
+    (imageId: string, fallback: ExpandedImagePreview) => {
+      if (!activeThreadRef) {
+        onExpandTimelineImage(fallback);
+        return;
+      }
+      onExpandTimelineImage(
+        timelineImagePreview(
+          timelineEntries,
+          { environmentId: activeThreadRef.environmentId, threadId: activeThreadRef.threadId },
+          imageId,
+          fallback,
+          unavailableImageIds,
+        ),
+      );
+    },
+    [activeThreadRef, onExpandTimelineImage, timelineEntries, unavailableImageIds],
+  );
 
   return (
     <>
@@ -141,6 +169,9 @@ export function ChatViewPaneOverlays({
             hasProposedPlan={panelProposedPlan !== null}
             planSidebarLabel={planSidebarLabel}
             runningBackgroundTasks={runningBackgroundTasks}
+            images={timelineImages}
+            onOpenImage={openOverviewImage}
+            onImageUnavailable={onMarkImageUnavailable}
             terminals={embeddedSideChat ? EMPTY_OVERVIEW_TERMINALS : overviewTerminals}
             browserTabs={overviewBrowserTabs}
             browserControllerByTabId={previewControllerByTabId}

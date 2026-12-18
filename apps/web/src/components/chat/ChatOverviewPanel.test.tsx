@@ -10,6 +10,7 @@ import {
   type ScopedThreadRef,
   type VcsStatusResult,
 } from "@t3tools/contracts";
+import { messageImageId, type ThreadImage } from "@t3tools/client-runtime/state/thread-images";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { ThreadShell } from "../../types";
@@ -383,5 +384,114 @@ describe("ChatOverviewPanel", () => {
       expect(attrs).toContain("min-h-6");
       expect(attrs).toContain("focus-visible:ring-2");
     }
+  });
+
+  it("renders the Images sidebar section for display_image and preview thumbnails even when other sections are empty", () => {
+    const images: ThreadImage[] = [
+      {
+        id: messageImageId("att-display-1"),
+        name: "screenshot.png",
+        source: { kind: "src", src: "https://host/api/attachments/att-display-1" },
+      },
+      {
+        id: messageImageId("att-display-2"),
+        name: "screenshot.png",
+        source: { kind: "src", src: "https://host/api/attachments/att-display-2" },
+      },
+    ];
+    const markup = renderToStaticMarkup(
+      <ChatOverviewPanel
+        threadRef={THREAD_REF}
+        isServerThread={false}
+        resolvedTheme="dark"
+        panelWidth={260}
+        gitStatus={null}
+        isGitRepo={false}
+        isWorktree={false}
+        sideChats={[]}
+        sideChatAvailable={false}
+        artifactsOverride={[]}
+        discoveredPortsOverride={[]}
+        taskList={null}
+        hasProposedPlan={false}
+        planSidebarLabel="Tasks"
+        runningBackgroundTasks={[]}
+        images={images}
+        terminals={[]}
+        browserTabs={[]}
+        filesAvailable={false}
+        diffAvailable={false}
+        remoteEnvironmentLabel={null}
+        messageCount={0}
+        checkpointCount={0}
+        onCollapse={vi.fn()}
+        onOpenDiff={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenFiles={vi.fn()}
+        onOpenSideChat={vi.fn()}
+        onAddSideChat={vi.fn()}
+        onOpenPlan={vi.fn()}
+        onOpenArtifact={vi.fn()}
+        onOpenTerminal={vi.fn()}
+        onOpenPort={vi.fn()}
+        onOpenBrowserTab={vi.fn()}
+      />,
+    );
+
+    expect(markup).toContain('aria-label="Images"');
+    expect(markup).toContain('data-chat-overview-images="true"');
+    expect(markup).toContain('data-chat-overview-image="message-attachment:att-display-1"');
+    expect(markup).toContain('data-chat-overview-image="message-attachment:att-display-2"');
+    expect(markup).toContain("thumbnail=1");
+    expect(markup).toContain(">2<");
+  });
+
+  it("applies a bounded scrollable grid when a chat has more than 9 images", () => {
+    const manyImages: ThreadImage[] = Array.from({ length: 12 }, (_, index) => ({
+      id: messageImageId(`att-${index + 1}`),
+      name: `capture-${index + 1}.png`,
+      source: { kind: "src", src: `https://host/api/attachments/att-${index + 1}` },
+    }));
+    const markup = renderToStaticMarkup(
+      <ChatOverviewPanel
+        threadRef={THREAD_REF}
+        isServerThread={false}
+        resolvedTheme="light"
+        panelWidth={260}
+        gitStatus={null}
+        isGitRepo={false}
+        isWorktree={false}
+        sideChats={[]}
+        sideChatAvailable={false}
+        artifactsOverride={[]}
+        discoveredPortsOverride={[]}
+        taskList={null}
+        hasProposedPlan={false}
+        planSidebarLabel="Tasks"
+        runningBackgroundTasks={[]}
+        images={manyImages}
+        terminals={[]}
+        browserTabs={[]}
+        filesAvailable={false}
+        diffAvailable={false}
+        remoteEnvironmentLabel={null}
+        messageCount={0}
+        checkpointCount={0}
+        onCollapse={vi.fn()}
+        onOpenDiff={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenFiles={vi.fn()}
+        onOpenSideChat={vi.fn()}
+        onAddSideChat={vi.fn()}
+        onOpenPlan={vi.fn()}
+        onOpenArtifact={vi.fn()}
+        onOpenTerminal={vi.fn()}
+        onOpenPort={vi.fn()}
+        onOpenBrowserTab={vi.fn()}
+      />,
+    );
+
+    expect(markup).toContain("max-h-56 overflow-y-auto overscroll-contain");
+    expect(markup).toContain(">12<");
   });
 });

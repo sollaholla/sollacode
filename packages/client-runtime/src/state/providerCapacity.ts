@@ -191,16 +191,17 @@ export function sharedProviderDisplay(
   const accounts = providers.filter(
     (entry) => entry.driver === driver && assignableProvider(entry),
   );
+  const available = Boolean(target && accounts.includes(target));
   const alternatives = sharedProviderChoices(settings, providers, driver);
   return {
     driver,
     title: formatAssignmentProviderName(driver),
     ...(turnState ? { turnState } : {}),
     selection,
-    account:
-      target && accounts.includes(target)
-        ? redactSensitiveTextInline(formatAssignmentAccountName(target, accounts))
-        : "Unavailable",
+    available,
+    account: available
+      ? redactSensitiveTextInline(formatAssignmentAccountName(target!, accounts))
+      : "Unavailable",
     model: redactSensitiveTextInline(
       target?.models.find((m) => m.slug === selection.model)?.name ?? selection.model,
     ),

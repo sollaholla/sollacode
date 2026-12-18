@@ -113,6 +113,8 @@ export function ChatViewTimelinePane({
     showsBackgroundWork,
     timelineWorkStartedAt,
     timelineEntries,
+    unavailableImageIds,
+    onMarkImageUnavailable,
     resumableRuntimeErrorActivityId,
     pendingMessageIds,
     deliveredMessageIds,
@@ -418,6 +420,8 @@ export function ChatViewTimelinePane({
           onDeleteMessage={onDeleteMessage}
           isRevertingCheckpoint={isRevertingCheckpoint}
           onImageExpand={onExpandTimelineImage}
+          unavailableImageIds={unavailableImageIds}
+          onMarkImageUnavailable={onMarkImageUnavailable}
           markdownCwd={gitCwd ?? undefined}
           resolvedTheme={resolvedTheme}
           diffThemeName={diffThemeName}

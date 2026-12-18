@@ -425,6 +425,34 @@ it.effect("refuses a call without the collaboration capability", () =>
   }),
 );
 
+it.effect("routes two reviews from a custom agent to distinct existing chats only", () =>
+  Effect.gen(function* () {
+    const { commands, layer } = makeHarness({
+      threads: [agentThreadShell, threadShell(), notesThreadShell],
+    });
+    const targets = [medicalThreadId, notesThreadId];
+    const denied = yield* Effect.flip(
+      consult(ask(medicalThreadId), layer, { capabilities: new Set(["terminals"]) }),
+    );
+    assert.strictEqual(denied._tag, "WorkspaceConsultUnavailableError");
+    assert.isEmpty(commands);
+    yield* Effect.forEach(
+      targets,
+      (threadId, i) => consultAsk({ ...ask(threadId), question: `Review sample ${i}` }, layer),
+      { concurrency: 2 },
+    );
+    const turns = commands.filter((cmd) => cmd.type === "thread.turn.start");
+    assert.lengthOf(turns, 2);
+    assert.isFalse(commands.some((cmd) => cmd.type === "thread.create"));
+    for (const [i, target] of targets.entries()) {
+      const turn = turns.find((cmd) => cmd.threadId === target);
+      assert.strictEqual(turn?.message.senderThreadId, agentThreadId);
+      assert.include(turn!.message.text, `Review sample ${i}`);
+      assert.notInclude(turn!.message.text, `Review sample ${1 - i}`);
+    }
+  }),
+);
+
 it.effect("lets any chat with the collaboration capability ask, not only agents", () =>
   Effect.gen(function* () {
     const { commands, layer } = makeHarness({
