@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
 
 import {
   CommandId,
@@ -17461,9 +17462,11 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
 describe("scheduler stall", () => {
   /** Lets a board stream take a published change, pass its coalescing window and emit. */
   const flushPushes = Effect.gen(function* () {
-    for (let i = 0; i < 10; i++) yield* Effect.yieldNow;
-    yield* TestClock.adjust(Duration.seconds(1));
-    for (let i = 0; i < 10; i++) yield* Effect.yieldNow;
+    for (let i = 0; i < 20; i++) yield* Effect.yieldNow;
+    yield* Effect.promise(() => NodeTimersPromises.setImmediate());
+    yield* TestClock.adjust(Duration.millis(250));
+    for (let i = 0; i < 20; i++) yield* Effect.yieldNow;
+    yield* Effect.promise(() => NodeTimersPromises.setImmediate());
   });
 
   /** Stalls the item's next builder-chat read until `release` completes. */
@@ -17543,7 +17546,10 @@ describe("scheduler stall", () => {
 
       yield* TestClock.adjust(Duration.millis(60_000 + VIBE_SCHEDULER_STALL_CHECK_MS));
       yield* scheduler.checkStall;
-      yield* flushPushes;
+      for (let attempt = 0; attempt < 100 && pushes.length === beforeBound; attempt++) {
+        if (attempt > 0) yield* Effect.promise(() => NodeTimersPromises.setTimeout(10));
+        yield* flushPushes;
+      }
       yield* scheduler.checkStall;
       yield* flushPushes;
       assert.deepStrictEqual(pushes.slice(beforeBound), [true]);
@@ -17553,7 +17559,10 @@ describe("scheduler stall", () => {
       yield* flushPushes;
       const afterPass = pushes.length;
       yield* scheduler.checkStall;
-      yield* flushPushes;
+      for (let attempt = 0; attempt < 100 && pushes.length === afterPass; attempt++) {
+        if (attempt > 0) yield* Effect.promise(() => NodeTimersPromises.setTimeout(10));
+        yield* flushPushes;
+      }
       assert.deepStrictEqual(pushes.slice(afterPass), [false]);
     }).pipe(Effect.scoped, Effect.provide(makeLayer(world)));
   });
