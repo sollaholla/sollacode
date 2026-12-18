@@ -3546,6 +3546,15 @@ export const make = Effect.gen(function* () {
           }
           if (observed.state === "error") {
             const lastError = observed.shell.session?.lastError ?? null;
+            if (isLowDiskErrorText(lastError)) {
+              yield* reclaimStorageUnderPressure({ force: true });
+              yield* needsYou(
+                item,
+                "low-disk",
+                formatVibeLowDiskPauseMessage("builder", lastError),
+              );
+              return;
+            }
             if (isUsageLockedError(lastError)) {
               yield* needsYou(
                 item,
@@ -4361,6 +4370,20 @@ export const make = Effect.gen(function* () {
         });
         const blockers = reviewBlockers(item, review, runner);
         if (blockers.length) {
+          const lowDiskBlocker = blockers.find((blocker) => isLowDiskErrorText(blocker));
+          if (lowDiskBlocker) {
+            yield* reclaimStorageUnderPressure({ force: true });
+            yield* closeReviewToNeedsYou({
+              item,
+              review,
+              kind: "low-disk",
+              message: formatVibeLowDiskPauseMessage("verification", lowDiskBlocker),
+              clearActiveReview: true,
+              bumpReviewRoundLimit: true,
+              resumeStatus: "reviewing",
+            });
+            return;
+          }
           yield* invalidateVerdict(
             item,
             review,
@@ -5571,6 +5594,19 @@ export const make = Effect.gen(function* () {
           };
           if (observed.state === "error") {
             const lastError = observed.shell.session?.lastError ?? null;
+            if (isLowDiskErrorText(lastError)) {
+              yield* reclaimStorageUnderPressure({ force: true });
+              yield* closeReviewToNeedsYou({
+                item,
+                review,
+                kind: "low-disk",
+                message: formatVibeLowDiskPauseMessage("review", lastError),
+                clearActiveReview: true,
+                bumpReviewRoundLimit: true,
+                resumeStatus: "reviewing",
+              });
+              return;
+            }
             if (isUsageLockedError(lastError)) {
               yield* closeReviewToNeedsYou({
                 item,

@@ -1871,7 +1871,7 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const notes: Array<string> = [];
       if (Option.isNone(serverConfig)) return notes;
-      const { stateDir } = serverConfig.value;
+      const { stateDir, baseDir } = serverConfig.value;
       const scratchRoot = configuredScratchRoot();
       const managedDirs = yield* loadManagedWorktreesDirs;
       const ownership = yield* loadWorktreeOwnershipState.pipe(Effect.orElseSucceed(() => null));
@@ -1953,9 +1953,14 @@ export const make = Effect.gen(function* () {
         notes.push(`Pruned ${prunedArtifacts} expired ephemeral artifact(s) under Solla storage.`);
       }
 
+      const runsDirectories = baseDir
+        ? [resolveVerificationRunsDirectory(stateDir, baseDir)]
+        : undefined;
       const hostCacheResult = yield* Effect.tryPromise(() =>
         sweepSafeHostCaches({
           stateDir,
+          ...(runsDirectories ? { runsDirectories } : {}),
+          activeRunPaths,
         }),
       ).pipe(
         Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),

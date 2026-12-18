@@ -44,7 +44,12 @@ import { type VerificationConfigReport, checkVerificationConfig, hostCheck } fro
 import { reapProcessesReferencing } from "./reap.ts";
 import { removeRunFolder } from "./removal.ts";
 import { repoPathProblem } from "./repoPaths.ts";
-import { receiptKey, runVerification, startingReceipt } from "./runner.ts";
+import {
+  activeVerificationRunPaths,
+  receiptKey,
+  runVerification,
+  startingReceipt,
+} from "./runner.ts";
 import {
   preferredRunsDirectory,
   repoVolumeRunsDirectory,
@@ -929,6 +934,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
         await sweepSafeHostCaches({
           stateDir,
           runsDirectories: startupSweepDirectories,
+          activeRunPaths: activeVerificationRunPaths(),
         }).catch(() => undefined);
       });
     const now = () => DateTime.formatIso(DateTime.nowUnsafe());

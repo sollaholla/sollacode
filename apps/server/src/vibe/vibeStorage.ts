@@ -14,6 +14,7 @@ import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { walkFolder } from "../project/ProjectFolderUsage.ts";
 import { sameVolume } from "./verification/runsDirectory.ts";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -755,7 +756,7 @@ export async function sweepSafeHostCaches(input: {
   readonly minAgeMs?: number;
   readonly nowMs?: number;
 }): Promise<SweepSafeHostCachesResult> {
-  const nowMs = input.nowMs ?? Date.now();
+  const nowMs = input.nowMs ?? DateTime.toEpochMillis(DateTime.nowUnsafe());
   const minAgeMs = input.minAgeMs ?? SAFE_CACHE_SWEEP_MIN_AGE_MS;
   let removedVoiceDownloads = 0;
   let removedVerificationRuns = 0;

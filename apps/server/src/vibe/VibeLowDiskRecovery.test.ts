@@ -93,14 +93,14 @@ describe("Vibe low-disk detection, safe host cache sweeping, and stage-preservin
         NodeFS.mkdirSync(freshRun);
         NodeFS.mkdirSync(extraStaleRun);
 
-        const nowMs = Date.now();
-        const staleTime = new Date(nowMs - 60 * 60_000);
-        const freshTime = new Date(nowMs - 1_000);
+        const nowMs = 1_766_060_400_000;
+        const staleTimeSec = (nowMs - 60 * 60_000) / 1000;
+        const freshTimeSec = (nowMs - 1_000) / 1000;
         for (const p of [staleDownload, staleRun, activeRun, extraStaleRun]) {
-          NodeFS.utimesSync(p, staleTime, staleTime);
+          NodeFS.utimesSync(p, staleTimeSec, staleTimeSec);
         }
         for (const p of [freshDownload, freshRun]) {
-          NodeFS.utimesSync(p, freshTime, freshTime);
+          NodeFS.utimesSync(p, freshTimeSec, freshTimeSec);
         }
 
         const result = yield* Effect.promise(() =>
@@ -197,6 +197,39 @@ describe("Vibe low-disk detection, safe host cache sweeping, and stage-preservin
         const receipt = yield* Effect.promise(() => runVerification(request));
         assert.equal(receipt.status, "passed");
         assert.equal(onLowDiskCalls, 0);
+
+        // Low-disk preflight invokes onLowDisk once, re-probes headroom, and passes once reclaimed.
+        let simulatedFreeBytes = 1024;
+        let reclaimCalls = 0;
+        const recoveredReceipt = yield* Effect.promise(() =>
+          runVerification({
+            ...request,
+            receiptId: "c".repeat(32),
+            statfsForTests: () => ({ bavail: simulatedFreeBytes, bsize: 1 }),
+            onLowDisk: async () => {
+              reclaimCalls += 1;
+              simulatedFreeBytes = 64 * 1024 ** 3;
+            },
+          }),
+        );
+        assert.equal(reclaimCalls, 1);
+        assert.equal(recoveredReceipt.status, "passed");
+
+        // When headroom stays below reserve after onLowDisk, fail cleanly without looping.
+        let stillLowCalls = 0;
+        const blockedReceipt = yield* Effect.promise(() =>
+          runVerification({
+            ...request,
+            receiptId: "d".repeat(32),
+            statfsForTests: () => ({ bavail: 1024, bsize: 1 }),
+            onLowDisk: async () => {
+              stillLowCalls += 1;
+            },
+          }),
+        );
+        assert.equal(stillLowCalls, 1);
+        assert.equal(blockedReceipt.status, "unsupported");
+        assert.isTrue(isLowDiskErrorText(blockedReceipt.reason));
       } finally {
         NodeFS.rmSync(root, { recursive: true, force: true });
       }
