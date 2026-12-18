@@ -4625,6 +4625,46 @@ describe("VibeScheduler deploy failure recovery", () => {
       ),
   );
 
+  it.effect(
+    "refuses deploying a versioned release while a workspace deploy is already queued for the same target",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          yield* boards.updateBoard({
+            projectId,
+            autoDequeue: false,
+            deployMode: "manual",
+          });
+          const sha = runGit(world.workspaceRoot, ["rev-parse", "main"]).stdout.trim();
+          const shipped = yield* ship(world, "v4.0.2", sha);
+
+          const workspaceQueued = yield* boards.deployRelease({
+            projectId,
+            workspaceRoot: world.workspaceRoot,
+          });
+          assert.strictEqual(workspaceQueued.deployStatus, "queued");
+
+          const duplicateWorkspace = yield* Effect.flip(
+            boards.deployRelease({ projectId, workspaceRoot: world.workspaceRoot }),
+          );
+          assert.include(duplicateWorkspace.message, "already has a deployment queued or running");
+
+          const releaseBlocked = yield* Effect.flip(boards.deployRelease({ releaseId: shipped }));
+          assert.include(releaseBlocked.message, "already queued or running");
+
+          // Even when a newer versioned release ships AFTER a workspace deploy is already queued,
+          // deploying it is still blocked while the workspace deploy targets the same checkout.
+          yield* TestClock.adjust(60_000);
+          const shippedAfter = yield* ship(world, "v4.0.3", sha);
+          const newerBlocked = yield* Effect.flip(
+            boards.deployRelease({ releaseId: shippedAfter }),
+          );
+          assert.include(newerBlocked.message, "workspace deploy is already queued or running");
+        }),
+      ),
+  );
+
   it.effect("keeps archived attempts and the first verified carrier after a superseded retry", () =>
     deployRecoveryFixture((world) =>
       Effect.gen(function* () {
@@ -5297,7 +5337,16 @@ describe("VibeScheduler deploy failure recovery", () => {
         yield* sql`DROP TRIGGER reject_recovery`;
 
         yield* boards.submitDeployResult(result);
-        yield* Effect.flip(boards.submitDeployResult(result));
+        // Identical duplicate retry is idempotent (no duplicate resolutions or holds).
+        yield* boards.submitDeployResult(result);
+        // A conflicting late submission against an already-completed deploy is rejected.
+        yield* Effect.flip(
+          boards.submitDeployResult({
+            ...result,
+            status: "succeeded",
+            summary: "Conflicting late success",
+          }),
+        );
 
         const snapshot = yield* boards.snapshot(projectId);
         const [resolution, pausedWorking, pausedReviewing, existing] = snapshot.items;
@@ -10444,6 +10493,68 @@ describe("VibeBoards", () => {
       },
     );
   }
+
+  it.effect(
+    "auto-resumes a live builder missing shared reply without entering needs-you or emitting attentionItems, while genuine terminal stops still notify",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Suppress transient stopped alert");
+        const threadId = item.workerThreadId!;
+        const lastError =
+          "The provider did not return an addressed JSON reply. No other chat’s response was used.";
+
+        // First missing shared reply on an active builder turn: recover directly in `working`
+        // with zero transition through `needs-you` and zero attentionItems alert.
+        yield* settleTurn(world, {
+          threadId,
+          messageId: item.promptMessageId!,
+          state: "error",
+          lastError,
+        });
+        yield* TestClock.adjust("3 minutes");
+        yield* scheduler.drain;
+        yield* TestClock.adjust("3 minutes");
+        yield* scheduler.drain;
+
+        const recovered = yield* getItem(item.itemId);
+        assert.equal(recovered.status, "working");
+        assert.isNull(recovered.attention);
+        assert.include(recovered.promptText!, "Never repeat a recorded action");
+        assert.notEqual(recovered.promptMessageId, item.promptMessageId);
+        const overviewWhileRecovered = yield* boards.overview;
+        const boardWhileRecovered = overviewWhileRecovered.boards.find(
+          (entry) => entry.projectId === projectId,
+        );
+        assert.deepEqual(boardWhileRecovered?.attentionItems ?? [], []);
+
+        // Second missing shared reply after automatic recovery already ran -> retries exhausted,
+        // genuinely enters `needs-you` and surfaces in `overview.boards[].attentionItems`.
+        yield* settleTurn(world, {
+          threadId,
+          messageId: recovered.promptMessageId!,
+          state: "error",
+          lastError,
+        });
+        yield* TestClock.adjust("3 minutes");
+        yield* scheduler.drain;
+        yield* TestClock.adjust("3 minutes");
+        yield* scheduler.drain;
+
+        const exhausted = yield* getItem(item.itemId);
+        assert.equal(exhausted.status, "needs-you");
+        assert.equal(exhausted.attention?.kind, "turn-failed");
+        const overviewAfterExhaustion = yield* boards.overview;
+        const boardAfterExhaustion = overviewAfterExhaustion.boards.find(
+          (entry) => entry.projectId === projectId,
+        );
+        assert.lengthOf(boardAfterExhaustion?.attentionItems ?? [], 1);
+        assert.equal(boardAfterExhaustion?.attentionItems?.[0]?.itemId, item.itemId);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
   it.effect(
     "clears needs-you automatically when the user resumes the chat or switches the Builder model",
     () => {

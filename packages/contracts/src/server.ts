@@ -803,6 +803,22 @@ export const ServerConfigEditorsUpdatedPayload = Schema.Struct({
 });
 export type ServerConfigEditorsUpdatedPayload = typeof ServerConfigEditorsUpdatedPayload.Type;
 
+export const CodexResetTweetAlert = Schema.Struct({
+  tweetId: TrimmedNonEmptyString,
+  handle: TrimmedNonEmptyString,
+  authorName: Schema.optional(TrimmedNonEmptyString),
+  text: TrimmedNonEmptyString,
+  url: TrimmedNonEmptyString,
+  publishedAt: Schema.optional(IsoDateTime),
+  detectedAt: IsoDateTime,
+});
+export type CodexResetTweetAlert = typeof CodexResetTweetAlert.Type;
+
+export const ServerConfigCodexResetTweetPayload = Schema.Struct({
+  alert: CodexResetTweetAlert,
+});
+export type ServerConfigCodexResetTweetPayload = typeof ServerConfigCodexResetTweetPayload.Type;
+
 export const ServerConfigStreamSnapshotEvent = Schema.Struct({
   version: Schema.Literal(1),
   type: Schema.Literal("snapshot"),
@@ -866,6 +882,14 @@ export const ServerConfigStreamEditorsUpdatedEvent = Schema.Struct({
 export type ServerConfigStreamEditorsUpdatedEvent =
   typeof ServerConfigStreamEditorsUpdatedEvent.Type;
 
+export const ServerConfigStreamCodexResetTweetEvent = Schema.Struct({
+  version: Schema.Literal(1),
+  type: Schema.Literal("codexResetTweet"),
+  payload: ServerConfigCodexResetTweetPayload,
+});
+export type ServerConfigStreamCodexResetTweetEvent =
+  typeof ServerConfigStreamCodexResetTweetEvent.Type;
+
 export const ServerConfigStreamEvent = Schema.Union([
   ServerConfigStreamSnapshotEvent,
   ServerConfigStreamKeybindingsUpdatedEvent,
@@ -873,6 +897,7 @@ export const ServerConfigStreamEvent = Schema.Union([
   ServerConfigStreamProviderStatusesPatchEvent,
   ServerConfigStreamSettingsUpdatedEvent,
   ServerConfigStreamEditorsUpdatedEvent,
+  ServerConfigStreamCodexResetTweetEvent,
 ]);
 export type ServerConfigStreamEvent = typeof ServerConfigStreamEvent.Type;
 

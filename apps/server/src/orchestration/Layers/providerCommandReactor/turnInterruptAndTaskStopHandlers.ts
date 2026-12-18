@@ -1,3 +1,4 @@
+import { isVibeDeployThreadId, IsoDateTime } from "@t3tools/contracts";
 import { VIBE_PAUSE_COMMAND_PREFIX } from "../../../persistence/Services/VibeStore.ts";
 import * as Effect from "effect/Effect";
 
@@ -105,6 +106,17 @@ export function makeTurnInterruptAndTaskStopHandlers(
   ) {
     forceSendBursts.delete(String(event.payload.threadId));
     const threadId = event.payload.threadId;
+    if (isVibeDeployThreadId(threadId)) {
+      // Persist explicit cancellation BEFORE tearing down the provider turn/session
+      // so startup recovery never misclassifies a cancelled deploy as recoverable.
+      yield* vibeStore
+        .recordDeployStopIntent({
+          threadId,
+          intent: "cancelled",
+          recordedAt: IsoDateTime.make(event.payload.createdAt),
+        })
+        .pipe(Effect.ignoreCause({ log: true }));
+    }
     const commandId = event.commandId?.startsWith(VIBE_PAUSE_COMMAND_PREFIX)
       ? event.commandId
       : null;

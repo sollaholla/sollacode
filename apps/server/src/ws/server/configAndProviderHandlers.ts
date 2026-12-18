@@ -1,6 +1,7 @@
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
@@ -22,6 +23,7 @@ import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Keybindings from "../../keybindings.ts";
 import { listAllCatalogMcpTools } from "../../mcp/McpToolCatalog.ts";
 import * as ExternalLauncher from "../../process/externalLauncher.ts";
+import { CodexResetFeedWatcher } from "../../provider/CodexResetFeedWatcher.ts";
 import * as ProviderRegistry from "../../provider/Services/ProviderRegistry.ts";
 import type * as ProviderAccountSwitch from "../../provider/providerAccountSwitch.ts";
 import * as ProviderMaintenanceRunner from "../../provider/providerMaintenanceRunner.ts";
@@ -78,6 +80,7 @@ export const makeConfigAndProviderServerHandlers = (
     const textGeneration = yield* TextGeneration.TextGeneration;
     const followUpSuggestions = yield* FollowUpSuggestions;
     const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+    const codexResetFeedWatcher = yield* Effect.serviceOption(CodexResetFeedWatcher);
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const config = yield* ServerConfig.ServerConfig;
@@ -457,9 +460,22 @@ export const makeConfigAndProviderServerHandlers = (
               .refreshStale(CONNECT_PROVIDER_REFRESH_MAX_AGE_MS, { onConnect: true })
               .pipe(Effect.ignoreCause({ log: true }), Effect.forkScoped);
 
+            const codexResetTweetUpdates = Option.isSome(codexResetFeedWatcher)
+              ? (yield* codexResetFeedWatcher.value.subscribeAlerts).pipe(
+                  Stream.map((alert) => ({
+                    version: 1 as const,
+                    type: "codexResetTweet" as const,
+                    payload: { alert },
+                  })),
+                )
+              : Stream.empty;
+
             const liveUpdates = Stream.merge(
-              editorUpdates,
-              Stream.merge(keybindingsUpdates, Stream.merge(providerStatuses, settingsUpdates)),
+              codexResetTweetUpdates,
+              Stream.merge(
+                editorUpdates,
+                Stream.merge(keybindingsUpdates, Stream.merge(providerStatuses, settingsUpdates)),
+              ),
             );
 
             const snapshotConfig = yield* loadServerConfig;

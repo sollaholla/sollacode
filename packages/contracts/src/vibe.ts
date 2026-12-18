@@ -639,6 +639,14 @@ export const VibeBoard = Schema.Struct({
 });
 export type VibeBoard = typeof VibeBoard.Type;
 
+export const VibeDeployStopIntent = Schema.Literals([
+  "recoverable",
+  "cancelled",
+  "superseded",
+  "unknown",
+]);
+export type VibeDeployStopIntent = typeof VibeDeployStopIntent.Type;
+
 export const VibeDeployFailureCategory = Schema.Literals([
   "build",
   "tests",

@@ -1,6 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
+import * as NodePath from "node:path";
 import * as NodeWorkerThreads from "node:worker_threads";
 
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
@@ -13,6 +15,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 import * as ChildProcess from "effect/unstable/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
@@ -55,6 +58,167 @@ const THUMBNAIL_TIMEOUT = Duration.seconds(10);
 const THUMBNAIL_CONCURRENCY = 2;
 /** Thumbnails are rebuilt on demand, so old ones only take space. */
 const THUMBNAIL_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const THUMBNAIL_MAX_BYTES = 512 * 1024 * 1024;
+const TEMP_THUMBNAIL_MAX_AGE_MS = 10 * 60 * 1000;
+const TEMP_THUMBNAIL_SUFFIX = ".tmp.jpg";
+const TEMP_FAVICON_SUFFIX = ".tmp.png";
+const THUMBNAIL_SOURCE_SUFFIX = ".src";
+const THUMBNAIL_PRUNE_INTERVAL = Duration.hours(6);
+
+export interface ThumbnailCacheEntry {
+  readonly file: string;
+  readonly size: number;
+  readonly modifiedMs: number;
+}
+
+export interface PruneThumbnailCacheResult {
+  readonly removedOrphans: number;
+  readonly removedExpiredOrOverBudget: number;
+  readonly reclaimedBytes: number;
+}
+
+function isTempThumbnailFile(file: string): boolean {
+  return file.endsWith(TEMP_THUMBNAIL_SUFFIX) || file.endsWith(TEMP_FAVICON_SUFFIX);
+}
+
+export function planThumbnailCachePrune(
+  entries: ReadonlyArray<ThumbnailCacheEntry>,
+  options: {
+    readonly nowMs: number;
+    readonly maxAgeMs?: number;
+    readonly tempMaxAgeMs?: number;
+    readonly maxBytes?: number;
+  },
+): ReadonlyArray<string> {
+  const maxAgeMs = options.maxAgeMs ?? THUMBNAIL_MAX_AGE_MS;
+  const tempMaxAgeMs = options.tempMaxAgeMs ?? TEMP_THUMBNAIL_MAX_AGE_MS;
+  const maxBytes = options.maxBytes ?? THUMBNAIL_MAX_BYTES;
+  const toRemove: Array<string> = [];
+  const retained: Array<ThumbnailCacheEntry> = [];
+  for (const entry of entries) {
+    const ageMs = options.nowMs - entry.modifiedMs;
+    const expiredTemp = isTempThumbnailFile(entry.file) && ageMs > tempMaxAgeMs;
+    if (expiredTemp || ageMs > maxAgeMs) {
+      toRemove.push(entry.file);
+    } else {
+      retained.push(entry);
+    }
+  }
+  let totalBytes = retained.reduce((sum, entry) => sum + entry.size, 0);
+  if (totalBytes > maxBytes) {
+    const oldestFirst = retained.toSorted(
+      (a, b) => a.modifiedMs - b.modifiedMs || a.file.localeCompare(b.file),
+    );
+    for (const entry of oldestFirst) {
+      if (totalBytes <= maxBytes) break;
+      toRemove.push(entry.file);
+      totalBytes -= entry.size;
+    }
+  }
+  return toRemove;
+}
+
+/**
+ * Sweeps a thumbnail cache directory for:
+ * 1. Orphaned thumbnails whose recorded `.src` attachment file no longer exists on disk,
+ * 2. Dangling `.src` sidecars and stale temporary resize outputs,
+ * 3. Expired (>30d) and over-budget (>512 MiB oldest-first) thumbnails.
+ * Never follows symlinks.
+ */
+export async function pruneThumbnailCacheDir(input: {
+  readonly directory: string;
+  readonly nowMs?: number;
+  readonly maxAgeMs?: number;
+  readonly tempMaxAgeMs?: number;
+  readonly maxBytes?: number;
+}): Promise<PruneThumbnailCacheResult> {
+  // @effect-diagnostics-next-line globalDate:off
+  const nowMs = input.nowMs ?? Date.now();
+  let removedOrphans = 0;
+  let removedExpiredOrOverBudget = 0;
+  let reclaimedBytes = 0;
+
+  const dirStat = await NodeFSP.lstat(input.directory).catch(() => null);
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    return { removedOrphans, removedExpiredOrOverBudget, reclaimedBytes };
+  }
+
+  const names = await NodeFSP.readdir(input.directory).catch(() => []);
+  const nameSet = new Set(names);
+  const removedFiles = new Set<string>();
+  const remainingEntries: Array<ThumbnailCacheEntry> = [];
+
+  // Pass 1: sweep orphaned thumbnails via `.src` sidecars and dangling `.src` files.
+  for (const name of names) {
+    if (!name.endsWith(THUMBNAIL_SOURCE_SUFFIX)) continue;
+    const sidecarPath = NodePath.join(input.directory, name);
+    const sidecarStat = await NodeFSP.lstat(sidecarPath).catch(() => null);
+    if (!sidecarStat || sidecarStat.isSymbolicLink() || !sidecarStat.isFile()) continue;
+
+    const targetName = name.slice(0, -THUMBNAIL_SOURCE_SUFFIX.length);
+    const targetPath = NodePath.join(input.directory, targetName);
+    if (!nameSet.has(targetName)) {
+      await NodeFSP.unlink(sidecarPath).catch(() => undefined);
+      reclaimedBytes += sidecarStat.size;
+      continue;
+    }
+
+    const sourcePath = (await NodeFSP.readFile(sidecarPath, "utf8").catch(() => "")).trim();
+    if (!sourcePath) continue;
+    const sourceExists = await NodeFSP.stat(sourcePath).then(
+      (st) => st.isFile(),
+      () => false,
+    );
+    if (!sourceExists) {
+      const targetStat = await NodeFSP.lstat(targetPath).catch(() => null);
+      if (targetStat && !targetStat.isSymbolicLink() && targetStat.isFile()) {
+        await NodeFSP.unlink(targetPath).catch(() => undefined);
+        reclaimedBytes += targetStat.size;
+        removedFiles.add(targetPath);
+        removedOrphans += 1;
+      }
+      await NodeFSP.unlink(sidecarPath).catch(() => undefined);
+      reclaimedBytes += sidecarStat.size;
+    }
+  }
+
+  // Pass 2: collect remaining cache entries for stale temp / age / byte-budget eviction.
+  for (const name of names) {
+    if (name.endsWith(THUMBNAIL_SOURCE_SUFFIX)) continue;
+    const file = NodePath.join(input.directory, name);
+    if (removedFiles.has(file)) continue;
+    const info = await NodeFSP.lstat(file).catch(() => null);
+    if (!info || info.isSymbolicLink() || !info.isFile()) continue;
+    remainingEntries.push({
+      file,
+      size: info.size,
+      modifiedMs: info.mtimeMs,
+    });
+  }
+
+  const doomed = planThumbnailCachePrune(remainingEntries, {
+    nowMs,
+    ...(input.maxAgeMs !== undefined ? { maxAgeMs: input.maxAgeMs } : {}),
+    ...(input.tempMaxAgeMs !== undefined ? { tempMaxAgeMs: input.tempMaxAgeMs } : {}),
+    ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
+  });
+  const entrySizes = new Map(remainingEntries.map((entry) => [entry.file, entry.size]));
+  for (const file of doomed) {
+    const info = await NodeFSP.lstat(file).catch(() => null);
+    if (!info || info.isSymbolicLink() || !info.isFile()) continue;
+    await NodeFSP.unlink(file).catch(() => undefined);
+    reclaimedBytes += entrySizes.get(file) ?? info.size;
+    removedExpiredOrOverBudget += 1;
+    const sidecarPath = `${file}${THUMBNAIL_SOURCE_SUFFIX}`;
+    const sidecarInfo = await NodeFSP.lstat(sidecarPath).catch(() => null);
+    if (sidecarInfo && !sidecarInfo.isSymbolicLink() && sidecarInfo.isFile()) {
+      await NodeFSP.unlink(sidecarPath).catch(() => undefined);
+      reclaimedBytes += sidecarInfo.size;
+    }
+  }
+
+  return { removedOrphans, removedExpiredOrOverBudget, reclaimedBytes };
+}
 
 export class ImageThumbnails extends Context.Service<
   ImageThumbnails,
@@ -399,26 +563,13 @@ export const layer = Layer.effect(
 
     const prune = Effect.gen(function* () {
       const nowMs = yield* Clock.currentTimeMillis;
-      const names = yield* fileSystem.readDirectory(directory);
-      yield* Effect.forEach(
-        names,
-        (name) => {
-          const file = path.join(directory, name);
-          return fileSystem.stat(file).pipe(
-            Effect.flatMap((info) => {
-              const modifiedMs = Option.getOrUndefined(info.mtime)?.getTime() ?? 0;
-              return nowMs - modifiedMs > THUMBNAIL_MAX_AGE_MS
-                ? fileSystem.remove(file)
-                : Effect.void;
-            }),
-            Effect.ignore,
-          );
-        },
-        { concurrency: 4, discard: true },
-      );
+      yield* Effect.tryPromise(() => pruneThumbnailCacheDir({ directory, nowMs }));
     }).pipe(Effect.ignore);
     yield* fileSystem.makeDirectory(directory, { recursive: true }).pipe(Effect.ignore);
-    yield* Effect.forkScoped(prune);
+    yield* Effect.forkScoped(prune.pipe(Effect.repeat(Schedule.spaced(THUMBNAIL_PRUNE_INTERVAL))));
+
+    const recordThumbnailSource = (target: string, source: string) =>
+      fileSystem.writeFileString(`${target}${THUMBNAIL_SOURCE_SUFFIX}`, source).pipe(Effect.ignore);
 
     // `sips` ships with macOS and reads every format above. Other hosts resize
     // PNG and JPEG themselves; before 0.1.837 they sent the original, so one row
@@ -444,6 +595,7 @@ export const layer = Layer.effect(
             yield* fileSystem.writeFile(temp, keepOriginal ? new Uint8Array(0) : bytes);
             yield* fileSystem.rename(temp, target);
             renamed = true;
+            yield* recordThumbnailSource(target, source);
             return keepOriginal
               ? null
               : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -516,10 +668,12 @@ export const layer = Layer.effect(
               yield* fileSystem.writeFile(temp, new Uint8Array(0));
               yield* fileSystem.rename(temp, target);
               renamed = true;
+              yield* recordThumbnailSource(target, source);
               return null;
             }
             yield* fileSystem.rename(temp, target);
             renamed = true;
+            yield* recordThumbnailSource(target, source);
             return resized;
           }).pipe(
             Effect.ensuring(
@@ -628,6 +782,7 @@ export const layer = Layer.effect(
               }
               yield* fileSystem.rename(temp, target);
               renamed = true;
+              yield* recordThumbnailSource(target, source);
               return resized;
             }).pipe(
               Effect.ensuring(

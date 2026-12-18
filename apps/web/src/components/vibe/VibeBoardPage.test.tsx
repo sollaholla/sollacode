@@ -10595,7 +10595,7 @@ describe("VibeBoardPage", () => {
       });
       expect(deployBtn?.disabled).toBe(true);
       expect(deployBtn?.getAttribute("aria-busy")).toBe("true");
-      expect(deployBtn?.textContent).toContain("Deploying…");
+      expect(deployBtn?.textContent).toContain("Queueing…");
 
       // Second click while in flight is ignored.
       await act(async () => {
@@ -10603,10 +10603,19 @@ describe("VibeBoardPage", () => {
       });
       expect(fixture.deployRelease).toHaveBeenCalledTimes(1);
 
-      // Resolve deploy and simulate live snapshot transition to active deployment.
+      // Resolve deploy before snapshot arrives: stays optimistically queued and disabled to prevent spam.
       await act(async () => {
         resolveDeploy({ _tag: "Success" });
       });
+      expect(deployBtn?.disabled).toBe(true);
+      expect(deployBtn?.getAttribute("aria-busy")).toBe("true");
+      expect(deployBtn?.textContent).toContain("Queued…");
+      await act(async () => {
+        deployBtn!.click();
+      });
+      expect(fixture.deployRelease).toHaveBeenCalledTimes(1);
+
+      // Snapshot transition to queued keeps the banner visible in disabled Queued… state.
       fixture.boardResult = AsyncResult.success(
         makeSnapshot({
           deployMode: "manual",
@@ -10621,9 +10630,68 @@ describe("VibeBoardPage", () => {
       );
       await render();
 
-      expect(container.querySelector('[data-slot="vibe-manual-deploy-banner"]')).toBeNull();
+      const queuedBanner = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-manual-deploy-banner"]',
+      );
+      expect(queuedBanner).not.toBeNull();
+      expect(queuedBanner?.getAttribute("data-deploy-status")).toBe("queued");
+      expect(queuedBanner?.textContent).toContain("Deploy queued");
+      expect(queuedBanner?.querySelector<HTMLButtonElement>("button")?.disabled).toBe(true);
+      expect(queuedBanner?.querySelector<HTMLButtonElement>("button")?.textContent).toContain(
+        "Queued…",
+      );
       expect(container.textContent).toContain("1 active deployment");
       expect(container.textContent).toContain("Open deployments");
+
+      // Snapshot transition to running shows disabled Deploying… state and View chat action.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 1,
+          recentReleases: [
+            {
+              ...newestPending,
+              deployStatus: "running",
+              deployThreadId: "thread-deploy-live" as ThreadId,
+            },
+            { ...olderPending, blockedByNewerDeploy: true },
+            deployedEarlier,
+          ],
+        }),
+      );
+      await render();
+
+      const runningBanner = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-manual-deploy-banner"]',
+      );
+      expect(runningBanner?.getAttribute("data-deploy-status")).toBe("running");
+      expect(runningBanner?.textContent).toContain("Deploying");
+      const runningButtons = [
+        ...(runningBanner?.querySelectorAll<HTMLButtonElement>("button") ?? []),
+      ];
+      const runningStatusBtn = runningButtons.find((btn) =>
+        btn.textContent?.includes("Deploying…"),
+      );
+      expect(runningStatusBtn?.disabled).toBe(true);
+      expect(runningStatusBtn?.getAttribute("aria-busy")).toBe("true");
+      expect(runningButtons.some((btn) => btn.textContent?.trim() === "View")).toBe(true);
+
+      // Once deploy succeeds, the manual deploy banner hides cleanly.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 0,
+          recentReleases: [
+            { ...newestPending, deployStatus: "succeeded" },
+            { ...olderPending, supersededByDeploy: true },
+            deployedEarlier,
+          ],
+        }),
+      );
+      await render();
+      expect(container.querySelector('[data-slot="vibe-manual-deploy-banner"]')).toBeNull();
     } finally {
       await unmount();
       container.remove();
@@ -10764,15 +10832,6 @@ describe("VibeBoardPage", () => {
           deployMode: "manual",
           deployWorkflowFiles: ["scripts/deploy.sh"],
           recentReleases: [baseRelease({ supersededByDeploy: true })],
-        }),
-      },
-      {
-        label: "latest release already actively deploying",
-        snapshot: makeSnapshot({
-          deployMode: "manual",
-          deployWorkflowFiles: ["scripts/deploy.sh"],
-          activeDeployCount: 1,
-          recentReleases: [baseRelease({ deployStatus: "running" })],
         }),
       },
       {
@@ -12509,6 +12568,74 @@ describe("VibeBoardPage", () => {
       } else {
         delete (window as { localStorage?: Storage }).localStorage;
       }
+    }
+  });
+
+  it("blocks same-tick double-clicks on board Pause and Clear done controls while in flight", async () => {
+    fixture.updateBoard.mockClear();
+    fixture.clearDone.mockClear();
+    let resolvePause!: () => void;
+    fixture.updateBoard.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePause = () =>
+            resolve({
+              _tag: "Success",
+              value: makeSnapshot({ status: "paused", items: [doneItem] }).board!,
+            } as never);
+        }),
+    );
+
+    const doneItem = makeItem("item-done-1", "done");
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        status: "running",
+        items: [doneItem],
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const pauseBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Pause Vibe board"]',
+      );
+      expect(pauseBtn).not.toBeNull();
+      await act(async () => {
+        pauseBtn!.click();
+        pauseBtn!.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledTimes(1);
+      expect(pauseBtn?.disabled).toBe(true);
+      await act(async () => {
+        resolvePause();
+      });
+
+      let resolveClear!: () => void;
+      fixture.clearDone.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveClear = () => resolve({ _tag: "Success", value: { deletedCount: 1 } });
+          }),
+      );
+      const clearBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.includes("Clear"),
+      );
+      if (clearBtn) {
+        await act(async () => {
+          clearBtn.click();
+          clearBtn.click();
+        });
+        expect(fixture.clearDone).toHaveBeenCalledTimes(1);
+        await act(async () => {
+          resolveClear();
+        });
+      }
+    } finally {
+      await unmount();
+      container.remove();
     }
   });
 });

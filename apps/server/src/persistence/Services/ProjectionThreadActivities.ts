@@ -57,6 +57,14 @@ export const DeleteSupersededToolUpdatesInput = Schema.Struct({
 });
 export type DeleteSupersededToolUpdatesInput = typeof DeleteSupersededToolUpdatesInput.Type;
 
+export const DeleteSupersededEphemeralTelemetryInput = Schema.Struct({
+  threadId: ThreadId,
+  kind: Schema.Literals(["context-window.updated", "provider.usage.updated"]),
+  keepActivityId: EventId,
+});
+export type DeleteSupersededEphemeralTelemetryInput =
+  typeof DeleteSupersededEphemeralTelemetryInput.Type;
+
 /**
  * ProjectionThreadActivityRepositoryShape - Service API for projected thread activity.
  */
@@ -98,6 +106,15 @@ export interface ProjectionThreadActivityRepositoryShape {
    */
   readonly deleteSupersededToolUpdates: (
     input: DeleteSupersededToolUpdatesInput,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+
+  /**
+   * Keep only the newest row per `(threadId, kind)` for high-frequency
+   * ephemeral telemetry (`context-window.updated`, `provider.usage.updated`)
+   * so long-lived chats never accumulate unbounded status rows.
+   */
+  readonly deleteSupersededEphemeralTelemetry: (
+    input: DeleteSupersededEphemeralTelemetryInput,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
 }
 
