@@ -39,9 +39,12 @@ export {
 
 export {
   AntigravitySettings,
+  CODEX_RESET_FEED_HANDLE_PATTERN,
   ClaudeSettings,
+  CodexResetFeedHandleSchema,
   CodexSettings,
   CursorSettings,
+  DEFAULT_CODEX_RESET_FEED_HANDLE,
   DeepCodeSettings,
   GrokSettings,
   KimiSettings,
@@ -49,6 +52,7 @@ export {
   MuseSettings,
   OpenCodeSettings,
   makeProviderSettingsSchema,
+  normalizeCodexResetFeedHandle,
   type ProviderSettingsFormAnnotation,
   type ProviderSettingsFormControl,
   type ProviderSettingsFormSchemaAnnotation,
