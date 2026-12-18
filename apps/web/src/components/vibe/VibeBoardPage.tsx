@@ -3125,10 +3125,13 @@ export function VibeBoardPage({
     [effectiveAutoIntakeSelection.instanceId, instanceEntries],
   );
   const roleLabel = useCallback(
-    (assigned: ModelSelection) =>
-      environmentSettings.chatMode === "shared-backend"
-        ? (vibeSharedRoute(environmentSettings, envProviders, assigned)?.model ?? "Unavailable")
-        : formatCompactRoleModel(assigned, instanceEntries),
+    (assigned: ModelSelection) => {
+      if (environmentSettings.chatMode !== "shared-backend") {
+        return formatCompactRoleModel(assigned, instanceEntries);
+      }
+      const route = vibeSharedRoute(environmentSettings, envProviders, assigned);
+      return route?.available ? route.model : "Unavailable";
+    },
     [environmentSettings, envProviders, instanceEntries],
   );
   const autoIntakeCompactModelLabel = useMemo(
@@ -9213,6 +9216,7 @@ export function VibeBoardPage({
                             providers={envProviders}
                             assigned={effectiveAutoIntakeSelection}
                             label="Auto-route"
+                            disabled={creating}
                             onSelect={updateAutoIntakeModel}
                           />
                         ) : (
