@@ -8,7 +8,7 @@ import { layer } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import { makeProcessRegistry } from "./processRegistry.ts";
@@ -220,7 +220,7 @@ it("treats a live supervisor with a different start time as lost and stops its c
     db.close();
     await recoverDurableJobs(f.root);
     await f.status("lost");
-    expect(() => process.kill(pid, 0)).toThrow();
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5_000 });
   } finally {
     await f.cleanup();
   }
