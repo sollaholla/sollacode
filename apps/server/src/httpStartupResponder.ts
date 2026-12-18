@@ -2,10 +2,11 @@
 import type * as NodeHttp from "node:http";
 
 /** Something slow startup is doing that a person waiting should be told about. */
-export type StartupStage = "compacting-database";
+export type StartupStage = "compacting-database" | "running-migrations";
 
 const STAGE_TEXT: Record<StartupStage, string> = {
   "compacting-database": "Solla Code is compacting its database. This can take a few minutes.",
+  "running-migrations": "Solla Code is updating its database. This can take a few minutes.",
 };
 
 let currentStage: StartupStage | null = null;
@@ -17,6 +18,17 @@ let currentStage: StartupStage | null = null;
  */
 export function setStartupStage(stage: StartupStage | null): void {
   currentStage = stage;
+}
+
+/** Clears the startup stage only if it still matches `stage`. */
+export function clearStartupStage(stage: StartupStage): void {
+  if (currentStage === stage) {
+    currentStage = null;
+  }
+}
+
+export function getStartupStage(): StartupStage | null {
+  return currentStage;
 }
 
 const startingHtml = (text: string) => `<!doctype html>

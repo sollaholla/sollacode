@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -383,4 +384,77 @@ it.effect("rejects unsigned macOS update bundles during preflight", () =>
       }
     });
   }),
+);
+
+it.effect(
+  "extends macOS health waiting while the replacement reports database startup maintenance",
+  () =>
+    Effect.gen(function* () {
+      const platform = yield* HostProcessPlatform;
+      if (platform !== "darwin") return;
+
+      yield* Effect.promise(async () => {
+        const script = await NodeFSP.readFile(updaterScriptPath, "utf8");
+        const start = script.indexOf("probe_health_url() {");
+        const end = script.indexOf("\n}\n", script.indexOf("wait_for_launch_health() {")) + 3;
+        let attempts = 0;
+        const server = NodeHttp.createServer((_req, res) => {
+          attempts += 1;
+          if (attempts <= 4) {
+            res.writeHead(503, { "x-solla-startup-stage": "running-migrations" });
+            res.end("updating");
+            return;
+          }
+          res.writeHead(200, { "content-type": "text/plain" });
+          res.end("ok");
+        });
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const port = (server.address() as NodeNet.AddressInfo).port;
+        const baseDir = await NodeFSP.mkdtemp(
+          NodePath.join(NodeOS.tmpdir(), "solla-updater-stage-"),
+        );
+        try {
+          await NodeFSP.writeFile(NodePath.join(baseDir, "health.zsh"), script.slice(start, end));
+          const harness = `
+set -eu
+health_url="http://127.0.0.1:${port}/"
+launch_health_urls() { print -r -- "$health_url"; }
+source "$1/health.zsh"
+wait_for_launch_health 2 8 3 0.05
+print "healthy=$healthy"
+`;
+          const result = await new Promise<{
+            readonly status: number | null;
+            readonly stdout: string;
+            readonly stderr: string;
+          }>((resolve, reject) => {
+            const child = NodeChildProcess.spawn("/bin/zsh", ["-c", harness, "harness", baseDir], {
+              stdio: ["ignore", "pipe", "pipe"],
+              signal: AbortSignal.timeout(15_000),
+            });
+            let stdout = "";
+            let stderr = "";
+            child.stdout.setEncoding("utf8");
+            child.stderr.setEncoding("utf8");
+            child.stdout.on("data", (chunk: string) => {
+              stdout += chunk;
+            });
+            child.stderr.on("data", (chunk: string) => {
+              stderr += chunk;
+            });
+            child.on("error", reject);
+            child.on("close", (status) => {
+              resolve({ status, stdout, stderr });
+            });
+          });
+          expect(result.status, result.stderr).toBe(0);
+          expect(result.stdout).toContain("extending health wait");
+          expect(result.stdout).toContain("healthy=1");
+          expect(attempts).toBe(5);
+        } finally {
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+          await NodeFSP.rm(baseDir, { recursive: true, force: true });
+        }
+      });
+    }),
 );

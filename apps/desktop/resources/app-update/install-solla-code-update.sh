@@ -417,22 +417,76 @@ rollback() {
   launch_solla_code_app "$target_app" || true
 }
 
+probe_health_url() {
+  local url="$1"
+  local headers status_code stage line lower
+  headers="$(/usr/bin/curl --silent --show-error --max-time 2 --dump-header - --output /dev/null "$url" 2>/dev/null || true)"
+  if [[ -z "$headers" ]]; then
+    print -r -- "0|"
+    return 0
+  fi
+  status_code=""
+  stage=""
+  for line in ${(f)headers}; do
+    line="${line%$'\r'}"
+    if [[ "$line" == HTTP/* ]]; then
+      status_code="${${(z)line}[2]}"
+      stage=""
+    else
+      lower="${line:l}"
+      if [[ "$lower" == x-solla-startup-stage:* ]]; then
+        stage="${line#*:}"
+        stage="${stage#"${stage%%[![:space:]]*}"}"
+        stage="${stage%"${stage##*[![:space:]]}"}"
+      fi
+    fi
+  done
+  [[ "$status_code" == <-> ]] || status_code="0"
+  print -r -- "${status_code}|${stage}"
+}
+
+wait_for_launch_health() {
+  local base_seconds="${1:-120}"
+  local max_seconds="${2:-600}"
+  local grace_seconds="${3:-60}"
+  local sleep_seconds="${4:-1}"
+  local elapsed=0
+  local deadline="$base_seconds"
+  local url probe status_code stage extended logged_stage=""
+  healthy=0
+  while (( elapsed < deadline )); do
+    for url in ${(f)"$(launch_health_urls)"}; do
+      probe="$(probe_health_url "$url")"
+      status_code="${probe%%|*}"
+      stage="${probe#*|}"
+      if (( status_code >= 200 && status_code < 300 )); then
+        healthy=1
+        health_url="$url"
+        return 0
+      fi
+      if [[ "$status_code" == "503" && ( "$stage" == "compacting-database" || "$stage" == "running-migrations" ) ]]; then
+        if [[ "$logged_stage" != "$stage" ]]; then
+          print "Solla Code is still starting ($stage); extending health wait."
+          logged_stage="$stage"
+        fi
+        (( extended = elapsed + grace_seconds ))
+        (( extended > max_seconds )) && extended="$max_seconds"
+        (( extended > deadline )) && deadline="$extended"
+      fi
+    done
+    /bin/sleep "$sleep_seconds"
+    (( elapsed += 1 ))
+  done
+  return 1
+}
+
 if ! launch_solla_code_app "$target_app"; then
   rollback
   exit 70
 fi
 
 healthy=0
-for _ in {1..120}; do
-  for url in ${(f)"$(launch_health_urls)"}; do
-    if /usr/bin/curl --fail --silent --show-error --max-time 2 "$url" >/dev/null 2>&1; then
-      healthy=1
-      health_url="$url"
-      break 2
-    fi
-  done
-  /bin/sleep 1
-done
+wait_for_launch_health 120 600 60 1 || true
 if [[ "$healthy" -ne 1 ]]; then
   rollback
   exit 70
