@@ -30,6 +30,7 @@ import {
   ExternalLinkIcon,
   GitBranchIcon,
   HistoryIcon,
+  LoaderCircleIcon,
   RocketIcon,
   SkipForwardIcon,
   TagIcon,
@@ -170,6 +171,8 @@ export function ReleaseHistoryRow({
   blockedByNewerDeploy = false,
   afterRemovalFocus,
   busy,
+  deployingReleaseId = null,
+  optimisticallyQueuedReleaseIds,
   releaseChats,
   onInspectItem,
   onDeployRelease,
@@ -186,6 +189,8 @@ export function ReleaseHistoryRow({
   readonly supersededByDeploy?: boolean | undefined;
   readonly blockedByNewerDeploy?: boolean | undefined;
   readonly busy: boolean;
+  readonly deployingReleaseId?: VibeReleaseId | null | undefined;
+  readonly optimisticallyQueuedReleaseIds?: ReadonlySet<VibeReleaseId> | undefined;
   readonly releaseChats?:
     | ReadonlyArray<{
         readonly itemId: VibeItemId;
@@ -256,8 +261,18 @@ export function ReleaseHistoryRow({
   const unacknowledgedFailure =
     !supersededByDeploy && !blockedByNewerDeploy && hasUnacknowledgedDeployFailure(entry);
   const canAcknowledgeFailure = unacknowledgedFailure && onAcknowledgeDeployFailure !== undefined;
+  const isDeployInFlight = deployingReleaseId === entry.releaseId;
+  const isSettlingQueuedDeploy = entry.deployStatus === "queued" && Boolean(entry.deployNotBefore);
+  const isActiveNonSettlingDeploy =
+    (entry.deployStatus === "queued" && !isSettlingQueuedDeploy) ||
+    entry.deployStatus === "running";
+  const isOptimisticallyQueued =
+    !isActiveNonSettlingDeploy && optimisticallyQueuedReleaseIds?.has(entry.releaseId) === true;
+  const effectiveEntryForBadge: VibeReleaseHistoryEntry = isOptimisticallyQueued
+    ? { ...entry, deployStatus: "queued", deployApprovalRequired: false }
+    : entry;
   const deployBadge = deployStatusBadge(
-    entry,
+    effectiveEntryForBadge,
     effectiveDeployConfigured,
     supersededByDeploy,
     blockedByNewerDeploy,
@@ -269,13 +284,21 @@ export function ReleaseHistoryRow({
     };
   }, []);
   const deployable = isVibeReleaseDeployable(entry);
-  const isSettlingQueuedDeploy = entry.deployStatus === "queued" && Boolean(entry.deployNotBefore);
+  const showActiveDeployStatusButton =
+    entry.status === "shipped" &&
+    effectiveDeployConfigured &&
+    !supersededByDeploy &&
+    !blockedByNewerDeploy &&
+    deployable &&
+    (isDeployInFlight || isOptimisticallyQueued || isActiveNonSettlingDeploy);
   const canTriggerDeploy =
     entry.status === "shipped" &&
     effectiveDeployConfigured &&
     !supersededByDeploy &&
     !blockedByNewerDeploy &&
     deployable &&
+    !isDeployInFlight &&
+    !isOptimisticallyQueued &&
     (!isActiveDeploy(entry) || isSettlingQueuedDeploy) &&
     onDeployRelease !== undefined;
   const deployButtonLabel = entry.deployApprovalRequired
@@ -287,6 +310,11 @@ export function ReleaseHistoryRow({
         : entry.deployStatus === "succeeded"
           ? "Redeploy"
           : "Deploy";
+  const activeDeployButtonLabel = isDeployInFlight
+    ? "Queueing…"
+    : entry.deployStatus === "running"
+      ? "Deploying…"
+      : "Queued…";
 
   return (
     <div
@@ -528,6 +556,7 @@ export function ReleaseHistoryRow({
 
       {canAcknowledgeFailure ||
       canTriggerDeploy ||
+      showActiveDeployStatusButton ||
       (entry.deployThreadId && onOpenThread) ||
       ((releaseChats?.length ?? 0) > 0 && onOpenThread) ||
       onViewDetails ? (
@@ -574,15 +603,28 @@ export function ReleaseHistoryRow({
               {pending ? "Clearing alert…" : "Clear deploy alert"}
             </Button>
           ) : null}
-          {canTriggerDeploy ? (
+          {showActiveDeployStatusButton ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              disabled
+              aria-busy="true"
+              aria-label={`${activeDeployButtonLabel.replace(/…$/u, "")} ${releaseLabel}`}
+            >
+              <LoaderCircleIcon className="size-3 animate-spin" aria-hidden="true" />
+              {activeDeployButtonLabel}
+            </Button>
+          ) : canTriggerDeploy ? (
             <Button
               type="button"
               size="xs"
               variant={entry.deployStatus === "succeeded" ? "outline" : "default"}
               disabled={busy || pending}
+              aria-busy={busy || undefined}
               onClick={() => onDeployRelease(entry.releaseId)}
             >
-              <CloudUploadIcon className="size-3" />
+              <CloudUploadIcon className="size-3" aria-hidden="true" />
               {deployButtonLabel}
             </Button>
           ) : null}

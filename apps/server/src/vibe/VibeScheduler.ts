@@ -376,6 +376,9 @@ const SHARED_RECOVERY =
 const VIBE_DEPLOY_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-shared-recovery:`;
 const VIBE_DEPLOY_SHARED_RECOVERY =
   "The shared provider ended without an addressed reply. Continue the release deployment in this thread. Check persisted history, live state, and your deploy workflow's resume/idempotency check first. Never repeat an already-triggered install or `vibe_submit_deploy_result`. Finish any remaining work, then call `vibe_submit_deploy_result` once and end with AGENT_STOP.";
+const VIBE_RELEASE_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}release-shared-recovery:`;
+const VIBE_RELEASE_SHARED_RECOVERY =
+  "The shared provider ended without an addressed reply. Continue your release audit in this thread. Check persisted history and live git state first, never repeat a recorded `vibe_submit_release_decision`, then submit your decision once and end with AGENT_STOP.";
 /**
  * An incomplete turn (cut short by a Solla restart or crash) waits this long
  * so Solla's startup auto-resume gets first dibs before Vibe resumes it directly.
@@ -4145,6 +4148,67 @@ export const make = Effect.gen(function* () {
               return;
             }
             if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
+            const latestTurnId = observed.shell.latestTurn?.turnId ?? null;
+            if (
+              board.status === "running" &&
+              board.autoDequeue !== false &&
+              lastError === missingSharedReply &&
+              item.submittedAt === null &&
+              !item.activeReviewId &&
+              !item.releaseThreadId &&
+              !item.deployRecovery &&
+              !item.mergePriority &&
+              item.promptMessageId ===
+                `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${item.itemId}:${item.promptSeq}` &&
+              !item.promptText?.startsWith(LEGACY_SHARED_RECOVERY) &&
+              !item.promptText?.startsWith(SHARED_RECOVERY) &&
+              canContinueSharedTurn(observed.shell) &&
+              latestTurnId !== null &&
+              (yield* store
+                .failedAutomaticBuilderTurn(item.workerThreadId, latestTurnId, item.promptMessageId)
+                .pipe(Effect.orElseSucceed(() => false)))
+            ) {
+              const busy = yield* providerBusy(item.workerThreadId).pipe(Effect.result);
+              if (busy._tag === "Success" && busy.success) return;
+              if (busy._tag === "Success") {
+                const threadId = item.workerThreadId;
+                const recovered = yield* patchItem(
+                  item,
+                  (latest, now) =>
+                    sameBuilderAttempt(latest, item)
+                      ? {
+                          ...latest,
+                          attention: null,
+                          promptMessageId: null,
+                          promptText: SHARED_RECOVERY,
+                          promptDispatchedAt: null,
+                          promptAttempts: 0,
+                          updatedAt: now,
+                        }
+                      : null,
+                  (current) =>
+                    Effect.gen(function* () {
+                      const fresh = yield* getShell(threadId);
+                      if (
+                        Option.isNone(fresh) ||
+                        fresh.value.latestTurn?.turnId !== latestTurnId ||
+                        !canContinueSharedTurn(fresh.value)
+                      )
+                        return false;
+                      return yield* boards.canStartBuilderRecovery(current);
+                    }),
+                );
+                if (recovered !== null) {
+                  settleSeen.delete(threadId);
+                  yield* note(
+                    recovered,
+                    "Continuing the existing builder once after the shared provider dropped its addressed reply.",
+                  );
+                  yield* sendWorkerPrompt(recovered, board, context);
+                  return;
+                }
+              }
+            }
             yield* needsYou(item, "turn-failed", lastError ?? "The agent's turn failed.", {
               builderAttempt: true,
             });
@@ -7005,6 +7069,51 @@ export const make = Effect.gen(function* () {
       if (observed.state === "error" || isPausedFailedSession(observed.shell)) {
         if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
         if (yield* checkReleaseEditsBeforePause()) return;
+        if (
+          board.status === "running" &&
+          lastError === missingSharedReply &&
+          canContinueSharedTurn(observed.shell) &&
+          !(item.releasePromptMessageId?.startsWith(VIBE_RELEASE_SHARED_RECOVERY_PREFIX) ?? false)
+        ) {
+          const busy = yield* providerBusy(releaseThreadId).pipe(Effect.result);
+          if (busy._tag === "Success" && busy.success) return;
+          if (busy._tag === "Success") {
+            const baseModel = yield* resolveModel(board, context);
+            const releaseModel =
+              board.releaseModelSelection ?? board.reviewerModelSelection ?? baseModel;
+            if (releaseModel) {
+              const recoveryMsgId = MessageId.make(
+                `${VIBE_RELEASE_SHARED_RECOVERY_PREFIX}${item.itemId}:${randomSuffix()}`,
+              );
+              const sent = yield* dispatchTurn({
+                commandId: `vibe-release-shared-recovery:${releaseThreadId}:${randomSuffix()}`,
+                threadId: releaseThreadId,
+                messageId: recoveryMsgId,
+                text: VIBE_RELEASE_SHARED_RECOVERY,
+                modelSelection: releaseModel,
+              }).pipe(Effect.result);
+              if (sent._tag === "Success") {
+                settleSeen.delete(releaseThreadId);
+                yield* patchItem(item, (latest, now) =>
+                  latest.status === "merging" && latest.releaseThreadId === releaseThreadId
+                    ? {
+                        ...latest,
+                        releasePromptMessageId: recoveryMsgId,
+                        releasePromptDispatchedAt: now,
+                        releasePromptAttempts: latest.releasePromptAttempts + 1,
+                        updatedAt: now,
+                      }
+                    : null,
+                );
+                yield* note(
+                  item,
+                  "Continuing Release Agent once after the shared provider dropped its addressed reply.",
+                );
+                return;
+              }
+            }
+          }
+        }
         yield* needsYou(
           item,
           "turn-failed",

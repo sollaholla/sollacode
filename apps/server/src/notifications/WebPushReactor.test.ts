@@ -316,3 +316,116 @@ it.effect(
       assert.include(cancelled, "blocker:block");
     }).pipe(Effect.provide(SqlitePersistenceMemory), Effect.scoped),
 );
+
+it.effect(
+  "publishes Vibe attention pushes, skips reviewer-edit-cancelled, and cancels by exact event_key on resume",
+  () =>
+    Effect.gen(function* () {
+      const published: PushAttention[] = [];
+      const cancelled: string[] = [];
+      const environmentId = EnvironmentId.make("host");
+      const firstAt = "2026-06-01T12:00:00.000Z";
+      const secondAt = "2026-06-01T12:05:00.000Z";
+      const overviewDone = yield* Deferred.make<void>();
+
+      const overviewStream = Stream.make(
+        {
+          overview: {
+            boards: [
+              {
+                projectId: "proj-1",
+                attentionItems: [
+                  {
+                    itemId: "item-cancelled",
+                    kind: "reviewer-edit-cancelled",
+                    at: firstAt,
+                    title: "Cancelled",
+                    message: "Auto-cancelled.",
+                  },
+                  {
+                    itemId: "item-1",
+                    kind: "stopped",
+                    at: firstAt,
+                    title: "Task One",
+                    message: "A stop was requested.",
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        // Item resumes and clears from attentionItems -> stale alert must cancel by exact event_key.
+        {
+          overview: {
+            boards: [
+              {
+                projectId: "proj-1",
+                attentionItems: [],
+              },
+            ],
+          },
+        },
+        // Genuine second terminal stop still publishes cleanly.
+        {
+          overview: {
+            boards: [
+              {
+                projectId: "proj-1",
+                attentionItems: [
+                  {
+                    itemId: "item-1",
+                    kind: "turn-failed",
+                    at: secondAt,
+                    title: "Task One",
+                    message: "Turn failed after retries exhausted.",
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ).pipe(Stream.ensuring(Deferred.succeed(overviewDone, undefined).pipe(Effect.asVoid)));
+
+      const { VibeBoards } = yield* Effect.promise(() => import("../vibe/VibeBoards.ts"));
+
+      yield* Layer.build(
+        WebPushReactorLive.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.mock(WebPush)({
+                publish: (value) =>
+                  Effect.sync(() => {
+                    published.push(value);
+                  }),
+                cancel: (key) =>
+                  Effect.sync(() => {
+                    cancelled.push(key);
+                  }),
+              }),
+              Layer.mock(VmAgentWorkspace)({
+                subscribeAttention: () => Effect.succeed(() => {}),
+                subscribeBlockers: () => Effect.succeed(() => {}),
+              }),
+              Layer.mock(OrchestrationEngineService)({
+                streamDomainEvents: Stream.empty,
+              }),
+              Layer.mock(ServerEnvironment)({ getEnvironmentId: Effect.succeed(environmentId) }),
+              Layer.mock(ProjectionSnapshotQuery)({}),
+              Layer.mock(VibeBoards)({
+                store: undefined as never,
+                git: undefined as never,
+                overviewStream: overviewStream as never,
+              }),
+            ),
+          ),
+        ),
+      );
+      yield* Deferred.await(overviewDone);
+
+      assert.deepEqual(
+        published.map((value) => value.key),
+        [`vibe:item-1:${firstAt}`, `vibe:item-1:${secondAt}`],
+      );
+      assert.deepEqual(cancelled, [`vibe:item-1:${firstAt}`]);
+    }).pipe(Effect.provide(SqlitePersistenceMemory), Effect.scoped),
+);

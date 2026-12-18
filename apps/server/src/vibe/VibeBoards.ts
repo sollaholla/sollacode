@@ -12316,6 +12316,25 @@ export const make = Effect.gen(function* () {
             release.workspaceRoot ??
             freshOriginal?.deployWorkspaceRoot ??
             context.deployWorkspaceRoot;
+          const activeProjectDeploys = yield* store
+            .listProjectActiveDeploys(projectId)
+            .pipe(Effect.mapError(storeFailure("checking active deploys")));
+          const activeWorkspaceDeploy = activeProjectDeploys.find(
+            (entry) =>
+              entry.releaseId !== release.releaseId &&
+              entry.releaseVersion === null &&
+              sameVibeWorkspacePath(
+                entry.workspaceRoot ??
+                  freshOriginal?.deployWorkspaceRoot ??
+                  context.deployWorkspaceRoot,
+                workspaceRoot,
+              ),
+          );
+          if (activeWorkspaceDeploy !== undefined) {
+            return yield* new VibeInvalidRequestError({
+              detail: "A workspace deploy is already queued or running for this deploy target.",
+            });
+          }
         } else {
           context = yield* requireProject(projectId, { fresh: true });
           if (

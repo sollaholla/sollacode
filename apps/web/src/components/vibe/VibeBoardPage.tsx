@@ -1,4 +1,5 @@
 import { autoIntakeRoute, unavailableIntakeMessage } from "./autoIntakeRoute";
+import { usePendingActionGuard } from "./usePendingActionGuard";
 import { VibeSharedProvider, vibeSharedRoute } from "./VibeSharedProvider";
 import { Radio } from "@base-ui/react/radio";
 import { RadioGroup } from "@base-ui/react/radio-group";
@@ -101,7 +102,7 @@ import {
   lowestVibeGrade,
   resolveVibeAllowedTags,
   resolveVibeItemWorkflowChats,
-  resolveVibePendingManualDeploy,
+  resolveVibeManualDeployBannerState,
   sameVibeWorkspacePath,
   vibeActivationBlocker,
   vibeCanActivate,
@@ -138,6 +139,7 @@ import {
   HammerIcon,
   InboxIcon,
   LayersIcon,
+  LoaderCircleIcon,
   MessageCircleQuestionIcon,
   MessageSquareIcon,
   PaperclipIcon,
@@ -2501,94 +2503,98 @@ export function VibeBoardPage({
   }, [cleanupDialogOpen, inspectStorage]);
 
   async function handleClearDone() {
-    if (clearingDone || clearableDoneCount === 0) return;
-    setClearingDone(true);
-    try {
-      const result = await clearDone({
-        environmentId,
-        input: { projectId },
-      });
-      if (result._tag === "Failure") {
-        toastManager.add({
-          type: "error",
-          title: "Could not clear finished items",
-          description:
-            squashAtomCommandFailure(result) instanceof Error
-              ? (squashAtomCommandFailure(result) as Error).message
-              : "Try again in a moment.",
+    if (clearableDoneCount === 0) return;
+    await boardActionGuard.run("clear-done", async () => {
+      setClearingDone(true);
+      try {
+        const result = await clearDone({
+          environmentId,
+          input: { projectId },
         });
-        return;
+        if (result._tag === "Failure") {
+          toastManager.add({
+            type: "error",
+            title: "Could not clear finished items",
+            description:
+              squashAtomCommandFailure(result) instanceof Error
+                ? (squashAtomCommandFailure(result) as Error).message
+                : "Try again in a moment.",
+          });
+          return;
+        }
+        const count = result.value.deletedCount;
+        toastManager.add({
+          type: "success",
+          title:
+            count === 0
+              ? "No finished items to clear"
+              : `Cleared ${count} finished ${count === 1 ? "item" : "items"}`,
+          description:
+            heldDoneCount > 0
+              ? `${heldDoneCount} deploy-held ${heldDoneCount === 1 ? "item was" : "items were"} kept.`
+              : undefined,
+        });
+        const hasWorktreesToRecheck =
+          keptWorktreeCountRef.current > 0 || (storageInspection?.keptDetails.length ?? 0) > 0;
+        if (!hasWorktreesToRecheck) {
+          setCleanupDialogOpen(false);
+        } else {
+          void inspectStorage();
+        }
+      } finally {
+        setClearingDone(false);
       }
-      const count = result.value.deletedCount;
-      toastManager.add({
-        type: "success",
-        title:
-          count === 0
-            ? "No finished items to clear"
-            : `Cleared ${count} finished ${count === 1 ? "item" : "items"}`,
-        description:
-          heldDoneCount > 0
-            ? `${heldDoneCount} deploy-held ${heldDoneCount === 1 ? "item was" : "items were"} kept.`
-            : undefined,
-      });
-      const hasWorktreesToRecheck =
-        keptWorktreeCountRef.current > 0 || (storageInspection?.keptDetails.length ?? 0) > 0;
-      if (!hasWorktreesToRecheck) {
-        setCleanupDialogOpen(false);
-      } else {
-        void inspectStorage();
-      }
-    } finally {
-      setClearingDone(false);
-    }
+    });
   }
 
   async function handleCleanupStorage(onlyCleanPath?: string) {
     if (cleaningStorage || discardingWorktree || inspectingStorage) return;
-    setCleaningStorage(true);
-    try {
-      const result = await cleanupStorage({
-        environmentId,
-        input: { projectId, ...(onlyCleanPath ? { onlyCleanPath } : {}) },
-      });
-      if (result._tag === "Failure") {
-        toastManager.add({
-          type: "error",
-          title: "Worktree cleanup failed",
-          description:
-            squashAtomCommandFailure(result) instanceof Error
-              ? (squashAtomCommandFailure(result) as Error).message
-              : "Try again in a moment.",
+    await boardActionGuard.run("cleanup-storage", async () => {
+      setCleaningStorage(true);
+      try {
+        const result = await cleanupStorage({
+          environmentId,
+          input: { projectId, ...(onlyCleanPath ? { onlyCleanPath } : {}) },
         });
-        return;
+        if (result._tag === "Failure") {
+          toastManager.add({
+            type: "error",
+            title: "Worktree cleanup failed",
+            description:
+              squashAtomCommandFailure(result) instanceof Error
+                ? (squashAtomCommandFailure(result) as Error).message
+                : "Try again in a moment.",
+          });
+          return;
+        }
+        const { removedWorktrees, removedBranches, keptWorktrees } = result.value;
+        const keptDetails =
+          result.value.keptDetails ?? buildFallbackKeptDetails(result.value.keptWorktrees);
+        const cleanRemovableCount =
+          result.value.cleanRemovableCount ??
+          keptDetails.filter((entry) => entry.removableCleanly).length;
+        setStorageInspection({
+          ...result.value,
+          cleanRemovableCount,
+          keptWorktrees,
+          keptDetails,
+        });
+        if (storageInspection?.usage) void inspectStorage();
+        toastManager.add({
+          type: "success",
+          title:
+            removedWorktrees > 0 || removedBranches > 0
+              ? `Removed ${removedWorktrees} ${removedWorktrees === 1 ? "worktree" : "worktrees"}`
+              : "No clean worktrees to remove",
+          description:
+            keptWorktrees > 0
+              ? `${keptWorktrees} ${keptWorktrees === 1 ? "worktree was" : "worktrees were"} kept for review.`
+              : undefined,
+        });
+      } finally {
+        setCleaningStorage(false);
       }
-      const { removedWorktrees, removedBranches, keptWorktrees } = result.value;
-      const keptDetails =
-        result.value.keptDetails ?? buildFallbackKeptDetails(result.value.keptWorktrees);
-      const cleanRemovableCount =
-        result.value.cleanRemovableCount ??
-        keptDetails.filter((entry) => entry.removableCleanly).length;
-      setStorageInspection({
-        ...result.value,
-        cleanRemovableCount,
-        keptWorktrees,
-        keptDetails,
-      });
-      if (storageInspection?.usage) void inspectStorage();
-      toastManager.add({
-        type: "success",
-        title:
-          removedWorktrees > 0 || removedBranches > 0
-            ? `Removed ${removedWorktrees} ${removedWorktrees === 1 ? "worktree" : "worktrees"}`
-            : "No clean worktrees to remove",
-        description:
-          keptWorktrees > 0
-            ? `${keptWorktrees} ${keptWorktrees === 1 ? "worktree was" : "worktrees were"} kept for review.`
-            : undefined,
-      });
-    } finally {
-      setCleaningStorage(false);
-    }
+    });
   }
 
   async function handleDiscardKeptWorktrees(entries: ReadonlyArray<VibeKeptWorktreeDetail>) {
@@ -2598,56 +2604,58 @@ export function VibeBoardPage({
     if (discardingWorktree || !entries.length || discardTokens.length !== entries.length) return;
     const itemIds = entries.flatMap((entry) => (entry.itemId ? [entry.itemId] : []));
     const paths = entries.flatMap((entry) => (entry.itemId === null ? [entry.worktreePath] : []));
-    setDiscardingWorktree(true);
-    try {
-      const result = await cleanupStorage({
-        environmentId,
-        input: {
-          projectId,
-          discardTokens,
-          ...(itemIds.length > 0 ? { forceRemoveItemIds: [...itemIds] } : {}),
-          ...(paths.length > 0 ? { forceRemovePaths: [...paths] } : {}),
-        },
-      });
-      if (result._tag === "Failure") {
-        toastManager.add({
-          type: "error",
-          title: "Could not discard kept worktree",
-          description:
-            squashAtomCommandFailure(result) instanceof Error
-              ? (squashAtomCommandFailure(result) as Error).message
-              : "Try again in a moment.",
+    await boardActionGuard.run("discard-worktree", async () => {
+      setDiscardingWorktree(true);
+      try {
+        const result = await cleanupStorage({
+          environmentId,
+          input: {
+            projectId,
+            discardTokens,
+            ...(itemIds.length > 0 ? { forceRemoveItemIds: [...itemIds] } : {}),
+            ...(paths.length > 0 ? { forceRemovePaths: [...paths] } : {}),
+          },
         });
-        return;
+        if (result._tag === "Failure") {
+          toastManager.add({
+            type: "error",
+            title: "Could not discard kept worktree",
+            description:
+              squashAtomCommandFailure(result) instanceof Error
+                ? (squashAtomCommandFailure(result) as Error).message
+                : "Try again in a moment.",
+          });
+          return;
+        }
+        setConfirmDiscardWorktree(null);
+        const { removedWorktrees, keptWorktrees } = result.value;
+        const keptDetails =
+          result.value.keptDetails ?? buildFallbackKeptDetails(result.value.keptWorktrees);
+        const cleanRemovableCount =
+          result.value.cleanRemovableCount ??
+          keptDetails.filter((entry) => entry.removableCleanly).length;
+        setStorageInspection({
+          ...result.value,
+          cleanRemovableCount,
+          keptWorktrees,
+          keptDetails,
+        });
+        if (storageInspection?.usage) void inspectStorage();
+        toastManager.add({
+          type: "success",
+          title:
+            removedWorktrees > 0
+              ? `Discarded ${removedWorktrees} kept ${removedWorktrees === 1 ? "worktree" : "worktrees"}`
+              : "No kept worktrees were removed",
+          description:
+            removedWorktrees < entries.length
+              ? "Some worktrees were skipped. Review the refreshed details before confirming again."
+              : "Merged commits in your Git repository and Release History remain intact.",
+        });
+      } finally {
+        setDiscardingWorktree(false);
       }
-      setConfirmDiscardWorktree(null);
-      const { removedWorktrees, keptWorktrees } = result.value;
-      const keptDetails =
-        result.value.keptDetails ?? buildFallbackKeptDetails(result.value.keptWorktrees);
-      const cleanRemovableCount =
-        result.value.cleanRemovableCount ??
-        keptDetails.filter((entry) => entry.removableCleanly).length;
-      setStorageInspection({
-        ...result.value,
-        cleanRemovableCount,
-        keptWorktrees,
-        keptDetails,
-      });
-      if (storageInspection?.usage) void inspectStorage();
-      toastManager.add({
-        type: "success",
-        title:
-          removedWorktrees > 0
-            ? `Discarded ${removedWorktrees} kept ${removedWorktrees === 1 ? "worktree" : "worktrees"}`
-            : "No kept worktrees were removed",
-        description:
-          removedWorktrees < entries.length
-            ? "Some worktrees were skipped. Review the refreshed details before confirming again."
-            : "Merged commits in your Git repository and Release History remain intact.",
-      });
-    } finally {
-      setDiscardingWorktree(false);
-    }
+    });
   }
 
   async function handleCopyWorktreePath(worktreePath: string) {
@@ -2702,6 +2710,15 @@ export function VibeBoardPage({
     null,
   );
   const manualDeployingReleaseIdRef = useRef<VibeReleaseId | null>(null);
+  const [optimisticQueuedDeployIds, setOptimisticQueuedDeployIds] = useState<
+    ReadonlySet<VibeReleaseId>
+  >(() => new Set());
+  const optimisticQueuedDeployIdsRef = useRef<Set<VibeReleaseId>>(new Set());
+  const optimisticQueuedTimersRef = useRef<Map<VibeReleaseId, ReturnType<typeof setTimeout>>>(
+    new Map(),
+  );
+  const boardActionGuard = usePendingActionGuard();
+  const togglingScheduler = boardActionGuard.isPending("toggle-scheduler");
   const [boardSteerOpen, setBoardSteerOpen] = useState(false);
   const [stoppingBoardSteer, setStoppingBoardSteer] = useState(false);
   const [customAgentsOpen, setCustomAgentsOpen] = useState(false);
@@ -2739,6 +2756,7 @@ export function VibeBoardPage({
   const [pendingItemIds, setPendingItemIds] = useState<ReadonlySet<VibeItemId>>(
     () => new Set<VibeItemId>(),
   );
+  const pendingItemIdsRef = useRef<Set<VibeItemId>>(new Set());
 
   // Local drafts for Builder, Advisor, Reviewer, and Release Agent (Apply / Revert workflow)
   const [draftBuilder, setDraftBuilder] = useState<ModelSelection | null | undefined>(undefined);
@@ -4180,10 +4198,10 @@ export function VibeBoardPage({
       snapshot?.activeDeployCount ?? snapshot?.recentReleases.filter(isActiveDeploy).length ?? 0,
     [snapshot?.activeDeployCount, snapshot?.recentReleases],
   );
-  const pendingManualDeploy = useMemo(
+  const manualDeployBanner = useMemo(
     () =>
       snapshot
-        ? resolveVibePendingManualDeploy({
+        ? resolveVibeManualDeployBannerState({
             board: snapshot.board,
             recentReleases: snapshot.recentReleases ?? [],
             usesWorktrees: snapshot.usesWorktrees,
@@ -4195,12 +4213,95 @@ export function VibeBoardPage({
         : null,
     [snapshot],
   );
-  const manualDeployLabel = pendingManualDeploy
-    ? formatVibeReleaseDeployLabel(pendingManualDeploy.latestRelease)
+  const manualDeployLabel = manualDeployBanner
+    ? formatVibeReleaseDeployLabel(manualDeployBanner.latestRelease)
     : null;
-  const manualDeploying =
-    pendingManualDeploy !== null &&
-    manualDeployingReleaseId === pendingManualDeploy.latestRelease.releaseId;
+  const clearOptimisticQueuedDeploy = useCallback((releaseId: VibeReleaseId) => {
+    const timer = optimisticQueuedTimersRef.current.get(releaseId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      optimisticQueuedTimersRef.current.delete(releaseId);
+    }
+    if (optimisticQueuedDeployIdsRef.current.delete(releaseId)) {
+      setOptimisticQueuedDeployIds(new Set(optimisticQueuedDeployIdsRef.current));
+    }
+  }, []);
+  const latchOptimisticQueuedDeploy = useCallback(
+    (releaseId: VibeReleaseId) => {
+      const existingTimer = optimisticQueuedTimersRef.current.get(releaseId);
+      if (existingTimer !== undefined) {
+        clearTimeout(existingTimer);
+      }
+      optimisticQueuedDeployIdsRef.current.add(releaseId);
+      setOptimisticQueuedDeployIds(new Set(optimisticQueuedDeployIdsRef.current));
+      const timer = setTimeout(() => {
+        clearOptimisticQueuedDeploy(releaseId);
+      }, 20_000);
+      optimisticQueuedTimersRef.current.set(releaseId, timer);
+    },
+    [clearOptimisticQueuedDeploy],
+  );
+  useEffect(() => {
+    return () => {
+      for (const timer of optimisticQueuedTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+      optimisticQueuedTimersRef.current.clear();
+    };
+  }, []);
+  useEffect(() => {
+    for (const timer of optimisticQueuedTimersRef.current.values()) {
+      clearTimeout(timer);
+    }
+    optimisticQueuedTimersRef.current.clear();
+    if (optimisticQueuedDeployIdsRef.current.size > 0) {
+      optimisticQueuedDeployIdsRef.current.clear();
+      setOptimisticQueuedDeployIds(new Set());
+    }
+  }, [projectId]);
+  useEffect(() => {
+    if (optimisticQueuedDeployIdsRef.current.size === 0) return;
+    const releasesById = new Map(
+      (snapshot?.recentReleases ?? []).map((entry) => [entry.releaseId, entry] as const),
+    );
+    let changed = false;
+    for (const releaseId of Array.from(optimisticQueuedDeployIdsRef.current)) {
+      const entry = releasesById.get(releaseId);
+      if (
+        !entry ||
+        entry.deployStatus !== null ||
+        entry.supersededByDeploy ||
+        entry.blockedByNewerDeploy
+      ) {
+        const timer = optimisticQueuedTimersRef.current.get(releaseId);
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          optimisticQueuedTimersRef.current.delete(releaseId);
+        }
+        optimisticQueuedDeployIdsRef.current.delete(releaseId);
+        changed = true;
+      }
+    }
+    if (changed) {
+      setOptimisticQueuedDeployIds(new Set(optimisticQueuedDeployIdsRef.current));
+    }
+  }, [snapshot?.recentReleases]);
+  const manualDeployBannerStatus = useMemo(() => {
+    if (manualDeployBanner === null) return null;
+    if (manualDeployBanner.status === "running") return "running" as const;
+    if (manualDeployBanner.status === "queued") return "queued" as const;
+    if (manualDeployingReleaseId === manualDeployBanner.latestRelease.releaseId) {
+      return "pending" as const;
+    }
+    if (optimisticQueuedDeployIds.has(manualDeployBanner.latestRelease.releaseId)) {
+      return "queued" as const;
+    }
+    return "ready" as const;
+  }, [manualDeployBanner, manualDeployingReleaseId, optimisticQueuedDeployIds]);
+  const manualDeployBusy =
+    manualDeployBannerStatus === "pending" ||
+    manualDeployBannerStatus === "queued" ||
+    manualDeployBannerStatus === "running";
   const displayStatus = useMemo(
     () =>
       resolveVibeBoardDisplayStatus({
@@ -4275,6 +4376,8 @@ export function VibeBoardPage({
   );
 
   const markItemPending = useCallback((itemId: VibeItemId, pending: boolean) => {
+    if (pending) pendingItemIdsRef.current.add(itemId);
+    else pendingItemIdsRef.current.delete(itemId);
     setPendingItemIds((current) => {
       if (pending ? current.has(itemId) : !current.has(itemId)) return current;
       const next = new Set(current);
@@ -4295,30 +4398,33 @@ export function VibeBoardPage({
     if (updatingDeployMode) return;
     const nextMode: VibeDeployMode = deployMode === "auto" ? "manual" : "auto";
     if (nextMode === "auto" && !canAutoDeploy) return;
-    setUpdatingDeployMode(true);
-    try {
-      const result = await updateBoard({
-        environmentId,
-        input: {
-          projectId,
-          deployMode: nextMode,
-          ...(deployModelRoot ? { expectedWorkspaceRoot: deployModelRoot } : {}),
-        },
-      });
-      if (result?._tag === "Failure") {
-        const failure = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: "Could not update deploy mode",
-          description: redactSensitiveTextInline(
-            failure instanceof Error ? failure.message : String(failure),
-          ),
+    await boardActionGuard.run("toggle-deploy-mode", async () => {
+      setUpdatingDeployMode(true);
+      try {
+        const result = await updateBoard({
+          environmentId,
+          input: {
+            projectId,
+            deployMode: nextMode,
+            ...(deployModelRoot ? { expectedWorkspaceRoot: deployModelRoot } : {}),
+          },
         });
+        if (result?._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not update deploy mode",
+            description: redactSensitiveTextInline(
+              failure instanceof Error ? failure.message : String(failure),
+            ),
+          });
+        }
+      } finally {
+        setUpdatingDeployMode(false);
       }
-    } finally {
-      setUpdatingDeployMode(false);
-    }
+    });
   }, [
+    boardActionGuard,
     canAutoDeploy,
     deployMode,
     deployModelRoot,
@@ -4379,7 +4485,7 @@ export function VibeBoardPage({
   }
 
   async function handleClearMergeWait(item: VibeItem) {
-    if (pendingItemIds.has(item.itemId)) return;
+    if (pendingItemIds.has(item.itemId) || pendingItemIdsRef.current.has(item.itemId)) return;
     markItemPending(item.itemId, true);
     try {
       const result = await clearMergeWait({
@@ -4406,7 +4512,7 @@ export function VibeBoardPage({
   }
 
   async function handleStopActiveItem(item: VibeItem, beforeItemId: VibeItemId | null = null) {
-    if (pendingItemIds.has(item.itemId)) return;
+    if (pendingItemIds.has(item.itemId) || pendingItemIdsRef.current.has(item.itemId)) return;
     const shouldPauseAuto = autoDequeue;
     markItemPending(item.itemId, true);
     try {
@@ -4592,7 +4698,13 @@ export function VibeBoardPage({
     item: VibeItem,
     replaceItem?: Pick<SwappableActiveOption, "itemId" | "title">,
   ) => {
-    if (heldByBlocker(item) || pendingItemIds.has(item.itemId)) return;
+    if (
+      heldByBlocker(item) ||
+      pendingItemIds.has(item.itemId) ||
+      pendingItemIdsRef.current.has(item.itemId)
+    ) {
+      return;
+    }
     markItemPending(item.itemId, true);
     try {
       const result = await startItem({
@@ -5120,38 +5232,46 @@ export function VibeBoardPage({
   );
 
   const handleQuickShipAll = async () => {
-    if (readyToReleaseItems.length === 0 || quickShipping) return;
-    setQuickShipping(true);
-    try {
-      const result = await shipRelease({
-        environmentId,
-        input: {
-          projectId,
-          itemIds: readyToReleaseItems.map((item) => item.itemId),
-          ...(snapshot?.repositoryRoot ? { repositoryRoot: snapshot.repositoryRoot } : {}),
-        },
-      });
-      if (result._tag === "Failure") {
-        const failure = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: "Could not ship release",
-          description: failure instanceof Error ? failure.message : String(failure),
+    if (readyToReleaseItems.length === 0) return;
+    await boardActionGuard.run("quick-ship", async () => {
+      setQuickShipping(true);
+      try {
+        const result = await shipRelease({
+          environmentId,
+          input: {
+            projectId,
+            itemIds: readyToReleaseItems.map((item) => item.itemId),
+            ...(snapshot?.repositoryRoot ? { repositoryRoot: snapshot.repositoryRoot } : {}),
+          },
         });
-      } else {
-        toastManager.add({
-          type: "success",
-          title: `Shipping ${readyToReleaseItems.length} ${readyToReleaseItems.length === 1 ? "item" : "items"}`,
-          description: "Merging sequentially with automatic conflict resolution.",
-        });
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not ship release",
+            description: failure instanceof Error ? failure.message : String(failure),
+          });
+        } else {
+          toastManager.add({
+            type: "success",
+            title: `Shipping ${readyToReleaseItems.length} ${readyToReleaseItems.length === 1 ? "item" : "items"}`,
+            description: "Merging sequentially with automatic conflict resolution.",
+          });
+        }
+      } finally {
+        setQuickShipping(false);
       }
-    } finally {
-      setQuickShipping(false);
-    }
+    });
   };
 
   const handleManualDeployRelease = async (release: VibeReleaseHistoryEntry) => {
-    if (manualDeployingReleaseIdRef.current !== null) return;
+    if (
+      manualDeployingReleaseIdRef.current !== null ||
+      optimisticQueuedDeployIdsRef.current.has(release.releaseId) ||
+      isActiveDeploy(release)
+    ) {
+      return;
+    }
     manualDeployingReleaseIdRef.current = release.releaseId;
     setManualDeployingReleaseId(release.releaseId);
     try {
@@ -5160,6 +5280,7 @@ export function VibeBoardPage({
         input: { releaseId: release.releaseId },
       });
       if (result._tag === "Failure") {
+        clearOptimisticQueuedDeploy(release.releaseId);
         if (!isAtomCommandInterrupted(result)) {
           const failure = squashAtomCommandFailure(result);
           toastManager.add({
@@ -5171,6 +5292,7 @@ export function VibeBoardPage({
           });
         }
       } else {
+        latchOptimisticQueuedDeploy(release.releaseId);
         toastManager.add({
           type: "success",
           title: "Deploy Agent queued",
@@ -5209,9 +5331,11 @@ export function VibeBoardPage({
   ) : null;
 
   const handleToggleScheduler = () => {
-    void updateBoard({
-      environmentId,
-      input: { projectId, status: isSchedulerEnabled ? "paused" : "running" },
+    void boardActionGuard.run("toggle-scheduler", async () => {
+      await updateBoard({
+        environmentId,
+        input: { projectId, status: isSchedulerEnabled ? "paused" : "running" },
+      });
     });
   };
 
@@ -5524,6 +5648,8 @@ export function VibeBoardPage({
                           type="button"
                           size="xs"
                           variant={isSchedulerEnabled ? "outline" : "secondary"}
+                          disabled={togglingScheduler}
+                          aria-busy={togglingScheduler || undefined}
                           aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
                           className={cn(
                             "h-7 gap-1.5 rounded-[10px] text-xs",
@@ -5533,12 +5659,25 @@ export function VibeBoardPage({
                           )}
                           onClick={handleToggleScheduler}
                         >
-                          {isSchedulerEnabled ? (
+                          {togglingScheduler ? (
+                            <LoaderCircleIcon
+                              className="size-3 shrink-0 animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : isSchedulerEnabled ? (
                             <PauseIcon className="size-3 shrink-0" aria-hidden="true" />
                           ) : (
                             <PlayIcon className="size-3 shrink-0" aria-hidden="true" />
                           )}
-                          <span>{isSchedulerEnabled ? "Pause" : "Resume"}</span>
+                          <span>
+                            {togglingScheduler
+                              ? isSchedulerEnabled
+                                ? "Pausing…"
+                                : "Resuming…"
+                              : isSchedulerEnabled
+                                ? "Pause"
+                                : "Resume"}
+                          </span>
                         </Button>
                       </div>
 
@@ -5900,6 +6039,8 @@ export function VibeBoardPage({
                     type="button"
                     size="sm"
                     variant={isSchedulerEnabled ? "outline" : "default"}
+                    disabled={togglingScheduler}
+                    aria-busy={togglingScheduler || undefined}
                     aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
                     className={
                       isSchedulerEnabled
@@ -5908,12 +6049,20 @@ export function VibeBoardPage({
                     }
                     onClick={handleToggleScheduler}
                   >
-                    {isSchedulerEnabled ? (
+                    {togglingScheduler ? (
+                      <LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden="true" />
+                    ) : isSchedulerEnabled ? (
                       <PauseIcon className="size-3.5" aria-hidden="true" />
                     ) : (
                       <PlayIcon className="size-3.5" aria-hidden="true" />
                     )}
-                    {isSchedulerEnabled ? "Pause" : "Resume"}
+                    {togglingScheduler
+                      ? isSchedulerEnabled
+                        ? "Pausing…"
+                        : "Resuming…"
+                      : isSchedulerEnabled
+                        ? "Pause"
+                        : "Resume"}
                   </Button>
 
                   <Button
@@ -7830,14 +7979,20 @@ export function VibeBoardPage({
                         </Button>
                       </div>
                     ) : null}
-                    {pendingManualDeploy && manualDeployLabel ? (
+                    {manualDeployBanner && manualDeployLabel && manualDeployBannerStatus ? (
                       <div
                         data-slot="vibe-manual-deploy-banner"
+                        data-deploy-status={manualDeployBannerStatus}
                         className={cn(
                           "flex flex-wrap items-center justify-between gap-2 rounded-xl border p-2 text-xs",
-                          pendingManualDeploy.latestRelease.deployApprovalRequired
-                            ? "border-amber-500/35 bg-amber-500/10 text-amber-950 dark:text-amber-100"
-                            : "border-emerald-500/30 bg-emerald-500/10 text-emerald-950 dark:text-emerald-100",
+                          manualDeployBannerStatus === "running"
+                            ? "border-sky-500/35 bg-sky-500/10 text-sky-950 dark:text-sky-100"
+                            : manualDeployBannerStatus === "pending" ||
+                                manualDeployBannerStatus === "queued"
+                              ? "border-slate-500/30 bg-slate-500/10 text-slate-950 dark:text-slate-100"
+                              : manualDeployBanner.latestRelease.deployApprovalRequired
+                                ? "border-amber-500/35 bg-amber-500/10 text-amber-950 dark:text-amber-100"
+                                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-950 dark:text-emerald-100",
                         )}
                       >
                         <div
@@ -7845,60 +8000,121 @@ export function VibeBoardPage({
                           aria-live="polite"
                           className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1"
                         >
-                          <CloudUploadIcon
-                            aria-hidden="true"
-                            className={cn(
-                              "size-3.5 shrink-0",
-                              pendingManualDeploy.latestRelease.deployApprovalRequired
-                                ? "text-amber-600 dark:text-amber-400"
-                                : "text-emerald-600 dark:text-emerald-400",
-                            )}
-                          />
+                          {manualDeployBusy ? (
+                            <LoaderCircleIcon
+                              aria-hidden="true"
+                              className={cn(
+                                "size-3.5 shrink-0 animate-spin",
+                                manualDeployBannerStatus === "running"
+                                  ? "text-sky-600 dark:text-sky-400"
+                                  : "text-slate-600 dark:text-slate-300",
+                              )}
+                            />
+                          ) : (
+                            <CloudUploadIcon
+                              aria-hidden="true"
+                              className={cn(
+                                "size-3.5 shrink-0",
+                                manualDeployBanner.latestRelease.deployApprovalRequired
+                                  ? "text-amber-600 dark:text-amber-400"
+                                  : "text-emerald-600 dark:text-emerald-400",
+                              )}
+                            />
+                          )}
                           <span className="font-medium">
-                            {pendingManualDeploy.latestRelease.deployApprovalRequired
-                              ? "Deploy approval"
-                              : "Ready to deploy"}
+                            {manualDeployBannerStatus === "running"
+                              ? "Deploying"
+                              : manualDeployBannerStatus === "pending" ||
+                                  manualDeployBannerStatus === "queued"
+                                ? "Deploy queued"
+                                : manualDeployBanner.latestRelease.deployApprovalRequired
+                                  ? "Deploy approval"
+                                  : "Ready to deploy"}
                           </span>
                           <span
                             className={cn(
                               "inline-flex max-w-full items-center truncate rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none",
-                              pendingManualDeploy.latestRelease.deployApprovalRequired
-                                ? "border-amber-500/35 bg-background/75 text-amber-900 dark:bg-amber-500/15 dark:text-amber-200"
-                                : "border-emerald-500/35 bg-background/75 text-emerald-900 dark:bg-emerald-500/15 dark:text-emerald-200",
+                              manualDeployBannerStatus === "running"
+                                ? "border-sky-500/35 bg-background/75 text-sky-900 dark:bg-sky-500/15 dark:text-sky-200"
+                                : manualDeployBannerStatus === "pending" ||
+                                    manualDeployBannerStatus === "queued"
+                                  ? "border-slate-500/35 bg-background/75 text-slate-900 dark:bg-slate-500/15 dark:text-slate-200"
+                                  : manualDeployBanner.latestRelease.deployApprovalRequired
+                                    ? "border-amber-500/35 bg-background/75 text-amber-900 dark:bg-amber-500/15 dark:text-amber-200"
+                                    : "border-emerald-500/35 bg-background/75 text-emerald-900 dark:bg-emerald-500/15 dark:text-emerald-200",
                             )}
                           >
                             {manualDeployLabel}
                           </span>
-                          {pendingManualDeploy.pendingCount > 1 ? (
+                          {manualDeployBanner.pendingCount > 1 ? (
                             <span className="text-[11px] opacity-80">
-                              (+{pendingManualDeploy.pendingCount - 1} earlier)
+                              (+{manualDeployBanner.pendingCount - 1} earlier)
                             </span>
                           ) : null}
                         </div>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="default"
-                          disabled={manualDeploying}
-                          aria-busy={manualDeploying || undefined}
-                          aria-label={
-                            manualDeploying
-                              ? `Deploying ${manualDeployLabel}`
-                              : pendingManualDeploy.latestRelease.deployApprovalRequired
-                                ? `Approve deploy ${manualDeployLabel}`
-                                : `Deploy ${manualDeployLabel}`
-                          }
-                          onClick={() =>
-                            void handleManualDeployRelease(pendingManualDeploy.latestRelease)
-                          }
-                        >
-                          <CloudUploadIcon aria-hidden="true" className="size-3" />
-                          {manualDeploying
-                            ? "Deploying…"
-                            : pendingManualDeploy.latestRelease.deployApprovalRequired
-                              ? "Approve deploy"
-                              : "Deploy"}
-                        </Button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {manualDeployBusy && manualDeployBanner.latestRelease.deployThreadId ? (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              aria-label={`Open deploy chat for ${manualDeployLabel}`}
+                              onClick={() =>
+                                void navigate({
+                                  to: "/$environmentId/$threadId",
+                                  params: buildThreadRouteParams(
+                                    scopeThreadRef(
+                                      environmentId,
+                                      manualDeployBanner.latestRelease.deployThreadId!,
+                                    ),
+                                  ),
+                                })
+                              }
+                            >
+                              <ExternalLinkIcon aria-hidden="true" className="size-3" />
+                              View
+                            </Button>
+                          ) : null}
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant={manualDeployBusy ? "secondary" : "default"}
+                            disabled={manualDeployBusy}
+                            aria-busy={manualDeployBusy || undefined}
+                            aria-label={
+                              manualDeployBannerStatus === "running"
+                                ? `Deploying ${manualDeployLabel}`
+                                : manualDeployBannerStatus === "pending"
+                                  ? `Queueing deploy ${manualDeployLabel}`
+                                  : manualDeployBannerStatus === "queued"
+                                    ? `Deploy queued for ${manualDeployLabel}`
+                                    : manualDeployBanner.latestRelease.deployApprovalRequired
+                                      ? `Approve deploy ${manualDeployLabel}`
+                                      : `Deploy ${manualDeployLabel}`
+                            }
+                            onClick={() =>
+                              void handleManualDeployRelease(manualDeployBanner.latestRelease)
+                            }
+                          >
+                            {manualDeployBusy ? (
+                              <LoaderCircleIcon
+                                aria-hidden="true"
+                                className="size-3 animate-spin"
+                              />
+                            ) : (
+                              <CloudUploadIcon aria-hidden="true" className="size-3" />
+                            )}
+                            {manualDeployBannerStatus === "running"
+                              ? "Deploying…"
+                              : manualDeployBannerStatus === "pending"
+                                ? "Queueing…"
+                                : manualDeployBannerStatus === "queued"
+                                  ? "Queued…"
+                                  : manualDeployBanner.latestRelease.deployApprovalRequired
+                                    ? "Approve deploy"
+                                    : "Deploy"}
+                          </Button>
+                        </div>
                       </div>
                     ) : null}
                     {columns.done.map((item) => (

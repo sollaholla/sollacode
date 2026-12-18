@@ -914,6 +914,15 @@ export function makeEntityProjectors(ctx: ProjectionPipelineContext) {
               ),
             });
           }
+        } else if (
+          event.payload.activity.kind === "context-window.updated" ||
+          event.payload.activity.kind === "provider.usage.updated"
+        ) {
+          yield* projectionThreadActivityRepository.deleteSupersededEphemeralTelemetry({
+            threadId: event.payload.threadId,
+            kind: event.payload.activity.kind,
+            keepActivityId: event.payload.activity.id,
+          });
         }
         return;
       }
