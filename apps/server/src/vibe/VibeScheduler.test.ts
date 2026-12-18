@@ -10492,6 +10492,68 @@ describe("VibeBoards", () => {
       },
     );
   }
+
+  it.effect(
+    "auto-resumes a live builder missing shared reply without entering needs-you or emitting attentionItems, while genuine terminal stops still notify",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Suppress transient stopped alert");
+        const threadId = item.workerThreadId!;
+        const lastError =
+          "The provider did not return an addressed JSON reply. No other chat’s response was used.";
+
+        // First missing shared reply on an active builder turn: recover directly in `working`
+        // with zero transition through `needs-you` and zero attentionItems alert.
+        yield* settleTurn(world, {
+          threadId,
+          messageId: item.promptMessageId!,
+          state: "error",
+          lastError,
+        });
+        yield* TestClock.adjust("3 minutes");
+        yield* scheduler.drain;
+        yield* TestClock.adjust("3 minutes");
+        yield* scheduler.drain;
+
+        const recovered = yield* getItem(item.itemId);
+        assert.equal(recovered.status, "working");
+        assert.isNull(recovered.attention);
+        assert.include(recovered.promptText!, "Never repeat a recorded action");
+        assert.notEqual(recovered.promptMessageId, item.promptMessageId);
+        const overviewWhileRecovered = yield* boards.overview;
+        const boardWhileRecovered = overviewWhileRecovered.boards.find(
+          (entry) => entry.projectId === projectId,
+        );
+        assert.deepEqual(boardWhileRecovered?.attentionItems ?? [], []);
+
+        // Second missing shared reply after automatic recovery already ran -> retries exhausted,
+        // genuinely enters `needs-you` and surfaces in `overview.boards[].attentionItems`.
+        yield* settleTurn(world, {
+          threadId,
+          messageId: recovered.promptMessageId!,
+          state: "error",
+          lastError,
+        });
+        yield* TestClock.adjust("3 minutes");
+        yield* scheduler.drain;
+        yield* TestClock.adjust("3 minutes");
+        yield* scheduler.drain;
+
+        const exhausted = yield* getItem(item.itemId);
+        assert.equal(exhausted.status, "needs-you");
+        assert.equal(exhausted.attention?.kind, "turn-failed");
+        const overviewAfterExhaustion = yield* boards.overview;
+        const boardAfterExhaustion = overviewAfterExhaustion.boards.find(
+          (entry) => entry.projectId === projectId,
+        );
+        assert.lengthOf(boardAfterExhaustion?.attentionItems ?? [], 1);
+        assert.equal(boardAfterExhaustion?.attentionItems?.[0]?.itemId, item.itemId);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
   it.effect(
     "clears needs-you automatically when the user resumes the chat or switches the Builder model",
     () => {

@@ -155,3 +155,102 @@ it.each([true, false])(
     }
   },
 );
+
+it.each([true, false])(
+  "immediately dismisses stale stop/unaddressed alerts on resume while keeping genuine terminal stops (focused %s)",
+  async (focused) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.spyOn(document, "hasFocus").mockReturnValue(focused);
+    const notify = vi.fn();
+    const dismiss = vi.fn();
+    vi.spyOn(window, "focus").mockImplementation(() => {});
+    vi.stubGlobal(
+      "Notification",
+      class {
+        static permission = "granted";
+        constructor(title: string, options: NotificationOptions) {
+          notify(title, options);
+        }
+        private onClose?: () => void;
+        addEventListener(event: string, listener: () => void) {
+          if (event === "close") this.onClose = listener;
+        }
+        close() {
+          dismiss();
+          this.onClose?.();
+        }
+      },
+    );
+    const root = createRoot(document.createElement("div"));
+    const renderItems = async (
+      attentionItems: ReadonlyArray<{
+        itemId: string;
+        kind: string;
+        at: string;
+        title: string;
+        message: string;
+      }>,
+    ) => {
+      fixture.overview = AsyncResult.success({
+        boards: [{ projectId: "proj-1", attentionItems }],
+      });
+      await act(async () => {
+        for (const listener of fixture.listeners) listener();
+        root.render(<VibeNotificationHost />);
+      });
+    };
+    try {
+      await renderItems([]);
+
+      // Reviewer-edit cancellation never surfaces an on-screen alert.
+      await renderItems([
+        {
+          itemId: "cancelled-item",
+          kind: "reviewer-edit-cancelled",
+          at: "2026-01-01T00:00:00.000Z",
+          title: "Cancelled",
+          message: "Cancelled automatically.",
+        },
+      ]);
+      expect(fixture.add).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+
+      // If a stopped/unaddressed notice lands right before auto-resume clears it, dismiss immediately.
+      await renderItems([
+        {
+          itemId: "item-1",
+          kind: "turn-failed",
+          at: "2026-01-01T00:01:00.000Z",
+          title: "Item One",
+          message: "Shared provider ended without an addressed reply.",
+        },
+      ]);
+      expect(fixture.add).toHaveBeenCalledTimes(focused ? 1 : 0);
+      expect(notify).toHaveBeenCalledTimes(focused ? 0 : 1);
+
+      // Item resumes and disappears from attentionItems -> stale toast / desktop notification closes.
+      await renderItems([]);
+      if (focused) {
+        expect(fixture.close).toHaveBeenCalledTimes(1);
+        expect(fixture.close).toHaveBeenCalledWith("warning");
+      } else {
+        expect(dismiss).toHaveBeenCalledTimes(1);
+      }
+
+      // Genuine terminal stop (exhausted retries / manual stop) still notifies normally.
+      await renderItems([
+        {
+          itemId: "item-2",
+          kind: "stopped",
+          at: "2026-01-01T00:02:00.000Z",
+          title: "Item Two",
+          message: "A stop was requested for this builder turn.",
+        },
+      ]);
+      expect(fixture.add).toHaveBeenCalledTimes(focused ? 2 : 0);
+      expect(notify).toHaveBeenCalledTimes(focused ? 0 : 2);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  },
+);
