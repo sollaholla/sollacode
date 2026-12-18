@@ -12,9 +12,11 @@ export type McpCapability =
   | "app-update"
   | "artifacts"
   | "collaboration"
+  | "contacts"
   | "history"
   | "preview"
   | "terminals"
+  | "vibe"
   | "vm";
 
 export interface McpInvocationScope {

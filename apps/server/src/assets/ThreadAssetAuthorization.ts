@@ -260,12 +260,9 @@ function messageTextNamesPath(
   homeDirectory: string | undefined,
 ): boolean {
   const requested = normalizeComparablePath(requestedPath);
-  const expandHome = (candidate: string) =>
-    homeDirectory !== undefined && /^~[\\/]/u.test(candidate)
-      ? `${homeDirectory}/${candidate.slice(2)}`
-      : candidate;
   const named = markdownPathReferences(text).some((reference) => {
-    const candidate = expandHome(reference);
+    const candidate =
+      homeDirectory !== undefined ? expandHostHomePath(reference, homeDirectory) : reference;
     return (
       normalizeComparablePath(candidate) === requested ||
       normalizeComparablePath(candidate.replace(LINE_SUFFIX_PATTERN, "")) === requested

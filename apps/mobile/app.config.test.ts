@@ -23,10 +23,28 @@ describe.sequential("mobile iOS build configuration", () => {
     expect(config.ios?.appleTeamId).toBe("ARK85ZXQ4Z");
     expect(config.ios?.infoPlist).toMatchObject({
       NSAppTransportSecurity: {
-        NSAllowsArbitraryLoads: true,
+        NSAllowsLocalNetworking: true,
       },
       NSLocalNetworkUsageDescription: expect.stringContaining("tailnet"),
     });
+    expect(
+      (config.ios?.infoPlist as { NSAppTransportSecurity?: Record<string, unknown> })
+        ?.NSAppTransportSecurity?.NSAllowsArbitraryLoads,
+    ).toBeUndefined();
+  });
+
+  it("scopes Android cleartext networking to local hosts via network_security_config.xml", async () => {
+    const plugin = (await import("./plugins/withAndroidCleartextTraffic.cjs")).default as {
+      NETWORK_SECURITY_CONFIG_XML: string;
+    };
+    expect(plugin.NETWORK_SECURITY_CONFIG_XML).toContain(
+      '<base-config cleartextTrafficPermitted="false">',
+    );
+    expect(plugin.NETWORK_SECURITY_CONFIG_XML).toContain(
+      '<domain-config cleartextTrafficPermitted="true">',
+    );
+    expect(plugin.NETWORK_SECURITY_CONFIG_XML).toContain("localhost");
+    expect(plugin.NETWORK_SECURITY_CONFIG_XML).toContain("10.0.2.2");
   });
 
   it("leaves Personal Team builds for user-owned Xcode signing", async () => {

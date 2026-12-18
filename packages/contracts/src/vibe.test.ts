@@ -1,0 +1,967 @@
+import * as Schema from "effect/Schema";
+import { describe, expect, it } from "vite-plus/test";
+
+import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "./orchestration/shared.ts";
+import {
+  VIBE_DEFAULT_RELEASE_APPROVAL,
+  VIBE_ITEM_STATUS_MAX_LENGTH,
+  VIBE_KNOWN_ITEM_STATUSES,
+  VIBE_MAX_ITEM_ATTACHMENTS,
+  VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH,
+  VIBE_STEER_MESSAGE_MAX_LENGTH,
+  VIBE_STEER_THREAD_ID_PREFIX,
+  VibeBoard,
+  VibeBoardSnapshot,
+  VibeBoardSteerInput,
+  VibeBoardSteerResult,
+  VibeBoardSteeringState,
+  VibeBoardStreamItem,
+  VibeBoardSummary,
+  VibeBoardUpdateInput,
+  VibeItem,
+  isVibeReadOnlyThreadId,
+  isVibeSteerThreadId,
+  isVibeThreadId,
+  VibeItemAttestInput,
+  VibeItemHoldDecisionInput,
+  VibeDeployRecovery,
+  VibeItemCreateInput,
+  VibeItemMoveInput,
+  VibeItemSchedule,
+  VibeItemStartInput,
+  VibeItemStatus,
+  VibeItemSteerInput,
+  VibeItemSteerResult,
+  VibeItemUpdateInput,
+  VibeKnownItemStatus,
+  VibeReleasePreviewResult,
+  VibeReview,
+  VibeReviewEvidence,
+  VibeSchedulerStall,
+} from "./vibe.ts";
+
+const decodeVibeBoard = Schema.decodeUnknownSync(VibeBoard);
+const decodeVibeReleasePreviewResult = Schema.decodeUnknownSync(VibeReleasePreviewResult);
+const decodeVibeItemMoveInput = Schema.decodeUnknownSync(VibeItemMoveInput);
+const decodeVibeItemStartInput = Schema.decodeUnknownSync(VibeItemStartInput);
+
+describe("Vibe releaseApproval decoding defaults", () => {
+  it("decodes legacy VibeBoard payloads omitting releaseApproval to auto and preserves explicit modes", () => {
+    const baseBoard = {
+      projectId: "proj-acme",
+      status: "running",
+      maxConcurrentAgents: 2,
+      targetGrade: "A",
+      maxReviewRounds: 6,
+      modelSelection: null,
+      createdAt: "2026-12-10T00:00:00.000Z",
+      updatedAt: "2026-12-10T00:00:00.000Z",
+    };
+
+    const defaulted = decodeVibeBoard(baseBoard);
+    expect(defaulted.releaseApproval).toBe(VIBE_DEFAULT_RELEASE_APPROVAL);
+    expect(defaulted.releaseApproval).toBe("auto");
+
+    const manual = decodeVibeBoard({ ...baseBoard, releaseApproval: "manual" });
+    expect(manual.releaseApproval).toBe("manual");
+
+    const auto = decodeVibeBoard({ ...baseBoard, releaseApproval: "auto" });
+    expect(auto.releaseApproval).toBe("auto");
+  });
+
+  it("decodes legacy VibeReleasePreviewResult payloads omitting releaseApproval to auto and preserves explicit modes", () => {
+    const basePreview = {
+      projectId: "proj-acme",
+      usesWorktrees: true,
+      baseBranch: "main",
+      stagedItems: [],
+      shippingItems: [],
+      overlappingFiles: [],
+      totalFiles: 0,
+      totalAdditions: 0,
+      totalDeletions: 0,
+      recentReleases: [],
+    };
+
+    const defaulted = decodeVibeReleasePreviewResult(basePreview);
+    expect(defaulted.releaseApproval).toBe(VIBE_DEFAULT_RELEASE_APPROVAL);
+    expect(defaulted.releaseApproval).toBe("auto");
+
+    const manual = decodeVibeReleasePreviewResult({
+      ...basePreview,
+      releaseApproval: "manual",
+    });
+    expect(manual.releaseApproval).toBe("manual");
+  });
+});
+
+describe("Vibe quick start/stop RPC inputs", () => {
+  it("decodes VibeItemMoveInput with optional pauseAutoDequeue", () => {
+    const basic = decodeVibeItemMoveInput({ itemId: "item-1", beforeItemId: null });
+    expect(basic.pauseAutoDequeue).toBeUndefined();
+
+    const paused = decodeVibeItemMoveInput({
+      itemId: "item-1",
+      beforeItemId: "item-2",
+      pauseAutoDequeue: true,
+    });
+    expect(paused.pauseAutoDequeue).toBe(true);
+    expect(paused.beforeItemId).toBe("item-2");
+  });
+
+  it("decodes VibeItemStartInput with optional replaceItemId", () => {
+    const direct = decodeVibeItemStartInput({ itemId: "item-2" });
+    expect(direct.replaceItemId).toBeUndefined();
+
+    const swapped = decodeVibeItemStartInput({ itemId: "item-2", replaceItemId: "item-1" });
+    expect(swapped.replaceItemId).toBe("item-1");
+  });
+});
+
+describe("Vibe review evidence decoding", () => {
+  const decode = Schema.decodeUnknownSync(VibeReviewEvidence);
+  const check = {
+    criterion: "C1",
+    source: "reviewer",
+    status: "passed",
+    steps: "Compare the diff",
+    result: "Matches",
+    artifact: "review.diff",
+  };
+  it("reads legacy inspections and preserves only reported fields for new checks", () => {
+    expect(decode({ revision: "r1", checks: [check] }).checks).toEqual([check]);
+    for (const kind of ["inspection", "execution"]) {
+      expect(
+        decode({ revision: "r1", checks: [{ ...check, kind, attested: true }] }).checks,
+      ).toEqual([{ ...check, kind }]);
+    }
+  });
+  it.each([null, "verified", "ci"])("rejects invalid evidence kind %s", (kind) => {
+    expect(() => decode({ revision: "r1", checks: [{ ...check, kind }] })).toThrow();
+  });
+  it("allows waived status on checks but rejects waived status on graphics pieces", () => {
+    expect(
+      decode({
+        revision: "r1",
+        checks: [{ ...check, kind: "inspection", status: "waived" }],
+      }).checks[0]?.status,
+    ).toBe("waived");
+    expect(() =>
+      decode({
+        revision: "r1",
+        checks: [check],
+        graphics: {
+          inventory: ["Hero"],
+          run: "Run render scene",
+          improvement: false,
+          pieces: [
+            {
+              asset: "Hero",
+              kind: "3D",
+              grade: "A+",
+              status: "waived",
+              findings: "Verified",
+              views: [
+                {
+                  source: "reviewer",
+                  grade: "A+",
+                  scale: "scene",
+                  capture: "hero.png",
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    ).toThrow();
+  });
+});
+
+describe("Vibe deploy-recovery hold decisions", () => {
+  const decodeDecision = Schema.decodeUnknownSync(VibeItemHoldDecisionInput);
+  const decodeRecovery = Schema.decodeUnknownSync(VibeDeployRecovery);
+  const failedAt = "2026-12-16T10:00:00.000Z";
+
+  it("accepts the four decisions with the failure they answer", () => {
+    for (const decision of ["escalate", "cancel", "veto", "reinstate"]) {
+      expect(decodeDecision({ itemId: "item-1", decision, expectedFailedAt: failedAt })).toEqual({
+        itemId: "item-1",
+        decision,
+        expectedFailedAt: failedAt,
+      });
+    }
+    expect(
+      decodeDecision({
+        itemId: "item-1",
+        decision: "escalate",
+        expectedFailedAt: failedAt,
+        replaceItemId: "item-2",
+      }).replaceItemId,
+    ).toBe("item-2");
+  });
+
+  it("refuses unknown decisions and a missing failure stamp", () => {
+    expect(() =>
+      decodeDecision({ itemId: "item-1", decision: "delete", expectedFailedAt: failedAt }),
+    ).toThrow();
+    expect(() => decodeDecision({ itemId: "item-1", decision: "veto" })).toThrow();
+  });
+
+  it("round-trips a vetoed recovery and still reads one written before vetoes existed", () => {
+    const base = {
+      releaseId: "release-1",
+      targetBranch: "main",
+      deployThreadId: null,
+      failedAt,
+      manual: false,
+    };
+    expect(decodeRecovery(base)).toEqual(base);
+    expect(decodeRecovery({ ...base, holdVetoedAt: failedAt }).holdVetoedAt).toBe(failedAt);
+  });
+});
+
+describe("Vibe owner attestations", () => {
+  const decodeEvidence = Schema.decodeUnknownSync(VibeReviewEvidence);
+  const decodeAttest = Schema.decodeUnknownSync(VibeItemAttestInput);
+  const attestation = {
+    criterion: "C3",
+    textSha256: "a".repeat(64),
+    commit: "0123456789abcdef0123456789abcdef01234567",
+    attestedBy: "Owner (Studio Mac, session 1234abcd)",
+    attestedAt: "2026-12-14T10:00:00.000Z",
+    note: "Ran the level on my GPU box; no holes.",
+  };
+
+  it("keeps owner attestations in stored review evidence", () => {
+    const decoded = decodeEvidence({
+      revision: "r1",
+      checks: [],
+      ownerAttestations: [attestation],
+    });
+    expect(decoded.ownerAttestations).toEqual([attestation]);
+  });
+
+  it.each([
+    { criterion: "C0" },
+    { criterion: "owner" },
+    { textSha256: "not-a-digest" },
+    { commit: "" },
+    { note: "   " },
+    { note: "x".repeat(VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH + 1) },
+  ])("rejects a malformed attestation %o", (patch) => {
+    expect(() =>
+      decodeEvidence({
+        revision: "r1",
+        checks: [],
+        ownerAttestations: [{ ...attestation, ...patch }],
+      }),
+    ).toThrow();
+  });
+
+  it("requires a criterion id and a non-blank, bounded note to attest", () => {
+    expect(decodeAttest({ itemId: "item-1", criterion: "C2", note: " Ran it. " }).note).toBe(
+      "Ran it.",
+    );
+    for (const input of [
+      { itemId: "item-1", criterion: "C2", note: "  " },
+      { itemId: "item-1", criterion: "2", note: "Ran it." },
+      {
+        itemId: "item-1",
+        criterion: "C2",
+        note: "x".repeat(VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH + 1),
+      },
+    ])
+      expect(() => decodeAttest(input)).toThrow();
+  });
+});
+
+describe("Vibe inline steering RPC contracts", () => {
+  const decodeSteerInput = Schema.decodeUnknownSync(VibeItemSteerInput);
+  const decodeSteerResult = Schema.decodeUnknownSync(VibeItemSteerResult);
+
+  it("trims non-empty steering messages and rejects blank or oversized input", () => {
+    const parsed = decodeSteerInput({
+      itemId: "item-1",
+      message: "  Focus on keyboard accessibility too.  ",
+    });
+    expect(parsed.itemId).toBe("item-1");
+    expect(parsed.message).toBe("Focus on keyboard accessibility too.");
+
+    for (const invalid of [
+      { itemId: "item-1", message: "" },
+      { itemId: "item-1", message: "   \n\t  " },
+      { itemId: "item-1", message: "", attachments: [] },
+      { itemId: "item-1", message: "x".repeat(VIBE_STEER_MESSAGE_MAX_LENGTH + 1) },
+    ]) {
+      expect(() => decodeSteerInput(invalid)).toThrow();
+    }
+  });
+
+  it("validates optional image attachments on VibeItemSteerInput", () => {
+    const validAttachment = {
+      type: "image" as const,
+      name: "mockup.png",
+      mimeType: "image/png",
+      sizeBytes: 128,
+      dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    };
+
+    const withTextAndImage = decodeSteerInput({
+      itemId: "item-1",
+      message: "Match this spacing",
+      attachments: [validAttachment],
+    });
+    expect(withTextAndImage.attachments).toHaveLength(1);
+    expect(withTextAndImage.attachments?.[0]?.name).toBe("mockup.png");
+
+    // Image-only steering is allowed when at least one attachment is provided.
+    const imageOnly = decodeSteerInput({
+      itemId: "item-1",
+      message: "   ",
+      attachments: [validAttachment],
+    });
+    expect(imageOnly.message).toBe("");
+    expect(imageOnly.attachments).toHaveLength(1);
+
+    // Enforces max attachment count, image MIME prefix, and byte limit.
+    expect(() =>
+      decodeSteerInput({
+        itemId: "item-1",
+        message: "Too many",
+        attachments: Array.from({ length: VIBE_MAX_ITEM_ATTACHMENTS + 1 }, () => validAttachment),
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeSteerInput({
+        itemId: "item-1",
+        message: "Bad mime",
+        attachments: [{ ...validAttachment, mimeType: "application/pdf" }],
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeSteerInput({
+        itemId: "item-1",
+        message: "Too large",
+        attachments: [{ ...validAttachment, sizeBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES + 1 }],
+      }),
+    ).toThrow();
+  });
+
+  it("decodes thread and queued delivery outcomes", () => {
+    const baseItem = {
+      itemId: "item-1",
+      projectId: "proj-acme",
+      title: "Add inline steer",
+      description: "",
+      status: "working",
+      position: 1,
+      workerThreadId: "vibe-item:item-1",
+      workspaceKind: "worktree",
+      branch: "vibe/test",
+      baseBranch: "main",
+      worktreePath: "/Users/me/wt",
+      reviewRound: 0,
+      reviewRoundLimit: 6,
+      submittedSummary: null,
+      attention: null,
+      mergedCommit: null,
+      createdAt: "2026-12-14T10:00:00.000Z",
+      updatedAt: "2026-12-14T10:00:00.000Z",
+      startedAt: "2026-12-14T10:01:00.000Z",
+      completedAt: null,
+    };
+
+    const delivered = decodeSteerResult({
+      item: baseItem,
+      delivery: "thread",
+      threadId: "vibe-item:item-1",
+    });
+    expect(delivered.delivery).toBe("thread");
+    expect(delivered.threadId).toBe("vibe-item:item-1");
+
+    const queued = decodeSteerResult({
+      item: { ...baseItem, status: "queued", workerThreadId: null, startedAt: null },
+      delivery: "queued",
+      threadId: null,
+    });
+    expect(queued.delivery).toBe("queued");
+    expect(queued.threadId).toBeNull();
+  });
+});
+
+describe("Vibe forward-compatible item status decoding", () => {
+  const decodeStatus = Schema.decodeUnknownSync(VibeItemStatus);
+  const encodeStatus = Schema.encodeSync(VibeItemStatus);
+  const decodeKnownStatus = Schema.decodeUnknownSync(VibeKnownItemStatus);
+  const decodeStreamItem = Schema.decodeUnknownSync(VibeBoardStreamItem);
+  const decodeSnapshot = Schema.decodeUnknownSync(VibeBoardSnapshot);
+  const decodeStall = Schema.decodeUnknownSync(VibeSchedulerStall);
+
+  it("decodes every known status including waiting-merge and preserves unknown future statuses on the wire", () => {
+    for (const status of VIBE_KNOWN_ITEM_STATUSES) {
+      expect(decodeStatus(status)).toBe(status);
+      expect(decodeKnownStatus(status)).toBe(status);
+    }
+    expect(VIBE_KNOWN_ITEM_STATUSES).toContain("waiting-merge");
+
+    expect(decodeStatus("waiting-deploy")).toBe("waiting-deploy");
+    expect(decodeStatus("  staging_approval  ")).toBe("staging_approval");
+    expect(encodeStatus("waiting-deploy")).toBe("waiting-deploy");
+    expect(() => decodeKnownStatus("waiting-deploy")).toThrow();
+  });
+
+  it("rejects empty, whitespace, non-string, control-character, and oversized statuses", () => {
+    for (const invalid of [
+      "",
+      "   ",
+      null,
+      123,
+      "bad\nstatus",
+      "bad\tstatus",
+      "x".repeat(VIBE_ITEM_STATUS_MAX_LENGTH + 1),
+    ]) {
+      expect(() => decodeStatus(invalid)).toThrow();
+    }
+  });
+
+  it("decodes a full VibeBoardStreamItem snapshot containing items with unknown future statuses and extra fields", () => {
+    const rawStreamItem = {
+      kind: "snapshot",
+      snapshot: {
+        board: {
+          projectId: "proj-acme",
+          status: "running",
+          maxConcurrentAgents: 2,
+          targetGrade: "A",
+          maxReviewRounds: 6,
+          modelSelection: null,
+          createdAt: "2026-12-10T00:00:00.000Z",
+          updatedAt: "2026-12-10T00:00:00.000Z",
+        },
+        items: [
+          {
+            itemId: "item-known",
+            projectId: "proj-acme",
+            title: "Known waiting-merge item",
+            description: "",
+            status: "waiting-merge",
+            position: 1,
+            workerThreadId: "vibe-item:item-known",
+            workspaceKind: "worktree",
+            branch: "vibe/known",
+            baseBranch: "main",
+            worktreePath: "/Users/me/wt-known",
+            reviewRound: 0,
+            reviewRoundLimit: 6,
+            submittedSummary: null,
+            attention: null,
+            mergedCommit: null,
+            createdAt: "2026-12-14T10:00:00.000Z",
+            updatedAt: "2026-12-14T10:00:00.000Z",
+            startedAt: "2026-12-14T10:01:00.000Z",
+            completedAt: null,
+          },
+          {
+            itemId: "item-future",
+            projectId: "proj-acme",
+            title: "Item from newer host",
+            description: "Uses a future status not yet known to this client.",
+            status: "waiting-deploy",
+            futureWaitMetadata: { step: "canary" },
+            position: 2,
+            workerThreadId: "vibe-item:item-future",
+            workspaceKind: "worktree",
+            branch: "vibe/future",
+            baseBranch: "main",
+            worktreePath: "/Users/me/wt-future",
+            reviewRound: 1,
+            reviewRoundLimit: 6,
+            submittedSummary: null,
+            attention: null,
+            mergedCommit: null,
+            createdAt: "2026-12-14T10:05:00.000Z",
+            updatedAt: "2026-12-14T10:06:00.000Z",
+            startedAt: "2026-12-14T10:05:30.000Z",
+            completedAt: null,
+          },
+        ],
+        schedulerStall: {
+          since: "2026-12-14T10:07:00.000Z",
+          phase: "item",
+          itemId: "item-future",
+          itemStatus: "waiting-deploy",
+        },
+        notes: [],
+        reviews: [],
+        usesWorktrees: true,
+      },
+    };
+
+    const decodedStream = decodeStreamItem(rawStreamItem);
+    expect(decodedStream.snapshot.items).toHaveLength(2);
+    expect(decodedStream.snapshot.items[0]?.status).toBe("waiting-merge");
+    expect(decodedStream.snapshot.items[1]?.status).toBe("waiting-deploy");
+    expect(decodedStream.snapshot.schedulerStall?.itemStatus).toBe("waiting-deploy");
+
+    const decodedSnap = decodeSnapshot(rawStreamItem.snapshot);
+    expect(decodedSnap.items[1]?.status).toBe("waiting-deploy");
+    expect(decodeStall(rawStreamItem.snapshot.schedulerStall).itemStatus).toBe("waiting-deploy");
+  });
+
+  it("decodes VibeReleasePreviewResult with an unrecognized future item status", () => {
+    const preview = decodeVibeReleasePreviewResult({
+      projectId: "proj-acme",
+      usesWorktrees: true,
+      baseBranch: "main",
+      stagedItems: [
+        {
+          itemId: "item-future-preview",
+          title: "Future staged item",
+          status: "waiting-approval",
+          itemType: null,
+          priority: null,
+          tags: [],
+          branch: "vibe/future",
+          baseBranch: "main",
+          lowestGrade: "A",
+          reviewSummary: null,
+          releaseApprovedAt: null,
+          commits: [],
+          files: [],
+          totalAdditions: 0,
+          totalDeletions: 0,
+          diff: "",
+          diffTruncated: false,
+          mergeStatus: "clean",
+          conflictFiles: [],
+          error: null,
+        },
+      ],
+      shippingItems: [],
+      overlappingFiles: [],
+      totalFiles: 0,
+      totalAdditions: 0,
+      totalDeletions: 0,
+      recentReleases: [],
+    });
+
+    expect(preview.stagedItems[0]?.status).toBe("waiting-approval");
+  });
+});
+
+describe("Vibe per-ticket role model overrides", () => {
+  const decodeItem = Schema.decodeUnknownSync(VibeItem);
+  const decodeCreateInput = Schema.decodeUnknownSync(VibeItemCreateInput);
+  const decodeUpdateInput = Schema.decodeUnknownSync(VibeItemUpdateInput);
+
+  it("decodes VibeItem with and without optional per-ticket role model overrides", () => {
+    const baseItem = {
+      itemId: "item-roles-1",
+      projectId: "proj-acme",
+      title: "Complex migration",
+      description: "Needs stronger model.",
+      status: "queued",
+      position: 1,
+      workerThreadId: null,
+      workspaceKind: null,
+      branch: null,
+      baseBranch: null,
+      worktreePath: null,
+      reviewRound: 0,
+      reviewRoundLimit: 6,
+      submittedSummary: null,
+      attention: null,
+      mergedCommit: null,
+      createdAt: "2026-12-15T00:00:00.000Z",
+      updatedAt: "2026-12-15T00:00:00.000Z",
+      startedAt: null,
+      completedAt: null,
+    };
+
+    const legacy = decodeItem(baseItem);
+    expect(legacy.builderModelSelection).toBeUndefined();
+    expect(legacy.reviewerModelSelection).toBeUndefined();
+    expect(legacy.advisorModelSelection).toBeUndefined();
+
+    const withOverrides = decodeItem({
+      ...baseItem,
+      builderModelSelection: {
+        instanceId: "claude_work",
+        model: "claude-opus-4-6",
+        options: [{ id: "effort", value: "high" }],
+      },
+      reviewerModelSelection: {
+        instanceId: "codex",
+        model: "gpt-5.4",
+        options: [{ id: "reasoningEffort", value: "xhigh" }],
+      },
+      advisorModelSelection: null,
+    });
+    expect(withOverrides.builderModelSelection).toEqual({
+      instanceId: "claude_work",
+      model: "claude-opus-4-6",
+      options: [{ id: "effort", value: "high" }],
+    });
+    expect(withOverrides.reviewerModelSelection).toEqual({
+      instanceId: "codex",
+      model: "gpt-5.4",
+      options: [{ id: "reasoningEffort", value: "xhigh" }],
+    });
+    expect(withOverrides.advisorModelSelection).toBeNull();
+  });
+
+  it("decodes VibeItemCreateInput and VibeItemUpdateInput role overrides and null resets", () => {
+    const created = decodeCreateInput({
+      projectId: "proj-acme",
+      title: "Triage cache",
+      description: "Check invalidation",
+      builderModelSelection: {
+        instanceId: "codex",
+        model: "gpt-5.4",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
+      advisorModelSelection: {
+        instanceId: "claude",
+        model: "claude-opus-4-6",
+      },
+    });
+    expect(created.builderModelSelection?.instanceId).toBe("codex");
+    expect(created.advisorModelSelection?.model).toBe("claude-opus-4-6");
+    expect(created.reviewerModelSelection).toBeUndefined();
+
+    const reset = decodeUpdateInput({
+      itemId: "item-roles-1",
+      builderModelSelection: null,
+      reviewerModelSelection: null,
+      advisorModelSelection: null,
+    });
+    expect(reset.builderModelSelection).toBeNull();
+    expect(reset.reviewerModelSelection).toBeNull();
+    expect(reset.advisorModelSelection).toBeNull();
+  });
+});
+
+describe("board-level Vibe steering contracts", () => {
+  it("recognizes vibe-steer thread prefixes as Vibe and read-only threads", () => {
+    const steerThreadId = `${VIBE_STEER_THREAD_ID_PREFIX}proj-acme:abc123`;
+    expect(isVibeSteerThreadId(steerThreadId)).toBe(true);
+    expect(isVibeThreadId(steerThreadId)).toBe(true);
+    expect(isVibeReadOnlyThreadId(steerThreadId)).toBe(true);
+    expect(isVibeSteerThreadId("vibe-intake:proj-acme:abc123")).toBe(false);
+    expect(isVibeSteerThreadId("thread-ordinary")).toBe(false);
+  });
+
+  it("validates VibeBoardSteerInput, VibeBoardSteerResult, and VibeBoardSteeringState", () => {
+    const decodeInput = Schema.decodeUnknownSync(VibeBoardSteerInput);
+    const decodeResult = Schema.decodeUnknownSync(VibeBoardSteerResult);
+    const decodeState = Schema.decodeUnknownSync(VibeBoardSteeringState);
+    const decodeSummary = Schema.decodeUnknownSync(VibeBoardSummary);
+
+    const parsedInput = decodeInput({
+      projectId: "proj-acme",
+      prompt: "  Clean up outdated tickets  ",
+    });
+    expect(parsedInput.prompt).toBe("Clean up outdated tickets");
+    expect(() => decodeInput({ projectId: "proj-acme", prompt: "   " })).toThrow();
+    expect(() => decodeInput({ projectId: "proj-acme", prompt: "", attachments: [] })).toThrow();
+    expect(() =>
+      decodeInput({
+        projectId: "proj-acme",
+        prompt: "x".repeat(VIBE_STEER_MESSAGE_MAX_LENGTH + 1),
+      }),
+    ).toThrow();
+
+    const validAttachment = {
+      type: "image" as const,
+      name: "board-bug.png",
+      mimeType: "image/png",
+      sizeBytes: 256,
+      dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    };
+    const withAttachment = decodeInput({
+      projectId: "proj-acme",
+      prompt: "Triage the bug in this screenshot",
+      attachments: [validAttachment],
+    });
+    expect(withAttachment.attachments).toHaveLength(1);
+
+    const imageOnly = decodeInput({
+      projectId: "proj-acme",
+      prompt: "",
+      attachments: [validAttachment],
+    });
+    expect(imageOnly.prompt).toBe("");
+    expect(imageOnly.attachments).toHaveLength(1);
+
+    expect(() =>
+      decodeInput({
+        projectId: "proj-acme",
+        prompt: "Too many",
+        attachments: Array.from({ length: VIBE_MAX_ITEM_ATTACHMENTS + 1 }, () => validAttachment),
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeInput({
+        projectId: "proj-acme",
+        prompt: "Wrong mime",
+        attachments: [{ ...validAttachment, mimeType: "text/plain" }],
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeInput({
+        projectId: "proj-acme",
+        prompt: "Too big",
+        attachments: [{ ...validAttachment, sizeBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES + 1 }],
+      }),
+    ).toThrow();
+
+    const steering = decodeState({
+      active: true,
+      threadId: `${VIBE_STEER_THREAD_ID_PREFIX}proj-acme:run1`,
+      startedAt: "2026-12-15T10:00:00.000Z",
+      promptSummary: "Clean up outdated tickets",
+    });
+    expect(steering.active).toBe(true);
+    expect(steering.threadId).toBe(`${VIBE_STEER_THREAD_ID_PREFIX}proj-acme:run1`);
+
+    const parsedResult = decodeResult({
+      threadId: steering.threadId,
+      steering,
+    });
+    expect(parsedResult.steering.active).toBe(true);
+
+    const summary = decodeSummary({
+      projectId: "proj-acme",
+      status: "running",
+      maxConcurrentAgents: 2,
+      targetGrade: "A",
+      counts: { queued: 1, working: 0, reviewing: 0, done: 0, needsYou: 0 },
+      reviewsPassed: 0,
+      reviewsFailed: 0,
+      activeTitles: [],
+      steering,
+      updatedAt: "2026-12-15T10:00:00.000Z",
+    });
+    expect(summary.steering?.active).toBe(true);
+    expect(summary.steering?.threadId).toBe(steering.threadId);
+  });
+});
+
+describe("VibeReview reviewerThreadExists contract", () => {
+  const decodeReview = Schema.decodeUnknownSync(VibeReview);
+  const baseReview = {
+    reviewId: "rev-1",
+    itemId: "item-1",
+    round: 1,
+    reviewerThreadId: "vibe-review:item-1",
+    status: "running" as const,
+    targetGrade: "A+" as const,
+    grades: [],
+    summary: null,
+    createdAt: "2026-12-15T10:00:00.000Z",
+    completedAt: null,
+  };
+
+  it("preserves explicit reviewerThreadExists booleans and accepts legacy payloads omitting it", () => {
+    expect(decodeReview(baseReview).reviewerThreadExists).toBeUndefined();
+    expect(decodeReview({ ...baseReview, reviewerThreadExists: false }).reviewerThreadExists).toBe(
+      false,
+    );
+    expect(decodeReview({ ...baseReview, reviewerThreadExists: true }).reviewerThreadExists).toBe(
+      true,
+    );
+  });
+});
+
+describe("Vibe item schedule contracts", () => {
+  const decodeSchedule = Schema.decodeUnknownSync(VibeItemSchedule);
+  const decodeCreate = Schema.decodeUnknownSync(VibeItemCreateInput);
+  const decodeUpdate = Schema.decodeUnknownSync(VibeItemUpdateInput);
+
+  it("decodes one-time, interval, daily, weekly, and cron schedules", () => {
+    expect(decodeSchedule({ kind: "once", runAt: "2026-12-20T14:00:00.000Z" })).toEqual({
+      kind: "once",
+      runAt: "2026-12-20T14:00:00.000Z",
+    });
+
+    expect(
+      decodeSchedule({
+        kind: "interval",
+        everyMinutes: 60,
+        startAt: "2026-12-20T14:00:00.000Z",
+        enabled: true,
+      }),
+    ).toEqual({
+      kind: "interval",
+      everyMinutes: 60,
+      startAt: "2026-12-20T14:00:00.000Z",
+      enabled: true,
+    });
+
+    expect(
+      decodeSchedule({ kind: "daily", hour: 9, minute: 30, timezone: "America/New_York" }),
+    ).toEqual({ kind: "daily", hour: 9, minute: 30, timezone: "America/New_York" });
+
+    expect(
+      decodeSchedule({
+        kind: "weekly",
+        weekdays: [1, 3, 5],
+        hour: 8,
+        minute: 0,
+        timezone: "UTC",
+        enabled: false,
+      }),
+    ).toEqual({
+      kind: "weekly",
+      weekdays: [1, 3, 5],
+      hour: 8,
+      minute: 0,
+      timezone: "UTC",
+      enabled: false,
+    });
+
+    expect(decodeSchedule({ kind: "cron", expression: "0 9 * * 1-5", timezone: "UTC" })).toEqual({
+      kind: "cron",
+      expression: "0 9 * * 1-5",
+      timezone: "UTC",
+    });
+  });
+
+  it("rejects out-of-range schedule fields and supports null clearing in update", () => {
+    expect(() => decodeSchedule({ kind: "interval", everyMinutes: 0 })).toThrow();
+    expect(() => decodeSchedule({ kind: "daily", hour: 24, minute: 0, timezone: "UTC" })).toThrow();
+    expect(() =>
+      decodeSchedule({ kind: "weekly", weekdays: [], hour: 9, minute: 0, timezone: "UTC" }),
+    ).toThrow();
+
+    const created = decodeCreate({
+      projectId: "proj-acme",
+      title: "Weekly audit",
+      description: "Audit dependencies",
+      schedule: { kind: "weekly", weekdays: [1], hour: 9, minute: 0, timezone: "UTC" },
+    });
+    expect(created.schedule?.kind).toBe("weekly");
+
+    const cleared = decodeUpdate({ itemId: "item-1", schedule: null });
+    expect(cleared.schedule).toBeNull();
+  });
+});
+
+const decodeFastItem = Schema.decodeUnknownSync(VibeItem);
+const encodeFastBoard = Schema.encodeSync(VibeBoard);
+const decodeFastBoardUpdate = Schema.decodeUnknownSync(VibeBoardUpdateInput);
+const decodeFastItemCreate = Schema.decodeUnknownSync(VibeItemCreateInput);
+const decodeFastItemUpdate = Schema.decodeUnknownSync(VibeItemUpdateInput);
+const decodeFastReview = Schema.decodeUnknownSync(VibeReview);
+
+describe("Vibe fast (expedited) modes", () => {
+  const baseBoard = {
+    projectId: "proj-acme",
+    status: "running",
+    maxConcurrentAgents: 2,
+    targetGrade: "A",
+    maxReviewRounds: 6,
+    modelSelection: null,
+    createdAt: "2026-12-15T00:00:00.000Z",
+    updatedAt: "2026-12-15T00:00:00.000Z",
+  };
+  const baseItem = {
+    itemId: "item-fast-1",
+    projectId: "proj-acme",
+    title: "Rename a label",
+    description: "Small copy change.",
+    status: "queued",
+    position: 1,
+    workerThreadId: null,
+    workspaceKind: null,
+    branch: null,
+    baseBranch: null,
+    worktreePath: null,
+    reviewRound: 0,
+    reviewRoundLimit: 6,
+    submittedSummary: null,
+    attention: null,
+    mergedCommit: null,
+    createdAt: "2026-12-15T00:00:00.000Z",
+    updatedAt: "2026-12-15T00:00:00.000Z",
+    startedAt: null,
+    completedAt: null,
+  };
+
+  it("defaults legacy boards to standard build, release and deploy", () => {
+    const legacy = decodeVibeBoard(baseBoard);
+    expect([legacy.fastMode, legacy.fastRelease, legacy.fastDeploy]).toEqual([false, false, false]);
+    const fast = decodeVibeBoard({
+      ...baseBoard,
+      fastMode: true,
+      fastRelease: true,
+      fastDeploy: true,
+    });
+    expect([fast.fastMode, fast.fastRelease, fast.fastDeploy]).toEqual([true, true, true]);
+    expect(decodeVibeBoard(encodeFastBoard(fast))).toEqual(fast);
+  });
+
+  it("keeps an item's override distinct from inheriting the board", () => {
+    expect(decodeFastItem(baseItem).fastMode).toBeUndefined();
+    expect(decodeFastItem({ ...baseItem, fastMode: null }).fastMode).toBeNull();
+    expect(decodeFastItem({ ...baseItem, fastMode: true }).fastMode).toBe(true);
+    expect(decodeFastItem({ ...baseItem, fastMode: false }).fastMode).toBe(false);
+    expect(() => decodeFastItem({ ...baseItem, fastMode: "yes" })).toThrow();
+  });
+
+  it("accepts the settings on board and item inputs, with null resetting an item", () => {
+    const board = decodeFastBoardUpdate({
+      projectId: "proj-acme",
+      fastMode: true,
+      fastRelease: false,
+      fastDeploy: true,
+    });
+    expect([board.fastMode, board.fastRelease, board.fastDeploy]).toEqual([true, false, true]);
+    expect(() => decodeFastBoardUpdate({ projectId: "proj-acme", fastMode: null })).toThrow();
+    const created = decodeFastItemCreate({
+      projectId: "proj-acme",
+      title: "Rename a label",
+      description: "",
+      fastMode: true,
+    });
+    expect(created.fastMode).toBe(true);
+    const reset = decodeFastItemUpdate({
+      itemId: "item-fast-1",
+      fastMode: null,
+    });
+    expect(reset.fastMode).toBeNull();
+  });
+
+  it("carries the mode a review round started under", () => {
+    const review = {
+      reviewId: "review-1",
+      itemId: "item-fast-1",
+      round: 1,
+      reviewerThreadId: "thread-review-1",
+      status: "running",
+      targetGrade: "A",
+      grades: [],
+      summary: null,
+      createdAt: "2026-12-15T00:00:00.000Z",
+      completedAt: null,
+    };
+    expect(decodeFastReview(review).fastMode).toBeUndefined();
+    expect(decodeFastReview({ ...review, fastMode: true }).fastMode).toBe(true);
+  });
+
+  it("defaults legacy release previews to standard release and deploy", () => {
+    const preview = decodeVibeReleasePreviewResult({
+      projectId: "proj-acme",
+      usesWorktrees: true,
+      baseBranch: "main",
+      stagedItems: [],
+      shippingItems: [],
+      overlappingFiles: [],
+      totalFiles: 0,
+      totalAdditions: 0,
+      totalDeletions: 0,
+      recentReleases: [],
+    });
+    expect([preview.fastRelease, preview.fastDeploy]).toEqual([false, false]);
+  });
+});

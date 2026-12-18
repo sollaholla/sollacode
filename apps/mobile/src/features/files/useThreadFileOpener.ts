@@ -5,8 +5,8 @@ import {
 import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Linking } from "react-native";
 
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { assetEnvironment } from "../../state/assets";
 import { usePreparedConnection } from "../../state/session";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
@@ -50,7 +50,8 @@ export function useThreadFileOpener(environmentId: EnvironmentId, threadId: Thre
             result.value.relativeUrl,
           );
           if (url === null) throw new Error("The computer returned an unusable file link.");
-          await Linking.openURL(url);
+          const opened = await tryOpenExternalUrl(url, "file-preview");
+          if (!opened) throw new Error("Unable to open that file link.");
         } catch (cause) {
           setFailure(cause instanceof Error ? cause.message : "Unable to open that file.");
           dismissTimer.current = setTimeout(dismissFailure, FAILURE_DISMISS_MS);

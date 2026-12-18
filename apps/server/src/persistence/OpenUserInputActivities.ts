@@ -1,31 +1,43 @@
-import { STALE_USER_INPUT_FAILURE_DETAILS } from "@t3tools/shared/userQuestionPrompt";
+import { ACTION_APPROVAL_REQUEST_ID_PREFIX } from "@t3tools/shared/actionApproval";
+import { CONTACT_CHANGE_REQUEST_ID_PREFIX } from "@t3tools/shared/contactChangeRequest";
+import { CREDENTIAL_REQUEST_ID_PREFIX } from "@t3tools/shared/credentialRequest";
 import type { SqlClient } from "effect/unstable/sql/SqlClient";
 
-/** Select only the latest actionable request rows, without walking tool history. */
+/**
+ * Select only the latest actionable request rows using the persisted partial index.
+ * Excludes stale question requests from an earlier turn once a newer concrete
+ * turn has started on the same thread (for example after an app restart
+ * auto-resumed into a fresh turn), while keeping explicit sensitive cards
+ * (action approvals, credential sign-ins, contact changes) open until they are
+ * explicitly resolved.
+ */
 export function openUserInputActivityIds(sql: SqlClient, threadId: string) {
   return sql`
     SELECT activity_id
     FROM (
-      SELECT activity_id, kind, ROW_NUMBER() OVER (
-        PARTITION BY json_extract(payload_json, '$.requestId')
+      SELECT activity_id, user_input_request_id, kind, turn_id, created_at, ROW_NUMBER() OVER (
+        PARTITION BY user_input_request_id
         ORDER BY created_at DESC, activity_id DESC
       ) AS row_number
       FROM projection_thread_activities
-        INDEXED BY idx_projection_thread_activities_thread_kind_created_id
+        INDEXED BY idx_projection_thread_activities_user_input_req
       WHERE thread_id = ${threadId}
-        AND kind IN ('user-input.requested', 'user-input.resolved', 'provider.user-input.respond.failed')
-        AND json_valid(payload_json)
-        AND json_type(payload_json, '$.requestId') = 'text'
-        AND (
-          kind <> 'provider.user-input.respond.failed'
-          OR ${sql.or(
-            STALE_USER_INPUT_FAILURE_DETAILS.map(
-              (phrase) =>
-                sql`lower(COALESCE(json_extract(payload_json, '$.detail'), '')) LIKE ${`%${phrase}%`}`,
-            ),
-          )}
+        AND user_input_request_id IS NOT NULL
+    ) AS latest
+    WHERE latest.row_number = 1
+      AND latest.kind = 'user-input.requested'
+      AND (
+        instr(latest.user_input_request_id, ${ACTION_APPROVAL_REQUEST_ID_PREFIX}) = 1
+        OR instr(latest.user_input_request_id, ${CREDENTIAL_REQUEST_ID_PREFIX}) = 1
+        OR instr(latest.user_input_request_id, ${CONTACT_CHANGE_REQUEST_ID_PREFIX}) = 1
+        OR NOT EXISTS (
+          SELECT 1
+          FROM projection_turns AS newer_turn
+          WHERE newer_turn.thread_id = ${threadId}
+            AND newer_turn.turn_id IS NOT NULL
+            AND newer_turn.requested_at > latest.created_at
+            AND (latest.turn_id IS NULL OR newer_turn.turn_id <> latest.turn_id)
         )
-    )
-    WHERE row_number = 1 AND kind = 'user-input.requested'
+      )
   `;
 }

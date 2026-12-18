@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -144,13 +144,17 @@ const GROK_CREDENTIAL_ENV = [
 ] as const;
 const GROK_ENVIRONMENT_SIGN_IN = "environment";
 
+export type GrokAuthFileStatResult =
+  | { readonly mtimeMs: number; readonly size: number }
+  | undefined;
+
 export type GrokAuthFileStat = (
   filePath: string,
-) => { readonly mtimeMs: number; readonly size: number } | undefined;
+) => GrokAuthFileStatResult | Promise<GrokAuthFileStatResult>;
 
-function statGrokAuthFile(filePath: string) {
+async function statGrokAuthFile(filePath: string): Promise<GrokAuthFileStatResult> {
   try {
-    const stat = NodeFS.statSync(filePath);
+    const stat = await NodeFSP.stat(filePath);
     return stat.isFile() ? { mtimeMs: stat.mtimeMs, size: stat.size } : undefined;
   } catch {
     return undefined;
@@ -163,6 +167,20 @@ export const GrokAuthFileStat = Context.Reference<GrokAuthFileStat>(
   { defaultValue: () => statGrokAuthFile },
 );
 
+function grokAuthCandidates(environment: NodeJS.ProcessEnv): ReadonlyArray<string> {
+  const homes = [environment.HOME, environment.USERPROFILE].flatMap((home) =>
+    home?.trim() ? [home.trim()] : [],
+  );
+  const grokHome = environment.GROK_HOME?.trim();
+  return [
+    environment.GROK_AUTH_PATH?.trim(),
+    grokHome ? NodePath.join(grokHome, "auth.json") : undefined,
+    ...(homes.length > 0 ? homes : [NodeOS.homedir()]).map((home) =>
+      NodePath.join(home, ".grok", "auth.json"),
+    ),
+  ].filter((candidate): candidate is string => Boolean(candidate));
+}
+
 /**
  * The sign-in Grok can use without a person: credentials in its environment,
  * or a non-empty `auth.json` it can refresh, keyed by path, mtime and size so
@@ -170,25 +188,29 @@ export const GrokAuthFileStat = Context.Reference<GrokAuthFileStat>(
  */
 export function findGrokStoredSignIn(
   environment: NodeJS.ProcessEnv,
-  statFile: GrokAuthFileStat,
+  statFile: (filePath: string) => GrokAuthFileStatResult,
 ): string | null {
   if (GROK_CREDENTIAL_ENV.some((name) => environment[name]?.trim())) {
     return GROK_ENVIRONMENT_SIGN_IN;
   }
-  const homes = [environment.HOME, environment.USERPROFILE].flatMap((home) =>
-    home?.trim() ? [home.trim()] : [],
-  );
-  const grokHome = environment.GROK_HOME?.trim();
-  const candidates = [
-    environment.GROK_AUTH_PATH?.trim(),
-    grokHome ? NodePath.join(grokHome, "auth.json") : undefined,
-    ...(homes.length > 0 ? homes : [NodeOS.homedir()]).map((home) =>
-      NodePath.join(home, ".grok", "auth.json"),
-    ),
-  ];
-  for (const candidate of candidates) {
-    if (!candidate) continue;
+  for (const candidate of grokAuthCandidates(environment)) {
     const stat = statFile(candidate);
+    if (stat !== undefined && stat.size > 0) {
+      return `${candidate}:${stat.mtimeMs}:${stat.size}`;
+    }
+  }
+  return null;
+}
+
+export async function findGrokStoredSignInAsync(
+  environment: NodeJS.ProcessEnv,
+  statFile: GrokAuthFileStat,
+): Promise<string | null> {
+  if (GROK_CREDENTIAL_ENV.some((name) => environment[name]?.trim())) {
+    return GROK_ENVIRONMENT_SIGN_IN;
+  }
+  for (const candidate of grokAuthCandidates(environment)) {
+    const stat = await statFile(candidate);
     if (stat !== undefined && stat.size > 0) {
       return `${candidate}:${stat.mtimeMs}:${stat.size}`;
     }
@@ -199,9 +221,30 @@ export function findGrokStoredSignIn(
 /**
  * Stored sign-ins whose silent refresh failed and left Grok waiting for a
  * person. Grok is not started on them again until `auth.json` changes, so a
- * stale sign-in cannot open a browser tab on every status check.
+ * stale sign-in cannot open a browser tab on every status check. Bounded so
+ * repeated auth file edits cannot grow unboundedly over long server uptime.
  */
+const MAX_GROK_SIGN_INS_AWAITING_PERSON = 64;
 const grokSignInsAwaitingPerson = new Set<string>();
+
+function rememberGrokSignInAwaitingPerson(signIn: string): void {
+  const pathPrefixEnd = signIn.lastIndexOf(":", signIn.lastIndexOf(":") - 1);
+  if (pathPrefixEnd > 0) {
+    const filePrefix = signIn.slice(0, pathPrefixEnd + 1);
+    for (const existing of grokSignInsAwaitingPerson) {
+      if (existing !== signIn && existing.startsWith(filePrefix)) {
+        grokSignInsAwaitingPerson.delete(existing);
+      }
+    }
+  }
+  grokSignInsAwaitingPerson.delete(signIn);
+  grokSignInsAwaitingPerson.add(signIn);
+  while (grokSignInsAwaitingPerson.size > MAX_GROK_SIGN_INS_AWAITING_PERSON) {
+    const oldest = grokSignInsAwaitingPerson.values().next().value;
+    if (oldest === undefined) break;
+    grokSignInsAwaitingPerson.delete(oldest);
+  }
+}
 
 /**
  * Whether a Grok start failed at `authenticate`, by refusal or by waiting past
@@ -233,9 +276,9 @@ export const makeGrokAcpRuntime = (
   Effect.gen(function* () {
     // Without a stored sign-in, `authenticate` can only run Grok's browser or
     // device-code login: a sign-in tab nobody asked for.
-    const signIn = findGrokStoredSignIn(
-      { ...process.env, ...input.environment },
-      yield* GrokAuthFileStat,
+    const statFile = yield* GrokAuthFileStat;
+    const signIn = yield* Effect.promise(() =>
+      findGrokStoredSignInAsync({ ...process.env, ...input.environment }, statFile),
     );
     if (signIn === null || grokSignInsAwaitingPerson.has(signIn)) {
       return yield* EffectAcpErrors.AcpRequestError.authRequired(GROK_NOT_SIGNED_IN_MESSAGE);
@@ -280,7 +323,7 @@ export const makeGrokAcpRuntime = (
           .pipe(
             Effect.tapCause((cause) =>
               signIn !== GROK_ENVIRONMENT_SIGN_IN && isGrokSignInWait(cause)
-                ? Effect.sync(() => grokSignInsAwaitingPerson.add(signIn))
+                ? Effect.sync(() => rememberGrokSignInAwaitingPerson(signIn))
                 : Effect.void,
             ),
           ),

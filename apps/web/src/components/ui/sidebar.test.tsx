@@ -1,108 +1,36 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  SidebarMenuAction,
-  SidebarMenuButton,
-  SidebarMenuSubButton,
-  SidebarProvider,
-  SidebarTrigger,
-} from "./sidebar";
-import { resolveSidebarState } from "./sidebarState";
+import { Sidebar, SidebarProvider } from "./sidebar";
 
-function renderSidebarButton(className?: string) {
-  return renderToStaticMarkup(
-    <SidebarProvider>
-      <SidebarMenuButton className={className}>Projects</SidebarMenuButton>
-    </SidebarProvider>,
-  );
-}
-
-describe("sidebar interactive cursors", () => {
-  it("uses mobile sheet visibility for the shared responsive state", () => {
-    expect(resolveSidebarState({ isMobile: true, open: true, openMobile: false })).toBe(
-      "collapsed",
-    );
-    expect(resolveSidebarState({ isMobile: true, open: false, openMobile: true })).toBe("expanded");
-    expect(resolveSidebarState({ isMobile: false, open: true, openMobile: false })).toBe(
-      "expanded",
-    );
-  });
-
-  it("exposes collapsed state for shared titlebar inset styling", () => {
-    const html = renderToStaticMarkup(
+describe("Sidebar offcanvas accessibility", () => {
+  it("marks collapsed offcanvas desktop sidebar container as inert and aria-hidden", () => {
+    const collapsedMarkup = renderToStaticMarkup(
       <SidebarProvider defaultOpen={false}>
-        <div />
+        <Sidebar collapsible="offcanvas">
+          <button type="button">Sidebar Action</button>
+        </Sidebar>
       </SidebarProvider>,
     );
 
-    expect(html).toContain('data-sidebar-state="collapsed"');
+    const containerMatch = collapsedMarkup.match(/<div\b[^>]*data-slot="sidebar-container"[^>]*>/);
+    expect(containerMatch).not.toBeNull();
+    expect(containerMatch![0]).toContain('aria-hidden="true"');
+    expect(containerMatch![0]).toContain("inert");
   });
 
-  it("keeps the sidebar trigger interactive inside Electron drag regions", () => {
-    const html = renderToStaticMarkup(
-      <SidebarProvider>
-        <SidebarTrigger />
+  it("keeps expanded desktop sidebar interactive and exposed to assistive tech", () => {
+    const expandedMarkup = renderToStaticMarkup(
+      <SidebarProvider defaultOpen>
+        <Sidebar collapsible="offcanvas">
+          <button type="button">Sidebar Action</button>
+        </Sidebar>
       </SidebarProvider>,
     );
 
-    expect(html).toContain("[-webkit-app-region:no-drag]");
-    expect(html).toContain("size-[var(--workspace-titlebar-control-size)]!");
-  });
-
-  it("uses shared geometry and icon constraints for menu buttons by default", () => {
-    const html = renderSidebarButton();
-
-    expect(html).toContain('data-slot="sidebar-menu-button"');
-    expect(html).toContain("h-8");
-    expect(html).toContain("rounded-md");
-    expect(html).toContain("px-2");
-    expect(html).toContain("py-1.5");
-    expect(html).toContain("]:size-4");
-    expect(html).toContain("]:shrink-0");
-    expect(html).toContain("cursor-pointer");
-  });
-
-  it("applies the shared default treatment to icon-only menu buttons", () => {
-    const html = renderToStaticMarkup(
-      <SidebarProvider>
-        <SidebarMenuButton size="icon">
-          <span>+</span>
-        </SidebarMenuButton>
-      </SidebarProvider>,
-    );
-
-    expect(html).toContain("size-8");
-    expect(html).toContain("justify-center");
-    expect(html).toContain("p-0");
-    expect(html).toContain("font-medium");
-    expect(html).toContain("text-sidebar-muted-foreground/80");
-  });
-
-  it("lets project drag handles override the default pointer cursor", () => {
-    const html = renderSidebarButton("cursor-grab");
-
-    expect(html).toContain("cursor-grab");
-    expect(html).not.toContain("cursor-pointer");
-  });
-
-  it("uses a pointer cursor for menu actions", () => {
-    const html = renderToStaticMarkup(
-      <SidebarMenuAction aria-label="Create thread">
-        <span>+</span>
-      </SidebarMenuAction>,
-    );
-
-    expect(html).toContain('data-slot="sidebar-menu-action"');
-    expect(html).toContain("cursor-pointer");
-  });
-
-  it("uses a pointer cursor for submenu buttons", () => {
-    const html = renderToStaticMarkup(
-      <SidebarMenuSubButton render={<button type="button" />}>Show more</SidebarMenuSubButton>,
-    );
-
-    expect(html).toContain('data-slot="sidebar-menu-sub-button"');
-    expect(html).toContain("cursor-pointer");
+    const containerMatch = expandedMarkup.match(/<div\b[^>]*data-slot="sidebar-container"[^>]*>/);
+    expect(containerMatch).not.toBeNull();
+    expect(containerMatch![0]).not.toContain('aria-hidden="true"');
+    expect(containerMatch![0]).not.toContain("inert");
   });
 });

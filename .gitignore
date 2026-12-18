@@ -15,6 +15,11 @@ build/
 release/
 release-mock/
 .t3
+# A Solla home skeleton (from a base dir that resolved to the checkout root)
+# must never be committable. Root-anchored: nested sources may use these names.
+/userdata/
+/caches/
+/worktrees/
 .idea/
 apps/web/.playwright
 apps/web/playwright-report
@@ -53,3 +58,4 @@ tools/*/out/
 # Local tool caches
 .pnpm-store/
 .playwright-cli/
+.solla-cache/

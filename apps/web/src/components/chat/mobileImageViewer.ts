@@ -3,6 +3,14 @@ import { isWorkspaceImagePreviewPath } from "@t3tools/shared/filePreview";
 export const THIN_PORTRAIT_MOBILE_MEDIA_QUERY =
   "(max-width: 639px) and (orientation: portrait) and (pointer: coarse)";
 
+/**
+ * Matches compact viewports that should open the full-screen darkroom image
+ * viewer: narrow portrait/mobile viewports (width <= 639px) and phones rotated
+ * into landscape (height <= 500px, width <= 960px).
+ */
+export const COMPACT_MOBILE_IMAGE_VIEWER_MEDIA_QUERY =
+  "(max-width: 639px), ((max-height: 500px) and (max-width: 960px))";
+
 export type ImageReferenceEnvironmentKind = "primary" | "desktop-local" | "remote" | "unknown";
 
 export function resolveImageReferenceAssetPath(input: {

@@ -3,6 +3,7 @@ import { Image, ScrollView, Text, useColorScheme, View } from "react-native";
 import type { MarkdownNode } from "react-native-nitro-markdown/headless";
 
 import { CopyTextButton } from "./CopyTextButton";
+import { isSafeNativeMarkdownImageUrl } from "./markdownLinks";
 import { MarkdownTextPrimitive } from "./MarkdownTextPrimitive";
 import {
   nativeMarkdownDocumentRuns,
@@ -116,7 +117,7 @@ function useHighlightedCode(
   code: string,
   language: string | undefined,
   theme: "light" | "dark",
-  highlightCode: MarkdownCodeHighlighter,
+  highlightCode?: MarkdownCodeHighlighter,
 ): HighlightedCode | null {
   const key = codeHighlightCacheKey(code, language, theme);
   const [highlighted, setHighlighted] = useState<{
@@ -124,10 +125,13 @@ function useHighlightedCode(
     readonly tokens: HighlightedCode | null;
   }>(() => ({
     key,
-    tokens: highlightedCodeCache.get(key) ?? null,
+    tokens: highlightCode ? (highlightedCodeCache.get(key) ?? null) : null,
   }));
 
   useEffect(() => {
+    if (!highlightCode) {
+      return;
+    }
     let active = true;
     const cached = highlightedCodeCache.get(key);
     if (cached) {
@@ -154,6 +158,9 @@ function useHighlightedCode(
     };
   }, [code, highlightCode, key, language, theme]);
 
+  if (!highlightCode) {
+    return null;
+  }
   return highlighted.key === key ? highlighted.tokens : null;
 }
 
@@ -235,7 +242,7 @@ function HighlightedCodeText(props: {
 function NativeCodeBlock(props: {
   readonly node: MarkdownNode;
   readonly textStyle: NativeMarkdownTextStyle;
-  readonly highlightCode: MarkdownCodeHighlighter;
+  readonly highlightCode?: MarkdownCodeHighlighter;
   readonly compact?: boolean;
 }) {
   const content = nodeText(props.node).replace(/\n$/, "");
@@ -380,7 +387,7 @@ function NativeMarkdownImage(props: {
   readonly onLinkPress?: (href: string) => void;
 }) {
   const href = props.node.href;
-  if (!href) {
+  if (!href || !isSafeNativeMarkdownImageUrl(href)) {
     return (
       <SelectableNode
         node={props.node}
@@ -474,7 +481,7 @@ function NativeMixedParagraph(props: {
 function NativeList(props: {
   readonly node: MarkdownNode;
   readonly textStyle: NativeMarkdownTextStyle;
-  readonly highlightCode: MarkdownCodeHighlighter;
+  readonly highlightCode?: MarkdownCodeHighlighter;
   readonly onLinkPress?: (href: string) => void;
   readonly depth: number;
 }) {
@@ -552,7 +559,7 @@ function NativeList(props: {
 export function NativeMarkdownBlock(props: {
   readonly node: MarkdownNode;
   readonly textStyle: NativeMarkdownTextStyle;
-  readonly highlightCode: MarkdownCodeHighlighter;
+  readonly highlightCode?: MarkdownCodeHighlighter;
   readonly onLinkPress?: (href: string) => void;
   readonly depth?: number;
   readonly compact?: boolean;

@@ -21,12 +21,15 @@ import {
   type PtySpawnInput,
 } from "../terminal/PtyAdapter.ts";
 import * as NodePtyAdapter from "../terminal/NodePtyAdapter.ts";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import {
   readAntigravityVerificationUrl,
   makeAntigravityAccountAuth,
   antigravityAuthScreen,
   parseAntigravityAuthStatus,
   readAntigravityAuthStatus,
+  resolveAntigravityHome,
+  supportsAntigravityLoginStatus,
   terminateAuthPty,
 } from "./antigravityAccountAuth.ts";
 
@@ -37,6 +40,9 @@ const oldIdentity = "OAuth: authenticated successfully as former@example.com\n";
 const newIdentity = "OAuth: authenticated successfully as selected@example.com\n";
 const loginDiagnostics = oldIdentity + "Starting OAuth authentication flow\n" + newIdentity;
 const ineligible = "Account ineligible: Your current account is not eligible for Antigravity.";
+/** The signed-out screen AGY 1.5.32 draws on start and after `/logout`. */
+const signedOutPicker =
+  "Welcome to the Antigravity CLI. You are currently not signed in.\nSelect login method:\n> 1. Continue with Google\n  2. Use enterprise SSO\n  ↑/↓ Navigate · enter Select";
 
 describe("Antigravity native account switching", () => {
   it("accepts only the Google challenge issued for the current login", () => {
@@ -101,6 +107,11 @@ describe("Antigravity native account switching", () => {
       oauthChoice: true,
       apiKeyMode: false,
     });
+    expect(antigravityAuthScreen(signedOutPicker)).toMatchObject({
+      oauthChoice: true,
+      ready: false,
+      url: null,
+    });
     expect(
       antigravityAuthScreen(
         `${authUrl}\nIf you aren't automatically redirected, paste the authorization code below:`,
@@ -137,60 +148,89 @@ describe("Antigravity native account switching", () => {
     expect(antigravityAuthScreen(`${authUrl}\r\n`).url).toBe(authUrl);
   });
 
-  it.effect("opens a fresh login terminal when logout leaves the first terminal idle", () =>
-    Effect.gen(function* () {
-      const registered = yield* Deferred.make<void>();
-      const reopened = yield* Deferred.make<void>();
-      let count = 0;
-      let emit: (data: string) => void = () => {};
-      // A killed CLI reports its exit to whoever still listens.
-      const exitListeners = new Set<(event: PtyExitEvent) => void>();
-      const kill = vi.fn(() => {
-        for (const listener of Array.from(exitListeners)) listener({ exitCode: 0, signal: 15 });
-      });
-      const writes: string[] = [];
-      const run = makeAntigravityAccountAuth({ binaryPath: "agy", environment: {}, cwd: "." })
-        .switchAccount({
-          wasAuthenticated: true,
-          onProgress: () => {},
-          onSubmitCode: () => Deferred.doneUnsafe(count === 1 ? registered : reopened, Effect.void),
-        })
-        .pipe(
-          Effect.provideService(PtyAdapter, {
-            spawn: () => {
-              count++;
-              return Effect.succeed({
-                pid: count,
-                kill,
-                resize: () => {},
-                write: (data) => {
-                  writes.push(data);
-                },
-                onData: (callback) => {
-                  emit = callback;
-                  return () => {};
-                },
-                onExit: (callback) => {
-                  exitListeners.add(callback);
-                  return () => exitListeners.delete(callback);
-                },
-              });
+  it.effect.each(["signed-out", "session-kept"] as const)(
+    "retries an idle terminal 12 seconds after /logout in a fresh process (%s)",
+    (outcome) =>
+      Effect.gen(function* () {
+        const registered = yield* Deferred.make<void>();
+        const reopened = yield* Deferred.make<void>();
+        let count = 0;
+        let signedOut = 0;
+        let emit: (data: string) => void = () => {};
+        // A killed CLI reports its exit to whoever still listens.
+        const exitListeners = new Set<(event: PtyExitEvent) => void>();
+        const kill = vi.fn(() => {
+          for (const listener of Array.from(exitListeners)) listener({ exitCode: 0, signal: 15 });
+        });
+        const writes: string[] = [];
+        const run = makeAntigravityAccountAuth({ binaryPath: "agy", environment: {}, cwd: "." })
+          .switchAccount({
+            allowLogout: true,
+            wasAuthenticated: true,
+            onProgress: () => {},
+            onSubmitCode: () =>
+              Deferred.doneUnsafe(count === 1 ? registered : reopened, Effect.void),
+            onSignedOut: () => {
+              signedOut++;
             },
-          }),
-          Effect.scoped,
-          Effect.forkScoped,
-        );
-      const fiber = yield* run;
-      yield* Deferred.await(registered);
-      emit("? for shortcuts");
-      yield* TestClock.adjust("31 seconds");
-      yield* Deferred.await(reopened);
-      expect(kill).toHaveBeenCalledTimes(1);
-      emit("Select login method:\n> 1. Google OAuth");
-      expect(writes).toContain("\r");
-      expect(writes.filter((data) => data === "/logout\r")).toHaveLength(1);
-      yield* Fiber.interrupt(fiber);
-    }).pipe(Effect.provide(NodeServices.layer)),
+          })
+          .pipe(
+            Effect.provideService(PtyAdapter, {
+              spawn: () => {
+                count++;
+                return Effect.succeed({
+                  pid: count,
+                  kill,
+                  resize: () => {},
+                  write: (data) => {
+                    writes.push(data);
+                  },
+                  onData: (callback) => {
+                    emit = callback;
+                    return () => {};
+                  },
+                  onExit: (callback) => {
+                    exitListeners.add(callback);
+                    return () => exitListeners.delete(callback);
+                  },
+                });
+              },
+            }),
+            Effect.scoped,
+            Effect.result,
+            Effect.forkScoped,
+          );
+        const fiber = yield* run;
+        yield* Deferred.await(registered);
+        // The first terminal takes `/logout` but never redraws its login picker.
+        emit("? for shortcuts");
+        expect(writes).toEqual(["/logout\r"]);
+        // The post-logout bound, not the 30-second start-up wait, opens the fresh terminal.
+        // Two steps keep the assertion independent of when that 12-second clock registers.
+        yield* TestClock.adjust("1 second");
+        yield* TestClock.adjust("12 seconds");
+        yield* Deferred.await(reopened);
+        expect(kill).toHaveBeenCalledTimes(1);
+        expect(signedOut).toBe(0);
+        if (outcome === "signed-out") {
+          emit(signedOutPicker);
+          expect(signedOut).toBe(1);
+          expect(writes).toEqual(["/logout\r", "\r"]);
+          yield* Fiber.interrupt(fiber);
+        } else {
+          // The fresh terminal still opens on the chat screen: fail at once, no second wait.
+          emit("? for shortcuts");
+          const result = yield* Fiber.join(fiber);
+          expect(result._tag).toBe("Failure");
+          if (result._tag === "Failure") {
+            expect(result.failure.message).toContain("still signed in after /logout");
+          }
+          expect(signedOut).toBe(0);
+          expect(writes).toEqual(["/logout\r"]);
+        }
+        expect(kill).toHaveBeenCalledTimes(2);
+        expect(exitListeners.size).toBe(0);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.live.each([
@@ -206,6 +246,7 @@ describe("Antigravity native account switching", () => {
     "setup",
     "api-key",
     "stale-signed-out-status",
+    "sign-in-only",
   ] as const)("handles %s with a scoped auth-only process", (scenario) =>
     Effect.gen(function* () {
       const dir = yield* Effect.acquireRelease(
@@ -242,6 +283,7 @@ process.exit(${scenario === "unverified" ? 1 : 0});
       let emit: (data: string) => void = () => {};
       let submit: ((code: string) => Effect.Effect<void, Error>) | undefined;
       const progress: Array<{ authUrl?: string; waitingForCode?: boolean }> = [];
+      let signedOut = 0;
       const disposeData = vi.fn();
       const disposeExit = vi.fn();
       const exitListeners = new Set<(event: PtyExitEvent) => void>();
@@ -265,8 +307,7 @@ process.exit(${scenario === "unverified" ? 1 : 0});
           };
         },
         write: vi.fn((data: string) => {
-          if (data === "/logout\r")
-            emit("Select login method:\n> 1. Google OAuth\n2. Use a Google Cloud project");
+          if (data === "/logout\r") emit(signedOutPicker);
           if (data === "\r" && hostBrowser) {
             emit("Opening browser to authenticate with Google...");
             NodeFS.writeFileSync(logPath, loginDiagnostics);
@@ -319,11 +360,15 @@ process.exit(${scenario === "unverified" ? 1 : 0});
       });
       const run = capability
         .switchAccount({
-          wasAuthenticated: scenario !== "stale-signed-out-status",
+          allowLogout: scenario !== "sign-in-only",
+          wasAuthenticated: scenario !== "stale-signed-out-status" && scenario !== "sign-in-only",
           onProgress: (p) => progress.push(p),
           onSubmitCode: (callback) => {
             submit = callback;
             Deferred.doneUnsafe(registered, Effect.void);
+          },
+          onSignedOut: () => {
+            signedOut++;
           },
         })
         .pipe(Effect.provideService(PtyAdapter, { spawn }), Effect.scoped);
@@ -341,7 +386,7 @@ process.exit(${scenario === "unverified" ? 1 : 0});
       } else {
         if (hostBrowser) {
           expect(progress).toContainEqual({ waitingForCode: false });
-        } else if (scenario !== "api-key") {
+        } else if (scenario !== "api-key" && scenario !== "sign-in-only") {
           expect(progress).toContainEqual({ authUrl, waitingForCode: true });
           yield* submit!("private-fixture-code");
         }
@@ -365,6 +410,8 @@ process.exit(${scenario === "unverified" ? 1 : 0});
           }
         }
       }
+      // The login picker AGY draws after `/logout` is the sign-out receipt, reported once.
+      expect(signedOut).toBe(scenario === "api-key" || scenario === "sign-in-only" ? 0 : 1);
       expect(child.kill).toHaveBeenCalledTimes(1);
       expect(disposeData).toHaveBeenCalledTimes(1);
       // The flow's own listener and the teardown's exit watch are both released.
@@ -381,7 +428,8 @@ process.exit(${scenario === "unverified" ? 1 : 0});
         expect(
           vi.mocked(child.write).mock.calls.filter(([data]) => data === "/logout\r"),
         ).toHaveLength(1);
-      if (scenario === "api-key") expect(child.write).not.toHaveBeenCalled();
+      if (scenario === "api-key" || scenario === "sign-in-only")
+        expect(child.write).not.toHaveBeenCalled();
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
@@ -415,6 +463,7 @@ it.live.skipIf(process.env.SOLLA_TEST_LIVE_AGY_AUTH !== "1")(
         cwd: dir,
       })
         .switchAccount({
+          allowLogout: true,
           wasAuthenticated: false,
           onProgress: (progress) => {
             authUrl = progress.authUrl ?? authUrl;
@@ -503,6 +552,75 @@ it.live.skipIf(process.env.SOLLA_TEST_LIVE_AGY_AUTH !== "1")(
   20_000,
 );
 
+describe("readAntigravityAuthStatus", () => {
+  it("asks `agy login --status` only on CLIs that ship it", () => {
+    expect(supportsAntigravityLoginStatus("1.5.28")).toBe(true);
+    expect(supportsAntigravityLoginStatus("1.5.32")).toBe(true);
+    expect(supportsAntigravityLoginStatus("1.10.0")).toBe(true);
+    expect(supportsAntigravityLoginStatus("1.5.27")).toBe(false);
+    expect(supportsAntigravityLoginStatus("not-a-version")).toBe(false);
+    expect(supportsAntigravityLoginStatus(null)).toBe(false);
+    expect(supportsAntigravityLoginStatus(undefined)).toBe(false);
+  });
+
+  it.live.each([
+    { name: "signed out", version: "1.5.32", signedIn: false },
+    { name: "signed in", version: "1.5.32", signedIn: true },
+    { name: "an older CLI", version: "1.5.27", signedIn: false },
+  ] as const)("reads $name without waiting on AGY's own sign-in prompt", (fixture) =>
+    Effect.gen(function* () {
+      const dir = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-agy-status-test-")),
+        ),
+        (dir) => Effect.promise(() => NodeFSP.rm(dir, { recursive: true, force: true })),
+      );
+      const binaryPath = NodePath.join(dir, "agy");
+      const callsPath = NodePath.join(dir, "calls.txt");
+      // Signed out, the real `--print /usage` sits in a 60-second OAuth wait; the fake
+      // answers it at once so the assertions below see which commands ran.
+      yield* Effect.promise(() =>
+        NodeFSP.writeFile(
+          binaryPath,
+          `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(${encodeString(callsPath)}, args[0] + "\\n");
+if (args[0] === "login") {
+  if (${fixture.signedIn}) process.exit(0);
+  process.stderr.write("Error: not signed in; run 'agy login' to sign in\\n");
+  process.exit(1);
+}
+fs.writeFileSync(args.at(-1), ${encodeString(newIdentity)});
+process.stdout.write(${fixture.signedIn} ? ${encodeString(quota)} : "Authentication required.\\n");
+process.exit(0);
+`,
+          { mode: 0o755 },
+        ),
+      );
+      const status = yield* readAntigravityAuthStatus({
+        binaryPath,
+        environment: process.env,
+        cliVersion: fixture.version,
+      });
+      const calls = (yield* Effect.promise(() => NodeFSP.readFile(callsPath, "utf8")))
+        .trim()
+        .split("\n");
+      if (fixture.signedIn) {
+        expect(status).toMatchObject({ loggedIn: true, accountLabel: "selected@example.com" });
+        expect(calls).toEqual(["login", "--print"]);
+      } else {
+        expect(status).toMatchObject({
+          loggedIn: false,
+          accountLabel: null,
+          unauthenticated: true,
+        });
+        expect(calls).toEqual(fixture.version === "1.5.32" ? ["login"] : ["--print"]);
+      }
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
 describe("terminateAuthPty", () => {
   const fakeChild = (exitsOn: ReadonlySet<string>) => {
     const signals: string[] = [];
@@ -546,4 +664,32 @@ describe("terminateAuthPty", () => {
       expect(pty.signals).toEqual([]);
     }),
   );
+
+  it.effect("escalates to Windows process-tree force-kill when ConPTY close does not exit", () =>
+    Effect.gen(function* () {
+      const pty = fakeChild(new Set());
+      const forceKilledPids: number[] = [];
+      const fiber = yield* Effect.forkChild(
+        terminateAuthPty({ pid: 4321, kill: pty.child.kill }, pty.hasExited, {
+          forceKillWindowsTree: (pid) =>
+            Effect.sync(() => {
+              forceKilledPids.push(pid);
+            }),
+        }).pipe(Effect.provideService(HostProcessPlatform, "win32")),
+      );
+      yield* TestClock.adjust("3 seconds");
+      yield* Fiber.join(fiber);
+      expect(pty.signals).toEqual(["SIGTERM"]);
+      expect(forceKilledPids).toEqual([4321]);
+    }),
+  );
+
+  it("prefers USERPROFILE on Windows and HOME on POSIX when resolving AGY home", () => {
+    expect(
+      resolveAntigravityHome({ HOME: "/c/Users/me", USERPROFILE: "C:\\Users\\me" }, "win32"),
+    ).toBe("C:\\Users\\me");
+    expect(
+      resolveAntigravityHome({ HOME: "/Users/me", USERPROFILE: "C:\\Users\\me" }, "darwin"),
+    ).toBe("/Users/me");
+  });
 });

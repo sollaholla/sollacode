@@ -121,6 +121,7 @@ export function ChatHistoryCleanupRow({
               type="submit"
               size="xs"
               variant="outline"
+              className="max-md:min-h-11 pointer-coarse:min-h-11"
               disabled={days === null || busy !== null}
             >
               {busy === "preview" ? "Estimating…" : "Preview cleanup"}
@@ -130,6 +131,7 @@ export function ChatHistoryCleanupRow({
                 type="button"
                 size="xs"
                 variant="destructive"
+                className="max-md:min-h-11 pointer-coarse:min-h-11"
                 disabled={busy !== null}
                 onClick={() => void confirmDelete()}
               >

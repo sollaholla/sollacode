@@ -157,13 +157,21 @@ export const __testing = {
 export function withoutBrowserControlPolicy(instructions: string | undefined): string | undefined {
   if (instructions === undefined) return undefined;
   // The local-server, workspace-storage, and memory rules are in Claude's system prompt too.
-  return instructions
-    .replace(` ${T3_BROWSER_CONTROL_POLICY}`, "")
-    .replace(T3_BROWSER_CONTROL_POLICY, "")
-    .replace(` ${LOCAL_SERVER_POLICY}`, "")
-    .replace(LOCAL_SERVER_POLICY, "")
-    .replace(` ${WORKSPACE_STORAGE_POLICY}`, "")
-    .replace(WORKSPACE_STORAGE_POLICY, "")
-    .replace(` ${SYSTEM_PROMPT_MEMORY_POLICY}`, "")
-    .replace(SYSTEM_PROMPT_MEMORY_POLICY, "");
+  return (
+    instructions
+      // The Vibe tool already supplies its parameter list. Leave room for the
+      // orchestrator and approval rules within Claude's 4096-character limit.
+      .replace(
+        / \(get_board, get_item_detail, .*?acknowledge_deploy_failure\)/,
+        " (see the tool schema)",
+      )
+      .replace(` ${T3_BROWSER_CONTROL_POLICY}`, "")
+      .replace(T3_BROWSER_CONTROL_POLICY, "")
+      .replace(` ${LOCAL_SERVER_POLICY}`, "")
+      .replace(LOCAL_SERVER_POLICY, "")
+      .replace(` ${WORKSPACE_STORAGE_POLICY}`, "")
+      .replace(WORKSPACE_STORAGE_POLICY, "")
+      .replace(` ${SYSTEM_PROMPT_MEMORY_POLICY}`, "")
+      .replace(SYSTEM_PROMPT_MEMORY_POLICY, "")
+  );
 }

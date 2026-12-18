@@ -3,6 +3,7 @@ import { createJavaScriptRegexEngine } from "@shikijs/engine-javascript";
 import githubDarkDefault from "@shikijs/themes/github-dark-default";
 import githubLightDefault from "@shikijs/themes/github-light-default";
 import { getFiletypeFromFileName } from "@pierre/diffs/utils/getFiletypeFromFileName";
+import { compositeCssColors, createTokenContrastCache } from "@t3tools/shared/colorContrast";
 import * as Schema from "effect/Schema";
 
 import {
@@ -15,6 +16,83 @@ import { applyDiffRangesToTokens, computeWordAltDiffRanges } from "./reviewWordD
 
 export type ReviewDiffTheme = "light" | "dark";
 export type { ReviewHighlighterEngine };
+
+/**
+ * Resolved opaque sRGB backgrounds matching `apps/mobile/global.css` and
+ * `reviewDiffRendering.tsx`, used to guarantee WCAG 2.2 AA (>= 4.5:1) contrast
+ * for every Shiki syntax token across markdown fences, source views, and diffs.
+ */
+export const MOBILE_CODE_SURFACE_BACKGROUNDS = {
+  light: {
+    markdownCode: compositeCssColors("#f2f2f7", ["rgba(0, 0, 0, 0.04)"]),
+    userMarkdownCode: compositeCssColors("#0066d6", ["rgba(0, 0, 0, 0.16)"]),
+    sheet: "#f2f2f7",
+    sheetHighlight: compositeCssColors("#f2f2f7", ["rgba(127, 90, 16, 0.10)"]),
+    card: "#ffffff",
+    diffAddLine: compositeCssColors("#ffffff", ["rgba(0, 188, 125, 0.10)"]),
+    diffDeleteLine: compositeCssColors("#ffffff", ["rgba(255, 32, 86, 0.10)"]),
+    diffAddWord: compositeCssColors("#ffffff", [
+      "rgba(0, 188, 125, 0.10)",
+      "rgba(16, 185, 129, 0.24)",
+    ]),
+    diffDeleteWord: compositeCssColors("#ffffff", [
+      "rgba(255, 32, 86, 0.10)",
+      "rgba(244, 63, 94, 0.24)",
+    ]),
+  },
+  dark: {
+    markdownCode: compositeCssColors("#0a0a0a", ["rgba(255, 255, 255, 0.06)"]),
+    userMarkdownCode: compositeCssColors("#0066d6", ["rgba(0, 0, 0, 0.28)"]),
+    sheet: "#0e0e0e",
+    sheetHighlight: compositeCssColors("#0e0e0e", ["rgba(217, 169, 58, 0.10)"]),
+    card: "#171717",
+    diffAddLine: compositeCssColors("#171717", ["rgba(0, 188, 125, 0.10)"]),
+    diffDeleteLine: compositeCssColors("#171717", ["rgba(255, 32, 86, 0.10)"]),
+    diffAddWord: compositeCssColors("#171717", [
+      "rgba(0, 188, 125, 0.10)",
+      "rgba(16, 185, 129, 0.24)",
+    ]),
+    diffDeleteWord: compositeCssColors("#171717", [
+      "rgba(255, 32, 86, 0.10)",
+      "rgba(244, 63, 94, 0.24)",
+    ]),
+  },
+} as const;
+
+export type MobileCodeSurface = keyof (typeof MOBILE_CODE_SURFACE_BACKGROUNDS)["light"];
+
+const cachedTokenContrast = createTokenContrastCache(512);
+
+/** Ensures a Shiki syntax token achieves >= 4.5:1 contrast on a mobile code surface. */
+export function resolveMobileSyntaxTokenColor(input: {
+  readonly color: string | null | undefined;
+  readonly theme: ReviewDiffTheme;
+  readonly surface: MobileCodeSurface;
+}): string | undefined {
+  if (!input.color) return undefined;
+  return cachedTokenContrast(
+    input.color,
+    MOBILE_CODE_SURFACE_BACKGROUNDS[input.theme][input.surface],
+  );
+}
+
+function enforceHighlightedLineContrast(
+  lines: ReadonlyArray<ReadonlyArray<ReviewHighlightedToken>>,
+  theme: ReviewDiffTheme,
+  surface: MobileCodeSurface,
+): ReadonlyArray<ReadonlyArray<ReviewHighlightedToken>> {
+  return lines.map((line) =>
+    line.map((token) =>
+      token.color
+        ? {
+            ...token,
+            color:
+              resolveMobileSyntaxTokenColor({ color: token.color, theme, surface }) ?? token.color,
+          }
+        : token,
+    ),
+  );
+}
 
 export class ReviewHighlighterEngineInitializationError extends Schema.TaggedErrorClass<ReviewHighlighterEngineInitializationError>()(
   "ReviewHighlighterEngineInitializationError",
@@ -204,7 +282,12 @@ function resolveReviewHighlighterBooleanFlag(
 }
 
 function isReviewHighlighterDebugLoggingEnabled(): boolean {
-  return typeof __DEV__ !== "undefined" ? __DEV__ : false;
+  return (
+    typeof __DEV__ !== "undefined" &&
+    __DEV__ &&
+    typeof globalThis !== "undefined" &&
+    (globalThis as { __T3_REVIEW_DEBUG__?: boolean }).__T3_REVIEW_DEBUG__ === true
+  );
 }
 
 function logReviewHighlighterDiagnostic(message: string, details?: Record<string, unknown>): void {
@@ -704,7 +787,8 @@ export async function highlightCodeSnippet(input: {
 }): Promise<ReadonlyArray<ReadonlyArray<ReviewHighlightedToken>>> {
   const languageHint = input.language?.trim() || "text";
   const language = await resolveLanguageFromPath(`snippet.${languageHint}`, languageHint);
-  return highlightLines(input.code, language, SHIKI_THEME_NAME_BY_SCHEME[input.theme]);
+  const lines = await highlightLines(input.code, language, SHIKI_THEME_NAME_BY_SCHEME[input.theme]);
+  return enforceHighlightedLineContrast(lines, input.theme, "markdownCode");
 }
 
 export async function highlightSourceFile(input: {
@@ -713,7 +797,15 @@ export async function highlightSourceFile(input: {
   readonly theme: ReviewDiffTheme;
 }): Promise<ReadonlyArray<ReadonlyArray<ReviewHighlightedToken>>> {
   const language = await resolveLanguageFromPath(input.path);
-  return highlightLines(input.contents, language, SHIKI_THEME_NAME_BY_SCHEME[input.theme]);
+  const lines = await highlightLines(
+    input.contents,
+    language,
+    SHIKI_THEME_NAME_BY_SCHEME[input.theme],
+  );
+  // Enforce against the highlighted source-line surface (`bg-primary/10` on
+  // `--color-sheet`) so every token passes WCAG 2.2 AA on both plain and
+  // target-highlighted rows in native and fallback source views.
+  return enforceHighlightedLineContrast(lines, input.theme, "sheetHighlight");
 }
 
 async function highlightPatchLinesInChunks(input: {

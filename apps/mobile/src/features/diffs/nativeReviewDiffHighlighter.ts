@@ -8,6 +8,7 @@ import jsxLanguage from "@shikijs/langs/jsx";
 import tsxLanguage from "@shikijs/langs/tsx";
 import typescriptLanguage from "@shikijs/langs/typescript";
 import yamlLanguage from "@shikijs/langs/yaml";
+import { compositeCssColors, createTokenContrastCache } from "@t3tools/shared/colorContrast";
 import * as Schema from "effect/Schema";
 
 import type { NativeReviewDiffFile, NativeReviewDiffLanguage } from "./nativeReviewDiffTypes";
@@ -103,69 +104,124 @@ const NATIVE_REVIEW_DIFF_THEME_NAME_BY_SCHEME = {
   light: "t3-pierre-light",
 } as const;
 
-const PIERRE_LIGHT_SHIKI_THEME = {
+/**
+ * Resolved opaque sRGB backgrounds matching `createNativeReviewDiffTheme` and the
+ * native word-diff highlight fills (`addBar`/`deleteBar` at 28% alpha) so every
+ * emitted syntax token achieves WCAG 2.2 AA (>= 4.5:1) contrast.
+ */
+export const NATIVE_REVIEW_DIFF_SURFACE_BACKGROUNDS = {
+  light: {
+    context: "#f2f2f7",
+    add: "#e5f8f5",
+    delete: "#ffe6e7",
+    addWord: compositeCssColors("#e5f8f5", ["rgba(0, 202, 177, 0.28)"]),
+    deleteWord: compositeCssColors("#ffe6e7", ["rgba(255, 46, 63, 0.28)"]),
+  },
+  dark: {
+    context: "#0e0e0e",
+    add: "#0d2f28",
+    delete: "#391415",
+    addWord: compositeCssColors("#0d2f28", ["rgba(0, 202, 177, 0.28)"]),
+    deleteWord: compositeCssColors("#391415", ["rgba(255, 46, 63, 0.28)"]),
+  },
+} as const;
+
+const cachedNativeDiffTokenContrast = createTokenContrastCache(512);
+
+function surfaceBackgroundForRow(
+  row: NativeReviewDiffLineRow,
+  scheme: NativeReviewDiffHighlightScheme,
+): string {
+  const surfaces = NATIVE_REVIEW_DIFF_SURFACE_BACKGROUNDS[scheme];
+  const hasWordDiff = (row.wordDiffRanges?.length ?? 0) > 0;
+  if (row.change === "add") {
+    return hasWordDiff ? surfaces.addWord : surfaces.add;
+  }
+  if (row.change === "delete") {
+    return hasWordDiff ? surfaces.deleteWord : surfaces.delete;
+  }
+  return surfaces.context;
+}
+
+function enforceNativeDiffRowContrast(
+  tokens: ReadonlyArray<NativeReviewDiffToken>,
+  row: NativeReviewDiffLineRow,
+  scheme: NativeReviewDiffHighlightScheme,
+): ReadonlyArray<NativeReviewDiffToken> {
+  const backgroundHex = surfaceBackgroundForRow(row, scheme);
+  return tokens.map((token) =>
+    token.color
+      ? {
+          ...token,
+          color: cachedNativeDiffTokenContrast(token.color, backgroundHex) ?? token.color,
+        }
+      : token,
+  );
+}
+
+export const PIERRE_LIGHT_SHIKI_THEME = {
   name: NATIVE_REVIEW_DIFF_THEME_NAME_BY_SCHEME.light,
   type: "light" as const,
   fg: "#070707",
-  bg: "#ffffff",
+  bg: "#f2f2f7",
   settings: [
-    { settings: { foreground: "#070707", background: "#ffffff" } },
-    { scope: "comment, punctuation.definition.comment", settings: { foreground: "#84848A" } },
+    { settings: { foreground: "#070707", background: "#f2f2f7" } },
+    { scope: "comment, punctuation.definition.comment", settings: { foreground: "#5a5a62" } },
     {
       scope: "keyword, storage, storage.type, keyword.operator.expression",
-      settings: { foreground: "#FC2B73" },
+      settings: { foreground: "#c01053" },
     },
     {
       scope: "entity.name.function, support.function, meta.function-call",
-      settings: { foreground: "#7B43F8" },
+      settings: { foreground: "#5c28d6" },
     },
     {
       scope: "entity.name.type, support.type, support.class",
-      settings: { foreground: "#C635E4" },
+      settings: { foreground: "#941db0" },
     },
     {
       scope: "string, constant.character, punctuation.definition.string",
-      settings: { foreground: "#199F43" },
+      settings: { foreground: "#0f6e33" },
     },
     {
       scope: "constant.numeric, constant.language, constant.other",
-      settings: { foreground: "#1CA1C7" },
+      settings: { foreground: "#0d6884" },
     },
     {
       scope: "variable.parameter, variable.other.readwrite, meta.object-literal.key",
-      settings: { foreground: "#D47628" },
+      settings: { foreground: "#9a4e0b" },
     },
     {
       scope: "entity.name.tag, support.class.component",
-      settings: { foreground: "#199F43" },
+      settings: { foreground: "#0f6e33" },
     },
     {
       scope: "punctuation, meta.brace, meta.delimiter",
-      settings: { foreground: "#79797F" },
+      settings: { foreground: "#56565e" },
     },
-    { scope: "invalid", settings: { foreground: "#D52C36" } },
+    { scope: "invalid", settings: { foreground: "#b81d27" } },
   ],
 };
 
-const PIERRE_DARK_SHIKI_THEME = {
+export const PIERRE_DARK_SHIKI_THEME = {
   name: NATIVE_REVIEW_DIFF_THEME_NAME_BY_SCHEME.dark,
   type: "dark" as const,
   fg: "#adadb1",
-  bg: "#0a0a0a",
+  bg: "#0e0e0e",
   settings: [
-    { settings: { foreground: "#adadb1", background: "#0a0a0a" } },
-    { scope: "comment, punctuation.definition.comment", settings: { foreground: "#84848A" } },
+    { settings: { foreground: "#adadb1", background: "#0e0e0e" } },
+    { scope: "comment, punctuation.definition.comment", settings: { foreground: "#98989f" } },
     {
       scope: "keyword, storage, storage.type, keyword.operator.expression",
-      settings: { foreground: "#FF678D" },
+      settings: { foreground: "#ff7a9c" },
     },
     {
       scope: "entity.name.function, support.function, meta.function-call",
-      settings: { foreground: "#9D6AFB" },
+      settings: { foreground: "#b58eff" },
     },
     {
       scope: "entity.name.type, support.type, support.class",
-      settings: { foreground: "#D568EA" },
+      settings: { foreground: "#e188f4" },
     },
     {
       scope: "string, constant.character, punctuation.definition.string",
@@ -185,9 +241,9 @@ const PIERRE_DARK_SHIKI_THEME = {
     },
     {
       scope: "punctuation, meta.brace, meta.delimiter",
-      settings: { foreground: "#79797F" },
+      settings: { foreground: "#98989f" },
     },
-    { scope: "invalid", settings: { foreground: "#FF6762" } },
+    { scope: "invalid", settings: { foreground: "#ff827d" } },
   ],
 };
 
@@ -449,7 +505,8 @@ export async function highlightNativeReviewDiffVisibleRows(
     const code = segmentRows.map(({ row }) => row.content).join("\n");
     const tokenLines = highlighter.tokenize(code, { lang: segmentFile.language, theme });
     segmentRows.forEach(({ row }, rowIndex) => {
-      tokensByRowId[row.id] = tokenLines[rowIndex] ?? makePlainTokenFallback(row);
+      const tokens = tokenLines[rowIndex] ?? makePlainTokenFallback(row);
+      tokensByRowId[row.id] = enforceNativeDiffRowContrast(tokens, row, input.scheme);
     });
     segmentRows = [];
     segmentFile = undefined;
@@ -508,7 +565,8 @@ export async function streamNativeReviewDiffTokens(
       const tokensByRowId: Record<string, ReadonlyArray<NativeReviewDiffToken>> = {};
 
       chunkRows.forEach((row, rowIndex) => {
-        tokensByRowId[row.id] = tokenLines[rowIndex] ?? makePlainTokenFallback(row);
+        const tokens = tokenLines[rowIndex] ?? makePlainTokenFallback(row);
+        tokensByRowId[row.id] = enforceNativeDiffRowContrast(tokens, row, input.scheme);
       });
 
       input.onChunk({

@@ -1,12 +1,8 @@
-import type { EnvironmentId } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
-  getThreadNotifications,
+  createInboxNotificationAtoms,
   type ThreadNotification,
-  type InboxAttention,
 } from "@t3tools/client-runtime/state/thread-notifications";
-import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/unstable/reactivity";
 import { useMemo } from "react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
@@ -15,28 +11,11 @@ import { environmentCatalog } from "../connection/catalog";
 import { environmentThreadShells } from "./threads";
 import { vmAgentEnvironment } from "./vmAgents";
 
-export const inboxAttentionAtom = Atom.make((get) => {
-  const attention = new Map<EnvironmentId, InboxAttention>();
-  for (const environmentId of get(environmentCatalog.catalogValueAtom).entries.keys()) {
-    const result = get(vmAgentEnvironment.attention({ environmentId, input: {} }));
-    const snapshot = Option.getOrNull(AsyncResult.value(result));
-    if (snapshot?.type === "snapshot" && snapshot.items) {
-      attention.set(environmentId, {
-        items: snapshot.items,
-        total: snapshot.inboxTotal ?? snapshot.items.length,
-      });
-    }
-  }
-  return attention;
-}).pipe(Atom.withLabel("inbox-attention"));
-
-export const inboxNotificationsAtom = Atom.make((get) => {
-  const live = get(inboxAttentionAtom);
-  return getThreadNotifications(
-    get(environmentThreadShells.threadShellsAtom),
-    new Map([...live].map(([environmentId, attention]) => [environmentId, attention.items])),
-  );
-}).pipe(Atom.withLabel("inbox-notifications"));
+export const { inboxAttentionAtom, inboxNotificationsAtom } = createInboxNotificationAtoms({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  threadShellsAtom: environmentThreadShells.threadShellsAtom,
+  attentionAtom: (environmentId) => vmAgentEnvironment.attention({ environmentId, input: {} }),
+});
 
 export const useNotificationDismissals = create<{
   dismissed: ReadonlyArray<string>;

@@ -419,7 +419,7 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverRefreshProviders,
       concurrency: {
         mode: "singleFlight",
-        key: ({ environmentId }) => environmentId,
+        key: ({ environmentId, input }) => `${environmentId}:${input?.instanceId ?? "*"}`,
       },
     }),
     consumeProviderUsageReset: createEnvironmentRpcCommand(runtime, {
@@ -435,8 +435,14 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverStartProviderAccountSwitch,
       concurrency: {
         mode: "singleFlight",
-        key: ({ environmentId, input }) => `${environmentId}:${input.instanceId}`,
+        key: ({ environmentId, input }) => `${environmentId}:${input.instanceId}:${input.intent}`,
       },
+    }),
+    createClaudeAccount: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:create-claude-account",
+      tag: WS_METHODS.serverCreateClaudeAccount,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
     }),
     getProviderAccountSwitch: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:get-provider-account-switch",
@@ -572,6 +578,14 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverAskChatsToCleanStorage,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    projectStorage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-storage",
+      tag: WS_METHODS.serverProjectStorage,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
+      },
+    }),
     // Settings → Storage: the environment's state.sqlite and its compaction.
     databaseStorage: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:database-storage",
@@ -600,6 +614,11 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverCancelDatabaseCompaction,
       scheduler: databaseCompactionScheduler,
       concurrency: configConcurrency,
+    }),
+    reclaimDatabaseSpace: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:reclaim-database-space",
+      tag: WS_METHODS.serverReclaimDatabaseSpace,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
     startHostRepair: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:start-host-repair",

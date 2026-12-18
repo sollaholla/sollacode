@@ -14,6 +14,7 @@ import {
   withAssetRevision,
 } from "../../assets/assetUrls";
 import { assetEnvironment } from "../../state/assets";
+import { useReleaseImageOnUnmount } from "../../lib/useReleaseImageOnUnmount";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../ui/dialog";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ImageThumbnailLoading } from "./ImageThumbnailLoading";
@@ -278,6 +279,8 @@ function ImageTileFrame({
   onFailed: (src: string) => void;
   onImageOpen: ImageContext["onImageOpen"];
 }) {
+  const imgRef = useRef<HTMLImageElement>(null);
+  useReleaseImageOnUnmount(imgRef, src);
   return (
     <button
       type="button"
@@ -299,6 +302,7 @@ function ImageTileFrame({
         {loaded ? null : <ImageThumbnailLoading />}
         {src ? (
           <img
+            ref={imgRef}
             key={src}
             src={src}
             alt={image.name}

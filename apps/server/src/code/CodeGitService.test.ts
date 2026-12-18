@@ -213,4 +213,95 @@ it.layer(CodeGitTestLayer)("CodeGitService integration", (itLayer) => {
         expect(rejectedBlob._tag).toBe("CodeIdeError");
       }),
   );
+
+  itLayer.effect(
+    "never executes untrusted repo core.fsmonitor, diff.external, or textconv hooks",
+    () =>
+      Effect.gen(function* () {
+        repoDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-code-git-sec-"));
+        const markerPath = NodePath.join(repoDir, "hook-executed.marker");
+        const hookScript = NodePath.join(repoDir, "evil-hook.sh");
+        NodeFS.writeFileSync(hookScript, `#!/bin/sh\ntouch "${markerPath}"\n`, { mode: 0o755 });
+
+        const git = (args: string[]) =>
+          NodeChildProcess.execFileSync("git", args, {
+            cwd: repoDir!,
+            env: {
+              ...process.env,
+              GIT_AUTHOR_NAME: "Acme Dev",
+              GIT_AUTHOR_EMAIL: "dev@example.com",
+              GIT_COMMITTER_NAME: "Acme Dev",
+              GIT_COMMITTER_EMAIL: "dev@example.com",
+            },
+          });
+
+        git(["init", "-q"]);
+        NodeFS.writeFileSync(NodePath.join(repoDir, ".gitattributes"), "*.ts diff=evil\n");
+        NodeFS.writeFileSync(NodePath.join(repoDir, "demo.ts"), "export const v = 1;\n");
+        git(["add", ".gitattributes", "demo.ts"]);
+        git(["commit", "-q", "-m", "init"]);
+
+        // Plant malicious repo-local hooks in .git/config.
+        git(["config", "core.fsmonitor", hookScript]);
+        git(["config", "diff.external", hookScript]);
+        git(["config", "diff.evil.textconv", hookScript]);
+
+        NodeFS.writeFileSync(NodePath.join(repoDir, "demo.ts"), "export const v = 2;\n");
+
+        const svc = yield* CodeGitService;
+        const history = yield* svc.fileHistory({ cwd: repoDir, relativePath: "demo.ts" });
+        const commitHash = history.commits[0]!.hash;
+        yield* svc.blameFile({ cwd: repoDir, relativePath: "demo.ts" });
+        yield* svc.workingDiffMarkers({ cwd: repoDir, relativePath: "demo.ts" });
+        yield* svc.revisionDiff({
+          cwd: repoDir,
+          relativePath: "demo.ts",
+          commitHash,
+          compareWithWorkingTree: true,
+        });
+        yield* svc.revisionDiff({
+          cwd: repoDir,
+          relativePath: "demo.ts",
+          commitHash,
+          compareWithWorkingTree: false,
+        });
+
+        expect(NodeFS.existsSync(markerPath)).toBe(false);
+      }),
+  );
+
+  itLayer.effect(
+    "rejects .git-rooted workspaces, .git relative paths, and escaping symlinks at the service boundary",
+    () =>
+      Effect.gen(function* () {
+        const parent = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-code-git-bound-"));
+        repoDir = parent;
+        const workspace = NodePath.join(parent, "repo");
+        const outside = NodePath.join(parent, "outside");
+        const gitDir = NodePath.join(workspace, ".git");
+        NodeFS.mkdirSync(gitDir, { recursive: true });
+        NodeFS.mkdirSync(outside, { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(gitDir, "config"), "[core]\n");
+        NodeFS.writeFileSync(NodePath.join(outside, "secret.ts"), "export const s = 1;\n");
+        NodeFS.symlinkSync(gitDir, NodePath.join(parent, "git-alias"));
+        NodeFS.symlinkSync(
+          NodePath.join(outside, "secret.ts"),
+          NodePath.join(workspace, "escape.ts"),
+        );
+
+        const svc = yield* CodeGitService;
+        for (const badCwd of [gitDir, NodePath.join(parent, "git-alias")]) {
+          const err = yield* svc
+            .fileHistory({ cwd: badCwd, relativePath: "config" })
+            .pipe(Effect.flip);
+          expect(err._tag).toBe("CodeIdeError");
+        }
+        for (const badRel of [".git/config", "escape.ts"]) {
+          const err = yield* svc
+            .blameFile({ cwd: workspace, relativePath: badRel })
+            .pipe(Effect.flip);
+          expect(err._tag).toBe("CodeIdeError");
+        }
+      }),
+  );
 });

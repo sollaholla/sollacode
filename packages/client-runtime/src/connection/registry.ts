@@ -739,8 +739,18 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const applyNetworkStatus = (status: NetworkStatus) =>
+    SubscriptionRef.get(networkStatus).pipe(
+      Effect.flatMap((current) =>
+        current === status ? Effect.void : SubscriptionRef.set(networkStatus, status),
+      ),
+    );
+
+  const syncNetworkStatus = connectivity.status.pipe(Effect.flatMap(applyNetworkStatus));
+
   const retryNow = (environmentId: EnvironmentId) =>
-    acquireSupervisor(environmentId).pipe(
+    syncNetworkStatus.pipe(
+      Effect.andThen(acquireSupervisor(environmentId)),
       Effect.flatMap((supervisor) => supervisor.retryNow),
       Effect.catchTag("EnvironmentNotRegisteredError", () => Effect.void),
       Effect.withSpan("EnvironmentRegistry.retryNow"),
@@ -769,10 +779,13 @@ export const make = Effect.gen(function* () {
       ),
     ),
   );
-  yield* connectivity.changes.pipe(
-    Stream.runForEach((status) => SubscriptionRef.set(networkStatus, status)),
+  yield* connectivity.changes.pipe(Stream.runForEach(applyNetworkStatus), Effect.forkScoped);
+  yield* wakeups.changes.pipe(
+    Stream.filter((reason) => reason === "application-active"),
+    Stream.runForEach(() => syncNetworkStatus),
     Effect.forkScoped,
   );
+  yield* syncNetworkStatus;
 
   return EnvironmentRegistry.of({
     entries,

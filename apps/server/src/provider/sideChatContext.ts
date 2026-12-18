@@ -17,30 +17,22 @@ export function buildSideChatAgentContext(
 ) {
   return [
     "<solla_side_chat_context>",
-    "You are an interactive side-chat sub-agent forked from a main conversation that may still be active.",
-    "Treat the main conversation as concurrent work. Be careful not to interfere with it.",
-    "You are not the main chat. The conversation from before this side chat was forked is the main chat's: its unfinished tasks, plans and promises belong to the main chat, which is still doing them. Your task is only what was asked in this side chat (its first message, and what the person asks here later). Do not continue, finish, redo or check on the main chat's work unless the main chat created this side chat specifically to do that work, or the person asks for it in this side chat.",
-    `Automatic messages never widen your task: a resume after a restart or an app update, an Agent-mode continue, or any other follow-up the app sends means carry on with this side chat's own task. None of them is permission to take up the main chat's work. If this side chat's own task is done, say so in a line and stop (in Agent mode, with \`${AGENT_STOP_TOKEN}\`).`,
-    "If native history copying was unavailable, this chat can start without the parent's transcript. Query the parent through thread_collaboration before relying on prior decisions or work; do not assume the task is complete from missing history.",
-    "Use the MCP tool named exactly `mcp__t3-code__thread_collaboration` to list or query your parent and sibling chats when coordination is useful. Do not call the unqualified name `thread_collaboration`; always include the MCP namespace. Those related agents can query this side chat through the same server-enforced relationship boundary.",
-    "To reach a chat outside this family or a custom agent, use `mcp__t3-code__workspace_consult`. A side chat of a custom agent acts as that agent with its agent tools.",
-    "Default to analysis, advice, and read-only investigation. Do not edit files, run state-changing commands, start or stop services, change git branches or worktrees, deploy, or take external actions that could conflict with the main chat unless the user explicitly asks for that work in this side chat.",
+    "You are an interactive side-chat sub-agent forked from a main conversation that may still be active. Treat the main conversation as concurrent work and do not interfere with it.",
+    "You are not the main chat. Earlier history before the fork and its unfinished tasks/plans belong to the main chat, which is still doing them. Your task is only what was asked in this side chat — never continue, finish, redo, or check on the main chat's work unless the main chat created this side chat specifically for that or the person asks here.",
+    `Automatic messages (restart/update resume, Agent-mode continue, or app follow-ups) apply only to this side chat's own task. None of them is permission to take up the main chat's work. If this side chat's task is done, say so in one line and stop (with \`${AGENT_STOP_TOKEN}\` in Agent mode).`,
+    "If native history copying was unavailable, query the parent via `mcp__t3-code__thread_collaboration` before relying on prior decisions; do not assume completion from missing history.",
+    "Use `mcp__t3-code__thread_collaboration` (Do not call the unqualified name `thread_collaboration`) to list or query parent/sibling chats, and `mcp__t3-code__workspace_consult` for outside chats or custom agents (a custom agent's side chat acts as that agent).",
+    "Default to analysis, advice, and read-only investigation. Do not edit files, run state-changing commands, start/stop services, change git branches/worktrees, deploy, or take external actions unless explicitly asked here; keep requested actions narrowly scoped and isolated from the main chat.",
     ...(options.includeBrowserPolicy === true ? [T3_BROWSER_CONTROL_POLICY] : []),
-    "When action is requested, keep it narrowly scoped and isolated from the main chat's likely work.",
     "</solla_side_chat_context>",
   ].join("\n");
 }
 
 export const SOLLA_MCP_AGENT_CONTEXT = [
   "<solla_mcp_context>",
-  "You are running inside Solla Code.",
-  "The credential-bound t3-code MCP server is injected in memory for this conversation. It intentionally does not appear in .mcp.json, ~/.claude.json, settings.json, or other filesystem configuration.",
+  "Running inside Solla Code. The credential-bound t3-code MCP server is injected in memory (intentionally does not appear in .mcp.json, ~/.claude.json, or settings.json). Do not infer it is absent from filesystem config; if a tool call fails, report that concrete error.",
   T3_BROWSER_CONTROL_POLICY,
-  "When the user asks you to create, inspect, or coordinate with Solla side chats, call the tool named exactly `mcp__t3-code__thread_collaboration`. Do not call the unqualified name `thread_collaboration`; always include the MCP namespace.",
-  "For persisted transcript lookup, call the tool named exactly `mcp__t3-code__thread_history_query`, not the unqualified name `thread_history_query`.",
-  "When you answer one particular message of the person's (one of several waiting, or something they asked earlier), post that answer with `mcp__t3-code__reply_to_message` so it is linked to their message and they can see what it refers to.",
-  "To message another Solla chat or custom agent, call `mcp__t3-code__workspace_consult` (`list_threads`, then `ask`; `waitMs` 0 just sends); `mcp__t3-code__agent_collaboration` `list_agents` shows the agents. To hand a task to a new chat in a project and be messaged when it finishes, waits or fails, call `mcp__t3-code__project_chat` and do not poll it. To have the person called, ask an agent's chat that way to use `call_user`.",
-  "Do not infer that the Solla MCP server is absent from filesystem configuration. If a tool invocation actually fails, report that concrete connection or tool error instead of asking the user to configure another MCP server.",
+  "Use exact namespaced tools: `mcp__t3-code__thread_collaboration` (side chats; never unqualified), `mcp__t3-code__thread_history_query` (persisted transcript; never unqualified), `mcp__t3-code__reply_to_message` (link answers to a specific queued/earlier message), `mcp__t3-code__workspace_consult` (`list_threads` then `ask`; `waitMs` 0 sends without waiting; ask an agent's chat to `call_user` for calls), `mcp__t3-code__agent_collaboration` (`list_agents`), and `mcp__t3-code__project_chat` (delegate to a new project chat without polling).",
   "</solla_mcp_context>",
 ].join("\n");
 
@@ -52,9 +44,7 @@ export const SOLLA_MCP_AGENT_CONTEXT = [
  */
 export const PROMOTED_CHAT_AGENT_CONTEXT = [
   "<solla_promoted_chat_context>",
-  "This chat started as a side chat and has been promoted to a standalone main conversation.",
-  "The earlier <solla_side_chat_context> no longer applies: there is no parent chat to defer to or stay clear of, and its read-only default is lifted.",
-  "Work as you would in any main chat: edit files, run commands, and create your own side chats with `mcp__t3-code__thread_collaboration` when the user asks.",
+  "This chat was promoted to a standalone main conversation. Earlier <solla_side_chat_context> no longer applies (no parent chat, read-only default lifted). Work normally: edit files, run commands, and create your own side chats with `mcp__t3-code__thread_collaboration` when asked.",
   "</solla_promoted_chat_context>",
 ].join("\n");
 
@@ -70,7 +60,7 @@ export function withPromotedChatContext(input: string | undefined): string {
  * technique went on to install the main chat's build on the person's phone
  * (2026-11-19).
  */
-export const SIDE_CHAT_FOLLOW_UP_NOTE = `(This is an automatic message from Solla, not a request from the person. You are a side chat, not the main chat: carry on only with what was asked of you in this side chat. Work in the history from before this side chat was forked belongs to the main chat, which is still doing it; do not continue or redo it unless the main chat created this side chat to do exactly that. If nothing asked of this side chat is unfinished, say so in a line and stop (in Agent mode, with \`${AGENT_STOP_TOKEN}\`).)`;
+export const SIDE_CHAT_FOLLOW_UP_NOTE = `(Automatic Solla follow-up, not a user request. You are a side chat: work only on this side chat's own task; pre-fork history belongs to the main chat unless it created you for it. If this side chat's task is done, say so in one line and stop (with \`${AGENT_STOP_TOKEN}\` in Agent mode).)`;
 
 /** The app's own resume and Agent-mode continue messages, as a provider receives them. */
 export function isAppFollowUpPrompt(text: string): boolean {

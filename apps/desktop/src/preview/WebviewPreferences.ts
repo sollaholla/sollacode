@@ -7,18 +7,12 @@
  * without importing `Manager.ts` (which transitively imports
  * `electron` and blows up under vitest).
  *
- * - `contextIsolation=false`: the picker preload needs to share `globalThis`
- *   with the page so react-grab/bippy can read the React DevTools hook
- *   (`__REACT_DEVTOOLS_GLOBAL_HOOK__`) and resolve component names. Without
- *   this every pick comes back with `componentName: null` even on dev React
- *   apps.
- * - `sandbox=true`: keeps the OS-level renderer sandbox enabled. Critical
- *   when paired with `contextIsolation=false` — without sandbox, the preload
- *   has full Node access (`require`, `fs`, `child_process`, ...) and that
- *   `require` would land on the page's shared `globalThis`, giving any
- *   third-party page in the preview full Node + IPC access to the host.
- *   In sandboxed mode Electron still synthesizes the `electron` module for
- *   the preload's `import { ipcRenderer }` line, but no Node globals leak.
+ * - `contextIsolation=true`: keeps the preload's V8 realm, prototypes, and
+ *   `ipcRenderer` strictly isolated from untrusted guest web pages. React
+ *   component-name inspection during an explicit user Pick runs a bounded
+ *   read-only probe in the page's main world via `webFrame.executeJavaScript`
+ *   that returns plain primitive JSON without ever exposing `ipcRenderer`.
+ * - `sandbox=true`: keeps the OS-level renderer sandbox enabled.
  * - `nodeIntegration=false`: pinned for clarity (the page itself never gets
  *   Node access).
  * - `backgroundThrottling=false`: preview tabs remain live browser sessions
@@ -38,18 +32,16 @@
  *   and silently drop it.
  * - Boolean values are JS-boolean strings (`true`/`false`) — `yes`/`no` are not
  *   special-cased by the parser; `value="no"` becomes the truthy STRING
- *   `"no"` when assigned to a boolean webPreferences key. Most critically,
- *   `contextIsolation="no"` is truthy → contextIsolation stays ENABLED →
- *   react-grab can't see the React DevTools hook.
+ *   `"no"` when assigned to a boolean webPreferences key.
  *
- * Defense in depth: `apps/desktop/src/main.ts` also runs a
- * `will-attach-webview` handler that force-sets `sandbox: true` and
+ * Defense in depth: `DesktopWindow.ts` also runs a `will-attach-webview`
+ * handler that force-sets `sandbox: true`, `contextIsolation: true`, and
  * `nodeIntegration*: false` on the actual webPreferences object, gated on
  * the preview partition, so even if this string is ever wrong, the
  * security-critical flags can't regress on preview tabs.
  */
 export const PREVIEW_WEBVIEW_PREFERENCES =
-  "contextIsolation=false,sandbox=true,nodeIntegration=false,backgroundThrottling=false,disableBlinkFeatures=FedCm";
+  "contextIsolation=true,sandbox=true,nodeIntegration=false,backgroundThrottling=false,disableBlinkFeatures=FedCm";
 
 /**
  * What a sign-in window opened by a preview page keeps from the tab that
@@ -58,6 +50,10 @@ export const PREVIEW_WEBVIEW_PREFERENCES =
  * offered FedCM, which Electron cannot show, exactly like a bare tab would.
  */
 export const PREVIEW_POPUP_WEB_PREFERENCES = {
+  contextIsolation: true,
+  sandbox: true,
+  nodeIntegration: false,
+  nodeIntegrationInSubFrames: false,
   backgroundThrottling: false,
   disableBlinkFeatures: "FedCm",
 } as const;
@@ -72,6 +68,10 @@ export const PREVIEW_POPUP_WEB_PREFERENCES = {
  * method) straight away. Other sites keep it: Solla-held passkeys work there.
  */
 export const GOOGLE_SIGN_IN_POPUP_WEB_PREFERENCES = {
+  contextIsolation: true,
+  sandbox: true,
+  nodeIntegration: false,
+  nodeIntegrationInSubFrames: false,
   backgroundThrottling: false,
   disableBlinkFeatures: "FedCm,WebAuth",
 } as const;

@@ -22,6 +22,7 @@ export function sideChatParentThreadIdOf(thread: {
   return parentThreadId;
 }
 
+const MAX_PROMOTED_HERE_ENTRIES = 512;
 const promotedHere = new Set<string>();
 
 /**
@@ -32,7 +33,14 @@ const promotedHere = new Set<string>();
  * entry never goes stale.
  */
 export function markSideChatPromoted(environmentId: string, threadId: string): void {
-  promotedHere.add(`${environmentId}:${threadId}`);
+  const key = `${environmentId}:${threadId}`;
+  promotedHere.delete(key);
+  promotedHere.add(key);
+  while (promotedHere.size > MAX_PROMOTED_HERE_ENTRIES) {
+    const oldest = promotedHere.values().next().value;
+    if (oldest === undefined) break;
+    promotedHere.delete(oldest);
+  }
 }
 
 export function wasSideChatPromotedHere(environmentId: string, threadId: string): boolean {

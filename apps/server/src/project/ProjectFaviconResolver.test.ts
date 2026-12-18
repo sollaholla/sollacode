@@ -359,5 +359,52 @@ it.layer(TestLayer)("ProjectFaviconResolverLive", (it) => {
         expect(resolved).toContain("public/brand/logo.svg");
       }),
     );
+
+    it.effect("rejects non-image t3.json iconPath and index.html icon href targets", () =>
+      Effect.gen(function* () {
+        const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(cwd, ".env", "SECRET=1");
+        yield* writeTextFile(cwd, "t3.json", '{ "iconPath": ".env" }');
+        yield* writeTextFile(cwd, "secrets.txt", "top-secret");
+        yield* writeTextFile(cwd, "index.html", '<link rel="icon" href="/secrets.txt">');
+
+        const resolved = yield* resolver.resolvePath(cwd);
+
+        expect(resolved).toBeNull();
+      }),
+    );
+
+    it.effect("skips oversized favicon candidates above the size ceiling", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cwd = yield* makeTempDir;
+        const path = yield* Path.Path;
+        const oversizedPath = path.join(cwd, "favicon.png");
+        yield* writeTextFile(cwd, "favicon.png", "stub");
+
+        const baseStat = fileSystem.stat;
+        const resolver = yield* makeResolverWithFileSystem(
+          FileSystem.make({
+            ...fileSystem,
+            stat: (filePath) =>
+              filePath === oversizedPath
+                ? baseStat(filePath).pipe(
+                    Effect.map((info) => ({
+                      ...info,
+                      size: BigInt(
+                        ProjectFaviconResolver.MAX_PROJECT_FAVICON_BYTES + 1,
+                      ) as typeof info.size,
+                    })),
+                  )
+                : baseStat(filePath),
+          }),
+        );
+
+        const resolved = yield* resolver.resolvePath(cwd);
+
+        expect(resolved).toBeNull();
+      }),
+    );
   });
 });

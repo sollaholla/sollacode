@@ -8,6 +8,8 @@ import {
   EventId,
   MessageId,
   ProjectId,
+  PROVIDER_CAPACITY_ACTIVITY_KIND,
+  PROVIDER_SHARED_TURN_KIND,
   ProviderInstanceId,
   ThreadId,
   TurnId,
@@ -90,6 +92,81 @@ describe("derivePendingApprovals", () => {
 });
 
 describe("buildThreadFeed", () => {
+  it("replaces a capacity wait with a confirmed receipt and clears it on completion", () => {
+    const id = ThreadId.make("waiting-thread");
+    const createdAt = "2026-04-01T00:00:00.000Z";
+    const messageId = MessageId.make("question");
+    const turnId = TurnId.make("reply");
+    const waiting = makeActivity({
+      id: EventId.make("waiting"),
+      kind: PROVIDER_CAPACITY_ACTIVITY_KIND,
+      createdAt,
+      summary: "Waiting",
+      payload: { messageId, limit: 1 },
+    });
+    const delivered = makeActivity({
+      id: EventId.make("accepted"),
+      kind: "message.delivered",
+      createdAt,
+      turnId,
+      summary: "Delivered",
+      payload: { messageId },
+    });
+    const thread = makeThread({
+      id,
+      projectId: ProjectId.make("project-1"),
+      title: "Waiting",
+      messages: [
+        {
+          id: messageId,
+          role: "user",
+          text: "Hello",
+          createdAt,
+          updatedAt: createdAt,
+          turnId: null,
+          streaming: false,
+        },
+      ],
+      activities: [waiting],
+      pendingWork: { kind: "turn", state: "executing", since: createdAt },
+    });
+    const present = (value: OrchestrationThread) =>
+      deriveThreadFeedPresentation(buildThreadFeed(value), null, new Set());
+    expect(present(thread).map((row) => row.type)).toEqual(["message", "working"]);
+    expect(present(thread).at(-1)).toMatchObject({
+      label: "Queued · Codex is busy in another chat",
+    });
+    const running = makeThread({
+      ...thread,
+      activities: [waiting, delivered],
+      session: {
+        threadId: id,
+        status: "running",
+        providerName: "codex",
+        activeTurnId: turnId,
+        runtimeMode: "full-access",
+        lastError: null,
+        updatedAt: createdAt,
+      },
+    });
+    expect(present(running).at(-1)).toMatchObject({ label: "Received by Codex · Working" });
+    const changing = makeActivity({
+      id: EventId.make("switching"),
+      createdAt,
+      turnId,
+      kind: PROVIDER_SHARED_TURN_KIND,
+      payload: { state: "switching" },
+      summary: "Switching",
+    });
+    expect(present({ ...running, activities: [delivered, changing] }).at(-1)).toMatchObject({
+      sharedState: "switching",
+      label: expect.stringContaining("Switching to shared settings"),
+    });
+    expect(present({ ...running, session: null }).some((row) => row.type === "working")).toBe(
+      false,
+    );
+  });
+
   it("shows saved OpenCode command input and its actual failure status", () => {
     const thread = makeThread({
       id: ThreadId.make("opencode-tools"),

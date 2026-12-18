@@ -102,12 +102,16 @@ function mount() {
   return { container, root };
 }
 
-async function flushUi() {
-  for (let i = 0; i < 6; i += 1) {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    });
-  }
+async function waitForUi(assertion: () => void) {
+  await vi.waitFor(
+    async () => {
+      await act(async () => {
+        await Promise.resolve();
+      });
+      assertion();
+    },
+    { timeout: 2_000, interval: 10 },
+  );
 }
 
 describe("GlbViewerSurface", () => {
@@ -129,10 +133,10 @@ describe("GlbViewerSurface", () => {
         />,
       );
     });
-    await flushUi();
-
-    const surface = container.querySelector('[data-testid="glb-viewer-surface"]');
-    expect(surface?.getAttribute("data-glb-backend")).toBe("webgpu");
+    await waitForUi(() => {
+      const surface = container.querySelector('[data-testid="glb-viewer-surface"]');
+      expect(surface?.getAttribute("data-glb-backend")).toBe("webgpu");
+    });
     expect(container.textContent).toContain("WebGPU");
     expect(container.textContent).toContain("1 tris");
     expect(createWebGlMock).not.toHaveBeenCalled();
@@ -166,10 +170,10 @@ describe("GlbViewerSurface", () => {
         />,
       );
     });
-    await flushUi();
-
-    const surface = container.querySelector('[data-testid="glb-viewer-surface"]');
-    expect(surface?.getAttribute("data-glb-backend")).toBe("webgl2");
+    await waitForUi(() => {
+      const surface = container.querySelector('[data-testid="glb-viewer-surface"]');
+      expect(surface?.getAttribute("data-glb-backend")).toBe("webgl2");
+    });
     expect(container.textContent).toContain("WebGL2");
     expect(seenCanvases).toHaveLength(2);
     expect(seenCanvases[0]).not.toBe(seenCanvases[1]);
@@ -201,9 +205,9 @@ describe("GlbViewerSurface", () => {
         />,
       );
     });
-    await flushUi();
-
-    expect(container.querySelector('[data-testid="glb-viewer-confirm-large"]')).not.toBeNull();
+    await waitForUi(() => {
+      expect(container.querySelector('[data-testid="glb-viewer-confirm-large"]')).not.toBeNull();
+    });
     expect(container.textContent).toContain("150.0 MB");
 
     confirmedFetch = true;
@@ -214,9 +218,9 @@ describe("GlbViewerSurface", () => {
     await act(async () => {
       confirmBtn?.click();
     });
-    await flushUi();
-
-    expect(container.querySelector('[data-testid="glb-viewer-surface"]')).not.toBeNull();
+    await waitForUi(() => {
+      expect(container.querySelector('[data-testid="glb-viewer-surface"]')).not.toBeNull();
+    });
   });
 
   it("shows a helpful error state when a GLB file is corrupted", async () => {
@@ -237,9 +241,9 @@ describe("GlbViewerSurface", () => {
         />,
       );
     });
-    await flushUi();
-
-    expect(container.querySelector('[data-testid="glb-viewer-error"]')).not.toBeNull();
+    await waitForUi(() => {
+      expect(container.querySelector('[data-testid="glb-viewer-error"]')).not.toBeNull();
+    });
     expect(container.textContent).toContain("Could not read GLB");
   });
 
@@ -274,23 +278,24 @@ describe("GlbViewerSurface", () => {
         />,
       );
     });
-    await flushUi();
-    expect(
-      container
-        .querySelector('[data-testid="glb-viewer-surface"]')
-        ?.getAttribute("data-glb-backend"),
-    ).toBe("webgpu");
+    await waitForUi(() => {
+      expect(
+        container
+          .querySelector('[data-testid="glb-viewer-surface"]')
+          ?.getAttribute("data-glb-backend"),
+      ).toBe("webgpu");
+    });
 
     await act(async () => {
       triggerDeviceLost?.("GPU reset");
     });
-    await flushUi();
-
-    expect(
-      container
-        .querySelector('[data-testid="glb-viewer-surface"]')
-        ?.getAttribute("data-glb-backend"),
-    ).toBe("webgl2");
+    await waitForUi(() => {
+      expect(
+        container
+          .querySelector('[data-testid="glb-viewer-surface"]')
+          ?.getAttribute("data-glb-backend"),
+      ).toBe("webgl2");
+    });
     expect(seenCanvases).toHaveLength(2);
     expect(seenCanvases[0]).not.toBe(seenCanvases[1]);
   });

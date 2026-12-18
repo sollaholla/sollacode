@@ -46,7 +46,7 @@ export function buildResponseRequestNudgePrompt(input: {
   const toolLines = [
     "- Multiple-choice, multi-select, or free-text question card: prefer your provider's native structured question tool when available (for example `AskUserQuestion`, `ask_question`, or `request_user_input`). If a native question tool is missing or unsupported in this session, fall back to the Solla host tool `ask_user_question` so the user still gets clean selectable options or a focused prompt card.",
     "- Action approval card: call `request_action_approval` when you need confirmation or corrections before a consequential external action (sending an email/message, posting/publishing, making a purchase, or changing an account), with the exact destination and content in `preview`.",
-    '- Browser sign-in / credential card: call `preview_request_credentials` on the open sign-in tab when the user needs to sign in, enter a password/username/code, enable passkeys, or complete a manual/Google login (`kind: "password" | "username" | "code" | "passkey" | "person"`).',
+    '- Browser sign-in / credential card: if the browser profile already has a signed-in Google session on a Google sign-in / "Continue with Google" flow, try clicking through the account chooser / Continue flow first; otherwise call `preview_request_credentials` on the open sign-in tab when the user needs to sign in, enter a password/username/code, enable passkeys, or complete a manual/Google login (`kind: "password" | "username" | "code" | "passkey" | "person"`).',
     ...(input.isCustomAgent === true
       ? [
           '- Waiting-on-you blocker card: call `agent_workspace` with `action: "report_blocker"` (include `blockerUrl` and `blockerDetail`) when work is blocked on a standing user action.',
@@ -510,7 +510,7 @@ function boundCapturedContext(blocks: ReadonlyArray<string>): string {
 
 const MAX_SUPPORTING_BLOCKS_BEFORE_QUESTION = 6;
 const WAITING_ON_YOU_WORDS_RE =
-  /\b(?:wait(?:ing)?|awaiting|standing by|blocked|blockers?|need(?:s|ed)?|require[ds]?|requiring|owe|your\s+(?:turn|call)|over\s+to\s+you|for\s+you|from\s+you|tell\s+me|let\s+me\s+know|ping\s+me|reply|message\s+me|say\s+the\s+word|give\s+me\s+a\s+shout)\b/iu;
+  /\b(?:wait(?:ing)?|awaiting|standing by|blocked|blockers?|need(?:s|ed)?|require[ds]?|requiring|owe|your\s+(?:turn|call)|over\s+to\s+you|for\s+you|from\s+you|tell\s+me|let\s+me\s+know|ping\s+me|reply|message\s+me|say\s+the\s+word|give\s+me\s+a\s+shout|confirm(?:ation)?|approve|decide|choose|advise)\b/iu;
 /** What a person can owe the agent: "your go-ahead", "your input", "your sign-in". */
 const OWED_BY_YOU = String.raw`(?:input|action|decision|approval|confirmation|reply|response|answer|attention|help|go[- ]ahead|green light|ok(?:ay)?|sign[- ]?(?:in|off)|log[- ]?in)`;
 /** Where a waiting status ends: a separator, the sentence end, or a linking word. */
@@ -547,6 +547,10 @@ const WAITING_ON_YOU_STATUS_RE = new RegExp(
     // needs your go-ahead." Not a relative clause ("anything that needs your
     // decision"), which describes a category rather than a request.
     String.raw`${WAITING_SUBJECT}\s(?<!\b(?:that|which|what|whatever|anything|something|everything)\s)(?:(?:is|are|remains?)\s+(?:still\s+|currently\s+|now\s+)?(?:(?:waiting|blocked)\s+(?:on|for)\s+(?:you\b|your\s+${OWED_BY_YOU})|awaiting\s+your\s+${OWED_BY_YOU})|(?:still\s+)?(?:needs|requires)\s+your\s+${OWED_BY_YOU})${WAITING_STATUS_END}|`,
+    // A request put to the person outright: "**Please confirm:** ...",
+    // "Confirmation needed: ...", "Please approve the plan.", "Please decide
+    // which ...". Past tense ("Confirmed:") and mid-sentence uses do not match.
+    String.raw`(?:please\s+(?:confirm|approve|decide|choose|advise)\b|(?:please\s+)?confirm(?:ation(?:\s+(?:needed|required))?)?(?=(?:\*\*|__)?\s*(?:[:–—-]|$)))(?:\*\*|__)?|`,
     // Direct imperative request ("I need you to ...", "I'll need you to ...")
     String.raw`(?:I|We)(?:['’]ll|\s+will|\s+still|\s+just)?\s+need\s+you\s+to\b(?!(?:\*\*|__)?[ \t]+(?:do\s+nothing|ignore)\b)(?:\*\*|__)?|`,
     // Explicit completion handoff ("Tell me when that's done", "Let me know once you've signed back in")

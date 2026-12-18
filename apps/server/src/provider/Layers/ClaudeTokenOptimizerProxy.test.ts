@@ -13,6 +13,8 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import {
   CLAUDE_UPSTREAM_RETRY_DELAY_CAP_MS,
   claudeUpstreamRetryDelayMs,
+  makeClaudeTransport,
+  rememberReportedRequest,
   shouldReportTokenOptimizerSummary,
   startClaudeTokenOptimizerProxy,
   type ClaudeTokenOptimizerApplied,
@@ -601,6 +603,49 @@ describe("ClaudeTokenOptimizerProxy", () => {
     expect(appliedCount).toBe(0);
     expect(NodeFS.readdirSync(attachmentsDir)).toEqual([]);
   });
+
+  it("rejects oversized request bodies with 413 without forwarding upstream", async () => {
+    let upstreamRequests = 0;
+    const upstream = NodeHttp.createServer((_req, res) => {
+      upstreamRequests += 1;
+      res.statusCode = 200;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: true }));
+    });
+    const upstreamUrl = await listen(upstream);
+    cleanup.push(
+      () =>
+        new Promise<void>((resolve, reject) =>
+          upstream.close((error) => (error ? reject(error) : resolve())),
+        ),
+    );
+
+    const proxy = await startClaudeTokenOptimizerProxy({
+      threadId: ThreadId.make("thread-oversized-body"),
+      attachmentsDir: NodeOS.tmpdir(),
+      upstream: upstreamUrl,
+      state: { enabled: false, activeTurnId: TurnId.make("turn-oversized-body") },
+      onApplied: () => undefined,
+      maxRequestBodyBytes: 256,
+    });
+    cleanup.push(() => proxy.close());
+
+    const response = await postJson(`${proxy.baseUrl}/v1/messages`, {
+      payload: "x".repeat(1024),
+    });
+    expect(response.status).toBe(413);
+    expect(upstreamRequests).toBe(0);
+  });
+
+  it("bounds reportedRequests with FIFO eviction", () => {
+    const reported = new Set<string>();
+    expect(rememberReportedRequest(reported, "req-1", 3)).toBe(true);
+    expect(rememberReportedRequest(reported, "req-1", 3)).toBe(false);
+    expect(rememberReportedRequest(reported, "req-2", 3)).toBe(true);
+    expect(rememberReportedRequest(reported, "req-3", 3)).toBe(true);
+    expect(rememberReportedRequest(reported, "req-4", 3)).toBe(true);
+    expect([...reported]).toEqual(["req-2", "req-3", "req-4"]);
+  });
 });
 
 describe("shouldReportTokenOptimizerSummary", () => {
@@ -636,5 +681,90 @@ describe("claudeUpstreamRetryDelayMs", () => {
       CLAUDE_UPSTREAM_RETRY_DELAY_CAP_MS,
       CLAUDE_UPSTREAM_RETRY_DELAY_CAP_MS,
     ]);
+  });
+
+  it("restores PXPIPE_GPT_PROFILES when the last active proxy closes", async () => {
+    const previous = process.env["PXPIPE_GPT_PROFILES"];
+    delete process.env["PXPIPE_GPT_PROFILES"];
+    try {
+      const proxy = await startClaudeTokenOptimizerProxy({
+        threadId: ThreadId.make("thread-env-restore"),
+        attachmentsDir: NodeOS.tmpdir(),
+        upstream: "http://127.0.0.1:9",
+        state: { enabled: false, activeTurnId: TurnId.make("turn-env-restore") },
+        onApplied: () => undefined,
+      });
+      expect(process.env["PXPIPE_GPT_PROFILES"]).toContain("claude-fable-5");
+      await proxy.close();
+      expect(process.env["PXPIPE_GPT_PROFILES"]).toBeUndefined();
+    } finally {
+      if (previous === undefined) delete process.env["PXPIPE_GPT_PROFILES"];
+      else process.env["PXPIPE_GPT_PROFILES"] = previous;
+    }
+  });
+
+  it("shares one Claude listener while routing each request and session close independently", async () => {
+    const transport = makeClaudeTransport();
+    const start = async (name: string) => {
+      const upstream = NodeHttp.createServer((_req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ name }));
+      });
+      const url = await listen(upstream);
+      cleanup.push(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            upstream.close((error) => (error ? reject(error) : resolve()));
+            upstream.closeAllConnections();
+          }),
+      );
+      const channel = await startClaudeTokenOptimizerProxy({
+        threadId: ThreadId.make(name),
+        attachmentsDir: NodeOS.tmpdir(),
+        state: { enabled: false, activeTurnId: TurnId.make(name) },
+        upstream: url,
+        transport,
+        onApplied: () => undefined,
+      });
+      cleanup.push(channel.close);
+      return channel;
+    };
+    const [a, b] = await Promise.all([start("alpha"), start("beta")]);
+    expect(new URL(a.baseUrl).origin).toBe(new URL(b.baseUrl).origin);
+    expect(a.baseUrl).not.toBe(b.baseUrl);
+    const request = (channel: ClaudeTokenOptimizerProxy) =>
+      postJson(`${channel.baseUrl}/v1/messages`, { model: "test", messages: [] });
+    const results = await Promise.all([request(a), request(b)]);
+    expect(results.map((result) => result.body)).toEqual([{ name: "alpha" }, { name: "beta" }]);
+    await a.close();
+    expect((await request(a)).status).toBe(403);
+    expect((await request(b)).body).toEqual({ name: "beta" });
+    await b.close();
+    const c = await start("gamma");
+    expect((await request(c)).body).toEqual({ name: "gamma" });
+  });
+
+  it("requires the per-session secret path prefix and rejects unauthenticated loopback requests", async () => {
+    const proxy = await startClaudeTokenOptimizerProxy({
+      threadId: ThreadId.make("thread-secret-prefix"),
+      attachmentsDir: NodeOS.tmpdir(),
+      upstream: "http://127.0.0.1:9",
+      state: { enabled: false, activeTurnId: TurnId.make("turn-secret-prefix") },
+      onApplied: () => undefined,
+    });
+    try {
+      const origin = new URL(proxy.baseUrl).origin;
+      expect(proxy.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/s\/[0-9a-f]{32}$/u);
+
+      const missingPrefix = await postJson(`${origin}/v1/messages`, { prompt: "hi" });
+      expect(missingPrefix.status).toBe(403);
+
+      const wrongSecret = await postJson(`${origin}/s/${"0".repeat(32)}/v1/messages`, {
+        prompt: "hi",
+      });
+      expect(wrongSecret.status).toBe(403);
+    } finally {
+      await proxy.close();
+    }
   });
 });

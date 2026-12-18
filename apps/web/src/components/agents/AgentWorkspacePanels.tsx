@@ -164,10 +164,11 @@ export function AgentTasksPanel(props: {
                         size="icon-sm"
                         variant="outline"
                         title="Run now"
+                        aria-label={`Run ${task.title} now`}
                         type="button"
                         onClick={() => void mutate("run", task)}
                       >
-                        <PlayIcon />
+                        <PlayIcon aria-hidden />
                       </Button>
                       <Button
                         size="sm"
@@ -185,10 +186,11 @@ export function AgentTasksPanel(props: {
                     size="icon-sm"
                     variant="ghost"
                     title="Delete task"
+                    aria-label={`Delete ${task.title}`}
                     type="button"
                     onClick={() => void mutate("delete", task)}
                   >
-                    <Trash2Icon />
+                    <Trash2Icon aria-hidden />
                   </Button>
                 </div>
               </div>
@@ -337,7 +339,7 @@ function ArtifactDefinition({ definition }: { readonly definition: VmAgentArtifa
         <div className="flex flex-col gap-2">
           {keyedByContent(definition.items).map(({ key, value: item }) => (
             <div key={key} className="flex items-center gap-2 rounded-xl border p-3 text-sm">
-              <span className={item.checked ? "text-success" : "text-muted-foreground"}>
+              <span className={item.checked ? "text-success-foreground" : "text-muted-foreground"}>
                 {item.checked ? "✓" : "○"}
               </span>
               {item.label}
@@ -411,6 +413,7 @@ function WorkspaceHtmlPreview(props: { readonly html: string; readonly css?: str
       title="Agent dashboard"
       srcDoc={documentHtml}
       sandbox="allow-scripts"
+      allow=""
       referrerPolicy="no-referrer"
       className="min-h-[28rem] min-w-0 w-full flex-1 rounded-xl border-0 bg-background"
     />

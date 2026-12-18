@@ -9,7 +9,7 @@ import {
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import * as Option from "effect/Option";
 import { EnvironmentId, ThreadId, type ProjectScript } from "@t3tools/contracts";
 import { projectScriptCwd, projectScriptRuntimeEnv } from "@t3tools/shared/projectScripts";
@@ -22,9 +22,12 @@ import { vcsEnvironment } from "../../state/vcs";
 
 import { EmptyState } from "../../components/EmptyState";
 import {
+  AndroidHeaderIconButton,
   AndroidScreenHeader,
   type AndroidHeaderAction,
 } from "../../components/AndroidScreenHeader";
+import { ControlPillMenu } from "../../components/ControlPill";
+import type { MenuAction } from "@react-native-menu/menu";
 import { LoadingScreen } from "../../components/LoadingScreen";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
@@ -65,6 +68,7 @@ import { useSelectedThreadWorktree } from "../../state/use-selected-thread-workt
 import { useThreadComposerState } from "../../state/use-thread-composer-state";
 import { threadEnvironment } from "../../state/threads";
 import { projectThreadContentPresentation } from "./threadContentPresentation";
+import { formatThreadHeaderSubtitle } from "./threadPresentation";
 import {
   useAdaptiveWorkspaceLayout,
   useAdaptiveWorkspacePaneRole,
@@ -76,6 +80,7 @@ import {
   ThreadInspectorContentStack,
   type ThreadInspectorMode,
 } from "./thread-inspector-content-stack";
+import { useLatestRef } from "../../hooks/useLatestRef";
 
 interface ThreadInspectorSelection {
   readonly routeThreadIdentity: string | null;
@@ -294,12 +299,11 @@ function ThreadRouteContent(
 
   /* ─── Native header theming ──────────────────────────────────────── */
   const usesNativeHeaderGlass = NATIVE_LIQUID_GLASS_SUPPORTED;
-  const headerSubtitle = [
-    selectedThreadProject?.title ?? null,
-    selectedEnvironmentConnection?.environmentLabel ?? null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const headerSubtitle = formatThreadHeaderSubtitle({
+    threadId: selectedThread?.id,
+    projectTitle: selectedThreadProject?.title,
+    environmentLabel: selectedEnvironmentConnection?.environmentLabel,
+  });
   /* ─── Git status for native header trigger ───────────────────────── */
   const gitStatus = useEnvironmentQuery(
     selectedThread !== null && selectedThreadCwd !== null
@@ -386,16 +390,11 @@ function ThreadRouteContent(
     selectedThreadCwd,
     showAuxiliaryPane,
   ]);
-  const inspectorToggleActionRef = useRef({
+  const inspectorToggleActionRef = useLatestRef({
     inspectorMode,
     openFilesInspector: handleOpenFilesInspector,
     toggleAuxiliaryPane,
   });
-  inspectorToggleActionRef.current = {
-    inspectorMode,
-    openFilesInspector: handleOpenFilesInspector,
-    toggleAuxiliaryPane,
-  };
   const handleToggleInspector = useCallback(() => {
     const action = inspectorToggleActionRef.current;
     if (action.inspectorMode === null) {
@@ -612,6 +611,17 @@ function ThreadRouteContent(
       terminalMenuSessions,
     ],
   );
+  const [localSearchOpen, setLocalSearchOpen] = useState(false);
+  useEffect(() => {
+    setLocalSearchOpen(false);
+  }, [environmentIdRaw, threadId]);
+  const toggleLocalSearch = useCallback(() => {
+    setLocalSearchOpen((current) => !current);
+  }, []);
+  const closeLocalSearch = useCallback(() => {
+    setLocalSearchOpen(false);
+  }, []);
+
   const threadGitControlProps = {
     environmentId: environmentIdRaw ?? "",
     threadId: threadId ?? "",
@@ -639,6 +649,7 @@ function ThreadRouteContent(
       : [],
     terminalSessions: terminalMenuSessions,
     showDirectFileControl: layout.usesSplitView,
+    onFindInChat: toggleLocalSearch,
     onOpenTerminal: handleOpenTerminal,
     onOpenNewTerminal: handleOpenNewTerminal,
     onOpenArtifacts: () =>
@@ -655,8 +666,25 @@ function ThreadRouteContent(
     onPull: gitActions.onPullSelectedThreadBranch,
     onRunAction: gitActions.onRunSelectedThreadGitAction,
   };
+
   const threadCenterHeaderItems = useThreadGitCenterHeaderItems(threadGitControlProps);
   const compactRightHeaderItems = useThreadGitRightHeaderItems(threadGitControlProps);
+  const iosSearchHeaderItem = useMemo(
+    () =>
+      withNativeGlassHeaderItem({
+        accessibilityLabel: "Find in chat",
+        icon: { name: "magnifyingglass", type: "sfSymbol" as const },
+        identifier: "thread-local-search",
+        onPress: toggleLocalSearch,
+        type: "button" as const,
+      }),
+    [toggleLocalSearch],
+  );
+  const splitRightHeaderItems = useMemo<NativeHeaderItems>(
+    () => [iosSearchHeaderItem, ...threadCenterHeaderItems],
+    [iosSearchHeaderItem, threadCenterHeaderItems],
+  );
+  const compactRightHeaderItemsWithSearch = compactRightHeaderItems;
   const splitLeftHeaderItems = useMemo<NativeHeaderItems>(
     () => [
       {
@@ -709,36 +737,15 @@ function ThreadRouteContent(
         onPress: props.onReturnToThread,
       });
     }
-    if (selectedThreadCwd !== null) {
+    if (gitStatus.data?.isRepo && environmentIdRaw && threadId) {
       actions.push({
-        accessibilityLabel: "Open files",
-        icon: "folder",
-        onPress: handleOpenFilesInspector,
-      });
-    }
-    actions.push({
-      accessibilityLabel: "Open browser",
-      icon: "safari",
-      onPress: () =>
-        navigation.navigate("ThreadBrowser", {
-          environmentId: environmentIdRaw ?? "",
-          threadId: threadId ?? "",
-        }),
-    });
-    actions.push({
-      accessibilityLabel: "Open artifacts",
-      icon: "shippingbox",
-      onPress: () =>
-        navigation.navigate("ThreadArtifacts", {
-          environmentId: environmentIdRaw ?? "",
-          threadId: threadId ?? "",
-        }),
-    });
-    if (selectedThreadProject?.workspaceRoot) {
-      actions.push({
-        accessibilityLabel: "Open terminal",
-        icon: "terminal",
-        onPress: () => handleOpenTerminal(null),
+        accessibilityLabel: "Review changes",
+        icon: "text.bubble",
+        onPress: () =>
+          navigation.navigate("ThreadReview", {
+            environmentId: EnvironmentId.make(environmentIdRaw),
+            threadId: ThreadId.make(threadId),
+          }),
       });
     }
     actions.push({
@@ -746,27 +753,69 @@ function ThreadRouteContent(
       icon: "point.topleft.down.curvedto.point.bottomright.up",
       onPress: handleOpenGitInspector,
     });
-    if (fileInspector.supported && selectedThreadCwd !== null) {
-      actions.push({
-        accessibilityLabel: "Toggle inspector",
-        icon: "sidebar.right",
-        onPress: handleToggleInspector,
-      });
-    }
     return actions;
   }, [
-    fileInspector.supported,
-    handleOpenFilesInspector,
-    handleOpenTerminal,
-    handleOpenGitInspector,
-    handleToggleInspector,
     environmentIdRaw,
+    gitStatus.data?.isRepo,
+    handleOpenGitInspector,
     navigation,
     props.onReturnToThread,
-    selectedThreadCwd,
-    selectedThreadProject?.workspaceRoot,
     threadId,
   ]);
+  const androidOverflowActions = useMemo<MenuAction[]>(() => {
+    if (Platform.OS !== "android") return [];
+    const items: MenuAction[] = [{ id: "find", title: "Find in chat" }];
+    if (selectedThreadCwd !== null) {
+      items.push({ id: "files", title: "Files" });
+    }
+    if (selectedThreadProject?.workspaceRoot) {
+      items.push({ id: "terminal", title: "Terminal" });
+    }
+    items.push({ id: "browser", title: "Browser" }, { id: "artifacts", title: "Artifacts" });
+    if (fileInspector.supported && selectedThreadCwd !== null) {
+      items.push({ id: "inspector", title: "Toggle inspector" });
+    }
+    return items;
+  }, [fileInspector.supported, selectedThreadCwd, selectedThreadProject?.workspaceRoot]);
+  const handleAndroidOverflowAction = useCallback(
+    ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
+      switch (nativeEvent.event) {
+        case "find":
+          toggleLocalSearch();
+          break;
+        case "files":
+          handleOpenFilesInspector();
+          break;
+        case "terminal":
+          handleOpenTerminal(null);
+          break;
+        case "browser":
+          navigation.navigate("ThreadBrowser", {
+            environmentId: environmentIdRaw ?? "",
+            threadId: threadId ?? "",
+          });
+          break;
+        case "artifacts":
+          navigation.navigate("ThreadArtifacts", {
+            environmentId: environmentIdRaw ?? "",
+            threadId: threadId ?? "",
+          });
+          break;
+        case "inspector":
+          handleToggleInspector();
+          break;
+      }
+    },
+    [
+      environmentIdRaw,
+      handleOpenFilesInspector,
+      handleOpenTerminal,
+      handleToggleInspector,
+      navigation,
+      threadId,
+      toggleLocalSearch,
+    ],
+  );
 
   // Deep links / cold starts land with Thread as the ONLY route, where the
   // native back button does not render. Provide an explicit Home escape for
@@ -844,6 +893,8 @@ function ThreadRouteContent(
         <ThreadDetailScreen
           selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
           notificationTopInset={usesNativeHeaderGlass ? navigationHeaderHeight : 0}
+          localSearchOpen={localSearchOpen}
+          onCloseLocalSearch={closeLocalSearch}
           onReturnToParentChat={sideChatId ? returnToParentChat : undefined}
           contentPresentation={contentPresentation}
           screenTone={connectionTone(routeConnectionState)}
@@ -911,9 +962,18 @@ function ThreadRouteContent(
           onReopenProposedPlan={composer.onReopenProposedPlan}
           composerInteractionMode={composer.interactionMode}
           onResumeSession={composer.onResumeSession}
-          onSwitchPausedModel={composer.onSwitchPausedModel}
+          onResetSession={composer.onResetSession}
+          pauseDraft={composer.pauseDraft}
+          stagePausedProvider={composer.stagePausedProvider}
+          stagePausedModel={composer.stagePausedModel}
+          stagePausedEffort={composer.stagePausedEffort}
+          undoPausedStaged={composer.undoPausedStaged}
           otherPausedThreadCount={composer.otherPausedThreadCount}
           onResumeAllPaused={composer.onResumeAllPaused}
+          activeBulkResume={composer.activeBulkResume}
+          isStoppingBulkResume={composer.isStoppingBulkResume}
+          onStopResumingThreads={composer.onStopResumingThreads}
+          onDismissBulkResume={composer.onDismissBulkResume}
           pendingUsageLockedSwitch={composer.pendingUsageLockedSwitch}
           onConfirmUsageLockedSwitch={composer.onConfirmUsageLockedSwitch}
           onCancelUsageLockedSwitch={composer.onCancelUsageLockedSwitch}
@@ -965,7 +1025,8 @@ function ThreadRouteContent(
           // reserved for future breadcrumbs/status).
           unstable_headerRightItems:
             Platform.OS === "ios"
-              ? () => (layout.usesSplitView ? threadCenterHeaderItems : compactRightHeaderItems)
+              ? () =>
+                  layout.usesSplitView ? splitRightHeaderItems : compactRightHeaderItemsWithSearch
               : undefined,
           unstable_headerSubtitle: usesNativeHeaderGlass ? headerSubtitle : undefined,
         }}
@@ -983,6 +1044,20 @@ function ThreadRouteContent(
                 : () => navigation.goBack()
           }
           actions={androidHeaderActions}
+          trailing={
+            androidOverflowActions.length > 0 ? (
+              <ControlPillMenu
+                actions={androidOverflowActions}
+                isAnchoredToRight
+                onPressAction={handleAndroidOverflowAction}
+              >
+                <AndroidHeaderIconButton
+                  accessibilityLabel="More thread tools"
+                  icon="ellipsis.circle"
+                />
+              </ControlPillMenu>
+            ) : null
+          }
         />
       ) : null}
 

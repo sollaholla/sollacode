@@ -38,6 +38,10 @@ const STATUS_TINTS: Record<DesktopOrchestratorBubbleState["status"], OrbTint> = 
   error: "error",
 };
 
+const reportBubbleBridgeError = (action: string, error: unknown): void => {
+  console.debug(`[orchestrator-bubble] ${action} failed:`, error);
+};
+
 export function OrchestratorBubbleApp() {
   const [state, setState] = useState<DesktopOrchestratorBubbleState>(IDLE_STATE);
   const orbRef = useRef<HTMLDivElement>(null);
@@ -104,7 +108,9 @@ export function OrchestratorBubbleApp() {
     const apply = (next: boolean) => {
       if (next === interactive) return;
       interactive = next;
-      void setInteractive?.(next).catch(() => undefined);
+      void setInteractive?.(next).catch((error) =>
+        reportBubbleBridgeError("setInteractive", error),
+      );
     };
     const controlAt = (x: number, y: number): "voice" | "thread" | null => {
       // Never hand the clicks back mid-drag: the cursor routinely leaves the
@@ -158,9 +164,13 @@ export function OrchestratorBubbleApp() {
       window.removeEventListener("blur", clearHover);
       window.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("visibilitychange", onVisibility);
-      void setInteractive?.(true).catch(() => undefined);
+      void setInteractive?.(true).catch((error) =>
+        reportBubbleBridgeError("setInteractive(cleanup)", error),
+      );
     };
   }, []);
+
+  const pointerHandledRef = useRef(false);
 
   const dragRef = useRef<{
     pointerId: number;
@@ -173,6 +183,7 @@ export function OrchestratorBubbleApp() {
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
+    pointerHandledRef.current = false;
     setHintTarget(null);
     event.currentTarget.setPointerCapture(event.pointerId);
     dragRef.current = {
@@ -187,7 +198,9 @@ export function OrchestratorBubbleApp() {
     };
     // Main process latches the OS cursor vs window origin. Renderer screenX
     // on Windows unfocusable/DPI windows does not track setPosition.
-    void window.desktopBridge?.orchestratorBubble?.beginDrag?.().catch(() => undefined);
+    void window.desktopBridge?.orchestratorBubble
+      ?.beginDrag?.()
+      .catch((error) => reportBubbleBridgeError("beginDrag", error));
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -205,40 +218,64 @@ export function OrchestratorBubbleApp() {
     if (bridge === undefined) return;
     void bridge
       .move({ x: event.screenX - drag.grabOffsetX, y: event.screenY - drag.grabOffsetY })
-      .catch(() => undefined);
+      .catch((error) => reportBubbleBridgeError("move", error));
   };
 
   const handlePointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (drag === null || drag.pointerId !== event.pointerId) return;
     dragRef.current = null;
+    pointerHandledRef.current = true;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
     const bridge = window.desktopBridge?.orchestratorBubble;
     if (bridge === undefined) return;
     if (drag.moved) {
-      void bridge.dragEnd().catch(() => undefined);
+      void bridge.dragEnd().catch((error) => reportBubbleBridgeError("dragEnd", error));
     } else {
       // A tap on the orb is the microphone: start or stop talking. Opening the
       // thread is the secondary button, so the common action needs no aim.
-      void bridge.toggleVoice?.().catch(() => undefined);
+      void bridge.toggleVoice?.().catch((error) => reportBubbleBridgeError("toggleVoice", error));
     }
   };
 
   const handlePointerCancel = () => {
     if (dragRef.current === null) return;
     dragRef.current = null;
+    pointerHandledRef.current = false;
     setHintTarget(null);
-    void window.desktopBridge?.orchestratorBubble?.dragEnd().catch(() => undefined);
+    void window.desktopBridge?.orchestratorBubble
+      ?.dragEnd()
+      .catch((error) => reportBubbleBridgeError("dragEnd(cancel)", error));
   };
 
-  const handleOpenThread = (event: React.PointerEvent<HTMLButtonElement>) => {
+  const handleVoiceButtonClick = (event: React.MouseEvent<HTMLButtonElement>) => {
+    // Pointer taps/drags are already resolved in `handlePointerUp` (detail > 0).
+    // Keyboard activation (Enter/Space) and assistive-tech clicks carry detail === 0.
+    if (pointerHandledRef.current && event.detail > 0) {
+      pointerHandledRef.current = false;
+      return;
+    }
+    pointerHandledRef.current = false;
+    setHintTarget(null);
+    void window.desktopBridge?.orchestratorBubble
+      ?.toggleVoice?.()
+      .catch((error) => reportBubbleBridgeError("toggleVoice(click)", error));
+  };
+
+  const handleOpenThreadPointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
     // Keep the press off the drag surface underneath, or opening the thread
     // would also arm a drag and toggle the microphone on release.
     event.stopPropagation();
     setHintTarget(null);
-    void window.desktopBridge?.orchestratorBubble?.open().catch(() => undefined);
+  };
+
+  const handleOpenThreadClick = () => {
+    setHintTarget(null);
+    void window.desktopBridge?.orchestratorBubble
+      ?.open()
+      .catch((error) => reportBubbleBridgeError("open", error));
   };
 
   const tint = STATUS_TINTS[state.status];
@@ -247,6 +284,7 @@ export function OrchestratorBubbleApp() {
   // The assistant is between sentences with a tool call in flight. The user
   // cannot take the floor, so the orb must not show an open microphone.
   const working = state.status === "working";
+  const voiceActive = listening || speaking || working;
 
   return (
     <div
@@ -268,11 +306,6 @@ export function OrchestratorBubbleApp() {
         overflow: "hidden",
         background: "transparent",
       }}
-      aria-label={
-        listening || speaking || working
-          ? "Stop talking to the orchestrator"
-          : "Talk to the orchestrator"
-      }
     >
       {/*
         Sized to the orb and positioned relative, so the thread button below can
@@ -290,40 +323,70 @@ export function OrchestratorBubbleApp() {
           justifyContent: "center",
         }}
       >
-        <GalacticOrb
-          ref={orbRef}
-          size={BUBBLE_BASE_DIAMETER}
-          tint={tint}
-          scale={scaleRef.current}
-          intensity={glowRef.current}
-          // The resting always-on-top renderer is still. A live voice session
-          // gets the complete flowing-cloud, star and reflection animation.
-          animated={state.status !== "idle" && state.status !== "error"}
+        <button
+          type="button"
+          data-testid="orchestrator-bubble-toggle-voice"
+          className="orchestrator-bubble-control"
+          aria-label={voiceActive ? "Stop talking to the orchestrator" : "Talk to the orchestrator"}
+          aria-pressed={voiceActive}
+          onClick={handleVoiceButtonClick}
+          style={{
+            width: BUBBLE_BASE_DIAMETER,
+            height: BUBBLE_BASE_DIAMETER,
+            borderRadius: "50%",
+            border: "none",
+            padding: 0,
+            margin: 0,
+            background: "transparent",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            cursor: "inherit",
+          }}
         >
-          {speaking ? (
-            <AudioLinesIcon size={20} color="rgba(255,255,255,0.92)" strokeWidth={2.2} />
-          ) : working ? (
-            // Not a microphone: the whole point is that the user cannot speak
-            // into this moment and the orb previously implied they could.
-            <LoaderIcon
-              size={20}
-              color="rgba(255,255,255,0.9)"
-              strokeWidth={2.2}
-              style={{ animation: "orchestrator-bubble-spin 1.1s linear infinite" }}
-            />
-          ) : listening ? (
-            <MicIcon size={20} color="rgba(255,255,255,0.95)" strokeWidth={2.2} />
-          ) : (
-            // A phone at rest: the orb starts a call, and does not listen until then.
-            <PhoneIcon size={20} color="rgba(255,255,255,0.62)" strokeWidth={2.2} />
-          )}
-        </GalacticOrb>
+          <GalacticOrb
+            ref={orbRef}
+            size={BUBBLE_BASE_DIAMETER}
+            tint={tint}
+            scale={scaleRef.current}
+            intensity={glowRef.current}
+            // The resting always-on-top renderer is still. A live voice session
+            // gets the complete flowing-cloud, star and reflection animation.
+            animated={state.status !== "idle" && state.status !== "error"}
+          >
+            {speaking ? (
+              <AudioLinesIcon
+                aria-hidden
+                size={20}
+                color="rgba(255,255,255,0.92)"
+                strokeWidth={2.2}
+              />
+            ) : working ? (
+              // Not a microphone: the whole point is that the user cannot speak
+              // into this moment and the orb previously implied they could.
+              <LoaderIcon
+                aria-hidden
+                size={20}
+                color="rgba(255,255,255,0.9)"
+                strokeWidth={2.2}
+                className="orchestrator-bubble-spinner"
+              />
+            ) : listening ? (
+              <MicIcon aria-hidden size={20} color="rgba(255,255,255,0.95)" strokeWidth={2.2} />
+            ) : (
+              // A phone at rest: the orb starts a call, and does not listen until then.
+              <PhoneIcon aria-hidden size={20} color="rgba(255,255,255,0.62)" strokeWidth={2.2} />
+            )}
+          </GalacticOrb>
+        </button>
 
         <button
           type="button"
           data-testid="orchestrator-bubble-open-thread"
+          className="orchestrator-bubble-control"
           ref={threadButtonRef}
-          onPointerDown={handleOpenThread}
+          onPointerDown={handleOpenThreadPointerDown}
+          onClick={handleOpenThreadClick}
           aria-label="Open the orchestrator thread"
           style={{
             position: "absolute",
@@ -331,8 +394,8 @@ export function OrchestratorBubbleApp() {
             // the button deliberately does not, so it stays where you reached.
             right: -6,
             bottom: -6,
-            width: 22,
-            height: 22,
+            width: 24,
+            height: 24,
             borderRadius: "50%",
             border: "1px solid rgba(170,180,255,0.35)",
             background: "rgba(18,17,43,0.96)",
@@ -344,7 +407,12 @@ export function OrchestratorBubbleApp() {
             boxShadow: "0 1px 6px rgba(0,0,0,0.45)",
           }}
         >
-          <MessageSquareIcon size={12} color="rgba(255,255,255,0.82)" strokeWidth={2.4} />
+          <MessageSquareIcon
+            aria-hidden
+            size={12}
+            color="rgba(255,255,255,0.82)"
+            strokeWidth={2.4}
+          />
         </button>
       </div>
       {hintVisible && hintTarget !== null ? (
@@ -370,7 +438,7 @@ export function OrchestratorBubbleApp() {
         >
           {hintTarget === "thread"
             ? "Open orchestrator thread"
-            : listening || speaking || working
+            : voiceActive
               ? "Click to stop · drag to move"
               : "Click to talk · drag to move"}
         </div>
@@ -380,8 +448,17 @@ export function OrchestratorBubbleApp() {
           from { transform: rotate(0deg); }
           to { transform: rotate(360deg); }
         }
+        .orchestrator-bubble-spinner {
+          animation: orchestrator-bubble-spin 0.9s steps(8, end) infinite;
+        }
+        .orchestrator-bubble-control:focus-visible {
+          outline: 2px solid #e7e5ff;
+          outline-offset: 2px;
+        }
         @media (prefers-reduced-motion: reduce) {
-          [data-testid="orchestrator-bubble"] svg { animation: none !important; }
+          .orchestrator-bubble-spinner {
+            animation: none;
+          }
         }
       `}</style>
     </div>

@@ -17,8 +17,8 @@ import { cn } from "../lib/cn";
 import { AppText as Text } from "./AppText";
 import { SymbolView } from "./AppSymbol";
 
-export const COMPOSER_TOOLBAR_CONTROL_HEIGHT = 44;
-export const COMPOSER_TOOLBAR_GAP = 8;
+export const COMPOSER_TOOLBAR_CONTROL_HEIGHT = 34;
+export const COMPOSER_TOOLBAR_GAP = 6;
 export const COMPOSER_TOOLBAR_FADE_WIDTH = 18;
 const COMPOSER_TOOLBAR_SCROLL_EPSILON = 4;
 

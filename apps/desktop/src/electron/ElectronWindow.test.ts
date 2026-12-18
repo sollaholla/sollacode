@@ -301,4 +301,30 @@ describe("ElectronWindow", () => {
       }
     }).pipe(Effect.provide(TestLayer)),
   );
+
+  it.effect("does not broadcast sendAll messages to auxiliary windows", () =>
+    Effect.gen(function* () {
+      const mainSend = vi.fn();
+      const auxiliarySend = vi.fn();
+      const mainWindow = {
+        id: 101,
+        isDestroyed: vi.fn(() => false),
+        webContents: { send: mainSend },
+      } as unknown as Electron.BrowserWindow;
+      const auxiliaryWindow = {
+        id: 102,
+        isDestroyed: vi.fn(() => false),
+        webContents: { send: auxiliarySend },
+      } as unknown as Electron.BrowserWindow;
+      getAllWindowsMock.mockReturnValueOnce([mainWindow, auxiliaryWindow]);
+
+      const electronWindow = yield* ElectronWindow.ElectronWindow;
+      yield* electronWindow.markAuxiliary(auxiliaryWindow);
+      yield* electronWindow.sendAll("desktop:lan-pairing-event", { secret: "token" });
+
+      assert.equal(mainSend.mock.calls.length, 1);
+      assert.deepEqual(mainSend.mock.calls[0], ["desktop:lan-pairing-event", { secret: "token" }]);
+      assert.equal(auxiliarySend.mock.calls.length, 0);
+    }).pipe(Effect.provide(TestLayer)),
+  );
 });

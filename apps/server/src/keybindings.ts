@@ -13,8 +13,10 @@ import {
   KeybindingShortcut,
   KeybindingWhenNode,
   MAX_KEYBINDINGS_COUNT,
+  MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
   ResolvedKeybindingRule,
   ResolvedKeybindingsConfig,
+  THREAD_JUMP_KEYBINDING_COMMANDS,
   type ServerRemoveKeybindingInput,
   type ServerUpsertKeybindingInput,
   type ServerConfigIssue,
@@ -273,6 +275,17 @@ export class Keybindings extends Context.Service<
     readonly streamChanges: Stream.Stream<KeybindingsChangeEvent>;
 
     /**
+     * Acquire a keybindings change subscription synchronously in the current
+     * fiber. Use this before reading a snapshot when changes between the
+     * snapshot and a lazily started stream must not be lost.
+     */
+    readonly subscribeChanges: Effect.Effect<
+      Stream.Stream<KeybindingsChangeEvent>,
+      never,
+      Scope.Scope
+    >;
+
+    /**
      * Upsert a keybinding rule and persist the resulting configuration.
      *
      * Writes config atomically and enforces the max rule count by truncating
@@ -509,16 +522,48 @@ const make = Effect.gen(function* () {
         return;
       }
       const persistedConfig = yield* loadWritableCustomKeybindingsConfig();
-      const customConfig = persistedConfig.filter(
+      const filteredCustomConfig = persistedConfig.filter(
         (entry) => !isPushToTalkReservedKeybinding(entry.key),
       );
-      const removedReservedCount = persistedConfig.length - customConfig.length;
+      const removedReservedCount = persistedConfig.length - filteredCustomConfig.length;
       if (removedReservedCount > 0) {
         yield* Effect.logWarning("removing keybindings reserved for voice transcription", {
           path: keybindingsConfigPath,
           count: removedReservedCount,
         });
       }
+      // Migrate legacy unguarded `thread.jump.1..9` default bindings written by
+      // older builds so they no longer conflict with `modelPicker.jump.1..9`.
+      const modelPickerJumpCommands: ReadonlySet<string> = new Set(
+        MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
+      );
+      const threadJumpIndexByCommand = new Map<string, number>(
+        THREAD_JUMP_KEYBINDING_COMMANDS.map((command, index) => [command, index]),
+      );
+      const modelPickerJumpByKey = new Set<string>();
+      for (const entry of filteredCustomConfig) {
+        if (modelPickerJumpCommands.has(entry.command) && entry.when === "modelPickerOpen") {
+          modelPickerJumpByKey.add(entry.key);
+        }
+      }
+      let migratedLegacyThreadJumpCount = 0;
+      const customConfig: KeybindingRule[] = filteredCustomConfig.map((entry) => {
+        const jumpIndex = threadJumpIndexByCommand.get(entry.command) ?? -1;
+        const expectedDefaultKey = jumpIndex >= 0 ? `mod+${jumpIndex + 1}` : null;
+        if (
+          expectedDefaultKey !== null &&
+          entry.key === expectedDefaultKey &&
+          entry.when === undefined &&
+          (modelPickerJumpByKey.has(expectedDefaultKey) ||
+            !filteredCustomConfig.some(
+              (other) => other.command === MODEL_PICKER_JUMP_KEYBINDING_COMMANDS[jumpIndex],
+            ))
+        ) {
+          migratedLegacyThreadJumpCount += 1;
+          return { ...entry, when: "!modelPickerOpen" };
+        }
+        return entry;
+      });
       const existingCommands = new Set(customConfig.map((entry) => entry.command));
       const missingDefaults: KeybindingRule[] = [];
       const shortcutConflictWarnings: Array<{
@@ -555,7 +600,11 @@ const make = Effect.gen(function* () {
           reason: "shortcut context already used by existing rule",
         });
       }
-      if (missingDefaults.length === 0 && removedReservedCount === 0) {
+      if (
+        missingDefaults.length === 0 &&
+        removedReservedCount === 0 &&
+        migratedLegacyThreadJumpCount === 0
+      ) {
         yield* Cache.invalidate(resolvedConfigCache, resolvedConfigCacheKey);
         return;
       }
@@ -584,7 +633,11 @@ const make = Effect.gen(function* () {
           commands: skippedDefaults.map((rule) => rule.command),
         });
       }
-      if (defaultsToAppend.length === 0 && removedReservedCount === 0) {
+      if (
+        defaultsToAppend.length === 0 &&
+        removedReservedCount === 0 &&
+        migratedLegacyThreadJumpCount === 0
+      ) {
         yield* Cache.invalidate(resolvedConfigCache, resolvedConfigCacheKey);
         return;
       }
@@ -664,6 +717,9 @@ const make = Effect.gen(function* () {
     getSnapshot: loadConfigStateFromCacheOrDisk,
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
+    },
+    get subscribeChanges() {
+      return PubSub.subscribe(changesPubSub).pipe(Effect.map(Stream.fromSubscription));
     },
     upsertKeybindingRule: (input) =>
       upsertSemaphore.withPermits(1)(

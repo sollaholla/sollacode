@@ -47,7 +47,7 @@ export function GettingStarted({
           <div className="flex min-w-0 flex-1 items-start gap-3">
             <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground">
               {hasAccount ? (
-                <CheckIcon aria-hidden className="size-4 text-success" />
+                <CheckIcon aria-hidden className="size-4 text-success-foreground" />
               ) : (
                 <PlugIcon aria-hidden className="size-4" />
               )}

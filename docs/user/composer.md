@@ -13,6 +13,8 @@ attachments already in the composer.
 A quick tap still applies changes. Releasing a hold does not apply them, and moving your finger
 or starting a scroll cancels the hold.
 
+With [Shared Backend](./shared-backend-mode.md) enabled, tap the provider icon to check the model and account for the next turn. Set effort in Settings. Turn off Shared Backend to return to each chat’s saved choices.
+
 ## Suggested follow-ups
 
 When an agent finishes a reply and the composer is empty, Solla Code drafts the message you would
@@ -109,7 +111,7 @@ larger text files.
 
 ## Provider slash commands
 
-Typing `/` at the start of a line lists commands. Some belong to Solla Code (`/model`, `/plan`, `/default`, `/refresh-plan`, `/action <what it should do>`, which asks the agent to save a [project action](./project-actions.md), and `/noslop`, which opens a configuration dialog for the reviewer role and review target — defaulting to using conversation context clues — before launching an autonomous perfectionist sub-agent audit loop until grade A with visual and unit-test verification and collapsing into a chip in the timeline; `/noslop <fields>` also still expands directly). The rest belong to the provider, such as Claude's `/compact` or `/review`, and are sent straight to the model. A provider runs a command only when the message starts with it; anything you type after the command goes with it as its input.
+Typing `/` at the start of a line lists commands. Some belong to Solla Code (`/model`, `/plan`, `/default`, `/refresh-plan`, `/action <what it should do>`, which asks the agent to save a [project action](./project-actions.md), and `/perfect <request>`, which sends your request with an instruction to finish it to grade A: the agent picks the expert reviewer disciplines itself, starts a fresh perfectionist reviewer sub-agent for each review, and iterates on its own with visual and unit-test proof until every reviewer gives an A. A bare `/perfect` works on the chat's recent work. The sent prompt shows as a Perfect chip in the timeline). The rest belong to the provider, such as Claude's `/compact` or `/review`, and are sent straight to the model. A provider runs a command only when the message starts with it; anything you type after the command goes with it as its input.
 
 When a message starts with a provider command, the command is link-coloured with a dotted underline, both in the composer and in the sent message. Tap or click it to see what it does and what input it takes. A `/word` anywhere else in the message, or one the provider does not recognise, stays plain text, because it will not run. This works in the web and desktop apps and in Safari on iPhone and iPad. The native mobile app does not colour commands yet.
 
@@ -203,7 +205,10 @@ it; switching the chat out of Agent mode or turning off **Settings › Agent mod
 cancels it and the question just waits. The server keeps the countdown, so it works with the chat
 closed; after a restart, open questions get a fresh 30 seconds. A question that will be answered
 this way still notifies you, since the countdown is your chance to answer, but never calls you; see [Messages between chats](./cross-thread-messages.md#approvals). Sign-in requests
-still wait for you. Other interaction modes keep the explicit approval step. Sending the request pauses the agent until you answer; a second
+still wait for you, and so do action requests from a Vibe Builder, Reviewer or Advisor, even
+though Vibe runs those chats in Full access. Their questions are answered this way only inside Vibe's safety boundary;
+the rest wait for you on the board (see
+[Vibe: When an agent asks you](./vibe.md#when-an-agent-asks-you)). Other interaction modes keep the explicit approval step. Sending the request pauses the agent until you answer; a second
 identical request reuses the same card instead of stacking another. Once you approve a proposal,
 the agent asking for the same proposal again during the same work goes ahead without another card;
 this holds even when other work started before you answered. That covers one
@@ -351,10 +356,13 @@ A saved message is queued until the server admits its delivery. Web and desktop 
 **Queued for Codex** (or the selected provider), then **Starting Codex** only when
 startup has been admitted. A scheduled retry says **Waiting to retry Codex**.
 
-Explicit user sends do not wait for unrelated threads to finish under the server's
-background concurrency limits. Sends within the same thread remain serialized.
-Automatic continuations, scheduled agent tasks, and recovery work keep their limits;
-provider-side rate limits and connection failures can still delay a response.
+Explicit user sends and Vibe board prompts do not wait for unrelated threads to finish
+under the server's background concurrency limits. Sends within the same thread remain
+serialized. Automatic continuations, scheduled agent tasks, and recovery work keep their
+limits; when one of them is held because the provider is already running as many turns
+as Solla starts at once, the chat says **Waiting for a free Codex slot** instead of
+**Queued for Codex**. Provider-side rate limits and connection failures can still delay a
+response.
 
 Claude API timeout diagnostics are failures, not completed assistant replies. Temporary upstream
 failures remain under automatic retry supervision, including failures that occur before streaming

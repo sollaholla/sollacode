@@ -325,4 +325,83 @@ describe("theme failure handling", () => {
     expect(dataset.colorTheme).toBeUndefined();
     expect([...properties.keys()]).toEqual(["--unrelated"]);
   });
+
+  it("shares a single matchMedia and storage listener across multiple subscribers without desync", async () => {
+    const storage = createStorage();
+    let mediaMatches = false;
+    let mediaListener: (() => void) | null = null;
+    const mqAdd = vi.fn((_event: string, listener: () => void) => {
+      mediaListener = listener;
+    });
+    const mqRemove = vi.fn();
+    const winAdd = vi.fn();
+    const winRemove = vi.fn();
+    let subscribeFn: ((listener: () => void) => () => void) | undefined;
+
+    vi.doMock("react", () => ({
+      useCallback: <A>(callback: A) => callback,
+      useEffect: () => undefined,
+      useSyncExternalStore: (
+        subscribe: (listener: () => void) => () => void,
+        getSnapshot: () => unknown,
+      ) => {
+        subscribeFn = subscribe;
+        return getSnapshot();
+      },
+    }));
+    vi.stubGlobal("window", {
+      localStorage: storage,
+      matchMedia: () => ({
+        get matches() {
+          return mediaMatches;
+        },
+        addEventListener: mqAdd,
+        removeEventListener: mqRemove,
+      }),
+      addEventListener: winAdd,
+      removeEventListener: winRemove,
+    });
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    vi.stubGlobal("getComputedStyle", () => ({ backgroundColor: "" }));
+    const toggle = vi.fn();
+    vi.stubGlobal("document", {
+      documentElement: {
+        classList: { toggle, add: vi.fn(), remove: vi.fn() },
+        dataset: {},
+        style: { setProperty: vi.fn(), removeProperty: vi.fn() },
+      },
+      body: {},
+      head: { append: () => undefined },
+      querySelector: () => null,
+      createElement: () => ({ setAttribute: () => undefined }),
+    });
+
+    const { useTheme } = await import("./useTheme");
+    useTheme();
+
+    const l1 = vi.fn();
+    const l2 = vi.fn();
+    const l3 = vi.fn();
+    const u1 = subscribeFn!(l1);
+    const u2 = subscribeFn!(l2);
+    const u3 = subscribeFn!(l3);
+
+    expect(mqAdd).toHaveBeenCalledTimes(1);
+    expect(winAdd).toHaveBeenCalledTimes(1);
+
+    mediaMatches = true;
+    mediaListener!();
+
+    expect(toggle).toHaveBeenLastCalledWith("dark", true);
+    expect(l1).toHaveBeenCalledTimes(1);
+    expect(l2).toHaveBeenCalledTimes(1);
+    expect(l3).toHaveBeenCalledTimes(1);
+
+    u1();
+    u2();
+    expect(mqRemove).toHaveBeenCalledTimes(0);
+    u3();
+    expect(mqRemove).toHaveBeenCalledTimes(1);
+    expect(winRemove).toHaveBeenCalledTimes(1);
+  });
 });

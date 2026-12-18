@@ -207,7 +207,7 @@ export function OfflineOutboxDetails(props: {
             "flex size-6 shrink-0 items-center justify-center rounded-md border",
             needsAttention
               ? "border-destructive/25 bg-destructive/10 text-destructive"
-              : "border-amber-500/25 bg-amber-500/10 text-amber-600 dark:text-amber-300",
+              : "border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-300",
           )}
         >
           {needsAttention ? (

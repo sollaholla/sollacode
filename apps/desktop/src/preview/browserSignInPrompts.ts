@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - The "never for this site" list is a small local file.
 // @effect-diagnostics globalDate:off - Attempts are aged from synchronous guest message handlers.
 import * as NodeCrypto from "node:crypto";
-import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import type {
   PreviewAccountPrompt,
   PreviewAccountPromptAnswer,
@@ -55,17 +55,6 @@ export function isSameCredentialSite(pageOrigin: string, credentialOrigin: strin
       return false;
     }
     return true;
-  } catch {
-    return false;
-  }
-}
-
-/** The same site, whichever host a sign-in moved through. */
-function sameSignInSite(left: string, right: string): boolean {
-  try {
-    const leftHost = new URL(left).hostname.split(".").slice(-2).join(".");
-    const rightHost = new URL(right).hostname.split(".").slice(-2).join(".");
-    return leftHost === rightHost;
   } catch {
     return false;
   }
@@ -151,7 +140,12 @@ export class BrowserSignInPrompts {
   private readonly attempts = new Map<number, Attempt>();
   private readonly usernames = new Map<
     number,
-    { readonly origin: string; readonly username: string; readonly atMs: number }
+    {
+      readonly tabId?: string | undefined;
+      readonly origin: string;
+      readonly username: string;
+      readonly atMs: number;
+    }
   >();
   private readonly promptsByTab = new Map<string, ReadonlyArray<PreviewAccountPrompt>>();
   private readonly actions = new Map<
@@ -159,15 +153,24 @@ export class BrowserSignInPrompts {
     { tabId: string; promptId: string; action: PromptAction }
   >();
   private neverSites: Set<string> | null = null;
+  private neverSitesLoad: Promise<Set<string>> | null = null;
+  private neverSitesWriteQueue: Promise<void> = Promise.resolve();
 
   private readonly dependencies: SignInPromptDependencies;
 
   constructor(dependencies: SignInPromptDependencies) {
     this.dependencies = dependencies;
+    void this.loadNeverSites();
   }
 
-  noteUsername(webContentsId: number, origin: string, username: string): void {
-    this.usernames.set(webContentsId, { origin, username, atMs: this.dependencies.nowMs() });
+  noteUsername(webContentsId: number, origin: string, username: string, tabId?: string): void {
+    const now = this.dependencies.nowMs();
+    for (const [id, entry] of this.usernames) {
+      if (now - entry.atMs >= USERNAME_TTL_MS) {
+        this.usernames.delete(id);
+      }
+    }
+    this.usernames.set(webContentsId, { tabId, origin, username, atMs: now });
   }
 
   /** A person submitted a password. An agent's own typing never gets here. */
@@ -179,12 +182,12 @@ export class BrowserSignInPrompts {
     readonly username: string;
     readonly password: string;
   }): void {
-    if (this.isNeverSite(input.origin)) return;
+    if (this.neverSites?.has(input.origin)) return;
     const remembered = this.usernames.get(input.webContentsId);
     const username =
       input.username ||
       (remembered &&
-      sameSignInSite(remembered.origin, input.origin) &&
+      isSameCredentialSite(input.origin, remembered.origin) &&
       this.dependencies.nowMs() - remembered.atMs < USERNAME_TTL_MS
         ? remembered.username
         : "");
@@ -216,9 +219,14 @@ export class BrowserSignInPrompts {
         return;
       }
       this.attempts.delete(input.webContentsId);
+      if (await this.isNeverSite(attempt.origin)) return;
       await this.offerRemember(attempt);
       return;
-    } else if (attempt && input.hasPasswordField && !sameSignInSite(attempt.origin, input.origin)) {
+    } else if (
+      attempt &&
+      input.hasPasswordField &&
+      !isSameCredentialSite(input.origin, attempt.origin)
+    ) {
       // The person left for a sign-in page on a different site; drop the
       // unfinished attempt so saved credentials for the new site can show.
       this.attempts.delete(input.webContentsId);
@@ -240,7 +248,7 @@ export class BrowserSignInPrompts {
     this.dropPrompt(held.tabId, held.promptId);
     const { action } = held;
     if (answer === "never-for-site" && action.kind === "remember") {
-      this.addNeverSite(action.attempt.origin);
+      await this.addNeverSite(action.attempt.origin);
       return;
     }
     if (answer !== "accept") return;
@@ -287,6 +295,9 @@ export class BrowserSignInPrompts {
     }
     for (const [webContentsId, attempt] of this.attempts) {
       if (attempt.tabId === tabId) this.attempts.delete(webContentsId);
+    }
+    for (const [webContentsId, entry] of this.usernames) {
+      if (entry.tabId === tabId) this.usernames.delete(webContentsId);
     }
   }
 
@@ -507,37 +518,47 @@ export class BrowserSignInPrompts {
     this.dependencies.setPrompts(tabId, next);
   }
 
-  private loadNeverSites(): Set<string> {
-    if (this.neverSites) return this.neverSites;
-    try {
-      const parsed = JSON.parse(
-        NodeFS.readFileSync(this.dependencies.neverListPath, "utf8"),
-      ) as unknown;
-      this.neverSites = new Set(
-        Array.isArray(parsed)
-          ? parsed.filter((entry): entry is string => typeof entry === "string")
-          : [],
-      );
-    } catch {
-      this.neverSites = new Set();
-    }
-    return this.neverSites;
-  }
-
-  private isNeverSite(origin: string): boolean {
-    return this.loadNeverSites().has(origin);
-  }
-
-  private addNeverSite(origin: string): void {
-    const sites = this.loadNeverSites();
-    sites.add(origin);
-    try {
-      NodeFS.writeFileSync(this.dependencies.neverListPath, JSON.stringify([...sites]), {
-        mode: 0o600,
+  private loadNeverSites(): Promise<Set<string>> {
+    if (this.neverSites !== null) return Promise.resolve(this.neverSites);
+    if (this.neverSitesLoad !== null) return this.neverSitesLoad;
+    this.neverSitesLoad = NodeFSP.readFile(this.dependencies.neverListPath, "utf8")
+      .then((raw) => {
+        const parsed = JSON.parse(raw) as unknown;
+        const loaded = new Set(
+          Array.isArray(parsed)
+            ? parsed.filter((entry): entry is string => typeof entry === "string")
+            : [],
+        );
+        this.neverSites = loaded;
+        return loaded;
+      })
+      .catch(() => {
+        const empty = new Set<string>();
+        this.neverSites = empty;
+        return empty;
       });
-    } catch (cause) {
-      this.dependencies.onFailure("save never-remember list", cause);
-    }
+    return this.neverSitesLoad;
+  }
+
+  private async isNeverSite(origin: string): Promise<boolean> {
+    return (await this.loadNeverSites()).has(origin);
+  }
+
+  private async addNeverSite(origin: string): Promise<void> {
+    const sites = await this.loadNeverSites();
+    sites.add(origin);
+    const serialized = JSON.stringify([...sites]);
+    const write = this.neverSitesWriteQueue.then(async () => {
+      try {
+        await NodeFSP.writeFile(this.dependencies.neverListPath, serialized, {
+          mode: 0o600,
+        });
+      } catch (cause) {
+        this.dependencies.onFailure("save never-remember list", cause);
+      }
+    });
+    this.neverSitesWriteQueue = write;
+    await write;
   }
 }
 

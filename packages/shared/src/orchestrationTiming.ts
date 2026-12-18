@@ -1,13 +1,25 @@
+/**
+ * Maximum grace window for an unadopted queued turn start before both server
+ * decider and client-runtime settled checks treat it as stale rather than
+ * active work.
+ */
+export const QUEUED_TURN_START_GRACE_MS = 2 * 60 * 1_000;
+
 type LatestTurnTiming = {
   readonly turnId: string | null;
   readonly startedAt: string | null;
   readonly completedAt: string | null;
 };
 
-type SessionActivityState = {
-  readonly orchestrationStatus: string;
-  readonly activeTurnId?: string | null;
-};
+type SessionActivityState =
+  | { readonly orchestrationStatus: string; readonly activeTurnId?: string | null }
+  | { readonly status: string; readonly activeTurnId?: string | null };
+
+function isSessionRunning(session: SessionActivityState): boolean {
+  return "orchestrationStatus" in session
+    ? session.orchestrationStatus === "running"
+    : session.status === "running";
+}
 
 export function formatDuration(durationMs: number): string {
   if (!Number.isFinite(durationMs) || durationMs < 0) return "0ms";
@@ -53,7 +65,7 @@ export function isLatestTurnSettled(
   if (!latestTurn?.startedAt) return false;
   if (!latestTurn.completedAt) return false;
   if (!session) return true;
-  if (session.orchestrationStatus === "running") return false;
+  if (isSessionRunning(session)) return false;
   return true;
 }
 

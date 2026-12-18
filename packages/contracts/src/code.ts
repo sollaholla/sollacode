@@ -146,11 +146,16 @@ export const CodeDiagnostic = Schema.Struct({
 });
 export type CodeDiagnostic = typeof CodeDiagnostic.Type;
 
+export const CODE_LSP_MAX_DOCUMENT_CHARS = 2 * 1024 * 1024;
+const BoundedCodeDocumentContents = Schema.String.check(
+  Schema.isMaxLength(CODE_LSP_MAX_DOCUMENT_CHARS),
+);
+
 export const CodeLspSyncDocumentInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   relativePath: TrimmedNonEmptyString,
   languageId: TrimmedNonEmptyString,
-  contents: Schema.String,
+  contents: BoundedCodeDocumentContents,
   version: NonNegativeInt,
 });
 export type CodeLspSyncDocumentInput = typeof CodeLspSyncDocumentInput.Type;
@@ -165,7 +170,7 @@ export const CodeLspPositionInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   relativePath: TrimmedNonEmptyString,
   languageId: TrimmedNonEmptyString,
-  contents: Schema.String,
+  contents: BoundedCodeDocumentContents,
   line: PositiveInt,
   column: PositiveInt,
 });

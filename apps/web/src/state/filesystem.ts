@@ -1,5 +1,3 @@
-import { createFilesystemEnvironmentAtoms } from "@t3tools/client-runtime/state/filesystem";
+import { clientEnvironmentBindings } from "./clientBindings";
 
-import { connectionAtomRuntime } from "../connection/runtime";
-
-export const filesystemEnvironment = createFilesystemEnvironmentAtoms(connectionAtomRuntime);
+export const filesystemEnvironment = clientEnvironmentBindings.filesystem;

@@ -2,13 +2,13 @@ import { PreviewManager } from "../preview/Manager.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  AuthSessionId,
   EnvironmentId,
   PREVIEW_AUTOMATION_OPERATIONS,
   PreviewAutomationClientDisconnectedError,
   PreviewAutomationForeignAgentTabError,
   PreviewAutomationHumanVerificationRequiredError,
   PreviewAutomationInvalidSelectorError,
-  previewForeignAgentTabErrorMessage,
   PreviewAutomationMalformedResponseError,
   PreviewAutomationNoAvailableHostError,
   PreviewAutomationTargetNotEditableError,
@@ -24,6 +24,7 @@ import {
   type PreviewCredentialVaultRequest,
   type PreviewEvent,
 } from "@t3tools/contracts";
+import { previewForeignAgentTabErrorMessage } from "@t3tools/shared/previewAutomation";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Option from "effect/Option";
@@ -2460,6 +2461,150 @@ it.effect(
           listedSessions = [];
           heldByUser.clear();
         }
+      }),
+    ),
+);
+
+it.effect(
+  "binds host eviction and responses to the owning auth session while permitting same-session reconnects",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const broker = yield* makeBroker;
+        const ownerSession = AuthSessionId.make("session-owner");
+        const otherSession = AuthSessionId.make("session-other");
+        const host = makeHost({ clientId: "shared-client" });
+
+        const ownerStream = yield* broker.connect(host, ownerSession);
+        const ownerConnected = yield* Deferred.make<string>();
+        const ownerRequest =
+          yield* Deferred.make<
+            Extract<PreviewAutomationStreamEvent, { readonly type: "request" }>
+          >();
+        yield* Stream.runForEach(ownerStream, (event) => {
+          if (event.type === "connected") {
+            return Deferred.succeed(ownerConnected, event.connectionId).pipe(Effect.asVoid);
+          }
+          if (event.type === "request") {
+            return Deferred.succeed(ownerRequest, event).pipe(Effect.asVoid);
+          }
+          return Effect.void;
+        }).pipe(Effect.forkScoped);
+        const ownerConnectionId = yield* Deferred.await(ownerConnected);
+
+        // A different session trying to claim the same clientId must NOT evict the owner.
+        const intruderStream = yield* broker.connect(host, otherSession);
+        const intruderEvents = yield* Stream.runCollect(intruderStream);
+        expect(intruderEvents).toEqual([]);
+
+        // Start an invoke against the owner and verify a forged respond from otherSession is ignored.
+        const invocation = yield* broker
+          .invoke<string>({ scope, operation: "status", input: {} })
+          .pipe(Effect.forkScoped);
+        const requestEvent = yield* Deferred.await(ownerRequest);
+        expect(requestEvent.connectionId).toBe(ownerConnectionId);
+
+        yield* broker.respond(
+          {
+            clientId: host.clientId,
+            connectionId: requestEvent.connectionId,
+            requestId: requestEvent.request.requestId,
+            ok: true,
+            result: "forged",
+          },
+          otherSession,
+        );
+        yield* broker.respond(
+          {
+            clientId: host.clientId,
+            connectionId: requestEvent.connectionId,
+            requestId: requestEvent.request.requestId,
+            ok: true,
+            result: "authentic",
+          },
+          ownerSession,
+        );
+        expect(yield* Fiber.join(invocation)).toBe("authentic");
+
+        // The owning session itself CAN still seamlessly reconnect and replace its own connection.
+        const replacementStream = yield* broker.connect(host, ownerSession);
+        const replacementHead = yield* Stream.runHead(replacementStream);
+        expect(Option.isSome(replacementHead)).toBe(true);
+        if (Option.isSome(replacementHead)) {
+          expect(replacementHead.value.type).toBe("connected");
+          expect(replacementHead.value.connectionId).not.toBe(ownerConnectionId);
+        }
+      }),
+    ),
+);
+
+it.effect(
+  "prefers an environmentLocal host over a remote client advertising more supported operations",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const broker = yield* makeBroker;
+        const localSession = AuthSessionId.make("sess-local-desktop");
+        const remoteSession = AuthSessionId.make("sess-remote-client");
+
+        const localRequests = requestsFrom(
+          yield* broker.connect(
+            makeHost({
+              clientId: "client-local",
+              environmentLocal: true,
+              streamsPreviewMedia: true,
+              supportedOperations: ["status", "snapshot"],
+            }),
+            localSession,
+          ),
+        );
+        const remoteRequests = requestsFrom(
+          yield* broker.connect(
+            makeHost({
+              clientId: "client-remote-superset",
+              environmentLocal: false,
+              streamsPreviewMedia: true,
+              supportedOperations: ["status", "snapshot", "navigate", "click", "type", "evaluate"],
+            }),
+            remoteSession,
+          ),
+        );
+
+        yield* Stream.runForEach(localRequests, (request) =>
+          broker.respond(
+            {
+              clientId: "client-local",
+              connectionId: request.connectionId,
+              requestId: request.requestId,
+              ok: true,
+              result: "local-host",
+            },
+            localSession,
+          ),
+        ).pipe(Effect.forkScoped);
+        yield* Stream.runForEach(remoteRequests, (request) =>
+          broker.respond(
+            {
+              clientId: "client-remote-superset",
+              connectionId: request.connectionId,
+              requestId: request.requestId,
+              ok: true,
+              result: "remote-superset",
+            },
+            remoteSession,
+          ),
+        ).pipe(Effect.forkScoped);
+        yield* Effect.yieldNow;
+
+        expect(yield* broker.invoke<string>({ scope, operation: "status", input: {} })).toBe(
+          "local-host",
+        );
+        const mediaHost = broker.mediaHostFor({
+          environmentId: scope.environmentId,
+          threadId: scope.threadId,
+          tabId: PreviewTabId.make("tab-1"),
+        });
+        expect(mediaHost?.clientId).toBe("client-local");
       }),
     ),
 );

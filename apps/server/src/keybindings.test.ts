@@ -655,4 +655,34 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
       }
     }).pipe(Effect.provide(makeKeybindingsLayer())),
   );
+
+  it.effect(
+    "migrates legacy unguarded thread.jump defaults to !modelPickerOpen without altering custom bindings",
+    () =>
+      Effect.gen(function* () {
+        const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+        yield* writeKeybindingsConfig(keybindingsConfigPath, [
+          { key: "mod+1", command: "thread.jump.1" },
+          { key: "mod+shift+2", command: "thread.jump.2" },
+          { key: "mod+1", command: "modelPicker.jump.1", when: "modelPickerOpen" },
+        ]);
+
+        const keybindings = yield* Keybindings.Keybindings;
+        yield* keybindings.syncDefaultKeybindingsOnStartup;
+
+        const persisted = yield* readKeybindingsConfig(keybindingsConfigPath);
+        const jump1 = persisted.find((entry) => entry.command === "thread.jump.1");
+        const jump2 = persisted.find((entry) => entry.command === "thread.jump.2");
+        assert.deepStrictEqual(jump1, {
+          key: "mod+1",
+          command: "thread.jump.1",
+          when: "!modelPickerOpen",
+        });
+        // Customized keybinding is left untouched.
+        assert.deepStrictEqual(jump2, {
+          key: "mod+shift+2",
+          command: "thread.jump.2",
+        });
+      }).pipe(Effect.provide(makeKeybindingsLayer())),
+  );
 });

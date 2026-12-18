@@ -1,5 +1,3 @@
-import { createVmAgentEnvironmentAtoms } from "@t3tools/client-runtime/state/vmAgents";
+import { clientEnvironmentBindings } from "./clientBindings";
 
-import { connectionAtomRuntime } from "../connection/runtime";
-
-export const vmAgentEnvironment = createVmAgentEnvironmentAtoms(connectionAtomRuntime);
+export const vmAgentEnvironment = clientEnvironmentBindings.vmAgents;

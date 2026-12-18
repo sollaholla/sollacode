@@ -102,7 +102,7 @@ export function HostApprovalModalHost() {
     () =>
       Object.values(promptsByEnv)
         .flat()
-        .toSorted((left, right) => left.prompt.createdAt.localeCompare(right.prompt.createdAt)),
+        .sort((left, right) => left.prompt.createdAt.localeCompare(right.prompt.createdAt)),
     [promptsByEnv],
   );
   const deferred = useMemo(() => all.filter((item) => item.deferred), [all]);
@@ -232,7 +232,7 @@ function ActiveMobileHostApprovalModal(props: {
           <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             <View className="gap-3">
               <View className="flex-row items-center justify-between gap-2">
-                <Text className="text-xs font-t3-medium text-foreground-muted">
+                <Text className="min-w-0 flex-1 text-xs font-t3-medium text-foreground-muted">
                   {hostApprovalKindLabel(prompt.kind, prompt.macosPrivacyPrompt)} ·{" "}
                   {environmentLabel}
                 </Text>
@@ -252,7 +252,7 @@ function ActiveMobileHostApprovalModal(props: {
               </Text>
 
               {prompt.appName || prompt.publisher ? (
-                <View className="rounded-xl border border-border bg-surface px-3 py-2">
+                <View className="rounded-xl border border-border bg-card-alt px-3 py-2">
                   {prompt.appName ? (
                     <Text className="text-sm font-t3-medium text-foreground">{prompt.appName}</Text>
                   ) : null}
@@ -263,7 +263,7 @@ function ActiveMobileHostApprovalModal(props: {
               ) : null}
 
               {prompt.commandLine ? (
-                <View className="rounded-xl border border-border bg-surface px-3 py-2">
+                <View className="rounded-xl border border-border bg-card-alt px-3 py-2">
                   <Text className="font-mono text-xs text-foreground">{prompt.commandLine}</Text>
                 </View>
               ) : null}
@@ -279,7 +279,7 @@ function ActiveMobileHostApprovalModal(props: {
               ) : null}
 
               {isKeychain ? (
-                <View className="gap-2 rounded-xl border border-border bg-surface p-3">
+                <View className="gap-2 rounded-xl border border-border bg-card-alt p-3">
                   <Text className="text-xs font-t3-medium text-foreground-muted">Duration</Text>
                   <View className="flex-row flex-wrap gap-2">
                     {HOST_KEYCHAIN_DURATION_MINUTES.map((minutes) => (
@@ -330,7 +330,11 @@ function ActiveMobileHostApprovalModal(props: {
                 <View className="gap-1.5">
                   <TextInput
                     secureTextEntry
-                    accessibilityLabel={unlockKeychainMode ? "macOS login password" : undefined}
+                    accessibilityLabel={
+                      unlockKeychainMode
+                        ? "macOS login password"
+                        : hostApprovalInputPlaceholder(prompt.inputMode)
+                    }
                     autoCapitalize="none"
                     autoCorrect={false}
                     keyboardType={prompt.inputMode === "pin" ? "number-pad" : "default"}
@@ -342,7 +346,7 @@ function ActiveMobileHostApprovalModal(props: {
                     }
                     value={secret}
                     onChangeText={setSecret}
-                    className="min-h-11 rounded-xl border border-border bg-surface px-3 text-base text-foreground"
+                    className="min-h-11 rounded-xl border border-border bg-input px-3 text-base text-foreground"
                   />
                   {isKeychain ? (
                     <>
@@ -373,7 +377,7 @@ function ActiveMobileHostApprovalModal(props: {
 
               {error ? <Text className="text-xs text-danger-foreground">{error}</Text> : null}
 
-              <View className="mt-2 flex-row justify-end gap-2">
+              <View className="mt-2 flex-row flex-wrap justify-end gap-2">
                 {props.onBack ? (
                   <Pressable
                     accessibilityRole="button"

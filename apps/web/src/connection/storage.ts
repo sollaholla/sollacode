@@ -141,7 +141,7 @@ function persistenceError(
 }
 
 const openDatabase = Effect.fn("web.connectionStorage.openDatabase")(function* () {
-  return yield* Effect.callback<IDBDatabase, ConnectionTransientError>((resume) => {
+  return yield* Effect.callback<IDBDatabase, ConnectionTransientError>((resume, signal) => {
     if (typeof indexedDB === "undefined") {
       resume(
         Effect.fail(catalogError("open", "IndexedDB is unavailable in this browser context.")),
@@ -173,12 +173,17 @@ const openDatabase = Effect.fn("web.connectionStorage.openDatabase")(function* (
       resume(Effect.fail(catalogError("open", request.error ?? "Unknown IndexedDB error")));
     });
     request.addEventListener("success", () => {
+      if (signal.aborted) {
+        request.result.close();
+        return;
+      }
       resume(Effect.succeed(request.result));
     });
-  });
+  }).pipe(Effect.catchDefect((cause) => Effect.fail(catalogError("open", cause))));
 });
 
-function readDatabaseValue(database: IDBDatabase, storeName: string, key: IDBValidKey) {
+function readDatabaseValue(database: IDBDatabase | null, storeName: string, key: IDBValidKey) {
+  if (!database) return Effect.undefined;
   return Effect.callback<unknown, ConnectionTransientError>((resume) => {
     const request = database.transaction(storeName, "readonly").objectStore(storeName).get(key);
     request.addEventListener("error", () => {
@@ -187,18 +192,22 @@ function readDatabaseValue(database: IDBDatabase, storeName: string, key: IDBVal
     request.addEventListener("success", () => {
       resume(Effect.succeed(request.result));
     });
-  }).pipe(Effect.withSpan("web.connectionStorage.readDatabaseValue"));
+  }).pipe(
+    Effect.catchDefect((cause) => Effect.fail(catalogError("read", cause))),
+    Effect.withSpan("web.connectionStorage.readDatabaseValue"),
+  );
 }
 
 function writeDatabaseValue(
-  database: IDBDatabase,
+  database: IDBDatabase | null,
   storeName: string,
   key: IDBValidKey,
   value: unknown,
 ) {
+  if (!database) return Effect.void;
   return Effect.callback<void, ConnectionTransientError>((resume) => {
     const transaction = database.transaction(storeName, "readwrite");
-    transaction.addEventListener("error", () => {
+    transaction.addEventListener("abort", () => {
       resume(
         Effect.fail(catalogError("write", transaction.error ?? "Unknown IndexedDB write error")),
       );
@@ -207,13 +216,17 @@ function writeDatabaseValue(
       resume(Effect.void);
     });
     transaction.objectStore(storeName).put(value, key);
-  }).pipe(Effect.withSpan("web.connectionStorage.writeDatabaseValue"));
+  }).pipe(
+    Effect.catchDefect((cause) => Effect.fail(catalogError("write", cause))),
+    Effect.withSpan("web.connectionStorage.writeDatabaseValue"),
+  );
 }
 
-function removeDatabaseValue(database: IDBDatabase, storeName: string, key: IDBValidKey) {
+function removeDatabaseValue(database: IDBDatabase | null, storeName: string, key: IDBValidKey) {
+  if (!database) return Effect.void;
   return Effect.callback<void, ConnectionTransientError>((resume) => {
     const transaction = database.transaction(storeName, "readwrite");
-    transaction.addEventListener("error", () => {
+    transaction.addEventListener("abort", () => {
       resume(
         Effect.fail(catalogError("remove", transaction.error ?? "Unknown IndexedDB remove error")),
       );
@@ -222,13 +235,22 @@ function removeDatabaseValue(database: IDBDatabase, storeName: string, key: IDBV
       resume(Effect.void);
     });
     transaction.objectStore(storeName).delete(key);
-  }).pipe(Effect.withSpan("web.connectionStorage.removeDatabaseValue"));
+  }).pipe(
+    Effect.catchDefect((cause) => Effect.fail(catalogError("remove", cause))),
+    Effect.withSpan("web.connectionStorage.removeDatabaseValue"),
+  );
 }
 
-function removeDatabaseValuesInRange(database: IDBDatabase, storeName: string, range: IDBKeyRange) {
+function removeDatabaseValuesInRange(
+  database: IDBDatabase | null,
+  storeName: string,
+  lower: string,
+  upper: string,
+) {
+  if (!database) return Effect.void;
   return Effect.callback<void, ConnectionTransientError>((resume) => {
     const transaction = database.transaction(storeName, "readwrite");
-    transaction.addEventListener("error", () => {
+    transaction.addEventListener("abort", () => {
       resume(
         Effect.fail(catalogError("remove", transaction.error ?? "Unknown IndexedDB cursor error")),
       );
@@ -236,7 +258,7 @@ function removeDatabaseValuesInRange(database: IDBDatabase, storeName: string, r
     transaction.addEventListener("complete", () => {
       resume(Effect.void);
     });
-    const request = transaction.objectStore(storeName).openCursor(range);
+    const request = transaction.objectStore(storeName).openCursor(IDBKeyRange.bound(lower, upper));
     request.addEventListener("error", () => {
       resume(
         Effect.fail(catalogError("remove", request.error ?? "Unknown IndexedDB cursor error")),
@@ -250,7 +272,10 @@ function removeDatabaseValuesInRange(database: IDBDatabase, storeName: string, r
       cursor.delete();
       cursor.continue();
     });
-  }).pipe(Effect.withSpan("web.connectionStorage.removeDatabaseValuesInRange"));
+  }).pipe(
+    Effect.catchDefect((cause) => Effect.fail(catalogError("remove", cause))),
+    Effect.withSpan("web.connectionStorage.removeDatabaseValuesInRange"),
+  );
 }
 
 function threadCacheKey(environmentId: EnvironmentId, threadId: ThreadId) {
@@ -281,7 +306,7 @@ export interface CatalogBackend {
   readonly quarantine?: (raw: string) => Effect.Effect<void, ConnectionTransientError>;
 }
 
-export function makeCatalogBackend(database: IDBDatabase): CatalogBackend {
+function desktopCatalogBackend(): CatalogBackend | undefined {
   const bridge = window.desktopBridge;
   if (bridge?.getConnectionCatalog !== undefined && bridge.setConnectionCatalog !== undefined) {
     return {
@@ -307,7 +332,9 @@ export function makeCatalogBackend(database: IDBDatabase): CatalogBackend {
         ),
     };
   }
+}
 
+function indexedDbCatalogBackend(database: IDBDatabase): CatalogBackend {
   return {
     read: readDatabaseValue(database, CATALOG_STORE_NAME, CATALOG_KEY).pipe(
       Effect.map((value) => (typeof value === "string" ? value : null)),
@@ -389,10 +416,31 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
 
 export const connectionStorageLayer = Layer.effectContext(
   Effect.gen(function* () {
-    const database = yield* Effect.acquireRelease(openDatabase(), (database) =>
-      Effect.sync(() => database.close()),
+    const desktopBackend = desktopCatalogBackend();
+    const open = desktopBackend ? openDatabase().pipe(Effect.timeout("3 seconds")) : openDatabase();
+    const scopedDatabase = Effect.acquireRelease(
+      open,
+      (database) => Effect.sync(() => database.close()),
+      { interruptible: true },
     );
-    const catalog = yield* makeCatalogStore(makeCatalogBackend(database));
+    // Desktop keeps its connection catalog in secure storage. The renderer's
+    // IndexedDB is only needed for snapshots and the durable command queue.
+    const { database, backend } = desktopBackend
+      ? yield* scopedDatabase.pipe(
+          Effect.map((database) => ({ database, backend: desktopBackend })),
+          Effect.catch((error) =>
+            Effect.logWarning(
+              "Desktop IndexedDB is unavailable. Loading chats from the server.",
+            ).pipe(
+              Effect.annotateLogs({ error: error.message }),
+              Effect.as({ database: null, backend: desktopBackend }),
+            ),
+          ),
+        )
+      : yield* scopedDatabase.pipe(
+          Effect.map((database) => ({ database, backend: indexedDbCatalogBackend(database) })),
+        );
+    const catalog = yield* makeCatalogStore(backend);
     const deferredThreadCommandLock = yield* Semaphore.make(1);
 
     const targetStore = ConnectionTargetStore.of({
@@ -486,6 +534,7 @@ export const connectionStorageLayer = Layer.effectContext(
         ),
       saveShell: (environmentId, snapshot) =>
         Effect.gen(function* () {
+          if (!database) return;
           const encoded = yield* encodeStoredShellSnapshot({
             schemaVersion: SHELL_SNAPSHOT_CACHE_SCHEMA_VERSION,
             environmentId,
@@ -520,6 +569,7 @@ export const connectionStorageLayer = Layer.effectContext(
         ),
       saveServerConfig: (environmentId, config) =>
         Effect.gen(function* () {
+          if (!database) return;
           const encoded = yield* encodeStoredServerConfig({
             schemaVersion: 1,
             environmentId,
@@ -558,6 +608,7 @@ export const connectionStorageLayer = Layer.effectContext(
         }).pipe(Effect.mapError((cause) => persistenceError("load-thread", cause))),
       saveThread: (environmentId, snapshot) =>
         Effect.gen(function* () {
+          if (!database) return;
           const encoded = yield* encodeStoredThreadSnapshot({
             schemaVersion: THREAD_CACHE_SCHEMA_VERSION,
             environmentId,
@@ -608,6 +659,7 @@ export const connectionStorageLayer = Layer.effectContext(
         ),
       saveVcsRefs: (environmentId, cwd, refs) =>
         Effect.gen(function* () {
+          if (!database) return;
           const encoded = yield* encodeStoredVcsRefs({
             schemaVersion: 1,
             environmentId,
@@ -637,7 +689,8 @@ export const connectionStorageLayer = Layer.effectContext(
         removeDatabaseValuesInRange(
           database,
           VCS_REFS_STORE_NAME,
-          IDBKeyRange.bound(`${environmentId}:`, `${environmentId}:\uffff`),
+          `${environmentId}:`,
+          `${environmentId}:\uffff`,
         ).pipe(Effect.mapError((cause) => persistenceError("clear-vcs-refs", cause))),
       removeThread: (environmentId, threadId) =>
         removeDatabaseValue(
@@ -652,13 +705,15 @@ export const connectionStorageLayer = Layer.effectContext(
             removeDatabaseValuesInRange(
               database,
               THREAD_STORE_NAME,
-              IDBKeyRange.bound(`${environmentId}:`, `${environmentId}:\uffff`),
+              `${environmentId}:`,
+              `${environmentId}:\uffff`,
             ),
             removeDatabaseValue(database, SERVER_CONFIG_STORE_NAME, environmentId),
             removeDatabaseValuesInRange(
               database,
               VCS_REFS_STORE_NAME,
-              IDBKeyRange.bound(`${environmentId}:`, `${environmentId}:\uffff`),
+              `${environmentId}:`,
+              `${environmentId}:\uffff`,
             ),
           ],
           { concurrency: "unbounded", discard: true },
@@ -707,6 +762,10 @@ export const connectionStorageLayer = Layer.effectContext(
       operation: "save-deferred-thread-command" | "remove-deferred-thread-command",
     ) =>
       Effect.callback<void, ConnectionPersistenceError>((resume) => {
+        if (!database) {
+          resume(Effect.fail(persistenceError(operation, "Desktop IndexedDB is unavailable.")));
+          return;
+        }
         // One read/write transaction serializes different browser tabs too. A
         // process-local semaphore cannot protect an IndexedDB read/modify/write.
         const transaction = database.transaction(DEFERRED_THREAD_COMMAND_STORE_NAME, "readwrite");
@@ -738,7 +797,7 @@ export const connectionStorageLayer = Layer.effectContext(
             transaction.abort();
           }
         });
-      });
+      }).pipe(Effect.catchDefect((cause) => Effect.fail(persistenceError(operation, cause))));
 
     const deferredThreadCommandStore = DeferredThreadCommandStore.of({
       list: (environmentId) =>
@@ -756,9 +815,16 @@ export const connectionStorageLayer = Layer.effectContext(
           "remove-deferred-thread-command",
         ),
       clear: (environmentId) =>
-        removeDatabaseValue(database, DEFERRED_THREAD_COMMAND_STORE_NAME, environmentId).pipe(
-          Effect.mapError((cause) => persistenceError("clear-deferred-thread-commands", cause)),
-        ),
+        database
+          ? removeDatabaseValue(database, DEFERRED_THREAD_COMMAND_STORE_NAME, environmentId).pipe(
+              Effect.mapError((cause) => persistenceError("clear-deferred-thread-commands", cause)),
+            )
+          : Effect.fail(
+              persistenceError(
+                "clear-deferred-thread-commands",
+                "Desktop IndexedDB is unavailable.",
+              ),
+            ),
     });
 
     return Context.make(ConnectionTargetStore, targetStore).pipe(

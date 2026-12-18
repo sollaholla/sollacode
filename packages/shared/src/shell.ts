@@ -53,7 +53,22 @@ export class CommandResolutionError extends Data.TaggedError("CommandResolutionE
   readonly reason: "not-found";
 }> {}
 
+export class UnsafeWindowsShellArgumentError extends Data.TaggedError(
+  "UnsafeWindowsShellArgumentError",
+)<{
+  readonly target: "command" | "arg";
+  readonly message: string;
+}> {}
+
 const WINDOWS_SHELL_META_CHARS = /([()\][%!^"`<>&|;, *?])/g;
+
+/**
+ * Reports whether a value contains control characters (`\0`, `\r`, `\n`) that
+ * cannot be safely escaped for Windows `cmd.exe` shell execution.
+ */
+export function hasUnsafeWindowsShellControlChar(value: string): boolean {
+  return value.includes("\0") || value.includes("\r") || value.includes("\n");
+}
 
 /**
  * Escapes a single argument for `cmd.exe` shell mode (`spawn(..., { shell: true })`
@@ -61,8 +76,17 @@ const WINDOWS_SHELL_META_CHARS = /([()\][%!^"`<>&|;, *?])/g;
  * resulting string to `cmd.exe` without any quoting, so every dynamic argument
  * must be escaped to survive both cmd.exe parsing and the target program's
  * `CommandLineToArgvW` parsing. Mirrors cross-spawn's argument escaping.
+ *
+ * Rejects null bytes and CR/LF line breaks, which `cmd.exe` cannot safely escape
+ * without risking line splitting or argument truncation.
  */
-function escapeWindowsShellArg(arg: string): string {
+export function escapeWindowsShellArg(arg: string): string {
+  if (hasUnsafeWindowsShellControlChar(arg)) {
+    throw new UnsafeWindowsShellArgumentError({
+      target: "arg",
+      message: "Windows shell arguments cannot contain null bytes or line breaks.",
+    });
+  }
   // Double up backslashes that precede a double quote, then escape the quote
   // itself so it survives CommandLineToArgvW.
   let escaped = arg.replace(/(\\*)"/g, '$1$1\\"');
@@ -584,7 +608,7 @@ export const resolveSpawnCommand = Effect.fnUntraced(function* (
   command: string,
   args: ReadonlyArray<string>,
   options: CommandAvailabilityOptions = {},
-): Effect.fn.Return<ResolvedSpawnCommand> {
+): Effect.fn.Return<ResolvedSpawnCommand, UnsafeWindowsShellArgumentError> {
   const platform = yield* HostProcessPlatform;
   if (platform !== "win32") {
     return { command, args: [...args], shell: false };
@@ -602,6 +626,19 @@ export const resolveSpawnCommand = Effect.fnUntraced(function* (
   const extension = NodePath.win32.extname(resolvedCommand).toLowerCase();
   if (extension !== ".cmd" && extension !== ".bat") {
     return { command: resolvedCommand, args: [...args], shell: false };
+  }
+
+  if (hasUnsafeWindowsShellControlChar(resolvedCommand)) {
+    return yield* new UnsafeWindowsShellArgumentError({
+      target: "command",
+      message: "Windows shell commands cannot contain null bytes or line breaks.",
+    });
+  }
+  if (args.some(hasUnsafeWindowsShellControlChar)) {
+    return yield* new UnsafeWindowsShellArgumentError({
+      target: "arg",
+      message: "Windows shell arguments cannot contain null bytes or line breaks.",
+    });
   }
 
   return {

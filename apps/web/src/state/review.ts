@@ -1,5 +1,3 @@
-import { createReviewEnvironmentAtoms } from "@t3tools/client-runtime/state/review";
+import { clientEnvironmentBindings } from "./clientBindings";
 
-import { connectionAtomRuntime } from "../connection/runtime";
-
-export const reviewEnvironment = createReviewEnvironmentAtoms(connectionAtomRuntime);
+export const reviewEnvironment = clientEnvironmentBindings.review;

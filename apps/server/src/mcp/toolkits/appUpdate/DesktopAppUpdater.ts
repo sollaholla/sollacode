@@ -1,7 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // node:child_process is intentional: the installer must be detached so it can
 // outlive the desktop backend that it closes and replaces.
+import { isUncPath } from "@t3tools/shared/fileView";
 import { HostProcessEnvironment, HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import * as Context from "effect/Context";
@@ -162,8 +164,7 @@ export const parseDesktopAppUpdatePreflight = Effect.fn("DesktopAppUpdater.parse
     const line = stdout
       .split(/\r?\n/)
       .map((entry) => entry.trim())
-      .filter((entry) => entry.length > 0)
-      .at(-1);
+      .findLast((entry) => entry.length > 0);
     if (!line) {
       return yield* new AppUpdatePreflightError({
         path: artifactPath,
@@ -223,6 +224,7 @@ export const make = Effect.fn("DesktopAppUpdater.make")(function* (options?: {
             child = NodeChildProcess.spawn(command, [...args], {
               detached: true,
               stdio: "ignore",
+              env: scrubServerProcessEnv(host.environment),
               windowsHide: host.platform === "win32",
             });
           } catch (cause) {
@@ -254,6 +256,12 @@ export const make = Effect.fn("DesktopAppUpdater.make")(function* (options?: {
       }
       const platform = host.platform;
       const paths = platformPath(platform);
+      if (isUncPath(requestedArtifactPath)) {
+        return yield* new AppUpdateInvalidArtifactError({
+          path: requestedArtifactPath,
+          reason: "network share paths are not supported",
+        });
+      }
       if (!paths.isAbsolute(requestedArtifactPath)) {
         return yield* new AppUpdateInvalidArtifactError({
           path: requestedArtifactPath,
@@ -299,6 +307,12 @@ export const make = Effect.fn("DesktopAppUpdater.make")(function* (options?: {
             }),
         ),
       );
+      if (isUncPath(artifactPath)) {
+        return yield* new AppUpdateInvalidArtifactError({
+          path: requestedArtifactPath,
+          reason: "network share paths are not supported",
+        });
+      }
       const invocation = buildDesktopAppUpdaterInvocation({
         platform,
         mode: "preflight",

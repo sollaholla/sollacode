@@ -67,11 +67,23 @@ export function ConnectionsNewRouteScreen({
 
   useEffect(() => {
     if (!showScanner) return;
+    let active = true;
     // Returning from system Settings does not refocus the navigation route.
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active") void getCameraPermission().catch(() => {});
+      if (state !== "active") return;
+      void getCameraPermission().catch((error: unknown) => {
+        console.warn("[ConnectionsNewRouteScreen] Failed to refresh camera permission", error);
+        if (active) {
+          setLocalError(
+            "Could not refresh camera access. You can try again or paste a connection link instead.",
+          );
+        }
+      });
     });
-    return () => subscription.remove();
+    return () => {
+      active = false;
+      subscription.remove();
+    };
   }, [getCameraPermission, showScanner]);
 
   const openSystemSettings = useCallback(async () => {

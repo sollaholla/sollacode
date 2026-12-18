@@ -9,12 +9,19 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/unstable/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
-import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { HostProcessEnvironment, HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import {
   collectUint8StreamText,
   type CollectedUint8StreamText,
 } from "./stream/collectUint8StreamText.ts";
+import { withHardenedGitEnv } from "./vcs/gitEnv.ts";
+
+function isGitExecutableCommand(command: string): boolean {
+  const baseName = command.replace(/^.*[/\\]/, "").toLowerCase();
+  return baseName === "git" || baseName === "git.exe";
+}
 
 export interface ProcessRunInput {
   readonly command: string;
@@ -23,6 +30,7 @@ export interface ProcessRunInput {
   readonly spawnCwd?: string | undefined;
   readonly timeout?: Duration.Input | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
+  readonly extendEnv?: boolean | undefined;
   readonly stdin?: string | undefined;
   readonly maxOutputBytes?: number | undefined;
   readonly outputMode?: "error" | "truncate" | undefined;
@@ -290,11 +298,31 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
   const maxOutputBytes = input.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   const outputMode = input.outputMode ?? "error";
   const truncatedMarker = input.truncatedMarker ?? "";
-  const extendEnv = input.env !== undefined;
-  const spawnCommand = yield* resolveSpawnCommand(
-    input.command,
-    input.args,
-    input.env === undefined ? {} : { env: input.env, extendEnv },
+  const hostEnv = yield* HostProcessEnvironment;
+  const mergedEnv: NodeJS.ProcessEnv =
+    input.extendEnv === false
+      ? (input.env ?? scrubServerProcessEnv(hostEnv))
+      : { ...scrubServerProcessEnv(hostEnv), ...input.env };
+  const resolvedEnv: NodeJS.ProcessEnv = isGitExecutableCommand(input.command)
+    ? withHardenedGitEnv(mergedEnv)
+    : mergedEnv;
+  const spawnCommand = yield* resolveSpawnCommand(input.command, input.args, {
+    env: resolvedEnv,
+    extendEnv: false,
+  }).pipe(
+    Effect.mapError(
+      (cause) =>
+        new ProcessSpawnError({
+          command: input.command,
+          argumentCount: input.args.length,
+          cwd: input.cwd,
+          spawnCwd: input.spawnCwd,
+          resolvedCommand: input.command,
+          resolvedArgumentCount: input.args.length,
+          shell: true,
+          cause,
+        }),
+    ),
   );
 
   const toSpawnError = (cause: unknown) =>
@@ -313,12 +341,8 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
     .spawn(
       ChildProcess.make(spawnCommand.command, spawnCommand.args, {
         ...((input.spawnCwd ?? input.cwd) ? { cwd: input.spawnCwd ?? input.cwd } : {}),
-        ...(input.env !== undefined
-          ? {
-              env: input.env,
-              extendEnv,
-            }
-          : {}),
+        env: resolvedEnv,
+        extendEnv: false,
         shell: spawnCommand.shell,
       }),
     )

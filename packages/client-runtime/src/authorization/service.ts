@@ -111,14 +111,18 @@ export const make = Effect.gen(function* () {
           (authError) =>
             Effect.gen(function* () {
               // Device was paired once; within the grace window a reconnect is
-              // enough to mint a fresh credential. Outside it, renew fails and
-              // the original "pair again" error stands.
+              // enough to mint a fresh credential. Preserve transient transport
+              // and gateway failures so the supervisor retries instead of
+              // permanently blocking on a flaky cellular reconnect.
               const renewed = yield* renewRemoteCredential({
                 httpBaseUrl: input.httpBaseUrl,
                 credential: input.bearerToken,
               }).pipe(
                 Effect.provideService(HttpClient.HttpClient, httpClient),
-                Effect.mapError(() => authError),
+                Effect.mapError((error) => {
+                  const mapped = mapRemoteEnvironmentError(error);
+                  return mapped._tag === "ConnectionTransientError" ? mapped : authError;
+                }),
               );
               yield* input.onCredentialRenewed!(renewed.credential);
               const socketUrl = yield* issueSocket(renewed.credential);

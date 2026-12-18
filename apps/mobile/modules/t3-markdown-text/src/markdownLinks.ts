@@ -1,3 +1,5 @@
+import { isSafePublicHttpsImageUrl } from "@t3tools/shared/publicImageUrl";
+
 import type { MARKDOWN_FILE_ICON_SOURCES } from "./markdownFileIcons.generated";
 
 const WINDOWS_DRIVE_PATH_PATTERN = /^[A-Za-z]:[\\/]/;
@@ -394,6 +396,30 @@ export function resolveMarkdownLinkPresentation(href: string): MarkdownLinkPrese
 
   return {
     kind: "link",
-    href: /^(?:mailto|tel):/i.test(normalized) ? normalized : null,
+    href: /^mailto:/i.test(normalized) ? normalized : null,
   };
+}
+
+/**
+ * Validates that a standalone fallback markdown link uses an `http:` or `https:`
+ * URL before invoking `Linking.openURL` when no host `onLinkPress` handler is
+ * provided.
+ */
+export function isSafeNativeMarkdownFallbackUrl(href: string): boolean {
+  try {
+    const parsed = new URL(href.trim());
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validates that an image URL rendered directly by iOS native markdown uses
+ * credential-free `https:` on a public hostname — delegated to the shared
+ * `@t3tools/shared/publicImageUrl` validator so Web, Android, and iOS enforce
+ * one identical policy.
+ */
+export function isSafeNativeMarkdownImageUrl(href: string): boolean {
+  return isSafePublicHttpsImageUrl(href);
 }

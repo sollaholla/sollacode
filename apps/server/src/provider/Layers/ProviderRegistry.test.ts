@@ -1,10 +1,14 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it, assert } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -51,6 +55,7 @@ import type { ProviderInstance } from "../ProviderDriver.ts";
 import * as ProviderInstanceRegistry from "../Services/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../Services/ProviderRegistry.ts";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "../providerMaintenance.ts";
+import { watchFileUntil } from "./testFileWait.ts";
 const decodeServerSettings = Schema.decodeSync(ServerSettings);
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodedDefaultServerSettings = encodeServerSettings(DEFAULT_SERVER_SETTINGS);
@@ -76,24 +81,52 @@ const TestHttpClientLive = Layer.succeed(
   ),
 );
 
-/** Lets real work on other fibers (probes, disk writes) finish; virtual time cannot. */
-const liveTick = TestClock.withLive(Effect.sleep("10 millis"));
-
 /**
- * Waits for a cached snapshot with this `checkedAt`. The write is real disk I/O
- * on another fiber, so this sleeps in real time; counting virtual-clock ticks
- * lost the race on slow CI machines.
+ * Waits for a cached snapshot with this `checkedAt` via `fs.watch` instead of
+ * a sleep-based polling loop.
  */
 const awaitCachedProvider = (filePath: string, checkedAt: string) =>
   Effect.gen(function* () {
-    let cached = yield* readProviderStatusCache(filePath);
-    for (let attempt = 0; attempt < 500 && cached?.checkedAt !== checkedAt; attempt += 1) {
-      yield* TestClock.adjust("10 millis");
-      yield* liveTick;
-      cached = yield* readProviderStatusCache(filePath);
-    }
-    return cached;
+    yield* watchFileUntil(
+      filePath,
+      (content) => {
+        try {
+          const parsed = JSON.parse(content) as { checkedAt?: unknown };
+          return parsed.checkedAt === checkedAt ? content : undefined;
+        } catch {
+          return undefined;
+        }
+      },
+      10_000,
+      `Timed out waiting for cached provider snapshot at ${filePath} with checkedAt=${checkedAt}`,
+    );
+    return yield* readProviderStatusCache(filePath);
   });
+
+/**
+ * Waits for `ProviderRegistry` to emit a snapshot list satisfying `predicate`
+ * by subscribing to `subscribeChanges` before reading the current state.
+ */
+const awaitRegistryProviders = (
+  registry: ProviderRegistry.ProviderRegistryShape,
+  predicate: (providers: ReadonlyArray<ServerProvider>) => boolean,
+  description: string,
+) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const changes = yield* registry.subscribeChanges;
+      const initial = yield* registry.getProviders;
+      if (predicate(initial)) return initial;
+      const matched = yield* changes.pipe(Stream.filter(predicate), Stream.runHead);
+      return Option.getOrElse(matched, () => initial);
+    }),
+  ).pipe(
+    Effect.timeoutOrElse({
+      duration: Duration.millis(10_000),
+      orElse: () => Effect.die(new Error(`Timed out waiting for ${description}`)),
+    }),
+    Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
+  );
 
 const BackgroundPolicyAlwaysRunLayer = Layer.mock(BackgroundPolicy.BackgroundPolicy)({
   reportClientActivity: () => Effect.void,
@@ -351,6 +384,7 @@ function makeMutableServerSettingsService(
       ready: Effect.void,
       getSettings: Ref.get(settingsRef),
       getProviderApiKey: () => Effect.succeed(null),
+      createClaudeAccount: Effect.die("Unexpected Claude account creation"),
       updateSettings: (patch) =>
         Effect.gen(function* () {
           const current = yield* Ref.get(settingsRef);
@@ -568,7 +602,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
         }),
       );
 
-      it.effect("retries a timed-out Codex status probe until it succeeds", () =>
+      it.effect("retries a timed-out Codex status probe once", () =>
         Effect.gen(function* () {
           const attempts = yield* Ref.make(0);
           const statusFiber = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
@@ -587,6 +621,19 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
           assert.strictEqual(status.status, "ready");
           assert.strictEqual(status.auth.status, "authenticated");
           assert.strictEqual(yield* Ref.get(attempts), 2);
+        }),
+      );
+
+      it.effect("returns a retryable failure when both Codex probes time out", () =>
+        Effect.gen(function* () {
+          const fiber = yield* checkCodexProviderStatus(
+            defaultCodexSettings,
+            () => Effect.never,
+          ).pipe(Effect.forkChild);
+          yield* TestClock.adjust("21 seconds");
+          const status = yield* Fiber.join(fiber);
+          assert.strictEqual(status.status, "error");
+          assert.match(status.message ?? "", /Timed out/);
         }),
       );
 
@@ -796,6 +843,39 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
             { ...previousProvider, models: [removedCustom] },
             { ...refreshedProvider, models: [] },
           ).models,
+          [],
+        );
+      });
+
+      it("replaces the Codex catalog on success and keeps it only through transient failures", () => {
+        const model = { slug: "gpt-6.2-sol", name: "Sol", isCustom: false, capabilities: null };
+        const astra = { ...model, slug: "gpt-6.3-astra", name: "GPT-6.3 Astra" };
+        const previous: ServerProvider = {
+          instanceId: ProviderInstanceId.make("codex-work"),
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-12-12T00:00:00.000Z",
+          version: null,
+          models: [model],
+          slashCommands: [],
+          skills: [],
+        };
+        const next = { ...previous, models: [astra] };
+        assert.deepStrictEqual(mergeProviderSnapshot(previous, next).models, [astra]);
+        const empty = { ...next, models: [] };
+        assert.deepStrictEqual(mergeProviderSnapshot(next, empty).models, []);
+        for (const status of ["warning", "error"] as const) {
+          assert.deepStrictEqual(mergeProviderSnapshot(next, { ...empty, status }).models, [astra]);
+        }
+        assert.deepStrictEqual(
+          mergeProviderSnapshot(next, {
+            ...empty,
+            status: "error",
+            auth: { status: "unauthenticated" },
+          }).models,
           [],
         );
       });
@@ -1549,11 +1629,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
       );
 
       it.effect(
-        "refreshes only enabled instances whose last check is old when asked for stale ones",
+        "checks stale providers and shares a fresh Codex probe across concurrent reconnects",
         () =>
           Effect.gen(function* () {
             yield* TestClock.setTime(Date.parse("2026-04-29T10:00:30.000Z"));
             const refreshed = yield* Ref.make<ReadonlyArray<string>>([]);
+            const started = yield* Deferred.make<void>();
+            const release = yield* Deferred.make<void>();
             const makeInstance = (id: string, checkedAt: string, enabled: boolean) => {
               const driver = ProviderDriverKind.make(id);
               const instanceId = ProviderInstanceId.make(id);
@@ -1587,6 +1669,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
                   }),
                   getSnapshot: Effect.succeed(snapshot(checkedAt)),
                   refresh: Ref.update(refreshed, (ids) => [...ids, id]).pipe(
+                    Effect.andThen(
+                      id === "codex"
+                        ? Deferred.succeed(started, undefined).pipe(
+                            Effect.andThen(Deferred.await(release)),
+                          )
+                        : Effect.void,
+                    ),
                     Effect.as(snapshot("2026-04-29T10:00:30.000Z")),
                   ),
                   streamChanges: Stream.empty,
@@ -1634,9 +1723,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
               const registry = yield* ProviderRegistry.ProviderRegistry;
               yield* registry.refreshStale(60_000);
               assert.deepStrictEqual(yield* Ref.get(refreshed), ["claudeAgent"]);
-              // Just checked, so a second connect probes nothing.
               yield* registry.refreshStale(60_000);
               assert.deepStrictEqual(yield* Ref.get(refreshed), ["claudeAgent"]);
+              const reconnect = registry.refreshStale(60_000, { onConnect: true });
+              const first = yield* reconnect.pipe(Effect.forkChild);
+              yield* Deferred.await(started);
+              yield* reconnect;
+              yield* Deferred.succeed(release, undefined);
+              yield* Fiber.join(first);
+              assert.deepStrictEqual(yield* Ref.get(refreshed), ["claudeAgent", "codex"]);
             }).pipe(Effect.provide(runtimeServices));
           }),
       );
@@ -1703,7 +1798,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
           const changes = yield* PubSub.unbounded<void>();
           const instancesRef = yield* Ref.make<ReadonlyArray<ProviderInstance>>([codexInstance]);
           const failNextList = yield* Ref.make(false);
-          const wait = () => liveTick;
           const instanceRegistryLayer = Layer.succeed(
             ProviderInstanceRegistry.ProviderInstanceRegistry,
             {
@@ -1753,16 +1847,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
             yield* Ref.set(instancesRef, [codexInstance, claudeInstance]);
             yield* PubSub.publish(changes, undefined);
 
-            let providers = yield* registry.getProviders;
-            for (
-              let attempt = 0;
-              attempt < 500 &&
-              !providers.some((provider) => provider.instanceId === claudeInstanceId);
-              attempt += 1
-            ) {
-              yield* wait();
-              providers = yield* registry.getProviders;
-            }
+            const providers = yield* awaitRegistryProviders(
+              registry,
+              (items) => items.some((provider) => provider.instanceId === claudeInstanceId),
+              "claudeInstanceId after sync failure",
+            );
 
             assert.deepStrictEqual(
               providers.map((provider) => provider.instanceId).toSorted(),
@@ -1856,17 +1945,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
 
           yield* Effect.gen(function* () {
             const registry = yield* ProviderRegistry.ProviderRegistry;
-            let providers = yield* registry.getProviders;
-            for (
-              let attempts = 0;
-              attempts < 500 &&
-              providers.find((provider) => provider.instanceId === "codex_personal")?.status !==
-                "error";
-              attempts += 1
-            ) {
-              yield* liveTick;
-              providers = yield* registry.getProviders;
-            }
+            const providers = yield* awaitRegistryProviders(
+              registry,
+              (items) =>
+                items.find((provider) => provider.instanceId === "codex_personal")?.status ===
+                "error",
+              "codex_personal error snapshot",
+            );
             const codexPersonal = providers.find(
               (provider) => provider.instanceId === "codex_personal",
             );
@@ -1966,18 +2051,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
             // Boot-time probe: the default codex instance is enabled with
             // `firstMissing`, so the real spawner yields ENOENT and the
             // snapshot should be `status: "error"`.
-            let initialProviders = yield* registry.getProviders;
-            for (
-              let attempts = 0;
-              attempts < 500 &&
-              initialProviders.find((provider) => provider.instanceId === "codex")?.status !==
-                "error";
-              attempts += 1
-            ) {
-              yield* TestClock.adjust("10 millis");
-              yield* liveTick;
-              initialProviders = yield* registry.getProviders;
-            }
+            const initialProviders = yield* awaitRegistryProviders(
+              registry,
+              (items) =>
+                items.find((provider) => provider.instanceId === "codex")?.status === "error",
+              "initial codex error snapshot",
+            );
             const initialCodex = initialProviders.find(
               (provider) => provider.instanceId === "codex",
             );
@@ -1993,31 +2072,36 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
             // instanceRegistry.streamChanges, () => syncLiveSources)`
             // fires `syncLiveSources`, which subscribes and launches a fresh
             // background refresh on the rebuilt instance.
-            yield* serverSettings.updateSettings({
-              providers: {
-                codex: { enabled: true, binaryPath: secondMissing },
-              },
-            });
-
-            // Poll until the injected process boundary observes the new
-            // executable. This verifies the public settings-to-probe behavior
-            // without depending on timestamps assigned by TestClock.
-            const refreshed = yield* Effect.gen(function* () {
-              for (let attempts = 0; attempts < 500; attempts += 1) {
-                const providers = yield* registry.getProviders;
-                const codex = providers.find((provider) => provider.instanceId === "codex");
-                if (
-                  codex !== undefined &&
-                  codex.status === "error" &&
-                  spawnedCommands.includes(secondMissing)
-                ) {
-                  return providers;
-                }
-                yield* TestClock.adjust("50 millis");
-                yield* liveTick;
-              }
-              return yield* registry.getProviders;
-            });
+            // Subscribe before triggering the settings update so the rebuilt
+            // instance's probe snapshot cannot race past the listener.
+            const refreshed = yield* Effect.scoped(
+              Effect.gen(function* () {
+                const changes = yield* registry.subscribeChanges;
+                yield* serverSettings.updateSettings({
+                  providers: {
+                    codex: { enabled: true, binaryPath: secondMissing },
+                  },
+                });
+                const isReprobed = (providers: ReadonlyArray<ServerProvider>) => {
+                  const codex = providers.find((provider) => provider.instanceId === "codex");
+                  return (
+                    codex !== undefined &&
+                    codex.status === "error" &&
+                    spawnedCommands.includes(secondMissing)
+                  );
+                };
+                const current = yield* registry.getProviders;
+                if (isReprobed(current)) return current;
+                const matched = yield* changes.pipe(Stream.filter(isReprobed), Stream.runHead);
+                return Option.getOrElse(matched, () => current);
+              }),
+            ).pipe(
+              Effect.timeoutOrElse({
+                duration: Duration.millis(10_000),
+                orElse: () => Effect.die(new Error("Timed out waiting for codex re-probe")),
+              }),
+              Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
+            );
 
             const reprobedCodex = refreshed.find((provider) => provider.instanceId === "codex");
             assert.deepStrictEqual(codexSpawns(), [firstMissing, secondMissing]);

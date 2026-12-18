@@ -11,6 +11,25 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { resolveDesktopPairingUrl } from "./settings/pairingUrls";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 
+function validateApprovedInitiatorPairingUrl(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error("The nearby device provided an invalid pairing URL.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Nearby pairing requires an HTTP or HTTPS pairing URL.");
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new Error("Nearby pairing URL must not contain embedded credentials.");
+  }
+  if (parsed.pathname !== "/pair" && !parsed.pathname.endsWith("/pair")) {
+    throw new Error("Nearby pairing URL must target the /pair route.");
+  }
+  return parsed.toString();
+}
+
 /**
  * Completes the responder half of nearby pairing after the native trust
  * prompt is approved. This is mounted globally so pairing is independent of
@@ -33,8 +52,11 @@ export function LanPairingCoordinator() {
       void (async () => {
         let responderCredentialId: string | null = null;
         try {
+          const validatedInitiatorPairingUrl = validateApprovedInitiatorPairingUrl(
+            event.initiatorPairingUrl,
+          );
           const initiatorConnection = await connectPairing({
-            pairingUrl: event.initiatorPairingUrl,
+            pairingUrl: validatedInitiatorPairingUrl,
           });
           if (initiatorConnection._tag === "Failure") {
             if (isAtomCommandInterrupted(initiatorConnection)) {

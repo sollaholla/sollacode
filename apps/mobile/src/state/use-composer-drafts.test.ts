@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "@effect/vitest";
+import { afterEach, describe, expect, it, vi } from "@effect/vitest";
 import {
   EnvironmentId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -247,5 +247,246 @@ describe("mobile composer drafts", () => {
       [`${retainedEnvironmentId}:thread-local`]: DRAFT,
       [`new-task:${retainedEnvironmentId}:project-local`]: DRAFT,
     });
+  });
+
+  it("waits for cold-start hydration before debounced writes and serializes environment clears through the persistence queue", async () => {
+    vi.useFakeTimers();
+    let resolveDiskRead!: (value: string) => void;
+    const diskReadPromise = new Promise<string>((resolve) => {
+      resolveDiskRead = resolve;
+    });
+    const writes: Array<string> = [];
+    let resolveFirstWrite!: () => void;
+    const firstWriteDone = new Promise<void>((resolve) => {
+      resolveFirstWrite = resolve;
+    });
+    const envToClear = EnvironmentId.make("environment-clear");
+    const envToKeep = EnvironmentId.make("environment-keep");
+
+    vi.resetModules();
+    vi.doMock("expo-file-system", () => ({
+      Paths: { document: "/mock-doc" },
+      Directory: class {
+        create() {}
+      },
+      File: class {
+        exists = true;
+        create() {}
+        text() {
+          return diskReadPromise;
+        }
+        write(content: string) {
+          writes.push(content);
+          if (writes.length === 1) {
+            resolveFirstWrite();
+          }
+        }
+      },
+    }));
+
+    try {
+      const mod = await import("./use-composer-drafts");
+      const { appAtomRegistry: freshRegistry } = await import("./atom-registry");
+
+      // Edit draft B on cold start BEFORE disk hydration finishes.
+      mod.setComposerDraftText(`${envToKeep}:thread-b`, "typed before hydrate");
+
+      // Advance past the 200ms debounce while hydration is still pending.
+      await vi.advanceTimersByTimeAsync(250);
+      expect(writes).toHaveLength(0);
+
+      // Now disk hydration finishes with existing drafts A and C.
+      resolveDiskRead(
+        JSON.stringify({
+          schemaVersion: 1,
+          drafts: {
+            [`${envToKeep}:thread-a`]: { text: "persisted A", attachments: [] },
+            [`${envToClear}:thread-c`]: { text: "persisted C", attachments: [] },
+          },
+        }),
+      );
+      await firstWriteDone;
+
+      // The debounced write must now persist ALL THREE merged drafts (A, B, C), never clobbering A or C.
+      expect(writes.length).toBeGreaterThanOrEqual(1);
+      const mergedDoc = JSON.parse(writes.at(-1)!) as { drafts: Record<string, ComposerDraft> };
+      expect(Object.keys(mergedDoc.drafts).sort()).toEqual([
+        `${envToClear}:thread-c`,
+        `${envToKeep}:thread-a`,
+        `${envToKeep}:thread-b`,
+      ]);
+      expect(mergedDoc.drafts[`${envToKeep}:thread-a`]?.text).toBe("persisted A");
+      expect(mergedDoc.drafts[`${envToKeep}:thread-b`]?.text).toBe("typed before hydrate");
+
+      // Clearing an environment must serialize through the queue and persist cleanly.
+      await mod.clearComposerDraftsEnvironment(envToClear);
+      const afterClearDoc = JSON.parse(writes.at(-1)!) as { drafts: Record<string, ComposerDraft> };
+      expect(Object.keys(afterClearDoc.drafts).sort()).toEqual([
+        `${envToKeep}:thread-a`,
+        `${envToKeep}:thread-b`,
+      ]);
+      freshRegistry.set(mod.composerDraftsAtom, {});
+    } finally {
+      vi.doUnmock("expo-file-system");
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses to overwrite drafts.json after a cold-start read failure and reads live atom state during mergeComposerDraftContent", async () => {
+    vi.useFakeTimers();
+    let shouldFailRead = true;
+    const writes: Array<string> = [];
+    let resolveRecoveredWrite!: () => void;
+    const recoveredWriteDone = new Promise<void>((resolve) => {
+      resolveRecoveredWrite = resolve;
+    });
+    const envId = EnvironmentId.make("environment-recovery");
+
+    vi.resetModules();
+    vi.doMock("expo-file-system", () => ({
+      Paths: { document: "/mock-doc" },
+      Directory: class {
+        create() {}
+      },
+      File: class {
+        exists = true;
+        create() {}
+        text() {
+          if (shouldFailRead) {
+            return Promise.reject(new Error("EIO transient read failure"));
+          }
+          return Promise.resolve(
+            JSON.stringify({
+              schemaVersion: 1,
+              drafts: {
+                [`${envId}:existing`]: { text: "from disk", attachments: [] },
+              },
+            }),
+          );
+        }
+        write(content: string) {
+          writes.push(content);
+          if (writes.length === 1) {
+            resolveRecoveredWrite();
+          }
+        }
+      },
+    }));
+
+    try {
+      const mod = await import("./use-composer-drafts");
+      const { appAtomRegistry: freshRegistry } = await import("./atom-registry");
+
+      // Typing while disk read is failing must NOT clobber drafts.json.
+      mod.setComposerDraftText(`${envId}:typed-during-outage`, "local edit");
+      await vi.advanceTimersByTimeAsync(250);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(writes).toHaveLength(0);
+
+      // Once disk recovers, the next edit retries hydration, merges existing disk
+      // drafts with in-memory edits, and persists both without data loss.
+      shouldFailRead = false;
+      mod.setComposerDraftText(`${envId}:typed-after-recovery`, "second edit");
+      await vi.advanceTimersByTimeAsync(250);
+      await recoveredWriteDone;
+
+      const recoveredDoc = JSON.parse(writes.at(-1)!) as { drafts: Record<string, ComposerDraft> };
+      expect(Object.keys(recoveredDoc.drafts).sort()).toEqual([
+        `${envId}:existing`,
+        `${envId}:typed-after-recovery`,
+        `${envId}:typed-during-outage`,
+      ]);
+      expect(recoveredDoc.drafts[`${envId}:existing`]?.text).toBe("from disk");
+
+      // Concurrent edit while mergeComposerDraftContent runs must stay in the persisted snapshot.
+      const mergePromise = mod.mergeComposerDraftContent(`${envId}:shared`, {
+        text: "shared text",
+        attachments: [],
+      });
+      mod.setComposerDraftText(`${envId}:concurrent`, "typed concurrently");
+      await mergePromise;
+
+      const latestDoc = JSON.parse(writes.at(-1)!) as { drafts: Record<string, ComposerDraft> };
+      expect(latestDoc.drafts[`${envId}:shared`]?.text).toBe("shared text");
+      expect(latestDoc.drafts[`${envId}:concurrent`]?.text).toBe("typed concurrently");
+      freshRegistry.set(mod.composerDraftsAtom, {});
+    } finally {
+      vi.doUnmock("expo-file-system");
+      vi.useRealTimers();
+    }
+  });
+
+  it("writes drafts atomically via temp file move and recovers cleanly from corrupted drafts.json", async () => {
+    vi.useFakeTimers();
+    const files = new Map<string, string>([["drafts.json", '{"schemaVersion":1,"drafts":{trun']]);
+    const moved: Array<{ from: string; to: string; overwrite: boolean | undefined }> = [];
+    const envId = EnvironmentId.make("environment-corrupt");
+
+    vi.resetModules();
+    vi.doMock("expo-file-system", () => ({
+      Paths: { document: "/mock-doc" },
+      Directory: class {
+        create() {}
+      },
+      File: class MockFile {
+        readonly name: string;
+        constructor(_dir: unknown, name: string) {
+          this.name = name;
+        }
+        get exists() {
+          return files.has(this.name);
+        }
+        create() {
+          if (!files.has(this.name)) {
+            files.set(this.name, "");
+          }
+        }
+        text() {
+          return Promise.resolve(files.get(this.name) ?? "");
+        }
+        write(content: string) {
+          files.set(this.name, content);
+        }
+        move(destination: { name: string }, options?: { overwrite?: boolean }) {
+          moved.push({ from: this.name, to: destination.name, overwrite: options?.overwrite });
+          const content = files.get(this.name) ?? "";
+          files.delete(this.name);
+          files.set(destination.name, content);
+          return Promise.resolve();
+        }
+      },
+    }));
+
+    try {
+      const mod = await import("./use-composer-drafts");
+      const { appAtomRegistry: freshRegistry } = await import("./atom-registry");
+
+      // Corrupt JSON must quarantine the broken file and allow Share Sheet merges & edits to succeed.
+      await mod.mergeComposerDraftContent(`${envId}:recovered`, {
+        text: "recovered share text",
+        attachments: [],
+      });
+
+      expect(
+        moved.some((entry) => entry.from === "drafts.json" && entry.to === "drafts.json.corrupt"),
+      ).toBe(true);
+      expect(
+        moved.some(
+          (entry) =>
+            entry.from === "drafts.json.tmp" &&
+            entry.to === "drafts.json" &&
+            entry.overwrite === true,
+        ),
+      ).toBe(true);
+      const saved = JSON.parse(files.get("drafts.json")!) as {
+        drafts: Record<string, ComposerDraft>;
+      };
+      expect(saved.drafts[`${envId}:recovered`]?.text).toBe("recovered share text");
+      freshRegistry.set(mod.composerDraftsAtom, {});
+    } finally {
+      vi.doUnmock("expo-file-system");
+      vi.useRealTimers();
+    }
   });
 });

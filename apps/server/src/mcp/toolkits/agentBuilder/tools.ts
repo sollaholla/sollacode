@@ -5,6 +5,7 @@ import * as Path from "effect/Path";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
 import * as OrchestrationEngine from "../../../orchestration/Services/OrchestrationEngine.ts";
+import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import * as ServerConfig from "../../../config.ts";
 import { AgentCalls } from "../../../vm/AgentCalls.ts";
 import { VmAgentTaskScheduler } from "../../../vm/VmAgentTaskScheduler.ts";
@@ -25,6 +26,7 @@ export const AgentBuilderTool = Tool.make("agent_builder", {
     VmAgentTaskScheduler,
     VmManager,
     OrchestrationEngine.OrchestrationEngineService,
+    ProjectionSnapshotQuery,
     // delete_agent ends the agent's calls.
     AgentCalls,
     // createAgentThread provisions the agent's isolated working directory.

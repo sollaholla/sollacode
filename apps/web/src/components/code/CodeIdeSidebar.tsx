@@ -19,6 +19,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { PierreEntryIcon } from "~/components/chat/PierreEntryIcon";
 import FileBrowserPanel from "~/components/files/FileBrowserPanel";
 import { Button } from "~/components/ui/button";
+import { handleRovingTabListKeyDown } from "~/components/ui/rovingTablist";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 import { useProjectContentSearch } from "~/state/queries";
@@ -45,6 +46,7 @@ export interface CodeIdeSidebarProps {
   readonly debugSlot?: ReactNode;
   readonly breakpointCount?: number;
   readonly problemCount?: number;
+  readonly onSelectSidebarView?: (view: CodeSidebarView) => void;
   readonly onToggleSidebarView: (view: CodeSidebarView) => void;
   readonly onSidebarWidthChange: (width: number) => void;
   readonly onOpenFile: (relativePath: string, reveal?: { line?: number; column?: number }) => void;
@@ -132,7 +134,7 @@ export function WorkspaceSearchPane({
         <div
           className={cn(
             "flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 focus-within:border-primary/60",
-            compactMobile ? "min-h-10 py-1.5" : "py-1",
+            compactMobile ? "min-h-10" : "min-h-7",
           )}
         >
           <Search className="size-4 shrink-0 text-muted-foreground" />
@@ -146,18 +148,22 @@ export function WorkspaceSearchPane({
             spellCheck={false}
             aria-label="Search workspace contents"
             className={cn(
-              "min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground",
-              compactMobile ? "text-base" : "text-xs",
+              "min-w-0 flex-1 rounded bg-transparent px-0.5 text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring",
+              compactMobile ? "h-10 text-base" : "h-7 text-xs",
             )}
           />
         </div>
         <div className="flex items-center gap-1">
           <button
             type="button"
+            aria-label="Match case"
+            aria-pressed={caseSensitive}
             onClick={() => setCaseSensitive((v) => !v)}
             className={cn(
-              "rounded font-mono transition-colors",
-              compactMobile ? "min-h-8 px-2.5 py-1 text-xs" : "px-1.5 py-0.5 text-[10.5px]",
+              "inline-flex items-center justify-center rounded font-mono transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              compactMobile
+                ? "min-h-8 min-w-8 px-2.5 py-1 text-xs"
+                : "min-h-6 min-w-6 px-1.5 py-0.5 text-[10.5px]",
               caseSensitive
                 ? "bg-[var(--gold-tint)] text-foreground"
                 : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -168,10 +174,14 @@ export function WorkspaceSearchPane({
           </button>
           <button
             type="button"
+            aria-label="Match whole word"
+            aria-pressed={wholeWord}
             onClick={() => setWholeWord((v) => !v)}
             className={cn(
-              "rounded font-mono transition-colors",
-              compactMobile ? "min-h-8 px-2.5 py-1 text-xs" : "px-1.5 py-0.5 text-[10.5px]",
+              "inline-flex items-center justify-center rounded font-mono transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              compactMobile
+                ? "min-h-8 min-w-8 px-2.5 py-1 text-xs"
+                : "min-h-6 min-w-6 px-1.5 py-0.5 text-[10.5px]",
               wholeWord
                 ? "bg-[var(--gold-tint)] text-foreground"
                 : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -182,10 +192,14 @@ export function WorkspaceSearchPane({
           </button>
           <button
             type="button"
+            aria-label="Use regular expression"
+            aria-pressed={useRegex}
             onClick={() => setUseRegex((v) => !v)}
             className={cn(
-              "rounded font-mono transition-colors",
-              compactMobile ? "min-h-8 px-2.5 py-1 text-xs" : "px-1.5 py-0.5 text-[10.5px]",
+              "inline-flex items-center justify-center rounded font-mono transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              compactMobile
+                ? "min-h-8 min-w-8 px-2.5 py-1 text-xs"
+                : "min-h-6 min-w-6 px-1.5 py-0.5 text-[10.5px]",
               useRegex
                 ? "bg-[var(--gold-tint)] text-foreground"
                 : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -203,7 +217,9 @@ export function WorkspaceSearchPane({
           ) : null}
         </div>
         {search.invalidRegex ? (
-          <div className="text-[11px] text-amber-500">Invalid regex; showing literal matches.</div>
+          <div className="text-[11px] text-amber-700 dark:text-amber-400">
+            Invalid regex; showing literal matches.
+          </div>
         ) : null}
       </div>
 
@@ -225,10 +241,11 @@ export function WorkspaceSearchPane({
               <div key={filePath} className="mb-1">
                 <button
                   type="button"
+                  aria-expanded={!collapsed}
                   onClick={() => toggleGroup(filePath)}
                   className={cn(
-                    "flex w-full items-center gap-1.5 px-2.5 text-left hover:bg-accent/60",
-                    compactMobile ? "min-h-10 py-2 text-sm" : "py-1 text-xs",
+                    "flex w-full items-center gap-1.5 px-2.5 text-left hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    compactMobile ? "min-h-10 py-2 text-sm" : "min-h-6 py-1 text-xs",
                   )}
                 >
                   {collapsed ? (
@@ -262,11 +279,11 @@ export function WorkspaceSearchPane({
                             })
                           }
                           className={cn(
-                            "flex w-full items-baseline gap-2 rounded px-2 text-left font-mono text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-                            compactMobile ? "min-h-10 py-2 text-xs" : "py-0.5 text-[11px]",
+                            "flex w-full items-baseline gap-2 rounded px-2 text-left font-mono text-muted-foreground hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            compactMobile ? "min-h-10 py-2 text-xs" : "min-h-6 py-0.5 text-[11px]",
                           )}
                         >
-                          <span className="w-8 shrink-0 text-right text-[10.5px] opacity-60">
+                          <span className="w-8 shrink-0 text-right text-[10.5px]">
                             {match.lineNumber}
                           </span>
                           <span className="min-w-0 flex-1 truncate">
@@ -312,11 +329,12 @@ export function OutlinePane({
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
           placeholder="Filter symbols…"
+          aria-label="Filter symbols"
           autoCapitalize="none"
           autoCorrect="off"
           spellCheck={false}
           className={cn(
-            "w-full rounded-md border border-border bg-card px-2.5 text-foreground outline-none focus:border-primary/60",
+            "w-full rounded-md border border-border bg-card px-2.5 text-foreground outline-none focus:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring",
             compactMobile ? "h-10 text-base" : "h-7 text-xs",
           )}
         />
@@ -337,8 +355,8 @@ export function OutlinePane({
               type="button"
               onClick={() => onJumpToLine(sym.line)}
               className={cn(
-                "flex w-full items-center gap-2 px-3 text-left hover:bg-accent/60",
-                compactMobile ? "min-h-11 py-2 text-sm" : "py-1 text-xs",
+                "flex w-full items-center gap-2 px-3 text-left hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                compactMobile ? "min-h-11 py-2 text-sm" : "min-h-6 py-1 text-xs",
               )}
             >
               <span className="w-11 shrink-0 rounded bg-muted/80 px-1 py-0.5 text-center font-mono text-[10px] text-muted-foreground">
@@ -381,6 +399,7 @@ export function CodeIdeSidebar({
   gitHistorySlot,
   debugSlot,
   breakpointCount = 0,
+  onSelectSidebarView,
   onToggleSidebarView,
   onSidebarWidthChange,
   onOpenFile,
@@ -435,6 +454,7 @@ export function CodeIdeSidebar({
       <div
         className="flex w-9 shrink-0 flex-col items-center gap-1 border-r border-border bg-card/40 py-1.5"
         role="tablist"
+        aria-orientation="vertical"
         aria-label="Code IDE views"
       >
         {ACTIVITY_ITEMS.map((item) => {
@@ -453,11 +473,21 @@ export function CodeIdeSidebar({
                   <button
                     type="button"
                     role="tab"
+                    tabIndex={sidebarView === item.id ? 0 : -1}
                     aria-selected={active}
                     aria-label={item.label}
+                    onKeyDown={(event) =>
+                      handleRovingTabListKeyDown({
+                        event,
+                        tabs: ACTIVITY_ITEMS.map((entry) => entry.id),
+                        currentTab: sidebarView,
+                        orientation: "vertical",
+                        onSelect: onSelectSidebarView ?? onToggleSidebarView,
+                      })
+                    }
                     onClick={() => onToggleSidebarView(item.id)}
                     className={cn(
-                      "relative flex size-7 items-center justify-center rounded-md transition-colors",
+                      "relative flex size-7 items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       active
                         ? "bg-[var(--gold-tint)] text-foreground"
                         : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
@@ -536,11 +566,11 @@ export function CodeIdeSidebar({
                   title={cwd}
                   data-code-external-root-banner
                 >
-                  <FolderOpen className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <FolderOpen className="size-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
                   <button
                     type="button"
                     onClick={onOpenExternalFolder}
-                    className="min-w-0 flex-1 text-left"
+                    className="min-w-0 flex-1 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <div className="truncate font-medium text-foreground">{projectName}</div>
                     <div className="truncate font-mono text-[10px] text-muted-foreground">
@@ -571,8 +601,9 @@ export function CodeIdeSidebar({
                 <div className="shrink-0 border-b border-border">
                   <button
                     type="button"
+                    aria-expanded={openEditorsExpanded}
                     onClick={() => setOpenEditorsExpanded((v) => !v)}
-                    className="flex w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50"
+                    className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {openEditorsExpanded ? (
                       <ChevronDown className="size-3" />
@@ -580,9 +611,7 @@ export function CodeIdeSidebar({
                       <ChevronRight className="size-3" />
                     )}
                     <span>Open Editors</span>
-                    <span className="ml-auto font-mono text-[10px] opacity-70">
-                      {openTabs.length}
-                    </span>
+                    <span className="ml-auto font-mono text-[10px]">{openTabs.length}</span>
                   </button>
                   {openEditorsExpanded ? (
                     <div className="max-h-32 overflow-y-auto pb-1">
@@ -602,7 +631,7 @@ export function CodeIdeSidebar({
                             <button
                               type="button"
                               onClick={() => onOpenFile(tabPath)}
-                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                              className="flex min-h-6 min-w-0 flex-1 items-center gap-1.5 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
                               <PierreEntryIcon
                                 pathValue={tabPath}
@@ -616,15 +645,24 @@ export function CodeIdeSidebar({
                               type="button"
                               aria-label={`Close ${basename(tabPath)}`}
                               onClick={() => onCloseTab(tabPath)}
-                              className="flex size-4 shrink-0 items-center justify-center rounded hover:bg-foreground/10"
+                              className="relative flex size-6 shrink-0 items-center justify-center rounded pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:bg-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
                               {isDirty ? (
                                 <>
-                                  <span className="size-1.5 rounded-full bg-amber-500 group-hover:hidden pointer-coarse:hidden" />
-                                  <X className="hidden size-3 group-hover:block pointer-coarse:block" />
+                                  <span
+                                    className="size-1.5 rounded-full bg-amber-500 group-hover:hidden pointer-coarse:hidden"
+                                    aria-hidden
+                                  />
+                                  <X
+                                    className="hidden size-3 group-hover:block pointer-coarse:block"
+                                    aria-hidden
+                                  />
                                 </>
                               ) : (
-                                <X className="size-3 opacity-60 group-hover:opacity-100" />
+                                <X
+                                  className="size-3 opacity-60 group-hover:opacity-100"
+                                  aria-hidden
+                                />
                               )}
                             </button>
                           </div>
@@ -639,8 +677,9 @@ export function CodeIdeSidebar({
                 <div className="shrink-0 border-b border-border">
                   <button
                     type="button"
+                    aria-expanded={changedFilesExpanded}
                     onClick={() => setChangedFilesExpanded((v) => !v)}
-                    className="flex w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50"
+                    className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {changedFilesExpanded ? (
                       <ChevronDown className="size-3" />
@@ -649,9 +688,7 @@ export function CodeIdeSidebar({
                     )}
                     <GitBranch className="size-3" />
                     <span>Changed</span>
-                    <span className="ml-auto font-mono text-[10px] opacity-70">
-                      {changedFiles.length}
-                    </span>
+                    <span className="ml-auto font-mono text-[10px]">{changedFiles.length}</span>
                   </button>
                   {changedFilesExpanded ? (
                     <div className="max-h-32 overflow-y-auto pb-1">
@@ -661,7 +698,7 @@ export function CodeIdeSidebar({
                           type="button"
                           onClick={() => onOpenFile(file.path)}
                           className={cn(
-                            "flex w-full items-center gap-1.5 px-2.5 py-0.5 text-left text-xs hover:bg-accent/50",
+                            "flex min-h-6 w-full items-center gap-1.5 px-2.5 py-0.5 text-left text-xs hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                             file.path === activeTabPath
                               ? "bg-[var(--gold-tint)] text-foreground"
                               : "text-muted-foreground hover:text-foreground",
@@ -675,7 +712,7 @@ export function CodeIdeSidebar({
                             className="size-3.5 shrink-0"
                           />
                           <span className="min-w-0 flex-1 truncate">{basename(file.path)}</span>
-                          <span className="shrink-0 font-mono text-[10px] text-amber-500">
+                          <span className="shrink-0 font-mono text-[10px] text-amber-800 dark:text-amber-400">
                             {file.insertions > 0 && file.deletions === 0 ? "A" : "M"}
                           </span>
                         </button>
@@ -736,8 +773,9 @@ export function CodeIdeSidebar({
           <div
             role="separator"
             aria-orientation="vertical"
+            aria-label="Resize code sidebar"
             onPointerDown={startResize}
-            className="absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize hover:bg-primary/20"
+            className="absolute inset-y-0 -right-1.5 z-20 w-1.5 cursor-col-resize hover:bg-primary/20"
           />
         </div>
       ) : null}

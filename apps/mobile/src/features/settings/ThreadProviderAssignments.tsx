@@ -12,17 +12,20 @@ import {
   type BulkAssignmentField,
   describeThreadAssignmentOutcome,
   effortForSelection,
+  formatAssignmentAccountName,
+  formatAssignmentProviderName,
   isAssignableThread,
+  pausedOnAnotherInstance,
   providerAllowedForThread,
   runsOnAnotherInstance,
 } from "@t3tools/client-runtime/state/thread-provider-assignments";
 import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
-import { isThreadUsageLocked } from "@t3tools/client-runtime/state/thread-activity";
-import type { ModelSelection, ServerProvider } from "@t3tools/contracts";
+import { MessageId, type ModelSelection, type ServerProvider } from "@t3tools/contracts";
+import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import type { MenuAction } from "@react-native-menu/menu";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/unstable/reactivity";
-import { useMemo, useRef, useState } from "react";
+import { AsyncResult, Atom } from "effect/unstable/reactivity";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { FlatList, Modal, Pressable, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -30,43 +33,27 @@ import { AppText as Text } from "../../components/AppText";
 import { ControlPill, ControlPillMenu } from "../../components/ControlPill";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { uuidv4 } from "../../lib/uuid";
+import { defaultBulkResumeStore } from "../../state/composer/bulkResumeState";
 import { useServerConfigs, useThreadShells } from "../../state/entities";
+import { orchestrationEnvironment } from "../../state/orchestration";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vmAgentEnvironment } from "../../state/vmAgents";
 import { resolveThreadListV2Status } from "../threads/threadListV2";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
+import { useLatestRef } from "../../hooks/useLatestRef";
 
 const STATUS = {
   ready: "Ready",
   approval: "Needs approval",
   input: "Needs input",
+  paused: "Usage paused",
   failed: "Failed",
   working: "Working",
 };
-const PROVIDER_NAMES: Readonly<Record<string, string>> = {
-  codex: "Codex",
-  claudeAgent: "Claude",
-  antigravity: "Antigravity",
-  cursor: "Cursor",
-  grok: "Grok",
-  opencode: "OpenCode",
-  deepcode: "DeepCode",
-  muse: "Muse",
-  kimi: "Kimi",
-};
-
-function providerName(driver: string): string {
-  return PROVIDER_NAMES[driver] ?? notificationDisplayText(driver);
-}
-
-function accountName(provider: ServerProvider, accounts: ReadonlyArray<ServerProvider>) {
-  const name = provider.displayName;
-  return name && !/[.@:]/.test(name) && name !== providerName(provider.driver)
-    ? name
-    : `Account ${accounts.findIndex((entry) => entry.instanceId === provider.instanceId) + 1}`;
-}
+const providerName = formatAssignmentProviderName;
+const accountName = formatAssignmentAccountName;
 
 function MenuField({
   label,
@@ -100,25 +87,56 @@ function MenuField({
   );
 }
 
+const EMPTY_AGENTS_ATOM = Atom.make(AsyncResult.initial<never, never>(false)).pipe(
+  Atom.withLabel("mobile-thread-provider-assignments:empty-agents"),
+);
+
 export function ThreadProviderAssignments() {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <SettingsSection title="Providers">
+      <SettingsRow
+        icon="slider.horizontal.3"
+        label="Chat assignments"
+        onPress={() => setOpen(true)}
+      />
+      {open ? <ThreadProviderAssignmentsModal onClose={() => setOpen(false)} /> : null}
+    </SettingsSection>
+  );
+}
+
+function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => void }) {
   const configs = useServerConfigs();
   const threads = useThreadShells();
-  const [open, setOpen] = useState(false);
   const [chosenEnvironmentId, chooseEnvironment] = useState("");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [query, setQuery] = useState("");
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [status, setStatus] = useState("");
+  const [resumingEnvironmentId, setResumingEnvironmentId] = useState<
+    EnvironmentThreadShell["environmentId"] | null
+  >(null);
+  const [stoppingResume, setStoppingResume] = useState(false);
   const [bulk, setBulk] = useState<BulkAssignmentDraft>({});
   const [expandedTitle, setExpandedTitle] = useState<string | null>(null);
   const insets = useSafeAreaInsets();
   const update = useAtomCommand(threadEnvironment.updateMetadata, { reportFailure: false });
   const startTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
-  const config =
-    [...configs.values()].find(
-      (entry) => entry.environment.environmentId === chosenEnvironmentId,
-    ) ?? configs.values().next().value;
+  const resumePausedThreads = useAtomCommand(orchestrationEnvironment.resumePausedThreads, {
+    reportFailure: false,
+  });
+  const stopResumingThreads = useAtomCommand(orchestrationEnvironment.stopResumingThreads, {
+    reportFailure: false,
+  });
+  const config = useMemo(
+    () =>
+      [...configs.values()].find(
+        (entry) => entry.environment.environmentId === chosenEnvironmentId,
+      ) ?? configs.values().next().value,
+    [chosenEnvironmentId, configs],
+  );
   const activeEnvironmentId = config?.environment.environmentId ?? null;
   const agentsAtom = useMemo(
     () =>
@@ -127,48 +145,65 @@ export function ThreadProviderAssignments() {
         : null,
     [activeEnvironmentId],
   );
-  const agentsResult = useAtomValue(
-    agentsAtom ??
-      vmAgentEnvironment.agents({
-        environmentId: (activeEnvironmentId ?? "__none__") as NonNullable<
-          typeof activeEnvironmentId
-        >,
-        input: {},
-      }),
-  );
+  const agentsResult = useAtomValue(agentsAtom ?? EMPTY_AGENTS_ATOM);
   const liveAgentThreadIds = useMemo(() => {
     if (!agentsAtom || !AsyncResult.isAsyncResult(agentsResult)) return null;
     const latest = Option.getOrNull(AsyncResult.value(agentsResult));
     if (latest?.type !== "snapshot") return null;
     return new Set(latest.agents.map((agent) => String(agent.threadId)));
   }, [agentsAtom, agentsResult]);
-  const environmentThreads = threads.filter((row) => row.environmentId === activeEnvironmentId);
-  const byId = new Map(environmentThreads.map((row) => [String(row.id), row]));
+  const environmentThreads = useMemo(
+    () => threads.filter((row) => row.environmentId === activeEnvironmentId),
+    [activeEnvironmentId, threads],
+  );
+  const byId = useMemo(
+    () => new Map(environmentThreads.map((row) => [String(row.id), row])),
+    [environmentThreads],
+  );
   // Apply walks its chats one at a time; each step reads the chat as it is by
   // then, which this render's map cannot tell it.
-  const latestById = useRef(byId);
-  latestById.current = byId;
-  const assignable = environmentThreads.filter((row) =>
-    isAssignableThread(row, {
-      getThread: (id) => byId.get(id),
-      liveAgentThreadIds,
-    }),
+  const latestById = useLatestRef(byId);
+  const assignable = useMemo(
+    () =>
+      environmentThreads.filter((row) =>
+        isAssignableThread(row, {
+          getThread: (id) => byId.get(id),
+          liveAgentThreadIds,
+        }),
+      ),
+    [byId, environmentThreads, liveAgentThreadIds],
   );
-  const rows = assignable
-    .filter((row) => row.title.toLowerCase().includes(query.trim().toLowerCase()))
-    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-  const selectedRows = assignable.filter((row) => selected.has(row.id));
-  const providers = config?.providers ?? [];
-  const enabled = providers.filter(assignableProvider);
-  const drivers = [...new Set(enabled.map((provider) => provider.driver))];
-  const byProviderId = new Map(
-    providers.map((provider) => [String(provider.instanceId), provider]),
+  const rows = useMemo(() => {
+    const normalizedQuery = query.trim().toLowerCase();
+    return assignable
+      .filter((row) => row.title.toLowerCase().includes(normalizedQuery))
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }, [assignable, query]);
+  const selectedRows = useMemo(
+    () => assignable.filter((row) => selected.has(row.id)),
+    [assignable, selected],
   );
-  const available = (row: EnvironmentThreadShell, provider: ServerProvider) =>
-    providerAllowedForThread(row, provider, config?.settings.threadModelPolicies, (id) =>
-      byId.get(id),
-    );
-  const source = (row: EnvironmentThreadShell) => byProviderId.get(row.modelSelection.instanceId);
+  const providers = useMemo(() => config?.providers ?? [], [config?.providers]);
+  const enabled = useMemo(() => providers.filter(assignableProvider), [providers]);
+  const drivers = useMemo(
+    () => [...new Set(enabled.map((provider) => provider.driver))],
+    [enabled],
+  );
+  const byProviderId = useMemo(
+    () => new Map(providers.map((provider) => [String(provider.instanceId), provider])),
+    [providers],
+  );
+  const available = useCallback(
+    (row: EnvironmentThreadShell, provider: ServerProvider) =>
+      providerAllowedForThread(row, provider, config?.settings.threadModelPolicies, (id) =>
+        byId.get(id),
+      ),
+    [byId, config?.settings.threadModelPolicies],
+  );
+  const source = useCallback(
+    (row: EnvironmentThreadShell) => byProviderId.get(row.modelSelection.instanceId),
+    [byProviderId],
+  );
 
   async function save(
     targets: ReadonlyArray<EnvironmentThreadShell>,
@@ -180,11 +215,14 @@ export function ThreadProviderAssignments() {
       .map((row) => ({ row, selection: change(row) }))
       .filter(
         ({ row, selection }) =>
-          selection !== row.modelSelection || runsOnAnotherInstance(row, selection),
+          selection !== row.modelSelection ||
+          runsOnAnotherInstance(row, selection) ||
+          pausedOnAnotherInstance(row, selection),
       );
     if (edits.length === 0) return;
     savingRef.current = true;
     setSaving(true);
+    setResumingEnvironmentId(null);
     try {
       const outcome = await applyThreadAssignments(edits, {
         save: async (row, selection) =>
@@ -213,6 +251,48 @@ export function ThreadProviderAssignments() {
               },
             })
           )._tag === "Success",
+        resumePaused: async (pausedRows) => {
+          if (pausedRows.length === 0) return 0;
+          const targetEnvironmentId = pausedRows[0]!.row.environmentId;
+          if (config?.environment.capabilities.pausedThreadBulkResume === true) {
+            const result = await resumePausedThreads({
+              environmentId: targetEnvironmentId,
+              input: {
+                threadIds: pausedRows.slice(0, 200).map(({ row }) => row.id),
+              },
+            });
+            if (result._tag !== "Success") return 0;
+            if (result.value.queued > 0) {
+              setResumingEnvironmentId(targetEnvironmentId);
+              defaultBulkResumeStore.start({
+                count: result.value.queued,
+                mode: "switch",
+                environmentIds: [targetEnvironmentId],
+              });
+            }
+            return result.value.queued;
+          }
+          let resumed = 0;
+          for (const { row, selection } of pausedRows) {
+            const result = await startTurn({
+              environmentId: row.environmentId,
+              input: {
+                threadId: row.id,
+                message: {
+                  messageId: MessageId.make(uuidv4()),
+                  role: "user",
+                  text: RESUME_PROMPT,
+                  attachments: [],
+                },
+                modelSelection: selection,
+                runtimeMode: row.runtimeMode,
+                interactionMode: row.interactionMode,
+              },
+            });
+            if (result._tag === "Success") resumed += 1;
+          }
+          return resumed;
+        },
         latest: (row) => latestById.current.get(String(row.id)),
         newId: uuidv4,
         serverGuardsRunningTurn: config?.environment.capabilities.turnStartActiveTurnGuard === true,
@@ -222,6 +302,28 @@ export function ThreadProviderAssignments() {
       savingRef.current = false;
       setSaving(false);
       setBulk({});
+    }
+  }
+
+  async function stopResuming() {
+    if (!resumingEnvironmentId || stoppingResume) return;
+    setStoppingResume(true);
+    try {
+      const result = await stopResumingThreads({
+        environmentId: resumingEnvironmentId,
+        input: {},
+      });
+      setResumingEnvironmentId(null);
+      defaultBulkResumeStore.dismiss();
+      setStatus(
+        result._tag === "Failure"
+          ? "Could not stop resuming remaining chats."
+          : result.value.stopped
+            ? "Stopped resuming remaining chats."
+            : "Every chat had already resumed.",
+      );
+    } finally {
+      setStoppingResume(false);
     }
   }
 
@@ -244,7 +346,10 @@ export function ThreadProviderAssignments() {
     });
   }
 
-  const bulkPlan = buildBulkThreadAssignments(selectedRows, providers, available, bulk);
+  const bulkPlan = useMemo(
+    () => buildBulkThreadAssignments(selectedRows, providers, available, bulk),
+    [available, bulk, providers, selectedRows],
+  );
   const bulkFields: ReadonlyArray<{
     field: BulkAssignmentField;
     label: string;
@@ -279,272 +384,259 @@ export function ThreadProviderAssignments() {
   ];
 
   return (
-    <SettingsSection title="Providers">
-      <SettingsRow
-        icon="slider.horizontal.3"
-        label="Chat assignments"
-        onPress={() => setOpen(true)}
-      />
-      {open ? (
-        <Modal
-          animationType="slide"
-          presentationStyle="pageSheet"
-          visible
-          onRequestClose={() => setOpen(false)}
-        >
-          <View
-            className="flex-1 bg-sheet px-4"
-            style={{ paddingTop: insets.top + 8, paddingBottom: insets.bottom + 8 }}
-          >
-            <View className="flex-row items-center justify-between gap-3 border-b border-border pb-2">
-              <Text accessibilityRole="header" className="text-xl font-t3-bold text-foreground">
-                Chat assignments
-              </Text>
+    <Modal animationType="slide" presentationStyle="pageSheet" visible onRequestClose={onClose}>
+      <View
+        className="flex-1 bg-sheet px-4"
+        style={{ paddingTop: insets.top + 8, paddingBottom: insets.bottom + 8 }}
+      >
+        <View className="flex-row items-center justify-between gap-3 border-b border-border pb-2">
+          <Text accessibilityRole="header" className="text-xl font-t3-bold text-foreground">
+            Chat assignments
+          </Text>
+          <ControlPill icon="xmark" accessibilityLabel="Close chat assignments" onPress={onClose} />
+        </View>
+        <Text className="my-2 text-xs text-foreground-muted">
+          Assignments apply to the next turn in each chat.
+        </Text>
+        {configs.size > 1 ? (
+          <MenuField
+            label="Environment"
+            value={notificationDisplayText(config?.environment.label ?? "Environment")}
+            disabled={saving}
+            actions={[...configs.values()].map((entry) => ({
+              id: entry.environment.environmentId,
+              title: notificationDisplayText(entry.environment.label),
+            }))}
+            onSelect={(id) => {
+              chooseEnvironment(id);
+              setSelected(new Set());
+              setBulk({});
+              setStatus("");
+              setResumingEnvironmentId(null);
+            }}
+          />
+        ) : null}
+        <TextInput
+          accessibilityLabel="Filter chats"
+          placeholder="Filter chats"
+          value={query}
+          onChangeText={setQuery}
+          className="my-2 min-h-11 rounded-xl border border-border bg-card px-3 text-foreground"
+          placeholderTextColorClassName="accent-placeholder"
+        />
+        <View className="mb-2 flex-row flex-wrap items-center gap-2">
+          <ControlPill
+            variant="pill"
+            label="Select results"
+            disabled={saving || rows.length === 0}
+            onPress={() => setSelected(new Set([...selected, ...rows.map((row) => row.id)]))}
+          />
+          {selectedRows.length > 0 ? (
+            <>
+              <Text className="text-xs text-foreground-muted">{selectedRows.length} selected</Text>
+              {bulkFields.map(({ field, label, keep, options }) => {
+                const value = bulk[field] ?? "";
+                const choice = options.find((option) => option.id === value);
+                return (
+                  <MenuField
+                    key={field}
+                    label={`Bulk ${label.toLowerCase()}`}
+                    value={choice?.label ?? (value ? "Unavailable" : keep)}
+                    providerDriver={choice?.driver}
+                    disabled={saving || (options.length === 0 && !value)}
+                    actions={[{ id: "", label: keep }, ...options].map((option) => ({
+                      id: option.id,
+                      title: option.label,
+                      state: option.id === value ? "on" : "off",
+                    }))}
+                    onSelect={(id) => setBulk((draft) => changeBulkAssignment(draft, field, id))}
+                  />
+                );
+              })}
               <ControlPill
-                icon="xmark"
-                accessibilityLabel="Close chat assignments"
-                onPress={() => setOpen(false)}
-              />
-            </View>
-            <Text className="my-2 text-xs text-foreground-muted">
-              Assignments apply to the next turn in each chat.
-            </Text>
-            {configs.size > 1 ? (
-              <MenuField
-                label="Environment"
-                value={notificationDisplayText(config?.environment.label ?? "Environment")}
-                disabled={saving}
-                actions={[...configs.values()].map((entry) => ({
-                  id: entry.environment.environmentId,
-                  title: notificationDisplayText(entry.environment.label),
-                }))}
-                onSelect={(id) => {
-                  chooseEnvironment(id);
-                  setSelected(new Set());
-                  setBulk({});
-                  setStatus("");
+                variant="primary"
+                label={
+                  bulkPlan.changes.length > 0 && bulkPlan.changes.length < selectedRows.length
+                    ? `Apply (${bulkPlan.changes.length} of ${selectedRows.length})`
+                    : "Apply"
+                }
+                disabled={saving || bulkPlan.changes.length === 0}
+                onPress={() => {
+                  const edits = new Map(
+                    bulkPlan.changes.map(({ row, selection }) => [row.id, selection]),
+                  );
+                  void save(
+                    selectedRows,
+                    (row) => edits.get(row.id) ?? row.modelSelection,
+                    selectedRows.length - edits.size,
+                  );
                 }}
               />
-            ) : null}
-            <TextInput
-              accessibilityLabel="Filter chats"
-              placeholder="Filter chats"
-              value={query}
-              onChangeText={setQuery}
-              className="my-2 min-h-11 rounded-xl border border-border bg-card px-3 text-foreground"
-              placeholderTextColorClassName="accent-placeholder"
-            />
-            <View className="mb-2 flex-row flex-wrap items-center gap-2">
               <ControlPill
                 variant="pill"
-                label="Select results"
-                disabled={saving || rows.length === 0}
-                onPress={() => setSelected(new Set([...selected, ...rows.map((row) => row.id)]))}
+                label="Clear"
+                disabled={saving}
+                onPress={() => {
+                  setSelected(new Set());
+                  setBulk({});
+                }}
               />
-              {selectedRows.length > 0 ? (
-                <>
-                  <Text className="text-xs text-foreground-muted">
-                    {selectedRows.length} selected
-                  </Text>
-                  {bulkFields.map(({ field, label, keep, options }) => {
-                    const value = bulk[field] ?? "";
-                    const choice = options.find((option) => option.id === value);
-                    return (
-                      <MenuField
-                        key={field}
-                        label={`Bulk ${label.toLowerCase()}`}
-                        value={choice?.label ?? (value ? "Unavailable" : keep)}
-                        providerDriver={choice?.driver}
-                        disabled={saving || (options.length === 0 && !value)}
-                        actions={[{ id: "", label: keep }, ...options].map((option) => ({
-                          id: option.id,
-                          title: option.label,
-                          state: option.id === value ? "on" : "off",
-                        }))}
-                        onSelect={(id) =>
-                          setBulk((draft) => changeBulkAssignment(draft, field, id))
-                        }
-                      />
-                    );
-                  })}
-                  <ControlPill
-                    variant="primary"
-                    label={
-                      bulkPlan.changes.length > 0 && bulkPlan.changes.length < selectedRows.length
-                        ? `Apply (${bulkPlan.changes.length} of ${selectedRows.length})`
-                        : "Apply"
-                    }
-                    disabled={saving || bulkPlan.changes.length === 0}
-                    onPress={() => {
-                      const edits = new Map(
-                        bulkPlan.changes.map(({ row, selection }) => [row.id, selection]),
-                      );
-                      void save(
-                        selectedRows,
-                        (row) => edits.get(row.id) ?? row.modelSelection,
-                        selectedRows.length - edits.size,
-                      );
-                    }}
-                  />
-                  <ControlPill
-                    variant="pill"
-                    label="Clear"
-                    disabled={saving}
-                    onPress={() => {
-                      setSelected(new Set());
-                      setBulk({});
-                    }}
-                  />
-                </>
-              ) : null}
-            </View>
+            </>
+          ) : null}
+        </View>
+        {saving || status || resumingEnvironmentId !== null ? (
+          <View className="mb-2 flex-row flex-wrap items-center gap-2">
             {saving || status ? (
-              <Text accessibilityLiveRegion="polite" className="mb-2 text-xs text-foreground-muted">
+              <Text accessibilityLiveRegion="polite" className="text-xs text-foreground-muted">
                 {saving ? "Saving assignments…" : status}
               </Text>
             ) : null}
-            <FlatList
-              className="flex-1"
-              data={rows}
-              keyExtractor={(row) => row.id}
-              ListEmptyComponent={
-                <Text className="py-6 text-center text-foreground-muted">No matching chats.</Text>
-              }
-              ItemSeparatorComponent={<View className="h-px bg-border" />}
-              renderItem={({ item: row }) => {
-                const modelSelection = row.modelSelection;
-                const provider = source(row);
-                const rowAccounts = providers.filter(
-                  (account) => account.driver === provider?.driver,
-                );
-                const models = provider ? available(row, provider).models : [];
-                const effort = effortForSelection(modelSelection, provider);
-                const effortValue = modelSelection.options?.find(
-                  (option) => option.id === effort?.id,
-                )?.value;
-                const effortLabel =
-                  effort?.options.find((option) => option.id === effortValue)?.label ??
-                  effort?.options.find((option) => option.isDefault)?.label;
-                const isSelected = selected.has(row.id);
-                return (
-                  <View className="gap-2 py-3">
-                    <View className="flex-row items-start">
-                      <Pressable
-                        accessibilityRole="checkbox"
-                        accessibilityState={{ checked: isSelected, disabled: saving }}
-                        accessibilityLabel={`Select ${notificationDisplayText(row.title)}`}
-                        disabled={saving}
-                        className="size-11 items-center justify-center"
-                        onPress={() => {
-                          const next = new Set(selected);
-                          if (isSelected) next.delete(row.id);
-                          else next.add(row.id);
-                          setSelected(next);
-                        }}
-                      >
-                        <View
-                          className={`size-5 items-center justify-center rounded border ${isSelected ? "border-primary bg-primary" : "border-border"}`}
-                        >
-                          {isSelected ? (
-                            <Text className="text-xs text-primary-foreground">✓</Text>
-                          ) : null}
-                        </View>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityState={{ expanded: expandedTitle === row.id }}
-                        onPress={() => setExpandedTitle(expandedTitle === row.id ? null : row.id)}
-                        className="min-h-11 min-w-0 flex-1 justify-center"
-                      >
-                        <Text
-                          numberOfLines={expandedTitle === row.id ? undefined : 1}
-                          className="font-t3-bold text-foreground"
-                        >
-                          {notificationDisplayText(row.title)}
-                        </Text>
-                        <Text className="text-xs text-foreground-muted">
-                          {isThreadUsageLocked(row)
-                            ? "Usage paused"
-                            : STATUS[resolveThreadListV2Status(row)]}{" "}
-                          · {expandedTitle === row.id ? "▴" : "▾"}
-                        </Text>
-                      </Pressable>
-                    </View>
-                    <View className="flex-row flex-wrap gap-2 pl-2">
-                      <MenuField
-                        label="Provider"
-                        value={provider ? providerName(provider.driver) : "Unavailable"}
-                        providerDriver={provider?.driver}
-                        disabled={saving}
-                        actions={drivers
-                          .filter((id) => targetProvider(row, id, true))
-                          .map((id) => ({
-                            id,
-                            title: providerName(id),
-                            state: provider?.driver === id ? "on" : "off",
-                          }))}
-                        onSelect={(id) => changeProvider([row], id, true)}
-                      />
-                      <MenuField
-                        label="Account"
-                        value={provider ? accountName(provider, rowAccounts) : "Unavailable"}
-                        disabled={saving}
-                        actions={rowAccounts
-                          .filter((account) => targetProvider(row, account.instanceId, false))
-                          .map((account) => ({
-                            id: account.instanceId,
-                            title: accountName(account, rowAccounts),
-                            state: account.instanceId === provider?.instanceId ? "on" : "off",
-                          }))}
-                        onSelect={(id) => changeProvider([row], id, false)}
-                      />
-                      <MenuField
-                        label="Model"
-                        value={
-                          models.find((model) => model.slug === modelSelection.model)?.name ??
-                          modelSelection.model
-                        }
-                        disabled={saving || !provider || !assignableProvider(provider)}
-                        actions={models.map((model) => ({
-                          id: model.slug,
-                          title: model.name,
-                          state: model.slug === modelSelection.model ? "on" : "off",
-                        }))}
-                        onSelect={(id) => {
-                          const model = models.find((entry) => entry.slug === id);
-                          if (model)
-                            void save([row], () =>
-                              selectModelWithHighEffort(
-                                modelSelection,
-                                { instanceId: modelSelection.instanceId, model: model.slug },
-                                model.capabilities,
-                              ),
-                            );
-                        }}
-                      />
-                      {effort ? (
-                        <MenuField
-                          label="Effort"
-                          value={effortLabel}
-                          disabled={saving}
-                          actions={effort.options.map((option) => ({
-                            id: option.id,
-                            title: option.label,
-                            state: option.label === effortLabel ? "on" : "off",
-                          }))}
-                          onSelect={(id) =>
-                            void save([row], () => assignEffort(modelSelection, provider, id))
-                          }
-                        />
+            {!saving && resumingEnvironmentId !== null ? (
+              <ControlPill
+                variant="pill"
+                label={stoppingResume ? "Stopping…" : "Stop resuming"}
+                disabled={stoppingResume}
+                onPress={() => void stopResuming()}
+              />
+            ) : null}
+          </View>
+        ) : null}
+        <FlatList
+          className="flex-1"
+          data={rows}
+          keyExtractor={(row) => row.id}
+          ListEmptyComponent={
+            <Text className="py-6 text-center text-foreground-muted">No matching chats.</Text>
+          }
+          ItemSeparatorComponent={<View className="h-px bg-border" />}
+          renderItem={({ item: row }) => {
+            const modelSelection = row.modelSelection;
+            const provider = source(row);
+            const rowAccounts = providers.filter((account) => account.driver === provider?.driver);
+            const models = provider ? available(row, provider).models : [];
+            const effort = effortForSelection(modelSelection, provider);
+            const effortValue = modelSelection.options?.find(
+              (option) => option.id === effort?.id,
+            )?.value;
+            const effortLabel =
+              effort?.options.find((option) => option.id === effortValue)?.label ??
+              effort?.options.find((option) => option.isDefault)?.label;
+            const isSelected = selected.has(row.id);
+            return (
+              <View className="gap-2 py-3">
+                <View className="flex-row items-start">
+                  <Pressable
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: isSelected, disabled: saving }}
+                    accessibilityLabel={`Select ${notificationDisplayText(row.title)}`}
+                    disabled={saving}
+                    className="size-11 items-center justify-center"
+                    onPress={() => {
+                      const next = new Set(selected);
+                      if (isSelected) next.delete(row.id);
+                      else next.add(row.id);
+                      setSelected(next);
+                    }}
+                  >
+                    <View
+                      className={`size-5 items-center justify-center rounded border ${isSelected ? "border-primary bg-primary" : "border-border"}`}
+                    >
+                      {isSelected ? (
+                        <Text className="text-xs text-primary-foreground">✓</Text>
                       ) : null}
                     </View>
-                  </View>
-                );
-              }}
-            />
-          </View>
-        </Modal>
-      ) : null}
-    </SettingsSection>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: expandedTitle === row.id }}
+                    onPress={() => setExpandedTitle(expandedTitle === row.id ? null : row.id)}
+                    className="min-h-11 min-w-0 flex-1 justify-center"
+                  >
+                    <Text
+                      numberOfLines={expandedTitle === row.id ? undefined : 1}
+                      className="font-t3-bold text-foreground"
+                    >
+                      {notificationDisplayText(row.title)}
+                    </Text>
+                    <Text className="text-xs text-foreground-muted">
+                      {STATUS[resolveThreadListV2Status(row)]} ·{" "}
+                      {expandedTitle === row.id ? "▴" : "▾"}
+                    </Text>
+                  </Pressable>
+                </View>
+                <View className="flex-row flex-wrap gap-2 pl-2">
+                  <MenuField
+                    label="Provider"
+                    value={provider ? providerName(provider.driver) : "Unavailable"}
+                    providerDriver={provider?.driver}
+                    disabled={saving}
+                    actions={drivers
+                      .filter((id) => targetProvider(row, id, true))
+                      .map((id) => ({
+                        id,
+                        title: providerName(id),
+                        state: provider?.driver === id ? "on" : "off",
+                      }))}
+                    onSelect={(id) => changeProvider([row], id, true)}
+                  />
+                  <MenuField
+                    label="Account"
+                    value={provider ? accountName(provider, rowAccounts) : "Unavailable"}
+                    disabled={saving}
+                    actions={rowAccounts
+                      .filter((account) => targetProvider(row, account.instanceId, false))
+                      .map((account) => ({
+                        id: account.instanceId,
+                        title: accountName(account, rowAccounts),
+                        state: account.instanceId === provider?.instanceId ? "on" : "off",
+                      }))}
+                    onSelect={(id) => changeProvider([row], id, false)}
+                  />
+                  <MenuField
+                    label="Model"
+                    value={
+                      models.find((model) => model.slug === modelSelection.model)?.name ??
+                      modelSelection.model
+                    }
+                    disabled={saving || !provider || !assignableProvider(provider)}
+                    actions={models.map((model) => ({
+                      id: model.slug,
+                      title: model.name,
+                      state: model.slug === modelSelection.model ? "on" : "off",
+                    }))}
+                    onSelect={(id) => {
+                      const model = models.find((entry) => entry.slug === id);
+                      if (model)
+                        void save([row], () =>
+                          selectModelWithHighEffort(
+                            modelSelection,
+                            { instanceId: modelSelection.instanceId, model: model.slug },
+                            model.capabilities,
+                          ),
+                        );
+                    }}
+                  />
+                  {effort ? (
+                    <MenuField
+                      label="Effort"
+                      value={effortLabel}
+                      disabled={saving}
+                      actions={effort.options.map((option) => ({
+                        id: option.id,
+                        title: option.label,
+                        state: option.label === effortLabel ? "on" : "off",
+                      }))}
+                      onSelect={(id) =>
+                        void save([row], () => assignEffort(modelSelection, provider, id))
+                      }
+                    />
+                  ) : null}
+                </View>
+              </View>
+            );
+          }}
+        />
+      </View>
+    </Modal>
   );
 }

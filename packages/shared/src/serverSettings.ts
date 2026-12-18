@@ -1,17 +1,19 @@
+import { assignableProvider, isProviderDriverKind, isProviderAvailable } from "./providerDriver.ts";
 import {
-  isProviderDriverKind,
-  isProviderAvailable,
   type ModelSelection,
   type ProviderDriverKind,
+  type ProviderInstanceId,
   type ServerProvider,
   ServerSettings,
   type ServerSettingsPatch,
+  type SharedBackendInstanceConfig,
+  type SharedBackendSettings,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { deepMerge } from "./Struct.ts";
 import { fromLenientJson } from "./schemaJson.ts";
-import { createModelSelection } from "./model.ts";
+import { createModelSelection, selectModelWithHighEffort } from "./model.ts";
 import {
   getBackgroundActivityBaseProfile,
   normalizeBackgroundActivitySettings,
@@ -34,7 +36,9 @@ export function isModelSelectionProviderEnabled(
   settings: ServerSettings,
   selection: ModelSelection,
 ): boolean {
-  const instanceConfig = settings.providerInstances[selection.instanceId];
+  const instanceConfig = Object.hasOwn(settings.providerInstances, selection.instanceId)
+    ? settings.providerInstances[selection.instanceId]
+    : undefined;
   if (instanceConfig !== undefined) {
     return instanceConfig.enabled ?? true;
   }
@@ -133,6 +137,79 @@ function mergeModelSelectionOptionsById(input: {
   return [...merged.entries()].map(([id, value]) => ({ id, value }));
 }
 
+const FORBIDDEN_INSTANCE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+/** Resolve one default for the provider, independent of which chat asked first. */
+export function defaultSharedProviderSelection(
+  driver: ProviderDriverKind,
+  providers: readonly ServerProvider[],
+): ModelSelection | undefined {
+  const accounts = providers.filter((p) => p.driver === driver && assignableProvider(p));
+  const account = accounts.find((p) => String(p.instanceId) === driver) ?? accounts[0];
+  if (!account) return undefined;
+  const model = account.models.find((m) => m.isDefault) ?? account.models[0];
+  if (!model) return undefined;
+  return selectModelWithHighEffort(
+    null,
+    { instanceId: account.instanceId, model: model.slug },
+    model.capabilities,
+  );
+}
+
+/** A provider may redirect its own chats to a different account, never another driver. */
+export function sharedProviderSelection(
+  settings: Pick<ServerSettings, "chatMode" | "sharedBackend" | "providerInstances">,
+  instanceId: ProviderInstanceId,
+  providers: readonly ServerProvider[] = [],
+): ModelSelection | undefined {
+  if (settings.chatMode !== "shared-backend") return undefined;
+  const driverFor = (id: ProviderInstanceId) =>
+    providers.find((p) => p.instanceId === id)?.driver ??
+    settings.providerInstances[id]?.driver ??
+    String(id);
+  const driver = driverFor(instanceId);
+  if (!isProviderDriverKind(driver) || FORBIDDEN_INSTANCE_KEYS.has(driver)) return undefined;
+  const choices = settings.sharedBackend.providerSelections;
+  const choice = choices && Object.hasOwn(choices, driver) ? choices[driver] : undefined;
+  if (choice && driverFor(choice.instanceId) === driver) return choice;
+  return defaultSharedProviderSelection(driver, providers);
+}
+
+function mergeSharedBackendSettings(
+  current: SharedBackendSettings,
+  patch: NonNullable<ServerSettingsPatch["sharedBackend"]>,
+): SharedBackendSettings {
+  let instances = current.instances;
+  if (patch.instances !== undefined) {
+    const nextInstances: Record<string, SharedBackendInstanceConfig> = { ...current.instances };
+    for (const [instanceId, instancePatch] of Object.entries(patch.instances)) {
+      if (FORBIDDEN_INSTANCE_KEYS.has(instanceId)) continue;
+      if (instancePatch === null || instancePatch.maxActiveThreads === null) {
+        delete nextInstances[instanceId];
+      } else if (instancePatch.maxActiveThreads !== undefined) {
+        nextInstances[instanceId] = { maxActiveThreads: instancePatch.maxActiveThreads };
+      }
+    }
+    instances = nextInstances as SharedBackendSettings["instances"];
+  }
+
+  let providerSelections = current.providerSelections;
+  if (patch.providerSelections !== undefined) {
+    const next: Record<string, ModelSelection> = { ...providerSelections };
+    for (const [driver, selection] of Object.entries(patch.providerSelections)) {
+      if (FORBIDDEN_INSTANCE_KEYS.has(driver) || !isProviderDriverKind(driver)) continue;
+      if (selection === null) delete next[driver];
+      else next[driver] = selection;
+    }
+    providerSelections = Object.keys(next).length ? next : undefined;
+  }
+  return {
+    ...(providerSelections ? { providerSelections } : {}),
+    maxActiveThreads: patch.maxActiveThreads ?? current.maxActiveThreads,
+    instances,
+  };
+}
+
 export function applyServerSettingsPatch(
   current: ServerSettings,
   patch: ServerSettingsPatch,
@@ -143,8 +220,11 @@ export function applyServerSettingsPatch(
     providerHealthRefreshInterval,
     backgroundActivityProfile,
     backgroundActivity,
+    sharedBackend,
     orchestrator,
     providerApiKeyAccountAction: _writeOnlyProviderApiKeyAction,
+    providerInstanceChanges,
+    initializeAskFewerQuestions,
     ...patchForMerge
   } = patch;
   // Orchestrator API keys are write-only: they are carried by the patch so the
@@ -199,6 +279,9 @@ export function applyServerSettingsPatch(
   const next = deepMerge(current, patchForMerge);
   const nextWithReplacementsBase = {
     ...next,
+    ...(initializeAskFewerQuestions && next.askFewerQuestionsEnabled === undefined
+      ? { askFewerQuestionsEnabled: true }
+      : {}),
     ...(patch.threadModelPolicies !== undefined
       ? { threadModelPolicies: { ...current.threadModelPolicies, ...patch.threadModelPolicies } }
       : {}),
@@ -218,6 +301,9 @@ export function applyServerSettingsPatch(
     ...(patch.providerInstances !== undefined
       ? { providerInstances: patch.providerInstances }
       : {}),
+    ...(sharedBackend !== undefined
+      ? { sharedBackend: mergeSharedBackendSettings(current.sharedBackend, sharedBackend) }
+      : {}),
     ...(orchestratorPatch !== undefined
       ? { orchestrator: deepMerge(current.orchestrator, orchestratorPatch) }
       : {}),
@@ -230,6 +316,16 @@ export function applyServerSettingsPatch(
     ...(automaticGitFetchInterval !== undefined ? { automaticGitFetchInterval } : {}),
     ...(providerHealthRefreshInterval !== undefined ? { providerHealthRefreshInterval } : {}),
   };
+  const changedProviderInstances =
+    providerInstanceChanges === undefined
+      ? undefined
+      : new Map(Object.entries(nextWithReplacementsBase.providerInstances));
+  if (changedProviderInstances && providerInstanceChanges) {
+    for (const [instanceId, config] of Object.entries(providerInstanceChanges)) {
+      if (config === null) changedProviderInstances.delete(instanceId);
+      else changedProviderInstances.set(instanceId, config);
+    }
+  }
   const normalizedBackgroundActivity = normalizeBackgroundActivitySettings(
     nextWithReplacementsBase.backgroundActivity,
   );
@@ -238,6 +334,9 @@ export function applyServerSettingsPatch(
   );
   const nextWithReplacements = {
     ...nextWithReplacementsBase,
+    ...(changedProviderInstances === undefined
+      ? {}
+      : { providerInstances: Object.fromEntries(changedProviderInstances) }),
     backgroundActivity: normalizedBackgroundActivity,
     automaticGitFetchInterval: resolvedBackgroundActivity.automaticGitFetchInterval,
     providerHealthRefreshInterval: resolvedBackgroundActivity.providerHealthRefreshInterval,

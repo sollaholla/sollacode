@@ -13,7 +13,7 @@ import {
   type PendingUserInputDraftAnswer,
 } from "../../pendingUserInput";
 import { CheckIcon, TriangleAlertIcon } from "lucide-react";
-import { useClientSettings, useUpdateClientSettings } from "../../hooks/useSettings";
+import { useAskFewerQuestions } from "../../hooks/useSettings";
 import { Switch } from "../ui/switch";
 import { NotificationPreview } from "../NotificationPreview";
 import { ContactChangeApprovalCard } from "./ContactChangeApprovalCard";
@@ -117,8 +117,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     if (typedAnswer.length > 0) markAutoAnswerActive();
   }, [typedAnswer, markAutoAnswerActive]);
   const activeQuestion = progress.activeQuestion;
-  const askFewerQuestions = useClientSettings(selectAskFewerQuestions);
-  const updateClientSettings = useUpdateClientSettings();
+  const askFewerQuestions = useAskFewerQuestions(environmentId);
   const autoAdvanceTimerRef = useRef<number | null>(null);
   const onAdvanceRef = useRef(onAdvance);
   const [optimisticSingleSelect, setOptimisticSingleSelect] = useState<{
@@ -238,7 +237,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         <span
           className={cn(
             "text-[11px] font-semibold tracking-widest uppercase",
-            isResponseApproval ? "text-amber-600 dark:text-amber-300" : "text-muted-foreground/55",
+            isResponseApproval ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground",
           )}
         >
           {isActionApproval
@@ -248,7 +247,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
               : activeQuestion.header}
         </span>
         {prompt.questions.length > 1 ? (
-          <span className="flex h-5 items-center rounded-md bg-muted/60 px-1.5 text-[10px] font-medium tabular-nums text-muted-foreground/60">
+          <span className="flex h-5 items-center rounded-md bg-muted/60 px-1.5 text-[10px] font-medium tabular-nums text-muted-foreground">
             {questionIndex + 1}/{prompt.questions.length}
           </span>
         ) : null}
@@ -358,7 +357,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         </p>
       ) : null}
       {activeQuestion.multiSelect ? (
-        <p className="mt-1 text-xs text-muted-foreground/65">Select one or more options.</p>
+        <p className="mt-1 text-xs text-muted-foreground">Select one or more options.</p>
       ) : null}
       {activeQuestion.options.length > 0 ? (
         <div className="mt-3 space-y-1.5">
@@ -371,7 +370,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
               (!customAnswerActive && progress.selectedOptionLabels.includes(option.label));
             const shortcutKey = index < 9 ? index + 1 : null;
             const className = cn(
-              "group flex w-full items-center gap-3 rounded-lg border px-3 py-2 text-left outline-none transition-all duration-150 focus-visible:border-primary/40 focus-visible:ring-1 focus-visible:ring-primary/25",
+              "group flex w-full items-center gap-3 rounded-lg border px-3 py-2 text-left outline-none transition-[background-color,border-color,color,opacity] duration-150 focus-visible:border-primary/40 focus-visible:ring-1 focus-visible:ring-primary/25",
               isSelected
                 ? "border-primary/30 bg-primary/8 text-foreground"
                 : "border-transparent bg-muted/22 text-foreground/85 hover:border-border/45 hover:bg-muted/34",
@@ -423,17 +422,16 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       credentialRequest ? null : (
         <label className="mt-3 flex w-fit cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none hover:text-foreground/80">
           <Switch
-            checked={askFewerQuestions}
+            checked={askFewerQuestions.enabled}
             disabled={isResponding}
-            onCheckedChange={(checked) =>
-              updateClientSettings({ askFewerQuestions: Boolean(checked) })
-            }
+            onCheckedChange={(checked) => void askFewerQuestions.change(Boolean(checked))}
             aria-label="Ask fewer questions"
             aria-describedby={ASK_FEWER_HINT_ID}
           />
           <span>Ask fewer questions</span>
           <span id={ASK_FEWER_HINT_ID} className="sr-only">
-            Your answer asks the agent to decide minor things itself and only ask when it needs you.
+            Applies to this environment, including new and resumed Vibe work. Required approvals
+            still apply.
           </span>
         </label>
       )}
@@ -442,5 +440,3 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
 });
 
 const ASK_FEWER_HINT_ID = "pending-user-input-ask-fewer-hint";
-const selectAskFewerQuestions = (settings: { readonly askFewerQuestions: boolean }) =>
-  settings.askFewerQuestions;

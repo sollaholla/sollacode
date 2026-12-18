@@ -5,6 +5,7 @@ import { isBrowserTabCleanupMessageId } from "./browserTabCleanup.ts";
 import { isCredentialRequestId } from "./credentialRequest.ts";
 import { HELD_MESSAGE_PREFIX } from "./heldMessages.ts";
 import { parseNoSlopRequestMessage } from "./noSlop.ts";
+import { parsePerfectRequestMessage } from "./perfect.ts";
 import { isProjectCheckMessageId } from "./projectCheck.ts";
 import { isResponseRequestNudgeMessageId } from "./responseApprovalPrompt.ts";
 import { isResumePrompt } from "./resumePrompt.ts";
@@ -58,6 +59,7 @@ export type AutomaticMessageKind =
   | "artifact-revision"
   | "browser-tab-cleanup"
   | "no-slop"
+  | "perfect"
   | "project-action"
   | "project-check"
   | "project-storage-cleanup"
@@ -186,6 +188,14 @@ export function automaticMessageChip(message: {
     return {
       kind: "artifact-revision",
       label: summary ? `Revise artifact: ${shortened(summary)}` : "Revise artifact",
+    };
+  }
+  const perfect = parsePerfectRequestMessage(message.text);
+  if (perfect !== null) {
+    const summary = perfect.request?.replace(/\s+/gu, " ").trim();
+    return {
+      kind: "perfect",
+      label: summary ? `Perfect: ${shortened(summary)}` : "Perfect",
     };
   }
   const noSlop = parseNoSlopRequestMessage(message.text);

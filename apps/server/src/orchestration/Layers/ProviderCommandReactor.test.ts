@@ -1,4 +1,8 @@
+import { VibeStoreLive } from "../../persistence/Layers/VibeStore.ts";
+import { VIBE_PAUSE_COMMAND_PREFIX, VibeStore } from "../../persistence/Services/VibeStore.ts";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -16,6 +20,7 @@ import {
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import { AGENT_CONTINUE_PROMPT } from "@t3tools/shared/agentMode";
+import { formatVibeChatInactiveDetail, parseVibeChatInactiveDetail } from "@t3tools/shared/vibe";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import {
   buildSollaToolUpdatePrompt,
@@ -31,7 +36,6 @@ import {
   ThreadId,
   TurnId,
 } from "@t3tools/contracts";
-import * as Duration from "effect/Duration";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -58,8 +62,11 @@ import {
   type ProviderAdapterError,
   type ProviderServiceError,
   ProviderUnsupportedError,
+  ProviderValidationError,
+  VIBE_DEPLOY_ADMISSION_OPERATION,
 } from "../../provider/Errors.ts";
 import { CLAUDE_CODE_NOT_INSTALLED_MESSAGE } from "../../provider/providerFailureMessage.ts";
+import { PersistenceDecodeError } from "../../persistence/Errors.ts";
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
 import { OrchestrationCommandReceiptRepositoryLive } from "../../persistence/Layers/OrchestrationCommandReceipts.ts";
 import { ProjectionTurnRepositoryLive } from "../../persistence/Layers/ProjectionTurns.ts";
@@ -101,6 +108,8 @@ import {
   countContinuationsSinceUserIntent,
   isDirectUserSteerCandidate,
   providerTurnProducedOutput,
+  interruptedBySilenceWatchdog,
+  providerTurnFinishedWork,
   needsMuseTranscriptReplay,
   PROVIDER_SILENCE_RESTART_ACTIVITY_KIND,
   providerSilenceRestartSummary,
@@ -110,7 +119,10 @@ import {
 import { makeProviderCommandReactorLive } from "./ProviderCommandReactor.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import { ProviderCommandReactor } from "../Services/ProviderCommandReactor.ts";
-import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
+import {
+  ProjectionSnapshotQuery,
+  type ProjectionSnapshotQueryShape,
+} from "../Services/ProjectionSnapshotQuery.ts";
 import { ThreadWorkScheduler, type ThreadWorkHandler } from "../Services/ThreadWorkScheduler.ts";
 import { makeThreadWorkSchedulerLive } from "./ThreadWorkScheduler.ts";
 import {
@@ -165,6 +177,8 @@ describe("ProviderCommandReactor", () => {
     | ThreadWorkScheduler
     | ThreadWorkObligationRepository
     | ActionApprovalBroker.ActionApprovalBroker
+    | VibeStore
+    | SqlClient.SqlClient
     | ServerSettingsService,
     unknown
   > | null = null;
@@ -502,6 +516,77 @@ describe("ProviderCommandReactor", () => {
       ).toBe(true);
     });
 
+    it("only retries a watchdog interruption for the current unfinished turn", () => {
+      const turnId = asTurnId("quiet-turn");
+      const requestedAt = "2026-01-01T00:00:03.000Z";
+      const thread = {
+        ...threadWith({ activities: [{ turnId, kind: PROVIDER_SILENCE_RESTART_ACTIVITY_KIND }] }),
+        session: { status: "interrupted" },
+        latestTurn: { turnId, state: "interrupted", requestedAt },
+        archivedAt: null,
+      } as Parameters<typeof interruptedBySilenceWatchdog>[0];
+      const retry = (patch: Partial<typeof thread>, stoppedAt?: string) =>
+        interruptedBySilenceWatchdog({ ...thread, ...patch }, turnId, stoppedAt);
+      expect(retry({})).toBe(true);
+      expect(retry({}, "2026-01-01T00:00:01.000Z")).toBe(true);
+      expect(retry({}, requestedAt)).toBe(false);
+      expect(retry({}, "2026-01-01T00:16:00.000Z")).toBe(false);
+      expect(retry({ activities: [] })).toBe(false);
+      expect(
+        retry({
+          activities: threadWith({
+            activities: [{ turnId: "old", kind: PROVIDER_SILENCE_RESTART_ACTIVITY_KIND }],
+          }).activities,
+        }),
+      ).toBe(false);
+      expect(retry({ latestTurn: { ...thread.latestTurn!, turnId: asTurnId("newer") } })).toBe(
+        false,
+      );
+      expect(retry({ archivedAt: requestedAt })).toBe(false);
+      expect(
+        retry({
+          messages: threadWith({ messages: [{ turnId, text: "Done\nAGENT_STOP" }] }).messages,
+        }),
+      ).toBe(false);
+    });
+
+    it("resumes a silent restart even when progress was projected as a completed reply", () => {
+      const turnId = asTurnId("resume-turn");
+      const interrupted = {
+        ...threadWith({
+          messages: [{ turnId, text: "Checking the changes" }],
+          activities: [{ turnId, kind: PROVIDER_SILENCE_RESTART_ACTIVITY_KIND }],
+        }),
+        latestTurn: { turnId, state: "completed" },
+        session: { status: "interrupted" },
+      } as Parameters<typeof providerTurnProducedOutput>[0];
+      expect(providerTurnFinishedWork(interrupted, turnId)).toBe(false);
+      expect(providerTurnFinishedWork({ ...interrupted, activities: [] }, turnId)).toBe(true);
+      expect(providerTurnFinishedWork({ ...interrupted, session: null }, turnId)).toBe(true);
+      expect(providerTurnFinishedWork({ ...interrupted, latestTurn: null }, turnId)).toBe(true);
+      expect(
+        providerTurnFinishedWork(
+          {
+            ...interrupted,
+            ...threadWith({
+              activities: [{ turnId: "older", kind: PROVIDER_SILENCE_RESTART_ACTIVITY_KIND }],
+              messages: [{ turnId }],
+            }),
+          },
+          turnId,
+        ),
+      ).toBe(true);
+      expect(
+        providerTurnFinishedWork(
+          {
+            ...interrupted,
+            messages: threadWith({ messages: [{ turnId, text: "Done\nAGENT_STOP" }] }).messages,
+          },
+          turnId,
+        ),
+      ).toBe(true);
+    });
+
     // A resume that only ran tools and never wrote prose still resumed, so
     // activities alone must count — otherwise the retry would re-run real work.
     it("is true when the turn only ran tools", () => {
@@ -602,6 +687,9 @@ describe("ProviderCommandReactor", () => {
     readonly providerSilenceRestartMs?: number;
     readonly providerMidTurnSilenceRestartMs?: number;
     readonly staleSteerReconcileGraceMs?: number;
+    readonly wrapProjectionSnapshotQuery?: (
+      query: ProjectionSnapshotQueryShape,
+    ) => ProjectionSnapshotQueryShape;
     readonly stopTaskEffect?: (input: {
       readonly threadId: ThreadId;
       readonly taskId: RuntimeTaskId;
@@ -619,10 +707,14 @@ describe("ProviderCommandReactor", () => {
       readonly sourceMessageId: MessageId | null;
       readonly reason?: string;
     }) => Effect.Effect<"compacted" | "discarded" | false>;
+    readonly initialThreadId?: ThreadId;
     readonly startSessionEffect?: (
       session: ProviderSession,
       runtimeSessions: Array<ProviderSession>,
-    ) => Effect.Effect<ProviderSession, ProviderAdapterRequestError | ProviderAdapterProcessError>;
+    ) => Effect.Effect<
+      ProviderSession,
+      ProviderAdapterRequestError | ProviderAdapterProcessError | ProviderValidationError
+    >;
     readonly getCapabilitiesEffect?: (instanceId: ProviderInstanceId) => Effect.Effect<{
       readonly sessionModelSwitch: "unsupported" | "in-session";
       readonly liveSteering?: "native" | "unsupported";
@@ -907,6 +999,7 @@ describe("ProviderCommandReactor", () => {
 
     const unsupported = () => Effect.die(new Error("Unsupported provider call in test")) as never;
     const replayStoredTranscript = vi.fn(() => Effect.succeed(1));
+    const listSessions = vi.fn(() => Effect.succeed(runtimeSessions));
     const service: ProviderServiceShape = {
       replayStoredTranscript,
       startSession: startSession as ProviderServiceShape["startSession"],
@@ -921,7 +1014,7 @@ describe("ProviderCommandReactor", () => {
         input?.discardSessionHistoryEffect?.(discardInput) ?? Effect.succeed(false),
       compactIdleSession: () => Effect.succeed(false),
       forkSessionBinding,
-      listSessions: () => Effect.succeed(runtimeSessions),
+      listSessions: listSessions as ProviderServiceShape["listSessions"],
       getCapabilities: (instanceId) =>
         input?.getCapabilitiesEffect?.(instanceId) ??
         Effect.succeed({
@@ -969,10 +1062,17 @@ describe("ProviderCommandReactor", () => {
       Layer.provide(RepositoryIdentityResolver.layer),
       Layer.provide(SqlitePersistenceMemory),
     );
-    const projectionSnapshotLayer = OrchestrationProjectionSnapshotQueryLive.pipe(
+    const baseProjectionSnapshotLayer = OrchestrationProjectionSnapshotQueryLive.pipe(
       Layer.provide(RepositoryIdentityResolver.layer),
       Layer.provide(SqlitePersistenceMemory),
     );
+    const projectionSnapshotLayer =
+      input?.wrapProjectionSnapshotQuery === undefined
+        ? baseProjectionSnapshotLayer
+        : Layer.effect(
+            ProjectionSnapshotQuery,
+            Effect.map(ProjectionSnapshotQuery, input.wrapProjectionSnapshotQuery),
+          ).pipe(Layer.provide(baseProjectionSnapshotLayer));
     const threadWorkPersistenceLayer = ThreadWorkObligationRepositoryLive.pipe(
       Layer.provideMerge(SqlitePersistenceMemory),
     );
@@ -987,6 +1087,7 @@ describe("ProviderCommandReactor", () => {
       Layer.provideMerge(threadWorkPersistenceLayer),
       Layer.provideMerge(RuntimeLeaseRegistryLive),
     );
+    const vibeStoreLayer = VibeStoreLive.pipe(Layer.provideMerge(SqlitePersistenceMemory));
     const providerCommandReactorLayer = makeProviderCommandReactorLive(
       input?.providerSilenceRestartMs === undefined &&
         input?.providerMidTurnSilenceRestartMs === undefined &&
@@ -1006,6 +1107,7 @@ describe("ProviderCommandReactor", () => {
     ).pipe(
       Layer.provideMerge(orchestrationLayer),
       Layer.provideMerge(ActionApprovalBroker.layer),
+      Layer.provideMerge(vibeStoreLayer),
       Layer.provideMerge(projectionSnapshotLayer),
       Layer.provideMerge(Layer.succeed(ProviderService, service)),
       Layer.provideMerge(
@@ -1048,6 +1150,7 @@ describe("ProviderCommandReactor", () => {
     );
     const layer = Layer.mergeAll(
       providerCommandReactorLayer,
+      vibeStoreLayer,
       threadWorkSchedulerLayer,
       threadWorkPersistenceLayer,
       projectionTurnPersistenceLayer,
@@ -1063,6 +1166,8 @@ describe("ProviderCommandReactor", () => {
     const policySettings = await runtime.runPromise(Effect.service(ServerSettingsService));
     const projectionTurns = await runtime.runPromise(Effect.service(ProjectionTurnRepository));
     const threadWorkScheduler = await runtime.runPromise(Effect.service(ThreadWorkScheduler));
+    const vibeStore = await runtime.runPromise(Effect.service(VibeStore));
+    const vibeSql = await runtime.runPromise(Effect.service(SqlClient.SqlClient));
     const actionApprovalBroker = await runtime.runPromise(
       Effect.service(ActionApprovalBroker.ActionApprovalBroker),
     );
@@ -1093,7 +1198,7 @@ describe("ProviderCommandReactor", () => {
       engine.dispatch({
         type: "thread.create",
         commandId: CommandId.make("cmd-thread-create"),
-        threadId: ThreadId.make("thread-1"),
+        threadId: input?.initialThreadId ?? ThreadId.make("thread-1"),
         projectId: asProjectId("project-1"),
         title: "Thread",
         modelSelection: modelSelection,
@@ -1107,6 +1212,8 @@ describe("ProviderCommandReactor", () => {
 
     return {
       engine,
+      vibeStore,
+      vibeSql,
       /** Promise-shaped dispatch, so a test needs no manual runner of its own. */
       dispatch: (command: Parameters<typeof engine.dispatch>[0]) =>
         Effect.runPromise(engine.dispatch(command)),
@@ -1136,6 +1243,7 @@ describe("ProviderCommandReactor", () => {
       respondToRequest,
       respondToUserInput,
       stopSession,
+      listSessions,
       forkSessionBinding,
       renameBranch,
       refreshStatus,
@@ -1571,19 +1679,17 @@ describe("ProviderCommandReactor", () => {
     if (input.kind === "authentication-resume") {
       expect(obligation.state).toBe("blocked-authentication");
       expect(
-        await Effect.runPromise(
-          harness.threadWorkObligations.transition({
-            obligationId: obligation.obligationId,
-            expectedState: "blocked-authentication",
-            expectedAttempt: obligation.attempt,
-            state: "pending",
-            nextAttemptAt: null,
-            claimedAt: null,
-            leaseExpiresAt: null,
-            blockedReason: null,
-            updatedAt: "2026-01-01T00:00:05.000Z",
-          }),
-        ),
+        await harness.transitionObligation({
+          obligationId: obligation.obligationId,
+          expectedState: "blocked-authentication",
+          expectedAttempt: obligation.attempt,
+          state: "pending",
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: null,
+          updatedAt: "2026-01-01T00:00:05.000Z",
+        }),
       ).toBe(true);
     }
 
@@ -1597,54 +1703,439 @@ describe("ProviderCommandReactor", () => {
     };
   }
 
+  for (const same of [true, false])
+    effectIt.effect(
+      `migrates a live turn into Shared mode when the selection is ${same ? "unchanged" : "different"}`,
+      () =>
+        Effect.gen(function* () {
+          const threadId = ThreadId.make("thread-1");
+          const saved = createModelSelection(ProviderInstanceId.make("codex"), "personal");
+          const shared = same
+            ? saved
+            : createModelSelection(saved.instanceId, "team", [
+                { id: "reasoningEffort", value: "high" },
+              ]);
+          const activeTurnId = asTurnId("first");
+          const createdAt = "2026-01-01T00:00:02.000Z";
+          const receipts = yield* Queue.unbounded<void>();
+          let count = 0;
+          const harness = yield* Effect.promise(() =>
+            createHarness({
+              threadModelSelection: saved,
+              outgoingProviderOverrides: {
+                models: ["personal", "team"].map((slug) => ({
+                  slug,
+                  name: slug,
+                  isCustom: false,
+                  capabilities: null,
+                })),
+              },
+              sendTurnEffect: () =>
+                Queue.offer(receipts, undefined).pipe(
+                  Effect.as({
+                    threadId,
+                    turnId: count++ === 0 ? activeTurnId : asTurnId("second"),
+                  }),
+                ),
+            }),
+          );
+          yield* harness.engine.dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make("first"),
+            threadId,
+            message: {
+              messageId: asMessageId("first"),
+              role: "user",
+              text: "Continue the work",
+              attachments: [
+                {
+                  type: "image",
+                  id: "pasted-first",
+                  name: "pasted.png",
+                  mimeType: "image/png",
+                  sizeBytes: 4,
+                },
+              ],
+            },
+            modelSelection: saved,
+            runtimeMode: "approval-required",
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+            createdAt,
+          });
+          yield* Queue.take(receipts);
+          yield* Effect.promise(harness.drain);
+          const session = harness.runtimeSessions[0];
+          if (!session) throw new Error("Expected the original provider session");
+          harness.runtimeSessions[0] = { ...session, status: "running", activeTurnId };
+          yield* harness.engine.dispatch({
+            type: "thread.session.set",
+            threadId,
+            commandId: CommandId.make("running"),
+            session: {
+              threadId,
+              status: "running",
+              activeTurnId,
+              providerName: "codex",
+              providerInstanceId: saved.instanceId,
+              runtimeMode: "approval-required",
+              lastError: null,
+              updatedAt: createdAt,
+            },
+            createdAt,
+          });
+          yield* harness.policySettings.updateSettings({
+            chatMode: "shared-backend",
+            sharedBackend: { providerSelections: { [ProviderDriverKind.make("codex")]: shared } },
+          });
+          yield* Queue.take(receipts);
+          yield* Effect.promise(harness.drain);
+          expect(harness.interruptTurn).toHaveBeenCalledExactlyOnceWith({
+            threadId,
+            turnId: activeTurnId,
+          });
+          expect(harness.sendTurn).toHaveBeenCalledTimes(2);
+          expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({
+            modelSelection: shared,
+            input: expect.stringContaining("first unfinished step"),
+            attachments: [{ id: "pasted-first" }],
+            imageMessageIds: [asMessageId("first")],
+          });
+          const thread = (yield* Effect.promise(harness.readModel)).threads[0];
+          expect(thread?.modelSelection).toEqual(saved);
+          expect(
+            thread?.activities
+              .filter((a) => a.kind === "provider.shared.turn")
+              .map((a) => [a.turnId, a.payload]),
+          ).toEqual([
+            ["first", { state: "switching" }],
+            ["second", { state: "active" }],
+          ]);
+        }),
+    );
+
   effectIt.effect(
-    "model restrictions stop a blocked turn before creating a provider session and preserve its message",
+    "rechecks a queued turn before native admission when effort changed while waiting",
     () =>
       Effect.gen(function* () {
+        const threadId = ThreadId.make("thread-1");
+        const driver = ProviderDriverKind.make("codex");
+        const saved = createModelSelection(ProviderInstanceId.make("codex"), "personal");
+        const initial = createModelSelection(saved.instanceId, "team", [
+          { id: "reasoningEffort", value: "low" },
+        ]);
+        const changed = createModelSelection(saved.instanceId, "team", [
+          { id: "reasoningEffort", value: "high" },
+        ]);
+        const waiting = yield* Deferred.make<void>();
+        const admit = yield* Deferred.make<void>();
+        const accepted = yield* Queue.unbounded<unknown>();
+        let first = true;
         const harness = yield* Effect.promise(() =>
           createHarness({
-            serverSettings: { threadModelPolicies: { "thread-1": { mode: "allow", models: [] } } },
+            threadModelSelection: saved,
+            serverSettings: {
+              chatMode: "shared-backend",
+              sharedBackend: {
+                maxActiveThreads: 1,
+                instances: {},
+                providerSelections: { [driver]: initial },
+              },
+            },
+            sendTurnEffect: (request, _, options) =>
+              Effect.gen(function* () {
+                if (first) {
+                  first = false;
+                  yield* options?.onCapacityWait?.(1) ?? Effect.die("Expected wait notification");
+                  yield* Deferred.succeed(waiting, undefined);
+                  yield* Deferred.await(admit);
+                  yield* options?.onCapacityWait?.(null) ?? Effect.die("Expected wait end");
+                }
+                yield* options?.beforeNativeDispatch ?? Effect.die("Expected admission gate");
+                yield* Queue.offer(accepted, request);
+                return { threadId, turnId: asTurnId("accepted") };
+              }),
           }),
         );
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const events = yield* Stream.toQueue(harness.engine.streamDomainEvents, {
-              capacity: "unbounded",
-            });
+        yield* harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make("queued-change"),
+          threadId,
+          message: {
+            messageId: asMessageId("queued-change"),
+            role: "user",
+            text: "Continue",
+            attachments: [],
+          },
+          modelSelection: saved,
+          runtimeMode: "approval-required",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          createdAt: "2026-01-01T00:00:02.000Z",
+        });
+        yield* Deferred.await(waiting);
+        yield* harness.policySettings.updateSettings({
+          sharedBackend: { providerSelections: { [driver]: changed } },
+        });
+        yield* Deferred.succeed(admit, undefined);
+        expect(yield* Queue.take(accepted)).toMatchObject({
+          modelSelection: changed,
+          messageId: "queued-change",
+        });
+        yield* Effect.promise(harness.drain);
+        expect(yield* Queue.size(accepted)).toBe(0);
+        expect(harness.interruptTurn).not.toHaveBeenCalled();
+        expect((yield* Effect.promise(harness.readModel)).threads[0]?.modelSelection).toEqual(
+          saved,
+        );
+      }),
+  );
+
+  effectIt.effect(
+    "unconfigured Shared mode routes an existing chat to the provider default and publishes its queue wait",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread-1");
+        const saved = createModelSelection(ProviderInstanceId.make("codex"), "personal");
+        const receipts = yield* Queue.unbounded<void>();
+        const harness = yield* Effect.promise(() =>
+          createHarness({
+            threadModelSelection: saved,
+            serverSettings: { chatMode: "shared-backend" },
+            outgoingProviderOverrides: {
+              models: [
+                {
+                  slug: "provider-default",
+                  name: "Provider default",
+                  isDefault: true,
+                  isCustom: false,
+                  capabilities: {
+                    optionDescriptors: [
+                      {
+                        type: "select",
+                        id: "reasoningEffort",
+                        label: "Effort",
+                        options: [
+                          { id: "low", label: "Low" },
+                          { id: "high", label: "High" },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+            sendTurnEffect: (_, __, options) =>
+              Effect.gen(function* () {
+                if (!options?.onCapacityWait)
+                  return yield* Effect.die("Missing provider wait reporter");
+                yield* options.onCapacityWait(1);
+                yield* options.onCapacityWait(null);
+                yield* Queue.offer(receipts, undefined);
+                return { threadId, turnId: asTurnId("native") };
+              }),
+          }),
+        );
+        yield* harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make("shared"),
+          threadId,
+          modelSelection: saved,
+          message: {
+            messageId: asMessageId("shared-user"),
+            role: "user",
+            text: "Start",
+            attachments: [],
+          },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "approval-required",
+          createdAt: "2026-01-01T00:00:02.000Z",
+        });
+        yield* Queue.take(receipts);
+        yield* Effect.promise(harness.drain);
+        expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({
+          modelSelection: {
+            instanceId: saved.instanceId,
+            model: "provider-default",
+            options: [{ id: "reasoningEffort", value: "high" }],
+          },
+        });
+        const thread = (yield* Effect.promise(harness.readModel)).threads[0];
+        expect(thread?.modelSelection).toEqual(saved);
+        expect(
+          thread?.activities
+            .filter((entry) => entry.kind === "provider.capacity.changed")
+            .map((entry) => entry.payload),
+        ).toEqual([
+          { messageId: "shared-user", limit: 1 },
+          { messageId: "shared-user", limit: null },
+        ]);
+      }),
+  );
+
+  for (const accountId of ["codex", "codex-work"]) {
+    effectIt.effect(
+      `shared settings route an existing chat through ${accountId} and restore the chat's selection`,
+      () =>
+        Effect.gen(function* () {
+          const threadId = ThreadId.make("thread-1");
+          const saved = createModelSelection(ProviderInstanceId.make("codex"), "original");
+          const account = ProviderInstanceId.make(accountId);
+          const driver = ProviderDriverKind.make("codex");
+          const shared = createModelSelection(account, "chosen", [
+            { id: "reasoningEffort", value: "high" },
+          ]);
+          const receipts = yield* Queue.unbounded<void>();
+          let turn = 0;
+          const harness = yield* Effect.promise(() =>
+            createHarness({
+              threadModelSelection: saved,
+              serverSettings: { providerInstances: { [account]: { driver } } },
+              // ProviderService retires the previous owner before exposing a replacement.
+              startSessionEffect: (session, sessions) =>
+                Effect.sync(() => {
+                  const previous = sessions.findIndex(
+                    (entry) => entry.threadId === session.threadId,
+                  );
+                  if (previous !== -1) sessions.splice(previous, 1);
+                  return session;
+                }),
+              sendTurnEffect: () =>
+                Queue.offer(receipts, undefined).pipe(
+                  Effect.as({ threadId, turnId: asTurnId(`live-${++turn}`) }),
+                ),
+            }),
+          );
+          const send = Effect.fn("test.send")(function* (
+            id: string,
+            modelSelection?: ModelSelection,
+          ) {
             yield* harness.engine.dispatch({
               type: "thread.turn.start",
-              commandId: CommandId.make("blocked-turn"),
-              threadId: ThreadId.make("thread-1"),
-              message: {
-                messageId: asMessageId("blocked-message"),
-                role: "user",
-                text: "Keep my message",
-                attachments: [],
-              },
+              commandId: CommandId.make(id),
+              threadId,
+              ...(modelSelection ? { modelSelection } : {}),
+              message: { messageId: asMessageId(id), role: "user", text: id, attachments: [] },
               interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
               runtimeMode: "approval-required",
               createdAt: "2026-01-01T00:00:02.000Z",
             });
-            while (true) {
-              const event = yield* Queue.take(events);
-              if (
-                event.type === "thread.activity-appended" &&
-                event.payload.activity.kind === "provider.turn.start.failed"
-              )
-                break;
-            }
-          }),
-        );
-        yield* Effect.promise(harness.drain);
-        expect(harness.startSession).not.toHaveBeenCalled();
-        expect(harness.sendTurn).not.toHaveBeenCalled();
-        const thread = (yield* Effect.promise(harness.readModel)).threads.find(
-          (entry) => entry.id === "thread-1",
-        );
-        expect(thread?.messages.some((message) => message.text === "Keep my message")).toBe(true);
-        expect(thread?.session?.lastError).toContain("model restrictions");
-      }),
-  );
+            yield* Queue.take(receipts);
+            yield* Effect.promise(harness.drain);
+          });
+          yield* send("initial", saved);
+          expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({ modelSelection: saved });
+          yield* harness.policySettings.updateSettings({
+            chatMode: "shared-backend",
+            sharedBackend: { providerSelections: { [driver]: shared } },
+          });
+          yield* send("explicit", saved);
+          if (account !== saved.instanceId) {
+            expect(harness.startSession.mock.lastCall?.[1]).toMatchObject({
+              providerInstanceId: account,
+              modelSelection: shared,
+            });
+          }
+          expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({ modelSelection: shared });
+          expect((yield* Effect.promise(harness.readModel)).threads[0]?.modelSelection).toEqual(
+            saved,
+          );
+          const changed = { ...shared, options: [{ id: "reasoningEffort", value: "low" }] };
+          yield* harness.policySettings.updateSettings({
+            sharedBackend: { providerSelections: { [driver]: changed } },
+          });
+          const ready = harness.runtimeSessions[0];
+          if (!ready) throw new Error("Expected the shared session");
+          expect(ready.providerInstanceId).toBe(account);
+          const activeTurnId = asTurnId("live-2");
+          harness.runtimeSessions[0] = { ...ready, status: "running", activeTurnId };
+          yield* send("steer", saved);
+          expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({
+            liveSteerTarget: { providerInstanceId: account, activeTurnId },
+          });
+          expect(harness.startSession).toHaveBeenCalledTimes(2);
+          expect(ready.runtimeMode).toBe("full-access");
+          harness.runtimeSessions[0] = ready;
+          yield* send("followup");
+          expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({ modelSelection: changed });
+          yield* harness.policySettings.updateSettings({ chatMode: "standard" });
+          yield* send("standard");
+          expect(harness.startSession.mock.lastCall?.[1]).toMatchObject({
+            runtimeMode: "approval-required",
+          });
+          expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({ modelSelection: saved });
+          expect(harness.interruptTurn).not.toHaveBeenCalled();
+        }),
+    );
+  }
+
+  for (const shared of [false, true]) {
+    effectIt.effect(
+      `model restrictions block the ${shared ? "shared" : "chat"} model before session setup and preserve the message`,
+      () =>
+        Effect.gen(function* () {
+          const saved = createModelSelection(ProviderInstanceId.make("codex"), "allowed");
+          const harness = yield* Effect.promise(() =>
+            createHarness({
+              threadModelSelection: saved,
+              serverSettings: {
+                threadModelPolicies: {
+                  "thread-1": { mode: "allow", models: shared ? [saved] : [] },
+                },
+              },
+            }),
+          );
+          if (shared) {
+            yield* harness.policySettings.updateSettings({
+              chatMode: "shared-backend",
+              sharedBackend: {
+                providerSelections: {
+                  [ProviderDriverKind.make("codex")]: createModelSelection(
+                    saved.instanceId,
+                    "blocked",
+                  ),
+                },
+              },
+            });
+          }
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const events = yield* Stream.toQueue(harness.engine.streamDomainEvents, {
+                capacity: "unbounded",
+              });
+              yield* harness.engine.dispatch({
+                type: "thread.turn.start",
+                commandId: CommandId.make("blocked-turn"),
+                threadId: ThreadId.make("thread-1"),
+                message: {
+                  messageId: asMessageId("blocked-message"),
+                  role: "user",
+                  text: "Keep my message",
+                  attachments: [],
+                },
+                interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+                runtimeMode: "approval-required",
+                createdAt: "2026-01-01T00:00:02.000Z",
+              });
+              while (true) {
+                const event = yield* Queue.take(events);
+                if (
+                  event.type === "thread.activity-appended" &&
+                  event.payload.activity.kind === "provider.turn.start.failed"
+                )
+                  break;
+              }
+            }),
+          );
+          yield* Effect.promise(harness.drain);
+          expect(harness.startSession).not.toHaveBeenCalled();
+          expect(harness.sendTurn).not.toHaveBeenCalled();
+          const thread = (yield* Effect.promise(harness.readModel)).threads.find(
+            (entry) => entry.id === "thread-1",
+          );
+          expect(thread?.messages.some((message) => message.text === "Keep my message")).toBe(true);
+          expect(thread?.session?.lastError).toContain("model restrictions");
+        }),
+    );
+  }
 
   effectIt.effect(
     "model restrictions changed during session setup are checked again before delivery",
@@ -1737,6 +2228,210 @@ describe("ProviderCommandReactor", () => {
     expect(thread?.session?.threadId).toBe("thread-1");
     expect(thread?.session?.status).toBe("ready");
     expect(thread?.session?.runtimeMode).toBe("approval-required");
+  });
+
+  it("starts the provider process in a Vibe deployment directory outside the project", async () => {
+    const directory = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "provider-deploy-root-")),
+    );
+    const threadId = ThreadId.make("vibe-deploy:release-test:provider");
+    let startedCwd: string | undefined;
+    try {
+      const harness = await createHarness({
+        startSessionEffect: (session) =>
+          Effect.sync(() => {
+            if (session.threadId === threadId) {
+              startedCwd = NodeChildProcess.execFileSync("/bin/pwd", {
+                cwd: session.cwd,
+                encoding: "utf8",
+              }).trim();
+            }
+            return session;
+          }),
+      });
+      const now = "2026-01-01T00:00:01.000Z";
+      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" };
+      await harness.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-vibe-deploy"),
+        threadId,
+        projectId: asProjectId("project-1"),
+        title: "Deploy workspace",
+        modelSelection,
+        interactionMode: "agent",
+        runtimeMode: "full-access",
+        branch: null,
+        worktreePath: directory,
+        createdAt: now,
+      });
+      await harness.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("start-vibe-deploy"),
+        threadId,
+        message: {
+          messageId: asMessageId("vibe-deploy-message"),
+          role: "user",
+          text: "Check working directory",
+          attachments: [],
+        },
+        interactionMode: "agent",
+        runtimeMode: "full-access",
+        modelSelection,
+        createdAt: now,
+      });
+      await waitFor(() => startedCwd !== undefined && harness.sendTurn.mock.calls.length > 0);
+      expect(startedCwd).toBe(directory);
+    } finally {
+      NodeFS.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("cancels a persisted Deploy turn when provider admission revokes its approval", async () => {
+    const threadId = ThreadId.make("vibe-deploy:release-test:refused");
+    const messageId = MessageId.make("deploy-not-admitted");
+    const detail = "The approved deploy directory has moved.";
+    const harness = await createHarness({
+      startReactor: false,
+      startSessionEffect: () =>
+        Effect.fail(
+          new ProviderValidationError({
+            operation: VIBE_DEPLOY_ADMISSION_OPERATION,
+            issue: detail,
+          }),
+        ),
+    });
+    const now = "2026-01-01T00:00:01.000Z";
+    const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" };
+    await harness.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-refused-deploy"),
+      threadId,
+      projectId: asProjectId("project-1"),
+      title: "Deploy workspace",
+      modelSelection,
+      interactionMode: "agent",
+      runtimeMode: "full-access",
+      branch: null,
+      worktreePath: "/workspace/approved",
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("request-refused-deploy"),
+      threadId,
+      message: { messageId, role: "user", text: "Deploy the workspace", attachments: [] },
+      interactionMode: "agent",
+      runtimeMode: "full-access",
+      modelSelection,
+      createdAt: now,
+    });
+    const handlers = new Map<string, ThreadWorkHandler>();
+    vi.spyOn(harness.threadWorkScheduler, "registerHandler").mockImplementation((kind, handler) =>
+      Effect.sync(() => {
+        handlers.set(kind, handler);
+      }),
+    );
+    vi.spyOn(harness.threadWorkScheduler, "start").mockReturnValue(Effect.void);
+    await harness.startReactor();
+    const key = {
+      threadId,
+      sourceTurnId: activeTurnWorkSourceId(messageId),
+      kind: "active-turn-recovery" as const,
+    };
+    const obligation = await harness.obligationByKey(key);
+    const claimed = await harness.claimObligation({
+      obligationId: obligation!.obligationId,
+      now,
+      leaseExpiresAt: "2099-01-01T00:00:00.000Z",
+    });
+    const result = await harness.attemptWork(handlers.get(key.kind)!(claimed!));
+    expect(result).toEqual({ state: "cancelled", reason: detail });
+    expect(harness.sendTurn).not.toHaveBeenCalled();
+    expect(
+      (await harness.readModel()).threads.find((thread) => thread.id === threadId)?.activities,
+    ).toContainEqual(
+      expect.objectContaining({
+        kind: "provider.turn.start.failed",
+        payload: expect.objectContaining({ messageId, deliveryCancelled: true }),
+      }),
+    );
+  });
+
+  it("cancels a Reviewer send on its first refusal and keeps the item's Retry remedy", async () => {
+    const threadId = ThreadId.make("vibe-review:stopped-round");
+    const messageId = MessageId.make("resume-stopped-reviewer");
+    const issue = formatVibeChatInactiveDetail(
+      "retry",
+      "Its review round is no longer running. Retry the item to continue.",
+    );
+    const harness = await createHarness({
+      startReactor: false,
+      startSessionEffect: () =>
+        Effect.fail(
+          new ProviderValidationError({ operation: "ProviderService.startSession", issue }),
+        ),
+    });
+    const now = "2026-01-01T00:00:01.000Z";
+    const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" };
+    await harness.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-stopped-reviewer"),
+      threadId,
+      projectId: asProjectId("project-1"),
+      title: "Review",
+      modelSelection,
+      interactionMode: "agent",
+      runtimeMode: "full-access",
+      branch: null,
+      worktreePath: "/workspace/review",
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("request-stopped-reviewer"),
+      threadId,
+      message: { messageId, role: "user", text: "Resume", attachments: [] },
+      interactionMode: "agent",
+      runtimeMode: "full-access",
+      modelSelection,
+      createdAt: now,
+    });
+    const handlers = new Map<string, ThreadWorkHandler>();
+    vi.spyOn(harness.threadWorkScheduler, "registerHandler").mockImplementation((kind, handler) =>
+      Effect.sync(() => {
+        handlers.set(kind, handler);
+      }),
+    );
+    vi.spyOn(harness.threadWorkScheduler, "start").mockReturnValue(Effect.void);
+    await harness.startReactor();
+    const key = {
+      threadId,
+      sourceTurnId: activeTurnWorkSourceId(messageId),
+      kind: "active-turn-recovery" as const,
+    };
+    const obligation = await harness.obligationByKey(key);
+    const claimed = await harness.claimObligation({
+      obligationId: obligation!.obligationId,
+      now,
+      leaseExpiresAt: "2099-01-01T00:00:00.000Z",
+    });
+    expect(claimed?.attempt).toBe(1);
+    const result = await harness.attemptWork(handlers.get(key.kind)!(claimed!));
+    // Cancelled on this first attempt, never scheduled for another retry.
+    expect(result.state).toBe("cancelled");
+    expect(
+      parseVibeChatInactiveDetail(result.state === "cancelled" ? (result.reason ?? "") : ""),
+    ).toMatchObject({ remedy: "retry" });
+    expect(harness.sendTurn).not.toHaveBeenCalled();
+    const failure = (await harness.readModel()).threads
+      .find((thread) => thread.id === threadId)
+      ?.activities.find((activity) => activity.kind === "provider.turn.start.failed");
+    expect(failure?.payload).toMatchObject({ messageId, deliveryCancelled: true });
+    const detail = (failure?.payload as { readonly detail?: unknown } | undefined)?.detail;
+    expect(parseVibeChatInactiveDetail(typeof detail === "string" ? detail : "")).toEqual({
+      remedy: "retry",
+      message: issue,
+    });
   });
 
   it("sends a message past the provider input ceiling instead of failing the turn", async () => {
@@ -2283,27 +2978,19 @@ describe("ProviderCommandReactor", () => {
 
     const cleanupSourceTurnId = activeTurnWorkSourceId(cleanupMessageId);
     await waitFor(async () => {
-      const cleanup = await Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({
-            threadId,
-            sourceTurnId: cleanupSourceTurnId,
-            kind: "active-turn-recovery",
-          })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      const cleanup = await harness.obligationByKey({
+        threadId,
+        sourceTurnId: cleanupSourceTurnId,
+        kind: "active-turn-recovery",
+      });
       return cleanup?.state === "cancelled";
     });
 
-    const cleanup = await Effect.runPromise(
-      harness.threadWorkObligations
-        .getByKey({
-          threadId,
-          sourceTurnId: cleanupSourceTurnId,
-          kind: "active-turn-recovery",
-        })
-        .pipe(Effect.map(Option.getOrUndefined)),
-    );
+    const cleanup = await harness.obligationByKey({
+      threadId,
+      sourceTurnId: cleanupSourceTurnId,
+      kind: "active-turn-recovery",
+    });
     expect(cleanup?.blockedReason).toContain("signed off with Agent stop");
     expect(harness.startSession).not.toHaveBeenCalled();
     expect(harness.sendTurn).not.toHaveBeenCalled();
@@ -2439,10 +3126,7 @@ describe("ProviderCommandReactor", () => {
       sourceTurnId: activeTurnWorkSourceId(queuedMessageId),
       kind: "active-turn-recovery" as const,
     };
-    const readDelivery = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations.getByKey(deliveryKey).pipe(Effect.map(Option.getOrUndefined)),
-      );
+    const readDelivery = () => harness.obligationByKey(deliveryKey);
     // A typed send is a direct steer candidate, so the provider call happens
     // off this obligation; what matters here is that the delivery settles
     // rather than being retired by the sign-off.
@@ -3699,10 +4383,10 @@ describe("ProviderCommandReactor", () => {
         leaseExpiresAt: "2099-01-01T00:00:00.000Z",
       });
       if (!claimed) throw new Error("the delivery obligation could not be claimed");
-      const startedAt = DateTime.toEpochMillis(DateTime.nowUnsafe());
       const outcome = await harness.attemptWork(
         handlers.get("active-turn-recovery")!({ ...claimed, state: "executing", blockedReason }),
       );
+      const finishedAt = DateTime.toEpochMillis(DateTime.nowUnsafe());
       if (outcome.state !== "sleeping") throw new Error(`expected sleeping, got ${outcome.state}`);
       // Put the row back so the next attempt can claim it again.
       await harness.transitionObligation({
@@ -3716,7 +4400,7 @@ describe("ProviderCommandReactor", () => {
         blockedReason: outcome.reason ?? null,
         updatedAt: "2026-10-11T15:42:14.000Z",
       });
-      return { reason: outcome.reason, waitMs: Date.parse(outcome.nextAttemptAt) - startedAt };
+      return { reason: outcome.reason, waitMs: Date.parse(outcome.nextAttemptAt) - finishedAt };
     };
 
     // The first time, the turn may really have just ended: retry at once.
@@ -3909,6 +4593,54 @@ describe("ProviderCommandReactor", () => {
       expect(thread.messages.find((message) => message.id === messageId)?.queueState).toBe(
         canCancel ? "removed" : "queued",
       );
+    },
+  );
+
+  it.each(["vibe:example:2", "vibe:resume:example:abc"])(
+    "refuses Send again for a failed builder pickup %s",
+    async (id) => {
+      const threadId = ThreadId.make("vibe-item:example:worker");
+      const messageId = MessageId.make(id);
+      const harness = await createHarness({ initialThreadId: threadId, startReactor: false });
+      await harness.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("pickup"),
+        threadId,
+        message: {
+          messageId,
+          role: "user",
+          text: "Resume",
+          inputOrigin: "agent-loop",
+          attachments: [],
+        },
+        runtimeMode: "full-access",
+        interactionMode: "agent",
+        createdAt: "2026-01-01T00:00:01.000Z",
+      });
+      await harness.dispatch({
+        type: "thread.turn.interrupt",
+        commandId: CommandId.make("interrupt-pickup"),
+        threadId,
+        createdAt: "2026-01-01T00:00:02.000Z",
+      });
+      await expect(
+        harness.dispatch({
+          type: "thread.queued-message.send-now",
+          commandId: CommandId.make("retry-outside-board"),
+          threadId,
+          messageId,
+          createdAt: "2026-01-01T00:00:03.000Z",
+        }),
+      ).rejects.toThrow("Retry the item in Vibe");
+      expect(
+        (
+          await harness.obligationByKey({
+            threadId,
+            sourceTurnId: activeTurnWorkSourceId(messageId),
+            kind: "active-turn-recovery",
+          })
+        )?.state,
+      ).toBe("cancelled");
     },
   );
 
@@ -5164,6 +5896,126 @@ describe("ProviderCommandReactor", () => {
     expect(request.input).not.toContain("Steered and already answered.");
   });
 
+  it.each([
+    { recordsCancelledDelivery: true, carried: true },
+    { recordsCancelledDelivery: false, carried: false },
+  ])(
+    "carries a message whose started turn dropped it before delivery: $recordsCancelledDelivery",
+    async ({ recordsCancelledDelivery, carried }) => {
+      // 2026-12-09: a phone message's turn started (so it had a provider turn
+      // id), compacted history first, and an account switch replaced the
+      // session mid-compaction. The message never reached Claude, and the
+      // switch's "Settings updated" turn did not carry it, because a provider
+      // turn id read as "delivered".
+      const harness = await createHarness({
+        startReactor: false,
+        threadModelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "test-model",
+        },
+      });
+      const threadId = ThreadId.make("thread-1");
+      const lostMessageId = asMessageId("user-lost-in-compaction");
+      const followUpMessageId = asMessageId("user-follow-up");
+      const startTurn = (messageId: MessageId, text: string, createdAt: string) =>
+        Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make(`cmd-lost-${messageId}`),
+            threadId,
+            message: { messageId, role: "user", text, attachments: [] },
+            interactionMode: "default",
+            runtimeMode: "approval-required",
+            createdAt,
+          }),
+        );
+      const setSession = (
+        status: "running" | "ready",
+        activeTurnId: TurnId | null,
+        updatedAt: string,
+      ) =>
+        Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.session.set",
+            commandId: CommandId.make(`cmd-lost-session-${status}-${updatedAt}`),
+            threadId,
+            session: {
+              threadId,
+              status,
+              providerName: "claudeAgent",
+              providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+              runtimeMode: "approval-required",
+              activeTurnId,
+              lastError: null,
+              updatedAt,
+            },
+            createdAt: updatedAt,
+          }),
+        );
+      const retireCancelled = async (messageId: MessageId) => {
+        const row = await Effect.runPromise(
+          harness.threadWorkObligations
+            .getByKey({
+              threadId,
+              sourceTurnId: activeTurnWorkSourceId(messageId),
+              kind: "active-turn-recovery",
+            })
+            .pipe(Effect.map(Option.getOrUndefined)),
+        );
+        if (row === undefined) throw new Error(`no obligation for ${messageId}`);
+        await Effect.runPromise(
+          harness.threadWorkObligations.transition({
+            obligationId: row.obligationId,
+            expectedState: row.state,
+            expectedAttempt: row.attempt,
+            state: "cancelled",
+            nextAttemptAt: null,
+            claimedAt: null,
+            leaseExpiresAt: null,
+            blockedReason: null,
+            updatedAt: "2026-01-01T00:00:03.000Z",
+          }),
+        );
+      };
+
+      await startTurn(lostMessageId, "Plan the token expiry demo.", "2026-01-01T00:00:00.000Z");
+      await setSession("running", asTurnId("turn-compacting"), "2026-01-01T00:00:01.000Z");
+      await retireCancelled(lostMessageId);
+      if (recordsCancelledDelivery) {
+        await Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.activity.append",
+            commandId: CommandId.make("cmd-lost-failure"),
+            threadId,
+            activity: {
+              id: EventId.make("activity-lost-failure"),
+              tone: "error",
+              kind: "provider.turn.start.failed",
+              summary: "Provider turn start failed",
+              payload: {
+                detail: "Claude turn ended while its history was being compacted.",
+                messageId: lostMessageId,
+                deliveryCancelled: true,
+              },
+              turnId: null,
+              createdAt: "2026-01-01T00:00:02.000Z",
+            },
+            createdAt: "2026-01-01T00:00:02.000Z",
+          }),
+        );
+      }
+      await setSession("ready", null, "2026-01-01T00:00:03.000Z");
+      await startTurn(followUpMessageId, "Carry on.", "2026-01-01T00:00:04.000Z");
+      await harness.startReactor();
+
+      await waitFor(() => harness.sendTurn.mock.calls.length >= 1);
+      const request = harness.sendTurn.mock.calls[0]?.[0] as { input: string };
+      expect(request.input).toContain("Carry on.");
+      if (carried) expect(request.input).toContain("Plan the token expiry demo.");
+      else expect(request.input).not.toContain("Plan the token expiry demo.");
+    },
+  );
+
   it("records carried predecessors as delivered so later turns do not carry them again", async () => {
     // Only the carrying turn's own message gets a native receipt. Its carried
     // predecessors stayed receipt-less, so every later turn in the carry
@@ -5917,11 +6769,7 @@ describe("ProviderCommandReactor", () => {
     });
 
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "agent-continuation" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "agent-continuation" });
     await waitFor(async () => (await readObligation())?.state === "sleeping");
     expect((await readObligation())?.blockedReason).toBe("provider continuation is not running");
   });
@@ -6260,11 +7108,7 @@ describe("ProviderCommandReactor", () => {
 
     await harness.startReactor();
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "agent-continuation" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "agent-continuation" });
     await waitFor(async () => (await readObligation())?.state === "cancelled");
 
     const obligation = await readObligation();
@@ -6553,11 +7397,7 @@ describe("ProviderCommandReactor", () => {
     });
 
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "authentication-resume" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "authentication-resume" });
     await waitFor(async () => (await readObligation())?.state === "sleeping");
     expect((await readObligation())?.blockedReason).toBe(
       "provider authentication resume is not running",
@@ -6626,15 +7466,11 @@ describe("ProviderCommandReactor", () => {
       await harness.startReactor();
       await waitFor(() => harness.sendTurn.mock.calls.length === 1);
       const readObligation = () =>
-        Effect.runPromise(
-          harness.threadWorkObligations
-            .getByKey({
-              threadId: work.threadId,
-              sourceTurnId: work.sourceTurnId,
-              kind,
-            })
-            .pipe(Effect.map(Option.getOrUndefined)),
-        );
+        harness.obligationByKey({
+          threadId: work.threadId,
+          sourceTurnId: work.sourceTurnId,
+          kind,
+        });
       await waitFor(async () => (await readObligation())?.state === "sleeping");
 
       expect(nativeRouteCapabilityReads).toEqual([admittedProviderInstanceId]);
@@ -6723,15 +7559,11 @@ describe("ProviderCommandReactor", () => {
       await harness.startReactor();
       await waitFor(() => nativeAccepted);
       const readObligation = () =>
-        Effect.runPromise(
-          harness.threadWorkObligations
-            .getByKey({
-              threadId: work.threadId,
-              sourceTurnId: work.sourceTurnId,
-              kind,
-            })
-            .pipe(Effect.map(Option.getOrUndefined)),
-        );
+        harness.obligationByKey({
+          threadId: work.threadId,
+          sourceTurnId: work.sourceTurnId,
+          kind,
+        });
       await Effect.runPromise(Effect.yieldNow);
       expect(await readObligation()).toMatchObject({ state: "executing" });
       expect(nativeRouteCapabilityReads).toEqual([admittedProviderInstanceId]);
@@ -6790,15 +7622,11 @@ describe("ProviderCommandReactor", () => {
     await harness.startReactor();
     await waitFor(() => harness.sendTurn.mock.calls.length === 1);
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({
-            threadId: work.threadId,
-            sourceTurnId: work.sourceTurnId,
-            kind: "agent-continuation",
-          })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({
+        threadId: work.threadId,
+        sourceTurnId: work.sourceTurnId,
+        kind: "agent-continuation",
+      });
     await waitFor(async () => (await readObligation())?.state === "executing");
 
     await Effect.runPromise(
@@ -6865,15 +7693,11 @@ describe("ProviderCommandReactor", () => {
 
       await harness.startReactor();
       const readObligation = () =>
-        Effect.runPromise(
-          harness.threadWorkObligations
-            .getByKey({
-              threadId: work.threadId,
-              sourceTurnId: work.sourceTurnId,
-              kind: "authentication-resume",
-            })
-            .pipe(Effect.map(Option.getOrUndefined)),
-        );
+        harness.obligationByKey({
+          threadId: work.threadId,
+          sourceTurnId: work.sourceTurnId,
+          kind: "authentication-resume",
+        });
       await waitFor(async () => (await readObligation())?.state === "cancelled");
 
       expect(harness.sendTurn).not.toHaveBeenCalled();
@@ -7051,6 +7875,10 @@ describe("ProviderCommandReactor", () => {
     let inFlight = 0;
     let peakInFlight = 0;
     let dispatchedTurns = 0;
+    let releaseFirstWave!: () => void;
+    const firstWaveGate = new Promise<void>((resolve) => {
+      releaseFirstWave = resolve;
+    });
     harness.sendTurn.mockImplementation((request: unknown, options) =>
       Effect.gen(function* () {
         yield* Effect.sync(() =>
@@ -7063,7 +7891,14 @@ describe("ProviderCommandReactor", () => {
         yield* options?.onNativeDispatch ?? Effect.void;
         inFlight += 1;
         peakInFlight = Math.max(peakInFlight, inFlight);
-        yield* Effect.sleep(Duration.millis(40));
+        if (inFlight >= 2) {
+          // Give any extra eager fiber a scheduling turn to surface accidental over-concurrency.
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          releaseFirstWave();
+        } else if (dispatchedTurns === 0) {
+          yield* Effect.promise(() => firstWaveGate);
+        }
         inFlight -= 1;
         dispatchedTurns += 1;
         const requestThreadId =
@@ -7703,6 +8538,251 @@ describe("ProviderCommandReactor", () => {
     }),
   );
 
+  it.each([
+    {
+      name: "recovers a Codex startup retry without publishing a failure or resending the prompt",
+      builder: false,
+      recovers: true,
+    },
+    {
+      name: "retries a fresh Vibe builder Resume during a projection gap",
+      builder: true,
+      projectionGap: true,
+      recovers: true,
+    },
+    {
+      name: "retries a Vibe builder startup timeout once before delivery",
+      builder: true,
+      recovers: true,
+    },
+    {
+      name: "retries a Vibe builder after deletion and a startup timeout",
+      builder: true,
+      erase: true,
+      recovers: true,
+    },
+    {
+      name: "retries a Vibe builder startup timeout once before cancellation",
+      builder: true,
+      recovers: false,
+    },
+    {
+      name: "retries a Vibe reviewer startup timeout before delivery",
+      builder: false,
+      reviewer: true,
+      recovers: true,
+    },
+    {
+      name: "retries a Vibe reviewer startup during a projection gap",
+      builder: false,
+      reviewer: true,
+      projectionGap: true,
+      recovers: true,
+    },
+    {
+      name: "keeps a wrapped Vibe reviewer isolation error terminal",
+      builder: false,
+      reviewer: true,
+      isolation: true,
+      recovers: false,
+    },
+  ])("$name", async ({ builder, reviewer, isolation, recovers, erase, projectionGap }) => {
+    const threadId = ThreadId.make(
+      reviewer ? "vibe-review:example" : builder ? "vibe-item:example:worker" : "thread-1",
+    );
+    let failStartup = true;
+    const harness = await createHarness({
+      initialThreadId: threadId,
+      startReactor: false,
+      startSessionEffect: (session) =>
+        isolation
+          ? Effect.fail(
+              new ProviderAdapterProcessError({
+                provider: "codex",
+                threadId,
+                detail:
+                  "ReviewerIsolationError: Codex could not verify the connected Solla review tools.",
+              }),
+            )
+          : failStartup
+            ? Effect.fail(
+                new ProviderAdapterRequestError({
+                  provider: "codex",
+                  method: builder || reviewer ? "thread/start" : "thread.start",
+                  ...(builder || reviewer ? { failureKind: "local-control-timeout" as const } : {}),
+                  detail: "temporary startup failure",
+                }),
+              )
+            : Effect.succeed(session),
+    });
+    const previousId = asMessageId("vibe:example:1");
+    if (builder) {
+      await harness.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("previous-builder"),
+        threadId,
+        message: {
+          messageId: previousId,
+          role: "user",
+          text: "previous brief",
+          inputOrigin: "agent-loop",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        createdAt: "2026-01-01T00:00:00.100Z",
+      });
+      await harness.dispatch({
+        type: "thread.turn.interrupt",
+        commandId: CommandId.make("requeue-builder"),
+        threadId,
+        createdAt: "2026-01-01T00:00:00.200Z",
+      });
+      if (erase)
+        await harness.dispatch({
+          type: "thread.message.erase",
+          commandId: CommandId.make("erase-previous"),
+          threadId,
+          messageId: previousId,
+          createdAt: "2026-01-01T00:00:00.300Z",
+        });
+    }
+    const messageId = asMessageId("vibe:example:2");
+    const now = "2026-01-01T00:00:01.000Z";
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("cmd-turn-start-provider-retry"),
+      threadId,
+      message: {
+        messageId,
+        role: "user",
+        text: "start once",
+        inputOrigin: "agent-loop",
+        attachments: [],
+      },
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      runtimeMode: "approval-required",
+      createdAt: now,
+    });
+    const handlers = new Map<string, ThreadWorkHandler>();
+    vi.spyOn(harness.threadWorkScheduler, "registerHandler").mockImplementation((kind, handler) =>
+      Effect.sync(() => {
+        handlers.set(kind, handler);
+      }),
+    );
+    vi.spyOn(harness.threadWorkScheduler, "start").mockReturnValue(Effect.void);
+    await harness.startReactor();
+    const key = {
+      threadId,
+      sourceTurnId: activeTurnWorkSourceId(messageId),
+      kind: "active-turn-recovery" as const,
+    };
+    const obligation = await harness.obligationByKey(key);
+    const claim = () =>
+      harness.claimObligation({
+        obligationId: obligation!.obligationId,
+        now,
+        leaseExpiresAt: "2099-01-01T00:00:00.000Z",
+      });
+    const first = await claim();
+    const handler = handlers.get(key.kind)!;
+    const gap = projectionGap
+      ? vi
+          .spyOn(harness.snapshotQuery, "getThreadDetailById")
+          .mockReturnValue(Effect.succeed(Option.none()))
+      : null;
+    const result = await harness.attemptWork(handler(first!));
+    if (isolation) {
+      expect(result).toMatchObject({
+        state: "cancelled",
+        reason: expect.stringContaining("ReviewerIsolationError"),
+      });
+      expect(harness.sendTurn).not.toHaveBeenCalled();
+      const thread = (await harness.readModel()).threads.find((entry) => entry.id === threadId);
+      expect(
+        thread?.activities.filter((entry) => entry.kind === "provider.turn.start.failed"),
+      ).toHaveLength(1);
+      return;
+    }
+    if (gap) {
+      const exhausted = await harness.attemptWork(handler({ ...first!, attempt: 8 }));
+      expect(exhausted).toMatchObject({
+        state: "cancelled",
+        reason: expect.stringContaining("Gave up after 8"),
+      });
+      gap.mockRestore();
+    }
+    expect(result.state).toBe("sleeping");
+    expect(harness.sendTurn).not.toHaveBeenCalled();
+    const readThread = async () =>
+      (await harness.readModel()).threads.find((thread) => thread.id === threadId);
+    expect((await readThread())?.session?.lastError ?? null).toBeNull();
+    await harness.transitionObligation({
+      obligationId: first!.obligationId,
+      expectedState: first!.state,
+      expectedAttempt: first!.attempt,
+      state: "pending",
+      nextAttemptAt: null,
+      claimedAt: null,
+      leaseExpiresAt: null,
+      blockedReason: null,
+      updatedAt: now,
+    });
+    expect(
+      (await readThread())?.activities.filter(
+        (entry) => entry.kind === "provider.turn.start.failed",
+      ),
+    ).toHaveLength(0);
+    failStartup = !recovers;
+    const outcome = await harness.attemptWork(handler((await claim())!));
+    expect(harness.startSession).toHaveBeenCalledTimes(projectionGap ? 1 : 2);
+    if (!recovers) {
+      expect(outcome.state).toBe("cancelled");
+      expect(harness.sendTurn).not.toHaveBeenCalled();
+      expect(
+        (await readThread())?.activities.filter(
+          (entry) => entry.kind === "provider.turn.start.failed",
+        ),
+      ).toHaveLength(1);
+      return;
+    }
+    expect(harness.sendTurn.mock.calls[0]?.[0]).toMatchObject({ messageId });
+    expect(harness.sendTurn).toHaveBeenCalledTimes(1);
+    const thread = await readThread();
+    if (builder) {
+      expect(thread?.messages.some((m) => m.id === previousId)).toBe(!erase);
+      expect(outcome.state).toBe("completed");
+      const createdAt = "2026-01-01T00:00:02.000Z";
+      await harness.dispatch({
+        type: "thread.activity.append",
+        commandId: CommandId.make("builder-received"),
+        threadId,
+        createdAt,
+        activity: {
+          id: EventId.make("builder-received"),
+          kind: "message.delivered",
+          tone: "info",
+          summary: "Received",
+          payload: { messageId },
+          turnId: asTurnId("turn-1"),
+          createdAt,
+        },
+      });
+      expect(
+        Option.getOrNull(
+          await runtime!.runPromise(harness.vibeStore.getPromptTurn({ threadId, messageId })),
+        ),
+      ).toMatchObject({
+        turnId: "turn-1",
+        state: "running",
+      });
+    }
+    expect(thread?.session?.lastError).toBeNull();
+    expect(
+      thread?.activities.filter((entry) => entry.kind === "provider.turn.start.failed"),
+    ).toHaveLength(0);
+  });
+
   effectIt.effect("settles a failed provider startup and allows a clean retry", () =>
     Effect.gen(function* () {
       let failStartup = true;
@@ -7714,6 +8794,7 @@ describe("ProviderCommandReactor", () => {
                   new ProviderAdapterRequestError({
                     provider: "codex",
                     method: "thread.start",
+                    failureKind: "local-control-timeout",
                     detail: "deterministic startup failure",
                   }),
                 )
@@ -7899,7 +8980,7 @@ describe("ProviderCommandReactor", () => {
   // looked like it had simply stopped mid-work.
   it("names the silence when the watchdog restarts a quiet provider", () => {
     expect(providerSilenceRestartSummary(15 * 60_000 + 1_000)).toBe(
-      "The provider sent nothing for 15 minutes, so the session was restarted and this turn resumed.",
+      "The provider sent nothing for 15 minutes, so Solla is attempting to restart the session.",
     );
     expect(providerSilenceRestartSummary(60_000)).toContain("1 minute,");
     expect(PROVIDER_SILENCE_RESTART_ACTIVITY_KIND).toBe("provider.silence.restart");
@@ -7982,12 +9063,14 @@ describe("ProviderCommandReactor", () => {
         }),
       ),
     );
+    const listCallsBefore = harness.listSessions.mock.calls.length;
     const outcome = Effect.runPromise(
       handlers.get("active-turn-recovery")!({ ...obligation, attempt: 1 }),
     );
     if (providerRunsTurn) {
-      // The new turn's start lands, then the turn ends normally.
-      await Effect.runPromise(Effect.sleep("400 millis"));
+      // Wait for the supervision loop to consult liveProviderRunsTurn against
+      // the leftover "interrupted" row, then project the new turn running -> ready.
+      await waitFor(() => harness.listSessions.mock.calls.length > listCallsBefore);
       await Effect.runPromise(setProjectedSession("running", at(3), "send-now-running"));
       await Effect.runPromise(setProjectedSession("ready", at(4), "send-now-ready"));
     }
@@ -8172,11 +9255,7 @@ describe("ProviderCommandReactor", () => {
     );
 
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" });
 
     // Each failure parks the obligation as sleeping(+15s). Flip it straight
     // back to schedulable so the scheduler burns through real attempts without
@@ -8219,6 +9298,9 @@ describe("ProviderCommandReactor", () => {
     expect(failedThread?.session?.lastError).toContain("Use Resume to try again");
     expect(failedThread?.session?.lastError).not.toContain("Gave up after");
     expect(failedThread?.session?.status).toBe("error");
+    expect(
+      failedThread?.activities.filter((entry) => entry.kind === "provider.turn.start.failed"),
+    ).toHaveLength(1);
     expect(harness.sendTurn).not.toHaveBeenCalled();
   });
 
@@ -8517,13 +9599,38 @@ describe("ProviderCommandReactor", () => {
     expect(handoff.currentRequest).toBe(RESUME_PROMPT);
   });
 
-  effectIt.effect(
-    "dispatches an eligible durable startup resume and retries an empty acknowledgement",
-    () =>
+  for (const [scenario, description] of [
+    ["builder", "dispatches an eligible durable startup resume and retries a silent builder"],
+    ["reviewer", "recovers a reviewer watchdog interruption after a startup resume"],
+    ["graded", "ignores a watchdog interruption after grades arrive"],
+    ["superseded", "ignores a watchdog interruption of a superseded review"],
+    ["closed", "ignores a watchdog interruption after the review closes"],
+    ["submitted", "ignores a watchdog interruption after builder hand-in"],
+  ] as const) {
+    effectIt.effect(description, () =>
       Effect.gen(function* () {
-        const harness = yield* Effect.promise(() => createHarness());
-        const threadId = ThreadId.make("thread-1");
-        const sourceMessageId = asMessageId("user-message-before-durable-startup-resume");
+        const reviewer = scenario !== "builder" && scenario !== "submitted";
+        const threadId = ThreadId.make(
+          reviewer ? "vibe-review:example" : "vibe-item:example:worker",
+        );
+        const harness = yield* Effect.promise(() => createHarness({ initialThreadId: threadId }));
+        const now = "2026-01-01T00:00:00.000Z";
+        yield* harness.vibeSql`INSERT INTO vibe_boards
+          (project_id, status, max_concurrent_agents, target_grade, max_review_rounds, created_at, updated_at)
+          VALUES ('project-1','running',1,'A',4,${now},${now})`;
+        yield* harness.vibeSql`INSERT INTO vibe_items
+          (item_id, project_id, title, description, status, position, worker_thread_id, review_round_limit, created_at, updated_at)
+          VALUES ('example','project-1','Example','','working',1,${threadId},4,${now},${now})`;
+        const sourceMessageId = asMessageId(
+          reviewer ? "vibe:review:example" : "user-message-before-durable-startup-resume",
+        );
+        if (reviewer) {
+          yield* harness.vibeSql`UPDATE vibe_items SET status='reviewing',worker_thread_id=NULL,
+            active_review_id='review-example' WHERE item_id='example'`;
+          yield* harness.vibeSql`INSERT INTO vibe_reviews
+            (review_id,item_id,round,reviewer_thread_id,status,target_grade,grades_json,prompt_message_id,created_at)
+            VALUES ('review-example','example',1,${threadId},'running','A','[]',${sourceMessageId},${now})`;
+        }
         const sourceTurnId = asTurnId("turn-1");
         const stoppedAt = "2026-01-01T00:00:03.000Z";
 
@@ -8715,8 +9822,91 @@ describe("ProviderCommandReactor", () => {
         expect(thread?.messages.find((message) => message.id === startupIds.messageId)?.text).toBe(
           RESUME_PROMPT,
         );
+
+        // The startup resume itself can go silent. The watchdog records its
+        // action before the provider projects the interrupted turn.
+        const resumeTurnId = asTurnId("silent-startup-turn");
+        const at = "2026-01-01T00:16:00.000Z";
+        const projectResume = (status: "running" | "interrupted") =>
+          harness.engine.dispatch({
+            type: "thread.session.set",
+            commandId: CommandId.make("resume-" + status),
+            threadId,
+            session: {
+              threadId,
+              status,
+              providerName: "codex",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              runtimeMode: "approval-required",
+              activeTurnId: status === "running" ? resumeTurnId : null,
+              lastError: null,
+              updatedAt: at,
+            },
+            createdAt: at,
+          });
+        yield* projectResume("running");
+        yield* harness.engine.dispatch({
+          type: "thread.activity.append",
+          commandId: CommandId.make("watchdog-notice"),
+          threadId,
+          activity: {
+            id: EventId.make("restart-notice"),
+            turnId: resumeTurnId,
+            kind: PROVIDER_SILENCE_RESTART_ACTIVITY_KIND,
+            tone: "info",
+            summary: providerSilenceRestartSummary(900000),
+            payload: { silentForMs: 900000 },
+            createdAt: at,
+          },
+          createdAt: at,
+        });
+        yield* projectResume("interrupted");
+        yield* Effect.promise(() => harness.drain());
+        if (scenario === "closed") {
+          yield* harness.vibeSql`UPDATE vibe_items SET status='needs-you', active_review_id=NULL WHERE item_id='example'`;
+        }
+        if (scenario === "submitted") {
+          yield* harness.vibeSql`UPDATE vibe_items SET submitted_at=${at} WHERE item_id='example'`;
+        }
+        if (scenario === "graded") {
+          yield* harness.vibeSql`UPDATE vibe_reviews SET grades_json='[{"discipline":"Code","grade":"A","findings":""}]'
+            WHERE review_id='review-example'`;
+        }
+        if (scenario === "superseded") {
+          yield* harness.vibeSql`UPDATE vibe_reviews SET prompt_message_id='vibe:review:newer'
+            WHERE review_id='review-example'`;
+        }
+        yield* harness.threadWorkObligations.transition({
+          obligationId,
+          expectedState: "sleeping",
+          expectedAttempt: work.attempt,
+          state: "pending",
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: null,
+          updatedAt: at,
+        });
+        yield* harness.threadWorkScheduler.wake();
+        const key = { threadId, sourceTurnId, kind: "startup-resume" as const };
+        yield* Effect.promise(() =>
+          waitFor(async () => {
+            const row = await harness.obligationByKey(key);
+            return row?.state === "cancelled" || harness.sendTurn.mock.calls.length >= 2;
+          }),
+        );
+        const expected = [startupIds.messageId];
+        if (scenario === "reviewer" || scenario === "builder") {
+          expected.push(
+            MessageId.make(`active-turn-recovery-delivery:${threadId}:${startupIds.messageId}`),
+          );
+        }
+        expect(
+          harness.sendTurn.mock.calls.map((call) => (call[0] as ProviderSendTurnInput).messageId),
+        ).toEqual(expected);
       }),
-  );
+    );
+  }
 
   it("retries a route-created recovery marker without surfacing a terminal error", async () => {
     const threadId = ThreadId.make("thread-1");
@@ -8855,19 +10045,19 @@ describe("ProviderCommandReactor", () => {
     );
 
     await waitFor(async () => {
-      const work = await Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      const work = await harness.obligationByKey({
+        threadId,
+        sourceTurnId,
+        kind: "active-turn-recovery",
+      });
       return work?.state === "cancelled";
     });
 
-    const cancelled = await Effect.runPromise(
-      harness.threadWorkObligations
-        .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-        .pipe(Effect.map(Option.getOrUndefined)),
-    );
+    const cancelled = await harness.obligationByKey({
+      threadId,
+      sourceTurnId,
+      kind: "active-turn-recovery",
+    });
     expect(cancelled?.attempt).toBe(1);
     expect(cancelled?.blockedReason).toContain("Provider startup timed out");
     expect(cancelled?.blockedReason).not.toContain("Gave up after");
@@ -8917,11 +10107,7 @@ describe("ProviderCommandReactor", () => {
     });
 
     const readWork = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" });
     await waitFor(async () => (await readWork())?.state === "cancelled");
     const cancelled = await readWork();
     expect(cancelled?.blockedReason).toBe(CLAUDE_CODE_NOT_INSTALLED_MESSAGE);
@@ -9180,11 +10366,7 @@ describe("ProviderCommandReactor", () => {
     );
 
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" });
 
     const observedDelaysMs: Array<number> = [];
     await waitFor(async () => {
@@ -9278,11 +10460,7 @@ describe("ProviderCommandReactor", () => {
     );
 
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" });
 
     await waitFor(async () => {
       const work = await readObligation();
@@ -9315,14 +10493,35 @@ describe("ProviderCommandReactor", () => {
   it("keeps a silent-shell session alive while runtime observations stay fresh", async () => {
     const blockingTurnId = asTurnId("turn-quiet-tool");
     const harness = await createHarness({
-      providerSilenceRestartMs: 750,
-      providerMidTurnSilenceRestartMs: 750,
+      providerSilenceRestartMs: 250,
+      providerMidTurnSilenceRestartMs: 250,
       startSessionEffect: (session) =>
         Effect.succeed({ ...session, status: "running" as const, activeTurnId: blockingTurnId }),
     });
     const threadId = ThreadId.make("thread-1");
     const messageId = asMessageId("user-message-quiet-tool");
     const sourceTurnId = activeTurnWorkSourceId(messageId);
+
+    // Intercept the watchdog's runtimeLivenessAt query: refresh liveness for the
+    // first two silence windows so the watchdog stays its hand deterministically
+    // without blind wall-clock sleeps, then let liveness expire on window three.
+    const realRuntimeLivenessAt = harness.threadWorkScheduler.runtimeLivenessAt.bind(
+      harness.threadWorkScheduler,
+    );
+    let keepAlive = true;
+    let livenessConsultations = 0;
+    vi.spyOn(harness.threadWorkScheduler, "runtimeLivenessAt").mockImplementation((id) =>
+      Effect.gen(function* () {
+        if (id === threadId && keepAlive) {
+          livenessConsultations += 1;
+          yield* harness.threadWorkScheduler.observeRuntime({
+            threadId,
+            phase: "tool-running",
+          });
+        }
+        return yield* realRuntimeLivenessAt(id);
+      }),
+    );
 
     await Effect.runPromise(
       harness.engine.dispatch({
@@ -9342,35 +10541,18 @@ describe("ProviderCommandReactor", () => {
     );
 
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" });
 
-    // Pump liveness the way ingestion does for tool_progress heartbeats. The
-    // observation only registers once the scheduler owns work for the thread.
-    let pumping = true;
-    const pump = (async () => {
-      while (pumping) {
-        await Effect.runPromise(
-          harness.threadWorkScheduler.observeRuntime({ threadId, phase: "tool-running" }),
-        );
-        await Effect.runPromise(Effect.sleep(Duration.millis(100)));
-      }
-    })();
-
-    // Several full silence windows: the watchdog must not misfire while the
-    // heartbeats keep arriving.
-    await Effect.runPromise(Effect.sleep(Duration.millis(2_500)));
+    // Wait across two full silence windows: the watchdog queries runtime
+    // liveness twice and must not misfire while heartbeats remain fresh.
+    await waitFor(() => livenessConsultations >= 2, 10_000);
     expect(harness.stopSession).not.toHaveBeenCalled();
     const live = await readObligation();
     expect(live?.state === "claimed" || live?.state === "executing").toBe(true);
 
     // Cut the heartbeats: now the feed is genuinely dead and the watchdog
     // must restart the session exactly as before.
-    pumping = false;
-    await pump;
+    keepAlive = false;
     await waitFor(async () => {
       const work = await readObligation();
       return work?.state === "sleeping" || work?.state === "cancelled";
@@ -9419,14 +10601,10 @@ describe("ProviderCommandReactor", () => {
         updatedAt: "2026-01-01T00:00:00.000Z",
       }),
     );
-    await Effect.runPromise(harness.threadWorkScheduler.wake());
+    await harness.wakeScheduler();
 
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" });
 
     await waitFor(async () => {
       const work = await readObligation();
@@ -9482,11 +10660,7 @@ describe("ProviderCommandReactor", () => {
     );
 
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" });
 
     // The turn is genuinely dispatched...
     await waitFor(async () => harness.sendTurn.mock.calls.length > 0, 10_000);
@@ -9770,7 +10944,7 @@ describe("ProviderCommandReactor", () => {
   // stays parked and delivers at the natural turn boundary, exactly the
   // pre-probe behavior.
   it("leaves a live turn alone when a steer fails transiently", async () => {
-    const harness = await createHarness({ staleSteerReconcileGraceMs: 60 });
+    const harness = await createHarness({ staleSteerReconcileGraceMs: 10 });
     const threadId = ThreadId.make("thread-1");
     const hostTurnId = asTurnId("turn-live-steer-host");
 
@@ -9868,12 +11042,14 @@ describe("ProviderCommandReactor", () => {
     });
 
     const steerMessageId = "message-live-steer-follow-up";
+    const listCallsBefore = harness.listSessions.mock.calls.length;
     await dispatchTurn("cmd-live-steer-follow-up", steerMessageId, "2026-01-01T00:00:03.000Z");
     await waitFor(() => sendTurnCalls >= 2);
 
-    // Wait well past the grace: the probe must observe the live session still
-    // running the steered turn and reconcile nothing.
-    await Effect.runPromise(Effect.sleep(300));
+    // Wait for the post-grace reconciliation probe to inspect live sessions and
+    // confirm the steered turn is still active, reconciling nothing.
+    await waitFor(() => harness.listSessions.mock.calls.length > listCallsBefore);
+    await harness.drain();
 
     const model = await harness.readModel();
     const thread = model.threads.find((candidate) => candidate.id === threadId);
@@ -12570,6 +13746,81 @@ describe("ProviderCommandReactor", () => {
     });
   });
 
+  it.each([
+    {
+      name: "another account",
+      assigned: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+    },
+    {
+      name: "another effort on the same account",
+      assigned: createModelSelection(ProviderInstanceId.make("claudeAgent"), "claude-sonnet-4-6", [
+        { id: "effort", value: "max" },
+      ]),
+    },
+  ])("runs a turn that names no model on an assignment saved to $name", async ({ assigned }) => {
+    const harness = await createHarness({
+      threadModelSelection: createModelSelection(
+        ProviderInstanceId.make("claudeAgent"),
+        "claude-sonnet-4-6",
+        [{ id: "effort", value: "medium" }],
+      ),
+    });
+    const threadId = ThreadId.make("thread-1");
+    const now = "2026-01-01T00:00:00.000Z";
+    const send = (id: string, text: string) =>
+      Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-saved-assignment-${id}`),
+          threadId,
+          message: {
+            messageId: asMessageId(`user-message-saved-assignment-${id}`),
+            role: "user",
+            text,
+            attachments: [],
+          },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "approval-required",
+          createdAt: now,
+        }),
+      );
+
+    await send("1", "first");
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    expect(harness.startSession.mock.calls).toHaveLength(1);
+
+    // Settings saves the assignment and starts nothing; the live session
+    // is still the one it replaced.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-saved-assignment-save"),
+        threadId,
+        modelSelection: assigned,
+      }),
+    );
+    await send("2", "second");
+
+    await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+    expect(harness.startSession.mock.calls).toHaveLength(2);
+    expect(harness.startSession.mock.calls[1]?.[1]).toMatchObject({
+      providerInstanceId: assigned.instanceId,
+      modelSelection: assigned,
+    });
+
+    // Once the session runs on the assignment, later sends reuse it. The
+    // real ProviderService stops a thread's session on any other instance
+    // when it starts one; this mock keeps both, so drop the replaced one.
+    const replaced = harness.runtimeSessions.findIndex(
+      (session) =>
+        session.threadId === threadId && session.providerInstanceId !== assigned.instanceId,
+    );
+    if (replaced >= 0) harness.runtimeSessions.splice(replaced, 1);
+    await send("3", "third");
+    await waitFor(() => harness.sendTurn.mock.calls.length === 3);
+    expect(harness.startSession.mock.calls).toHaveLength(2);
+  });
+
   it("restarts claude after metadata advances before a fast-mode settings turn", async () => {
     const harness = await createHarness({
       threadModelSelection: {
@@ -14640,6 +15891,293 @@ describe("ProviderCommandReactor", () => {
     ).toBe(true);
   });
 
+  it("keeps a Vibe pause interrupt held when provider teardown fails despite local terminalization, and clears once teardown succeeds", async () => {
+    const harness = await createHarness();
+    const now = "2026-01-01T00:00:00.000Z";
+    const projectId = asProjectId("project-1");
+    const threadId = ThreadId.make("thread-1");
+    const firstCommandId = CommandId.make(`${VIBE_PAUSE_COMMAND_PREFIX}attempt-1`);
+    const retryCommandId = CommandId.make(`${VIBE_PAUSE_COMMAND_PREFIX}attempt-2`);
+
+    await Effect.runPromise(
+      harness.vibeStore.insertBoardIfMissing({
+        projectId,
+        status: "running",
+        maxConcurrentAgents: 1,
+        targetGrade: "A",
+        maxReviewRounds: 4,
+        modelSelection: null,
+        advisorModelSelection: null,
+        reviewerModelSelection: null,
+        releaseModelSelection: null,
+        releaseApproval: "manual",
+        targetBranch: null,
+        autoReleaseReview: true,
+        deployQueuePolicy: "every" as const,
+        autoDeploySettleMinutes: 0,
+        preInstallDrainMinutes: 0,
+        deployMode: "manual",
+        deployWorkflowFiles: [],
+        deployPrompt: null,
+        deployModelSelection: null,
+        autoDequeue: true,
+        reuseChats: true,
+        fastMode: false,
+        fastRelease: false,
+        fastDeploy: false,
+        tagStyles: {},
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.vibeStore.savePendingInterrupt({
+        projectId,
+        threadId,
+        commandId: firstCommandId,
+        requestedAt: now,
+      }),
+    );
+
+    let failStop = true;
+    harness.stopSession.mockImplementation(((input: { readonly threadId: ThreadId }) => {
+      if (failStop) {
+        return Effect.fail(
+          new ProviderAdapterRequestError({
+            provider: "codex",
+            method: "session.stop",
+            detail: "child process refused SIGTERM",
+          }),
+        );
+      }
+      const index = harness.runtimeSessions.findIndex((entry) => entry.threadId === input.threadId);
+      if (index >= 0) harness.runtimeSessions.splice(index, 1);
+      return Effect.void;
+    }) as unknown as (input: unknown) => Effect.Effect<void>);
+
+    harness.runtimeSessions.push({
+      threadId,
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      status: "running",
+      runtimeMode: "approval-required",
+      activeTurnId: asTurnId("provider-turn-1"),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make("cmd-vibe-session-set"),
+      threadId,
+      session: {
+        threadId,
+        status: "running",
+        providerName: "codex",
+        runtimeMode: "approval-required",
+        activeTurnId: asTurnId("turn-1"),
+        lastError: null,
+        updatedAt: now,
+      },
+      createdAt: now,
+    });
+
+    await harness.dispatch({
+      type: "thread.turn.interrupt",
+      commandId: firstCommandId,
+      threadId,
+      createdAt: now,
+    });
+
+    await waitFor(() => harness.stopSession.mock.calls.length === 1);
+    await harness.drain();
+
+    // Local thread projection is terminalized to stopped, yet the Vibe hold stays active and escalates.
+    const readModel = await harness.readModel();
+    const thread = readModel.threads.find((entry) => entry.id === threadId);
+    expect(thread?.session).toMatchObject({ status: "stopped", activeTurnId: null });
+    expect(
+      thread?.activities.some((activity) => activity.kind === "provider.turn.interrupt.failed"),
+    ).toBe(true);
+    expect(await Effect.runPromise(harness.vibeStore.hasPendingInterrupts(projectId))).toBe(true);
+    expect(await Effect.runPromise(harness.vibeStore.hasFailedInterrupts(projectId))).toBe(true);
+
+    // A retry that actually tears down the provider session clears both the hold and failure flag.
+    failStop = false;
+    const [pending] = await Effect.runPromise(harness.vibeStore.listPendingInterrupts(projectId));
+    expect(pending).toBeDefined();
+    const claimed = await Effect.runPromise(
+      harness.vibeStore.claimInterruptAttempt({
+        previous: pending!,
+        commandId: retryCommandId,
+        now: "2026-01-01T00:01:00.000Z",
+        nextAttemptAt: "2026-01-01T00:02:00.000Z",
+      }),
+    );
+    expect(claimed).toBe(true);
+    await harness.dispatch({
+      type: "thread.turn.interrupt",
+      commandId: retryCommandId,
+      threadId,
+      createdAt: "2026-01-01T00:01:00.000Z",
+    });
+    await waitFor(() => harness.stopSession.mock.calls.length === 2);
+    await harness.drain();
+
+    expect(await Effect.runPromise(harness.vibeStore.hasPendingInterrupts(projectId))).toBe(false);
+    expect(await Effect.runPromise(harness.vibeStore.hasFailedInterrupts(projectId))).toBe(false);
+  });
+
+  it("recovers a Vibe pause hold after a failed stop when the user confirms stopped or after a server restart with a vanished session", async () => {
+    const harness = await createHarness();
+    const now = "2026-01-01T00:00:00.000Z";
+    const projectId = asProjectId("project-1");
+    const threadId = ThreadId.make("thread-1");
+    const attempt1 = CommandId.make(`${VIBE_PAUSE_COMMAND_PREFIX}vanish-1`);
+    const attempt2 = CommandId.make(`${VIBE_PAUSE_COMMAND_PREFIX}vanish-2`);
+    const postRestart = CommandId.make(`${VIBE_PAUSE_COMMAND_PREFIX}restart-1`);
+
+    await Effect.runPromise(
+      harness.vibeStore.insertBoardIfMissing({
+        projectId,
+        status: "running",
+        maxConcurrentAgents: 1,
+        targetGrade: "A",
+        maxReviewRounds: 4,
+        modelSelection: null,
+        advisorModelSelection: null,
+        reviewerModelSelection: null,
+        releaseModelSelection: null,
+        releaseApproval: "manual",
+        targetBranch: null,
+        autoReleaseReview: true,
+        deployQueuePolicy: "every" as const,
+        autoDeploySettleMinutes: 0,
+        preInstallDrainMinutes: 0,
+        deployMode: "manual",
+        deployWorkflowFiles: [],
+        deployPrompt: null,
+        deployModelSelection: null,
+        autoDequeue: true,
+        reuseChats: true,
+        fastMode: false,
+        fastRelease: false,
+        fastDeploy: false,
+        tagStyles: {},
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.vibeStore.savePendingInterrupt({
+        projectId,
+        threadId,
+        commandId: attempt1,
+        requestedAt: now,
+      }),
+    );
+
+    harness.stopSession.mockImplementation((() =>
+      Effect.fail(
+        new ProviderAdapterRequestError({
+          provider: "codex",
+          method: "session.stop",
+          detail: "teardown timed out",
+        }),
+      )) as unknown as (input: unknown) => Effect.Effect<void>);
+    harness.runtimeSessions.push({
+      threadId,
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      status: "running",
+      runtimeMode: "approval-required",
+      activeTurnId: asTurnId("provider-turn-1"),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make("cmd-vibe-vanish-session"),
+      threadId,
+      session: {
+        threadId,
+        status: "running",
+        providerName: "codex",
+        runtimeMode: "approval-required",
+        activeTurnId: asTurnId("turn-1"),
+        lastError: null,
+        updatedAt: now,
+      },
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.turn.interrupt",
+      commandId: attempt1,
+      threadId,
+      createdAt: now,
+    });
+    await waitFor(() => harness.stopSession.mock.calls.length === 1);
+    await harness.drain();
+
+    // Session vanishes within the same runtime epoch: hold stays escalated with the thread identified,
+    // and explicit user confirmation releases the hold.
+    harness.runtimeSessions.length = 0;
+    const [pending1] = await Effect.runPromise(harness.vibeStore.listPendingInterrupts(projectId));
+    expect(pending1).toBeDefined();
+    expect(
+      await Effect.runPromise(
+        harness.vibeStore.claimInterruptAttempt({
+          previous: pending1!,
+          commandId: attempt2,
+          now: "2026-01-01T00:01:00.000Z",
+          nextAttemptAt: "2026-01-01T00:02:00.000Z",
+        }),
+      ),
+    ).toBe(true);
+    await harness.dispatch({
+      type: "thread.turn.interrupt",
+      commandId: attempt2,
+      threadId,
+      createdAt: "2026-01-01T00:01:00.000Z",
+    });
+    await harness.drain();
+
+    expect(await Effect.runPromise(harness.vibeStore.hasPendingInterrupts(projectId))).toBe(true);
+    expect(
+      await Effect.runPromise(harness.vibeStore.listUnconfirmedInterruptThreads(projectId)),
+    ).toEqual([threadId]);
+
+    expect(await Effect.runPromise(harness.vibeStore.clearPendingInterrupts(projectId))).toBe(1);
+    expect(await Effect.runPromise(harness.vibeStore.hasPendingInterrupts(projectId))).toBe(false);
+    expect(
+      await Effect.runPromise(harness.vibeStore.listUnconfirmedInterruptThreads(projectId)),
+    ).toEqual([]);
+
+    // After a server restart (persisted failed_epoch from a previous runtime epoch), a retry with no live session clears automatically.
+    await Effect.runPromise(
+      harness.vibeStore.savePendingInterrupt({
+        projectId,
+        threadId,
+        commandId: postRestart,
+        requestedAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.vibeSql`UPDATE vibe_pending_interrupts SET failed = 1, failed_epoch = 'previous-server-epoch' WHERE command_id = ${postRestart}`,
+    );
+    await harness.dispatch({
+      type: "thread.turn.interrupt",
+      commandId: postRestart,
+      threadId,
+      createdAt: "2026-01-01T00:03:00.000Z",
+    });
+    await harness.drain();
+
+    expect(await Effect.runPromise(harness.vibeStore.hasPendingInterrupts(projectId))).toBe(false);
+    expect(await Effect.runPromise(harness.vibeStore.hasFailedInterrupts(projectId))).toBe(false);
+  });
+
   it.each([
     "stopped",
     "failed",
@@ -15963,16 +17501,14 @@ describe("ProviderCommandReactor", () => {
     );
     expect(harness.respondToUserInput).not.toHaveBeenCalled();
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.user-input.respond",
-        commandId: CommandId.make("cmd-solla-action-approval-respond-duplicate"),
-        threadId: ThreadId.make("thread-1"),
-        requestId,
-        answers: { t3_action_approval: "Approve" },
-        createdAt: now,
-      }),
-    );
+    await harness.dispatch({
+      type: "thread.user-input.respond",
+      commandId: CommandId.make("cmd-solla-action-approval-respond-duplicate"),
+      threadId: ThreadId.make("thread-1"),
+      requestId,
+      answers: { t3_action_approval: "Approve" },
+      createdAt: now,
+    });
     await harness.drain();
     expect(harness.respondToUserInput).not.toHaveBeenCalled();
   });
@@ -16210,6 +17746,238 @@ describe("ProviderCommandReactor", () => {
         ) === true
       );
     });
+  });
+
+  it("auto-resolves open user-question and stale provider question cards on direct human chat replies without sweeping automated prompts", async () => {
+    const harness = await createHarness();
+    const now = "2026-01-01T00:00:00.000Z";
+    const userQuestionId = asApprovalRequestId("user-question:builder-q-1");
+
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-user-question-req-1"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("act-user-question-req-1"),
+        tone: "info",
+        kind: "user-input.requested",
+        summary: "User input requested",
+        payload: {
+          requestId: userQuestionId,
+          questions: [
+            {
+              id: "confirm",
+              header: "Confirm",
+              question: "Proceed with option A?",
+              options: [],
+            },
+          ],
+        },
+        turnId: null,
+        createdAt: now,
+      },
+      createdAt: now,
+    });
+
+    // An automated agent-loop prompt (e.g. a queued Vibe prompt) must NOT resolve the owner question.
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("cmd-automated-prompt-does-not-resolve"),
+      threadId: ThreadId.make("thread-1"),
+      message: {
+        messageId: MessageId.make("vibe:item-1:1"),
+        role: "user",
+        inputOrigin: "agent-loop",
+        text: "Continue working on this item.",
+        attachments: [],
+      },
+      interactionMode: "default",
+      runtimeMode: "full-access",
+      createdAt: now,
+    });
+    await harness.drain();
+    const afterAutomated = (await harness.readModel()).threads.find(
+      (entry) => entry.id === "thread-1",
+    );
+    expect(
+      afterAutomated?.activities.some(
+        (activity) =>
+          activity.kind === "user-input.resolved" &&
+          typeof activity.payload === "object" &&
+          activity.payload !== null &&
+          (activity.payload as Record<string, unknown>).requestId === userQuestionId,
+      ),
+    ).toBe(false);
+
+    // A direct human chat reply resolves the open user-question card and delivers the reply.
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("cmd-human-reply-resolves-user-question"),
+      threadId: ThreadId.make("thread-1"),
+      message: {
+        messageId: MessageId.make("user-msg-answers-question"),
+        role: "user",
+        text: "Yes, go with option A.",
+        attachments: [],
+      },
+      interactionMode: "default",
+      runtimeMode: "full-access",
+      createdAt: now,
+    });
+
+    await waitFor(async () => {
+      const thread = (await harness.readModel()).threads.find((entry) => entry.id === "thread-1");
+      return (
+        thread?.activities.some(
+          (activity) =>
+            activity.kind === "user-input.resolved" &&
+            typeof activity.payload === "object" &&
+            activity.payload !== null &&
+            (activity.payload as Record<string, unknown>).requestId === userQuestionId,
+        ) === true
+      );
+    });
+
+    // A stale native provider question (adapter reports unknown pending request)
+    // is also resolved by a direct human reply / inline steer.
+    const staleProviderRequestId = asApprovalRequestId("antigravity:inst-1:100:1");
+    harness.respondToUserInput.mockImplementationOnce(() =>
+      Effect.fail(
+        new ProviderAdapterRequestError({
+          provider: "antigravity",
+          method: "respondToUserInput",
+          detail: `Unknown pending user-input request: ${staleProviderRequestId}`,
+        }),
+      ),
+    );
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-stale-provider-q-req"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("act-stale-provider-q-req"),
+        tone: "info",
+        kind: "user-input.requested",
+        summary: "User input requested",
+        payload: {
+          requestId: staleProviderRequestId,
+          questions: [
+            {
+              id: "target",
+              header: "Target",
+              question: "Deploy to staging first?",
+              options: [],
+            },
+          ],
+        },
+        turnId: TurnId.make("turn-stale-1"),
+        createdAt: now,
+      },
+      createdAt: now,
+    });
+
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("cmd-human-reply-resolves-stale-provider-q"),
+      threadId: ThreadId.make("thread-1"),
+      message: {
+        messageId: MessageId.make("vibe-steer:item-1:abc123"),
+        role: "user",
+        text: "Yes, deploy to staging first.",
+        attachments: [],
+      },
+      interactionMode: "default",
+      runtimeMode: "full-access",
+      createdAt: now,
+    });
+
+    await waitFor(async () => {
+      const thread = (await harness.readModel()).threads.find((entry) => entry.id === "thread-1");
+      return (
+        thread?.activities.some(
+          (activity) =>
+            activity.kind === "user-input.resolved" &&
+            typeof activity.payload === "object" &&
+            activity.payload !== null &&
+            (activity.payload as Record<string, unknown>).requestId === staleProviderRequestId,
+        ) === true
+      );
+    });
+  });
+
+  it("routes a direct human chat reply into respondToUserInput when a native provider question callback is live", async () => {
+    const harness = await createHarness();
+    const now = "2026-01-01T00:00:00.000Z";
+    const liveRequestId = asApprovalRequestId("antigravity:inst-live:200:1");
+
+    // Start an initial turn so a live provider session exists on thread-1.
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("cmd-live-session-start"),
+      threadId: ThreadId.make("thread-1"),
+      message: {
+        messageId: MessageId.make("msg-initial-live"),
+        role: "user",
+        text: "Start working",
+        attachments: [],
+      },
+      interactionMode: "default",
+      runtimeMode: "full-access",
+      createdAt: now,
+    });
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    const sendsBeforeReply = harness.sendTurn.mock.calls.length;
+
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-live-provider-q-req"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("act-live-provider-q-req"),
+        tone: "info",
+        kind: "user-input.requested",
+        summary: "User input requested",
+        payload: {
+          requestId: liveRequestId,
+          questions: [
+            {
+              id: "approach",
+              header: "Approach",
+              question: "Keep backwards compatibility?",
+              options: [],
+            },
+          ],
+        },
+        turnId: TurnId.make("turn-1"),
+        createdAt: now,
+      },
+      createdAt: now,
+    });
+
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("cmd-human-reply-to-live-provider-q"),
+      threadId: ThreadId.make("thread-1"),
+      message: {
+        messageId: MessageId.make("user-msg-live-answer"),
+        role: "user",
+        text: "Yes, keep backwards compatibility.",
+        attachments: [],
+      },
+      interactionMode: "default",
+      runtimeMode: "full-access",
+      createdAt: now,
+    });
+
+    await waitFor(() => harness.respondToUserInput.mock.calls.length === 1);
+    await harness.drain();
+    expect(harness.respondToUserInput).toHaveBeenCalledWith({
+      threadId: ThreadId.make("thread-1"),
+      requestId: liveRequestId,
+      answers: { approach: "Yes, keep backwards compatibility." },
+    });
+    // Delivered straight to the waiting callback without sending a duplicate turn.
+    expect(harness.sendTurn.mock.calls.length).toBe(sendsBeforeReply);
   });
 
   it("tells the agent the vault id of an entered login, in a fresh turn, without a secret", async () => {
@@ -16663,7 +18431,12 @@ describe("ProviderCommandReactor", () => {
       thread?.activities.find((activity) => activity.kind === "user-input.auto-answered"),
     ).toMatchObject({
       summary: "Answered by Agent mode",
-      payload: { requestId: "user-input-request-no-session", detail: "60 per month" },
+      payload: {
+        requestId: "user-input-request-no-session",
+        detail: "60 per month",
+        // The record carries the question it answered (Vibe notes both on the item).
+        question: "What monthly budget should I assume?",
+      },
     });
     expect(
       thread?.activities.some(
@@ -16748,6 +18521,74 @@ describe("ProviderCommandReactor", () => {
     ).toBe(false);
     expect(harness.respondToUserInput).not.toHaveBeenCalled();
     expect(harness.stopSession).not.toHaveBeenCalled();
+  });
+
+  it("records no automatic answer when the owner's answer landed first", async () => {
+    // The double-answer race between the board (or chat) and Agent mode's
+    // countdown: whichever lands second is ignored and leaves no record.
+    const harness = await createHarness();
+    const now = "2026-01-01T00:00:00.000Z";
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-user-input-requested-race"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("activity-user-input-requested-race"),
+        tone: "info",
+        kind: "user-input.requested",
+        summary: "Agent asked a question",
+        payload: {
+          requestId: "user-input-request-race",
+          questions: [
+            {
+              id: "helper",
+              header: "Helper",
+              question: "Use the existing fixture builder?",
+              options: [{ label: "Yes (Recommended)", description: "Reuse it" }],
+            },
+          ],
+        },
+        turnId: null,
+        createdAt: now,
+      },
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-user-input-resolved-race"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("activity-user-input-resolved-race"),
+        tone: "info",
+        kind: "user-input.resolved",
+        summary: "User input resolved",
+        payload: { requestId: "user-input-request-race", answers: { helper: "No" } },
+        turnId: null,
+        createdAt: now,
+      },
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.user-input.respond",
+      commandId: CommandId.make("server:agent-mode-answer:user-input-request-race"),
+      threadId: ThreadId.make("thread-1"),
+      requestId: asApprovalRequestId("user-input-request-race"),
+      answers: { helper: "Yes (Recommended)" },
+      createdAt: now,
+    });
+    await harness.drain();
+
+    const readModel = await harness.readModel();
+    const thread = readModel.threads.find((entry) => entry.id === ThreadId.make("thread-1"));
+    expect(
+      thread?.activities.some((activity) => activity.kind === "user-input.auto-answered"),
+    ).toBe(false);
+    expect(
+      thread?.messages.some(
+        (message) => message.id === "user-input-response:user-input-request-race",
+      ),
+    ).toBe(false);
+    expect(harness.respondToUserInput).not.toHaveBeenCalled();
   });
 
   effectIt.effect("treats a late duplicate approval response as a quiet no-op", () =>
@@ -17041,6 +18882,156 @@ describe("ProviderCommandReactor", () => {
         expect(toolUpdates).toHaveLength(2);
         expect(toolUpdates[0]?.id).not.toBe(toolUpdates[1]?.id);
         expect(toolUpdates[1]?.summary).toBe("New Solla tool: thread_artifact");
+      }),
+  );
+
+  it("keeps routing subsequent user-input responses when a stream event read fails", async () => {
+    let failOnce = true;
+    const harness = await createHarness({
+      wrapProjectionSnapshotQuery: (query) => ({
+        ...query,
+        getThreadDetailById: (threadId, options) => {
+          if (failOnce && threadId === "thread-1") {
+            failOnce = false;
+            return Effect.fail(
+              new PersistenceDecodeError({
+                operation: "ProjectionSnapshotQuery.getThreadDetailById:listCheckpoints:decodeRows",
+                issue: 'Expected string, got null at [0]["completedAt"]',
+              }),
+            );
+          }
+          return query.getThreadDetailById(threadId, options);
+        },
+      }),
+    });
+    const now = "2026-01-01T00:00:00.000Z";
+
+    // Trigger resolveThread inside the streamDomainEvents consumer.
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make("cmd-session-set-failing-read"),
+      threadId: ThreadId.make("thread-1"),
+      session: {
+        threadId: ThreadId.make("thread-1"),
+        status: "running",
+        providerName: "codex",
+        runtimeMode: "full-access",
+        activeTurnId: TurnId.make("turn-failing-read"),
+        lastError: null,
+        updatedAt: now,
+      },
+      createdAt: now,
+    });
+    await harness.drain();
+    expect(failOnce).toBe(false);
+
+    // Subsequent user-input responses must still be consumed and resolved.
+    await harness.dispatch({
+      type: "thread.user-input.respond",
+      commandId: CommandId.make("cmd-async-question-after-read-failure"),
+      threadId: ThreadId.make("thread-1"),
+      requestId: asApprovalRequestId("async-question:call_after_failure"),
+      answers: { "Continue?": "Yes" },
+      createdAt: "2026-01-01T00:00:01.000Z",
+    });
+
+    const answerMessageId = "user-input-response:async-question:call_after_failure";
+    await waitFor(async () => {
+      const thread = (await harness.readModel()).threads.find((entry) => entry.id === "thread-1");
+      return thread?.messages.some((message) => message.id === answerMessageId) === true;
+    });
+    const thread = (await harness.readModel()).threads.find((entry) => entry.id === "thread-1");
+    expect(
+      thread?.activities.some(
+        (activity) =>
+          activity.kind === "user-input.resolved" &&
+          (activity.payload as { readonly requestId?: string }).requestId ===
+            "async-question:call_after_failure",
+      ),
+    ).toBe(true);
+  });
+
+  effectIt.effect(
+    "cancels autonomous continuation on a queued Vibe item without pausing, and activates it on user Resume",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("vibe-item:queued-builder:worker");
+        const harness = yield* Effect.promise(() => createHarness({ initialThreadId: threadId }));
+        const now = "2026-06-01T12:00:00.000Z";
+
+        yield* harness.vibeSql`
+          INSERT INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+          VALUES('project-1','running',2,'A',4,${now},${now})
+        `;
+        yield* harness.vibeSql`
+          INSERT INTO vibe_items(item_id,project_id,title,description,status,position,worker_thread_id,worktree_path,review_round_limit,created_at,updated_at)
+          VALUES('queued-builder','project-1','Queued work','','queued',1,${threadId},'/tmp/provider-project',4,${now},${now})
+        `;
+
+        // 1. An autonomous agent-continuation obligation on a queued Vibe worker cancels
+        //    cleanly instead of retrying 10x and stamping a paused error state.
+        const continuationId = "obligation:queued-vibe-continuation";
+        yield* harness.threadWorkObligations.insert({
+          obligationId: continuationId,
+          threadId,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          kind: "agent-continuation",
+          sourceTurnId: TurnId.make("turn-prior-1"),
+          state: "pending",
+          attempt: 0,
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+        yield* harness.threadWorkScheduler.wake(ProviderInstanceId.make("codex"));
+        yield* Effect.promise(() =>
+          waitFor(async () => {
+            const row = await harness.obligationByKey({
+              threadId,
+              sourceTurnId: TurnId.make("turn-prior-1"),
+              kind: "agent-continuation",
+            });
+            return row?.state === "cancelled";
+          }),
+        );
+        const cancelledRow = yield* Effect.promise(() =>
+          harness.obligationByKey({
+            threadId,
+            sourceTurnId: TurnId.make("turn-prior-1"),
+            kind: "agent-continuation",
+          }),
+        );
+        expect(cancelledRow?.blockedReason).toBe("Vibe item is queued or inactive");
+        expect(harness.startSession).not.toHaveBeenCalled();
+
+        // 2. Clicking the Resume button (user-initiated RESUME_PROMPT) promotes the queued
+        //    Vibe worker to `working` before ProviderService.startSession verifies ownership.
+        const resumeMsgId = MessageId.make("user-resume-click-1");
+        yield* harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make("automated-chat-turn:user-resume-click-1"),
+          threadId,
+          message: {
+            messageId: resumeMsgId,
+            role: "user",
+            text: RESUME_PROMPT,
+            attachments: [],
+          },
+          runtimeMode: "full-access",
+          interactionMode: "agent",
+          createdAt: "2026-06-01T12:00:05.000Z",
+        });
+        yield* Effect.promise(() => harness.drain());
+        yield* Effect.promise(() => waitFor(() => harness.startSession.mock.calls.length > 0));
+
+        const [promoted] = yield* harness.vibeSql<{ status: string }>`
+          SELECT status FROM vibe_items WHERE item_id='queued-builder'
+        `;
+        expect(promoted?.status).toBe("working");
+        expect(harness.startSession).toHaveBeenCalledTimes(1);
       }),
   );
 });

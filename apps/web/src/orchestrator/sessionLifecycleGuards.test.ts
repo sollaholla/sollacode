@@ -1,84 +1,194 @@
-// @effect-diagnostics nodeBuiltinImport:off
-import * as NodeFS from "node:fs";
-import * as NodePath from "node:path";
+import { describe, expect, it, vi } from "vite-plus/test";
 
-import { describe, expect, it } from "vite-plus/test";
-
-/**
- * Structural guards for the voice session's lifecycle seams.
- *
- * The hook's glue cannot run under the node test environment, and every bug
- * pinned here lived precisely in that glue: bookkeeping committed while the
- * delivery it described was still in flight, and intent flags that outlived
- * the surfaces that owned them. Each check names one line that must not
- * quietly disappear in a refactor; the behaviour behind it is documented at
- * the line itself.
- */
-const read = (name: string) =>
-  NodeFS.readFileSync(NodePath.join(import.meta.dirname, name), "utf8");
+import {
+  cancelReconnectLifecycle,
+  createWorkingLatch,
+  deliverOrQueueAnnouncement,
+  deliverOrQueueWakeLine,
+  resolveAwaitedWorkForTurn,
+  shouldForgetAwaitedWorkOnEvent,
+  shouldReconnectAfterBackoff,
+  shouldStopForDisabledFeature,
+} from "./voiceSessionLifecycle";
 
 describe("voice session lifecycle", () => {
-  const hook = () => read("useOrchestratorSession.ts");
-  const session = () => read("realtimeSession.ts");
-
   it("lets disabling voice cancel a reconnect that is mid-backoff", () => {
-    const source = hook();
-    // The timer must be reachable (a stored handle), gated on the enabled
-    // flag when it fires, and covered by the disable effect via the intent
-    // flag — during the backoff there is no session for that effect to see.
-    expect(source).toContain("reconnectTimerRef.current = setTimeout(");
-    expect(source).toContain("if (!sessionWantedRef.current || !orchestratorEnabledRef.current)");
-    expect(source).toMatch(
-      /!orchestrator\.enabled &&\s*\(sessionRef\.current !== null \|\| sessionWantedRef\.current\)/,
-    );
+    expect(
+      shouldStopForDisabledFeature({
+        enabled: false,
+        hasSession: false,
+        sessionWanted: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldStopForDisabledFeature({
+        enabled: false,
+        hasSession: true,
+        sessionWanted: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldStopForDisabledFeature({
+        enabled: true,
+        hasSession: true,
+        sessionWanted: true,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldReconnectAfterBackoff({
+        sessionWanted: true,
+        orchestratorEnabled: false,
+        hasActiveSession: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldReconnectAfterBackoff({
+        sessionWanted: true,
+        orchestratorEnabled: true,
+        hasActiveSession: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldReconnectAfterBackoff({
+        sessionWanted: true,
+        orchestratorEnabled: true,
+        hasActiveSession: true,
+      }),
+    ).toBe(false);
   });
 
-  it("kills reconnect intent when the hook unmounts", () => {
-    // A timer surviving unmount opens a microphone no UI can stop.
-    const cleanup = hook().split("// Intent dies with the owner")[1] ?? "";
-    expect(cleanup).toContain("sessionWantedRef.current = false");
-    expect(cleanup).toContain("clearTimeout(reconnectTimerRef.current)");
+  it("kills reconnect intent and clears any pending timer on unmount", () => {
+    const clearTimer = vi.fn();
+    const fakeTimer = setTimeout(() => undefined, 60_000);
+    const sessionWantedRef = { current: true };
+    const reconnectTimerRef: { current: ReturnType<typeof setTimeout> | null } = {
+      current: fakeTimer,
+    };
+
+    try {
+      cancelReconnectLifecycle({
+        sessionWantedRef,
+        reconnectTimerRef,
+        clearTimer,
+      });
+    } finally {
+      clearTimeout(fakeTimer);
+    }
+
+    expect(sessionWantedRef.current).toBe(false);
+    expect(reconnectTimerRef.current).toBeNull();
+    expect(clearTimer).toHaveBeenCalledTimes(1);
+    expect(clearTimer).toHaveBeenCalledWith(fakeTimer);
   });
 
   it("clears the working latch when the session goes away", () => {
-    // Stopping mid tool call latched "working" forever: the orb said the
-    // assistant held the floor while nothing was running, and the next
-    // session inherited the lie through the bubble override.
-    expect(hook()).toMatch(/bubbleWorkingRef\.current = false;\s*\n\s*setWorking\(false\)/);
-    expect(session()).toMatch(
-      /if \(lastWorkingReported\) \{\s*\n\s*lastWorkingReported = false;\s*\n\s*callbacks\.onWorkingChange\?\.\(false\);/,
-    );
+    const reported: Array<boolean> = [];
+    const latch = createWorkingLatch((working) => reported.push(working));
+
+    latch.report(false);
+    latch.report(true);
+    latch.report(true);
+    expect(latch.isReported()).toBe(true);
+    expect(reported).toEqual([true]);
+
+    latch.reset();
+    latch.reset();
+    expect(latch.isReported()).toBe(false);
+    expect(reported).toEqual([true, false]);
   });
 
-  it("treats a refused announcement as undelivered, not as done", () => {
-    const source = hook();
-    // announce() reports acceptance; a completion it refuses is queued for
-    // the next session instead of being marked delivered into silence.
-    expect(source).toContain("sessionRef.current === session && session.announce(text)");
-    expect(source).toContain("if (!delivered) pendingWakeLinesRef.current.push(text)");
+  it("treats a refused or stale-session announcement as undelivered and queues it", () => {
+    const refusedSession = { announce: vi.fn(() => false) };
+    const queued: Array<string> = [];
+
+    expect(
+      deliverOrQueueAnnouncement({
+        currentSession: refusedSession,
+        targetSession: refusedSession,
+        text: "Build finished.",
+        pendingWakeLines: queued,
+      }),
+    ).toBe(false);
+    expect(queued).toEqual(["Build finished."]);
+
+    const replacedSession = { announce: vi.fn(() => true) };
+    const otherSession = { announce: vi.fn(() => true) };
+    expect(
+      deliverOrQueueAnnouncement({
+        currentSession: otherSession,
+        targetSession: replacedSession,
+        text: "Stale target.",
+        pendingWakeLines: queued,
+      }),
+    ).toBe(false);
+    expect(replacedSession.announce).not.toHaveBeenCalled();
+    expect(queued).toEqual(["Build finished.", "Stale target."]);
   });
 
   it("keeps the report-back promise across approval and input pauses", () => {
-    // forgetAwaitedWork on approval-needed meant a thread that paused for an
-    // answer could never wake the session when it actually finished.
-    const source = hook();
-    const forgets = source.match(/forgetAwaitedWork\(/g) ?? [];
-    expect(forgets.length).toBe(1);
+    expect(shouldForgetAwaitedWorkOnEvent("approval-needed")).toBe(false);
+    expect(shouldForgetAwaitedWorkOnEvent("input-needed")).toBe(false);
+    expect(shouldForgetAwaitedWorkOnEvent("thread-finished")).toBe(true);
+    expect(shouldForgetAwaitedWorkOnEvent("thread-failed")).toBe(true);
   });
 
-  it("delivers a wake line into a session the user already started", () => {
-    // Queued behind an already-listening session, the line waited for a
-    // transition that never comes and replayed out of context later.
-    expect(hook()).toContain("if (live !== null && live.announce(line)) return;");
+  it("delivers a wake line into a session the user already started without restarting", () => {
+    const liveSession = { announce: vi.fn(() => true) };
+    const startSession = vi.fn();
+    const pendingWakeLines: Array<string> = [];
+
+    expect(
+      deliverOrQueueWakeLine({
+        liveSession,
+        line: "Done deploying.",
+        pendingWakeLines,
+        startSession,
+      }),
+    ).toBe(true);
+    expect(liveSession.announce).toHaveBeenCalledWith("Done deploying.");
+    expect(pendingWakeLines).toEqual([]);
+    expect(startSession).not.toHaveBeenCalled();
+
+    const deadSession = { announce: vi.fn(() => false) };
+    expect(
+      deliverOrQueueWakeLine({
+        liveSession: deadSession,
+        line: "Queued wake.",
+        pendingWakeLines,
+        startSession,
+      }),
+    ).toBe(false);
+    expect(pendingWakeLines).toEqual(["Queued wake."]);
+    expect(startSession).toHaveBeenCalledTimes(1);
   });
 
-  it("does not turn bookkeeping turns into spoken user requests", () => {
-    const source = hook();
-    expect(source).toContain("if (input.awaited !== false)");
-    expect(source).toContain("request: input.requestLabel ?? input.message");
-    // The settings marker is bookkeeping; the plan approval keeps its promise
-    // but under a label a person could have said.
-    expect(source).toContain("awaited: false");
-    expect(read("tools.ts")).toContain('requestLabel: "implement the approved plan"');
+  it("does not turn bookkeeping turns into awaited spoken requests and prefers requestLabel", () => {
+    expect(
+      resolveAwaitedWorkForTurn({
+        awaited: false,
+        environmentId: "env-1",
+        threadId: "thread-1",
+        threadTitle: "Main",
+        message: "[settings marker]",
+        askedAt: 1_000,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveAwaitedWorkForTurn({
+        environmentId: "env-1",
+        threadId: "thread-1",
+        threadTitle: "Main",
+        message: "# Full plan markdown...",
+        requestLabel: "implement the approved plan",
+        askedAt: 2_000,
+      }),
+    ).toEqual({
+      threadKey: "env-1:thread-1",
+      threadTitle: "Main",
+      request: "implement the approved plan",
+      askedAt: 2_000,
+    });
   });
 });

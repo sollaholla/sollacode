@@ -17,7 +17,9 @@ import {
   type EditorId,
   type LaunchEditorInput,
 } from "@t3tools/contracts";
-import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { isUncPath } from "@t3tools/shared/fileView";
+import { HostProcessEnvironment, HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { isCommandAvailable, resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -65,6 +67,71 @@ interface TargetPathAndPosition {
 }
 
 const TARGET_WITH_POSITION_PATTERN = /^(.*?):(\d+)(?::(\d+))?$/;
+const URL_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]+:/u;
+const WINDOWS_ABSOLUTE_PATH_PATTERN = /^[A-Za-z]:[/\\]/u;
+const MACOS_EXECUTABLE_BUNDLE_PATTERN =
+  /\.(?:app|bundle|pkg|mpkg|prefpane|action|workflow|scptd|appex|saver|plugin|qlgenerator|wdgt)$/iu;
+const CONTROL_CHAR_PATTERN = /\p{Cc}/u;
+
+function hasMacosExecutableBundleTarget(filePath: string): boolean {
+  const trimmed = filePath.replaceAll("\\", "/").replace(/\/+$/u, "");
+  return MACOS_EXECUTABLE_BUNDLE_PATTERN.test(trimmed);
+}
+
+/**
+ * Validates that a browser launch target is a well-formed `http:` or `https:`
+ * URL with no leading CLI option prefix or ASCII/Unicode control characters.
+ */
+export function validateBrowserLaunchTarget(rawTarget: string): string | null {
+  const target = rawTarget.trim();
+  if (target.length === 0 || target.startsWith("-") || CONTROL_CHAR_PATTERN.test(target)) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(target);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return null;
+  }
+  return target;
+}
+
+/**
+ * Strips an optional `:line[:col]` suffix and rejects CLI option flags
+ * (leading `-`), URL schemes, control characters, and relative paths before
+ * passing a target path to an editor or file manager subprocess.
+ */
+export function validateEditorLaunchTarget(
+  rawTarget: string,
+  platform: NodeJS.Platform,
+): { readonly target: string; readonly filePath: string } | null {
+  const target = rawTarget.trim();
+  if (
+    target.length === 0 ||
+    target.includes("\0") ||
+    target.includes("\r") ||
+    target.includes("\n")
+  ) {
+    return null;
+  }
+  const parsed = parseTargetPathAndPosition(target);
+  const filePath = Option.isSome(parsed) ? parsed.value.path : target;
+  if (filePath.length === 0 || filePath.startsWith("-") || isUncPath(filePath)) {
+    return null;
+  }
+  if (URL_SCHEME_PATTERN.test(filePath)) {
+    return null;
+  }
+  const isAbsolute =
+    platform === "win32" ? WINDOWS_ABSOLUTE_PATH_PATTERN.test(filePath) : filePath.startsWith("/");
+  if (!isAbsolute) {
+    return null;
+  }
+  return { target, filePath };
+}
 const POWERSHELL_ARGUMENTS_PREFIX = [
   "-NoProfile",
   "-NonInteractive",
@@ -205,7 +272,11 @@ function shouldUseWindowsBrowserFromWsl(
   );
 }
 
-function resolveWindowsBrowserLaunch(target: string, command: string): ProcessLaunch {
+function resolveWindowsBrowserLaunch(
+  target: string,
+  command: string,
+  spawnEnv: NodeJS.ProcessEnv,
+): ProcessLaunch {
   const encodedCommand = encodeUtf16LeBase64(
     `$ProgressPreference = 'SilentlyContinue'; Start ${escapePowerShellStringLiteral(target)}`,
   );
@@ -215,6 +286,8 @@ function resolveWindowsBrowserLaunch(target: string, command: string): ProcessLa
     options: {
       detached: true,
       shell: false,
+      env: spawnEnv,
+      extendEnv: false,
       stdin: "ignore",
       stdout: "ignore",
       stderr: "ignore",
@@ -237,27 +310,36 @@ function buildBrowserLaunch(
   target: string,
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv = {},
+  spawnEnv: NodeJS.ProcessEnv = {},
 ): ProcessLaunch {
   if (platform === "darwin") {
     return {
       command: "open",
       args: [target],
-      options: DETACHED_IGNORE_STDIO_OPTIONS,
+      options: {
+        ...DETACHED_IGNORE_STDIO_OPTIONS,
+        env: spawnEnv,
+        extendEnv: false,
+      },
     };
   }
 
   if (platform === "win32") {
-    return resolveWindowsBrowserLaunch(target, resolvePowerShellPath(env));
+    return resolveWindowsBrowserLaunch(target, resolvePowerShellPath(env), spawnEnv);
   }
 
   if (shouldUseWindowsBrowserFromWsl(platform, env)) {
-    return resolveWindowsBrowserLaunch(target, resolveWslPowerShellPath());
+    return resolveWindowsBrowserLaunch(target, resolveWslPowerShellPath(), spawnEnv);
   }
 
   return {
     command: "xdg-open",
     args: [target],
-    options: DETACHED_IGNORE_STDIO_OPTIONS,
+    options: {
+      ...DETACHED_IGNORE_STDIO_OPTIONS,
+      env: spawnEnv,
+      extendEnv: false,
+    },
   };
 }
 
@@ -287,10 +369,30 @@ const buildAvailableEditors = Effect.fn("externalLauncher.buildAvailableEditors"
 
 const resolveBrowserLaunch = Effect.fn("externalLauncher.resolveBrowserLaunch")(function* (
   target: string,
-) {
+): Effect.fn.Return<ProcessLaunch, ExternalLauncherError> {
   const platform = yield* HostProcessPlatform;
   const env = yield* readBrowserLaunchEnv;
-  return buildBrowserLaunch(target, platform, env);
+  const validatedTarget = validateBrowserLaunchTarget(target);
+  if (validatedTarget === null) {
+    return yield* new ExternalLauncherBrowserSpawnError({
+      target,
+      command:
+        platform === "darwin"
+          ? "open"
+          : platform === "win32"
+            ? resolvePowerShellPath(env)
+            : shouldUseWindowsBrowserFromWsl(platform, env)
+              ? resolveWslPowerShellPath()
+              : "xdg-open",
+      args: [],
+      cause: new Error(
+        `Refused to launch browser for non-http(s) or invalid URL target: ${target}`,
+      ),
+    });
+  }
+  const hostEnv = yield* HostProcessEnvironment;
+  const spawnEnv = scrubServerProcessEnv(hostEnv);
+  return buildBrowserLaunch(validatedTarget, platform, env, spawnEnv);
 });
 
 const resolveAvailableEditors = Effect.fn("externalLauncher.resolveAvailableEditors")(function* () {
@@ -330,6 +432,8 @@ const resolveEditorLaunch = Effect.fn("resolveEditorLaunch")(function* (
   input: LaunchEditorInput,
 ): Effect.fn.Return<EditorLaunch, ExternalLauncherError, FileSystem.FileSystem | Path.Path> {
   const platform = yield* HostProcessPlatform;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const env = yield* readCommandLookupEnv;
   yield* Effect.annotateCurrentSpan({
     "externalLauncher.editor": input.editor,
@@ -341,6 +445,19 @@ const resolveEditorLaunch = Effect.fn("resolveEditorLaunch")(function* (
     return yield* new ExternalLauncherUnknownEditorError({ editor: input.editor });
   }
 
+  const validated = validateEditorLaunchTarget(input.cwd, platform);
+  if (validated === null) {
+    return yield* new ExternalLauncherEditorSpawnError({
+      editor: editorDef.id,
+      target: input.cwd,
+      command: editorDef.commands?.[0] ?? fileManagerCommandForPlatform(platform),
+      args: [],
+      cause: new Error(
+        `Refused to launch editor for invalid or non-absolute target path: ${input.cwd}`,
+      ),
+    });
+  }
+
   if (editorDef.commands) {
     const command = Option.getOrElse(
       yield* resolveAvailableCommand(editorDef.commands, env),
@@ -348,9 +465,9 @@ const resolveEditorLaunch = Effect.fn("resolveEditorLaunch")(function* (
     );
     return {
       editor: editorDef.id,
-      target: input.cwd,
+      target: validated.target,
       command,
-      args: resolveEditorArgs(editorDef, input.cwd),
+      args: resolveEditorArgs(editorDef, validated.target),
     };
   }
 
@@ -358,11 +475,49 @@ const resolveEditorLaunch = Effect.fn("resolveEditorLaunch")(function* (
     return yield* new ExternalLauncherUnsupportedEditorError({ editor: input.editor });
   }
 
+  const command = fileManagerCommandForPlatform(platform);
+  const canonicalPath = yield* fileSystem
+    .realPath(validated.filePath)
+    .pipe(Effect.orElseSucceed(() => null));
+  if (canonicalPath !== null && isUncPath(canonicalPath)) {
+    return yield* new ExternalLauncherEditorSpawnError({
+      editor: editorDef.id,
+      target: input.cwd,
+      command,
+      args: [],
+      cause: new Error(`Network UNC paths are not allowed: ${input.cwd}`),
+    });
+  }
+  const targetStat = yield* fileSystem
+    .stat(canonicalPath ?? validated.filePath)
+    .pipe(Effect.orElseSucceed(() => null));
+  const isMacosBundle =
+    platform === "darwin" &&
+    (canonicalPath === null ||
+      hasMacosExecutableBundleTarget(validated.filePath) ||
+      hasMacosExecutableBundleTarget(canonicalPath));
+  const isPlainDirectory = targetStat?.type === "Directory" && !isMacosBundle;
+  // Never pass files or executable app bundles directly to `open` / `xdg-open`
+  // / `explorer`, which would execute scripts or apps. Reveal them safely in
+  // the file manager instead while still opening plain directories directly.
+  const args =
+    platform === "darwin"
+      ? isPlainDirectory
+        ? ["--", validated.filePath]
+        : ["-R", "--", validated.filePath]
+      : platform === "win32"
+        ? isPlainDirectory
+          ? [validated.filePath]
+          : [`/select,${validated.filePath}`]
+        : isPlainDirectory
+          ? [validated.filePath]
+          : [path.dirname(validated.filePath)];
+
   return {
     editor: editorDef.id,
-    target: input.cwd,
-    command: fileManagerCommandForPlatform(platform),
-    args: [input.cwd],
+    target: validated.filePath,
+    command,
+    args,
   };
 });
 
@@ -412,7 +567,20 @@ const launchEditorProcess = Effect.fn("externalLauncher.launchEditorProcess")(fu
     });
   }
 
-  const spawnCommand = yield* resolveSpawnCommand(launch.command, launch.args, { env });
+  const spawnCommand = yield* resolveSpawnCommand(launch.command, launch.args, { env }).pipe(
+    Effect.mapError(
+      (cause) =>
+        new ExternalLauncherEditorSpawnError({
+          editor: launch.editor,
+          target: launch.target,
+          command: launch.command,
+          args: launch.args,
+          cause,
+        }),
+    ),
+  );
+  const hostEnv = yield* HostProcessEnvironment;
+  const spawnEnv = scrubServerProcessEnv(hostEnv);
   yield* launchAndUnref(
     {
       command: spawnCommand.command,
@@ -420,6 +588,8 @@ const launchEditorProcess = Effect.fn("externalLauncher.launchEditorProcess")(fu
       options: {
         detached: true,
         shell: spawnCommand.shell,
+        env: spawnEnv,
+        extendEnv: false,
         stdin: "ignore",
         stdout: "ignore",
         stderr: "ignore",

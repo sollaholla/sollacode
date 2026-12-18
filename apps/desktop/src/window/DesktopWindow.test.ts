@@ -44,6 +44,16 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { MENU_ACTION_CHANNEL, WINDOW_FULLSCREEN_STATE_CHANNEL } from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
+import {
+  attachAuxiliaryWebContentsGuards,
+  isAllowedMainWindowSubframeNavigation,
+  isSameOriginRendererNavigation,
+} from "./DesktopWindowSecurity.ts";
+import {
+  attachPopupSecurityGuards,
+  isAllowedGuestFrameNavigationUrl,
+  isAllowedPopupNavigationUrl,
+} from "../preview/manager/previewInputAndPopups.ts";
 import type { BrowserAccountTracker } from "../preview/browserAccounts.ts";
 import * as PreviewManager from "../preview/Manager.ts";
 
@@ -124,6 +134,7 @@ function makeFakeBrowserWindow() {
     setAutoHideCursor: window.setAutoHideCursor,
     setPermissionRequestHandler: webContents.session.setPermissionRequestHandler,
     setPermissionCheckHandler: webContents.session.setPermissionCheckHandler,
+    setWindowOpenHandler: webContents.setWindowOpenHandler,
     webContentsListeners,
     windowListeners,
   };
@@ -393,11 +404,11 @@ const makeSplashScenario = (createOutcomes: readonly (Electron.BrowserWindow | n
 /** The preview manager's plain members, none of which a window test reaches. */
 const noBrowserAccounts = {
   setAccountPrompts: () => undefined,
-  subscribeSignInSignals: () => undefined,
+  subscribeSignInSignals: () => () => undefined,
   browserAccounts: {} as BrowserAccountTracker,
   browserProfileKind: () => null,
-  browserProfileCounts: () => ({ profiles: 0, retired: 0, encrypted: 0 }),
-  subscribeAccountEvents: () => undefined,
+  browserProfileCounts: () => Effect.succeed({ profiles: 0, retired: 0, encrypted: 0 }),
+  subscribeAccountEvents: () => () => undefined,
 };
 
 describe("DesktopWindow", () => {
@@ -463,25 +474,43 @@ describe("DesktopWindow", () => {
     );
   });
 
-  it("recognizes only same-origin renderer navigations", () => {
+  it("recognizes only same-origin renderer navigations and blocks opaque-origin custom-scheme bypasses", () => {
     assert.isTrue(
       DesktopWindow.isSameOriginRendererNavigation({
-        applicationUrl: "t3code://app/",
-        navigationUrl: "t3code://app/settings/connections",
+        applicationUrl: "sollacode://app/",
+        navigationUrl: "sollacode://app/settings/connections",
+      }),
+    );
+    assert.isTrue(
+      DesktopWindow.isSameOriginRendererNavigation({
+        applicationUrl: "t3code-dev://app/",
+        navigationUrl: "t3code-dev://app/#/orchestrator-bubble",
       }),
     );
     assert.isFalse(
       DesktopWindow.isSameOriginRendererNavigation({
-        applicationUrl: "t3code://app/",
+        applicationUrl: "sollacode://app/",
         navigationUrl: "https://accounts.microsoft.com/oauth",
       }),
     );
-    assert.isFalse(
-      DesktopWindow.isSameOriginRendererNavigation({
-        applicationUrl: "t3code://app/",
-        navigationUrl: "not a url",
-      }),
-    );
+    // Opaque-origin schemes (`file:`, `data:`, `javascript:`, foreign custom-scheme hosts)
+    // all serialize `.origin` to `"null"` and MUST NOT match `sollacode://app/`.
+    for (const blocked of [
+      "file:///etc/passwd",
+      "data:text/html,<h1>phish</h1>",
+      "javascript:alert(1)",
+      "sollacode://evil/",
+      "t3code-dev://app/",
+      "not a url",
+    ]) {
+      assert.isFalse(
+        DesktopWindow.isSameOriginRendererNavigation({
+          applicationUrl: "sollacode://app/",
+          navigationUrl: blocked,
+        }),
+        blocked,
+      );
+    }
   });
 
   it.effect("does not open a development window until the backend is ready", () =>
@@ -549,10 +578,10 @@ describe("DesktopWindow", () => {
         ) => void;
         assert.isFunction(handler);
 
-        const decide = (permission: string, details: unknown) => {
+        const decide = (permission: string, details: unknown, contents: unknown = null) => {
           let granted: boolean | undefined;
           handler(
-            null,
+            contents,
             permission,
             (value) => {
               granted = value;
@@ -562,33 +591,114 @@ describe("DesktopWindow", () => {
           return granted;
         };
 
-        // Dictation and the voice orchestrator both need audio.
-        assert.isTrue(decide("media", { mediaTypes: ["audio"] }));
+        const appUrl = "t3code-dev://app/chat";
+        const mainFrameWebContents = { getURL: () => appUrl };
+        // Dictation and the voice orchestrator both need audio on top-level app pages.
+        assert.isTrue(
+          decide("media", { isMainFrame: true, mediaTypes: ["audio"], requestingUrl: appUrl }),
+        );
+        // Non-app origins must be denied every permission, including audio & clipboard.
+        assert.isFalse(
+          decide("media", {
+            isMainFrame: true,
+            mediaTypes: ["audio"],
+            requestingUrl: "https://example.com/",
+          }),
+        );
+        assert.isFalse(
+          decide("clipboard-read", { isMainFrame: true, requestingUrl: "https://example.com/" }),
+        );
+        assert.isFalse(
+          decide("clipboard-sanitized-write", {
+            isMainFrame: true,
+            requestingUrl: "https://example.com/",
+          }),
+        );
+        assert.isFalse(
+          decide("fullscreen", { isMainFrame: true, requestingUrl: "https://example.com/" }),
+        );
+        assert.isFalse(
+          decide("pointerLock", { isMainFrame: true, requestingUrl: "https://example.com/" }),
+        );
+        // Opaque srcDoc / subframe / untrusted same-origin file & artifact paths
+        // must fail closed and never inherit the parent WebContents URL.
+        assert.isFalse(
+          decide(
+            "media",
+            { isMainFrame: true, mediaTypes: ["audio"], requestingUrl: "" },
+            mainFrameWebContents,
+          ),
+        );
+        assert.isFalse(
+          decide(
+            "clipboard-read",
+            { isMainFrame: false, requestingUrl: appUrl },
+            mainFrameWebContents,
+          ),
+        );
+        assert.isFalse(
+          decide(
+            "media",
+            { isMainFrame: false, mediaTypes: ["audio"], requestingUrl: appUrl },
+            mainFrameWebContents,
+          ),
+        );
+        assert.isFalse(
+          decide("clipboard-read", {
+            isMainFrame: true,
+            requestingUrl: "t3code-dev://app/api/assets/tok/index.html",
+          }),
+        );
+        assert.isFalse(
+          decide("notifications", {
+            isMainFrame: true,
+            requestingUrl: "t3code-dev://app/__solla/remote-artifact/abc/index.html",
+          }),
+        );
         // The app never captures video; a video request means something
         // unexpected is asking.
-        assert.isFalse(decide("media", { mediaTypes: ["audio", "video"] }));
-        assert.isFalse(decide("media", { mediaTypes: ["video"] }));
+        assert.isFalse(
+          decide("media", {
+            isMainFrame: true,
+            mediaTypes: ["audio", "video"],
+            requestingUrl: appUrl,
+          }),
+        );
+        assert.isFalse(
+          decide("media", { isMainFrame: true, mediaTypes: ["video"], requestingUrl: appUrl }),
+        );
         // Electron would otherwise default to granting these.
-        assert.isFalse(decide("geolocation", {}));
+        assert.isFalse(decide("geolocation", { isMainFrame: true, requestingUrl: appUrl }));
         // Agent alerts and incoming agent calls notify from the app's own
-        // pages; nothing else in the session may.
-        assert.isTrue(decide("notifications", { requestingUrl: "t3code-dev://app/agents/a/b" }));
-        assert.isFalse(decide("notifications", { requestingUrl: "https://example.com/" }));
-        assert.isFalse(decide("notifications", { requestingUrl: "sollacode://other/" }));
-        assert.isFalse(decide("notifications", {}));
+        // top-level pages; nothing else in the session may.
+        assert.isTrue(
+          decide("notifications", {
+            isMainFrame: true,
+            requestingUrl: "t3code-dev://app/agents/a/b",
+          }),
+        );
+        assert.isFalse(
+          decide("notifications", { isMainFrame: true, requestingUrl: "https://example.com/" }),
+        );
+        assert.isFalse(
+          decide("notifications", { isMainFrame: true, requestingUrl: "sollacode://other/" }),
+        );
+        assert.isFalse(decide("notifications", { isMainFrame: true }));
 
         // navigator.clipboard.writeText() is gated on this permission — NOT on
         // "clipboard-write", which is not a valid Electron permission name.
         // Denying it broke every copy button in the app with "Write permission
         // denied".
-        assert.isTrue(decide("clipboard-sanitized-write", {}));
-        assert.isTrue(decide("clipboard-read", {}));
+        assert.isTrue(
+          decide("clipboard-sanitized-write", { isMainFrame: true, requestingUrl: appUrl }),
+        );
+        assert.isTrue(decide("clipboard-read", { isMainFrame: true, requestingUrl: appUrl }));
 
         // The remote-control viewer needs both: element fullscreen for its
         // fullscreen button, pointer lock for the mouse-look mirror. Denied,
         // each request fails silently and the buttons read as dead clicks.
-        assert.isTrue(decide("fullscreen", {}));
-        assert.isTrue(decide("pointerLock", {}));
+        assert.isTrue(decide("fullscreen", { isMainFrame: true, requestingUrl: appUrl }));
+        assert.isTrue(decide("pointerLock", { isMainFrame: true, requestingUrl: appUrl }));
 
         // Async clipboard writes consult the check handler as well, so a
         // request handler that allows it on its own is not enough.
@@ -599,16 +709,71 @@ describe("DesktopWindow", () => {
           details: unknown,
         ) => boolean;
         assert.isFunction(check);
-        assert.isTrue(check(null, "clipboard-sanitized-write", "sollacode://app", {}));
-        assert.isTrue(check(null, "media", "sollacode://app", { mediaType: "audio" }));
-        assert.isFalse(check(null, "media", "sollacode://app", { mediaType: "video" }));
+        assert.isTrue(
+          check(null, "clipboard-sanitized-write", "t3code-dev://app", { isMainFrame: true }),
+        );
+        assert.isTrue(
+          check(null, "media", "t3code-dev://app", { isMainFrame: true, mediaType: "audio" }),
+        );
+        assert.isFalse(
+          check(null, "media", "t3code-dev://app", { isMainFrame: true, mediaType: "video" }),
+        );
         // Chromium runs this check with "unknown" for device enumeration.
         // Answering no there tells the app the microphone is unavailable.
-        assert.isTrue(check(null, "media", "sollacode://app", { mediaType: "unknown" }));
-        assert.isTrue(check(null, "media", "sollacode://app", {}));
-        assert.isFalse(check(null, "geolocation", "sollacode://app", {}));
-        assert.isTrue(check(null, "notifications", "t3code-dev://app", {}));
-        assert.isFalse(check(null, "notifications", "https://example.com", {}));
+        assert.isTrue(
+          check(null, "media", "t3code-dev://app", { isMainFrame: true, mediaType: "unknown" }),
+        );
+        assert.isTrue(check(null, "media", "t3code-dev://app", { isMainFrame: true }));
+        assert.isFalse(check(null, "geolocation", "t3code-dev://app", { isMainFrame: true }));
+        assert.isTrue(check(null, "notifications", "t3code-dev://app", { isMainFrame: true }));
+        assert.isFalse(check(null, "notifications", "https://example.com", { isMainFrame: true }));
+        assert.isFalse(check(null, "clipboard-read", "https://example.com", { isMainFrame: true }));
+        assert.isFalse(
+          check(null, "media", "https://example.com", { isMainFrame: true, mediaType: "audio" }),
+        );
+        // Empty requestingOrigin, subframes, and untrusted proxy paths must be denied.
+        assert.isFalse(check(mainFrameWebContents, "clipboard-read", "", { isMainFrame: true }));
+        assert.isFalse(
+          check(mainFrameWebContents, "clipboard-read", "t3code-dev://app", {
+            isMainFrame: false,
+          }),
+        );
+        assert.isFalse(
+          check(mainFrameWebContents, "clipboard-read", "t3code-dev://app", {
+            isMainFrame: true,
+            requestingUrl: "t3code-dev://app/api/assets/tok/index.html",
+          }),
+        );
+        assert.isFalse(
+          check(mainFrameWebContents, "media", "t3code-dev://app", {
+            isMainFrame: true,
+            mediaType: "audio",
+            requestingUrl: "t3code-dev://app/__solla/remote-artifact/abc/index.html",
+          }),
+        );
+
+        // will-attach-webview must force sandbox=true, nodeIntegration=false, contextIsolation=true
+        const attachListener = fakeWindow.webContentsListeners.get("will-attach-webview");
+        assert.isFunction(attachListener);
+        const prefs: Record<string, unknown> = {
+          sandbox: false,
+          nodeIntegration: true,
+          nodeIntegrationInSubFrames: true,
+          contextIsolation: false,
+          backgroundThrottling: true,
+        };
+        const fakeEvent = { preventDefault: vi.fn() };
+        attachListener?.(fakeEvent, prefs, { partition: "persist:t3code-preview-test" });
+        assert.equal(fakeEvent.preventDefault.mock.calls.length, 0);
+        assert.equal(prefs.sandbox, true);
+        assert.equal(prefs.nodeIntegration, false);
+        assert.equal(prefs.nodeIntegrationInSubFrames, false);
+        assert.equal(prefs.contextIsolation, true);
+        assert.equal(prefs.backgroundThrottling, false);
+
+        const blockedEvent = { preventDefault: vi.fn() };
+        attachListener?.(blockedEvent, {}, { partition: "persist:untrusted" });
+        assert.equal(blockedEvent.preventDefault.mock.calls.length, 1);
       }).pipe(Effect.provide(layer));
     }),
   );
@@ -1166,6 +1331,94 @@ describe("DesktopWindow", () => {
 
         assert.isTrue(prevented);
         assert.deepEqual(openedExternalUrls, ["https://accounts.microsoft.com/oauth"]);
+
+        const willRedirect = fakeWindow.webContentsListeners.get("will-redirect");
+        if (!willRedirect) {
+          return yield* Effect.die("will-redirect listener was not registered");
+        }
+        // Main-frame cross-origin redirect opens external browser and prevents navigation.
+        let redirectPrevented = false;
+        willRedirect(
+          {
+            isMainFrame: true,
+            preventDefault: () => {
+              redirectPrevented = true;
+            },
+          },
+          "https://evil.example/redirect",
+          false,
+          true,
+        );
+        yield* Effect.promise(() => Promise.resolve());
+        assert.isTrue(redirectPrevented);
+        assert.deepEqual(openedExternalUrls, [
+          "https://accounts.microsoft.com/oauth",
+          "https://evil.example/redirect",
+        ]);
+
+        // Subframe cross-origin redirect (e.g. inside a sandboxed artifact iframe)
+        // must be prevented WITHOUT ever invoking `shell.openExternal`.
+        let subframeRedirectPrevented = false;
+        willRedirect(
+          {
+            isMainFrame: false,
+            preventDefault: () => {
+              subframeRedirectPrevented = true;
+            },
+          },
+          "https://subframe-evil.example/bounce",
+          false,
+          false,
+        );
+        yield* Effect.promise(() => Promise.resolve());
+        assert.isTrue(subframeRedirectPrevented);
+        assert.deepEqual(openedExternalUrls, [
+          "https://accounts.microsoft.com/oauth",
+          "https://evil.example/redirect",
+        ]);
+
+        // Subframe `will-frame-navigate` must allow sandboxed artifact/srcdoc
+        // iframes while blocking cross-origin & disallowed schemes WITHOUT
+        // calling `shell.openExternal`.
+        const willFrameNavigate = fakeWindow.webContentsListeners.get("will-frame-navigate");
+        if (!willFrameNavigate) {
+          return yield* Effect.die("will-frame-navigate listener was not registered");
+        }
+        for (const allowedSubframeUrl of [
+          "about:srcdoc",
+          "about:blank",
+          "t3code-dev://app/api/assets/tok/index.html",
+          "blob:null/1234-5678",
+        ]) {
+          const event = {
+            url: allowedSubframeUrl,
+            isMainFrame: false,
+            preventDefault: vi.fn(),
+          };
+          willFrameNavigate(event);
+          assert.equal(event.preventDefault.mock.calls.length, 0, allowedSubframeUrl);
+        }
+        for (const blockedSubframeUrl of [
+          "https://subframe-evil.example/iframe",
+          "file:///etc/passwd",
+          "javascript:alert(1)",
+          "data:text/html,<script>alert(1)</script>",
+          "blob:file:///etc/passwd",
+          "sollacode://evil/",
+        ]) {
+          const event = {
+            url: blockedSubframeUrl,
+            isMainFrame: false,
+            preventDefault: vi.fn(),
+          };
+          willFrameNavigate(event);
+          assert.equal(event.preventDefault.mock.calls.length, 1, blockedSubframeUrl);
+        }
+        yield* Effect.promise(() => Promise.resolve());
+        assert.deepEqual(openedExternalUrls, [
+          "https://accounts.microsoft.com/oauth",
+          "https://evil.example/redirect",
+        ]);
       }).pipe(Effect.provide(layer));
     }),
   );
@@ -1273,4 +1526,323 @@ describe("DesktopWindow", () => {
       }).pipe(Effect.provide(scenario.layer));
     }),
   );
+
+  it("hardens preview webviews and rejects disallowed preloads, partitions, and non-http(s) src URLs", () => {
+    const allowedPreloadPath = "/app/dist-electron/preview-pick-preload.cjs";
+    const isBrowserPartition = (partition: string) =>
+      partition.startsWith("persist:t3code-preview-");
+
+    const run = (
+      webPreferences: Electron.WebPreferences,
+      params: Record<string, string>,
+    ): { allowed: boolean; prevented: boolean; webPreferences: Electron.WebPreferences } => {
+      let prevented = false;
+      const allowed = DesktopWindow.guardPreviewWebviewAttachment({
+        event: {
+          preventDefault: () => {
+            prevented = true;
+          },
+        },
+        webPreferences,
+        params,
+        isBrowserPartition,
+        allowedPreloadPath,
+        platform: "darwin",
+      });
+      return { allowed, prevented, webPreferences };
+    };
+
+    const allowedWithPicker = run(
+      { preload: `file://${allowedPreloadPath}`, nodeIntegration: true, contextIsolation: false },
+      {
+        partition: "persist:t3code-preview-abc",
+        src: "https://example.com/app",
+        preload: `file://${allowedPreloadPath}`,
+      },
+    );
+    assert.equal(allowedWithPicker.allowed, true);
+    assert.equal(allowedWithPicker.prevented, false);
+    assert.equal(allowedWithPicker.webPreferences.sandbox, true);
+    assert.equal(allowedWithPicker.webPreferences.nodeIntegration, false);
+    assert.equal(allowedWithPicker.webPreferences.nodeIntegrationInSubFrames, false);
+    assert.equal(allowedWithPicker.webPreferences.contextIsolation, true);
+    assert.equal(allowedWithPicker.webPreferences.backgroundThrottling, false);
+
+    const allowedBlank = run({}, { partition: "persist:t3code-preview-abc", src: "about:blank" });
+    assert.equal(allowedBlank.allowed, true);
+    assert.equal(allowedBlank.prevented, false);
+
+    const badPreload = run(
+      { preload: "/app/dist-electron/preload.cjs" },
+      { partition: "persist:t3code-preview-abc", src: "http://127.0.0.1:3000" },
+    );
+    assert.equal(badPreload.allowed, false);
+    assert.equal(badPreload.prevented, true);
+    assert.equal(badPreload.webPreferences.preload, undefined);
+
+    const badParamPreload = run(
+      {},
+      {
+        partition: "persist:t3code-preview-abc",
+        src: "http://127.0.0.1:3000",
+        preload: "file:///app/dist-electron/preload.cjs",
+      },
+    );
+    assert.equal(badParamPreload.allowed, false);
+    assert.equal(badParamPreload.prevented, true);
+
+    for (const disallowedSrc of [
+      "file:///etc/passwd",
+      "sollacode://app/index.html",
+      "javascript:alert(1)",
+    ]) {
+      const badSrc = run(
+        { preload: allowedPreloadPath },
+        { partition: "persist:t3code-preview-abc", src: disallowedSrc },
+      );
+      assert.equal(badSrc.allowed, false);
+      assert.equal(badSrc.prevented, true);
+      assert.equal(badSrc.webPreferences.preload, undefined);
+    }
+
+    const badPartition = run(
+      { preload: allowedPreloadPath },
+      { partition: "persist:other", src: "https://example.com" },
+    );
+    assert.equal(badPartition.allowed, false);
+    assert.equal(badPartition.prevented, true);
+  });
+
+  it("denies popups, webviews, and arbitrary navigations on auxiliary Electron windows", () => {
+    const fake = makeFakeBrowserWindow();
+    const blockedUrls: Array<string> = [];
+
+    attachAuxiliaryWebContentsGuards(fake.window.webContents, {
+      onBlockedNavigation: (url) => {
+        blockedUrls.push(url);
+      },
+    });
+
+    const openHandler = fake.setWindowOpenHandler.mock.calls[0]?.[0] as
+      | ((details: { url: string }) => { action: string })
+      | undefined;
+    assert.isDefined(openHandler);
+    assert.deepEqual(openHandler!({ url: "https://evil.example" }), { action: "deny" });
+
+    const webviewEvent = { preventDefault: vi.fn() };
+    fake.webContentsListeners.get("will-attach-webview")?.(
+      webviewEvent,
+      {},
+      { src: "https://evil.example" },
+    );
+    assert.equal(webviewEvent.preventDefault.mock.calls.length, 1);
+
+    const navEvent = { preventDefault: vi.fn() };
+    fake.webContentsListeners.get("will-navigate")?.(navEvent, "https://evil.example/phish");
+    assert.equal(navEvent.preventDefault.mock.calls.length, 1);
+    assert.deepEqual(blockedUrls, ["https://evil.example/phish"]);
+
+    const redirectEvent = { preventDefault: vi.fn() };
+    fake.webContentsListeners.get("will-redirect")?.(
+      redirectEvent,
+      "https://evil.example/redirect",
+    );
+    assert.equal(redirectEvent.preventDefault.mock.calls.length, 1);
+
+    const frameEvent = {
+      url: "file:///etc/passwd",
+      isMainFrame: false,
+      preventDefault: vi.fn(),
+    };
+    fake.webContentsListeners.get("will-frame-navigate")?.(frameEvent);
+    assert.equal(frameEvent.preventDefault.mock.calls.length, 1);
+    assert.deepEqual(blockedUrls, [
+      "https://evil.example/phish",
+      "https://evil.example/redirect",
+      "file:///etc/passwd",
+    ]);
+  });
+
+  it("rejects protocol-relative paths in same-origin navigation and hardens preview child popup windows", () => {
+    assert.equal(
+      isSameOriginRendererNavigation({
+        applicationUrl: "sollacode://app/",
+        navigationUrl: "sollacode://app//evil.example/pwn",
+      }),
+      false,
+    );
+    assert.equal(
+      isSameOriginRendererNavigation({
+        applicationUrl: "sollacode://app/",
+        navigationUrl: "sollacode://app/\\evil.example/pwn",
+      }),
+      false,
+    );
+    for (const untrustedNavUrl of [
+      "sollacode://app/api/assets/tok/index.html",
+      "sollacode://app/api/view/report.html",
+      "sollacode://app/api/relay/env-1/api/assets/tok/index.html",
+      "sollacode://app/api/relay/env-1/api/view/doc.html",
+      "sollacode://app/__solla/remote-asset?url=http%3A%2F%2F192.0.2.10%3A3773%2Fapi%2Fassets%2Fa",
+      "sollacode://app/__solla/remote-artifact/abc/index.html",
+      "sollacode://app/%61pi/assets/tok/index.html",
+      "sollacode://app/__solla/%72emote-artifact/abc/index.html",
+    ]) {
+      assert.equal(
+        isSameOriginRendererNavigation({
+          applicationUrl: "sollacode://app/",
+          navigationUrl: untrustedNavUrl,
+        }),
+        false,
+        `expected untrusted content navigation to be blocked: ${untrustedNavUrl}`,
+      );
+    }
+    assert.equal(
+      isSameOriginRendererNavigation({
+        applicationUrl: "sollacode://app/",
+        navigationUrl: "sollacode://app/settings/general",
+      }),
+      true,
+    );
+
+    assert.equal(isAllowedPopupNavigationUrl("https://accounts.example.com/oauth"), true);
+    assert.equal(isAllowedPopupNavigationUrl("http://127.0.0.1:3000/callback"), true);
+    assert.equal(isAllowedPopupNavigationUrl("about:blank"), true);
+    assert.equal(isAllowedPopupNavigationUrl("ABOUT:BLANK"), true);
+    for (const badUrl of [
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "sollacode://app/settings",
+      "t3code-dev://app/",
+    ]) {
+      assert.equal(isAllowedPopupNavigationUrl(badUrl), false);
+    }
+
+    assert.equal(isAllowedGuestFrameNavigationUrl("https://embed.example/frame"), true);
+    assert.equal(isAllowedGuestFrameNavigationUrl("about:srcdoc"), true);
+    assert.equal(isAllowedGuestFrameNavigationUrl("blob:https://embed.example/123"), true);
+    assert.equal(isAllowedGuestFrameNavigationUrl("blob:null/123"), true);
+    assert.equal(isAllowedGuestFrameNavigationUrl("data:text/html,ok"), true);
+    for (const badSubframeUrl of [
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "sollacode://app/settings",
+      "t3code-dev://app/",
+      "blob:file:///etc/passwd",
+      "blob:sollacode://app/123",
+    ]) {
+      assert.equal(isAllowedGuestFrameNavigationUrl(badSubframeUrl), false, badSubframeUrl);
+    }
+
+    assert.equal(
+      isAllowedMainWindowSubframeNavigation({
+        applicationUrl: "sollacode://app/",
+        navigationUrl: "sollacode://app/__solla/remote-artifact/abc/index.html",
+      }),
+      true,
+    );
+    assert.equal(
+      isAllowedMainWindowSubframeNavigation({
+        applicationUrl: "sollacode://app/",
+        navigationUrl: "sollacode://app//evil.example/pwn",
+      }),
+      false,
+    );
+
+    const fake = makeFakeBrowserWindow();
+    const offMock = vi.fn();
+    const popupWc = {
+      setWindowOpenHandler: fake.setWindowOpenHandler,
+      on: fake.window.webContents.on,
+      off: offMock,
+    } as unknown as Pick<Electron.WebContents, "setWindowOpenHandler" | "on" | "off">;
+    const newTabs: Array<{ url: string; background: boolean }> = [];
+    const detach = attachPopupSecurityGuards(popupWc, {
+      onSafeNewTab: (url, background) => {
+        newTabs.push({ url, background });
+      },
+    });
+
+    const openHandler = fake.setWindowOpenHandler.mock.calls[0]?.[0] as
+      | ((details: { url: string; disposition: string }) => { action: string })
+      | undefined;
+    assert.isDefined(openHandler);
+    assert.deepEqual(
+      openHandler!({ url: "https://nested.example/page", disposition: "foreground-tab" }),
+      { action: "deny" },
+    );
+    assert.deepEqual(openHandler!({ url: "file:///etc/passwd", disposition: "new-window" }), {
+      action: "deny",
+    });
+    assert.deepEqual(newTabs, [{ url: "https://nested.example/page", background: false }]);
+
+    const webviewEvent = { preventDefault: vi.fn() };
+    fake.webContentsListeners.get("will-attach-webview")?.(webviewEvent);
+    assert.equal(webviewEvent.preventDefault.mock.calls.length, 1);
+
+    const blockedNavEvent = { url: "file:///etc/passwd", preventDefault: vi.fn() };
+    fake.webContentsListeners.get("will-navigate")?.(blockedNavEvent, blockedNavEvent.url);
+    assert.equal(blockedNavEvent.preventDefault.mock.calls.length, 1);
+
+    const allowedNavEvent = { url: "https://nested.example/ok", preventDefault: vi.fn() };
+    fake.webContentsListeners.get("will-navigate")?.(allowedNavEvent, allowedNavEvent.url);
+    assert.equal(allowedNavEvent.preventDefault.mock.calls.length, 0);
+
+    const blockedRedirectEvent = { url: "file:///etc/passwd", preventDefault: vi.fn() };
+    fake.webContentsListeners.get("will-redirect")?.(
+      blockedRedirectEvent,
+      blockedRedirectEvent.url,
+    );
+    assert.equal(blockedRedirectEvent.preventDefault.mock.calls.length, 1);
+
+    const allowedRedirectEvent = {
+      url: "https://nested.example/redirected",
+      preventDefault: vi.fn(),
+    };
+    fake.webContentsListeners.get("will-redirect")?.(
+      allowedRedirectEvent,
+      allowedRedirectEvent.url,
+    );
+    assert.equal(allowedRedirectEvent.preventDefault.mock.calls.length, 0);
+
+    const blockedSubframeEvent = {
+      url: "file:///etc/passwd",
+      isMainFrame: false,
+      preventDefault: vi.fn(),
+    };
+    fake.webContentsListeners.get("will-frame-navigate")?.(blockedSubframeEvent);
+    assert.equal(blockedSubframeEvent.preventDefault.mock.calls.length, 1);
+
+    const blockedMainFrameDataEvent = {
+      url: "data:text/html,<script>alert(1)</script>",
+      isMainFrame: true,
+      preventDefault: vi.fn(),
+    };
+    fake.webContentsListeners.get("will-frame-navigate")?.(blockedMainFrameDataEvent);
+    assert.equal(blockedMainFrameDataEvent.preventDefault.mock.calls.length, 1);
+
+    const allowedSubframeEvent = {
+      url: "about:srcdoc",
+      isMainFrame: false,
+      preventDefault: vi.fn(),
+    };
+    fake.webContentsListeners.get("will-frame-navigate")?.(allowedSubframeEvent);
+    assert.equal(allowedSubframeEvent.preventDefault.mock.calls.length, 0);
+
+    detach();
+    assert.equal(offMock.mock.calls.length, 4);
+
+    // Calling detach when the popup WebContents is already destroyed must be a safe no-op.
+    const destroyedOffMock = vi.fn();
+    const destroyedPopupWc = {
+      setWindowOpenHandler: vi.fn(),
+      on: vi.fn(),
+      off: destroyedOffMock,
+      isDestroyed: () => true,
+    } as unknown as Parameters<typeof attachPopupSecurityGuards>[0];
+    const detachDestroyed = attachPopupSecurityGuards(destroyedPopupWc);
+    detachDestroyed();
+    assert.equal(destroyedOffMock.mock.calls.length, 0);
+  });
 });

@@ -6,7 +6,11 @@ import {
   WebPageLifecycleReport,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { installWebPageLifecycle, recordWebPageLifecycleEvent } from "./webPageLifecycle";
+import {
+  installWebPageLifecycle,
+  recordWebPageLifecycleEvent,
+  recordWebPageThreadReady,
+} from "./webPageLifecycle";
 
 const decodeReport = Schema.decodeUnknownSync(Schema.fromJsonString(WebPageLifecycleReport));
 const fetchReport = vi.fn<typeof fetch>();
@@ -115,6 +119,92 @@ describe("iOS web page lifecycle diagnostics", () => {
       "history-back-image",
       "history-popstate",
     ]);
+  });
+
+  it("keeps the last and largest memory sample so a page killed for memory leaves evidence", () => {
+    vi.useFakeTimers();
+    try {
+      dispose = installWebPageLifecycle(window, "0.1.1012");
+      const big = document.createElement("img");
+      Object.defineProperties(big, {
+        complete: { value: true },
+        naturalWidth: { value: 2000 },
+        naturalHeight: { value: 1500 },
+      });
+      document.body.append(big);
+      recordWebPageLifecycleEvent("image-open");
+      big.remove();
+      vi.advanceTimersByTime(15_000);
+      dispose();
+
+      dispose = installWebPageLifecycle(window, "0.1.1012");
+      const report = decodeReport(String(fetchReport.mock.calls.at(-1)?.[1]?.body));
+      expect(report.previous?.events.at(-1)?.kind).toBe("image-open");
+      expect(report.previous?.memory?.peak).toMatchObject({ images: 1, decodedMegapixels: 3 });
+      expect(report.previous?.memory?.last).toMatchObject({ images: 0, decodedMegapixels: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("carries the open chat's size on memory samples and forgets it when another chat opens", () => {
+    dispose = installWebPageLifecycle(window, "0.1.1012");
+    recordWebPageLifecycleEvent("sidebar-open");
+    recordWebPageLifecycleEvent("thread-open");
+    recordWebPageThreadReady({ messages: 3541, activities: 200 });
+    dispose();
+
+    dispose = installWebPageLifecycle(window, "0.1.1012");
+    const report = decodeReport(String(fetchReport.mock.calls.at(-1)?.[1]?.body));
+    expect(report.previous?.events.map((event) => event.kind)).toEqual([
+      "visible",
+      "sidebar-open",
+      "thread-open",
+      "thread-ready",
+    ]);
+    expect(report.previous?.memory?.last).toMatchObject({
+      threadMessages: 3541,
+      threadActivities: 200,
+    });
+
+    recordWebPageLifecycleEvent("thread-open");
+    dispose();
+    dispose = installWebPageLifecycle(window, "0.1.1012");
+    const next = decodeReport(String(fetchReport.mock.calls.at(-1)?.[1]?.body));
+    expect(next.previous?.memory?.last.threadMessages).toBeUndefined();
+  });
+
+  it("keeps a full checkpoint with the largest values under the storage cap", () => {
+    vi.useFakeTimers();
+    try {
+      dispose = installWebPageLifecycle(window, "100000.100000.100000");
+      recordWebPageThreadReady({ messages: 999_999, activities: 999_999 });
+      for (let index = 0; index < WEB_PAGE_LIFECYCLE_MAX_EVENTS; index += 1) {
+        vi.advanceTimersByTime(99_999_999);
+        recordWebPageLifecycleEvent(index % 2 === 0 ? "history-edge-uncancelable" : "thread-ready");
+      }
+      const stored =
+        window.localStorage.getItem("solla:web-page-lifecycle:v1") ??
+        sessionStorage.getItem("solla:web-page-lifecycle:v1");
+      expect(stored).not.toBeNull();
+      expect(stored!.length).toBeLessThanOrEqual(2_048);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores benign Safari ResizeObserver loop errors while recording real script errors", () => {
+    dispose = installWebPageLifecycle(window, "0.1.1012");
+    window.dispatchEvent(
+      new ErrorEvent("error", {
+        message: "ResizeObserver loop completed with undelivered notifications.",
+      }),
+    );
+    dispose();
+
+    dispose = installWebPageLifecycle(window, "0.1.1012");
+    const report = decodeReport(String(fetchReport.mock.calls[1]?.[1]?.body));
+    expect(report.previous?.events.map((event) => event.kind)).toEqual(["visible"]);
   });
 
   it("reports browser and script traversals when the page leaves and returns from cache", () => {

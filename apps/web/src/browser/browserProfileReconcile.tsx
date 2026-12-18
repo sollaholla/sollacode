@@ -1,6 +1,7 @@
 "use client";
 
-import { isAgentsProjectId, type EnvironmentId } from "@t3tools/contracts";
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { type EnvironmentId } from "@t3tools/contracts";
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 

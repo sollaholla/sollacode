@@ -17,7 +17,7 @@ const PROVIDER_UPDATE_PILL_STYLES = {
   loading:
     "bg-primary/15 text-primary group-has-[button.provider-update-main:hover]/provider-update:bg-primary/22",
   success:
-    "bg-success/12 text-success group-has-[button.provider-update-main:hover]/provider-update:bg-success/18",
+    "bg-success/12 text-success-foreground group-has-[button.provider-update-main:hover]/provider-update:bg-success/18",
   warning:
     "bg-warning/12 text-warning group-has-[button.provider-update-main:hover]/provider-update:bg-warning/18",
   error:
@@ -114,6 +114,41 @@ export function SidebarProviderUpdatePill() {
     }
   }, [exitingKey, renderedView, startExit, view]);
 
+  const finishExit = useCallback(
+    (key: string) => {
+      if (exitingKey !== key) {
+        return;
+      }
+      if (dismissAfterExitKey === key) {
+        setDismissedKeys((previous) => new Set(previous).add(key));
+      }
+      setRenderedView(pendingView);
+      setPendingView(null);
+      setExitingKey(null);
+      setDismissAfterExitKey(null);
+    },
+    [dismissAfterExitKey, exitingKey, pendingView],
+  );
+
+  // Fallback completion timer so the exit state machine never deadlocks when
+  // `transitionend` cannot fire (collapsed sidebar, hidden tab, or reduced motion).
+  useEffect(() => {
+    if (exitingKey === null) {
+      return;
+    }
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const timeoutId = window.setTimeout(
+      () => {
+        finishExit(exitingKey);
+      },
+      reducedMotion ? 0 : 220,
+    );
+    return () => window.clearTimeout(timeoutId);
+  }, [exitingKey, finishExit]);
+
   useEffect(() => {
     if (!dismissAfterVisibleMs || !viewKey) {
       return;
@@ -134,7 +169,7 @@ export function SidebarProviderUpdatePill() {
 
   return (
     <div
-      className={`group/provider-update relative flex h-7 w-full items-center overflow-hidden rounded-lg text-xs font-medium transform-gpu transition-all duration-180 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
+      className={`group/provider-update relative flex h-7 w-full items-center overflow-hidden rounded-lg text-xs font-medium transform-gpu transition-[transform,opacity] duration-180 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
         PROVIDER_UPDATE_PILL_STYLES[displayedView.tone]
       } ${
         exitingKey === displayedView.key
@@ -148,13 +183,7 @@ export function SidebarProviderUpdatePill() {
         if (!displayedView || exitingKey !== displayedView.key) {
           return;
         }
-        if (dismissAfterExitKey === displayedView.key) {
-          setDismissedKeys((previous) => new Set(previous).add(displayedView.key));
-        }
-        setRenderedView(pendingView);
-        setPendingView(null);
-        setExitingKey(null);
-        setDismissAfterExitKey(null);
+        finishExit(displayedView.key);
       }}
     >
       {showDismissProgress ? (
@@ -178,17 +207,20 @@ export function SidebarProviderUpdatePill() {
             <button
               type="button"
               aria-label={displayedView.description}
-              className="provider-update-main relative z-[1] flex h-full flex-1 items-center gap-2 px-2 text-left"
+              className="provider-update-main relative z-[1] flex h-full flex-1 items-center gap-2 rounded-l-lg px-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
               onClick={openProviderSettings}
             >
               {displayedView.tone === "loading" ? (
-                <LoaderIcon className="size-3.5 animate-spin" />
+                <LoaderIcon
+                  className="size-3.5 animate-spin motion-reduce:animate-none"
+                  aria-hidden
+                />
               ) : displayedView.tone === "success" ? (
-                <CircleCheckIcon className="size-3.5" />
+                <CircleCheckIcon className="size-3.5" aria-hidden />
               ) : displayedView.tone === "error" ? (
-                <TriangleAlertIcon className="size-3.5" />
+                <TriangleAlertIcon className="size-3.5" aria-hidden />
               ) : (
-                <DownloadIcon className="size-3.5" />
+                <DownloadIcon className="size-3.5" aria-hidden />
               )}
               <span>{displayedView.title}</span>
             </button>
@@ -203,10 +235,10 @@ export function SidebarProviderUpdatePill() {
               <button
                 type="button"
                 aria-label="Dismiss provider update notice"
-                className="relative z-[1] mr-1 inline-flex size-5 items-center justify-center rounded-md opacity-70 transition-opacity hover:opacity-100"
+                className="relative z-[1] mr-1 inline-flex size-6 items-center justify-center rounded-md opacity-70 transition-opacity pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => startExit(displayedView.key, null, displayedView.key)}
               >
-                <XIcon className="size-3.5" />
+                <XIcon className="size-3.5" aria-hidden />
               </button>
             }
           />

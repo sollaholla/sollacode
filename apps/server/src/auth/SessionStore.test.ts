@@ -430,6 +430,73 @@ it.layer(NodeServices.layer)("SessionStore.layer", (it) => {
     }).pipe(Effect.provide(Layer.merge(makeSessionStoreLayer(), TestClock.layer()))),
   );
 
+  it.effect(
+    "rejects renewal for DPoP-bound and browser-cookie tokens and rotates bearer sessions atomically",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+
+        const dpopIssued = yield* sessions.issue({
+          method: "dpop-access-token",
+          subject: "dpop-client",
+          proofKeyThumbprint: "thumbprint-123",
+          ttl: Duration.hours(1),
+        });
+        const dpopError = yield* Effect.flip(sessions.renew(dpopIssued.token));
+        expect(dpopError._tag).toBe("InvalidSessionTokenPayloadError");
+
+        const cookieIssued = yield* sessions.issue({
+          method: "browser-session-cookie",
+          subject: "browser-client",
+          ttl: Duration.days(7),
+        });
+        const cookieError = yield* Effect.flip(sessions.renew(cookieIssued.token));
+        expect(cookieError._tag).toBe("InvalidSessionTokenPayloadError");
+
+        const bearerIssued = yield* sessions.issue({
+          method: "bearer-access-token",
+          subject: "rotating-device",
+          ttl: Duration.days(1),
+        });
+        const [renewed, parallelRetry] = yield* Effect.all(
+          [sessions.renew(bearerIssued.token), sessions.renew(bearerIssued.token)],
+          { concurrency: "unbounded" },
+        );
+        expect(renewed.sessionId).not.toBe(bearerIssued.sessionId);
+        // Immediate retries within the 60s idempotency window return the exact
+        // same replacement without minting duplicate active rows.
+        expect(parallelRetry.sessionId).toBe(renewed.sessionId);
+        expect(parallelRetry.token).toBe(renewed.token);
+
+        const immediateRetry = yield* sessions.renew(bearerIssued.token);
+        expect(immediateRetry.sessionId).toBe(renewed.sessionId);
+        expect(immediateRetry.token).toBe(renewed.token);
+
+        const oldVerifyError = yield* Effect.flip(sessions.verify(bearerIssued.token));
+        expect(oldVerifyError._tag).toBe("SessionTokenRevokedError");
+
+        const active = yield* sessions.listActive();
+        expect(active.map((entry) => entry.sessionId)).not.toContain(bearerIssued.sessionId);
+        expect(active.filter((entry) => entry.sessionId === renewed.sessionId)).toHaveLength(1);
+
+        // Once the 60s idempotency window closes, replaying the superseded token fails.
+        yield* TestClock.adjust(Duration.seconds(61));
+        const replayAfterWindowError = yield* Effect.flip(sessions.renew(bearerIssued.token));
+        expect(replayAfterWindowError._tag).toBe("SessionTokenRevokedError");
+
+        // Revoking the replacement immediately cancels even an in-window retry.
+        const secondIssued = yield* sessions.issue({
+          method: "bearer-access-token",
+          subject: "revoked-replacement-device",
+          ttl: Duration.days(1),
+        });
+        const secondRenewed = yield* sessions.renew(secondIssued.token);
+        yield* sessions.revoke(secondRenewed.sessionId);
+        const revokedReplacementRetry = yield* Effect.flip(sessions.renew(secondIssued.token));
+        expect(revokedReplacementRetry._tag).toBe("SessionTokenRevokedError");
+      }).pipe(Effect.provide(Layer.merge(makeSessionStoreLayer(), TestClock.layer()))),
+  );
+
   it.effect("lists active sessions, tracks connectivity, and revokes other sessions", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionStore.SessionStore;
@@ -606,6 +673,36 @@ it.layer(NodeServices.layer)("SessionStore.layer", (it) => {
       expect(afterReconnect[0]?.lastConnectedAt).not.toBeNull();
       expect(afterReconnect[0]?.lastConnectedAt?.toString()).not.toBe(firstConnectedAt?.toString());
     }).pipe(Effect.provide(Layer.merge(makeSessionStoreLayer(), TestClock.layer()))),
+  );
+
+  it.effect("attenuates websocket ticket scopes monotonically without allowing escalation", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore.SessionStore;
+      const adminSession = yield* sessions.issue({
+        method: "bearer-access-token",
+        subject: "desktop-admin",
+        scopes: ["orchestration:read", "orchestration:operate", "access:read", "access:write"],
+      });
+      const narrowedTicket = yield* sessions.issueWebSocketToken(adminSession.sessionId, {
+        scopes: ["orchestration:read", "orchestration:operate"],
+      });
+      const verifiedNarrowed = yield* sessions.verifyWebSocketToken(narrowedTicket.token);
+      expect(verifiedNarrowed.scopes).toEqual(["orchestration:read", "orchestration:operate"]);
+
+      const standardSession = yield* sessions.issue({
+        method: "bearer-access-token",
+        subject: "phone-standard",
+        scopes: ["orchestration:read"],
+      });
+      const escalationAttemptTicket = yield* sessions.issueWebSocketToken(
+        standardSession.sessionId,
+        {
+          scopes: ["orchestration:read", "access:write"],
+        },
+      );
+      const verifiedStandard = yield* sessions.verifyWebSocketToken(escalationAttemptTicket.token);
+      expect(verifiedStandard.scopes).toEqual(["orchestration:read"]);
+    }).pipe(Effect.provide(makeSessionStoreLayer())),
   );
 });
 

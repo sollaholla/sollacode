@@ -1,8 +1,13 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeTimers from "node:timers";
+
 import type { ProviderUserInputAnswers, UserInputQuestion } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/schema";
 
@@ -246,6 +251,7 @@ export function makeXAiAskUserQuestionCancelledResponse(): XAiAskUserQuestionCan
  */
 export const makeXAiPromptCompletionRuntime = Effect.fn("makeXAiPromptCompletionRuntime")(
   function* (runtime: AcpSessionRuntime.AcpSessionRuntime["Service"]) {
+    const scopeOption = yield* Effect.serviceOption(Scope.Scope);
     const activeSessionIdRef = yield* Ref.make<string | undefined>(undefined);
     const pendingRef = yield* Ref.make<ReadonlyArray<PendingXAiPromptCompletion>>([]);
     const completedPromptIdsRef = yield* Ref.make<ReadonlyArray<string>>([]);
@@ -255,15 +261,35 @@ export const makeXAiPromptCompletionRuntime = Effect.fn("makeXAiPromptCompletion
       return `t3-xai-prompt-${nextPromptFallbackId}`;
     });
 
+    const waitForNextIoTurn = Effect.callback<void>((resume) => {
+      const handle = NodeTimers.setImmediate(() => resume(Effect.void));
+      return Effect.sync(() => {
+        NodeTimers.clearImmediate(handle);
+      });
+    });
+
     yield* runtime.handleExtNotification(
       "x.ai/session/prompt_complete",
       XAiPromptCompleteNotification,
-      (notification) =>
-        resolveXAiPromptCompletionFallback({
-          pendingRef,
-          completedPromptIdsRef,
-          notification,
-        }),
+      (notification) => {
+        // xAI can emit `_x.ai/session/prompt_complete` ahead of trailing
+        // `session/update` notifications within the same stdio chunk. Returning
+        // immediately lets the ACP reader dispatch those remaining lines into
+        // `eventQueue`, and settling on the next I/O turn ensures `drainEvents`
+        // sees them deterministically without polling or yield-count heuristics.
+        const settle = waitForNextIoTurn.pipe(
+          Effect.andThen(
+            resolveXAiPromptCompletionFallback({
+              pendingRef,
+              completedPromptIdsRef,
+              notification,
+            }),
+          ),
+        );
+        return Option.isSome(scopeOption)
+          ? Effect.forkIn(settle, scopeOption.value).pipe(Effect.asVoid)
+          : Effect.forkDetach(settle).pipe(Effect.asVoid);
+      },
     );
 
     return {

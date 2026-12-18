@@ -56,6 +56,7 @@ import {
 } from "./fileCrudUtils";
 import { createFileTreeDragMentionController } from "./fileTreeDragMention";
 import { invalidateProjectFileQueryData, useProjectEntriesQuery } from "./projectFilesQueryState";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 interface FileBrowserPanelProps {
   environmentId: EnvironmentId;
@@ -122,6 +123,7 @@ function RefreshFilesButton(props: { isPending: boolean; onRefresh: () => void }
             type="button"
             variant="ghost"
             size="icon-xs"
+            className="max-md:size-11 pointer-coarse:size-11"
             aria-label="Refresh workspace files"
             onClick={props.onRefresh}
           />
@@ -142,7 +144,10 @@ function FileSearchField(props: {
   value: string;
 }) {
   return (
-    <InputGroup variant="ghost" className="h-7 min-w-0 flex-1 rounded-md">
+    <InputGroup
+      variant="ghost"
+      className="h-11 min-w-0 flex-1 rounded-md sm:h-7 pointer-coarse:h-11"
+    >
       <InputGroupInput
         type="search"
         name={props.name}
@@ -595,8 +600,7 @@ export default function FileBrowserPanel({
   });
 
   const treeModelRef = useRef<ReturnType<typeof useFileTree>["model"] | null>(null);
-  const onOpenFileRef = useRef(onOpenFile);
-  onOpenFileRef.current = onOpenFile;
+  const onOpenFileRef = useLatestRef(onOpenFile);
   const dragMention = useMemo(
     () =>
       createFileTreeDragMentionController({
@@ -612,8 +616,7 @@ export default function FileBrowserPanel({
       }),
     [cwd, isExternalRoot],
   );
-  const dragMentionRef = useRef(dragMention);
-  dragMentionRef.current = dragMention;
+  const dragMentionRef = useLatestRef(dragMention);
   const { model } = useFileTree({
     composition: {
       contextMenu: {
@@ -778,7 +781,10 @@ export default function FileBrowserPanel({
       className="flex min-h-0 flex-1 flex-col bg-background"
       data-file-browser-panel={`${environmentId}:${cwd}`}
     >
-      <div className="surface-subheader gap-1 px-2" data-surface-subheader>
+      <div
+        className="surface-subheader gap-1 max-md:gap-1 pointer-coarse:gap-1 px-2"
+        data-surface-subheader
+      >
         <RefreshFilesButton isPending={entriesQuery.isPending} onRefresh={entriesQuery.refresh} />
         <Tooltip>
           <TooltipTrigger
@@ -787,6 +793,7 @@ export default function FileBrowserPanel({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
+                className="max-md:size-11 pointer-coarse:size-11"
                 aria-label="New file"
                 onClick={() => handleOpenNewFile()}
               />
@@ -803,6 +810,7 @@ export default function FileBrowserPanel({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
+                className="max-md:size-11 pointer-coarse:size-11"
                 aria-label="New folder"
                 onClick={() => handleOpenNewFolder()}
               />

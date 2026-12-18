@@ -33,8 +33,10 @@ import { isWindowsCommandNotFound } from "../processRunner.ts";
 import { collectStreamAsString } from "./providerSnapshot.ts";
 import * as NetService from "@t3tools/shared/Net";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
+import { ownedCommand } from "../vibe/processHost.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
-import { SOLLA_THREAD_ENV } from "./sollaThreadTag.ts";
+import { SOLLA_SCRATCH_DIR_ENV, SOLLA_THREAD_ENV } from "./sollaThreadTag.ts";
 const encodeUnknownJsonStringExit = Schema.encodeUnknownExit(Schema.UnknownFromJsonString);
 const OPENCODE_EMPTY_CONFIG_CONTENT = "{}";
 
@@ -132,6 +134,8 @@ export interface OpenCodeRuntimeShape {
     readonly environment?: NodeJS.ProcessEnv;
     /** The chat the server works for, set as `SOLLA_THREAD_ID` for what it starts. */
     readonly sollaThreadId?: string;
+    /** Managed out-of-worktree scratch root, set as `SOLLA_SCRATCH_DIR`. */
+    readonly sollaScratchDir?: string;
     readonly port?: number;
     readonly hostname?: string;
     readonly timeoutMs?: number;
@@ -146,6 +150,7 @@ export interface OpenCodeRuntimeShape {
     readonly serverUrl?: string | null;
     readonly environment?: NodeJS.ProcessEnv;
     readonly sollaThreadId?: string;
+    readonly sollaScratchDir?: string;
     readonly port?: number;
     readonly hostname?: string;
     readonly timeoutMs?: number;
@@ -418,16 +423,20 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const netService = yield* NetService.NetService;
   const hostPlatform = yield* HostProcessPlatform;
-  const resolveCommand = (command: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) =>
-    resolveSpawnCommand(command, args, env ? { env } : {});
+  const resolveCommand = (command: string, args: ReadonlyArray<string>, env: NodeJS.ProcessEnv) =>
+    resolveSpawnCommand(command, args, { env, extendEnv: false });
 
   const runOpenCodeCommand: OpenCodeRuntimeShape["runOpenCodeCommand"] = (input) =>
     Effect.gen(function* () {
-      const spawnCommand = yield* resolveCommand(input.binaryPath, input.args, input.environment);
+      const env = input.environment
+        ? scrubServerProcessEnv(input.environment)
+        : scrubServerProcessEnv(process.env);
+      const spawnCommand = yield* resolveCommand(input.binaryPath, input.args, env);
       const child = yield* spawner.spawn(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {
           shell: spawnCommand.shell,
-          ...(input.environment ? { env: input.environment } : { extendEnv: true }),
+          env,
+          extendEnv: false,
         }),
       );
       const [stdout, stderr, code] = yield* Effect.all(
@@ -479,26 +488,38 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         ));
       const timeoutMs = input.timeoutMs ?? DEFAULT_OPENCODE_SERVER_TIMEOUT_MS;
       const args = ["serve", `--hostname=${hostname}`, `--port=${port}`];
-      const spawnCommand = yield* resolveCommand(input.binaryPath, args, input.environment);
+      const serverEnv: NodeJS.ProcessEnv = {
+        ...(input.environment
+          ? scrubServerProcessEnv(input.environment)
+          : scrubServerProcessEnv(process.env)),
+        // Respect an OPENCODE_CONFIG_CONTENT provided by the caller or
+        // the inherited process environment, only falling back to the
+        // empty config when neither is set. Setting it unconditionally
+        // previously clobbered the user's opencode config, hiding their
+        // providers/models.
+        OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(input.environment),
+        ...(input.sollaThreadId ? { [SOLLA_THREAD_ENV]: input.sollaThreadId } : {}),
+        ...(input.sollaScratchDir ? { [SOLLA_SCRATCH_DIR_ENV]: input.sollaScratchDir } : {}),
+      };
+      const resolvedLaunch = yield* resolveCommand(input.binaryPath, args, serverEnv).pipe(
+        Effect.mapError(
+          (cause) =>
+            new OpenCodeRuntimeError({
+              operation: "startOpenCodeServerProcess",
+              detail: `Failed to resolve OpenCode server command: ${openCodeRuntimeErrorDetail(cause)}`,
+              cause,
+            }),
+        ),
+      );
 
+      const spawnCommand = ownedCommand(resolvedLaunch, serverEnv);
       const child = yield* spawner
         .spawn(
           ChildProcess.make(spawnCommand.command, spawnCommand.args, {
             detached: hostPlatform !== "win32",
             shell: spawnCommand.shell,
-            env: {
-              ...input.environment,
-              // Respect an OPENCODE_CONFIG_CONTENT provided by the caller or
-              // the inherited process environment, only falling back to the
-              // empty config when neither is set. Setting it unconditionally
-              // previously clobbered the user's opencode config, hiding their
-              // providers/models. The value is set explicitly (rather than
-              // relying on inheritance) because `extendEnv` is false whenever
-              // `input.environment` is provided.
-              OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(input.environment),
-              ...(input.sollaThreadId ? { [SOLLA_THREAD_ENV]: input.sollaThreadId } : {}),
-            },
-            extendEnv: input.environment === undefined,
+            env: serverEnv,
+            extendEnv: false,
           }),
         )
         .pipe(
@@ -638,6 +659,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
       binaryPath: input.binaryPath,
       ...(input.environment !== undefined ? { environment: input.environment } : {}),
       ...(input.sollaThreadId !== undefined ? { sollaThreadId: input.sollaThreadId } : {}),
+      ...(input.sollaScratchDir !== undefined ? { sollaScratchDir: input.sollaScratchDir } : {}),
       ...(input.port !== undefined ? { port: input.port } : {}),
       ...(input.hostname !== undefined ? { hostname: input.hostname } : {}),
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),

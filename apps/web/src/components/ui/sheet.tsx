@@ -3,7 +3,10 @@
 import { Dialog as SheetPrimitive } from "@base-ui/react/dialog";
 import { XIcon } from "lucide-react";
 import { cn } from "~/lib/utils";
+import { DIALOG_FOOTER_ACTIONS_CLASS } from "./dialog-styles";
 import { Button } from "~/components/ui/button";
+import { useModalInertBackground } from "./modalInert";
+import { useVisualViewportOverlayStyle } from "./useVisualViewportInsetStyle";
 import { ScrollArea } from "~/components/ui/scroll-area";
 
 const Sheet = SheetPrimitive.Root;
@@ -22,7 +25,7 @@ function SheetBackdrop({ className, ...props }: SheetPrimitive.Backdrop.Props) {
   return (
     <SheetPrimitive.Backdrop
       className={cn(
-        "fixed inset-0 z-50 bg-background/60 backdrop-blur-xs transition-opacity duration-200 motion-reduce:transition-none data-ending-style:opacity-0 data-starting-style:opacity-0",
+        "fixed inset-0 z-50 bg-background/60 backdrop-blur-xs transition-opacity duration-200 motion-reduce:transition-none data-closed:pointer-events-none data-ending-style:pointer-events-none data-ending-style:opacity-0 data-starting-style:opacity-0",
         className,
       )}
       data-slot="sheet-backdrop"
@@ -35,23 +38,28 @@ function SheetViewport({
   className,
   side,
   variant = "default",
+  style,
   ...props
 }: SheetPrimitive.Viewport.Props & {
   side?: "right" | "left" | "top" | "bottom";
   variant?: "default" | "inset";
 }) {
+  const { style: viewportStyle, keyboardOpen } = useVisualViewportOverlayStyle();
   return (
     <SheetPrimitive.Viewport
       className={cn(
-        "fixed inset-0 z-50 grid",
-        side === "bottom" && "grid grid-rows-[1fr_auto] pt-12",
+        "fixed inset-0 z-50 grid data-closed:pointer-events-none data-ending-style:pointer-events-none",
+        side === "bottom" &&
+          (keyboardOpen ? "grid grid-rows-[1fr_auto] pt-2" : "grid grid-rows-[1fr_auto] pt-12"),
         side === "top" && "grid grid-rows-[auto_1fr] pb-12",
         side === "left" && "flex justify-start",
         side === "right" && "flex justify-end",
         variant === "inset" && "sm:p-4",
         className,
       )}
+      data-keyboard-open={keyboardOpen ? "true" : undefined}
       data-slot="sheet-viewport"
+      style={viewportStyle ? { ...viewportStyle, ...style } : style}
       {...props}
     />
   );
@@ -73,11 +81,13 @@ function SheetPopup({
   side?: "right" | "left" | "top" | "bottom";
   variant?: "default" | "inset";
 }) {
+  useModalInertBackground();
   return (
     <SheetPortal keepMounted={keepMounted}>
       <SheetBackdrop className={backdropClassName} />
       <SheetViewport side={side} variant={variant}>
         <SheetPrimitive.Popup
+          aria-modal="true"
           className={cn(
             "relative flex max-h-full min-h-0 w-full min-w-0 flex-col bg-popover not-dark:bg-clip-padding text-popover-foreground shadow-lg/5 transition-[opacity,translate] duration-250 ease-out motion-reduce:transition-none before:pointer-events-none before:absolute before:inset-0 before:shadow-[0_1px_--theme(--color-black/4%)] data-ending-style:opacity-0 data-starting-style:opacity-0 max-sm:before:hidden dark:before:shadow-[0_-1px_--theme(--color-white/6%)]",
             side === "bottom" &&
@@ -92,6 +102,7 @@ function SheetPopup({
               "before:hidden sm:rounded-2xl sm:border sm:before:rounded-[calc(var(--radius-2xl)-1px)] sm:**:data-[slot=sheet-footer]:rounded-b-[calc(var(--radius-2xl)-1px)]",
             className,
           )}
+          data-has-close={showCloseButton || undefined}
           data-slot="sheet-popup"
           {...props}
         >
@@ -115,6 +126,7 @@ function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       className={cn(
+        "in-[[data-slot=sheet-popup][data-has-close]]:[&>:first-child]:me-6",
         "flex flex-col gap-2 p-6 in-[[data-slot=sheet-popup]:has([data-slot=sheet-panel])]:pb-3 max-sm:pb-4",
         className,
       )}
@@ -134,7 +146,8 @@ function SheetFooter({
   return (
     <div
       className={cn(
-        "flex flex-col-reverse gap-2 px-6 sm:flex-row sm:justify-end",
+        "flex flex-col-reverse gap-2 px-6 sm:flex-row sm:flex-wrap sm:justify-end",
+        DIALOG_FOOTER_ACTIONS_CLASS,
         variant === "default" && "border-t bg-muted/72 py-4",
         variant === "bare" &&
           "in-[[data-slot=sheet-popup]:has([data-slot=sheet-panel])]:pt-3 pt-4 pb-6",
@@ -149,7 +162,10 @@ function SheetFooter({
 function SheetTitle({ className, ...props }: SheetPrimitive.Title.Props) {
   return (
     <SheetPrimitive.Title
-      className={cn("font-heading font-semibold text-xl leading-none", className)}
+      className={cn(
+        "min-w-0 wrap-anywhere font-heading font-semibold text-xl leading-none",
+        className,
+      )}
       data-slot="sheet-title"
       {...props}
     />
@@ -159,7 +175,7 @@ function SheetTitle({ className, ...props }: SheetPrimitive.Title.Props) {
 function SheetDescription({ className, ...props }: SheetPrimitive.Description.Props) {
   return (
     <SheetPrimitive.Description
-      className={cn("text-muted-foreground text-sm", className)}
+      className={cn("wrap-anywhere text-muted-foreground text-sm", className)}
       data-slot="sheet-description"
       {...props}
     />

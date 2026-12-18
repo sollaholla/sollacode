@@ -80,7 +80,7 @@ const SHOWCASE_ENABLED = process.env.EXPO_PUBLIC_SHOWCASE === "1";
 const ReviewNotice = memo(function ReviewNotice(props: { readonly notice: string }) {
   return (
     <View className="border-b border-amber-200 bg-amber-50 px-4 py-3 dark:border-amber-900/60 dark:bg-amber-950/40">
-      <Text className="text-xs font-t3-bold uppercase text-amber-700 dark:text-amber-300">
+      <Text className="text-xs font-t3-bold uppercase text-amber-800 dark:text-amber-300">
         Partial diff
       </Text>
       <Text className="text-xs leading-normal text-amber-800 dark:text-amber-200">
@@ -127,6 +127,8 @@ function ReviewSelectionActionBar(props: {
     >
       {props.onOpenComment ? (
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Add review comment"
           className="h-12 flex-1 flex-row items-center justify-center gap-2 rounded-full bg-blue-600 px-5"
           onPress={props.onOpenComment}
         >
@@ -139,6 +141,8 @@ function ReviewSelectionActionBar(props: {
       )}
 
       <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Clear line selection"
         className="h-12 w-12 items-center justify-center rounded-full bg-blue-600"
         onPress={props.onClear}
       >
@@ -188,8 +192,12 @@ const ReviewFileNavigatorRow = memo(function ReviewFileNavigatorRow(props: {
         {file.path}
       </Text>
       <View className="mt-1 flex-row gap-2">
-        <Text className="text-2xs font-t3-bold text-emerald-600">+{file.additions}</Text>
-        <Text className="text-2xs font-t3-bold text-rose-600">-{file.deletions}</Text>
+        <Text className="text-2xs font-t3-bold text-emerald-800 dark:text-emerald-400">
+          +{file.additions}
+        </Text>
+        <Text className="text-2xs font-t3-bold text-rose-700 dark:text-rose-400">
+          -{file.deletions}
+        </Text>
       </View>
     </Pressable>
   );
@@ -551,6 +559,13 @@ export function ReviewSheet(props: ReviewSheetProps) {
       });
     }
 
+    if (gitMenuAvailable) {
+      actions.push({
+        id: "git",
+        title: "Git actions",
+      });
+    }
+
     // The Android native diff surface has no pull-to-refresh, so refresh
     // stays a menu action there (iOS refreshes via pull-to-refresh instead).
     actions.push({
@@ -561,17 +576,22 @@ export function ReviewSheet(props: ReviewSheetProps) {
       },
     });
     return actions;
-  }, [sectionMenu, selectedSection]);
+  }, [gitMenuAvailable, sectionMenu, selectedSection]);
   const handleAndroidSectionMenuAction = useCallback(
     (event: { nativeEvent: { event: string } }) => {
       const id = event.nativeEvent.event;
       if (id === "refresh") {
         void refreshSelectedSection();
+      } else if (id === "git") {
+        navigation.navigate("GitOverview", {
+          environmentId: String(environmentId),
+          threadId: String(threadId),
+        });
       } else if (id.startsWith("section:")) {
         selectSection(id.slice("section:".length));
       }
     },
-    [refreshSelectedSection, selectSection],
+    [environmentId, navigation, refreshSelectedSection, selectSection, threadId],
   );
   const handleRetryEnvironment = useCallback(() => {
     void retryEnvironment(environmentId);
@@ -587,9 +607,11 @@ export function ReviewSheet(props: ReviewSheetProps) {
     });
   }, [environmentId, navigation, threadId]);
   const androidHeaderSubtitle = [
-    selectedSection?.title,
     headerDiffSummary.additions,
     headerDiffSummary.deletions,
+    pendingReviewCommentCount > 0
+      ? `${pendingReviewCommentCount} comment${pendingReviewCommentCount === 1 ? "" : "s"}`
+      : null,
   ]
     .filter((part): part is string => Boolean(part))
     .join(" · ");
@@ -655,7 +677,7 @@ export function ReviewSheet(props: ReviewSheetProps) {
 
       {isAndroid ? (
         <AndroidScreenHeader
-          title="Review changes"
+          title={headerTitleText}
           subtitle={androidHeaderSubtitle || "Select a diff"}
           onBack={handleReturnToThread}
           trailing={
@@ -702,6 +724,7 @@ export function ReviewSheet(props: ReviewSheetProps) {
               currentBranch={selectedThread.branch ?? null}
               gitStatus={gitStatusQuery.data}
               gitOperationLabel={gitState.gitOperationLabel}
+              hideReviewAction
               onPull={gitActions.onPullSelectedThreadBranch}
               onRunAction={gitActions.onRunSelectedThreadGitAction}
             />

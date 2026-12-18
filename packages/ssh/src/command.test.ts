@@ -12,12 +12,15 @@ import { ChildProcessSpawner } from "effect/unstable/process";
 
 import {
   baseSshArgs,
+  buildSshHostSpec,
+  collectProcessOutput,
   getLastNonEmptyOutputLine,
   parseSshResolveOutput,
   resolveRemoteT3CliPackageSpec,
+  resolveSshTarget,
   runSshCommand,
 } from "./command.ts";
-import { SshCommandError } from "./errors.ts";
+import { SshCommandError, SshInvalidTargetError } from "./errors.ts";
 
 const encoder = new TextEncoder();
 
@@ -234,4 +237,137 @@ describe("ssh command", () => {
       }
     }).pipe(Effect.provide(processLayer));
   });
+
+  it.effect(
+    "rejects leading-dash targets to prevent SSH option injection and inserts '--' before hostSpec",
+    () => {
+      const spawned: Array<{
+        readonly args: ReadonlyArray<string>;
+        readonly env?: Record<string, string | undefined> | undefined;
+      }> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (command._tag === "StandardCommand") {
+          spawned.push({ args: command.args, env: command.options.env });
+        }
+        return Effect.succeed({
+          ...makeFailedProcess({ stdout: "ok\n" }),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+        });
+      });
+      const processLayer = Layer.mergeAll(
+        NodeServices.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+
+      return Effect.gen(function* () {
+        assert.throws(
+          () =>
+            buildSshHostSpec({
+              alias: "-oProxyCommand=id",
+              hostname: "-oProxyCommand=id",
+              username: null,
+              port: null,
+            }),
+          /must not start with '-'/u,
+        );
+        assert.throws(
+          () =>
+            buildSshHostSpec({
+              alias: "devbox",
+              hostname: "devbox.example.com",
+              username: "-oLocalCommand=id",
+              port: null,
+            }),
+          /must not start with '-'/u,
+        );
+
+        const injectedResolve = yield* Effect.result(resolveSshTarget("-oProxyCommand=id"));
+        assert.isTrue(Result.isFailure(injectedResolve));
+        if (Result.isFailure(injectedResolve)) {
+          assert.instanceOf(injectedResolve.failure, SshInvalidTargetError);
+        }
+        assert.equal(spawned.length, 0);
+
+        const previousAuthToken = process.env.T3CODE_AUTH_TOKEN;
+        process.env.T3CODE_AUTH_TOKEN = "sentinel-auth-secret";
+        try {
+          yield* runSshCommand(
+            {
+              alias: "devbox",
+              hostname: "devbox.example.com",
+              username: "me",
+              port: 2222,
+            },
+            { remoteCommandArgs: ["echo", "ok"] },
+          );
+        } finally {
+          if (previousAuthToken === undefined) {
+            delete process.env.T3CODE_AUTH_TOKEN;
+          } else {
+            process.env.T3CODE_AUTH_TOKEN = previousAuthToken;
+          }
+        }
+
+        assert.equal(spawned.length, 1);
+        const args = spawned[0]!.args;
+        const hostIdx = args.indexOf("me@devbox");
+        assert.isAbove(hostIdx, 0);
+        assert.equal(args[hostIdx - 1], "--");
+        assert.equal(spawned[0]!.env?.T3CODE_AUTH_TOKEN, undefined);
+      }).pipe(Effect.provide(processLayer));
+    },
+  );
+
+  it.effect("redacts credentials and bounds length in stderr on non-zero command failures", () => {
+    const oversizedStderr =
+      '{"pairingToken":"secret-stderr-token"} Authorization: Bearer secret-bearer https://host.example/pair?token=secret-query ' +
+      "x".repeat(5_000);
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.succeed(makeFailedProcess({ stdout: "", stderr: oversizedStderr })),
+    );
+    const processLayer = Layer.mergeAll(
+      NodeServices.layer,
+      Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+
+    return Effect.gen(function* () {
+      const result = yield* Effect.result(
+        runSshCommand(
+          {
+            alias: "devbox",
+            hostname: "devbox.example.com",
+            username: "me",
+            port: 2222,
+          },
+          { remoteCommandArgs: ["sh", "-s"] },
+        ),
+      );
+
+      assert.isTrue(Result.isFailure(result));
+      if (Result.isFailure(result)) {
+        assert.instanceOf(result.failure, SshCommandError);
+        assert.notInclude(result.failure.stderr, "secret-stderr-token");
+        assert.notInclude(result.failure.stderr, "secret-bearer");
+        assert.notInclude(result.failure.stderr, "secret-query");
+        assert.notInclude(result.failure.message, "secret-stderr-token");
+        assert.include(result.failure.stderr, '"pairingToken":"[redacted]"');
+        assert.include(result.failure.stderr, "Bearer [redacted]");
+        assert.include(result.failure.stderr, "?token=[redacted]");
+        assert.include(result.failure.stderr, "\n[truncated]");
+        assert.isAtMost(result.failure.stderr.length, 4_020);
+      }
+    }).pipe(Effect.provide(processLayer));
+  });
+
+  it.effect("bounds collected process output to the configured character cap", () =>
+    Effect.gen(function* () {
+      const stream = Stream.make(
+        encoder.encode("aaaa"),
+        encoder.encode("bbbb"),
+        encoder.encode("cccc"),
+      );
+      const collected = yield* collectProcessOutput(stream, 6);
+      assert.equal(collected, "aaaabb");
+    }),
+  );
 });

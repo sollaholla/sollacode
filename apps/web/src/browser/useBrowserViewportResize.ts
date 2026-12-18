@@ -1,5 +1,7 @@
 "use client";
 
+import { useLatestRef } from "~/hooks/useLatestRef";
+
 import type { PreviewViewportSetting, PreviewViewportSize } from "@t3tools/contracts";
 import {
   useCallback,
@@ -43,8 +45,7 @@ export function useBrowserViewportResize(options: {
   const keyboardViewportRef = useRef<ViewportDrag | null>(null);
   const [dragViewport, setDragViewport] = useState<ViewportDrag | null>(null);
   const sourceViewportKey = browserViewportSettingKey(viewport);
-  const sourceViewportKeyRef = useRef(sourceViewportKey);
-  sourceViewportKeyRef.current = sourceViewportKey;
+  const sourceViewportKeyRef = useLatestRef(sourceViewportKey);
   const activeDrag = dragViewport?.sourceKey === sourceViewportKey ? dragViewport : null;
   const effectiveViewport = activeDrag
     ? ({

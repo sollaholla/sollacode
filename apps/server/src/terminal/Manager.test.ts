@@ -1711,13 +1711,18 @@ it.layer(
 
   it.effect("does not persist resume metadata for a non-agent subprocess", () =>
     Effect.gen(function* () {
+      let pollCount = 0;
       let inspect: {
         readonly hasRunningSubprocess: boolean;
         readonly childCommand: string | null;
         readonly processIds: ReadonlyArray<number>;
       } = { hasRunningSubprocess: true, childCommand: "vim", processIds: [100] };
       const { manager, logsDir, getEvents } = yield* createManager(5, {
-        subprocessInspector: () => Effect.succeed(inspect),
+        subprocessInspector: () =>
+          Effect.sync(() => {
+            pollCount += 1;
+            return inspect;
+          }),
         subprocessPollIntervalMs: 20,
       });
       const path = yield* Path.Path;
@@ -1732,7 +1737,11 @@ it.layer(
         ),
         "1200 millis",
       );
-      yield* Effect.sleep("80 millis");
+      const pollsAtActivity = pollCount;
+      yield* waitFor(
+        Effect.sync(() => pollCount >= pollsAtActivity + 2),
+        "1200 millis",
+      );
       expect(yield* pathExists(resumePath)).toBe(false);
     }),
   );
@@ -1976,7 +1985,13 @@ it.layer(
       expect(process).toBeDefined();
       if (!process) return;
       assert.equal(opened.history, "");
-      yield* Effect.sleep("700 millis");
+      yield* waitFor(
+        Effect.map(
+          readFileString(resumePath),
+          (raw) => parseAgentCliResumeState(raw)?.resumeOnRestore === false,
+        ),
+        "1200 millis",
+      );
       expect(process.writes).toEqual([]);
       expect(parseAgentCliResumeState(yield* readFileString(resumePath))?.resumeOnRestore).toBe(
         false,
@@ -1987,27 +2002,36 @@ it.layer(
   it.effect("does not invoke subprocess polling until a terminal session is running", () =>
     Effect.gen(function* () {
       let checks = 0;
-      const { manager } = yield* createManager(5, {
+      const firstCheck = yield* Deferred.make<void>();
+      const { manager, ptyAdapter } = yield* createManager(5, {
         subprocessInspector: () => {
           checks += 1;
-          return Effect.succeed({
-            hasRunningSubprocess: false,
-            childCommand: null,
-            processIds: [],
-          });
+          return Deferred.succeed(firstCheck, undefined).pipe(
+            Effect.as({
+              hasRunningSubprocess: false,
+              childCommand: null,
+              processIds: [],
+            }),
+          );
         },
         subprocessPollIntervalMs: 20,
       });
 
-      yield* Effect.sleep("80 millis");
+      for (let tick = 0; tick < 4; tick += 1) {
+        yield* TestClock.adjust("20 millis");
+      }
       assert.equal(checks, 0);
 
       yield* manager.open(openInput());
-      yield* waitFor(
-        Effect.sync(() => checks > 0),
-        "1200 millis",
-      );
-    }),
+      for (let tick = 0; tick < 5; tick += 1) {
+        yield* TestClock.adjust("20 millis");
+        if (checks > 0) break;
+      }
+      yield* Deferred.await(firstCheck);
+      assert.isTrue(checks > 0);
+      // Exit the fake PTY cleanly so scope teardown needs no kill-grace sleep under TestClock.
+      ptyAdapter.processes[0]?.emitExit({ exitCode: 0, signal: 0 });
+    }).pipe(Effect.provide(TestClock.layer())),
   );
 
   it.effect("caps persisted history to configured line limit", () =>
@@ -2330,7 +2354,12 @@ it.layer(
         ),
       );
       first.emitExit({ exitCode: 0, signal: 0 });
-      yield* Effect.sleep(Duration.millis(5));
+      yield* waitFor(
+        Effect.map(
+          getEvents,
+          (events) => events.filter((event) => event.type === "exited").length === 1,
+        ),
+      );
       second.emitExit({ exitCode: 0, signal: 0 });
 
       yield* waitFor(

@@ -70,8 +70,8 @@ function ThreadContentMatch(props: {
 }) {
   const isUser = props.match.source === "user";
   return (
-    <span className="truncate text-xs text-muted-foreground/85">
-      <span className={isUser ? "text-blue-400" : "text-emerald-400"}>
+    <span className="truncate text-xs text-muted-foreground">
+      <span className={isUser ? "text-info-foreground" : "text-success-foreground"}>
         {isUser ? "You:" : "Agent:"}
       </span>{" "}
       <HighlightedSearchText text={props.match.snippet} query={props.match.query} />
@@ -142,9 +142,7 @@ function DisabledCommandPaletteResultRow(props: {
             <ThreadContentMatch match={props.item.threadContentMatch} />
           ) : null}
           {props.item.description ? (
-            <span className="truncate text-muted-foreground/70 text-xs">
-              {props.item.description}
-            </span>
+            <span className="truncate text-muted-foreground text-xs">{props.item.description}</span>
           ) : null}
         </span>
       ) : (
@@ -193,9 +191,7 @@ function CommandPaletteResultRow(props: {
             <ThreadContentMatch match={props.item.threadContentMatch} />
           ) : null}
           {props.item.description ? (
-            <span className="truncate text-muted-foreground/70 text-xs">
-              {props.item.description}
-            </span>
+            <span className="truncate text-muted-foreground text-xs">{props.item.description}</span>
           ) : null}
         </span>
       ) : (
@@ -206,13 +202,13 @@ function CommandPaletteResultRow(props: {
       )}
       {props.item.titleTrailingContent}
       {props.item.timestamp ? (
-        <span className="min-w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground/70">
+        <span className="min-w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
           {props.item.timestamp}
         </span>
       ) : null}
       {shortcutLabel ? <CommandShortcut>{shortcutLabel}</CommandShortcut> : null}
       {props.item.kind === "submenu" ? (
-        <ChevronRightIcon className="-me-0.5 ms-auto size-4 shrink-0 text-muted-foreground/70" />
+        <ChevronRightIcon className="-me-0.5 ms-auto size-4 shrink-0 text-muted-foreground" />
       ) : null}
     </CommandItem>
   );

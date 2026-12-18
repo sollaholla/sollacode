@@ -2,6 +2,8 @@ import { ChevronDownIcon, ChevronUpIcon, XIcon } from "lucide-react";
 import { useEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
+import { Button } from "../ui/button";
+import { Toggle } from "../ui/toggle";
 import type { DiffFindMatch } from "./diffFind";
 
 interface DiffFindBarProps {
@@ -70,22 +72,23 @@ export function DiffFindBar({
         }}
         placeholder="Find in diff…"
         aria-label="Find in diff"
-        className="h-6 min-w-0 flex-1 rounded-md border border-input bg-background px-2 font-mono text-xs text-foreground outline-none focus:border-ring"
+        className="h-11 min-w-0 flex-1 rounded-md border border-input bg-background px-2 font-mono text-base text-foreground outline-none focus:border-ring sm:h-6 sm:text-xs"
       />
-      <button
-        type="button"
+      <Toggle
         aria-label="Match case"
-        aria-pressed={caseSensitive}
-        onClick={onToggleCaseSensitive}
+        pressed={caseSensitive}
+        onPressedChange={() => onToggleCaseSensitive()}
+        variant="outline"
+        size="xs"
         className={cn(
-          "inline-flex h-6 shrink-0 items-center justify-center rounded-md border px-1.5 font-mono text-[11px] font-medium transition-colors",
+          "h-6 min-w-6 shrink-0 rounded-md px-1.5 font-mono text-[11px] font-medium max-md:size-11 pointer-coarse:size-11",
           caseSensitive
-            ? "border-primary/50 bg-[var(--gold-tint)] text-foreground"
+            ? "border-primary/50 bg-[var(--gold-tint)] text-foreground data-pressed:bg-[var(--gold-tint)]"
             : "border-border text-muted-foreground hover:bg-accent hover:text-foreground",
         )}
       >
         Aa
-      </button>
+      </Toggle>
       {countLabel ? (
         <span
           className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground"
@@ -103,32 +106,38 @@ export function DiffFindBar({
         </span>
       ) : null}
       <div className="flex shrink-0 items-center gap-0.5">
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-xs"
           aria-label="Previous diff match"
           disabled={matches.length === 0}
           onClick={onPrev}
-          className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+          className="max-md:size-11 pointer-coarse:size-11 text-muted-foreground hover:text-foreground"
         >
           <ChevronUpIcon className="size-3.5" />
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-xs"
           aria-label="Next diff match"
           disabled={matches.length === 0}
           onClick={onNext}
-          className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+          className="max-md:size-11 pointer-coarse:size-11 text-muted-foreground hover:text-foreground"
         >
           <ChevronDownIcon className="size-3.5" />
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-xs"
           aria-label="Close find in diff"
           onClick={onClose}
-          className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="max-md:size-11 pointer-coarse:size-11 text-muted-foreground hover:text-foreground"
         >
           <XIcon className="size-3.5" />
-        </button>
+        </Button>
       </div>
     </div>
   );

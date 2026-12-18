@@ -26,6 +26,7 @@ import {
   BACKGROUND_TASK_CONTINUATION_GRACE_MS,
   isControlOnlyAgentTurn,
   isSyntheticAgentLoopUserMessage,
+  isUserScheduledPromptMessageId,
   BLOCKER_RESOLUTION_MESSAGE_ID_PREFIX,
   KILLED_BACKGROUND_TASK_RESUME_MAX_AGE_MS,
   outstandingBackgroundTasks,
@@ -152,6 +153,26 @@ describe("server-owned Agent continuation", () => {
     // tell it to "continue" straight past the plan it was told to stop at.
     expect(
       shouldAutoContinueAgentThread(shell({ hasActionableProposedPlan: true }), assistantEvent()),
+    ).toBe(false);
+  });
+
+  it("counts a Vibe board prompt as work the person set up, not as machinery", () => {
+    // Vibe prompts are tagged agent-loop because no human typed them, but the
+    // person queued the item. Read as synthetic, the AGENT_STOP gate and the
+    // launch path would cancel the very turn that starts the item.
+    const vibePrompt = "vibe:item-1:1";
+    expect(isUserScheduledPromptMessageId(vibePrompt)).toBe(true);
+    expect(isUserScheduledPromptMessageId("vm-task:run-1")).toBe(true);
+    expect(isUserScheduledPromptMessageId("user-typed")).toBe(false);
+    expect(
+      isSyntheticAgentLoopUserMessage({ role: "user", id: vibePrompt, inputOrigin: "agent-loop" }),
+    ).toBe(false);
+    expect(
+      agentLoopSignedOffSinceUserIntent([
+        { role: "user", text: "Build the page.", id: "user-1", inputOrigin: "typed" },
+        { role: "assistant", text: "Done.\n\nAGENT_STOP", id: "assistant-stop" },
+        { role: "user", text: "Work this item.", id: vibePrompt, inputOrigin: "agent-loop" },
+      ]),
     ).toBe(false);
   });
 

@@ -3,6 +3,7 @@ import { ProviderDriverKind } from "@t3tools/contracts";
 
 import { DRIVER_OPTION_BY_VALUE } from "./providerDriverMeta";
 import {
+  clearRedactedProviderConfigField,
   deriveProviderSettingsFields,
   nextProviderConfigWithFieldValue,
   readProviderConfigBoolean,
@@ -138,5 +139,35 @@ describe("ProviderSettingsForm helpers", () => {
 
   it("reads missing boolean config values from the supplied default", () => {
     expect(readProviderConfigBoolean({}, "experimental", true)).toBe(true);
+  });
+
+  it("preserves redacted password markers on blank edits and removes them on replacement or explicit clear", () => {
+    const opencode = DRIVER_OPTION_BY_VALUE[ProviderDriverKind.make("opencode")];
+    const serverPassword = deriveProviderSettingsFields(opencode!).find(
+      (field) => field.key === "serverPassword",
+    )!;
+
+    expect(
+      nextProviderConfigWithFieldValue(
+        { serverUrl: "http://127.0.0.1:4096", serverPassword: "", serverPasswordRedacted: true },
+        serverPassword,
+        "",
+      ),
+    ).toEqual({ serverUrl: "http://127.0.0.1:4096", serverPasswordRedacted: true });
+
+    expect(
+      nextProviderConfigWithFieldValue(
+        { serverUrl: "http://127.0.0.1:4096", serverPassword: "", serverPasswordRedacted: true },
+        serverPassword,
+        "new-pw",
+      ),
+    ).toEqual({ serverUrl: "http://127.0.0.1:4096", serverPassword: "new-pw" });
+
+    expect(
+      clearRedactedProviderConfigField(
+        { serverUrl: "http://127.0.0.1:4096", serverPassword: "", serverPasswordRedacted: true },
+        "serverPassword",
+      ),
+    ).toEqual({ serverUrl: "http://127.0.0.1:4096" });
   });
 });

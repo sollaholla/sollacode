@@ -39,6 +39,7 @@ import {
 } from "./glbRendererTypes";
 import { createWebGlGlbRenderer } from "./webglRenderer";
 import { createWebGpuGlbRenderer } from "./webgpuRenderer";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 export interface GlbViewerSurfaceProps {
   readonly assetUrl: string;
@@ -131,8 +132,7 @@ export default function GlbViewerSurface({
   const cameraRef = useRef<OrbitCameraState | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastFrameTimeRef = useRef<number>(0);
-  const renderOptsRef = useRef({ wireframe, showGrid, isDark });
-  renderOptsRef.current = { wireframe, showGrid, isDark };
+  const renderOptsRef = useLatestRef({ wireframe, showGrid, isDark });
 
   // Active pointers for smooth mouse orbit/pan and multi-touch pinch/pan.
   const pointersRef = useRef(
@@ -482,7 +482,7 @@ export default function GlbViewerSurface({
         data-testid="glb-viewer-loading"
         className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center"
       >
-        <LoaderCircle className="size-5 animate-spin text-gold-500" />
+        <LoaderCircle className="size-5 animate-spin text-gold-600 dark:text-gold-400" />
         <div className="space-y-1">
           <p className="text-xs font-medium text-foreground">
             {phase.kind === "parsing"
@@ -517,7 +517,7 @@ export default function GlbViewerSurface({
         data-testid="glb-viewer-confirm-large"
         className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center"
       >
-        <Box className="size-7 text-gold-500" />
+        <Box className="size-7 text-gold-600 dark:text-gold-400" />
         <div className="max-w-sm space-y-1">
           <p className="text-sm font-medium text-foreground">Large 3D model</p>
           <p className="text-xs leading-relaxed text-muted-foreground">
@@ -631,7 +631,7 @@ export default function GlbViewerSurface({
       {/* Top-left subtle GPU backend & geometry telemetry */}
       <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap items-center gap-1.5">
         {activeBackend ? (
-          <span className="rounded-md border border-border/70 bg-background/80 px-2 py-0.5 text-[10px] font-medium text-gold-600 backdrop-blur-xs dark:text-gold-400">
+          <span className="rounded-md border border-border/70 bg-background/80 px-2 py-0.5 text-[10px] font-medium text-gold-700 backdrop-blur-xs dark:text-gold-400">
             {backendDisplayLabel(activeBackend)}
           </span>
         ) : null}
@@ -673,7 +673,7 @@ export default function GlbViewerSurface({
                 aria-pressed={wireframe}
                 className={cn(
                   "rounded-full",
-                  wireframe && "bg-gold-500/15 text-gold-600 dark:text-gold-400",
+                  wireframe && "bg-gold-500/15 text-gold-700 dark:text-gold-400",
                 )}
                 onClick={() => setWireframe((v) => !v)}
               >
@@ -695,7 +695,7 @@ export default function GlbViewerSurface({
                 aria-pressed={showGrid}
                 className={cn(
                   "rounded-full",
-                  showGrid && "bg-gold-500/15 text-gold-600 dark:text-gold-400",
+                  showGrid && "bg-gold-500/15 text-gold-700 dark:text-gold-400",
                 )}
                 onClick={() => setShowGrid((v) => !v)}
               >

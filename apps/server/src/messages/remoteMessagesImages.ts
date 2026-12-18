@@ -7,11 +7,13 @@
  *   allowed folders before queueing them for the Mac to stage and send.
  */
 import * as NodeCrypto from "node:crypto";
-import * as NodeFS from "node:fs";
+import type * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import type { ChatAttachment } from "@t3tools/contracts";
+import { isPathWithinCanonicalRoot, isUncPath } from "@t3tools/shared/fileView";
 
 import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
 import { inferImageExtension, parseBase64DataUrl } from "../imageMime.ts";
@@ -43,29 +45,16 @@ const REMOTE_MESSAGES_MAX_TOTAL_DATA_URL_LENGTH = 16 * 1024 * 1024;
 /** Allow larger raw HEIC files up to 25 MiB before JPEG conversion shrinks them under 10 MiB. */
 const REMOTE_MESSAGES_MAX_RAW_HEIC_BYTES = 25 * 1024 * 1024;
 
-const realPath = (filePath: string): string | null => {
+const realPath = async (filePath: string): Promise<string | null> => {
+  if (isUncPath(filePath)) return null;
   try {
-    return NodeFS.realpathSync(filePath);
+    return await NodeFSP.realpath(filePath);
   } catch {
     return null;
   }
 };
 
-const isInside = (file: string, root: string): boolean => {
-  if (NodePath.sep === "\\") {
-    const fileLower = file.toLowerCase();
-    const rootLower = root.toLowerCase();
-    return (
-      fileLower === rootLower ||
-      fileLower.startsWith(
-        rootLower.endsWith(NodePath.sep) ? rootLower : `${rootLower}${NodePath.sep}`,
-      )
-    );
-  }
-  return (
-    file === root || file.startsWith(root.endsWith(NodePath.sep) ? root : `${root}${NodePath.sep}`)
-  );
-};
+const isInside = (file: string, root: string): boolean => isPathWithinCanonicalRoot(file, root);
 
 const expandHome = (filePath: string): string =>
   filePath === "~" || filePath.startsWith("~/")
@@ -91,6 +80,10 @@ export async function prepareInboundBridgeImages(paths: ReadonlyArray<string>): 
   for (const rawPath of paths) {
     const filePath = expandHome(rawPath.trim());
     const name = sanitizeFileName(filePath, "attachment");
+    if (isUncPath(filePath)) {
+      omitted.push(`${name} (network share path refused)`);
+      continue;
+    }
     const extension = NodePath.extname(filePath).toLowerCase();
     const mimeType = BRIDGE_IMAGE_MIME_BY_EXTENSION[extension];
     if (mimeType === undefined) {
@@ -103,7 +96,7 @@ export async function prepareInboundBridgeImages(paths: ReadonlyArray<string>): 
     }
     let stat: NodeFS.Stats;
     try {
-      stat = NodeFS.statSync(filePath);
+      stat = await NodeFSP.stat(filePath);
     } catch {
       omitted.push(`${name} (file unavailable on Mac)`);
       continue;
@@ -121,7 +114,7 @@ export async function prepareInboundBridgeImages(paths: ReadonlyArray<string>): 
       continue;
     }
     try {
-      const rawBytes = NodeFS.readFileSync(filePath);
+      const rawBytes = await NodeFSP.readFile(filePath);
       const prepared = await prepareModelCompatibleImage({
         bytes: rawBytes,
         mimeType,
@@ -170,6 +163,9 @@ export async function prepareOutboundBridgeImages(input: {
     if (expanded.length === 0) {
       throw new AttachmentRefusedError("An attachment path is empty.");
     }
+    if (isUncPath(expanded)) {
+      throw new AttachmentRefusedError(`${shown} is a network share path, which cannot be sent.`);
+    }
     if (!NodePath.isAbsolute(expanded)) {
       throw new AttachmentRefusedError(`${shown} isn't an absolute path. Give the full path.`);
     }
@@ -180,11 +176,19 @@ export async function prepareOutboundBridgeImages(input: {
         `${shown} isn't an image type the Mac bridge supports. Send ${BRIDGE_IMAGE_TYPES_LABEL}.`,
       );
     }
-    const real = realPath(expanded);
+    const real = await realPath(expanded);
     if (real === null) {
       throw new AttachmentRefusedError(`There's no file at ${shown}.`);
     }
-    const stat = NodeFS.statSync(real);
+    if (isUncPath(real)) {
+      throw new AttachmentRefusedError(`${shown} is a network share path, which cannot be sent.`);
+    }
+    if (!input.roots.some((root) => isInside(real, root))) {
+      throw new AttachmentRefusedError(
+        `${shown} is outside the folders an agent may text files from: its own working folder and the temp folder. Copy the file into your working folder first, then send that copy.`,
+      );
+    }
+    const stat = await NodeFSP.stat(real);
     if (!stat.isFile()) {
       throw new AttachmentRefusedError(`${shown} isn't a file.`);
     }
@@ -200,18 +204,13 @@ export async function prepareOutboundBridgeImages(input: {
         `${shown} is ${Math.ceil(stat.size / (1024 * 1024))} MB; bridged images are limited to ${REMOTE_MESSAGES_MAX_IMAGE_BYTES / (1024 * 1024)} MB.`,
       );
     }
-    if (!input.roots.some((root) => isInside(real, root))) {
-      throw new AttachmentRefusedError(
-        `${shown} is outside the folders an agent may text files from: its own working folder and the temp folder. Copy the file into your working folder first, then send that copy.`,
-      );
-    }
     checked.push({ real, name: sanitizeFileName(real, "image"), mimeType });
   }
 
   const images: Array<RemoteMessagesImage> = [];
   let totalDataUrlLength = 0;
   for (const entry of checked) {
-    const rawBytes = NodeFS.readFileSync(entry.real);
+    const rawBytes = await NodeFSP.readFile(entry.real);
     const prepared = await prepareModelCompatibleImage({
       bytes: rawBytes,
       mimeType: entry.mimeType,
@@ -237,18 +236,18 @@ export async function prepareOutboundBridgeImages(input: {
   return images;
 }
 
-export function stageReceivedBridgeImages(input: {
+export async function stageReceivedBridgeImages(input: {
   readonly images: ReadonlyArray<RemoteMessagesImage>;
   readonly stagingDir: string;
   readonly nowMs: number;
-}): ReadonlyArray<StagedAttachment> {
+}): Promise<ReadonlyArray<StagedAttachment>> {
   if (input.images.length === 0) return [];
-  pruneStagedAttachments(input.stagingDir, input.nowMs);
+  await pruneStagedAttachments(input.stagingDir, input.nowMs);
   const directory = NodePath.join(
     input.stagingDir,
     `${input.nowMs}-${NodeCrypto.randomBytes(4).toString("hex")}`,
   );
-  NodeFS.mkdirSync(directory, { recursive: true });
+  await NodeFSP.mkdir(directory, { recursive: true });
   const staged: Array<StagedAttachment> = [];
   for (const image of input.images) {
     const parsed = parseBase64DataUrl(image.dataUrl);
@@ -263,7 +262,7 @@ export function stageReceivedBridgeImages(input: {
         .slice(0, 60) || "image";
     const name = `${stem}-${NodeCrypto.randomBytes(3).toString("hex")}${extension}`;
     const filePath = NodePath.join(directory, name);
-    NodeFS.writeFileSync(filePath, bytes);
+    await NodeFSP.writeFile(filePath, bytes);
     staged.push({ path: filePath, name });
   }
   return staged;
@@ -300,8 +299,8 @@ export async function persistBridgeImagesForThread(input: {
       attachment,
     });
     if (!filePath) continue;
-    NodeFS.mkdirSync(NodePath.dirname(filePath), { recursive: true });
-    NodeFS.writeFileSync(filePath, prepared.bytes);
+    await NodeFSP.mkdir(NodePath.dirname(filePath), { recursive: true });
+    await NodeFSP.writeFile(filePath, prepared.bytes);
     persisted.push(attachment);
   }
   return persisted;

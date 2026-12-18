@@ -201,11 +201,11 @@ describe("delivery receipt projection", () => {
       eventId: asEventId("delivery-receipt"),
       provider: ProviderDriverKind.make("mcpBridge"),
       createdAt: "2026-08-14T03:20:45.000Z",
-      threadId: asThreadId("thread-delivery"),
+      threadId: asThreadId("vibe-review:example"),
       turnId: asTurnId("turn-delivery"),
       payload: {
         messageId: MessageId.make(
-          "active-turn-recovery-delivery:f85f56d3-44b7-4710-aa8e-6e2f8f0f65a1:979966b2-c7dd-42f6-8560-98f4613ff8bc",
+          "active-turn-recovery-delivery:vibe-review:example:vibe:review:round",
         ),
       },
     });
@@ -213,16 +213,27 @@ describe("delivery receipt projection", () => {
       expect.objectContaining({
         kind: "message.delivered",
         payload: {
-          messageId:
-            "active-turn-recovery-delivery:f85f56d3-44b7-4710-aa8e-6e2f8f0f65a1:979966b2-c7dd-42f6-8560-98f4613ff8bc",
+          messageId: "active-turn-recovery-delivery:vibe-review:example:vibe:review:round",
         },
       }),
       expect.objectContaining({
         id: "delivery-receipt:origin",
         kind: "message.delivered",
-        payload: { messageId: "979966b2-c7dd-42f6-8560-98f4613ff8bc" },
+        payload: { messageId: "vibe:review:round" },
       }),
     ]);
+  });
+
+  it("does not credit a recovery for another thread", () => {
+    const activities = runtimeEventToActivities({
+      type: "message.delivered",
+      eventId: asEventId("foreign-receipt"),
+      provider: ProviderDriverKind.make("mcpBridge"),
+      createdAt: "2026-08-14T03:20:45.000Z",
+      threadId: asThreadId("vibe-review:example"),
+      payload: { messageId: MessageId.make("active-turn-recovery-delivery:vibe-review:other:msg") },
+    });
+    expect(activities).toHaveLength(1);
   });
 
   it("keeps ordinary delivery receipts single", () => {
@@ -686,7 +697,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void
     if ((await Effect.runPromise(Clock.currentTimeMillis)) >= deadline) {
       throw new Error("Timed out waiting for condition");
     }
-    await Effect.runPromise(Effect.sleep("5 millis"));
+    await Effect.runPromise(Effect.yieldNow);
   }
 }
 
@@ -821,7 +832,9 @@ describe("ProviderRuntimeIngestion", () => {
       Layer.provideMerge(threadWorkSchedulerLayer),
       Layer.provideMerge(makeTestServerSettingsLayer(options?.serverSettings)),
       Layer.provideMerge(previewLayer),
-      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), process.cwd())),
+      Layer.provideMerge(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-provider-runtime-ingestion-test-" }),
+      ),
       Layer.provideMerge(NodeServices.layer),
     );
     const managedRuntime = ManagedRuntime.make(layer);

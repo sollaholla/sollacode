@@ -16,11 +16,20 @@ import {
   type BulkAssignmentField,
   describeThreadAssignmentOutcome,
   effortForSelection,
+  formatAssignmentAccountName,
+  formatAssignmentProviderName,
   isAssignableThread,
+  pausedOnAnotherInstance,
   providerAllowedForThread,
   runsOnAnotherInstance,
 } from "@t3tools/client-runtime/state/thread-provider-assignments";
-import { ProviderDriverKind, type ModelSelection, type ServerProvider } from "@t3tools/contracts";
+import {
+  MessageId,
+  ProviderDriverKind,
+  type ModelSelection,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import { Link } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/unstable/reactivity";
@@ -35,10 +44,10 @@ import {
   useState,
 } from "react";
 
-import { formatProviderDisplayName } from "../../lib/contextWindow";
 import { cn, newMessageId } from "../../lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { useThreadShells } from "../../state/entities";
+import { orchestrationEnvironment } from "../../state/orchestration";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -55,16 +64,17 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from ".
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { SettingsSection } from "./settingsLayout";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 const PAGE_SIZE = 25;
 const LOAD_MORE_DISTANCE_PX = 240;
 const TABLE_COLUMNS = [
-  { id: "chat", label: "Chat", width: "w-[22%]" },
+  { id: "chat", label: "Chat", width: "" },
   { id: "status", label: "Status", width: "w-26" },
   { id: "provider", label: "Provider", width: "w-30" },
-  { id: "account", label: "Account", width: "w-29" },
-  { id: "model", label: "Model", width: "w-[19%]" },
-  { id: "effort", label: "Effort", width: "" },
+  { id: "account", label: "Account", width: "w-36" },
+  { id: "model", label: "Model", width: "w-[20%]" },
+  { id: "effort", label: "Effort", width: "w-28" },
 ] as const;
 type AssignmentColumn = (typeof TABLE_COLUMNS)[number]["id"];
 const assignmentCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -138,7 +148,7 @@ function AssignmentSelect({
           render={
             <SelectTrigger
               size="sm"
-              className="min-w-0 text-xs"
+              className="min-w-0 max-md:min-h-11 pointer-coarse:min-h-11 text-xs"
               aria-label={`${label}: ${selectedLabel}`}
             />
           }
@@ -178,15 +188,8 @@ function AssignmentOptionLabel({ driver, label }: { driver?: string | undefined;
   );
 }
 
-function providerName(driver: string) {
-  return formatProviderDisplayName(driver);
-}
-
-function accountName(provider: ServerProvider, accounts: ReadonlyArray<ServerProvider>) {
-  const label = provider.displayName;
-  if (label && label !== providerName(provider.driver) && !/[.@:]/.test(label)) return label;
-  return `Account ${accounts.findIndex((account) => account.instanceId === provider.instanceId) + 1}`;
-}
+const providerName = formatAssignmentProviderName;
+const accountName = formatAssignmentAccountName;
 
 function AssignmentChatTitle({ title, row }: { title: string; row: EnvironmentThreadShell }) {
   const labelRef = useRef<HTMLSpanElement>(null);
@@ -206,7 +209,7 @@ function AssignmentChatTitle({ title, row }: { title: string; row: EnvironmentTh
       >
         <TooltipTrigger
           render={
-            <PopoverTrigger className="flex w-full min-w-0 items-center gap-1.5 rounded-sm text-left font-medium hover:text-primary focus-visible:outline-2 focus-visible:outline-ring" />
+            <PopoverTrigger className="flex min-h-6 max-md:min-h-11 pointer-coarse:min-h-11 w-full min-w-0 items-center gap-1.5 rounded-sm text-left font-medium hover:text-primary focus-visible:outline-2 focus-visible:outline-ring" />
           }
         >
           <span ref={labelRef} className="min-w-0 truncate">
@@ -219,7 +222,7 @@ function AssignmentChatTitle({ title, row }: { title: string; row: EnvironmentTh
       <PopoverPopup align="start" className="w-72">
         <p className="mb-2 [overflow-wrap:anywhere] text-sm font-medium">{title}</p>
         <Link
-          className="text-xs text-primary hover:underline"
+          className="inline-flex min-h-6 max-md:min-h-11 pointer-coarse:min-h-11 items-center text-xs text-primary hover:underline"
           to="/$environmentId/$threadId"
           params={buildThreadRouteParams(scopeThreadRef(row.environmentId, row.id))}
         >
@@ -255,9 +258,19 @@ export function ThreadProviderAssignments() {
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [feedback, setFeedback] = useState("");
+  const [resumingEnvironmentId, setResumingEnvironmentId] = useState<
+    EnvironmentThreadShell["environmentId"] | null
+  >(null);
+  const [stoppingResume, setStoppingResume] = useState(false);
   const [bulk, setBulk] = useState<BulkAssignmentDraft>({});
   const update = useAtomCommand(threadEnvironment.updateMetadata, { reportFailure: false });
   const startTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
+  const resumePausedThreads = useAtomCommand(orchestrationEnvironment.resumePausedThreads, {
+    reportFailure: false,
+  });
+  const stopResumingThreads = useAtomCommand(orchestrationEnvironment.stopResumingThreads, {
+    reportFailure: false,
+  });
 
   const agentsAtom = useMemo(
     () => (environmentId ? vmAgentEnvironment.agents({ environmentId, input: {} }) : null),
@@ -296,8 +309,7 @@ export function ThreadProviderAssignments() {
   );
   // Apply walks its chats one at a time; each step reads the chat as it is by
   // then, which this render's map cannot tell it.
-  const latestRowById = useRef(rowById);
-  latestRowById.current = rowById;
+  const latestRowById = useLatestRef(rowById);
   const filtered = rows.filter((row) =>
     row.title.toLowerCase().includes(search.trim().toLowerCase()),
   );
@@ -403,12 +415,15 @@ export function ThreadProviderAssignments() {
   ) {
     const changed = changes.filter(
       ({ row, selection }) =>
-        selection !== row.modelSelection || runsOnAnotherInstance(row, selection),
+        selection !== row.modelSelection ||
+        runsOnAnotherInstance(row, selection) ||
+        pausedOnAnotherInstance(row, selection),
     );
     if (savingRef.current || changed.length === 0) return;
     savingRef.current = true;
     setSaving(true);
     setFeedback("");
+    setResumingEnvironmentId(null);
     try {
       const outcome = await applyThreadAssignments(changed, {
         save: async (row, selection) =>
@@ -437,6 +452,41 @@ export function ThreadProviderAssignments() {
               },
             })
           )._tag === "Success",
+        resumePaused: async (pausedRows) => {
+          if (pausedRows.length === 0) return 0;
+          const targetEnvironmentId = pausedRows[0]!.row.environmentId;
+          if (config?.environment.capabilities.pausedThreadBulkResume === true) {
+            const result = await resumePausedThreads({
+              environmentId: targetEnvironmentId,
+              input: {
+                threadIds: pausedRows.slice(0, 200).map(({ row }) => row.id),
+              },
+            });
+            if (result._tag !== "Success") return 0;
+            if (result.value.queued > 0) setResumingEnvironmentId(targetEnvironmentId);
+            return result.value.queued;
+          }
+          let resumed = 0;
+          for (const { row, selection } of pausedRows) {
+            const result = await startTurn({
+              environmentId: row.environmentId,
+              input: {
+                threadId: row.id,
+                message: {
+                  messageId: MessageId.make(newMessageId()),
+                  role: "user",
+                  text: RESUME_PROMPT,
+                  attachments: [],
+                },
+                modelSelection: selection,
+                runtimeMode: row.runtimeMode,
+                interactionMode: row.interactionMode,
+              },
+            });
+            if (result._tag === "Success") resumed += 1;
+          }
+          return resumed;
+        },
         latest: (row) => latestRowById.current.get(String(row.id)),
         newId: newMessageId,
         serverGuardsRunningTurn: config?.environment.capabilities.turnStartActiveTurnGuard === true,
@@ -446,6 +496,27 @@ export function ThreadProviderAssignments() {
       savingRef.current = false;
       setSaving(false);
       setBulk({});
+    }
+  }
+
+  async function stopResuming() {
+    if (!resumingEnvironmentId || stoppingResume) return;
+    setStoppingResume(true);
+    try {
+      const result = await stopResumingThreads({
+        environmentId: resumingEnvironmentId,
+        input: {},
+      });
+      setResumingEnvironmentId(null);
+      setFeedback(
+        result._tag === "Failure"
+          ? "Could not stop resuming remaining chats."
+          : result.value.stopped
+            ? "Stopped resuming remaining chats."
+            : "Every chat had already resumed.",
+      );
+    } finally {
+      setStoppingResume(false);
     }
   }
 
@@ -501,6 +572,7 @@ export function ThreadProviderAssignments() {
                 setBulk({});
                 resetScroll();
                 setFeedback("");
+                setResumingEnvironmentId(null);
               }}
             >
               {[...configs].map(([id, value]) => (
@@ -512,7 +584,7 @@ export function ThreadProviderAssignments() {
           </div>
         ) : null}
         <Input
-          className="w-40 text-xs"
+          className="w-40 text-base sm:text-xs [&_[data-slot=input]]:max-md:h-11 [&_[data-slot=input]]:max-md:leading-11 [&_[data-slot=input]]:pointer-coarse:h-11 [&_[data-slot=input]]:pointer-coarse:leading-11"
           size="sm"
           type="search"
           aria-label="Filter chats"
@@ -598,7 +670,7 @@ export function ThreadProviderAssignments() {
         >
           <TableHeader className="sticky top-0 z-10 bg-card shadow-[0_1px_0_var(--border)]">
             <TableRow className="hover:bg-transparent">
-              <TableHead scope="col" className="w-10 pl-3">
+              <TableHead scope="col" className="w-10 pl-3 max-md:w-13 max-md:px-3.5 max-md:py-2.5">
                 <Checkbox
                   aria-label="Select all matching chats"
                   checked={allMatchingSelected}
@@ -632,7 +704,7 @@ export function ThreadProviderAssignments() {
                       variant="ghost"
                       size="xs"
                       className={cn(
-                        "-ml-2 gap-1.5 px-2 text-xs",
+                        "md:-ml-2 gap-1.5 px-2 max-md:min-h-11 pointer-coarse:min-h-11 text-xs",
                         !active && "text-muted-foreground",
                       )}
                       onClick={() => {
@@ -643,10 +715,7 @@ export function ThreadProviderAssignments() {
                       }}
                     >
                       {label}
-                      <SortIcon
-                        aria-hidden="true"
-                        className={cn("size-3", !active && "opacity-55")}
-                      />
+                      <SortIcon aria-hidden="true" className="size-3" />
                     </Button>
                   </TableHead>
                 );
@@ -665,7 +734,7 @@ export function ThreadProviderAssignments() {
               const saveRow = (next: ModelSelection) => void save([{ row, selection: next }]);
               return (
                 <TableRow key={row.id} data-state={selected.has(row.id) ? "selected" : undefined}>
-                  <TableCell className="pl-3">
+                  <TableCell className="pl-3 max-md:px-3.5 max-md:py-2.5">
                     <Checkbox
                       aria-label={`Select ${labels.chat}`}
                       disabled={saving}
@@ -713,35 +782,39 @@ export function ThreadProviderAssignments() {
                     </AssignmentSelect>
                   </TableCell>
                   <TableCell>
-                    <AssignmentSelect
-                      label={`Account for ${labels.chat}`}
-                      selectedLabel={labels.account}
-                      value={current?.instanceId ?? ""}
-                      disabled={saving || !current}
-                      onValueChange={(value) => {
-                        const target = available.find((provider) => provider.instanceId === value);
-                        if (target) saveRow(assignProvider(selection, target));
-                      }}
-                    >
-                      {accounts
-                        .filter(
-                          (provider) =>
-                            provider === current ||
-                            available.some((item) => item.instanceId === provider.instanceId),
-                        )
-                        .map((provider) => (
-                          <SelectItem key={provider.instanceId} value={provider.instanceId}>
-                            {accountName(provider, accounts)}
-                          </SelectItem>
-                        ))}
-                    </AssignmentSelect>
-                    <RedactedSensitiveText
-                      value={current?.auth.email ?? current?.auth.label}
-                      ariaLabel="Reveal account identity"
-                      revealTooltip="Reveal account identity"
-                      hideTooltip="Hide account identity"
-                      className="mt-1 block max-w-full truncate"
-                    />
+                    <div className="flex min-w-0 flex-col">
+                      <AssignmentSelect
+                        label={`Account for ${labels.chat}`}
+                        selectedLabel={labels.account}
+                        value={current?.instanceId ?? ""}
+                        disabled={saving || !current}
+                        onValueChange={(value) => {
+                          const target = available.find(
+                            (provider) => provider.instanceId === value,
+                          );
+                          if (target) saveRow(assignProvider(selection, target));
+                        }}
+                      >
+                        {accounts
+                          .filter(
+                            (provider) =>
+                              provider === current ||
+                              available.some((item) => item.instanceId === provider.instanceId),
+                          )
+                          .map((provider) => (
+                            <SelectItem key={provider.instanceId} value={provider.instanceId}>
+                              {accountName(provider, accounts)}
+                            </SelectItem>
+                          ))}
+                      </AssignmentSelect>
+                      <RedactedSensitiveText
+                        value={current?.auth.email ?? current?.auth.label}
+                        ariaLabel="Reveal account identity"
+                        revealTooltip="Reveal account identity"
+                        hideTooltip="Hide account identity"
+                        className="mt-0.5 max-w-full self-start"
+                      />
+                    </div>
                   </TableCell>
                   <TableCell>
                     <AssignmentSelect
@@ -798,9 +871,24 @@ export function ThreadProviderAssignments() {
           </TableBody>
         </Table>
       )}
-      <p role="status" className="mt-2 text-xs text-muted-foreground empty:mt-0">
-        {saving ? "Saving assignments…" : feedback}
-      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-2 empty:mt-0">
+        {saving || feedback ? (
+          <p role="status" className="text-xs text-muted-foreground">
+            {saving ? "Saving assignments…" : feedback}
+          </p>
+        ) : null}
+        {!saving && resumingEnvironmentId !== null ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={stoppingResume}
+            onClick={() => void stopResuming()}
+          >
+            {stoppingResume ? "Stopping…" : "Stop resuming"}
+          </Button>
+        ) : null}
+      </div>
     </SettingsSection>
   );
 }

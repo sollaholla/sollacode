@@ -19,7 +19,6 @@ import * as McpProviderSession from "./McpProviderSession.ts";
  * and is granted per-thread in ProviderService.prepareMcpSession.
  */
 export const DEFAULT_MCP_CAPABILITIES: ReadonlyArray<McpInvocationContext.McpCapability> = [
-  "app-update",
   "artifacts",
   "collaboration",
   "history",

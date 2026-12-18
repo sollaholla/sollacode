@@ -27,12 +27,9 @@
  *
  * Hot-reload
  * ----------
- * On layer build we:
- *   1. Read the current `ServerSettings` once and use it to seed the
- *      registry's initial state via `ProviderInstanceRegistryMutableLayer`.
- *   2. Fork a daemon fiber (lifetime tied to the layer's scope) that
- *      subscribes to `ServerSettingsService.streamChanges` and calls
- *      `ProviderInstanceRegistryMutator.reconcile` on every emission.
+ * Subscribe before reading the initial snapshot so updates during driver
+ * startup are queued. The same watcher reconciles driver configs and
+ * leaves unchanged accounts running.
  *
  * Failures inside the watcher are logged and swallowed so a single bad
  * settings emission cannot kill the registry. Unknown drivers and invalid
@@ -41,8 +38,8 @@
  *
  * @module provider/Layers/ProviderInstanceRegistryHydration
  */
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import {
-  defaultInstanceIdForDriver,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
   ServerSettings,
@@ -55,6 +52,10 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import { BUILT_IN_DRIVERS, type BuiltInDriversEnv } from "../builtInDrivers.ts";
 import { ProviderInstanceRegistry } from "../Services/ProviderInstanceRegistry.ts";
 import { ProviderInstanceRegistryMutator } from "../Services/ProviderInstanceRegistryMutator.ts";
+import * as Path from "effect/Path";
+import * as FileSystem from "effect/FileSystem";
+import { ServerConfig } from "../../config.ts";
+import { makeSharedConversation } from "./sharedConversation.ts";
 import { ProviderInstanceRegistryMutableLayer } from "./ProviderInstanceRegistryLive.ts";
 
 /**
@@ -77,7 +78,7 @@ export const deriveProviderInstanceConfigMap = (
 
   for (const driver of BUILT_IN_DRIVERS) {
     const instanceId = defaultInstanceIdForDriver(driver.driverKind);
-    if (instanceId in merged) {
+    if (Object.hasOwn(merged, instanceId)) {
       // Explicit `providerInstances` entry for this slot — user-authored
       // config always wins over the legacy mirror.
       continue;
@@ -103,52 +104,7 @@ export const deriveProviderInstanceConfigMap = (
   return merged as ProviderInstanceConfigMap;
 };
 
-/**
- * Layer that consumes `ProviderInstanceRegistryMutator` and forks a
- * settings-watcher fiber. The fiber's lifetime is tied to the enclosing
- * layer scope (process lifetime in production), so it is interrupted on
- * shutdown without leaking.
- *
- * Errors inside the watcher are logged and swallowed — the registry's own
- * "unavailable" bucket already absorbs unknown drivers and invalid
- * configs, so the only way the watcher could fail is a settings stream
- * tear-down, which logs and exits cleanly.
- */
-const SettingsWatcherLive = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const mutator = yield* ProviderInstanceRegistryMutator;
-    const serverSettings = yield* ServerSettingsService;
-    yield* serverSettings.streamChanges.pipe(
-      Stream.runForEach((next) =>
-        mutator
-          .reconcile(deriveProviderInstanceConfigMap(next))
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logError("ProviderInstanceRegistry reconcile failed", cause),
-            ),
-          ),
-      ),
-      Effect.forkScoped,
-    );
-  }),
-);
-
-/**
- * Hydrate `ProviderInstanceRegistry` from `ServerSettings` and keep it in
- * sync with subsequent `streamChanges` emissions.
- *
- * The Layer's two halves:
- *   - `ProviderInstanceRegistryMutableLayer` produces the registry +
- *     mutator from the initial config map. Its scope owns every
- *     per-instance child scope created during reconcile.
- *   - `SettingsWatcherLive` consumes the mutator and runs a daemon fiber
- *     in the same scope.
- *
- * Composing via `Layer.provideMerge` makes the watcher's deps available
- * from the mutable layer while still surfacing the registry as an output.
- * The mutator tag is technically also exposed; only this module imports
- * it, so the visibility leak is harmless in practice.
- */
+/** Each provider account owns exactly one shared conversation. */
 export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
   ProviderInstanceRegistry,
   never,
@@ -156,19 +112,60 @@ export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
 > = Layer.unwrap(
   Effect.gen(function* () {
     const serverSettings = yield* ServerSettingsService;
-    const initialSettings: ServerSettings | undefined = yield* serverSettings.getSettings.pipe(
+    const changes = yield* serverSettings.subscribeChanges;
+    const settings: ServerSettings | undefined = yield* serverSettings.getSettings.pipe(
       Effect.orElseSucceed(() => undefined),
     );
     const initialConfigMap =
-      initialSettings === undefined
+      settings === undefined
         ? ({} as ProviderInstanceConfigMap)
-        : deriveProviderInstanceConfigMap(initialSettings);
+        : deriveProviderInstanceConfigMap(settings);
 
+    const path = yield* Path.Path;
+    const attachmentsDir = (yield* ServerConfig).attachmentsDir;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const root = path.parse(path.resolve(".")).root;
+    const enabled = serverSettings.getSettings.pipe(
+      Effect.map((settings) => settings.chatMode === "shared-backend"),
+      Effect.orElseSucceed(() => false),
+    );
     const mutableLayer = ProviderInstanceRegistryMutableLayer({
-      drivers: BUILT_IN_DRIVERS,
+      drivers: BUILT_IN_DRIVERS.map((driver) => ({
+        ...driver,
+        create: Effect.fn("createProviderInstance")(function* (input) {
+          const instance = yield* driver.create(input);
+          const adapter = yield* makeSharedConversation(
+            instance.adapter,
+            instance.instanceId,
+            root,
+            enabled,
+            { attachmentsDir, fileSystem, path },
+          );
+          return { ...instance, adapter };
+        }),
+      })),
       configMap: initialConfigMap,
     });
 
-    return SettingsWatcherLive.pipe(Layer.provideMerge(mutableLayer));
+    const watcher = Layer.effectDiscard(
+      Effect.gen(function* () {
+        const mutator = yield* ProviderInstanceRegistryMutator;
+        yield* changes.pipe(
+          Stream.runForEach((next) =>
+            Effect.gen(function* () {
+              yield* mutator
+                .reconcile(deriveProviderInstanceConfigMap(next))
+                .pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logError("ProviderInstanceRegistry reconcile failed", cause),
+                  ),
+                );
+            }),
+          ),
+          Effect.forkScoped,
+        );
+      }),
+    );
+    return watcher.pipe(Layer.provideMerge(mutableLayer));
   }),
 ) as Layer.Layer<ProviderInstanceRegistry, never, BuiltInDriversEnv | ServerSettingsService>;

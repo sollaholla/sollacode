@@ -1,11 +1,13 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useMemo } from "react";
-import { Linking, Platform, StyleSheet, View } from "react-native";
+import { Platform, StyleSheet, View } from "react-native";
 import { WebView } from "react-native-webview";
 
 import { AppText as Text } from "../../components/AppText";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useEnvironments } from "../../state/environments";
 import { usePreparedConnection } from "../../state/session";
+import { resolveWorkspaceFileOrigin } from "../files/workspaceFileWebPreview.logic";
 import {
   buildOrchestratorUrl,
   isSameEnvironmentOrigin,
@@ -60,7 +62,9 @@ export function EnvironmentWebScreen(props: {
     return uri === null ? null : { uri };
   }, [httpBaseUrl, props.query, props.routePath]);
 
-  if (source === null) {
+  const entryOrigin = source === null ? null : resolveWorkspaceFileOrigin(source.uri);
+
+  if (source === null || entryOrigin === null) {
     return (
       <View style={styles.empty}>
         <Text style={styles.emptyTitle}>Not connected</Text>
@@ -73,17 +77,19 @@ export function EnvironmentWebScreen(props: {
     <WebView
       source={source}
       style={styles.web}
+      originWhitelist={[`${entryOrigin}/*`, "about:blank"]}
+      javaScriptCanOpenWindowsAutomatically={false}
+      setSupportMultipleWindows={false}
       // The voice session starts audio without a further gesture once the user
       // taps the orb, and inline playback keeps it out of the fullscreen video
       // player on iOS.
       mediaPlaybackRequiresUserAction={false}
       allowsInlineMediaPlayback
       // WKWebView otherwise prompts for the microphone on every session, on top
-      // of the OS prompt the app already asks for. Granting here is safe because
-      // this WebView only ever loads the environment's own pages (the
-      // orchestrator or an agent call) —
-      // `onShouldStartLoadWithRequest` below enforces that.
-      mediaCapturePermissionGrantType="grant"
+      // of the OS prompt the app already asks for. Granting only for the same
+      // host keeps voice capture seamless while denying unexpected cross-host
+      // subframes.
+      mediaCapturePermissionGrantType="grantIfSameHostElseDeny"
       // Android needs the app-level RECORD_AUDIO permission (declared in
       // app.config.ts) before the WebView may capture at all.
       allowsProtectedMedia
@@ -91,7 +97,7 @@ export function EnvironmentWebScreen(props: {
       // UI, and replacing this screen with a web page would strand the user.
       onShouldStartLoadWithRequest={(request) => {
         if (isSameEnvironmentOrigin(request.url, httpBaseUrl)) return true;
-        void Linking.openURL(request.url).catch(() => undefined);
+        void tryOpenExternalUrl(request.url, "orchestrator-link");
         return false;
       }}
       // Always set, even where nothing is listening: the WebView only gives
@@ -100,7 +106,13 @@ export function EnvironmentWebScreen(props: {
       // then leaves agents' incoming calls to the app instead of ringing
       // inside the orchestrator.
       onMessage={(event) => onMessage?.(event.nativeEvent.data)}
-      {...(Platform.OS === "android" ? { mixedContentMode: "always" as const } : {})}
+      {...(Platform.OS === "android"
+        ? {
+            mixedContentMode: source.uri.startsWith("http://")
+              ? ("compatibility" as const)
+              : ("never" as const),
+          }
+        : {})}
     />
   );
 }

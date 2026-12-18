@@ -35,12 +35,18 @@ export function reconcilePendingThreadTitles(
   pending: PendingThreadTitles,
   nowMs: number,
 ): { readonly world: OrchestratorWorld; readonly pending: PendingThreadTitles } {
+  if (pending.size === 0) {
+    return { world, pending };
+  }
+
   let nextWorld: Map<string, ThreadSnapshot> | null = null;
+  let pendingChanged = false;
   const nextPending = new Map<string, PendingThreadTitle>();
 
   for (const [threadKey, override] of pending) {
     const thread = world.get(threadKey);
     if (thread === undefined || thread.title === override.title || override.expiresAtMs <= nowMs) {
+      pendingChanged = true;
       continue;
     }
     nextWorld ??= new Map(world);
@@ -50,6 +56,6 @@ export function reconcilePendingThreadTitles(
 
   return {
     world: nextWorld ?? world,
-    pending: nextPending,
+    pending: pendingChanged ? nextPending : pending,
   };
 }

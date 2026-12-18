@@ -55,11 +55,22 @@ export function AccountsAccessConfirmDialog(props: {
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogClose
-            render={<Button type="button" variant="outline" onClick={props.onCancel} />}
+            render={
+              <Button
+                type="button"
+                variant="outline"
+                className="max-md:min-h-11 pointer-coarse:min-h-11"
+                onClick={props.onCancel}
+              />
+            }
           >
             Cancel
           </AlertDialogClose>
-          <Button type="button" onClick={props.onConfirm}>
+          <Button
+            type="button"
+            className="max-md:min-h-11 pointer-coarse:min-h-11"
+            onClick={props.onConfirm}
+          >
             {ACCOUNTS_CONFIRM_ACTION}
           </Button>
         </AlertDialogFooter>

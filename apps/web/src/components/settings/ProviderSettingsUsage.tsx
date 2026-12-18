@@ -25,6 +25,7 @@ import {
   type ProviderUsageSummary,
   type ProviderUsageWindow,
 } from "../chat/ProviderUsageBar";
+import { RedactedInlineText } from "./RedactedSensitiveText";
 import { Button } from "../ui/button";
 import { isProviderUsageRefreshEligible } from "./providerUsageRefresh";
 import { useRelativeTimeTick } from "./settingsLayout";
@@ -397,7 +398,7 @@ export function ProviderSettingsUsage(props: {
                 className={cn(
                   "rounded-full px-2 py-0.5 text-[11px] font-medium",
                   summary?.state === "stale"
-                    ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                    ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
                     : "bg-surface-hover text-muted-foreground",
                 )}
               >
@@ -421,7 +422,9 @@ export function ProviderSettingsUsage(props: {
         </div>
 
         {summary?.message ? (
-          <p className="mt-2 text-[12px] text-muted-foreground">{summary.message}</p>
+          <p className="mt-2 text-[12px] text-muted-foreground">
+            <RedactedInlineText text={summary.message} />
+          </p>
         ) : null}
         {!provider || !summary ? (
           <p className="mt-3 text-[12px] text-muted-foreground">
@@ -463,7 +466,9 @@ export function ProviderSettingsUsage(props: {
             role="alert"
             className="mt-3 flex items-center justify-between gap-3 rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-2 text-xs text-destructive"
           >
-            <span>{refreshState.error}</span>
+            <span>
+              <RedactedInlineText text={refreshState.error} />
+            </span>
             {canRefresh ? (
               <Button type="button" size="xs" variant="outline" onClick={onRefresh}>
                 Try again

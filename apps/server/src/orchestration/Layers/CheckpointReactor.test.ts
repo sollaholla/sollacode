@@ -79,6 +79,7 @@ function createProviderServiceHarness(
   hasSession = true,
   sessionCwd = cwd,
   providerName: ProviderSession["provider"] = ProviderDriverKind.make("codex"),
+  threadRollback?: boolean,
 ) {
   const now = "2026-01-01T00:00:00.000Z";
   const runtimeEventPubSub = Effect.runSync(PubSub.unbounded<ProviderRuntimeEvent>());
@@ -114,7 +115,11 @@ function createProviderServiceHarness(
     discardSessionHistory: () => unsupported(),
     compactIdleSession: () => unsupported(),
     listSessions,
-    getCapabilities: () => Effect.succeed({ sessionModelSwitch: "in-session" }),
+    getCapabilities: () =>
+      Effect.succeed({
+        sessionModelSwitch: "in-session",
+        ...(threadRollback === undefined ? {} : { threadRollback }),
+      }),
     getInstanceInfo: (instanceId) =>
       Effect.succeed({
         instanceId,
@@ -173,7 +178,7 @@ async function waitForThread(
     if ((await Effect.runPromise(Clock.currentTimeMillis)) >= deadline) {
       throw new Error("Timed out waiting for thread state.");
     }
-    await Effect.runPromise(Effect.sleep("10 millis"));
+    await Effect.runPromise(Effect.yieldNow);
     return poll();
   };
   return poll();
@@ -195,7 +200,7 @@ async function waitForEvent(
     if ((await Effect.runPromise(Clock.currentTimeMillis)) >= deadline) {
       throw new Error("Timed out waiting for orchestration event.");
     }
-    await Effect.runPromise(Effect.sleep("10 millis"));
+    await Effect.runPromise(Effect.yieldNow);
     return poll();
   };
   return poll();
@@ -242,7 +247,7 @@ async function waitForGitRefExists(cwd: string, ref: string, timeoutMs = 15_000)
     if ((await Effect.runPromise(Clock.currentTimeMillis)) >= deadline) {
       throw new Error(`Timed out waiting for git ref '${ref}'.`);
     }
-    await Effect.runPromise(Effect.sleep("10 millis"));
+    await Effect.runPromise(Effect.yieldNow);
     return poll();
   };
   return poll();
@@ -286,6 +291,7 @@ describe("CheckpointReactor", () => {
     readonly localStatusRefName?: string | null;
     readonly providerSessionCwd?: string;
     readonly providerName?: ProviderDriverKind;
+    readonly threadRollback?: boolean;
     readonly gitStatusRefreshCalls?: Array<string>;
   }) {
     const cwd = createGitRepository();
@@ -295,6 +301,7 @@ describe("CheckpointReactor", () => {
       options?.hasSession ?? true,
       options?.providerSessionCwd ?? cwd,
       options?.providerName ?? ProviderDriverKind.make("codex"),
+      options?.threadRollback,
     );
     const orchestrationLayer = OrchestrationEngineLive.pipe(
       Layer.provide(OrchestrationProjectionSnapshotQueryLive),
@@ -1294,5 +1301,186 @@ describe("CheckpointReactor", () => {
       true,
     );
     expect(harness.provider.rollbackConversation).not.toHaveBeenCalled();
+  });
+
+  it("refuses checkpoint revert without mutating workspace files when provider does not support rollback", async () => {
+    const harness = await createHarness({
+      seedFilesystemCheckpoints: true,
+      threadRollback: false,
+    });
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    const beforeContent = NodeFS.readFileSync(NodePath.join(harness.cwd, "README.md"), "utf8");
+    expect(beforeContent).not.toBe("v1\n");
+
+    await runtime!.runPromise(
+      Effect.gen(function* () {
+        yield* harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make("cmd-unsupported-session-set"),
+          threadId: ThreadId.make("thread-1"),
+          session: {
+            threadId: ThreadId.make("thread-1"),
+            status: "ready",
+            providerName: "codex",
+            runtimeMode: "approval-required",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: createdAt,
+          },
+          createdAt,
+        });
+        yield* harness.engine.dispatch({
+          type: "thread.turn.diff.complete",
+          commandId: CommandId.make("cmd-unsupported-diff-1"),
+          threadId: ThreadId.make("thread-1"),
+          turnId: asTurnId("turn-1"),
+          completedAt: createdAt,
+          checkpointRef: checkpointRefForThreadTurn(ThreadId.make("thread-1"), 1),
+          status: "ready",
+          files: [],
+          checkpointTurnCount: 1,
+          createdAt,
+        });
+        yield* harness.engine.dispatch({
+          type: "thread.turn.diff.complete",
+          commandId: CommandId.make("cmd-unsupported-diff-2"),
+          threadId: ThreadId.make("thread-1"),
+          turnId: asTurnId("turn-2"),
+          completedAt: createdAt,
+          checkpointRef: checkpointRefForThreadTurn(ThreadId.make("thread-1"), 2),
+          status: "ready",
+          files: [],
+          checkpointTurnCount: 2,
+          createdAt,
+        });
+        yield* harness.engine.dispatch({
+          type: "thread.checkpoint.revert",
+          commandId: CommandId.make("cmd-revert-unsupported-provider"),
+          threadId: ThreadId.make("thread-1"),
+          turnCount: 1,
+          createdAt,
+        });
+      }),
+    );
+
+    const thread = await waitForThread(harness.readModel, (entry) =>
+      entry.activities.some((activity) => activity.kind === "checkpoint.revert.failed"),
+    );
+
+    expect(thread.activities.some((activity) => activity.kind === "checkpoint.revert.failed")).toBe(
+      true,
+    );
+    expect(harness.provider.rollbackConversation).not.toHaveBeenCalled();
+    expect(NodeFS.readFileSync(NodePath.join(harness.cwd, "README.md"), "utf8")).toBe(
+      beforeContent,
+    );
+  });
+
+  it("refuses checkpoint revert on a non-git workspace without calling provider rollbackConversation", async () => {
+    const nonGitDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-checkpoint-nongit-"));
+    tempDirs.push(nonGitDir);
+    const harness = await createHarness({
+      projectWorkspaceRoot: nonGitDir,
+      providerSessionCwd: nonGitDir,
+    });
+    const createdAt = "2026-01-01T00:00:00.000Z";
+
+    await runtime!.runPromise(
+      Effect.gen(function* () {
+        yield* harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make("cmd-nongit-session-set"),
+          threadId: ThreadId.make("thread-1"),
+          session: {
+            threadId: ThreadId.make("thread-1"),
+            status: "ready",
+            providerName: "codex",
+            runtimeMode: "approval-required",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: createdAt,
+          },
+          createdAt,
+        });
+        yield* harness.engine.dispatch({
+          type: "thread.checkpoint.revert",
+          commandId: CommandId.make("cmd-revert-nongit-turn-0"),
+          threadId: ThreadId.make("thread-1"),
+          turnCount: 0,
+          createdAt,
+        });
+      }),
+    );
+
+    const thread = await waitForThread(harness.readModel, (entry) =>
+      entry.activities.some((activity) => activity.kind === "checkpoint.revert.failed"),
+    );
+
+    const failure = thread.activities.find(
+      (activity) => activity.kind === "checkpoint.revert.failed",
+    ) as { readonly payload?: { readonly detail?: string } } | undefined;
+    expect(failure?.payload?.detail).toContain("not a git repository");
+    expect(harness.provider.rollbackConversation).not.toHaveBeenCalled();
+  });
+
+  it("skips checkpoint capture on read-only Vibe reviewer, advisor, release, intake, and tag threads", async () => {
+    const harness = await createHarness({ seedFilesystemCheckpoints: false });
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    const readOnlyIds = [
+      ThreadId.make("vibe-review:item-1:1"),
+      ThreadId.make("vibe-advisor:item-1:start"),
+      ThreadId.make("vibe-release:project-1"),
+      ThreadId.make("vibe-intake:project-1:abc"),
+      ThreadId.make("vibe-tag:project-1:abc"),
+    ];
+
+    await runtime!.runPromise(
+      Effect.gen(function* () {
+        for (const [index, threadId] of readOnlyIds.entries()) {
+          yield* harness.engine.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`cmd-ro-create-${index}`),
+            threadId,
+            projectId: asProjectId("project-1"),
+            title: `RO ${index}`,
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: harness.cwd,
+            createdAt,
+          });
+          yield* harness.engine.dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make(`cmd-ro-start-${index}`),
+            threadId,
+            message: {
+              messageId: MessageId.make(`msg-ro-${index}`),
+              role: "user",
+              text: "Audit the diff",
+              attachments: [],
+            },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            createdAt,
+          });
+          harness.provider.emit({
+            type: "turn.completed",
+            eventId: EventId.make(`evt-ro-done-${index}`),
+            provider: ProviderDriverKind.make("codex"),
+            createdAt,
+            threadId,
+            turnId: asTurnId(`turn-ro-${index}`),
+            payload: { state: "completed" },
+          });
+        }
+      }),
+    );
+    await harness.drain();
+
+    for (const threadId of readOnlyIds) {
+      expect(gitRefExists(harness.cwd, checkpointRefForThreadTurn(threadId, 0))).toBe(false);
+      expect(gitRefExists(harness.cwd, checkpointRefForThreadTurn(threadId, 1))).toBe(false);
+    }
   });
 });

@@ -695,7 +695,7 @@ export function BranchToolbarBranchSelector({
       >
         <div className="flex w-full min-w-0 items-center justify-between gap-2">
           <span className="min-w-0 flex-1 truncate">{itemValue}</span>
-          {badge && <span className="shrink-0 text-[10px] text-muted-foreground/45">{badge}</span>}
+          {badge && <span className="shrink-0 text-[10px] text-muted-foreground">{badge}</span>}
         </div>
       </ComboboxItem>
     );
@@ -730,7 +730,7 @@ export function BranchToolbarBranchSelector({
                   aria-label={branchPrTooltip}
                   onClick={(event) => openPrLink(event, branchPrStatus.url)}
                   className={cn(
-                    "inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[11px] font-medium tabular-nums transition-colors hover:bg-muted/60",
+                    "relative inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[11px] font-medium tabular-nums transition-colors max-md:min-h-8 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9 hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     branchPrStatus.colorClass,
                   )}
                 />
@@ -751,12 +751,13 @@ export function BranchToolbarBranchSelector({
         >
           <ComboboxTrigger
             render={<Button variant="ghost" size="xs" />}
-            className="min-w-0 max-w-full text-muted-foreground/70 hover:text-foreground/80"
+            aria-label={`Git branch: ${triggerLabel}`}
+            className="min-w-0 max-w-full text-muted-foreground hover:text-foreground/90 max-md:h-8"
             disabled={isInitialBranchesLoadPending || isBranchActionPending}
           >
-            <GitBranchIcon className="size-3 shrink-0 opacity-70" />
+            <GitBranchIcon aria-hidden="true" className="size-3 shrink-0 opacity-70" />
             <span className="min-w-0 max-w-[240px] truncate">{triggerLabel}</span>
-            <ChevronDownIcon className="size-3 shrink-0 opacity-50" />
+            <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 opacity-75" />
           </ComboboxTrigger>
         </span>
       </div>
@@ -765,11 +766,12 @@ export function BranchToolbarBranchSelector({
           <div className="relative -translate-y-px border-b border-border/70 pb-1.5 transition-colors focus-within:border-ring">
             <SearchIcon
               aria-hidden="true"
-              className="pointer-events-none absolute top-1.5 left-0 size-4 shrink-0 text-muted-foreground/55"
+              className="pointer-events-none absolute top-1/2 left-0 size-4 shrink-0 -translate-y-1/2 text-muted-foreground"
             />
             <ComboboxInput
-              className="[&_input]:h-6.5 [&_input]:ps-5 [&_input]:font-sans [&_input]:leading-6.5"
-              inputClassName="rounded-none bg-transparent text-sm"
+              aria-label="Search Git refs"
+              className="[&_input]:h-9 [&_input]:ps-5 [&_input]:font-sans [&_input]:leading-9 sm:[&_input]:h-6.5 sm:[&_input]:leading-6.5 pointer-coarse:[&_input]:h-9 pointer-coarse:[&_input]:leading-9"
+              inputClassName="rounded-none bg-transparent text-base sm:text-sm"
               placeholder="Search refs..."
               showTrigger={false}
               size="sm"

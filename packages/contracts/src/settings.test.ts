@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 
 import { ProviderInstanceId } from "./providerInstance.ts";
 import {
@@ -101,6 +102,10 @@ describe("ServerSettings idle Claude chats", () => {
 });
 
 describe("ServerSettings attachment retention", () => {
+  it("defaults to releasing finished worktrees and supports opting in to retention", () => {
+    expect(decodeServerSettings({}).keepVibeWorktrees).toBe(false);
+    expect(decodeServerSettingsPatch({ keepVibeWorktrees: true }).keepVibeWorktrees).toBe(true);
+  });
   it("defaults disposable storage cleanup on and supports disabling it", () => {
     expect(decodeServerSettings({}).automaticStorageCleanupEnabled).toBe(true);
     expect(
@@ -371,6 +376,18 @@ describe("ServerSettings.sourceControlWritingStyle", () => {
 });
 
 describe("ServerSettingsPatch.providerInstances", () => {
+  it("drops a scoped edit when decoding with the legacy patch schema", () => {
+    // Before scoped mutations, the patch contained only the whole-map field.
+    const legacyFields = Struct.omit(ServerSettingsPatch.fields, ["providerInstanceChanges"]);
+    const decodeLegacy = Schema.decodeUnknownSync(Schema.Struct(legacyFields));
+    const scopedEdit = {
+      providerInstanceChanges: { claude_2: null },
+    };
+    expect(decodeServerSettingsPatch(scopedEdit).providerInstanceChanges).toEqual(
+      scopedEdit.providerInstanceChanges,
+    );
+    expect(decodeLegacy(scopedEdit)).toEqual({});
+  });
   it("treats providerInstances as an optional whole-map replacement", () => {
     const patch = decodeServerSettingsPatch({});
     expect(patch.providerInstances).toBeUndefined();
@@ -404,6 +421,7 @@ describe("ServerSettingsPatch string normalization", () => {
   it("trims string settings while decoding patches", () => {
     const patch = decodeServerSettingsPatch({
       addProjectBaseDirectory: "  ~/Development  ",
+      backupWorktreesDir: "  /Volumes/ExternalSSD/solla-worktrees  ",
       textGenerationModelSelection: { model: "  gpt-5.4-mini  " },
       observability: {
         otlpTracesUrl: "  http://localhost:4318/v1/traces  ",
@@ -425,6 +443,7 @@ describe("ServerSettingsPatch string normalization", () => {
     });
 
     expect(patch.addProjectBaseDirectory).toBe("~/Development");
+    expect(patch.backupWorktreesDir).toBe("/Volumes/ExternalSSD/solla-worktrees");
     expect(patch.textGenerationModelSelection?.model).toBe("gpt-5.4-mini");
     expect(patch.observability?.otlpTracesUrl).toBe("http://localhost:4318/v1/traces");
     expect(patch.providers?.codex?.binaryPath).toBe("/opt/homebrew/bin/codex");
@@ -446,6 +465,7 @@ describe("ServerSettingsPatch string normalization", () => {
     const encoded = encodeServerSettings({
       ...defaultSettings,
       addProjectBaseDirectory: "  ~/Development  ",
+      backupWorktreesDir: "  /Volumes/ExternalSSD/solla-worktrees  ",
       providers: {
         ...defaultSettings.providers,
         codex: {
@@ -457,6 +477,8 @@ describe("ServerSettingsPatch string normalization", () => {
     });
 
     expect(encoded.addProjectBaseDirectory).toBe("~/Development");
+    expect(encoded.backupWorktreesDir).toBe("/Volumes/ExternalSSD/solla-worktrees");
+    expect(defaultSettings.backupWorktreesDir).toBe("");
     expect(encoded.providers?.codex?.binaryPath).toBe("/opt/homebrew/bin/codex");
     expect(encoded.providers?.codex?.launchArgs).toBe("--strict-config");
   });

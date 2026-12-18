@@ -458,3 +458,165 @@ it.effect("still approves a waiting approval card at once when its chat enters A
     });
   }).pipe(Effect.scoped),
 );
+
+const vibeWorker = ThreadId.make("vibe-item:item-1:abcd");
+const vibeReview = ThreadId.make("vibe-review:item-1");
+const vibeAdvisor = ThreadId.make("vibe-advisor:item-1");
+const vibeThreads = [vibeWorker, vibeReview, vibeAdvisor];
+/** The Builder's question from the report that led to the Vibe safety boundary. */
+const otherDriveQuestion =
+  "May I use D:\\AcmeScratch\\RegressionMatrix for this item's isolated engine projects and runner-managed temporary files only? The matrix rejected the assigned C: checkout because D: is available. Your item restricts writes to the checkout. All edits, reports, retained evidence and commits would stay there.";
+const vibeQuestion = (requestId: string, text: string, options: ReadonlyArray<string>) => ({
+  requestId,
+  questions: [
+    {
+      id: "choice",
+      header: "Decision",
+      question: text,
+      options: options.map((label) => ({ label, description: label })),
+      multiSelect: false,
+    },
+  ],
+});
+const vibeAsk = (
+  threadId: string,
+  requestId: string,
+  text: string,
+  options: ReadonlyArray<string>,
+) =>
+  Effect.gen(function* () {
+    return activityEvent({
+      threadId,
+      kind: "user-input.requested",
+      payload: vibeQuestion(requestId, text, options),
+      at: DateTime.formatIso(yield* DateTime.now),
+    });
+  });
+
+it.effect(
+  "answers a Vibe Builder, Reviewer or Advisor question inside the safety boundary with the same countdown",
+  () =>
+    Effect.gen(function* () {
+      const world = yield* harness({});
+      for (const threadId of vibeThreads) {
+        yield* world.setMode(threadId, "agent");
+        yield* world.askEvent(
+          yield* vibeAsk(
+            threadId,
+            `safe-${threadId}`,
+            "Which test helper should the new case use? (In brief)",
+            ["The existing fixture builder (Recommended)", "A new inline fixture"],
+          ),
+        );
+      }
+      yield* TestClock.adjust("29 seconds");
+      expect(yield* Queue.size(world.answered)).toBe(0);
+      yield* TestClock.adjust("1 second");
+      const answered = [
+        yield* Queue.take(world.answered),
+        yield* Queue.take(world.answered),
+        yield* Queue.take(world.answered),
+      ];
+      expect(answered.map((entry) => entry.requestId).toSorted()).toEqual(
+        vibeThreads.map((threadId) => `safe-${threadId}`).toSorted(),
+      );
+      expect(answered[0]?.answers).toEqual({
+        choice: "The existing fixture builder (Recommended)",
+      });
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "never answers a Vibe question outside the safety boundary, an approval card, or one with no recommendation",
+  () =>
+    Effect.gen(function* () {
+      const unsafe = [
+        otherDriveQuestion,
+        "Should I write the scratch build to /Volumes/Scratch/build? (outside the worktree)",
+        "May I delete the stale fixtures folder in the shared cache?",
+        "Should I push the branch and open a pull request?",
+        "Can you give me the staging API key?",
+        "Acceptance criterion C3 is marked [owner]; should I mark it verified myself?",
+      ];
+      const world = yield* harness({
+        // Open before a restart: never started either.
+        open: [
+          {
+            threadId: vibeWorker,
+            requestId: "startup-unsafe",
+            createdAt: "1970-01-01T00:00:00.000Z",
+            payload: vibeQuestion("startup-unsafe", otherDriveQuestion, ["Yes (Recommended)"]),
+          },
+        ],
+      });
+      expect(world.initial).toEqual([]);
+      for (const threadId of vibeThreads) {
+        yield* world.setMode(threadId, "agent");
+        for (const [index, text] of unsafe.entries()) {
+          yield* world.askEvent(
+            yield* vibeAsk(threadId, `unsafe-${index}-${threadId}`, text, [
+              "Yes (Recommended)",
+              "No",
+            ]),
+          );
+        }
+        // An action approval is a consequential action: it is never approved for a Vibe role.
+        yield* world.askEvent(
+          activityEvent({
+            threadId,
+            kind: "user-input.requested",
+            payload: question(`action-approval:${threadId}`, ["Approve"], "t3_action_approval"),
+            at: DateTime.formatIso(yield* DateTime.now),
+          }),
+        );
+        // No recommended choice: answering would be a guess.
+        yield* world.askEvent(
+          yield* vibeAsk(threadId, `guess-${threadId}`, "Which layout do you prefer?", [
+            "Tabs",
+            "Sidebar",
+          ]),
+        );
+      }
+      // The setting turning on again restarts countdowns only on what Agent mode may answer.
+      yield* world.setAnswersOn(false);
+      yield* world.setAnswersOn(true);
+      yield* TestClock.adjust("5 minutes");
+      expect(yield* Queue.size(world.answered)).toBe(0);
+      expect(yield* world.service.snapshot).toMatchObject({ entries: [] });
+      const rings = (text: string) =>
+        Effect.gen(function* () {
+          return yield* agentModeAnswersEvent(
+            yield* vibeAsk(vibeWorker, "ring", text, ["Yes (Recommended)"]),
+          );
+        }).pipe(
+          Effect.provide(
+            Layer.merge(
+              Layer.mock(ProjectionSnapshotQuery)({
+                getThreadShellById: () =>
+                  Effect.succeed(Option.some({ interactionMode: "agent" } as never)),
+              }),
+              answersOn,
+            ),
+          ),
+        );
+      // Calls ring the owner for what only they can answer.
+      expect(yield* rings(otherDriveQuestion)).toBe(false);
+      expect(yield* rings("Use the existing fixture builder? (In brief)")).toBe(true);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("leaves a safe Vibe question to the owner while Agent mode answers are off", () =>
+  Effect.gen(function* () {
+    const world = yield* harness({ answersOn: false });
+    yield* world.setMode(vibeWorker, "agent");
+    yield* world.askEvent(
+      yield* vibeAsk(vibeWorker, "safe-off", "Use the existing fixture builder? (In brief)", [
+        "Yes (Recommended)",
+        "No",
+      ]),
+    );
+    yield* TestClock.adjust("5 minutes");
+    expect(yield* Queue.size(world.answered)).toBe(0);
+    expect(yield* world.service.snapshot).toMatchObject({ entries: [] });
+  }).pipe(Effect.scoped),
+);

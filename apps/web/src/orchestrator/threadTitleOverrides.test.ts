@@ -86,4 +86,20 @@ describe("pending Orchestrator thread titles", () => {
     expect(reconciled.world).toBe(rawWorld);
     expect(reconciled.pending.size).toBe(0);
   });
+
+  it("preserves the pending Map reference when no entries are added or evicted", () => {
+    const rawWorld = new Map([["env-1:thread-a", thread("Old title")]]);
+    const empty = new Map();
+    const emptyReconciled = reconcilePendingThreadTitles(rawWorld, empty, 1_000);
+    expect(emptyReconciled.world).toBe(rawWorld);
+    expect(emptyReconciled.pending).toBe(empty);
+
+    const pending = rememberPendingThreadTitle(empty, {
+      threadKey: "env-1:thread-a",
+      title: "Voice title",
+      nowMs: 1_000,
+    });
+    const activeReconciled = reconcilePendingThreadTitles(rawWorld, pending, 1_100);
+    expect(activeReconciled.pending).toBe(pending);
+  });
 });

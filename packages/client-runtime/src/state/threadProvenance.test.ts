@@ -1,8 +1,8 @@
+import { makeRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import {
   AGENT_BUILDER_THREAD_ID,
   AGENTS_PROJECT_ID,
   EnvironmentId,
-  makeRemoteThreadId,
   ORCHESTRATOR_PROJECT_ID,
   ORCHESTRATOR_THREAD_ID,
   ProjectId,

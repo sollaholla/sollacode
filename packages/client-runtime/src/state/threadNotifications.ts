@@ -4,11 +4,19 @@ import {
   type EnvironmentId,
   type ThreadId,
   type VmAgentAttentionItem,
+  type VmAgentAttentionStreamItem,
   type VmAgentInboxCursor,
 } from "@t3tools/contracts";
 import { stripAgentStopToken } from "@t3tools/shared/agentMode";
-import { redactEndpointHost } from "@t3tools/shared/endpointRedaction";
+import {
+  extractInlineSensitiveSegments,
+  isInlineEmailToken,
+  redactSensitiveEndpoints,
+} from "@t3tools/shared/sensitiveTextRedaction";
+import * as Option from "effect/Option";
+import { AsyncResult, Atom } from "effect/unstable/reactivity";
 
+import type { EnvironmentCatalogState } from "./connections.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import { isThreadUsageLocked } from "./threadActivity.ts";
 
@@ -208,20 +216,17 @@ export function getThreadNotifications(
 }
 
 export function notificationDisplayText(text: string): string {
-  return text
-    .replace(/\b(?:https?|wss?):\/\/[^\s<>()]+/gi, redactEndpointHost)
-    .replace(/\b[\w.-]+\.(?:local|internal|lan|ts\.net)\b/gi, "[address hidden]")
-    .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, "[email hidden]")
-    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, "[address hidden]")
-    .replace(/(?<![\w:])[a-f\d:]+(?![\w:])/gi, (address) => {
-      const firstColon = address.indexOf(":");
-      if (firstColon < 0 || firstColon === address.lastIndexOf(":")) return address;
-      try {
-        return new URL(`http://[${address}]/`).hostname ? "[address hidden]" : address;
-      } catch {
-        return address;
-      }
-    });
+  const withRedactedUrls = redactSensitiveEndpoints(text, { redactPathPii: false });
+  const segments = extractInlineSensitiveSegments(withRedactedUrls);
+  if (segments.length === 0 || !segments.some((segment) => segment.sensitive)) {
+    return withRedactedUrls;
+  }
+  return segments
+    .map((segment) => {
+      if (!segment.sensitive) return segment.text;
+      return isInlineEmailToken(segment.text) ? "[email hidden]" : "[address hidden]";
+    })
+    .join("");
 }
 
 export interface InboxAttention {
@@ -296,4 +301,62 @@ export async function loadOlderInboxItems(
     }
   }
   return { pages: byEnvironment, failed };
+}
+
+/**
+ * Derives live per-environment agent attention snapshots across every
+ * registered environment in the catalog.
+ */
+export function createInboxAttentionAtom<E>(input: {
+  readonly labelPrefix?: string;
+  readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
+  readonly attentionAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<VmAgentAttentionStreamItem, E>>;
+}) {
+  const labelPrefix = input.labelPrefix ?? "inbox";
+  return Atom.make((get) => {
+    const attention = new Map<EnvironmentId, InboxAttention>();
+    for (const environmentId of get(input.catalogValueAtom).entries.keys()) {
+      const result = get(input.attentionAtom(environmentId));
+      const snapshot = Option.getOrNull(AsyncResult.value(result));
+      if (snapshot?.type === "snapshot" && snapshot.items) {
+        attention.set(environmentId, {
+          items: snapshot.items,
+          total: snapshot.inboxTotal ?? snapshot.items.length,
+        });
+      }
+    }
+    return attention;
+  }).pipe(Atom.withLabel(`${labelPrefix}-attention`));
+}
+
+/**
+ * Shared client inbox attention and derived thread notification atoms.
+ */
+export function createInboxNotificationAtoms<E>(input: {
+  readonly labelPrefix?: string;
+  readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
+  readonly threadShellsAtom: Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
+  readonly attentionAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<VmAgentAttentionStreamItem, E>>;
+}) {
+  const labelPrefix = input.labelPrefix ?? "inbox";
+  const inboxAttentionAtom = createInboxAttentionAtom({
+    labelPrefix,
+    catalogValueAtom: input.catalogValueAtom,
+    attentionAtom: input.attentionAtom,
+  });
+  const inboxNotificationsAtom = Atom.make((get) => {
+    const live = get(inboxAttentionAtom);
+    return getThreadNotifications(
+      get(input.threadShellsAtom),
+      new Map([...live].map(([environmentId, attention]) => [environmentId, attention.items])),
+    );
+  }).pipe(Atom.withLabel(`${labelPrefix}-notifications`));
+  return {
+    inboxAttentionAtom,
+    inboxNotificationsAtom,
+  };
 }

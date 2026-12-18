@@ -93,6 +93,11 @@ jobs:
       - name: Ensure Electron runtime is installed
         run: vp run --filter @t3tools/desktop ensure:electron
 
+      - name: Install Chromium for web tests
+        if: matrix.label == 'packages'
+        working-directory: apps/web
+        run: vp exec playwright install chromium --only-shell --with-deps
+
       - name: Test
         # See the Check step: a pipe keeps Vite+ from panicking on a non-blocking stdout.
         shell: bash

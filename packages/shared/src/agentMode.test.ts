@@ -386,6 +386,15 @@ describe("shouldAgentContinueAfterReply", () => {
 });
 
 describe("isTerminalProviderRefusal", () => {
+  it("keeps a wrapped reviewer isolation failure terminal even in a long process diagnostic", () => {
+    expect(
+      isTerminalProviderRefusal(
+        "ProviderAdapterProcessError: ReviewerIsolationError: Codex could not verify " +
+          "x".repeat(400),
+      ),
+    ).toBe(true);
+  });
+
   // Reported 2026-08-15: a provider bridge tripped its own breaker and the
   // resume retried it every 15s, republishing "Provider turn start failed"
   // under a permanent "Auto-resuming thread…" with nothing to cancel.

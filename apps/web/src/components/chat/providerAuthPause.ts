@@ -22,9 +22,17 @@ export function isProviderAuthenticationPauseActive(input: {
   readonly sessionStatus: string | null | undefined;
   readonly sessionLastError: string | null | undefined;
   readonly providerAuthStatus: ServerProviderAuthStatus | null;
+  /**
+   * The live status of another provider the composer has picked for the
+   * next send. A signed-in one ends the pause: the send moves the chat onto
+   * it. Reported 2026-12-09: with a signed-in account picked, Send stayed
+   * disabled until Apply was pressed.
+   */
+  readonly stagedProviderAuthStatus?: ServerProviderAuthStatus | null;
 }): boolean {
   if (input.sessionStatus !== "error") return false;
   if (!isProviderAuthenticationFailure(input.sessionLastError ?? "")) return false;
+  if (input.stagedProviderAuthStatus === "authenticated") return false;
   return input.providerAuthStatus !== "authenticated";
 }
 

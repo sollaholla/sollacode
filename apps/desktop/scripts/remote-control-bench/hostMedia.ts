@@ -115,6 +115,6 @@ export async function startMediaHost(options: {
       await Effect.runPromise(Fiber.interrupt(fiber));
       await connection.close();
     },
-    stats: () => ({ ...(publisher?.stats() ?? {}) }),
+    stats: () => ({ ...publisher?.stats() }),
   };
 }

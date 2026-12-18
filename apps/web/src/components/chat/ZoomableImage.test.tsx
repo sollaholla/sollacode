@@ -255,6 +255,25 @@ describe("ZoomableImage", () => {
       expect(container.textContent).not.toContain("View original");
     });
 
+    it("supports compact 1024px mobile screen copies and releases src on unmount", async () => {
+      fakeImages();
+      await act(async () =>
+        root.render(
+          <ZoomableImage
+            src="mobile.png?thumbnail=1024"
+            screenCopyLongestSide={1024}
+            originalSrc="mobile.png"
+            alt="Mobile screenshot"
+          />,
+        ),
+      );
+      const image = container.querySelector("img")!;
+      await drawn(image, 1024, 768);
+      expect(container.textContent).toContain("View original");
+      await act(async () => root.render(null));
+      expect(image.getAttribute("src")).toBeNull();
+    });
+
     it("shows the original straight away when the page already drew it", async () => {
       fakeImages();
       markDisplayedImage("full.png");

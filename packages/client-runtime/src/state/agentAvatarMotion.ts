@@ -29,6 +29,11 @@ export function isAgentAvatarMovingMood(mood: AgentAvatarMood): boolean {
   return mood === "working" || mood === "speaking";
 }
 
+/** Moods that warrant periodic resting gestures; settled moods stay completely still. */
+export function hasAgentAvatarRestingMotion(mood: AgentAvatarMood): boolean {
+  return mood === "working" || mood === "speaking" || mood === "waiting" || mood === "blocked";
+}
+
 const OUT = "cubic-bezier(.2,.8,.3,1)";
 const IN_OUT = AGENT_AVATAR_TURN_EASING;
 
@@ -109,10 +114,10 @@ function restingMove(mood: AgentAvatarMood, seed: number) {
     case "waiting":
     case "blocked":
       return { gesture: AGENT_AVATAR_PULSE, wait: 5_000 + (seed % 2_000) };
+    case "idle":
+    case "happy":
     case "sleeping":
       return null;
-    default:
-      return { gesture: AGENT_AVATAR_DRIFT, wait: 9_000 + (seed % 6_000) };
   }
 }
 
@@ -156,7 +161,11 @@ function arm(): void {
   if (registered.size === 0) return;
   const now = Date.now();
   let due = Number.POSITIVE_INFINITY;
-  for (const entry of registered) due = Math.min(due, entry.nextMoveAt);
+  for (const entry of registered) {
+    if (!hasAgentAvatarRestingMotion(entry.mood())) continue;
+    due = Math.min(due, entry.nextMoveAt);
+  }
+  if (!Number.isFinite(due)) return;
   // Bounded, so a clock set backwards cannot stall every avatar.
   const restUntil = lastMoveEndsAt + MIN_REST_MS;
   const gapLeft = Math.min(MIN_REST_MS + MAX_MOVE_MS, restUntil - now);
@@ -168,6 +177,7 @@ function tick(): void {
   const now = Date.now();
   let next: Registered | undefined;
   for (const entry of registered) {
+    if (!hasAgentAvatarRestingMotion(entry.mood())) continue;
     if (next === undefined || entry.nextMoveAt < next.nextMoveAt) next = entry;
   }
   if (next && next.nextMoveAt <= now) {

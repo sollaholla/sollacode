@@ -16,6 +16,7 @@ import { preventPagePinchZoom } from "./lib/preventPagePinchZoom";
 import { preventPageHistorySwipe } from "./lib/preventPageHistorySwipe";
 import { APP_VERSION } from "./branding";
 import { isElectron } from "./env";
+import { syncDocumentIosWebKitClass } from "./browser/isIosWebKit";
 import { installWebPageLifecycle, recordWebPageLifecycleEvent } from "./browser/webPageLifecycle";
 import { registerAppServiceWorker } from "./browser/webPush";
 import { getRouter } from "./router";
@@ -90,6 +91,8 @@ const history = isElectron ? createHashHistory() : createBrowserHistory();
 if (isElectron) {
   syncDocumentElectronPlatformClasses(navigator.platform);
   syncDocumentWindowControlsOverlayClass();
+} else {
+  syncDocumentIosWebKitClass();
 }
 
 const app = isOrchestratorBubbleWindow ? (

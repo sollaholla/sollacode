@@ -1,8 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useReducer, useRef, type ReactNode, type RefObject } from "react";
 
 import { onOpenCommandPalette } from "../commandPaletteBus";
 import { ComposerHandleContext } from "../composerHandleContext";
+import { useLatestRef } from "../hooks/useLatestRef";
 import { useRouteThreadTarget } from "../hooks/useRouteThreadTarget";
 import { resolveShortcutCommand } from "../keybindings";
 import { isPreviewFocused } from "../lib/previewFocus";
@@ -11,11 +12,13 @@ import { selectVisibleRightPanelSurfaces, useRightPanelStore } from "../rightPan
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import type { ChatComposerHandle } from "./chat/ChatComposer";
+import {
+  handleChatLocalSearchCaptureKeyDown,
+  handleChatLocalSearchKeyDown,
+} from "./chat/search/chatLocalSearchRegistry";
 import { reduceCommandPaletteUiState, type SearchOverlayMode } from "./CommandPalette.logic";
-
-const LazyCommandPaletteOverlay = lazy(() =>
-  import("./CommandPalette").then((module) => ({ default: module.CommandPaletteOverlay })),
-);
+import { useModalInertBackground } from "./ui/modalInert";
+import { CommandPaletteOverlay } from "./CommandPalette";
 
 const OVERLAY_MODE_BY_COMMAND = {
   "commandPalette.toggle": "command",
@@ -30,42 +33,26 @@ function overlayModeForCommand(command: string | null): SearchOverlayMode | null
     : null;
 }
 
-function CommandPaletteLoadingFallback({ onDismiss }: { readonly onDismiss: () => void }) {
-  useEffect(() => {
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      onDismiss();
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [onDismiss]);
-
-  return (
-    <div
-      aria-label="Command palette"
-      aria-modal="true"
-      className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[max(--spacing(4),10vh)]"
-      role="dialog"
-    >
-      <button
-        aria-label="Close command palette"
-        className="absolute inset-0 bg-black/20 backdrop-blur-[2px]"
-        onClick={onDismiss}
-        type="button"
-      />
-      <div className="relative w-full max-w-xl rounded-2xl border border-border bg-popover px-4 py-3 text-sm text-muted-foreground shadow-2xl">
-        Loading commands…
-      </div>
-    </div>
-  );
+function CommandPaletteInertBridge() {
+  useModalInertBackground();
+  return null;
 }
 
-/**
- * Keeps shortcut and event handling in the startup bundle while deferring the
- * large palette implementation until the user first opens it.
- */
+function captureActiveFocusOutsidePalette(ref: RefObject<HTMLElement | null>) {
+  const target = document.activeElement;
+  if (
+    target instanceof HTMLElement &&
+    target !== document.body &&
+    target !== document.documentElement &&
+    target.closest('[data-command-palette="true"]') === null
+  ) {
+    ref.current = target;
+  }
+}
+
+// New Thread uses the palette to pick a project. Load its code with the shell
+// so an open tab survives an upgrade that retires the previous build's chunks.
+// Defer mounting its subscriptions until the first open.
 export function CommandPaletteLoader({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reduceCommandPaletteUiState, {
     open: false,
@@ -74,6 +61,8 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
   });
   const [hasLoadedPalette, markPaletteLoaded] = useReducer(() => true, false);
   const composerHandleRef = useRef<ChatComposerHandle | null>(null);
+  const lastFocusedBeforeOpenRef = useRef<HTMLElement | null>(null);
+  const openRef = useLatestRef(state.open);
   const setOpen = useCallback((open: boolean) => dispatch({ _tag: "SetOpen", open }), []);
   const toggleMode = useCallback(
     (mode: SearchOverlayMode) => dispatch({ _tag: "ToggleMode", mode }),
@@ -112,8 +101,34 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
   }, [state.mode, state.open, toggleMode]);
 
   useEffect(() => {
+    if (state.open) return;
+    const recordFocus = (target: EventTarget | null) => {
+      if (openRef.current) return;
+      if (
+        target instanceof HTMLElement &&
+        target !== document.body &&
+        target !== document.documentElement &&
+        target.closest('[data-command-palette="true"]') === null
+      ) {
+        lastFocusedBeforeOpenRef.current = target;
+      }
+    };
+    recordFocus(document.activeElement);
+    const onFocusIn = (event: FocusEvent) => recordFocus(event.target);
+    document.addEventListener("focusin", onFocusIn, true);
+    return () => document.removeEventListener("focusin", onFocusIn, true);
+  }, [state.open]);
+
+  useEffect(() => {
+    const onCaptureKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (openRef.current) return;
+      handleChatLocalSearchCaptureKeyDown(event, keybindings);
+    };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented) return;
+      if (!openRef.current && handleChatLocalSearchKeyDown(event, keybindings)) {
+        return;
+      }
       const command = resolveShortcutCommand(event, keybindings, {
         context: {
           terminalFocus: isTerminalFocused(),
@@ -126,16 +141,26 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
       if (mode === null) return;
       event.preventDefault();
       event.stopPropagation();
+      if (!state.open) {
+        captureActiveFocusOutsidePalette(lastFocusedBeforeOpenRef);
+      }
       markPaletteLoaded();
       toggleMode(mode);
     };
+    window.addEventListener("keydown", onCaptureKeyDown, true);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [keybindings, previewOpen, terminalOpen, toggleMode]);
+    return () => {
+      window.removeEventListener("keydown", onCaptureKeyDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [keybindings, previewOpen, state.open, terminalOpen, toggleMode]);
 
   useEffect(
     () =>
       onOpenCommandPalette((detail) => {
+        if (!state.open) {
+          captureActiveFocusOutsidePalette(lastFocusedBeforeOpenRef);
+        }
         markPaletteLoaded();
         if (detail.open === "new-thread-in") {
           openNewThreadIn();
@@ -145,27 +170,23 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
           setOpen(true);
         }
       }),
-    [openAddProject, openNewThreadIn, setOpen],
+    [openAddProject, openNewThreadIn, setOpen, state.open],
   );
 
   return (
     <ComposerHandleContext value={composerHandleRef}>
       {children}
+      {state.open ? <CommandPaletteInertBridge /> : null}
       {hasLoadedPalette ? (
-        <Suspense
-          fallback={
-            state.open ? <CommandPaletteLoadingFallback onDismiss={() => setOpen(false)} /> : null
-          }
-        >
-          <LazyCommandPaletteOverlay
-            clearOpenIntent={clearOpenIntent}
-            mode={state.mode}
-            open={state.open}
-            openIntent={state.openIntent}
-            setOpen={setOpen}
-            toggleMode={toggleMode}
-          />
-        </Suspense>
+        <CommandPaletteOverlay
+          clearOpenIntent={clearOpenIntent}
+          mode={state.mode}
+          open={state.open}
+          openIntent={state.openIntent}
+          restoreFocusRef={lastFocusedBeforeOpenRef}
+          setOpen={setOpen}
+          toggleMode={toggleMode}
+        />
       ) : null}
     </ComposerHandleContext>
   );

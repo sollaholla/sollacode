@@ -66,8 +66,12 @@ static void applyAttachments(
     const NSRange range = NSMakeRange(
         attachmentRange.location,
         MIN(attachmentRange.length, attributedString.length - attachmentRange.location));
+    NSMutableDictionary<NSAttributedStringKey, id> *mergedAttributes =
+        [[attributedString attributesAtIndex:range.location effectiveRange:nil] mutableCopy]
+            ?: [NSMutableDictionary dictionary];
+    mergedAttributes[NSAttachmentAttributeName] = attachment;
     NSAttributedString *attachmentString =
-        [NSAttributedString attributedStringWithAttachment:attachment];
+        [[NSAttributedString alloc] initWithString:@"\uFFFC" attributes:mergedAttributes];
     [attributedString replaceCharactersInRange:range withAttributedString:attachmentString];
   }
 }

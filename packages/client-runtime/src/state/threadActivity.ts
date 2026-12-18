@@ -1,26 +1,52 @@
-import type {
-  EnvironmentId,
-  ModelSelection,
-  ServerConfig,
-  ServerProvider,
-  ThreadId,
+import {
+  ApprovalRequestId,
+  type EnvironmentId,
+  type ModelSelection,
+  type OrchestrationThreadActivity,
+  type ServerConfig,
+  type ServerProvider,
+  type ThreadId,
+  type TurnId,
+  type UserInputQuestion,
 } from "@t3tools/contracts";
+import {
+  parseContactChangeRequest,
+  type ContactChangeRequest,
+} from "@t3tools/shared/contactChangeRequest";
+import { parseCredentialRequest, type CredentialRequest } from "@t3tools/shared/credentialRequest";
 import {
   buildProviderOptionSelectionsFromDescriptors,
   getProviderOptionDescriptors,
 } from "@t3tools/shared/model";
+import {
+  parseResponseApprovalPrompt,
+  type ResponseApprovalPrompt,
+} from "@t3tools/shared/responseApprovalPrompt";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import {
   classifyThreadPause,
+  isChatPauseUiSuppressed,
   isPausedFailedSession,
   isUsageLockedError,
   isUsageLockedPauseReason,
   type ThreadPauseReason,
 } from "@t3tools/shared/threadPause";
+import { threadNextTurnInstanceId } from "@t3tools/shared/threadAssignment";
 
+export { threadNextTurnInstanceId };
+import {
+  isStalePendingRequestFailureDetail,
+  isStaleUserInputFailureDetail,
+} from "@t3tools/shared/pendingRequests";
+
+import { modelClassOf } from "./modelClass.ts";
 import { selectModelWithHighEffort } from "./modelSelection.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
-import { assignableProvider, providerAllowedForThread } from "./threadProviderAssignments.ts";
+import {
+  assignableProvider,
+  isBulkSwitchableThread,
+  providerAllowedForThread,
+} from "./threadProviderAssignments.ts";
 
 function inputActivityRequestId(activity: { readonly payload: unknown }): string | null {
   const payload = activity.payload;
@@ -97,6 +123,7 @@ export function isPausedProviderFailureActivity(activity: { readonly kind: strin
 
 export {
   classifyThreadPause,
+  isChatPauseUiSuppressed,
   isPausedFailedSession,
   isUsageLockedError,
   isUsageLockedPauseReason,
@@ -143,12 +170,19 @@ export function describeRunningBackgroundTasks(count: number): string {
  * A persisted session failure is actionable even when no turn or output
  * survived. This is what a paused thread is: every provider failure ends here,
  * and the person chooses what happens next.
+ *
+ * Vibe-managed threads (whose lifecycle, retry, and model switching belong to
+ * Vibe) and explicitly settled threads are excluded from user-facing pause UI
+ * and chat-level usage-limit notifications.
  */
 export function canResumeFailedThreadSession(
   thread:
     | {
+        readonly id?: string | null | undefined;
+        readonly settledOverride?: string | null | undefined;
         readonly session?:
           | {
+              readonly threadId?: string | null | undefined;
               readonly status: string;
               readonly activeTurnId?: string | null | undefined;
               readonly lastError?: string | null | undefined;
@@ -160,6 +194,7 @@ export function canResumeFailedThreadSession(
     | null
     | undefined,
 ): boolean {
+  if (isChatPauseUiSuppressed(thread)) return false;
   return isPausedFailedSession(thread);
 }
 
@@ -173,6 +208,9 @@ export function otherThreadsPausedOn<
   T extends {
     readonly id: string;
     readonly archivedAt?: string | null | undefined;
+    readonly isSideChat?: boolean | undefined;
+    readonly sideChatParentThreadId?: string | null | undefined;
+    readonly projectId?: string | undefined;
     readonly modelSelection: { readonly instanceId: string; readonly model: string };
     readonly session?:
       | {
@@ -193,10 +231,12 @@ export function otherThreadsPausedOn<
     readonly model?: string | null | undefined;
   },
 ): ReadonlyArray<T> {
+  const byId = new Map(threads.map((thread) => [String(thread.id), thread]));
   return threads.filter((thread) => {
     if (thread.id === paused.threadId) return false;
     if (!canResumeFailedThreadSession(thread)) return false;
     if ((thread.archivedAt ?? null) !== null) return false;
+    if (!isBulkSwitchableThread(thread, { getThread: (id) => byId.get(id) })) return false;
     const threadInstanceId = thread.session?.providerInstanceId ?? thread.modelSelection.instanceId;
     if (threadInstanceId !== paused.instanceId) return false;
     if (paused.model != null && thread.modelSelection.model !== paused.model) return false;
@@ -211,9 +251,12 @@ export function otherThreadsPausedOn<
 export function isThreadUsageLocked(
   thread:
     | {
+        readonly id?: string | null | undefined;
         readonly archivedAt?: string | null | undefined;
+        readonly settledOverride?: string | null | undefined;
         readonly session?:
           | {
+              readonly threadId?: string | null | undefined;
               readonly status: string;
               readonly activeTurnId?: string | null | undefined;
               readonly lastError?: string | null | undefined;
@@ -288,13 +331,46 @@ export function otherUsageLockedThreads<
   return [...preferred, ...rest];
 }
 
+/** Where a chat stands when a bulk switch is offered for it. */
+export type SwitchCandidateStatus = "paused" | "working" | "idle";
+
+export function switchCandidateStatus(thread: {
+  readonly session?:
+    | {
+        readonly status: string;
+        readonly activeTurnId?: string | null | undefined;
+        readonly lastError?: string | null | undefined;
+      }
+    | null
+    | undefined;
+  readonly pendingWork?: unknown;
+}): SwitchCandidateStatus {
+  if (canResumeFailedThreadSession(thread)) return "paused";
+  const session = thread.session;
+  return session?.status === "running" && (session.activeTurnId ?? null) !== null
+    ? "working"
+    : "idle";
+}
+
 export interface UsageLockedSwitchTarget {
   readonly environmentId: EnvironmentId;
   readonly thread: EnvironmentThreadShell;
   readonly targetSelection: ModelSelection;
   /** Non-null when this chat lives on another connected computer. */
   readonly environmentLabel: string | null;
+  readonly status: SwitchCandidateStatus;
 }
+
+/**
+ * Which chats a switch is offered for. By default only chats paused on a usage or
+ * credit limit; `similar-config` offers every chat on the same provider kind and
+ * model class (see `modelClassOf`), whatever its state.
+ */
+export type SwitchCandidateMatch = {
+  readonly kind: "similar-config";
+  readonly driver: string;
+  readonly modelClass: string;
+};
 
 function resolveRemoteTargetForEnvironment(input: {
   readonly config: ServerConfig;
@@ -346,6 +422,18 @@ function resolveRemoteTargetForEnvironment(input: {
 }
 
 /**
+ * The account a bulk switch reads a chat as being on. A chat paused on a usage
+ * limit is on the account it stopped on: a saved assignment does not resume
+ * it, so it must stay listed until it is. Every other chat is on the account
+ * its next turn runs on, which is its saved assignment once it is idle.
+ */
+function switchSourceInstanceId(thread: EnvironmentThreadShell): string {
+  return isThreadUsageLocked(thread)
+    ? (thread.session?.providerInstanceId ?? thread.modelSelection.instanceId)
+    : threadNextTurnInstanceId(thread);
+}
+
+/**
  * Finds every other non-archived chat currently paused on a usage or credit
  * limit across all connected environments that support bulk resume and can run
  * the chosen target model (respecting per-thread model access policies).
@@ -361,6 +449,7 @@ export function findUsageLockedSwitchTargets(input: {
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly configsByEnvironment: ReadonlyMap<EnvironmentId, ServerConfig>;
   readonly excludeKeys?: ReadonlySet<string> | undefined;
+  readonly match?: SwitchCandidateMatch | undefined;
 }): ReadonlyArray<UsageLockedSwitchTarget> {
   const sourceConfig = input.configsByEnvironment.get(input.sourceEnvironmentId);
   const targetDriver =
@@ -417,12 +506,34 @@ export function findUsageLockedSwitchTargets(input: {
     }
     const threadKey = `${thread.environmentId}:${thread.id}`;
     if (input.excludeKeys?.has(threadKey)) continue;
-    if (!isThreadUsageLocked(thread)) continue;
+    if (
+      !isBulkSwitchableThread(thread, {
+        getThread: (id) => threadsByEnvAndId.get(`${thread.environmentId}:${id}`),
+      })
+    ) {
+      continue;
+    }
+    if (input.match === undefined) {
+      if (!isThreadUsageLocked(thread)) continue;
+    } else if ((thread.archivedAt ?? null) !== null) {
+      continue;
+    }
 
     const resolved = resolveForEnv(thread.environmentId);
     if (!resolved) continue;
 
-    const threadInstanceId = thread.session?.providerInstanceId ?? thread.modelSelection.instanceId;
+    const threadInstanceId = switchSourceInstanceId(thread);
+    if (input.match !== undefined) {
+      const threadDriver = resolved.config.providers.find(
+        (entry) => entry.instanceId === threadInstanceId,
+      )?.driver;
+      if (
+        threadDriver !== input.match.driver ||
+        modelClassOf(thread.modelSelection.model) !== input.match.modelClass
+      ) {
+        continue;
+      }
+    }
     if (
       threadInstanceId === resolved.selection.instanceId &&
       thread.modelSelection.model === resolved.selection.model
@@ -448,6 +559,7 @@ export function findUsageLockedSwitchTargets(input: {
         thread.environmentId === input.sourceEnvironmentId
           ? null
           : resolved.config.environment.label,
+      status: switchCandidateStatus(thread),
     };
 
     if (thread.environmentId === input.sourceEnvironmentId) {
@@ -462,6 +574,98 @@ export function findUsageLockedSwitchTargets(input: {
   }
 
   return [...preferredSameEnv, ...otherSameEnv, ...remoteEnv];
+}
+
+export interface UsageLockedSwitchChoice {
+  readonly id: string;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly targetSelection: ModelSelection;
+  readonly title: string;
+  readonly currentModelLabel: string;
+  readonly status: SwitchCandidateStatus;
+  readonly projectId: EnvironmentThreadShell["projectId"];
+  /** Non-null when this chat lives on another connected computer. */
+  readonly environmentLabel: string | null;
+  readonly updatedAt: string;
+}
+
+export interface UsageLockedEnvironmentBatch {
+  readonly environmentId: EnvironmentId;
+  readonly targetSelection: ModelSelection;
+  readonly threadIds: ReadonlyArray<ThreadId>;
+}
+
+/**
+ * Formats discovered usage-locked switch targets into user-facing choices
+ * shared by web and mobile dialogs.
+ */
+export function formatUsageLockedSwitchChoices(input: {
+  readonly targets: ReadonlyArray<UsageLockedSwitchTarget>;
+  readonly configsByEnvironment: ReadonlyMap<EnvironmentId, ServerConfig>;
+  readonly fallbackProviders?: ReadonlyArray<ServerProvider> | undefined;
+  readonly formatProviderLabel?: ((provider: ServerProvider) => string) | undefined;
+}): ReadonlyArray<UsageLockedSwitchChoice> {
+  return input.targets.map((target) => {
+    const envProviders =
+      input.configsByEnvironment.get(target.environmentId)?.providers ??
+      input.fallbackProviders ??
+      [];
+    const instanceId = switchSourceInstanceId(target.thread);
+    const provider = envProviders.find((entry) => entry.instanceId === instanceId);
+    const providerLabel = provider
+      ? (input.formatProviderLabel?.(provider) ?? provider.displayName ?? provider.driver)
+      : String(instanceId);
+    const modelLabel =
+      provider?.models.find((entry) => entry.slug === target.thread.modelSelection.model)?.name ??
+      target.thread.modelSelection.model;
+    const baseLabel = `${providerLabel} · ${modelLabel}`;
+    return {
+      id: `${target.environmentId}:${target.thread.id}`,
+      environmentId: target.environmentId,
+      threadId: target.thread.id,
+      targetSelection: target.targetSelection,
+      title: target.thread.title,
+      currentModelLabel: target.environmentLabel
+        ? `${target.environmentLabel} · ${baseLabel}`
+        : baseLabel,
+      status: target.status,
+      projectId: target.thread.projectId,
+      environmentLabel: target.environmentLabel,
+      updatedAt: target.thread.updatedAt,
+    };
+  });
+}
+
+/**
+ * Groups selected usage-locked switch choices by target environment so each
+ * host receives one ordered bulk-resume request.
+ */
+export function groupUsageLockedChoicesByEnvironment(
+  choices: ReadonlyArray<
+    Pick<UsageLockedSwitchChoice, "environmentId" | "threadId" | "targetSelection">
+  >,
+): ReadonlyArray<UsageLockedEnvironmentBatch> {
+  const byEnvironment = new Map<
+    EnvironmentId,
+    { readonly targetSelection: ModelSelection; readonly threadIds: ThreadId[] }
+  >();
+  for (const choice of choices) {
+    const existing = byEnvironment.get(choice.environmentId);
+    if (existing) {
+      existing.threadIds.push(choice.threadId);
+    } else {
+      byEnvironment.set(choice.environmentId, {
+        targetSelection: choice.targetSelection,
+        threadIds: [choice.threadId],
+      });
+    }
+  }
+  return [...byEnvironment.entries()].map(([environmentId, group]) => ({
+    environmentId,
+    targetSelection: group.targetSelection,
+    threadIds: group.threadIds,
+  }));
 }
 
 export async function runResumeIncompleteTurn(input: {
@@ -647,4 +851,282 @@ export function shouldRenderActivityOutputAsMarkdown(input: {
     return MARKDOWN_PROSE_PATTERN.test(input.content);
   }
   return false;
+}
+
+export interface PendingApproval {
+  readonly requestId: ApprovalRequestId;
+  readonly requestKind: "command" | "file-read" | "file-change";
+  readonly createdAt: string;
+  readonly detail?: string;
+}
+
+export interface PendingUserInput {
+  readonly requestId: ApprovalRequestId;
+  readonly createdAt: string;
+  readonly questions: ReadonlyArray<UserInputQuestion>;
+  /** The turn that raised it; null when the activity carried none. */
+  readonly turnId: TurnId | null;
+  /** Set when an agent asked the person to sign in: the card collects it instead. */
+  readonly credentialRequest?: CredentialRequest;
+  /** Set when an agent recommended adding or updating a contact in Contacts. */
+  readonly contactChangeRequest?: ContactChangeRequest;
+  /** Set when a settled response asked the person a question needing approval/reply. */
+  readonly responseApproval?: ResponseApprovalPrompt;
+}
+
+export interface PendingUserInputDraftAnswer {
+  readonly selectedOptionLabel?: string;
+  readonly customAnswer?: string;
+}
+
+function compareActivityLifecycleRank(kind: string): number {
+  if (kind.endsWith(".started") || kind === "tool.started") return 0;
+  if (kind.endsWith(".progress") || kind.endsWith(".updated")) return 1;
+  if (kind.endsWith(".completed") || kind.endsWith(".resolved")) return 2;
+  return 1;
+}
+
+export function compareActivitiesByOrder(
+  left: OrchestrationThreadActivity,
+  right: OrchestrationThreadActivity,
+): number {
+  if (left.sequence !== undefined && right.sequence !== undefined) {
+    if (left.sequence !== right.sequence) return left.sequence - right.sequence;
+  } else if (left.sequence !== undefined) {
+    return 1;
+  } else if (right.sequence !== undefined) {
+    return -1;
+  }
+
+  const createdAtComparison = left.createdAt.localeCompare(right.createdAt);
+  if (createdAtComparison !== 0) return createdAtComparison;
+
+  const lifecycleRankComparison =
+    compareActivityLifecycleRank(left.kind) - compareActivityLifecycleRank(right.kind);
+  if (lifecycleRankComparison !== 0) return lifecycleRankComparison;
+
+  return left.id.localeCompare(right.id);
+}
+
+export function requestKindFromRequestType(
+  requestType: unknown,
+): PendingApproval["requestKind"] | null {
+  switch (requestType) {
+    case "command_execution_approval":
+    case "exec_command_approval":
+    case "dynamic_tool_call":
+      return "command";
+    case "file_read_approval":
+      return "file-read";
+    case "file_change_approval":
+    case "apply_patch_approval":
+      return "file-change";
+    default:
+      return null;
+  }
+}
+
+function parseUserInputQuestions(
+  payload: Record<string, unknown> | null,
+): ReadonlyArray<UserInputQuestion> | null {
+  const questions = payload?.questions;
+  if (!Array.isArray(questions)) return null;
+  const parsed = questions
+    .map<UserInputQuestion | null>((entry) => {
+      if (!entry || typeof entry !== "object") return null;
+      const question = entry as Record<string, unknown>;
+      if (
+        typeof question.id !== "string" ||
+        typeof question.header !== "string" ||
+        typeof question.question !== "string" ||
+        !Array.isArray(question.options)
+      ) {
+        return null;
+      }
+      const options = question.options
+        .map<UserInputQuestion["options"][number] | null>((option) => {
+          if (!option || typeof option !== "object") return null;
+          const record = option as Record<string, unknown>;
+          if (typeof record.label !== "string" || typeof record.description !== "string") {
+            return null;
+          }
+          return { label: record.label, description: record.description };
+        })
+        .filter((option): option is UserInputQuestion["options"][number] => option !== null);
+      return {
+        id: question.id,
+        header: question.header,
+        question: question.question,
+        options,
+        multiSelect: question.multiSelect === true,
+      };
+    })
+    .filter((question): question is UserInputQuestion => question !== null);
+  return parsed.length > 0 ? parsed : null;
+}
+
+export function derivePendingApprovals(
+  activities: ReadonlyArray<OrchestrationThreadActivity>,
+): PendingApproval[] {
+  const openByRequestId = new Map<ApprovalRequestId, PendingApproval>();
+  const ordered = activities
+    .filter(
+      (activity) =>
+        activity.kind === "approval.requested" ||
+        activity.kind === "approval.resolved" ||
+        activity.kind === "provider.approval.respond.failed",
+    )
+    .toSorted(compareActivitiesByOrder);
+
+  for (const activity of ordered) {
+    const payload =
+      activity.payload && typeof activity.payload === "object"
+        ? (activity.payload as Record<string, unknown>)
+        : null;
+    const requestId =
+      payload && typeof payload.requestId === "string" && payload.requestId.length > 0
+        ? ApprovalRequestId.make(payload.requestId)
+        : null;
+    const requestKind =
+      payload &&
+      (payload.requestKind === "command" ||
+        payload.requestKind === "file-read" ||
+        payload.requestKind === "file-change")
+        ? payload.requestKind
+        : payload
+          ? requestKindFromRequestType(payload.requestType)
+          : null;
+    const detail = payload && typeof payload.detail === "string" ? payload.detail : undefined;
+
+    if (activity.kind === "approval.requested" && requestId && requestKind) {
+      openByRequestId.set(requestId, {
+        requestId,
+        requestKind,
+        createdAt: activity.createdAt,
+        ...(detail ? { detail } : {}),
+      });
+      continue;
+    }
+
+    if (activity.kind === "approval.resolved" && requestId) {
+      openByRequestId.delete(requestId);
+      continue;
+    }
+
+    if (
+      activity.kind === "provider.approval.respond.failed" &&
+      requestId &&
+      isStalePendingRequestFailureDetail(detail, { includeUnboundSession: false })
+    ) {
+      openByRequestId.delete(requestId);
+    }
+  }
+
+  return [...openByRequestId.values()].toSorted((left, right) =>
+    left.createdAt.localeCompare(right.createdAt),
+  );
+}
+
+/**
+ * Questions still waiting on the person, prioritizing live current-turn
+ * questions ahead of stale prior-turn questions, then oldest first.
+ */
+export function derivePendingUserInputs(
+  activities: ReadonlyArray<OrchestrationThreadActivity>,
+  currentTurnId?: TurnId | null,
+): PendingUserInput[] {
+  const openByRequestId = new Map<ApprovalRequestId, PendingUserInput>();
+  const ordered = activities
+    .filter(
+      (activity) =>
+        activity.kind === "user-input.requested" ||
+        activity.kind === "user-input.resolved" ||
+        activity.kind === "provider.user-input.respond.failed",
+    )
+    .toSorted(compareActivitiesByOrder);
+
+  for (const activity of ordered) {
+    const payload =
+      activity.payload && typeof activity.payload === "object"
+        ? (activity.payload as Record<string, unknown>)
+        : null;
+    const requestId =
+      payload && typeof payload.requestId === "string" && payload.requestId.length > 0
+        ? ApprovalRequestId.make(payload.requestId)
+        : null;
+    const detail = payload && typeof payload.detail === "string" ? payload.detail : undefined;
+
+    if (activity.kind === "user-input.requested" && requestId) {
+      const questions = parseUserInputQuestions(payload);
+      if (!questions) continue;
+      const credentialRequest = parseCredentialRequest(payload);
+      const contactChangeRequest = parseContactChangeRequest(payload);
+      const responseApproval = parseResponseApprovalPrompt(payload);
+      openByRequestId.set(requestId, {
+        requestId,
+        createdAt: activity.createdAt,
+        questions,
+        turnId: activity.turnId ?? null,
+        ...(credentialRequest ? { credentialRequest } : {}),
+        ...(contactChangeRequest ? { contactChangeRequest } : {}),
+        ...(responseApproval ? { responseApproval } : {}),
+      });
+      continue;
+    }
+
+    if (activity.kind === "user-input.resolved" && requestId) {
+      openByRequestId.delete(requestId);
+      continue;
+    }
+
+    if (
+      activity.kind === "provider.user-input.respond.failed" &&
+      requestId &&
+      isStaleUserInputFailureDetail(detail)
+    ) {
+      openByRequestId.delete(requestId);
+    }
+  }
+
+  const isCurrent = (pending: PendingUserInput) =>
+    currentTurnId != null && pending.turnId === currentTurnId;
+  return [...openByRequestId.values()].toSorted(
+    (left, right) =>
+      Number(isCurrent(right)) - Number(isCurrent(left)) ||
+      left.createdAt.localeCompare(right.createdAt),
+  );
+}
+
+function normalizePendingDraftAnswer(value: string | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function setPendingUserInputCustomAnswer(
+  draft: PendingUserInputDraftAnswer | undefined,
+  customAnswer: string,
+): PendingUserInputDraftAnswer {
+  const selectedOptionLabel =
+    customAnswer.trim().length > 0 ? undefined : draft?.selectedOptionLabel;
+  return {
+    customAnswer,
+    ...(selectedOptionLabel ? { selectedOptionLabel } : {}),
+  };
+}
+
+export function buildPendingUserInputAnswers(
+  questions: ReadonlyArray<UserInputQuestion>,
+  draftAnswers: Record<string, PendingUserInputDraftAnswer>,
+): Record<string, string> | null {
+  const answers: Record<string, string> = {};
+  for (const question of questions) {
+    const draft = draftAnswers[question.id];
+    const answer =
+      normalizePendingDraftAnswer(draft?.customAnswer) ??
+      normalizePendingDraftAnswer(draft?.selectedOptionLabel);
+    if (!answer) return null;
+    answers[question.id] = answer;
+  }
+  return answers;
 }

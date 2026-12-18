@@ -162,7 +162,7 @@ export function ComposerBannerStack({
                   alwaysExpanded
                     ? "visible translate-y-0 opacity-100"
                     : "invisible pointer-events-none translate-y-1 opacity-0",
-                  "transform-gpu transition-[opacity,transform] duration-150 ease-out will-change-[opacity,transform]",
+                  "transition-[opacity,transform] duration-150 ease-out",
                   "group-hover/banner-stack:visible group-hover/banner-stack:pointer-events-auto group-hover/banner-stack:translate-y-0 group-hover/banner-stack:opacity-100",
                   "group-focus-within/banner-stack:visible group-focus-within/banner-stack:pointer-events-auto group-focus-within/banner-stack:translate-y-0 group-focus-within/banner-stack:opacity-100",
                 )}

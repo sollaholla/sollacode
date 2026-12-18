@@ -295,4 +295,66 @@ it.layer(NodeServices.layer)("voice transcript recording", (it) => {
       expect(error.message).toContain("orchestrator thread");
     }),
   );
+
+  it.effect("keeps the orchestrator's name but applies the rest of a metadata update", () =>
+    Effect.gen(function* () {
+      const readModel = yield* seedReadModel;
+      const result = yield* decideOrchestrationCommand({
+        command: {
+          type: "thread.meta.update",
+          commandId: asCommandId("cmd-retitle-orchestrator"),
+          threadId: ORCHESTRATOR_THREAD_ID,
+          title: "Do you have a connection to my laptop?",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claude_account_2"),
+            model: "claude-opus-5-5",
+          },
+        },
+        readModel,
+      });
+      const event = (Array.isArray(result) ? result[0] : result) as OrchestrationEvent;
+      expect(event.type).toBe("thread.meta-updated");
+      const payload = event.payload as Record<string, unknown>;
+      expect(payload.title).toBeUndefined();
+      expect(payload.previousTitles).toBeUndefined();
+      expect(payload.modelSelection).toEqual({
+        instanceId: "claude_account_2",
+        model: "claude-opus-5-5",
+      });
+    }),
+  );
+
+  it.effect("lets the orchestrator's own name be put back", () =>
+    Effect.gen(function* () {
+      const readModel = yield* seedReadModel;
+      const result = yield* decideOrchestrationCommand({
+        command: {
+          type: "thread.meta.update",
+          commandId: asCommandId("cmd-restore-orchestrator"),
+          threadId: ORCHESTRATOR_THREAD_ID,
+          title: "Orchestrator",
+        },
+        readModel,
+      });
+      const event = (Array.isArray(result) ? result[0] : result) as OrchestrationEvent;
+      expect((event.payload as Record<string, unknown>).title).toBe("Orchestrator");
+    }),
+  );
+
+  it.effect("still renames ordinary threads", () =>
+    Effect.gen(function* () {
+      const readModel = yield* seedReadModel;
+      const result = yield* decideOrchestrationCommand({
+        command: {
+          type: "thread.meta.update",
+          commandId: asCommandId("cmd-rename-ordinary"),
+          threadId: ThreadId.make("thread-ordinary"),
+          title: "Renamed",
+        },
+        readModel,
+      });
+      const event = (Array.isArray(result) ? result[0] : result) as OrchestrationEvent;
+      expect((event.payload as Record<string, unknown>).title).toBe("Renamed");
+    }),
+  );
 });

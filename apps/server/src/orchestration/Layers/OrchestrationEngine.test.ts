@@ -2,6 +2,7 @@
 import { replayOrBootstrapTurn } from "../bootstrapReplay.ts";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts.ts";
 import {
+  ApprovalRequestId,
   CheckpointRef,
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -1140,8 +1141,8 @@ describe("OrchestrationEngine", () => {
           Stream.take(engine.streamDomainEvents, 2).pipe(
             Stream.runForEach((event) => Queue.offer(eventQueue, event).pipe(Effect.asVoid)),
           ),
+          { startImmediately: true },
         );
-        yield* Effect.sleep("10 millis");
         yield* engine.dispatch({
           type: "thread.create",
           commandId: CommandId.make("cmd-stream-thread-create"),
@@ -1878,8 +1879,7 @@ describe("OrchestrationEngine", () => {
               serverB.engine.streamDomainEvents,
               (event) => event.commandId === sentinelCommandId,
             ),
-          ).pipe(Effect.forkScoped);
-          yield* Effect.sleep("10 millis");
+          ).pipe(Effect.forkScoped({ startImmediately: true }));
           // B's command model is still empty, so this fails and reconciles.
           yield* serverB.engine
             .dispatch({
@@ -2143,5 +2143,118 @@ describe("OrchestrationEngine", () => {
     expect(targetThread?.messages.filter((message) => message.role === "user")).toHaveLength(0);
 
     await system.dispose();
+  });
+
+  it("replays an accepted user-input response receipt once per process after restart", async () => {
+    const directory = await NodeFSP.mkdtemp(
+      NodePath.join(NodeOS.tmpdir(), "t3-orch-user-input-replay-"),
+    );
+    const dbPath = NodePath.join(directory, "state.sqlite");
+    const createdAt = now();
+    const projectId = asProjectId("project-replay");
+    const threadId = ThreadId.make("thread-replay");
+    const requestId = ApprovalRequestId.make("async-question:call_stranded");
+    const responseCommandId = CommandId.make(
+      `thread.user-input.respond:${JSON.stringify([threadId, requestId])}`,
+    );
+
+    const serverA = await createOrchestrationSystem(dbPath);
+    try {
+      await serverA.run(
+        serverA.engine.dispatch({
+          type: "project.create",
+          commandId: CommandId.make("cmd-replay-project"),
+          projectId,
+          title: "Replay Project",
+          workspaceRoot: "/tmp/replay-project",
+          defaultModelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5-codex",
+          },
+          createdAt,
+        }),
+      );
+      await serverA.run(
+        serverA.engine.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd-replay-thread"),
+          threadId,
+          projectId,
+          title: "Replay Thread",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5-codex",
+          },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "full-access",
+          branch: null,
+          worktreePath: null,
+          createdAt,
+        }),
+      );
+      await serverA.run(
+        serverA.engine.dispatch({
+          type: "thread.user-input.respond",
+          commandId: responseCommandId,
+          threadId,
+          requestId,
+          answers: { choice: "Option A" },
+          createdAt,
+        }),
+      );
+    } finally {
+      await serverA.dispose();
+    }
+
+    // Fresh server process against the same SQLite DB: retrying the same
+    // deterministic command ID replays the persisted event once, while a
+    // second retry in the same process deduplicates without publishing again.
+    const serverB = await createOrchestrationSystem(dbPath);
+    try {
+      const sentinelCommandId = CommandId.make("cmd-replay-sentinel");
+      const published = await serverB.run(
+        Effect.gen(function* () {
+          const collected = yield* Stream.runCollect(
+            Stream.takeUntil(
+              serverB.engine.streamDomainEvents,
+              (event) => event.commandId === sentinelCommandId,
+            ),
+          ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+          yield* serverB.engine.dispatch({
+            type: "thread.user-input.respond",
+            commandId: responseCommandId,
+            threadId,
+            requestId,
+            answers: { choice: "Option A" },
+            createdAt,
+          });
+          yield* serverB.engine.dispatch({
+            type: "thread.user-input.respond",
+            commandId: responseCommandId,
+            threadId,
+            requestId,
+            answers: { choice: "Option A" },
+            createdAt,
+          });
+          yield* serverB.engine.dispatch({
+            type: "thread.meta.update",
+            commandId: sentinelCommandId,
+            threadId,
+            title: "Sentinel",
+          });
+
+          return yield* Fiber.join(collected);
+        }).pipe(Effect.scoped),
+      );
+
+      expect(Array.from(published).map((event) => event.type)).toEqual([
+        "thread.user-input-response-requested",
+        "thread.meta-updated",
+      ]);
+    } finally {
+      await serverB.dispose();
+      await NodeFSP.rm(directory, { recursive: true, force: true });
+    }
   });
 });

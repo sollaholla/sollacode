@@ -5,7 +5,9 @@ import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  escapeWindowsShellArg,
   extractPathFromShellOutput,
+  hasUnsafeWindowsShellControlChar,
   CommandAvailability,
   type CommandAvailabilityChecker,
   isCommandAvailable,
@@ -21,6 +23,7 @@ import {
   resolveSpawnCommand,
   resolveWindowsEnvironment,
   SpawnExecutableResolution,
+  UnsafeWindowsShellArgumentError,
   WindowsShellEnvironment,
   type WindowsShellEnvironmentReader,
 } from "./shell.ts";
@@ -446,6 +449,49 @@ effectIt.layer(NodeServices.layer)("resolveSpawnCommand", (it) => {
         PATHEXT: ".COM;.EXE;.BAT;.CMD",
         CODEX_HOME: "C:\\Users\\tester\\.codex",
       });
+    }),
+  );
+
+  it("exports escapeWindowsShellArg for cmd.exe metacharacter escaping", () => {
+    expect(escapeWindowsShellArg('a & b | %PATH% !VAR! "quoted"\\')).toBe(
+      '^"a^ ^&^ b^ ^|^ ^%PATH^%^ ^!VAR^!^ \\^"quoted\\^"\\\\^"',
+    );
+  });
+
+  it("rejects null bytes and CR/LF line breaks in escapeWindowsShellArg", () => {
+    for (const bad of ["safe\ncalc.exe", "safe\rcalc.exe", "safe\r\ncalc.exe", "safe\0tail"]) {
+      expect(hasUnsafeWindowsShellControlChar(bad)).toBe(true);
+      expect(() => escapeWindowsShellArg(bad)).toThrow(UnsafeWindowsShellArgumentError);
+    }
+    expect(hasUnsafeWindowsShellControlChar("normal-arg & value")).toBe(false);
+  });
+
+  it.effect("rejects null bytes and line breaks for Windows .cmd/.bat shell spawns", () =>
+    Effect.gen(function* () {
+      for (const badArg of ["foo\ncalc.exe", "foo\rcalc.exe", "foo\0bar"]) {
+        const argError = yield* resolveSpawnCommand("vp", ["run", badArg], {
+          env: { PATH: "C:\\Program Files\\npm", PATHEXT: ".COM;.EXE;.BAT;.CMD" },
+        }).pipe(
+          Effect.provideService(HostProcessPlatform, "win32"),
+          Effect.provideService(SpawnExecutableResolution, () => "C:\\Program Files\\npm\\vp.cmd"),
+          Effect.flip,
+        );
+        expect(argError).toBeInstanceOf(UnsafeWindowsShellArgumentError);
+        expect(argError.target).toBe("arg");
+      }
+
+      const cmdError = yield* resolveSpawnCommand("vp", ["run"], {
+        env: { PATH: "C:\\Program Files\\npm", PATHEXT: ".COM;.EXE;.BAT;.CMD" },
+      }).pipe(
+        Effect.provideService(HostProcessPlatform, "win32"),
+        Effect.provideService(
+          SpawnExecutableResolution,
+          () => "C:\\Program Files\\npm\\evil\ncalc.bat",
+        ),
+        Effect.flip,
+      );
+      expect(cmdError).toBeInstanceOf(UnsafeWindowsShellArgumentError);
+      expect(cmdError.target).toBe("command");
     }),
   );
 

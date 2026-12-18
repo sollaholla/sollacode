@@ -5,8 +5,10 @@ import { SOLLA_MCP_TOOL_NAMES } from "@t3tools/shared/sollaToolCall";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import { Tool } from "effect/unstable/ai";
 import { describe, expect } from "vite-plus/test";
 
+import { SOLLA_MCP_SERVER_INSTRUCTIONS } from "./McpServerInstructions.ts";
 import { DEFAULT_MCP_CAPABILITIES } from "./McpSessionRegistry.ts";
 import {
   buildSollaToolMentionContext,
@@ -15,6 +17,7 @@ import {
   mcpToolsForThreadScope,
   summarizeMcpToolDescription,
 } from "./McpToolCatalog.ts";
+import { VibeBoardTool } from "./toolkits/vibe/tools.ts";
 
 describe("McpToolCatalog", () => {
   it("explains Solla features and gives the agent the available tool for each", () => {
@@ -23,7 +26,7 @@ describe("McpToolCatalog", () => {
       capabilities: new Set(DEFAULT_MCP_CAPABILITIES),
     });
     const prompt = buildSollaToolMentionContext(
-      "Create an @sidechat to document @action, @browser and @t3-preview/open. Mention @SideChat once.",
+      "Create an @sidechat to document @action, @browser, @vibe and @t3-preview/open. Mention @SideChat once.",
       scope,
     );
     expect(prompt).toContain("Solla feature mentions in the user message:");
@@ -31,6 +34,7 @@ describe("McpToolCatalog", () => {
     expect(prompt).toContain("action=create_side_chat");
     expect(prompt).toContain("use t3-code MCP preview_status.");
     expect(prompt).toContain("use t3-code MCP project_actions.");
+    expect(prompt).toContain("use t3-code MCP vibe_board.");
     expect(prompt).toContain("@t3-preview/open maps to t3-code MCP: preview_open.");
     expect(prompt?.match(/@sidechat:/g)).toHaveLength(1);
   });
@@ -84,6 +88,8 @@ describe("McpToolCatalog", () => {
     expect(defaultTools).toContain("thread_artifact");
     expect(defaultTools).toContain("thread_history_query");
     expect(defaultTools).toContain("workspace_consult");
+    expect(defaultTools).toContain("vibe_board");
+    expect(defaultTools).not.toContain("vibe_submit_work");
     expect(defaultTools).toContain("preview_snapshot");
     expect(defaultTools).toContain("preview_request_credentials");
     expect(defaultTools).not.toContain("agent_workspace");
@@ -103,13 +109,47 @@ describe("McpToolCatalog", () => {
     expect(builderTools).toContain("agent_builder");
     expect(builderTools).not.toContain("agent_workspace");
 
-    // Orchestrator always holds workspace_orchestration even without "collaboration".
+    // Orchestrator always holds workspace_orchestration and vibe_board even without "collaboration".
     const orchestratorTools = mcpToolsForThreadScope({
       threadId: ORCHESTRATOR_THREAD_ID,
       capabilities: new Set(),
     }).map((tool) => tool.name);
     expect(orchestratorTools).toContain("workspace_orchestration");
+    expect(orchestratorTools).toContain("vibe_board");
     expect(orchestratorTools).not.toContain("workspace_consult");
+
+    // Vibe reviewer chats receive standard MCP tools (including read-only vibe_board,
+    // collaboration, preview, and terminals) along with reviewer-specific Vibe tools.
+    const reviewerTools = mcpToolsForThreadScope({
+      threadId: ThreadId.make("vibe-review:item-1:1"),
+      capabilities: new Set([...DEFAULT_MCP_CAPABILITIES, "vibe"]),
+    }).map((tool) => tool.name);
+    expect(reviewerTools).toContain("vibe_board");
+    expect(reviewerTools).toContain("workspace_consult");
+    expect(reviewerTools).toContain("thread_collaboration");
+    expect(reviewerTools).toContain("thread_artifact");
+    expect(reviewerTools).toContain("thread_history_query");
+    expect(reviewerTools).toContain("preview_snapshot");
+    expect(reviewerTools).toContain("vibe_ci_receipts");
+    expect(reviewerTools).toContain("vibe_report_progress");
+    expect(reviewerTools).toContain("vibe_submit_review");
+    expect(reviewerTools).toContain("vibe_verification");
+    expect(reviewerTools).not.toContain("agent_builder");
+    expect(reviewerTools).not.toContain("agent_workspace");
+
+    // Vibe advisor chats receive standard MCP tools including vibe_board and collaboration,
+    // without reviewer-only vibe_ci_receipts.
+    const advisorTools = mcpToolsForThreadScope({
+      threadId: ThreadId.make("vibe-advisor:item-1:start"),
+      capabilities: new Set(DEFAULT_MCP_CAPABILITIES),
+    }).map((tool) => tool.name);
+    expect(advisorTools).toContain("vibe_board");
+    expect(advisorTools).toContain("workspace_consult");
+    expect(advisorTools).toContain("thread_collaboration");
+    expect(advisorTools).toContain("thread_artifact");
+    expect(advisorTools).toContain("thread_history_query");
+    expect(advisorTools).toContain("preview_snapshot");
+    expect(advisorTools).not.toContain("vibe_ci_receipts");
   });
 
   it("computes only newly added tools relative to a known baseline", () => {
@@ -174,4 +214,19 @@ describe("McpToolCatalog", () => {
       expect(listAllCatalogMcpTools().map((tool) => tool.name)).toContain("preview_snapshot");
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it("describes preInstallDrainMinutes without claiming deploys restart Solla", () => {
+    const schema = Tool.getJsonSchema(VibeBoardTool) as {
+      readonly properties?: Record<string, { readonly description?: string }>;
+    };
+    const paramDescription = schema.properties?.preInstallDrainMinutes?.description ?? "";
+    const toolDescription = VibeBoardTool.description ?? "";
+
+    expect(paramDescription).toContain("before starting a deploy");
+    expect(paramDescription).not.toMatch(/restarts?\s+Solla/i);
+    expect(toolDescription).toContain("preInstallDrainMinutes");
+    expect(toolDescription).not.toMatch(/restarts?\s+Solla/i);
+    expect(SOLLA_MCP_SERVER_INSTRUCTIONS).toContain("vibe_board");
+    expect(SOLLA_MCP_SERVER_INSTRUCTIONS).not.toMatch(/restarts?\s+Solla/i);
+  });
 });

@@ -25,6 +25,7 @@ import * as Schema from "effect/Schema";
 import * as NodeCrypto from "node:crypto";
 import * as NodeDgram from "node:dgram";
 import * as NodeHttp from "node:http";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
@@ -39,26 +40,35 @@ const LAN_PEER_STALE_AFTER_MS = 8_000;
 const LAN_DISCOVERY_RETRY_INTERVAL_MS = 5_000;
 const LAN_PAIRING_TIMEOUT_MS = 120_000;
 const LAN_PAIRING_BODY_MAX_BYTES = 64 * 1024;
+const LAN_PAIRING_BODY_READ_TIMEOUT_MS = 5_000;
+const LAN_PAIRING_SERVER_HEADERS_TIMEOUT_MS = 5_000;
+const LAN_PAIRING_SERVER_REQUEST_TIMEOUT_MS = 10_000;
 const LAN_ENVIRONMENT_DESCRIPTOR_TIMEOUT_MS = 3_000;
+export const LAN_MAX_DISCOVERED_PEERS = 64;
+const LAN_MAX_PENDING_INCOMING_PAIRINGS = 8;
+const LAN_PAIRING_RATE_LIMIT_WINDOW_MS = 60_000;
+const LAN_PAIRING_RATE_LIMIT_MAX_ATTEMPTS = 3;
+const LAN_PAIRING_RATE_LIMIT_MAX_TRACKED_IPS = 256;
+const LAN_LABEL_MAX_LENGTH = 80;
 
-const LanAdvertisement = Schema.Struct({
+export const LanAdvertisement = Schema.Struct({
   type: Schema.Literal("solla-code-lan"),
   version: Schema.Literal(1),
-  instanceId: Schema.String,
+  instanceId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
   environmentId: Schema.optionalKey(EnvironmentId),
-  label: Schema.String,
-  backendUrl: Schema.String,
-  pairingPort: Schema.Int,
+  label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  backendUrl: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)),
+  pairingPort: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
 });
 type LanAdvertisement = typeof LanAdvertisement.Type;
-const decodeLanAdvertisement = Schema.decodeUnknownOption(LanAdvertisement);
+export const decodeLanAdvertisement = Schema.decodeUnknownOption(LanAdvertisement);
 const decodeEnvironmentDescriptor = Schema.decodeUnknownOption(ExecutionEnvironmentDescriptor);
 
 const IncomingLanPairingRequest = Schema.Struct({
-  requestId: Schema.String,
-  instanceId: Schema.String,
-  label: Schema.String,
-  initiatorPairingUrl: Schema.String,
+  requestId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  instanceId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  initiatorPairingUrl: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)),
 });
 type IncomingLanPairingRequest = typeof IncomingLanPairingRequest.Type;
 const decodeIncomingLanPairingRequest = Schema.decodeUnknownOption(IncomingLanPairingRequest);
@@ -104,6 +114,7 @@ export function lanBroadcastAddresses(
 
 interface InternalLanPeer extends DesktopLanPeer {
   readonly pairingOrigin: string;
+  readonly remoteAddress: string;
 }
 
 interface PendingIncomingPairing {
@@ -148,30 +159,334 @@ export class DesktopLanDiscovery extends Context.Service<
   }
 >()("@t3tools/desktop/network/DesktopLanDiscovery") {}
 
-export function isPrivateLanAddress(rawAddress: string): boolean {
-  const address = rawAddress.replace(/^::ffff:/u, "").toLowerCase();
-  if (address === "::1" || address === "127.0.0.1") return true;
-  if (address.startsWith("10.") || address.startsWith("192.168.")) return true;
-  if (address.startsWith("169.254.")) return true;
-  if (address.startsWith("fc") || address.startsWith("fd") || address.startsWith("fe80:")) {
-    return true;
-  }
-  const parts = address.split(".");
-  const first = Number(parts[0]);
-  const second = Number(parts[1]);
-  if (first === 172 && second >= 16 && second <= 31) return true;
-  return first === 100 && second >= 64 && second <= 127;
+export function normalizeLanAddress(rawAddress: string): string {
+  const trimmed = rawAddress.trim().toLowerCase();
+  const unbracketed =
+    trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+  const zoneIndex = unbracketed.indexOf("%");
+  const withoutZone = zoneIndex >= 0 ? unbracketed.slice(0, zoneIndex) : unbracketed;
+  return withoutZone.replace(/^::ffff:/u, "");
 }
 
-function peerBackendUrl(
-  advertisement: LanAdvertisement,
-  remote: NodeDgram.RemoteInfo,
+export function isPrivateLanAddress(rawAddress: string): boolean {
+  const address = normalizeLanAddress(rawAddress);
+  const ipVersion = NodeNet.isIP(address);
+  if (ipVersion === 4) {
+    const parts = address.split(".").map((part) => Number.parseInt(part, 10));
+    if (
+      parts.length !== 4 ||
+      parts.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)
+    ) {
+      return false;
+    }
+    const [first, second] = parts as [number, number, number, number];
+    if (first === 127 || first === 10) return true;
+    if (first === 192 && second === 168) return true;
+    if (first === 169 && second === 254) return true;
+    if (first === 172 && second >= 16 && second <= 31) return true;
+    return first === 100 && second >= 64 && second <= 127;
+  }
+  if (ipVersion === 6) {
+    if (address === "::1") return true;
+    const firstHextetRaw = address.split(":", 1)[0];
+    if (!firstHextetRaw) return false;
+    const firstHextet = Number.parseInt(firstHextetRaw, 16);
+    if (!Number.isInteger(firstHextet)) return false;
+    // fc00::/7 (Unique Local) and fe80::/10 (Link-Local)
+    return (firstHextet & 0xfe00) === 0xfc00 || (firstHextet & 0xffc0) === 0xfe80;
+  }
+  return false;
+}
+
+export function sanitizeLanDeviceLabel(rawLabel: string): string {
+  const cleaned = [...rawLabel]
+    .map((char) => {
+      const code = char.codePointAt(0) ?? 0;
+      return code < 0x20 || code === 0x7f ? " " : char;
+    })
+    .join("")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, LAN_LABEL_MAX_LENGTH);
+  return cleaned.length > 0 ? cleaned : "A nearby device";
+}
+
+/**
+ * Validates that a nearby pairing URL uses `http:`/`https:`, carries no
+ * embedded credentials, uses a valid TCP port when explicit, targets the
+ * `/pair` route, and binds directly to the verified private-LAN peer IP.
+ */
+export function validateLanPairingUrlForRemote(
+  rawUrl: string,
+  expectedRemoteAddress: string,
 ): string | null {
+  const normalizedRemote = normalizeLanAddress(expectedRemoteAddress);
+  if (!normalizedRemote || !isPrivateLanAddress(normalizedRemote)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (parsed.username !== "" || parsed.password !== "") return null;
+  if (parsed.port !== "") {
+    const port = Number(parsed.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65_535) return null;
+  }
+  const normalizedHost = normalizeLanAddress(parsed.hostname);
+  if (normalizedHost !== normalizedRemote) return null;
+  if (parsed.pathname !== "/pair" && !parsed.pathname.endsWith("/pair")) return null;
+  return parsed.toString();
+}
+
+export function buildLanTrustPromptOptions(label: string) {
+  const safeLabel = sanitizeLanDeviceLabel(label);
+  return {
+    type: "question" as const,
+    title: "Trust nearby Solla Code?",
+    message: `${safeLabel} wants to connect to this Solla Code instance.`,
+    detail:
+      "Trusting it adds each environment to the other device. Only approve devices you recognize on this private network.",
+    buttons: ["Decline", "Trust and connect"],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  };
+}
+
+/**
+ * Bounded per-IP sliding-window rate limiter preventing LAN peers from
+ * flooding the desktop with repeated modal trust prompts.
+ */
+export class LanPairingRateLimiter {
+  private readonly attemptsByIp = new Map<string, number[]>();
+  private readonly windowMs: number;
+  private readonly maxAttempts: number;
+  private readonly maxTrackedIps: number;
+
+  constructor(options?: {
+    readonly windowMs?: number;
+    readonly maxAttempts?: number;
+    readonly maxTrackedIps?: number;
+  }) {
+    this.windowMs = options?.windowMs ?? LAN_PAIRING_RATE_LIMIT_WINDOW_MS;
+    this.maxAttempts = options?.maxAttempts ?? LAN_PAIRING_RATE_LIMIT_MAX_ATTEMPTS;
+    this.maxTrackedIps = options?.maxTrackedIps ?? LAN_PAIRING_RATE_LIMIT_MAX_TRACKED_IPS;
+  }
+
+  allow(rawAddress: string, now = Date.now()): boolean {
+    const key = normalizeLanAddress(rawAddress);
+    if (!key) return false;
+    const cutoff = now - this.windowMs;
+    const existing = this.attemptsByIp.get(key);
+    const recent = existing ? existing.filter((timestamp) => timestamp > cutoff) : [];
+    if (recent.length >= this.maxAttempts) {
+      this.attemptsByIp.set(key, recent);
+      return false;
+    }
+    recent.push(now);
+    this.attemptsByIp.delete(key);
+    this.attemptsByIp.set(key, recent);
+    this.prune(cutoff);
+    return true;
+  }
+
+  private prune(cutoff: number): void {
+    if (this.attemptsByIp.size <= this.maxTrackedIps) return;
+    for (const [ip, timestamps] of this.attemptsByIp) {
+      const remaining = timestamps.filter((timestamp) => timestamp > cutoff);
+      if (remaining.length === 0) {
+        this.attemptsByIp.delete(ip);
+      } else {
+        this.attemptsByIp.set(ip, remaining);
+      }
+    }
+    while (this.attemptsByIp.size > this.maxTrackedIps) {
+      const oldestKey = this.attemptsByIp.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.attemptsByIp.delete(oldestKey);
+    }
+  }
+}
+
+export function pruneStaleLanPeers<T extends { readonly lastSeenAt: number }>(
+  peers: Map<string, T>,
+  now = Date.now(),
+  staleAfterMs = LAN_PEER_STALE_AFTER_MS,
+): void {
+  const cutoff = now - staleAfterMs;
+  for (const [peerId, peer] of peers) {
+    if (peer.lastSeenAt < cutoff) {
+      peers.delete(peerId);
+    }
+  }
+}
+
+/**
+ * Inserts or refreshes a discovered peer while pruning stale entries and
+ * capping total tracked peers to prevent unbounded memory growth under UDP floods.
+ */
+export function upsertBoundedLanPeer<
+  T extends { readonly id: string; readonly lastSeenAt: number },
+>(
+  peers: Map<string, T>,
+  peer: T,
+  options?: {
+    readonly now?: number;
+    readonly maxPeers?: number;
+    readonly staleAfterMs?: number;
+  },
+): void {
+  const now = options?.now ?? peer.lastSeenAt;
+  const maxPeers = options?.maxPeers ?? LAN_MAX_DISCOVERED_PEERS;
+  const staleAfterMs = options?.staleAfterMs ?? LAN_PEER_STALE_AFTER_MS;
+  pruneStaleLanPeers(peers, now, staleAfterMs);
+  if (peers.has(peer.id)) {
+    peers.delete(peer.id);
+  }
+  while (peers.size >= maxPeers) {
+    const oldestKey = peers.keys().next().value;
+    if (oldestKey === undefined) break;
+    peers.delete(oldestKey);
+  }
+  peers.set(peer.id, peer);
+}
+
+export function createLanPairingRequestHandler<EDialog = never, ESend = never>(options: {
+  readonly instanceId: string;
+  readonly dialog: {
+    readonly showMessageBox: (
+      dialogOptions: ReturnType<typeof buildLanTrustPromptOptions>,
+    ) => Effect.Effect<{ readonly response: number }, EDialog>;
+  };
+  readonly sendApprovedEvent: (event: DesktopLanPairingApprovedEvent) => Effect.Effect<void, ESend>;
+  readonly pendingIncoming: Map<string, PendingIncomingPairing>;
+  readonly removePending: (requestId: string) => void;
+  readonly rateLimiter?: LanPairingRateLimiter;
+  readonly now?: () => number;
+}) {
+  const rateLimiter = options.rateLimiter ?? new LanPairingRateLimiter();
+  const now = options.now ?? (() => Date.now());
+  let activePromptInFlight = false;
+
+  return Effect.fn("desktop.lanDiscovery.handlePairingRequest")(function* (
+    request: NodeHttp.IncomingMessage,
+    response: NodeHttp.ServerResponse,
+  ) {
+    const remoteAddress = request.socket.remoteAddress ?? "";
+    if (!isPrivateLanAddress(remoteAddress)) {
+      respondJson(response, 403, { error: "Nearby pairing is limited to private networks." });
+      return;
+    }
+    if (request.method !== "POST" || request.url !== "/v1/pair") {
+      respondJson(response, 404, { error: "Not found." });
+      return;
+    }
+    if (options.pendingIncoming.size >= LAN_MAX_PENDING_INCOMING_PAIRINGS) {
+      respondJson(response, 429, { error: "Too many nearby pairing requests are in progress." });
+      return;
+    }
+    if (activePromptInFlight) {
+      respondJson(response, 429, {
+        error: "Another nearby pairing request is already awaiting confirmation.",
+      });
+      return;
+    }
+    if (!rateLimiter.allow(remoteAddress, now())) {
+      respondJson(response, 429, {
+        error: "Too many nearby pairing requests from this device. Try again in a minute.",
+      });
+      return;
+    }
+
+    const rawBody = yield* Effect.tryPromise({
+      try: () => readJsonBody(request),
+      catch: (cause) =>
+        new DesktopLanPairingError({
+          operation: "read-request",
+          detail: cause instanceof Error ? cause.message : "Invalid nearby pairing request.",
+          cause,
+        }),
+    });
+    const decoded = decodeIncomingLanPairingRequest(rawBody);
+    if (Option.isNone(decoded) || decoded.value.instanceId === options.instanceId) {
+      respondJson(response, 400, { error: "Invalid nearby pairing request." });
+      return;
+    }
+
+    const pairingRequest = decoded.value;
+    const validatedInitiatorUrl = validateLanPairingUrlForRemote(
+      pairingRequest.initiatorPairingUrl,
+      remoteAddress,
+    );
+    if (!validatedInitiatorUrl) {
+      respondJson(response, 400, {
+        error: "Nearby pairing URL must target the requesting device on this private network.",
+      });
+      return;
+    }
+
+    if (options.pendingIncoming.has(pairingRequest.requestId)) {
+      respondJson(response, 409, { error: "That nearby pairing request is already pending." });
+      return;
+    }
+
+    const safeLabel = sanitizeLanDeviceLabel(pairingRequest.label);
+    activePromptInFlight = true;
+    const decision = yield* options.dialog
+      .showMessageBox(buildLanTrustPromptOptions(safeLabel))
+      .pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            activePromptInFlight = false;
+          }),
+        ),
+      );
+    if (decision.response !== 1) {
+      respondJson(response, 403, { error: "The other device declined the trust request." });
+      return;
+    }
+
+    const timeout = setTimeout(() => {
+      const pending = options.pendingIncoming.get(pairingRequest.requestId);
+      if (!pending) return;
+      respondJson(pending.response, 408, {
+        error: "The trusted device did not finish pairing in time.",
+      });
+      options.removePending(pairingRequest.requestId);
+    }, LAN_PAIRING_TIMEOUT_MS);
+    options.pendingIncoming.set(pairingRequest.requestId, { response, timeout });
+    response.once("close", () => {
+      if (!response.writableEnded) options.removePending(pairingRequest.requestId);
+    });
+
+    const event: DesktopLanPairingApprovedEvent = {
+      type: "approved-request",
+      requestId: pairingRequest.requestId,
+      initiatorLabel: safeLabel,
+      initiatorPairingUrl: validatedInitiatorUrl,
+    };
+    yield* options.sendApprovedEvent(event);
+  });
+}
+
+export function peerBackendUrl(
+  advertisement: Pick<LanAdvertisement, "backendUrl">,
+  remote: Pick<NodeDgram.RemoteInfo, "address">,
+): string | null {
+  const normalizedRemote = normalizeLanAddress(remote.address);
+  if (!normalizedRemote || !isPrivateLanAddress(normalizedRemote)) return null;
   try {
     const url = new URL(advertisement.backendUrl);
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    url.hostname = remote.address;
-    return url.toString().replace(/\/$/u, "");
+    if (url.username || url.password) return null;
+    if (url.port) {
+      const port = Number(url.port);
+      if (!Number.isInteger(port) || port < 1 || port > 65_535) return null;
+    }
+    const host = NodeNet.isIPv6(normalizedRemote) ? `[${normalizedRemote}]` : normalizedRemote;
+    return `${url.protocol}//${host}${url.port ? `:${url.port}` : ""}`;
   } catch {
     return null;
   }
@@ -186,16 +501,34 @@ function respondJson(response: NodeHttp.ServerResponse, status: number, body: un
   response.end(JSON.stringify(body));
 }
 
-async function readJsonBody(request: NodeHttp.IncomingMessage): Promise<unknown> {
+export async function readJsonBody(
+  request: NodeHttp.IncomingMessage,
+  timeoutMs = LAN_PAIRING_BODY_READ_TIMEOUT_MS,
+): Promise<unknown> {
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const chunk of request) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += bytes.length;
-    if (total > LAN_PAIRING_BODY_MAX_BYTES) {
-      throw new Error("Nearby pairing request was too large.");
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    request.destroy(new Error("Nearby pairing request body timed out."));
+  }, timeoutMs);
+  timer.unref?.();
+  try {
+    for await (const chunk of request) {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += bytes.length;
+      if (total > LAN_PAIRING_BODY_MAX_BYTES) {
+        throw new Error("Nearby pairing request was too large.");
+      }
+      chunks.push(bytes);
     }
-    chunks.push(bytes);
+  } catch (cause) {
+    if (timedOut) {
+      throw new Error("Nearby pairing request body timed out.", { cause });
+    }
+    throw cause;
+  } finally {
+    clearTimeout(timer);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
 }
@@ -337,6 +670,7 @@ export const make = Effect.gen(function* () {
   const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
   const dialog = yield* ElectronDialog.ElectronDialog;
   const windows = yield* ElectronWindow.ElectronWindow;
+  const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
   const instanceId = NodeCrypto.randomUUID();
   const deviceLabel = NodeOS.hostname().trim() || "Solla Code Desktop";
   const peers = new Map<string, InternalLanPeer>();
@@ -359,76 +693,16 @@ export const make = Effect.gen(function* () {
     pendingIncoming.delete(requestId);
   };
 
-  const handlePairingRequest = Effect.fn("desktop.lanDiscovery.handlePairingRequest")(function* (
-    request: NodeHttp.IncomingMessage,
-    response: NodeHttp.ServerResponse,
-  ) {
-    const remoteAddress = request.socket.remoteAddress ?? "";
-    if (!isPrivateLanAddress(remoteAddress)) {
-      respondJson(response, 403, { error: "Nearby pairing is limited to private networks." });
-      return;
-    }
-    if (request.method !== "POST" || request.url !== "/v1/pair") {
-      respondJson(response, 404, { error: "Not found." });
-      return;
-    }
-
-    const rawBody = yield* Effect.tryPromise({
-      try: () => readJsonBody(request),
-      catch: (cause) =>
-        new DesktopLanPairingError({
-          operation: "read-request",
-          detail: cause instanceof Error ? cause.message : "Invalid nearby pairing request.",
-          cause,
-        }),
-    });
-    const decoded = decodeIncomingLanPairingRequest(rawBody);
-    if (Option.isNone(decoded) || decoded.value.instanceId === instanceId) {
-      respondJson(response, 400, { error: "Invalid nearby pairing request." });
-      return;
-    }
-
-    const pairingRequest = decoded.value;
-    const decision = yield* dialog.showMessageBox({
-      type: "question",
-      title: "Trust nearby Solla Code?",
-      message: `${pairingRequest.label} wants to connect to this Solla Code instance.`,
-      detail:
-        "Trusting it adds each environment to the other device. Only approve devices you recognize on this private network.",
-      buttons: ["Decline", "Trust and connect"],
-      defaultId: 1,
-      cancelId: 0,
-      noLink: true,
-    });
-    if (decision.response !== 1) {
-      respondJson(response, 403, { error: "The other device declined the trust request." });
-      return;
-    }
-
-    const timeout = setTimeout(() => {
-      const pending = pendingIncoming.get(pairingRequest.requestId);
-      if (!pending) return;
-      respondJson(pending.response, 408, {
-        error: "The trusted device did not finish pairing in time.",
-      });
-      removePending(pairingRequest.requestId);
-    }, LAN_PAIRING_TIMEOUT_MS);
-    pendingIncoming.set(pairingRequest.requestId, { response, timeout });
-    response.once("close", () => {
-      if (!response.writableEnded) removePending(pairingRequest.requestId);
-    });
-
-    const event: DesktopLanPairingApprovedEvent = {
-      type: "approved-request",
-      requestId: pairingRequest.requestId,
-      initiatorLabel: pairingRequest.label,
-      initiatorPairingUrl: pairingRequest.initiatorPairingUrl,
-    };
-    yield* windows.sendAll(IpcChannels.LAN_PAIRING_EVENT_CHANNEL, event);
+  const handlePairingRequest = createLanPairingRequestHandler({
+    instanceId,
+    dialog,
+    sendApprovedEvent: (event) => windows.sendAll(IpcChannels.LAN_PAIRING_EVENT_CHANNEL, event),
+    pendingIncoming,
+    removePending,
   });
 
   const httpServer = NodeHttp.createServer((request, response) => {
-    void Effect.runPromise(
+    void runPromise(
       handlePairingRequest(request, response).pipe(
         Effect.catch((cause) =>
           Effect.sync(() => {
@@ -440,6 +714,8 @@ export const make = Effect.gen(function* () {
       ),
     );
   });
+  httpServer.headersTimeout = LAN_PAIRING_SERVER_HEADERS_TIMEOUT_MS;
+  httpServer.requestTimeout = LAN_PAIRING_SERVER_REQUEST_TIMEOUT_MS;
 
   const handleAdvertisement = (message: Buffer, remote: NodeDgram.RemoteInfo) => {
     if (!isPrivateLanAddress(remote.address)) return;
@@ -453,18 +729,29 @@ export const make = Effect.gen(function* () {
     if (Option.isNone(decoded) || decoded.value.instanceId === instanceId) return;
     const backendUrl = peerBackendUrl(decoded.value, remote);
     if (!backendUrl) return;
-    peers.set(decoded.value.instanceId, {
-      id: decoded.value.instanceId,
-      environmentId: decoded.value.environmentId ?? null,
-      label: decoded.value.label,
-      backendUrl,
-      lastSeenAt: Date.now(),
-      pairingOrigin: `http://${remote.address}:${decoded.value.pairingPort}`,
-    });
+    const normalizedRemote = normalizeLanAddress(remote.address);
+    const formattedHost = normalizedRemote.includes(":")
+      ? `[${normalizedRemote}]`
+      : normalizedRemote;
+    const now = Date.now();
+    upsertBoundedLanPeer(
+      peers,
+      {
+        id: decoded.value.instanceId,
+        environmentId: decoded.value.environmentId ?? null,
+        label: sanitizeLanDeviceLabel(decoded.value.label),
+        backendUrl,
+        lastSeenAt: now,
+        pairingOrigin: `http://${formattedHost}:${decoded.value.pairingPort}`,
+        remoteAddress: normalizedRemote,
+      },
+      { now },
+    );
   };
 
   const advertise = (socket: NodeDgram.Socket) => {
-    void Effect.runPromise(serverExposure.getState)
+    pruneStaleLanPeers(peers);
+    void runPromise(serverExposure.getState)
       .then((state) => {
         if (!state.endpointUrl || socket !== activeUdpSocket) return;
         if (advertisedEnvironmentEndpoint !== state.endpointUrl) {
@@ -662,9 +949,18 @@ export const make = Effect.gen(function* () {
             typeof body.error === "string" ? body.error : "The nearby trust request failed.",
           );
         }
+        const validatedResponderUrl = validateLanPairingUrlForRemote(
+          body.responderPairingUrl,
+          peer.remoteAddress,
+        );
+        if (!validatedResponderUrl) {
+          throw new Error(
+            "The nearby device returned an invalid pairing URL for its private network address.",
+          );
+        }
         return {
           requestId,
-          responderPairingUrl: body.responderPairingUrl,
+          responderPairingUrl: validatedResponderUrl,
         } satisfies DesktopLanPairingRequestResult;
       },
       catch: (cause) =>

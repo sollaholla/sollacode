@@ -55,9 +55,12 @@ export interface ProviderRegistryShape {
    * Refresh only the enabled instances whose last check is at least
    * `maxAgeMs` old. A connecting client asks for this instead of `refresh`,
    * so a client that reconnects in a loop cannot re-probe every provider
-   * CLI each time.
+   * CLI each time. On connect, also rediscover enabled Codex catalogs.
    */
-  readonly refreshStale: (maxAgeMs: number) => Effect.Effect<ReadonlyArray<ServerProvider>>;
+  readonly refreshStale: (
+    maxAgeMs: number,
+    options?: { readonly onConnect: boolean },
+  ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
   readonly consumeUsageReset: (input: {
     readonly instanceId: ProviderInstanceId;

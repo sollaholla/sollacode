@@ -173,7 +173,12 @@ export const collectSshConfigAliasesFromFile = Effect.fnUntraced(function* (
     }
 
     for (const alias of rawArgs) {
-      if (alias.length === 0 || hasSshPattern(alias)) {
+      if (
+        alias.length === 0 ||
+        alias.startsWith("-") ||
+        /[\s\p{Cc}]/u.test(alias) ||
+        hasSshPattern(alias)
+      ) {
         continue;
       }
       aliases.add(alias);
@@ -217,7 +222,12 @@ export function parseKnownHostsHostnames(raw: string): ReadonlyArray<string> {
 
     for (const rawHost of hostField.split(",")) {
       const host = normalizeKnownHostsHostname(rawHost).trim();
-      if (host.length === 0 || hasSshPattern(host)) {
+      if (
+        host.length === 0 ||
+        host.startsWith("-") ||
+        /[\s\p{Cc}]/u.test(host) ||
+        hasSshPattern(host)
+      ) {
         continue;
       }
       hostnames.add(host);

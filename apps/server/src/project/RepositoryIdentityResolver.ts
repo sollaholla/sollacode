@@ -60,11 +60,41 @@ function pickPrimaryRemote(
   return remoteName && remoteUrl ? { remoteName, remoteUrl } : null;
 }
 
+/**
+ * Strips embedded credentials (`user:token@`) from Git remote URLs before
+ * exposing them in project snapshots or client UIs while preserving SSH
+ * usernames (`git@host:org/repo.git`) when no password is embedded.
+ */
+export function sanitizeGitRemoteUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//u.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.username || parsed.password) {
+        parsed.username = "";
+        parsed.password = "";
+        return parsed.toString();
+      }
+      return trimmed;
+    } catch {
+      return trimmed;
+    }
+  }
+  // SCP-style remote with embedded password (`user:secret@host:org/repo.git`)
+  const scpWithPassword = /^([^/@:\s]+):([^@\s]*)@([^/\s:]+):(.+)$/u.exec(trimmed);
+  if (scpWithPassword) {
+    const [, user = "", , host = "", repoPath = ""] = scpWithPassword;
+    return `${user}@${host}:${repoPath}`;
+  }
+  return trimmed;
+}
+
 function buildRepositoryIdentity(input: {
   readonly remoteName: string;
   readonly remoteUrl: string;
   readonly rootPath: string;
 }): RepositoryIdentity {
+  const sanitizedRemoteUrl = sanitizeGitRemoteUrl(input.remoteUrl);
   const canonicalKey = normalizeGitRemoteUrl(input.remoteUrl);
   const sourceControlProvider = detectSourceControlProviderFromGitRemoteUrl(input.remoteUrl);
   const repositoryPath = canonicalKey.split("/").slice(1).join("/");
@@ -77,7 +107,7 @@ function buildRepositoryIdentity(input: {
     locator: {
       source: "git-remote",
       remoteName: input.remoteName,
-      remoteUrl: input.remoteUrl,
+      remoteUrl: sanitizedRemoteUrl,
     },
     rootPath: input.rootPath,
     ...(repositoryPath ? { displayName: repositoryPath } : {}),

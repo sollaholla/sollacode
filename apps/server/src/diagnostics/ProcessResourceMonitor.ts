@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
+import { redactProcessCommandLine } from "../preview/localServerDetails.ts";
 import * as ResourceTelemetry from "../resourceTelemetry/ResourceTelemetry.ts";
 
 export class ProcessResourceMonitor extends Context.Service<
@@ -39,7 +40,7 @@ export const make = Effect.fn("makeProcessResourceMonitor")(function* () {
             processKey: `${entry.identity.pid}:${entry.identity.startTimeMs}`,
             pid: entry.identity.pid,
             ppid: entry.ppid,
-            command: entry.command || entry.name || "unknown",
+            command: redactProcessCommandLine(entry.command || entry.name || "unknown"),
             depth: entry.depth,
             isServerRoot: entry.category === "server",
             firstSeenAt: entry.firstSeenAt,

@@ -92,7 +92,10 @@ export async function pickComposerImages(input: { readonly existingCount: number
   let error: string | null = null;
 
   for (const asset of result.assets) {
-    const mimeType = asset.mimeType?.toLowerCase();
+    const rawMimeType = asset.mimeType?.trim().toLowerCase();
+    const mimeType = rawMimeType?.startsWith("image/")
+      ? rawMimeType
+      : inferredImageMimeTypeFromName(asset.fileName ?? asset.uri);
     if (!mimeType?.startsWith("image/")) {
       error = `Unsupported file type for '${asset.fileName ?? "image"}'.`;
       continue;
@@ -144,12 +147,18 @@ export async function pasteComposerClipboard(input: { readonly existingCount: nu
   }
 
   const remainingSlots = PROVIDER_SEND_TURN_MAX_ATTACHMENTS - input.existingCount;
+  const [hasImage, hasString] = await Promise.all([
+    clipboard.hasImageAsync(),
+    clipboard.hasStringAsync(),
+  ]);
+  const rawText = hasString ? await clipboard.getStringAsync() : "";
+  const text = rawText.length > 0 ? rawText : null;
 
-  if (await clipboard.hasImageAsync()) {
+  if (hasImage) {
     if (remainingSlots <= 0) {
       return {
         images: [],
-        text: null,
+        text,
         error: `You can attach up to ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} images per message.`,
       };
     }
@@ -157,8 +166,8 @@ export async function pasteComposerClipboard(input: { readonly existingCount: nu
     if (!image) {
       return {
         images: [],
-        text: null,
-        error: "Clipboard image is unavailable.",
+        text,
+        error: text ? null : "Clipboard image is unavailable.",
       };
     }
 
@@ -167,7 +176,7 @@ export async function pasteComposerClipboard(input: { readonly existingCount: nu
     if (sizeBytes <= 0 || sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
       return {
         images: [],
-        text: null,
+        text,
         error: "Clipboard image exceeds the 2 MiB attachment limit.",
       };
     }
@@ -184,17 +193,16 @@ export async function pasteComposerClipboard(input: { readonly existingCount: nu
           previewUri: image.data,
         },
       ],
-      text: null,
+      text,
       error: null,
     };
   }
 
-  if (await clipboard.hasStringAsync()) {
-    const text = await clipboard.getStringAsync();
+  if (hasString) {
     return {
       images: [],
-      text: text.length > 0 ? text : null,
-      error: text.length > 0 ? null : "Clipboard is empty.",
+      text,
+      error: text ? null : "Clipboard is empty.",
     };
   }
 
@@ -205,8 +213,12 @@ export async function pasteComposerClipboard(input: { readonly existingCount: nu
   };
 }
 
-function mimeTypeFromUri(uri: string): string {
-  const ext = uri.split(".").pop()?.toLowerCase();
+function inferredImageMimeTypeFromName(uriOrName: string | null | undefined): string | null {
+  if (!uriOrName) return null;
+  const clean = uriOrName.split(/[?#]/, 1)[0] ?? "";
+  const dot = clean.lastIndexOf(".");
+  if (dot < 0) return null;
+  const ext = clean.slice(dot + 1).toLowerCase();
   switch (ext) {
     case "png":
       return "image/png";
@@ -219,9 +231,15 @@ function mimeTypeFromUri(uri: string): string {
       return "image/webp";
     case "heic":
       return "image/heic";
+    case "heif":
+      return "image/heif";
     default:
-      return "image/png";
+      return null;
   }
+}
+
+function mimeTypeFromUri(uri: string): string {
+  return inferredImageMimeTypeFromName(uri) ?? "image/png";
 }
 
 export function isOwnedPastedImageUri(uri: string): boolean {

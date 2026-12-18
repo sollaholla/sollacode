@@ -9,15 +9,55 @@ import {
   RESPONSE_APPROVAL_DISMISS_CHOICE,
   RESPONSE_APPROVAL_QUESTION_ID,
 } from "@t3tools/shared/responseApprovalPrompt";
+import {
+  ASK_FEWER_QUESTIONS_NOTE,
+  LEGACY_VIBE_WORKTREE_QUESTION_NOTE,
+  VIBE_WORKTREE_QUESTION_NOTE,
+  USER_INPUT_RESPONSE_ID_PREFIX,
+  parseUserInputResponseMessage,
+} from "@t3tools/shared/userMessagePresentation";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildChatReplyUserInputAnswers,
   credentialRequestContinuationMessage,
   findDurableResponseApprovalPrompt,
+  findOpenChatReplyUserInputRequests,
   findOpenResponseApprovalRequestIds,
+  isUserInputContinuationMessageId,
   responseApprovalAnswerFromUnknown,
   responseApprovalContinuationMessage,
+  unroutableUserInputMessage,
 } from "./ProviderCommandReactor.logic.ts";
+
+describe("unroutableUserInputMessage", () => {
+  // An older web bundle can still send the legacy Vibe footer.
+  it.each([
+    VIBE_WORKTREE_QUESTION_NOTE,
+    LEGACY_VIBE_WORKTREE_QUESTION_NOTE,
+    ASK_FEWER_QUESTIONS_NOTE,
+  ])("separates multi-select instructions from fallback selections (%#)", (note) => {
+    const choices = ["Red", "Blue", note];
+    const text = unroutableUserInputMessage({
+      answers: { "Which colors?": choices, "Other?": "No" },
+    });
+    const parsed = parseUserInputResponseMessage(`${USER_INPUT_RESPONSE_ID_PREFIX}sample`, text);
+    expect(parsed?.preferFewerQuestions).toBe(true);
+    expect(parsed?.sections.map(({ question, answer }) => [question, answer])).toEqual([
+      ["Which colors?", '["Red","Blue"]'],
+      ["Other?", "No"],
+    ]);
+    expect(choices).toEqual(["Red", "Blue", note]);
+    expect(text.endsWith(`\n\n${note}`)).toBe(true);
+  });
+
+  it("leaves ordinary selections intact", () => {
+    const text = unroutableUserInputMessage({ answers: { "Which colors?": ["Red", "Blue"] } });
+    const parsed = parseUserInputResponseMessage(`${USER_INPUT_RESPONSE_ID_PREFIX}sample`, text);
+    expect(parsed?.preferFewerQuestions).toBe(false);
+    expect(parsed?.sections[0]?.answer).toBe('["Red","Blue"]');
+  });
+});
 
 const usernameRequest = {
   kind: "user-input.requested",
@@ -114,6 +154,89 @@ describe("responseApproval helpers", () => {
     expect(
       findDurableResponseApprovalPrompt(activities, "response-approval:assistant:msg-1"),
     ).toEqual(prompt);
+  });
+
+  it("tracks durable and provider question cards superseded by direct chat replies while excluding sensitive approvals and credentials", () => {
+    const mixed = [
+      ...activities,
+      {
+        kind: "user-input.requested",
+        payload: {
+          requestId: "user-question:q-1",
+          questions: [
+            { id: "choice", header: "Choice", question: "Use option A or B?", options: [] },
+          ],
+        },
+      },
+      {
+        kind: "user-input.requested",
+        payload: {
+          requestId: "antigravity:inst-1:100:1",
+          questions: [{ id: "env", header: "Target", question: "Ship to staging?", options: [] }],
+        },
+      },
+      {
+        kind: "user-input.requested",
+        payload: {
+          requestId: "credential-request:cred-1",
+          questions: [],
+        },
+      },
+      {
+        kind: "user-input.requested",
+        payload: {
+          requestId: "contact-change:contact-1",
+          questions: [],
+        },
+      },
+      {
+        kind: "user-input.requested",
+        payload: {
+          requestId: "antigravity:inst-1:90:0",
+          questions: [{ id: "old", header: "Old", question: "Old?", options: [] }],
+        },
+      },
+      {
+        kind: "provider.user-input.respond.failed",
+        payload: {
+          requestId: "antigravity:inst-1:90:0",
+          detail: "Unknown pending user-input request: antigravity:inst-1:90:0",
+        },
+      },
+    ];
+    const open = findOpenChatReplyUserInputRequests(mixed);
+    expect(open).toEqual([
+      {
+        requestId: "response-approval:assistant:msg-2",
+        kind: "response-approval",
+        questionIds: [],
+      },
+      {
+        requestId: "user-question:q-1",
+        kind: "durable-question",
+        questionIds: ["choice"],
+      },
+      {
+        requestId: "antigravity:inst-1:100:1",
+        kind: "provider-question",
+        questionIds: ["env"],
+      },
+    ]);
+    expect(buildChatReplyUserInputAnswers(open[0]!, "Go ahead")).toEqual({
+      [RESPONSE_APPROVAL_QUESTION_ID]: "Go ahead",
+    });
+    expect(buildChatReplyUserInputAnswers(open[1]!, "Option A")).toEqual({
+      choice: "Option A",
+    });
+    expect(buildChatReplyUserInputAnswers(open[2]!, "Yes, staging")).toEqual({
+      env: "Yes, staging",
+    });
+    expect(isUserInputContinuationMessageId("user-question-response:user-question:q-1")).toBe(true);
+    expect(isUserInputContinuationMessageId("user-input-response:req-1")).toBe(true);
+    expect(isUserInputContinuationMessageId("response-approval-response:req-1")).toBe(true);
+    expect(isUserInputContinuationMessageId("action-approval-response:req-1")).toBe(true);
+    expect(isUserInputContinuationMessageId("vibe-steer:item-1:abc")).toBe(false);
+    expect(isUserInputContinuationMessageId("user-msg-1")).toBe(false);
   });
 
   it("formats approval and custom replies cleanly while distinguishing Dismiss", () => {

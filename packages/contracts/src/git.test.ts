@@ -2,14 +2,20 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import {
+  VcsCreateRefInput,
   VcsCreateWorktreeInput,
+  VcsSwitchRefInput,
   GitPreparePullRequestThreadInput,
   GitRunStackedActionResult,
   GitRunStackedActionInput,
   GitResolvePullRequestResult,
 } from "./git.ts";
+import { ReviewDiffPreviewInput } from "./review.ts";
 
+const decodeCreateRefInput = Schema.decodeUnknownSync(VcsCreateRefInput);
 const decodeCreateWorktreeInput = Schema.decodeUnknownSync(VcsCreateWorktreeInput);
+const decodeSwitchRefInput = Schema.decodeUnknownSync(VcsSwitchRefInput);
+const decodeReviewDiffPreviewInput = Schema.decodeUnknownSync(ReviewDiffPreviewInput);
 const decodePreparePullRequestThreadInput = Schema.decodeUnknownSync(
   GitPreparePullRequestThreadInput,
 );
@@ -39,6 +45,40 @@ describe("VcsCreateWorktreeInput", () => {
     });
 
     expect(parsed.baseRefName).toBe("origin/main");
+  });
+
+  it("rejects option-injection and traversal refs across VCS and review inputs", () => {
+    for (const unsafeRef of [
+      "-f",
+      "--force",
+      "--output=/tmp/injected",
+      "main..HEAD",
+      "HEAD@{1}",
+      "..\\escape",
+      "feat branch",
+    ]) {
+      expect(() =>
+        decodeCreateWorktreeInput({ cwd: "/repo", refName: unsafeRef, path: null }),
+      ).toThrow();
+      expect(() =>
+        decodeCreateWorktreeInput({
+          cwd: "/repo",
+          refName: "main",
+          newRefName: unsafeRef,
+          path: null,
+        }),
+      ).toThrow();
+      expect(() => decodeCreateRefInput({ cwd: "/repo", refName: unsafeRef })).toThrow();
+      expect(() => decodeSwitchRefInput({ cwd: "/repo", refName: unsafeRef })).toThrow();
+      expect(() => decodeReviewDiffPreviewInput({ cwd: "/repo", baseRef: unsafeRef })).toThrow();
+    }
+
+    expect(
+      decodeReviewDiffPreviewInput({ cwd: "/repo", baseRef: "origin/release/1.2.3" }).baseRef,
+    ).toBe("origin/release/1.2.3");
+    expect(decodeReviewDiffPreviewInput({ cwd: "/repo", baseRef: "HEAD~1" }).baseRef).toBe(
+      "HEAD~1",
+    );
   });
 });
 

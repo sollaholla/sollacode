@@ -57,6 +57,7 @@ export type ServerProviderAuthStatus = typeof ServerProviderAuthStatus.Type;
 
 export const ServerProviderAuth = Schema.Struct({
   status: ServerProviderAuthStatus,
+  recovery: Schema.optional(Schema.Literal("repair-required")),
   type: Schema.optional(TrimmedNonEmptyString),
   label: Schema.optional(TrimmedNonEmptyString),
   email: Schema.optional(TrimmedNonEmptyString),
@@ -321,15 +322,6 @@ export const ServerProviderVolatilePatch = Schema.Struct({
   versionAdvisory: ServerProvider.fields.versionAdvisory,
 });
 export type ServerProviderVolatilePatch = typeof ServerProviderVolatilePatch.Type;
-
-/**
- * Treat the optional `availability` as "available" when absent. This is
- * the rule legacy producers (which omit the field) and new producers
- * (which set it explicitly) agree on so consumers never have to thread
- * `?? "available"` defaults through their code paths.
- */
-export const isProviderAvailable = (snapshot: ServerProvider): boolean =>
-  snapshot.availability !== "unavailable";
 
 export const ServerObservability = Schema.Struct({
   logsDirectoryPath: TrimmedNonEmptyString,
@@ -612,6 +604,11 @@ export type DatabaseCompactionSchedule = typeof DatabaseCompactionSchedule.Type;
  * whether a compaction is scheduled for its next start and how the last one
  * went. Free pages are space SQLite reuses but never returns to the disk.
  */
+/** SQLite's auto_vacuum mode. "incremental" lets free pages be returned to the
+    disk while the server runs; a compaction switches a database to it. */
+export const DatabaseAutoVacuum = Schema.Literals(["none", "full", "incremental"]);
+export type DatabaseAutoVacuum = typeof DatabaseAutoVacuum.Type;
+
 export const DatabaseStorageStatus = Schema.Struct({
   fileBytes: NonNegativeInt,
   walBytes: NonNegativeInt,
@@ -628,8 +625,34 @@ export const DatabaseStorageStatus = Schema.Struct({
   estimatedSeconds: NonNegativeInt,
   scheduled: Schema.NullOr(DatabaseCompactionSchedule),
   lastResult: Schema.NullOr(DatabaseCompactionResult),
+  /** Present exactly when the server answers server.reclaimDatabaseSpace;
+      clients offer "Reclaim now" only then. */
+  autoVacuum: Schema.optionalKey(DatabaseAutoVacuum),
 });
 export type DatabaseStorageStatus = typeof DatabaseStorageStatus.Type;
+
+/**
+ * One run of server.reclaimDatabaseSpace: the write-ahead log checkpointed and
+ * truncated and, on an incremental database, free pages returned to the disk
+ * for up to the run's time budget. Never removes rows.
+ */
+export const DatabaseReclaimResult = Schema.Struct({
+  /** The database and its write-ahead log before and after the run. */
+  beforeBytes: NonNegativeInt,
+  afterBytes: NonNegativeInt,
+  /** Free pages returned to the disk, in bytes. */
+  reclaimedBytes: NonNegativeInt,
+  /** Free space still inside the file. */
+  remainingFreeBytes: NonNegativeInt,
+  /** False when free pages remain that another run could return: the time
+      budget ran out or the server's own writes kept the lock. Always true on
+      a database that is not incremental, where only compaction helps. */
+  complete: Schema.Boolean,
+  /** False when a reader kept the write-ahead log from being truncated. */
+  walTruncated: Schema.Boolean,
+  status: DatabaseStorageStatus,
+});
+export type DatabaseReclaimResult = typeof DatabaseReclaimResult.Type;
 
 export const CHAT_HISTORY_MAX_DAYS = 3_650;
 export const ChatHistoryCleanupPreviewInput = Schema.Struct({
@@ -716,6 +739,10 @@ export const ServerConfig = Schema.Struct({
   shellResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
   /** Whether shell subscriptions can emit opt-in `thread-pending-work` items. */
   shellPendingWorkUpdates: Schema.optionalKey(Schema.Boolean),
+  /** Host supports authentication intent, Claude creation, and scoped provider edits. */
+  providerAccountManagement: Schema.optionalKey(Schema.Boolean),
+  /** Whether the server runs Vibe boards (`vibe.*` RPCs). */
+  vibeBoards: Schema.optionalKey(Schema.Boolean),
   /** Whether thread subscriptions can emit an opt-in catch-up completion marker. */
   threadResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
 });
@@ -937,11 +964,15 @@ export const ProviderAccountSwitchStatus = Schema.Literals([
 ]);
 export type ProviderAccountSwitchStatus = typeof ProviderAccountSwitchStatus.Type;
 
+export const ProviderAccountAuthenticationIntent = Schema.Literals(["sign-in", "reauthenticate"]);
+export type ProviderAccountAuthenticationIntent = typeof ProviderAccountAuthenticationIntent.Type;
+
 export const ProviderAccountSwitchState = Schema.Struct({
   id: TrimmedNonEmptyString,
   instanceId: ProviderInstanceId,
   driver: ProviderDriverKind,
   status: ProviderAccountSwitchStatus,
+  intent: Schema.optionalKey(ProviderAccountAuthenticationIntent),
   startedAt: IsoDateTime,
   updatedAt: IsoDateTime,
   authUrl: Schema.NullOr(Schema.String),
@@ -1013,5 +1044,94 @@ export class ServerSelfUpdateError extends Schema.TaggedErrorClass<ServerSelfUpd
 ) {
   override get message(): string {
     return `Server update failed: ${this.reason}`;
+  }
+}
+
+const ProjectStoragePath = Schema.String.check(Schema.isMaxLength(1024));
+const storageSession = TrimmedNonEmptyString.check(Schema.isMaxLength(64));
+export const ProjectStorageInput = Schema.Struct({
+  projectId: ProjectId,
+  request: Schema.Union([
+    Schema.Struct({ action: Schema.Literal("scan"), path: ProjectStoragePath }),
+    Schema.Struct({
+      action: Schema.Literal("page"),
+      session: storageSession,
+      offset: NonNegativeInt,
+      candidateOffset: Schema.optionalKey(NonNegativeInt),
+    }),
+    Schema.Struct({ action: Schema.Literal("cancel"), session: storageSession }),
+    Schema.Struct({ action: Schema.Literal("inspect"), path: ProjectStoragePath }),
+    Schema.Struct({
+      action: Schema.Literal("review"),
+      session: storageSession,
+      days: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3650 })),
+      keep: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+      paths: Schema.Array(ProjectStoragePath).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+    }),
+    Schema.Struct({ action: Schema.Literal("delete"), confirmation: storageSession }),
+  ]),
+});
+export type ProjectStorageInput = typeof ProjectStorageInput.Type;
+
+const ProjectStorageEntry = Schema.Struct({
+  allocated: Schema.Number,
+  path: ProjectStoragePath,
+  kind: Schema.Literals(["folder", "file", "skipped"]),
+  bytes: Schema.Number,
+  cache: Schema.Number,
+  modified: Schema.Number,
+  reason: Schema.optionalKey(Schema.String),
+});
+export type ProjectStorageEntry = typeof ProjectStorageEntry.Type;
+export const ProjectStorageResult = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("listing"),
+    session: storageSession,
+    done: Schema.Boolean,
+    count: NonNegativeInt,
+    skipped: NonNegativeInt,
+    limited: Schema.Boolean,
+    total: Schema.Number,
+    allocated: Schema.Number,
+    cache: Schema.Number,
+    entries: Schema.Array(ProjectStorageEntry),
+    candidateCount: NonNegativeInt,
+    candidateOffset: NonNegativeInt,
+    candidatesLimited: Schema.Boolean,
+    candidates: Schema.Array(ProjectStorageEntry).check(Schema.isMaxLength(40)),
+    folders: NonNegativeInt,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("file"),
+    entry: ProjectStorageEntry,
+    preview: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("blocked"),
+    failures: Schema.Array(
+      Schema.Struct({ path: ProjectStoragePath, reason: Schema.String }),
+    ).check(Schema.isMaxLength(20)),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("review"),
+    confirmation: storageSession,
+    targets: Schema.Array(ProjectStorageEntry),
+    estimated: Schema.Number,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("receipt"),
+    removed: NonNegativeInt,
+    failures: Schema.Array(ProjectStoragePath),
+    reclaimed: Schema.NullOr(Schema.Number),
+  }),
+  Schema.Struct({ kind: Schema.Literal("cancelled") }),
+]);
+export type ProjectStorageResult = typeof ProjectStorageResult.Type;
+export class ProjectStorageError extends Schema.TaggedErrorClass<ProjectStorageError>()(
+  "ProjectStorageError",
+  { detail: Schema.String },
+) {
+  override get message() {
+    return this.detail;
   }
 }

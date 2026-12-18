@@ -108,9 +108,15 @@ if [[ -z "$source_app" || ! -d "$source_app" ]]; then
 fi
 
 # An extracted zip is already this script's own copy: rename it instead of
-# copying 700MB again. A .app or a mounted .dmg is someone else's, so copy it.
+# copying 700MB again. For a .app on APFS, try a copy-on-write clone first
+# (~30ms and zero extra bytes) before falling back to ditto.
 if [[ "$artifact_kind" == "zip" ]]; then
   /bin/mv "$source_app" "$verified_app"
+elif [[ "$artifact_kind" == "app" ]]; then
+  if ! /bin/cp -cR "$source_app" "$verified_app" 2>/dev/null; then
+    /bin/rm -rf "$verified_app"
+    /usr/bin/ditto "$source_app" "$verified_app"
+  fi
 else
   /usr/bin/ditto "$source_app" "$verified_app"
 fi
@@ -130,6 +136,21 @@ fi
 if [[ -z "$version" ]] || ! print -r -- "$version" | /usr/bin/grep -Eq '^[0-9A-Za-z.+-]+$'; then
   print -u2 "The update artifact has an invalid application version."
   exit 65
+fi
+
+if ! /usr/bin/codesign --verify --deep --strict "$verified_app" >/dev/null 2>&1; then
+  print -u2 "The update artifact failed macOS code signature verification."
+  exit 65
+fi
+if [[ -d "$target_app" ]]; then
+  target_team="$(/usr/bin/codesign -dv "$target_app" 2>&1 | /usr/bin/awk -F= '/^TeamIdentifier=/{print $2; exit}')"
+  if [[ -n "$target_team" && "$target_team" != "not set" ]]; then
+    candidate_team="$(/usr/bin/codesign -dv "$verified_app" 2>&1 | /usr/bin/awk -F= '/^TeamIdentifier=/{print $2; exit}')"
+    if [[ -z "$candidate_team" || "$candidate_team" == "not set" || "$candidate_team" != "$target_team" ]]; then
+      print -u2 "The update artifact code signature team identifier does not match the running Solla Code application."
+      exit 65
+    fi
+  fi
 fi
 
 if [[ "$mode" == "preflight" ]]; then
@@ -287,14 +308,22 @@ launch_solla_code_app() {
   if [[ -x "$lsregister" ]]; then
     "$lsregister" -f "$app" >/dev/null 2>&1 || true
   fi
+  # Start it the way the Dock would, with none of this script's environment.
+  # `open -n` hands the caller's environment to the new app, and this script
+  # usually runs under an agent: its Claude account folder, session id and
+  # socket became the relaunched app's own, which broke that account for
+  # every chat (2026-12-08). Launch Services fills in TMPDIR and SHELL.
+  local -a clean_env=(/usr/bin/env -i "HOME=$HOME" "USER=${USER:-}" "LOGNAME=${LOGNAME:-}"
+    "PATH=/usr/bin:/bin:/usr/sbin:/sbin")
+  [[ -n "${LANG:-}" ]] && clean_env+=("LANG=$LANG")
   # Path as the thing to open, not `-a` / `-b`. Those look up a name or id.
-  if /usr/bin/env -u ELECTRON_RUN_AS_NODE /usr/bin/open -n "$app" --args --auto-resume "$launch_marker"; then
+  if "${clean_env[@]}" /usr/bin/open -n "$app" --args --auto-resume "$launch_marker"; then
     return 0
   fi
   print "open failed for $app; launching the installed executable directly"
   # Disown immediately: this installer exits after the health check, and a
   # child of the script would otherwise die with it.
-  /usr/bin/env -u ELECTRON_RUN_AS_NODE /usr/bin/nohup "$exe" --auto-resume "$launch_marker" >/dev/null 2>&1 &!
+  "${clean_env[@]}" "TMPDIR=${TMPDIR:-/tmp/}" "SHELL=${SHELL:-/bin/zsh}" /usr/bin/nohup "$exe" --auto-resume "$launch_marker" >/dev/null 2>&1 &!
   return 0
 }
 
@@ -415,7 +444,11 @@ print "$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ') Solla Code $version is healthy at $
 # Only retire older packages after the installed app passes its health check.
 maintenance="$target_app/Contents/Resources/app.asar/apps/desktop/dist-electron/storage-maintenance.cjs"
 if [[ -f "$target_app/Contents/Resources/app.asar" ]]; then
-  maintenance_args=(--artifact "$artifact")
+  if [[ "$artifact_kind" == "app" && "${artifact_real:h:t}" == "mac" && "${artifact_real:h:h:t}" == "release" ]]; then
+    maintenance_args=(--release-root "${artifact_real:h:h}")
+  else
+    maintenance_args=(--artifact "$artifact")
+  fi
   if [[ -n "$settings_path" ]]; then
     maintenance_args+=(--settings "$settings_path")
   fi

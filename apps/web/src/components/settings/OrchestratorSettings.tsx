@@ -4,12 +4,11 @@ import {
   ORCHESTRATOR_VOICE_PROVIDERS,
   OPENAI_LIVE_MODEL,
   OPENAI_LIVE_VOICES,
-  liveVoiceFor,
   type OrchestratorActivationMode,
   type OrchestratorAuthority,
   type OrchestratorVoiceProvider,
-  resolveOrchestratorVoiceSelection,
 } from "@t3tools/contracts";
+import { liveVoiceFor, resolveOrchestratorVoiceSelection } from "@t3tools/shared/orchestratorVoice";
 import { AudioLinesIcon, CheckIcon } from "lucide-react";
 
 import { useAtomValue } from "@effect/atom-react";
@@ -299,7 +298,12 @@ export function OrchestratorSettingsPanel() {
                   if (event.key === "Enter") saveApiKey("openai");
                 }}
               />
-              <Button type="button" variant="outline" onClick={() => saveApiKey("openai")}>
+              <Button
+                type="button"
+                variant="outline"
+                className="max-md:min-h-11 pointer-coarse:min-h-11"
+                onClick={() => saveApiKey("openai")}
+              >
                 {apiKeySaved === "openai" ? <CheckIcon className="size-4" /> : "Save"}
               </Button>
             </div>
@@ -311,7 +315,7 @@ export function OrchestratorSettingsPanel() {
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="text-muted-foreground"
+                className="text-muted-foreground max-md:min-h-11 pointer-coarse:min-h-11"
                 onClick={() => {
                   void confirmInApp("Remove the stored OpenAI API key?", {
                     confirmLabel: "Remove",
@@ -347,7 +351,12 @@ export function OrchestratorSettingsPanel() {
                   if (event.key === "Enter") saveApiKey("xai");
                 }}
               />
-              <Button type="button" variant="outline" onClick={() => saveApiKey("xai")}>
+              <Button
+                type="button"
+                variant="outline"
+                className="max-md:min-h-11 pointer-coarse:min-h-11"
+                onClick={() => saveApiKey("xai")}
+              >
                 {apiKeySaved === "xai" ? <CheckIcon className="size-4" /> : "Save"}
               </Button>
             </div>
@@ -359,7 +368,7 @@ export function OrchestratorSettingsPanel() {
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="text-muted-foreground"
+                className="text-muted-foreground max-md:min-h-11 pointer-coarse:min-h-11"
                 onClick={() => {
                   void confirmInApp("Remove the stored Grok Voice API key?", {
                     confirmLabel: "Remove",
@@ -478,7 +487,7 @@ export function OrchestratorSettingsPanel() {
                 className="mr-4 flex size-14 items-center justify-center"
                 aria-hidden
               >
-                <GalacticOrb size={44} tint="user" intensity={0.4} />
+                <GalacticOrb size={44} tint="user" intensity={0.4} animated={false} />
               </span>
               <Switch
                 checked={orchestrator.floatingBubble}

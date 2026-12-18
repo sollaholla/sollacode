@@ -7,7 +7,7 @@ describe("BUILT_IN_DRIVERS", () => {
     // The clients build their provider pickers from that list. Registering a
     // driver here without adding it there ships a provider nobody can select;
     // the reverse offers one the server cannot create.
-    expect([...BUILT_IN_DRIVERS.map((driver) => String(driver.driverKind))].sort()).toEqual(
+    expect(BUILT_IN_DRIVERS.map((driver) => String(driver.driverKind)).sort()).toEqual(
       [...BUILT_IN_PROVIDER_DRIVER_KINDS].sort(),
     );
   });

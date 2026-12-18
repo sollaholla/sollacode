@@ -50,9 +50,19 @@ const PROVIDER_SLUG_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 const ENVIRONMENT_VARIABLE_NAME_MAX_CHARS = 128;
 const ENVIRONMENT_VARIABLE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
+const RESERVED_PROVIDER_SLUGS = new Set<string>([
+  ...Object.getOwnPropertyNames(Object.prototype),
+  "__proto__",
+  "prototype",
+]);
+
 const slugSchema = TrimmedNonEmptyString.check(
   Schema.isMaxLength(PROVIDER_SLUG_MAX_CHARS),
   Schema.isPattern(PROVIDER_SLUG_PATTERN),
+  Schema.makeFilter((value) => !RESERVED_PROVIDER_SLUGS.has(value), {
+    title: "SafeProviderSlug",
+    description: "Provider slugs must not shadow Object.prototype keys.",
+  }),
 );
 
 /**
@@ -69,10 +79,6 @@ const slugSchema = TrimmedNonEmptyString.check(
  */
 export const ProviderDriverKind = slugSchema.pipe(Schema.brand("ProviderDriverKind"));
 export type ProviderDriverKind = typeof ProviderDriverKind.Type;
-
-const isProviderDriverKindValue = Schema.is(ProviderDriverKind);
-export const isProviderDriverKind = (value: unknown): value is ProviderDriverKind =>
-  isProviderDriverKindValue(value);
 
 /**
  * `ProviderInstanceId` — user-defined routing key for a configured provider
@@ -137,13 +143,3 @@ export type ProviderInstanceConfig = typeof ProviderInstanceConfig.Type;
  */
 export const ProviderInstanceConfigMap = Schema.Record(ProviderInstanceId, ProviderInstanceConfig);
 export type ProviderInstanceConfigMap = typeof ProviderInstanceConfigMap.Type;
-
-/**
- * Construct the canonical `ProviderInstanceId` used as a back-compat default
- * for a built-in driver. The legacy single-instance-per-driver world used
- * the driver kind itself as the instance id; preserving that mapping keeps
- * existing persisted threads, bindings, and cache files routable across the
- * migration without rewriting their stored selection payloads.
- */
-export const defaultInstanceIdForDriver = (driver: ProviderDriverKind): ProviderInstanceId =>
-  ProviderInstanceId.make(driver);

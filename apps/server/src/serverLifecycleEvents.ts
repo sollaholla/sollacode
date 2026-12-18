@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 type LifecycleEventInput =
@@ -20,6 +21,11 @@ export class ServerLifecycleEvents extends Context.Service<
   {
     readonly publish: (event: LifecycleEventInput) => Effect.Effect<ServerLifecycleStreamEvent>;
     readonly snapshot: Effect.Effect<SnapshotState>;
+    readonly subscribe: Effect.Effect<
+      PubSub.Subscription<ServerLifecycleStreamEvent>,
+      never,
+      Scope.Scope
+    >;
     readonly stream: Stream.Stream<ServerLifecycleStreamEvent>;
   }
 >()("t3/serverLifecycleEvents") {}
@@ -46,6 +52,7 @@ const make = Effect.gen(function* () {
         return [nextEvent, { sequence: nextSequence, events: nextEvents }] as const;
       }).pipe(Effect.tap((event) => PubSub.publish(pubsub, event))),
     snapshot: Ref.get(state),
+    subscribe: PubSub.subscribe(pubsub),
     get stream() {
       return Stream.fromPubSub(pubsub);
     },

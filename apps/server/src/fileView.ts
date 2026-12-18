@@ -1,4 +1,22 @@
-import { FILE_VIEW_ROUTE_PREFIX, fileViewPath } from "@t3tools/shared/fileView";
+import {
+  FILE_VIEW_ROUTE_PREFIX,
+  fileViewPath,
+  hasGitMetadataSegment,
+  isForbiddenWorkspaceRootPath,
+  isGitMetadataSegment,
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
+  isUncPath,
+} from "@t3tools/shared/fileView";
+
+export {
+  hasGitMetadataSegment,
+  isForbiddenWorkspaceRootPath,
+  isGitMetadataSegment,
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
+  isUncPath,
+};
 
 /**
  * What the plain-HTTP file viewer answers with; see `@t3tools/shared/fileView`
@@ -162,7 +180,10 @@ export function fileViewContentType(input: {
 
 /** `Content-Disposition: inline` with the name usable by every browser. */
 export function fileViewContentDisposition(fileName: string): string {
-  const ascii = fileName.replaceAll(/[^\x20-\x7e]/g, "_").replaceAll('"', "'");
+  const ascii = fileName
+    .replaceAll(/[^\x20-\x7e]/g, "_")
+    .replaceAll('"', "'")
+    .replaceAll("\\", "_");
   return `inline; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(fileName)}`;
 }
 
@@ -191,20 +212,48 @@ export function fileViewResponseHeaders(
   const mime = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
   let csp = FILE_VIEW_RESPONSE_HEADERS["Content-Security-Policy"]!;
   if (mime.startsWith("video/") || mime.startsWith("audio/")) {
-    csp =
-      "default-src 'none'; media-src 'self' https: http: blob: data:; style-src 'unsafe-inline'; sandbox";
+    csp = "default-src 'none'; media-src 'self' blob: data:; style-src 'unsafe-inline'; sandbox";
   } else if (mime.startsWith("image/")) {
-    csp =
-      "default-src 'none'; img-src 'self' https: http: blob: data:; style-src 'unsafe-inline'; sandbox";
+    csp = "default-src 'none'; img-src 'self' blob: data:; style-src 'unsafe-inline'; sandbox";
   } else if (mime === "application/pdf") {
-    csp =
-      "default-src 'none'; object-src 'self' https: http: blob: data:; style-src 'unsafe-inline'";
+    csp = "default-src 'none'; object-src 'self' blob: data:; style-src 'unsafe-inline'";
   }
   return {
     ...FILE_VIEW_RESPONSE_HEADERS,
     "Content-Security-Policy": csp,
     ...(options?.allowCrossOrigin ? { "Access-Control-Allow-Origin": "*" } : {}),
   };
+}
+
+/**
+ * Parse a single HTTP `Range: bytes=...` header into an offset + byte count.
+ * Shared across static assets, workspace file viewer, and Spark PDF streaming.
+ */
+export function resolveByteRange(
+  headerValue: string | undefined,
+  size: number,
+): { readonly offset: number; readonly bytesToRead: number } | "unsatisfiable" | null {
+  if (headerValue === undefined || size <= 0) return null;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(headerValue.trim());
+  if (!match) return null;
+  const [, rawStart, rawEnd] = match;
+  if (rawStart === undefined || rawEnd === undefined) return null;
+  if (rawStart === "" && rawEnd === "") return null;
+
+  if (rawStart === "") {
+    const suffixLength = Number(rawEnd);
+    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) return "unsatisfiable";
+    const length = Math.min(suffixLength, size);
+    return { offset: size - length, bytesToRead: length };
+  }
+
+  const start = Number(rawStart);
+  if (!Number.isSafeInteger(start) || start < 0) return "unsatisfiable";
+  if (start >= size) return "unsatisfiable";
+  const end = rawEnd === "" ? size - 1 : Number(rawEnd);
+  if (!Number.isSafeInteger(end) || end < start) return "unsatisfiable";
+  const inclusiveEnd = Math.min(end, size - 1);
+  return { offset: start, bytesToRead: inclusiveEnd - start + 1 };
 }
 
 export const FILE_VIEW_PAGE_HEADERS: Readonly<Record<string, string>> = {
@@ -293,6 +342,7 @@ export function renderFileViewDirectoryPage(input: {
   readonly path: string;
   readonly entries: ReadonlyArray<FileViewDirectoryEntry>;
   readonly linkForPath?: (absolutePath: string) => string | null;
+  readonly truncatedCount?: number;
 }): string {
   const linkForPath = input.linkForPath ?? fileViewPath;
   const { root, segments } = splitAbsolutePath(input.path);
@@ -331,7 +381,11 @@ export function renderFileViewDirectoryPage(input: {
   }
   const body =
     rows.length > 0 ? `<ul>${rows.join("")}</ul>` : `<p class="empty">This folder is empty.</p>`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(input.path)}</title><style>${PAGE_STYLE}</style></head><body><h1>${heading}</h1>${body}<p class="note">Served by Solla Code from ${escapeHtml(input.path)}.</p></body></html>`;
+  const truncationBanner =
+    input.truncatedCount !== undefined && input.truncatedCount > 0
+      ? `<p class="note">Showing the first ${input.entries.length} of ${input.entries.length + input.truncatedCount} entries (${input.truncatedCount} omitted).</p>`
+      : "";
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(input.path)}</title><style>${PAGE_STYLE}</style></head><body><h1>${heading}</h1>${body}${truncationBanner}<p class="note">Served by Solla Code from ${escapeHtml(input.path)}.</p></body></html>`;
 }
 
 /** The page a signed-out browser gets instead of the file. */

@@ -4,9 +4,11 @@ import {
   XAI_API_KEY_ENV,
   XAI_CLIENT_SECRET_TTL_SECONDS,
   XAI_REALTIME_CLIENT_SECRETS_URL,
+} from "@t3tools/contracts";
+import {
   buildXaiRealtimeWebsocketUrl,
   orchestratorVoiceProviderCatalog,
-} from "@t3tools/contracts";
+} from "@t3tools/shared/orchestratorVoice";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

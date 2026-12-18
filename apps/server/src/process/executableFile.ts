@@ -5,9 +5,15 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import type { ExecutableInspection } from "@t3tools/contracts";
-import { hasExecutableFileName } from "@t3tools/shared/fileView";
+import {
+  EXECUTABLE_HEADER_SNIFF_BYTES,
+  hasExecutableFileName,
+  isUncPath,
+} from "@t3tools/shared/fileView";
 
-export const EXECUTABLE_HEADER_BYTES = 4096;
+import { scrubServerProcessEnv } from "./scrubServerEnv.ts";
+
+export const EXECUTABLE_HEADER_BYTES = EXECUTABLE_HEADER_SNIFF_BYTES;
 const CONFIRMATION_TTL_MS = 5 * 60 * 1000;
 const MACH_O_MAGICS = new Set([0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe]);
 
@@ -22,9 +28,15 @@ function executableFormat(fileName: string, bytes: Uint8Array, mode: number) {
         if ((flags & 0x2002) === 0x0002 && (extension === ".exe" || extension === ".com")) {
           return "windows";
         }
+        return "unsupported";
       }
     }
-    return "unsupported";
+    // Only treat non-PE `MZ` files as DOS/Windows binaries when they contain
+    // binary NUL bytes or carry an executable extension; plain UTF-8 text
+    // files starting with ASCII "MZ" remain ordinary text.
+    if (bytes.includes(0) || hasExecutableFileName(fileName)) {
+      return "unsupported";
+    }
   }
   if (bytes.length >= 8) {
     const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -46,6 +58,21 @@ function executableFormat(fileName: string, bytes: Uint8Array, mode: number) {
 
 export function isExecutablePreviewFile(fileName: string, head: Uint8Array, mode: number) {
   return executableFormat(fileName, head, mode) !== "ordinary";
+}
+
+/**
+ * Returns true only for native binary executables (PE/ELF/Mach-O or binary
+ * executable extensions like `.exe`/`.com`/`.app`), allowing plain UTF-8 source
+ * scripts (`#!/bin/sh`, `.bat`, `.cmd`) to be read and edited as text inside
+ * the workspace editor.
+ */
+export function isBinaryExecutableFile(fileName: string, head: Uint8Array, mode: number): boolean {
+  const extension = NodePath.extname(fileName).toLowerCase();
+  if ((extension === ".bat" || extension === ".cmd") && head.length === 0) {
+    return false;
+  }
+  const format = executableFormat(fileName, head, mode);
+  return format !== "ordinary" && format !== "script" && format !== "batch";
 }
 
 export function executableLaunchKind(
@@ -75,7 +102,9 @@ export function executableLaunchKind(
 }
 
 async function inspectHostFile(requestedPath: string, platform: NodeJS.Platform) {
+  if (isUncPath(requestedPath)) return null;
   const canonicalPath = await NodeFSP.realpath(requestedPath);
+  if (isUncPath(canonicalPath)) return null;
   if (platform === "win32" && !/^[a-z]:[\\/][^:]*$/iu.test(canonicalPath)) return null;
   let info = await NodeFSP.stat(canonicalPath);
   let head = new Uint8Array(0);
@@ -109,7 +138,7 @@ async function inspectHostFile(requestedPath: string, platform: NodeJS.Platform)
 
 async function spawnExecutable(path: string, kind: "direct" | "bundle" | "windows") {
   const cwd = NodePath.dirname(path);
-  const { ELECTRON_RUN_AS_NODE: _electronRunsAsNode, ...env } = process.env;
+  const env = scrubServerProcessEnv(process.env);
   const options = { cwd, env, stdio: "ignore", shell: false } as const;
   if (kind === "windows") {
     // Use the Windows shell's normal launch verb so installers can show UAC.

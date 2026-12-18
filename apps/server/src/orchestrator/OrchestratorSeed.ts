@@ -11,6 +11,7 @@ import {
   QUICK_CHAT_PROJECT_ID,
   QUICK_CHAT_PROJECT_NAME,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -54,6 +55,28 @@ export const seedOrchestratorThread = Effect.gen(function* () {
   const existingQuickChatProject = yield* projectionSnapshotQuery.getActiveProjectByWorkspaceRoot(
     serverConfig.quickChatWorkspaceDir,
   );
+  // Before its name was protected, a first message could retitle the
+  // orchestrator. Put the name back once; the decider keeps it from then on.
+  if (
+    Option.isSome(existingOrchestrator) &&
+    existingOrchestrator.value.title !== ORCHESTRATOR_THREAD_TITLE
+  ) {
+    yield* orchestrationEngine
+      .dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make(yield* randomUUID),
+        threadId: ORCHESTRATOR_THREAD_ID,
+        title: ORCHESTRATOR_THREAD_TITLE,
+      })
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("orchestrator seed could not restore the orchestrator's name", {
+            cause: Cause.pretty(cause),
+          }),
+        ),
+      );
+  }
+
   if (Option.isSome(existingOrchestrator) && Option.isSome(existingQuickChatProject)) {
     return { created: false } as const;
   }

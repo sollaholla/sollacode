@@ -15,6 +15,7 @@ import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import { getProviderOrchestrationCapabilities } from "../provider/providerCapabilities.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { ProjectionSnapshotQuery } from "./Services/ProjectionSnapshotQuery.ts";
@@ -34,8 +35,6 @@ import { ProjectionSnapshotQuery } from "./Services/ProjectionSnapshotQuery.ts";
  * compacted when its next message arrives, like under "When you return".
  */
 
-const CLAUDE_DRIVER = "claudeAgent";
-
 type IdleSettings = Pick<
   ServerSettings,
   "claudeIdleCompaction" | "claudeIdleCompactionKeptThreadIds"
@@ -43,12 +42,14 @@ type IdleSettings = Pick<
 
 /** When this thread should be compacted ahead of expiry, or null. */
 export function idleCompactionTimerDueAtMs(input: {
+  readonly driver: ProviderRuntimeEvent["provider"];
   readonly threadId: ThreadId;
   readonly settings: IdleSettings;
   readonly reading: IdleCompactionReading | undefined;
 }): number | null {
+  if (!getProviderOrchestrationCapabilities(input.driver).supportsIdleCompaction) return null;
   return idleCompactionDueAtMs({
-    driver: CLAUDE_DRIVER,
+    driver: input.driver,
     mode: input.settings.claudeIdleCompaction,
     exempt: input.settings.claudeIdleCompactionKeptThreadIds.includes(String(input.threadId)),
     reading: input.reading ?? null,
@@ -105,10 +106,12 @@ export const makeIdleCompactionService = Effect.gen(function* () {
   const projection = yield* ProjectionSnapshotQuery;
 
   const compactWhenDue = Effect.fn("IdleCompactionService.compactWhenDue")(function* (
+    driver: ProviderRuntimeEvent["provider"],
     threadId: ThreadId,
     reading: IdleCompactionReading,
   ) {
     const scheduledAtMs = idleCompactionTimerDueAtMs({
+      driver,
       threadId,
       settings: yield* settingsService.getSettings,
       reading,
@@ -119,6 +122,7 @@ export const makeIdleCompactionService = Effect.gen(function* () {
 
     // The wait is most of an hour: the setting or the thread may have changed.
     const dueAtMs = idleCompactionTimerDueAtMs({
+      driver,
       threadId,
       settings: yield* settingsService.getSettings,
       reading,
@@ -145,7 +149,9 @@ export const makeIdleCompactionService = Effect.gen(function* () {
       const timers = yield* FiberMap.make<ThreadId>();
       const readings = new Map<ThreadId, IdleCompactionReading>();
       const onEvent = (event: ProviderRuntimeEvent) => {
-        if (event.provider !== CLAUDE_DRIVER) return Effect.void;
+        if (!getProviderOrchestrationCapabilities(event.provider).supportsIdleCompaction) {
+          return Effect.void;
+        }
         const reading = idleCompactionReadingOf(event);
         if (reading !== undefined) {
           readings.set(event.threadId, reading);
@@ -162,7 +168,7 @@ export const makeIdleCompactionService = Effect.gen(function* () {
         return FiberMap.run(
           timers,
           event.threadId,
-          compactWhenDue(event.threadId, latest).pipe(
+          compactWhenDue(event.provider, event.threadId, latest).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("idle compaction skipped", { threadId: event.threadId, cause }),
             ),

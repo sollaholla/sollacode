@@ -11,8 +11,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as LogLevel from "effect/LogLevel";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+
+import { resolveManagedScratchRoot } from "./vibe/vibeScratch.ts";
 
 export const DEFAULT_PORT = 3773;
 
@@ -32,6 +35,8 @@ export interface ServerDerivedPaths {
   readonly settingsPath: string;
   readonly providerStatusCacheDir: string;
   readonly worktreesDir: string;
+  /** Managed private (0700) per-worktree / per-job scratch root outside both repos and `stateDir` (`userdata`). */
+  readonly scratchRootDir: string;
   readonly attachmentsDir: string;
   /** Immutable, revisioned files published by thread agents for remote viewing. */
   readonly artifactsDir: string;
@@ -130,6 +135,7 @@ export const deriveServerPaths = Effect.fn(function* (
   const logsDir = join(stateDir, "logs");
   const providerLogsDir = join(logsDir, "provider");
   const providerStatusCacheDir = join(baseDir, "caches");
+  const scratchRootDir = resolveManagedScratchRoot({ baseDir, stateDir });
   return {
     stateDir,
     dbPath,
@@ -137,6 +143,7 @@ export const deriveServerPaths = Effect.fn(function* (
     settingsPath: join(stateDir, "settings.json"),
     providerStatusCacheDir,
     worktreesDir: join(baseDir, "worktrees"),
+    scratchRootDir,
     attachmentsDir,
     artifactsDir,
     logsDir,
@@ -155,9 +162,41 @@ export const deriveServerPaths = Effect.fn(function* (
   };
 });
 
-export const ensureServerDirectories = Effect.fn(function* (derivedPaths: ServerDerivedPaths) {
+/**
+ * Raised instead of scaffolding a Solla home at the root of a git checkout.
+ * Runtime state there (database, secrets, logs) sits one `git add -A` away
+ * from being committed. A worktree-local home such as `<worktree>/.t3` is a
+ * subdirectory, so it is unaffected.
+ */
+export class ServerBaseDirIsRepositoryError extends Schema.TaggedErrorClass<ServerBaseDirIsRepositoryError>()(
+  "ServerBaseDirIsRepositoryError",
+  { baseDir: Schema.String },
+) {
+  override get message(): string {
+    return `Refusing to use ${this.baseDir} as the Solla Code data directory: it is the root of a git checkout. Point T3CODE_HOME, --base-dir or the dev runner's --home-dir at a directory outside the repository (or a gitignored subdirectory such as .t3).`;
+  }
+}
+
+/**
+ * Creates the Solla home skeleton under `baseDir`. Fails closed with
+ * `ServerBaseDirIsRepositoryError` when `baseDir` is a git checkout root
+ * (`.git` file or directory present), so a base dir that silently resolved to
+ * the cwd never leaves `userdata/`, `caches/` and `worktrees/` in a repo.
+ */
+export const ensureServerDirectories = Effect.fn(function* (
+  baseDir: string,
+  derivedPaths: ServerDerivedPaths,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+
+  // Resolve so a relative or empty base dir is checked (and reported) as the
+  // cwd it would scaffold into. A stat failure (normally ENOENT) means no marker.
+  const resolvedBaseDir = path.resolve(baseDir);
+  const gitMarker = yield* fs.stat(path.join(resolvedBaseDir, ".git")).pipe(Effect.option);
+  if (Option.isSome(gitMarker)) {
+    return yield* new ServerBaseDirIsRepositoryError({ baseDir: resolvedBaseDir });
+  }
 
   yield* Effect.all(
     [
@@ -168,6 +207,7 @@ export const ensureServerDirectories = Effect.fn(function* (derivedPaths: Server
       fs.makeDirectory(derivedPaths.attachmentsDir, { recursive: true }),
       fs.makeDirectory(derivedPaths.artifactsDir, { recursive: true }),
       fs.makeDirectory(derivedPaths.worktreesDir, { recursive: true }),
+      fs.makeDirectory(derivedPaths.scratchRootDir, { recursive: true, mode: 0o700 }),
       fs.makeDirectory(path.dirname(derivedPaths.keybindingsConfigPath), { recursive: true }),
       fs.makeDirectory(path.dirname(derivedPaths.settingsPath), { recursive: true }),
       fs.makeDirectory(derivedPaths.providerStatusCacheDir, { recursive: true }),
@@ -187,12 +227,30 @@ const makeTest = Effect.fn("ServerConfig.makeTest")(function* (
 ) {
   const devUrl = undefined;
   const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  // The process cwd is whatever directory the test runner started in: the
+  // repository root or a package root. Never scaffold a home there, even when
+  // it holds no `.git` (`vp run --filter t3 test` runs from apps/server).
+  if (
+    typeof baseDirOrPrefix === "string" &&
+    path.resolve(baseDirOrPrefix) === path.resolve(process.cwd())
+  ) {
+    return yield* Effect.die(
+      new Error(
+        `ServerConfig.layerTest: base dir ${baseDirOrPrefix} is the process cwd; pass { prefix } for a scoped temp directory.`,
+      ),
+    );
+  }
   const baseDir =
     typeof baseDirOrPrefix === "string"
       ? baseDirOrPrefix
       : yield* fs.makeTempDirectoryScoped({ prefix: baseDirOrPrefix.prefix });
   const derivedPaths = yield* deriveServerPaths(baseDir, devUrl);
-  yield* ensureServerDirectories(derivedPaths);
+  // A misconfigured test layer is a bug in the test: die rather than widen
+  // every test layer's error type.
+  yield* ensureServerDirectories(baseDir, derivedPaths).pipe(
+    Effect.catchTag("ServerBaseDirIsRepositoryError", Effect.die),
+  );
 
   return ServerConfig.of({
     logLevel: "Error",

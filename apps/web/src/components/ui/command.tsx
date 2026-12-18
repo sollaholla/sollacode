@@ -4,6 +4,8 @@ import { Dialog as CommandDialogPrimitive } from "@base-ui/react/dialog";
 import { SearchIcon } from "lucide-react";
 import type * as React from "react";
 import { cn } from "~/lib/utils";
+import { useModalInertBackground } from "./modalInert";
+import { useVisualViewportOverlayStyle } from "./useVisualViewportInsetStyle";
 import {
   Autocomplete,
   AutocompleteCollection,
@@ -37,7 +39,12 @@ function CommandDialogBackdrop({ className, ...props }: CommandDialogPrimitive.B
   );
 }
 
-function CommandDialogViewport({ className, ...props }: CommandDialogPrimitive.Viewport.Props) {
+function CommandDialogViewport({
+  className,
+  style,
+  ...props
+}: CommandDialogPrimitive.Viewport.Props) {
+  const { style: viewportStyle } = useVisualViewportOverlayStyle();
   return (
     <CommandDialogPrimitive.Viewport
       className={cn(
@@ -45,9 +52,15 @@ function CommandDialogViewport({ className, ...props }: CommandDialogPrimitive.V
         className,
       )}
       data-slot="command-dialog-viewport"
+      style={viewportStyle ? { ...viewportStyle, ...style } : style}
       {...props}
     />
   );
+}
+
+function CommandDialogPortalInertBridge() {
+  useModalInertBackground();
+  return null;
 }
 
 function CommandDialogPopup({
@@ -60,12 +73,14 @@ function CommandDialogPopup({
 }) {
   return (
     <CommandDialogPortal>
+      <CommandDialogPortalInertBridge />
       <CommandDialogBackdrop onPointerDown={onBackdropPointerDown} />
       <CommandDialogViewport>
         <CommandDialogPrimitive.Popup
+          aria-modal="true"
           className={cn(
             DIALOG_POPUP_CLASS,
-            "pointer-events-auto max-h-105 max-w-xl text-foreground",
+            "pointer-events-auto max-h-105 max-w-xl text-foreground data-closed:pointer-events-none",
             className,
           )}
           data-slot="command-dialog-popup"
@@ -105,9 +120,10 @@ function CommandInput({
   return (
     <div className={cn("px-1.25 py-1.5", wrapperClassName)}>
       <AutocompleteInput
+        aria-expanded={true}
         autoFocus
         className={cn(
-          "border-transparent! bg-transparent! shadow-none before:hidden has-focus-visible:ring-0 placeholder:text-muted-foreground/80 *:data-[slot=autocomplete-input]:ps-9! sm:*:data-[slot=autocomplete-input]:ps-8.5!",
+          "border-transparent! bg-transparent! shadow-none before:hidden has-focus-visible:ring-0 placeholder:text-muted-foreground *:data-[slot=autocomplete-input]:ps-9! sm:*:data-[slot=autocomplete-input]:ps-8.5!",
           className,
         )}
         placeholder={placeholder}
@@ -198,7 +214,7 @@ function CommandShortcut({ className, ...props }: React.ComponentProps<"kbd">) {
   return (
     <kbd
       className={cn(
-        "ms-auto font-medium font-sans text-muted-foreground/70 text-xs tracking-widest",
+        "ms-auto font-medium font-sans text-muted-foreground text-xs tracking-widest",
         className,
       )}
       data-slot="command-shortcut"

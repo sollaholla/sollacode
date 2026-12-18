@@ -714,7 +714,7 @@ export const make = Effect.gen(function* () {
             pagelen: String(Math.max(1, Math.min(input.limit ?? 20, 50))),
             sort: "-updated_on",
             q: bitbucketQueryString([
-              `source.branch.name = "${SourceControlProvider.sourceBranch(input).replaceAll('"', '\\"')}"`,
+              `source.branch.name = "${SourceControlProvider.sourceBranch(input).replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`,
               bitbucketStateFilter(states),
             ]),
             state: states,

@@ -1,222 +1,85 @@
-import { readLocalApi } from "../../localApi";
-import { isBrowserPushEnabled } from "../../browser/webPush";
-import { useAtomValue } from "@effect/atom-react";
-import { useParams, useRouter } from "@tanstack/react-router";
-import {
-  AGENT_BUILDER_THREAD_ID,
-  type EnvironmentId,
-  type VmAgent,
-  type VmAgentCollaborationAgentSummary,
-} from "@t3tools/contracts";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { AGENT_BUILDER_THREAD_ID, type EnvironmentId, type VmAgent } from "@t3tools/contracts";
+import { useRouter } from "@tanstack/react-router";
 import {
   BellIcon,
   ChevronDownIcon,
-  CircleCheckIcon,
-  CircleDashedIcon,
   HandIcon,
-  MessageSquareDotIcon,
-  PhoneIcon,
   PencilIcon,
-  PlusIcon,
+  PhoneIcon,
   PowerIcon,
-  PauseIcon,
-  ShieldAlertIcon,
   SparklesIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import * as Option from "effect/Option";
-import { AsyncResult } from "effect/unstable/reactivity";
 import {
   startTransition,
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { useSidebar } from "../ui/sidebar";
-import { navigateAfterMobileSidebarClose } from "../ui/sidebarState";
 
-import { useClientSettings, useSidebarV2Enabled } from "../../hooks/useSettings";
+import { useConnectionLossShown } from "../../hooks/useConnectionLossShown";
+import { useOnScreenKeyboard } from "../../hooks/useOnScreenKeyboard";
 import { useScrollResilientRowPress } from "../../hooks/useScrollResilientRowPress";
+import { useClientSettings } from "../../hooks/useSettings";
 import { useTouchLongPress } from "../../hooks/useTouchLongPress";
-import { environmentServerConfigsAtom } from "../../state/server";
+import { cn } from "../../lib/utils";
+import { readLocalApi } from "../../localApi";
+import { useThreadShell } from "../../state/entities";
+import { useEnvironment, useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
+import { useUiStateStore } from "../../uiStateStore";
+import { agentRowAvatarMood } from "../Sidebar.logic";
+import { SIDEBAR_SECTION_PANEL_CLASS_NAME } from "../sidebar/sidebarSectionPanel";
 import {
   buildSingleThreadReadMenuItems,
   collectCompletedCheckmarkTargets,
-  hasAgentThreadCompletedCheckmark,
   resolveThreadReadVisitedAt,
 } from "../sidebarReadState";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { useUiStateStore } from "../../uiStateStore";
-import { toastManager } from "../ui/toast";
-import { useEnvironment, useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
-import { useThreadShell, useThreadShells } from "../../state/entities";
-import { deriveWorkingSideChatsByParent, sideChatParentActivityKey } from "../../sideChat";
-import { useStartupResumeStore } from "../../startupResumeStore";
-import {
-  agentRowAvatarMood,
-  hasUnseenCompletion,
-  promoteAgentRowStatus,
-  resolveSidebarV2Status,
-} from "../Sidebar.logic";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { vmAgentEnvironment } from "../../state/vmAgents";
-import { cn } from "../../lib/utils";
-import { SidebarMenuButton } from "../ui/sidebar";
-import { Collapsible, CollapsiblePanel } from "../ui/collapsible";
-import { SIDEBAR_SECTION_PANEL_CLASS_NAME } from "../sidebar/sidebarSectionPanel";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { useOnScreenKeyboard } from "../../hooks/useOnScreenKeyboard";
-import { useSidebarRowSwipe } from "../useSidebarRowSwipe";
 import type { SidebarSwipeDirection } from "../sidebarRowSwipe";
-import type { SidebarThreadSummary } from "../../types";
+import { Collapsible, CollapsiblePanel } from "../ui/collapsible";
+import { SidebarMenuButton, useSidebar } from "../ui/sidebar";
+import { navigateAfterMobileSidebarClose } from "../ui/sidebarState";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { useSidebarRowSwipe } from "../useSidebarRowSwipe";
+import { AgentDesktopNotificationObserver } from "./AgentDesktopNotificationObserver";
 import { AgentGlyph } from "./AgentGlyph";
-import { AgentIntroDialog } from "./AgentIntroDialog";
-import { agentPresence } from "@t3tools/client-runtime/state/agent-appearance";
 import {
   agentPowerActionLabel,
   agentPowerSwitchable,
   agentPowerTitle,
   useAgentPowerToggle,
 } from "./AgentPowerToggle";
-import { CreateAgentDialog } from "./CreateAgentDialog";
-import { RenameAgentDialog } from "./RenameAgentDialog";
-import { DeleteAgentDialog } from "./DeleteAgentDialog";
+import { agentRegistryNoticeCopy, sortAgentEnvironments } from "./agentRegistryState";
 import {
-  agentRegistryNoticeCopy,
-  environmentIdFromUnknown,
-  resolveAgentRegistryNotice,
-  sortAgentEnvironments,
-} from "./agentRegistryState";
-import { shouldSendAgentDesktopNotification } from "./agentNotifications";
-import { isAgentCallPhaseOpen } from "../../agentCall/agentCallLogic";
-import { useAgentCallContext } from "../../agentCall/AgentCallProvider";
-import { useConnectionLossShown } from "../../hooks/useConnectionLossShown";
+  AgentEnvironmentDialogs,
+  AgentRowStatusIndicator,
+  MeetAgentsButton,
+  NewAgentButton,
+  SECTION_ICON_BUTTON_CLASS_NAME,
+} from "./AgentSidebarSectionControls";
+import {
+  activeDelegationsForAgent,
+  AGENT_BUILDER_BUTTON_STATUS_PRESENTATION,
+  attentionForAgent,
+  resolveAgentBuilderButtonStatus,
+  useOpenAgentBuilder,
+  type AgentBuilderButtonStatus,
+} from "./agentStackSidebarHelpers";
+import { useAgentEnvironmentData } from "./useAgentEnvironmentData";
+import { useAgentSidebarRowState } from "./useAgentSidebarRowState";
+
+export {
+  activeDelegationsForAgent,
+  AGENT_BUILDER_BUTTON_STATUS_PRESENTATION,
+  attentionForAgent,
+  resolveAgentBuilderButtonStatus,
+  type AgentBuilderButtonStatus,
+};
 
 const AGENT_SECTION_BODY_ID = "agent-stack-sections";
-
-export type AgentBuilderButtonStatus = "working" | "success" | "input" | "error";
-
-export const AGENT_BUILDER_BUTTON_STATUS_PRESENTATION = {
-  working: {
-    label: "Working",
-    dotClass: "bg-gold-500 dark:bg-gold-300/80",
-    pulse: true,
-  },
-  success: {
-    label: "Success",
-    dotClass: "bg-emerald-500 dark:bg-emerald-300/90",
-    pulse: false,
-  },
-  input: {
-    label: "Input needed",
-    dotClass: "bg-amber-500 dark:bg-amber-300/90",
-    pulse: false,
-  },
-  error: {
-    label: "Error",
-    dotClass: "bg-red-500 dark:bg-red-300/90",
-    pulse: false,
-  },
-} as const satisfies Record<
-  AgentBuilderButtonStatus,
-  { readonly label: string; readonly dotClass: string; readonly pulse: boolean }
->;
-
-type AgentBuilderStatusThread = Pick<
-  SidebarThreadSummary,
-  | "hasActionableProposedPlan"
-  | "hasPendingApprovals"
-  | "hasPendingUserInput"
-  | "interactionMode"
-  | "latestTurn"
-  | "session"
-> & { readonly lastVisitedAt?: string };
-
-/**
- * Project the singleton builder thread onto the four states its icon can show.
- * Pending interaction wins over all other state, matching ordinary thread
- * rows; connectivity does not change the last observed working state.
- */
-export function resolveAgentBuilderButtonStatus(
-  thread: AgentBuilderStatusThread | null,
-  environmentUnreachable = false,
-): AgentBuilderButtonStatus | null {
-  if (thread === null) return null;
-
-  const status = resolveSidebarV2Status({ ...thread, environmentUnreachable });
-  if (status === "approval" || status === "input") return "input";
-  if (status === "working") return "working";
-  if (status === "failed" || thread.latestTurn?.state === "error") return "error";
-  if (thread.latestTurn?.state === "completed" && hasUnseenCompletion(thread)) return "success";
-  return null;
-}
-
-/**
- * Opens the singleton Agent Builder chat — one persistent thread per host,
- * created lazily on first click, that designs agents from a single prompt.
- * A dialog used to collect the prompt and model here; the chat's own composer
- * already does both, so the button is now just navigation. The thread is
- * deliberately listed nowhere — this button is its only doorway, so it reads
- * as a tool you summon rather than a chat you keep.
- */
-function useOpenAgentBuilder() {
-  const router = useRouter();
-  const { isMobile, setOpenMobile } = useSidebar();
-  const builderOpen = useAtomCommand(vmAgentEnvironment.builderOpen, { reportFailure: false });
-  return useCallback(
-    (environmentId: EnvironmentId) => {
-      void builderOpen({ environmentId, input: {} }).then((result) => {
-        if (result._tag === "Success") {
-          navigateAfterMobileSidebarClose({
-            isMobile,
-            closeMobileSidebar: () => setOpenMobile(false),
-            startTransition,
-            navigate: () => {
-              void router.navigate({
-                to: "/$environmentId/$threadId",
-                params: { environmentId, threadId: result.value.threadId },
-              });
-            },
-          });
-          return;
-        }
-        toastManager.add({
-          type: "error",
-          title: "The Agent Builder chat could not be opened.",
-        });
-      });
-    },
-    [builderOpen, isMobile, router, setOpenMobile],
-  );
-}
-
-export function activeDelegationsForAgent(
-  agents: ReadonlyArray<Pick<VmAgentCollaborationAgentSummary, "vmAgentId" | "activeDelegations">>,
-  vmAgentId: string,
-): number {
-  return agents.find((agent) => agent.vmAgentId === vmAgentId)?.activeDelegations ?? 0;
-}
-
-export function attentionForAgent(
-  agents: ReadonlyArray<{
-    readonly vmAgentId: string;
-    readonly unreadNotificationCount: number;
-    readonly openBlockerCount: number;
-  }>,
-  vmAgentId: string,
-) {
-  return (
-    agents.find((agent) => agent.vmAgentId === vmAgentId) ?? {
-      vmAgentId,
-      unreadNotificationCount: 0,
-      openBlockerCount: 0,
-    }
-  );
-}
 
 /**
  * The Agent Stack's sidebar section, rendered directly below the orchestrator
@@ -267,7 +130,7 @@ export function AgentStackSidebarEntry() {
         : null}
       <Collapsible
         open={expanded}
-        className="mt-1 flex min-w-0 flex-col gap-1"
+        className="mt-1 flex min-w-0 flex-col gap-0.5"
         data-agent-environment-list
       >
         {/* The add control belongs on this row, beside the section it adds to —
@@ -283,13 +146,13 @@ export function AgentStackSidebarEntry() {
             // aria-controls at an id that is not in the document is worse than omitting it.
             aria-controls={expanded ? AGENT_SECTION_BODY_ID : undefined}
             data-testid="agents-section-toggle"
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-2.5 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-sidebar-muted-foreground transition-colors hover:text-sidebar-foreground"
+            className="relative flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-sidebar-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span className="min-w-0 truncate">Agents</span>
             <ChevronDownIcon
               aria-hidden
               className={cn(
-                "size-3 shrink-0 opacity-60 transition-transform",
+                "size-3 shrink-0 opacity-75 transition-transform",
                 !expanded && "-rotate-90",
               )}
             />
@@ -332,90 +195,6 @@ export function AgentStackSidebarEntry() {
 }
 
 /**
- * Native alerts remain active even when the visual Agents section is folded.
- * This subscribes only to lightweight agent and attention summaries, never to
- * every agent's full workspace or notification bodies.
- */
-function AgentDesktopNotificationObserver(props: { readonly environmentId: EnvironmentId }) {
-  const router = useRouter();
-  const activeAgentId = useParams({
-    strict: false,
-    select: (params) => (params as { agentId?: string }).agentId ?? null,
-  });
-  const activeEnvironmentId = useParams({
-    strict: false,
-    select: (params) =>
-      environmentIdFromUnknown((params as { environmentId?: unknown }).environmentId),
-  });
-  const agentsAtom = useMemo(
-    () => vmAgentEnvironment.agents({ environmentId: props.environmentId, input: {} }),
-    [props.environmentId],
-  );
-  const attentionAtom = useMemo(
-    () => vmAgentEnvironment.attention({ environmentId: props.environmentId, input: {} }),
-    [props.environmentId],
-  );
-  const agentsResult = useAtomValue(agentsAtom);
-  const attentionResult = useAtomValue(attentionAtom);
-  const agentsItem = Option.getOrNull(AsyncResult.value(agentsResult));
-  const attentionItem = Option.getOrNull(AsyncResult.value(attentionResult));
-  const agents = agentsItem?.type === "snapshot" ? agentsItem.agents : [];
-  const attention = attentionItem?.type === "snapshot" ? attentionItem.agents : null;
-  const previousUnreadCounts = useRef<ReadonlyMap<string, number> | null>(null);
-
-  useEffect(() => {
-    if (attention === null) return;
-    const nextCounts = new Map(
-      attention.map((entry) => [String(entry.vmAgentId), entry.unreadNotificationCount]),
-    );
-    const previous = previousUnreadCounts.current;
-    previousUnreadCounts.current = nextCounts;
-    if (previous === null) return;
-
-    for (const entry of attention) {
-      const agent = agents.find((candidate) => candidate.vmAgentId === entry.vmAgentId);
-      if (!agent) continue;
-      const isAgentFocused =
-        entry.vmAgentId === activeAgentId &&
-        props.environmentId === activeEnvironmentId &&
-        document.visibilityState === "visible" &&
-        document.hasFocus();
-      if (
-        !shouldSendAgentDesktopNotification({
-          enabled: !isBrowserPushEnabled(props.environmentId),
-          permission: typeof Notification === "undefined" ? "unsupported" : Notification.permission,
-          previousUnreadCount: previous.get(String(entry.vmAgentId)) ?? 0,
-          unreadCount: entry.unreadNotificationCount,
-          isAgentFocused,
-        })
-      ) {
-        continue;
-      }
-      const notification = new Notification(`${agent.name} has a new alert`, {
-        body:
-          entry.unreadNotificationCount === 1
-            ? "Open the agent chat to read it."
-            : `${entry.unreadNotificationCount} unread alerts. Open the agent chat to read the newest one.`,
-        tag: `agent-alert:${props.environmentId}:${agent.vmAgentId}`,
-      });
-      notification.addEventListener("click", () => {
-        window.focus();
-        void router.navigate({
-          to: "/agents/$environmentId/$agentId",
-          params: {
-            environmentId: props.environmentId,
-            agentId: agent.vmAgentId,
-          },
-        });
-        notification.close();
-      });
-    }
-  }, [activeAgentId, activeEnvironmentId, agents, attention, props.environmentId, router]);
-
-  return null;
-}
-
-/**
  * One agent in the sidebar, with the two ways to delete it.
  *
  * A pointer device gets an X beside the name, revealed on hover like every
@@ -440,79 +219,30 @@ function AgentSidebarRow(props: {
 }) {
   const { agent, onRequestDelete, onTogglePower } = props;
   const usesTouch = useOnScreenKeyboard();
-  // The agent's chat thread is the truth about whether it is mid-turn; the
-  // status dot only says its VM is up. Icon-only on purpose — these rows have
-  // no room for the thread list's "Working 2m" pill.
-  const threadShell = useThreadShell(
-    agent.threadId ? { environmentId: props.environmentId, threadId: agent.threadId } : null,
-  );
-  const rowEnvironment = useEnvironment(props.environmentId);
-  // Display only: a brief reconnect does not flash the row as unreachable.
-  const connectionLossShown = useConnectionLossShown(rowEnvironment?.connection);
-  const environmentUnreachable = rowEnvironment == null || connectionLossShown;
-  const presence = agentPresence(agent.status);
-  // An agent delegates its real work to side chats, and its own chat thread
-  // sits "ready" while they run — so reading only its own shell lit nothing at
-  // all while the agent was plainly busy. An ordinary thread row already gets
-  // this promotion (SidebarV2); the agent row was the one surface that did
-  // not, which is what "agent side-chats should show the working icon just
-  // like normal working does" is asking for.
-  const threadShells = useThreadShells();
-  const sidebarV2Enabled = useSidebarV2Enabled();
-  const autoSettleAfterDays = useClientSettings((settings) => settings.sidebarAutoSettleAfterDays);
-  const serverConfigs = useAtomValue(environmentServerConfigsAtom);
-  const markThreadVisited = useUiStateStore((state) => state.markThreadVisited);
-  const markThreadsVisited = useUiStateStore((state) => state.markThreadsVisited);
-  const markThreadUnread = useUiStateStore((state) => state.markThreadUnread);
-  const startupResumePendingByThreadKey = useStartupResumeStore(
-    (state) => state.pendingStartedAtByThreadKey,
-  );
-  const workingSideChatsByParent = useMemo(
-    () => deriveWorkingSideChatsByParent(threadShells, startupResumePendingByThreadKey),
-    [startupResumePendingByThreadKey, threadShells],
-  );
-  const sideChatActivity = useMemo(() => {
-    if (!agent.threadId) return null;
-    return (
-      workingSideChatsByParent.get(
-        sideChatParentActivityKey(props.environmentId, agent.threadId),
-      ) ?? null
-    );
-  }, [agent.threadId, props.environmentId, workingSideChatsByParent]);
-  const ownStatus =
-    threadShell === null
-      ? null
-      : resolveSidebarV2Status({ ...threadShell, environmentUnreachable });
-  const status = promoteAgentRowStatus({
-    ownStatus,
-    hasWorkingSideChat: sideChatActivity !== null,
-    environmentUnreachable,
+  const {
+    agentThreadKey,
+    autoSettleAfterDays,
+    done,
+    markThreadUnread,
+    markThreadVisited,
+    markThreadsVisited,
+    needsApproval,
+    needsInput,
+    onCall,
+    presence,
+    returnToCall,
+    serverConfigs,
+    sidebarV2Enabled,
+    startupResumePendingByThreadKey,
+    status,
+    threadShell,
+    threadShells,
+    working,
+    workingSideChatsByParent,
+  } = useAgentSidebarRowState({
+    agent,
+    environmentId: props.environmentId,
   });
-  const working = status === "working";
-  // An agent parked on an approval or a question is the one state on this row
-  // the user has to act on, so it outranks "working" here exactly as it does
-  // in resolveSidebarV2Status. Without it these rows read as busy, and a
-  // background agent could sit waiting for a yes indefinitely, unnoticed.
-  const needsApproval = status === "approval";
-  const needsInput = status === "input";
-  // "Done" on the same terms as a thread row: a turn that finished after the
-  // last time this conversation was opened. Same store, same helper, so an
-  // agent and its thread can never disagree about having finished.
-  const agentThreadKey =
-    agent.threadId === null
-      ? null
-      : scopedThreadKey({ environmentId: props.environmentId, threadId: agent.threadId });
-  const lastVisitedAt = useUiStateStore((state) =>
-    agentThreadKey === null ? undefined : state.threadLastVisitedAtById[agentThreadKey],
-  );
-  const done =
-    threadShell !== null &&
-    hasAgentThreadCompletedCheckmark({
-      thread: threadShell,
-      lastVisitedAt,
-      hasWorkingSideChat: sideChatActivity !== null,
-      environmentUnreachable,
-    });
   const resolveAction = useCallback(
     (direction: SidebarSwipeDirection) => (direction === "right" ? "delete" : null),
     [],
@@ -628,16 +358,6 @@ function AgentSidebarRow(props: {
     },
     [longPress, swipe.handlers],
   );
-  // This device's call with the agent, shown on its row wherever the person
-  // goes in the app; tapping it brings the call screen back.
-  const agentCalls = useAgentCallContext();
-  const activeCall = agentCalls?.activeCall ?? null;
-  const onCall =
-    activeCall !== null &&
-    isAgentCallPhaseOpen(activeCall.phase) &&
-    activeCall.environmentId === props.environmentId &&
-    activeCall.agent.vmAgentId === agent.vmAgentId;
-  const returnToCall = () => agentCalls?.setMinimised(false);
   const handleOpen = useCallback(
     (event: React.MouseEvent) => {
       if (scrollResilientPress.consumeNativeClick(event)) return;
@@ -649,7 +369,13 @@ function AgentSidebarRow(props: {
   );
 
   return (
-    <div className="relative overflow-x-clip">
+    <div
+      className={cn(
+        "group/agent-row relative flex items-center overflow-x-clip rounded-md",
+        !props.isActive && "hover:bg-sidebar-row-hover",
+        props.isActive && "bg-sidebar-row-active",
+      )}
+    >
       {swipe.state.offset !== 0 ? (
         <div
           aria-hidden
@@ -684,7 +410,7 @@ function AgentSidebarRow(props: {
         data-testid="agent-sidebar-entry"
         className={cn(
           // A hopping character rises past this short row; the name truncates on its own.
-          "group/agent-row overflow-visible select-none [-webkit-touch-callout:none]",
+          "min-w-0 flex-1 overflow-visible bg-transparent! select-none [-webkit-touch-callout:none]",
           usesTouch && "touch-pan-y",
           !swipe.state.dragging && swipe.state.offset === 0 && "transition-transform duration-200",
         )}
@@ -710,30 +436,6 @@ function AgentSidebarRow(props: {
           })}
         />
         <span className="flex-1 truncate text-left">{agent.name}</span>
-        {onCall ? (
-          <span
-            role="button"
-            tabIndex={0}
-            aria-label={`Return to the call with ${agent.name}`}
-            title={`On a call with ${agent.name}`}
-            data-testid="agent-sidebar-on-call"
-            className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-success hover:bg-foreground/10"
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              returnToCall();
-            }}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" && event.key !== " ") return;
-              event.preventDefault();
-              event.stopPropagation();
-              returnToCall();
-            }}
-          >
-            <PhoneIcon className="size-3.5 shrink-0" />
-          </span>
-        ) : null}
         {/* Deliberately identical to the thread rows' working indicator, minus
             their "Working 4m" label — same CircleDashedIcon, same sky tint,
             same duty-cycled fade from `animate-sidebar-working-text`. It span
@@ -741,50 +443,13 @@ function AgentSidebarRow(props: {
             state than the one the threads below it were showing. The span
             wrapper is load-bearing: SidebarMenuButton repaints direct <svg>
             children muted grey, which would eat the sky tint. */}
-        {needsApproval ? (
-          // Amber approval / indigo input, the hues sidebar v1, the thread rows
-          // and the mobile Live Activity all use for these two states.
-          <span
-            title="Waiting for your approval"
-            className="flex shrink-0 items-center text-amber-700 dark:text-amber-300"
-          >
-            <ShieldAlertIcon className="size-4 shrink-0" aria-label="Waiting for your approval" />
-          </span>
-        ) : needsInput ? (
-          <span
-            title="Waiting for your input"
-            className="flex shrink-0 items-center text-blue-600 dark:text-blue-300"
-          >
-            <MessageSquareDotIcon className="size-4 shrink-0" aria-label="Waiting for your input" />
-          </span>
-        ) : status === "paused" ? (
-          <span
-            title="Paused for provider usage"
-            className="flex shrink-0 items-center text-amber-700 dark:text-amber-300"
-          >
-            <PauseIcon
-              className="size-4 shrink-0"
-              role="img"
-              aria-label="Paused for provider usage"
-            />
-          </span>
-        ) : working ? (
-          <span
-            title="Working"
-            className="flex shrink-0 items-center animate-sidebar-working-text text-gold-600 motion-reduce:animate-none dark:text-gold-400"
-          >
-            <CircleDashedIcon className="size-4 shrink-0" aria-label="Working" />
-          </span>
-        ) : done ? (
-          // Same slot, same emerald as the thread rows' "Done", label dropped
-          // for width exactly like the working icon above it.
-          <span
-            title="Done"
-            className="flex shrink-0 items-center text-emerald-700 dark:text-emerald-300"
-          >
-            <CircleCheckIcon className="size-4 shrink-0" aria-label="Done" />
-          </span>
-        ) : null}
+        <AgentRowStatusIndicator
+          needsApproval={needsApproval}
+          needsInput={needsInput}
+          status={status}
+          working={working}
+          done={done}
+        />
         {/* The wrapper keeps SidebarMenuButton from repainting the hand icon
             as its default muted direct-child SVG. */}
         {props.openBlockers > 0 ? (
@@ -832,164 +497,88 @@ function AgentSidebarRow(props: {
             )}
           />
         </span>
-        {/* The on/off switch shares the X's reveal rules below: hidden until
-            the row is hovered or focused, reachable but undrawn on touch. */}
+      </SidebarMenuButton>
+      {/* Row actions live as sibling native <button> controls rather than
+          nested inside SidebarMenuButton so HTML semantics and assistive-tech
+          trees keep every action independently focusable with >= 24px targets. */}
+      <div className="flex shrink-0 items-center gap-0.5 pr-1">
+        {onCall ? (
+          <button
+            type="button"
+            aria-label={`Return to the call with ${agent.name}`}
+            title={`On a call with ${agent.name}`}
+            data-testid="agent-sidebar-on-call"
+            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-success-foreground hover:bg-foreground/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              returnToCall();
+            }}
+          >
+            <PhoneIcon className="size-3.5 shrink-0" />
+          </button>
+        ) : null}
         {agentPowerSwitchable(agent.status) ? (
-          <span
-            role="button"
-            tabIndex={0}
+          <button
+            type="button"
             aria-label={`${agentPowerActionLabel(agent.status)} ${agent.name}`}
-            aria-disabled={props.powerBusy || undefined}
+            disabled={props.powerBusy}
             title={agentPowerTitle(agent)}
             className={cn(
-              "-mr-1 size-5 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground/70 hover:bg-foreground/10 hover:text-foreground",
+              "size-6 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
               agent.status !== "running" && "text-gold-700 dark:text-gold-300",
               props.powerBusy && "animate-pulse",
               usesTouch
-                ? "sr-only"
+                ? "sr-only focus-visible:not-sr-only focus-visible:inline-flex"
                 : "hidden group-hover/agent-row:inline-flex group-focus-within/agent-row:inline-flex",
             )}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              onTogglePower();
-            }}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" && event.key !== " ") return;
-              event.preventDefault();
               event.stopPropagation();
               onTogglePower();
             }}
           >
             <PowerIcon className="size-3.5" />
-          </span>
+          </button>
         ) : null}
-        <span
-          role="button"
-          tabIndex={0}
+        <button
+          type="button"
           aria-label={`Rename ${agent.name}`}
           title={`Rename ${agent.name}`}
           className={cn(
-            "-mr-1 size-5 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground/70 hover:bg-foreground/10 hover:text-foreground",
+            "size-6 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
             usesTouch
-              ? "sr-only"
+              ? "sr-only focus-visible:not-sr-only focus-visible:inline-flex"
               : "hidden group-hover/agent-row:inline-flex group-focus-within/agent-row:inline-flex",
           )}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            props.onRequestRename();
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter" && event.key !== " ") return;
-            event.preventDefault();
             event.stopPropagation();
             props.onRequestRename();
           }}
         >
           <PencilIcon className="size-3.5" />
-        </span>
-        {/* Collapsed out of layout while hidden, not made transparent: a
-            reserved-but-invisible box left the status dot sitting beside a
-            hole at the row's edge. When the X appears the dot simply yields
-            left; when it is away the dot holds the edge. Undrawn on touch
-            rather than unmounted, because sliding is a gesture assistive tech
-            cannot perform, so the control stays reachable where it is not
-            painted. On pointer devices focus-within does the revealing — a
-            display-collapsed element cannot be tabbed to, so focusing the row
-            is what materialises the X, and the next tab stop is the X itself. */}
-        <span
-          role="button"
-          tabIndex={0}
+        </button>
+        <button
+          type="button"
           aria-label={`Delete ${agent.name}`}
           title={`Delete ${agent.name}`}
           className={cn(
-            "-mr-1 size-5 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground/70 hover:bg-destructive/10 hover:text-destructive",
+            "size-6 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
             usesTouch
-              ? "sr-only"
+              ? "sr-only focus-visible:not-sr-only focus-visible:inline-flex"
               : "hidden group-hover/agent-row:inline-flex group-focus-within/agent-row:inline-flex",
           )}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            onRequestDelete();
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter" && event.key !== " ") return;
-            event.preventDefault();
             event.stopPropagation();
             onRequestDelete();
           }}
         >
           <XIcon className="size-3.5" />
-        </span>
-      </SidebarMenuButton>
+        </button>
+      </div>
     </div>
-  );
-}
-
-/** The empty Agents section: three of the cast and a way into the intro. */
-function MeetAgentsButton(props: { readonly onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      data-testid="agents-meet"
-      onClick={props.onClick}
-      className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-    >
-      <span className="isolate flex shrink-0 -space-x-2" aria-hidden>
-        {[0, 4, 3].map((avatarColor, index) => (
-          // A fixed stacking order: an animating character (a transform)
-          // otherwise paints over its neighbours, so they swapped places.
-          <span key={avatarColor} className="relative inline-flex" style={{ zIndex: index + 1 }}>
-            <AgentGlyph
-              agentId={`agent-intro-${avatarColor}`}
-              avatarColor={avatarColor}
-              online
-              className="size-6"
-            />
-          </span>
-        ))}
-      </span>
-      <span className="flex min-w-0 flex-col">
-        <span className="truncate text-xs font-medium">Meet your agents</span>
-        <span className="truncate text-[11px] text-sidebar-muted-foreground/70">
-          Create your first one
-        </span>
-      </span>
-    </button>
-  );
-}
-
-/**
- * The Threads header's + button, exactly, so the icons down the sidebar's right
- * edge line up and sit the same distance apart. On a touch screen the tap area
- * grows past the 28px button without moving the icon.
- */
-const SECTION_ICON_BUTTON_CLASS_NAME =
-  "relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground/70 transition-colors after:absolute after:content-[''] pointer-coarse:after:-inset-x-0.5 pointer-coarse:after:-inset-y-2 hover:bg-sidebar-row-hover hover:text-sidebar-foreground";
-
-function NewAgentButton(props: { readonly onClick: () => void }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            type="button"
-            aria-label="New agent"
-            data-testid="agents-add"
-            className={SECTION_ICON_BUTTON_CLASS_NAME}
-            onClick={props.onClick}
-          />
-        }
-      >
-        <PlusIcon className="size-3.5" />
-      </TooltipTrigger>
-      <TooltipPopup side="right">New agent</TooltipPopup>
-    </Tooltip>
   );
 }
 
@@ -1065,40 +654,31 @@ function AgentEnvironmentSection(props: {
   readonly onOpenBuilder: () => void;
 }) {
   const router = useRouter();
-  const environment = useEnvironment(props.environmentId);
   const power = useAgentPowerToggle(props.environmentId);
-  const agentsAtom = useMemo(
-    () => vmAgentEnvironment.agents({ environmentId: props.environmentId, input: {} }),
-    [props.environmentId],
-  );
-  const collaborationAtom = useMemo(
-    () => vmAgentEnvironment.collaboration({ environmentId: props.environmentId, input: {} }),
-    [props.environmentId],
-  );
-  const attentionAtom = useMemo(
-    () => vmAgentEnvironment.attention({ environmentId: props.environmentId, input: {} }),
-    [props.environmentId],
-  );
+  const { isMobile, setOpenMobile } = useSidebar();
   // Held as the agent rather than an id so the dialog can name it even if the
   // row disappears from the list mid-confirmation.
   const [pendingDelete, setPendingDelete] = useState<VmAgent | null>(null);
   const [pendingRename, setPendingRename] = useState<VmAgent | null>(null);
-  const activeAgentId = useParams({
-    strict: false,
-    select: (params) => (params as { agentId?: string }).agentId ?? null,
+  const {
+    activeAgentId,
+    activeEnvironmentId,
+    agents,
+    attentionSnapshot,
+    collaborationSnapshot,
+    folded,
+    foldedPreference,
+    isLocalHost,
+    needsAttention,
+    noAgents,
+    notice,
+    setEnvironmentCollapsed,
+    snapshot,
+    visibleAgents,
+  } = useAgentEnvironmentData({
+    environmentId: props.environmentId,
+    showEnvironmentLabel: props.showEnvironmentLabel,
   });
-  const activeEnvironmentId = useParams({
-    strict: false,
-    select: (params) =>
-      environmentIdFromUnknown((params as { environmentId?: unknown }).environmentId),
-  });
-  const result = useAtomValue(agentsAtom);
-  const collaborationResult = useAtomValue(collaborationAtom);
-  const attentionResult = useAtomValue(attentionAtom);
-  const failureCause = AsyncResult.isFailure(result) ? result.cause : null;
-  const latest = Option.getOrNull(AsyncResult.value(result));
-  const snapshot = latest && latest.type === "snapshot" ? latest : null;
-  const agents: ReadonlyArray<VmAgent> = snapshot?.agents ?? [];
   // Close the confirmation as soon as its agent stops existing. The registry
   // stream is the truth about deletion; waiting only on the delete RPC's reply
   // left the dialog spinning on "Deleting…" after the agent was provably gone
@@ -1111,41 +691,8 @@ function AgentEnvironmentSection(props: {
     if (snapshot.agents.some((entry) => entry.vmAgentId === pendingDeleteId)) return;
     setPendingDelete(null);
   }, [pendingDeleteId, snapshot]);
-  const collaborationItem = Option.getOrNull(AsyncResult.value(collaborationResult));
-  const collaborationSnapshot = collaborationItem?.type === "snapshot" ? collaborationItem : null;
-  const attentionItem = Option.getOrNull(AsyncResult.value(attentionResult));
-  const attentionSnapshot = attentionItem?.type === "snapshot" ? attentionItem : null;
-  const notice = resolveAgentRegistryNotice({
-    hasSnapshot: snapshot !== null,
-    agentCount: agents.length,
-    failureCause,
-    connectionPhase: environment?.connection.phase ?? null,
-  });
-  // This device's own host's first agent gets the intro instead of the plain
-  // dialog; a remote computer with no agents gets neither the intro nor its
-  // invitation. The choice is made while closed and held while open, so the
-  // new agent landing in the registry doesn't swap the intro out mid-celebration.
-  const isLocalHost = props.environmentId === usePrimaryEnvironmentId();
-  const { isMobile, setOpenMobile } = useSidebar();
-  const noAgents = isLocalHost && snapshot !== null && agents.length === 0;
   const [createWithIntro, setCreateWithIntro] = useState(noAgents);
   if (!props.createOpen && createWithIntro !== noAgents) setCreateWithIntro(noAgents);
-  // Folding needs the computer's heading to click, so a single host never folds.
-  const foldedPreference = useUiStateStore((state) =>
-    state.collapsedAgentEnvironmentIds.includes(props.environmentId),
-  );
-  const setEnvironmentCollapsed = useUiStateStore((state) => state.setAgentEnvironmentCollapsed);
-  const folded = props.showEnvironmentLabel && foldedPreference;
-  const isActiveEnvironment = props.environmentId === activeEnvironmentId;
-  const needsAttention = agents.some((agent) => {
-    const attention = attentionForAgent(attentionSnapshot?.agents ?? [], agent.vmAgentId);
-    return attention.openBlockerCount > 0 || attention.unreadNotificationCount > 0;
-  });
-  // The open agent stays in view under a folded heading, as an open thread does
-  // under the settled shelf: folding must never hide where you are.
-  const visibleAgents = folded
-    ? agents.filter((agent) => isActiveEnvironment && agent.vmAgentId === activeAgentId)
-    : agents;
   const bodyId = `agent-environment-body-${props.environmentId}`;
 
   return (
@@ -1163,13 +710,13 @@ function AgentEnvironmentSection(props: {
             aria-controls={bodyId}
             data-testid="agent-environment-toggle"
             title={folded ? `Show ${props.environmentLabel}'s agents` : props.environmentLabel}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 pl-2 text-left text-[11px] text-sidebar-muted-foreground/65 transition-colors hover:text-sidebar-foreground"
+            className="relative flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-2 text-left text-[11px] text-sidebar-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span className="min-w-0 truncate">{props.environmentLabel}</span>
             <ChevronDownIcon
               aria-hidden
               className={cn(
-                "size-3 shrink-0 opacity-60 transition-transform",
+                "size-3 shrink-0 opacity-75 transition-transform",
                 folded && "-rotate-90",
               )}
             />
@@ -1196,12 +743,12 @@ function AgentEnvironmentSection(props: {
           isLocalHost ? (
             <MeetAgentsButton onClick={() => props.onCreateOpenChange(true)} />
           ) : (
-            <p className="min-w-0 break-words px-2 py-1 text-xs leading-relaxed text-sidebar-muted-foreground/60">
+            <p className="min-w-0 break-words px-2 py-1 text-xs leading-relaxed text-sidebar-muted-foreground">
               No agents.
             </p>
           )
         ) : !folded && agents.length === 0 && notice !== null && notice !== "stale" ? (
-          <p className="min-w-0 break-words px-2 py-1 text-xs leading-relaxed text-sidebar-muted-foreground/60">
+          <p className="min-w-0 break-words px-2 py-1 text-xs leading-relaxed text-sidebar-muted-foreground">
             {agentRegistryNoticeCopy(notice)}
           </p>
         ) : (
@@ -1249,39 +796,17 @@ function AgentEnvironmentSection(props: {
         )}
       </div>
 
-      {createWithIntro ? (
-        <AgentIntroDialog
-          open={props.createOpen}
-          onOpenChange={props.onCreateOpenChange}
-          environmentId={props.environmentId}
-          onBuildWithAi={props.onOpenBuilder}
-        />
-      ) : (
-        <CreateAgentDialog
-          open={props.createOpen}
-          onOpenChange={props.onCreateOpenChange}
-          environmentId={props.environmentId}
-        />
-      )}
-
-      {pendingRename ? (
-        <RenameAgentDialog
-          environmentId={props.environmentId}
-          agent={pendingRename}
-          onClose={() => setPendingRename(null)}
-        />
-      ) : null}
-      {pendingDelete ? (
-        <DeleteAgentDialog
-          open
-          onOpenChange={(next) => {
-            if (!next) setPendingDelete(null);
-          }}
-          environmentId={props.environmentId}
-          agentId={pendingDelete.vmAgentId}
-          agentName={pendingDelete.name}
-        />
-      ) : null}
+      <AgentEnvironmentDialogs
+        environmentId={props.environmentId}
+        createOpen={props.createOpen}
+        createWithIntro={createWithIntro}
+        onCreateOpenChange={props.onCreateOpenChange}
+        onOpenBuilder={props.onOpenBuilder}
+        pendingRename={pendingRename}
+        onCloseRename={() => setPendingRename(null)}
+        pendingDelete={pendingDelete}
+        onCloseDelete={() => setPendingDelete(null)}
+      />
     </div>
   );
 }

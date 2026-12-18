@@ -77,9 +77,9 @@ describe("resolveUniqueDownloadPath", () => {
     ).toBe("/d/LICENSE (1)");
   });
 
-  it("gives up rather than spinning when everything reports as taken", () => {
+  it("gives up cleanly with null rather than overwriting when everything reports as taken", () => {
     expect(
       resolveUniqueDownloadPath({ directory: "/d", fileName: "a.png", join, exists: () => true }),
-    ).toBe("/d/a.png");
+    ).toBeNull();
   });
 });

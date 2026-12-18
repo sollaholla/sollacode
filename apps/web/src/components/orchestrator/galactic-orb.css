@@ -56,10 +56,9 @@
   user-select: none;
 }
 
-/* A transform alone, so the corona turns on the compositor and never repaints. */
+/* Stepped discrete rotation keeps GPU compositor wakeups low while still feeling organic. */
 .galactic-orb[data-orb-animated] .galactic-orb__corona {
-  animation: galactic-orb-corona 48s linear infinite;
-  will-change: transform;
+  animation: galactic-orb-corona 48s steps(96, end) infinite;
 }
 
 .galactic-orb__glyph {

@@ -103,6 +103,7 @@ export function FileFindReplaceBar({
                   type="button"
                   variant="ghost"
                   size="icon-xs"
+                  className="max-md:size-11 pointer-coarse:size-11"
                   aria-label={replaceOpen ? "Hide replace" : "Show replace"}
                   aria-expanded={replaceOpen}
                   onClick={onToggleReplaceOpen}
@@ -137,7 +138,7 @@ export function FileFindReplaceBar({
           placeholder="Find in file…"
           aria-label="Find in file"
           spellCheck={false}
-          className="h-7 min-w-0 flex-1 rounded-md border border-border/80 bg-background px-2 text-xs text-foreground outline-none placeholder:text-muted-foreground/70 focus:border-ring"
+          className="h-11 min-w-0 flex-1 rounded-md border border-border/80 bg-background px-2 text-base text-foreground outline-none placeholder:text-muted-foreground/70 focus:border-ring sm:h-7 sm:text-xs"
         />
         <Tooltip>
           <TooltipTrigger
@@ -148,7 +149,7 @@ export function FileFindReplaceBar({
                 aria-label="Match case"
                 variant="ghost"
                 size="sm"
-                className="h-7 w-7 shrink-0 px-0"
+                className="size-11 shrink-0 px-0 md:size-7 pointer-coarse:size-11"
               >
                 <CaseSensitive className="size-3.5" />
               </Toggle>
@@ -168,6 +169,7 @@ export function FileFindReplaceBar({
           type="button"
           variant="ghost"
           size="icon-xs"
+          className="max-md:size-11 pointer-coarse:size-11"
           aria-label="Previous match"
           disabled={matchCount === 0}
           onClick={onPrevious}
@@ -178,6 +180,7 @@ export function FileFindReplaceBar({
           type="button"
           variant="ghost"
           size="icon-xs"
+          className="max-md:size-11 pointer-coarse:size-11"
           aria-label="Next match"
           disabled={matchCount === 0}
           onClick={onNext}
@@ -188,6 +191,7 @@ export function FileFindReplaceBar({
           type="button"
           variant="ghost"
           size="icon-xs"
+          className="max-md:size-11 pointer-coarse:size-11"
           aria-label="Close find bar"
           onClick={onClose}
         >
@@ -215,7 +219,7 @@ export function FileFindReplaceBar({
             placeholder="Replace with…"
             aria-label="Replace with"
             spellCheck={false}
-            className="h-7 min-w-0 flex-1 rounded-md border border-border/80 bg-background px-2 text-xs text-foreground outline-none placeholder:text-muted-foreground/70 focus:border-ring"
+            className="h-11 min-w-0 flex-1 rounded-md border border-border/80 bg-background px-2 text-base text-foreground outline-none placeholder:text-muted-foreground/70 focus:border-ring sm:h-7 sm:text-xs"
           />
           <Tooltip>
             <TooltipTrigger
@@ -224,6 +228,7 @@ export function FileFindReplaceBar({
                   type="button"
                   variant="ghost"
                   size="icon-xs"
+                  className="max-md:size-11 pointer-coarse:size-11"
                   aria-label="Replace match"
                   disabled={matchCount === 0}
                   onClick={onReplaceOne}
@@ -241,6 +246,7 @@ export function FileFindReplaceBar({
                   type="button"
                   variant="ghost"
                   size="icon-xs"
+                  className="max-md:size-11 pointer-coarse:size-11"
                   aria-label="Replace all matches"
                   disabled={matchCount === 0}
                   onClick={onReplaceAll}

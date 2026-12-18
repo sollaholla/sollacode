@@ -45,10 +45,14 @@ async function browserKit() {
   for (const name of ["playwright", "playwright-core"]) {
     try {
       return await import(name);
-    } catch {}
+    } catch {
+      // Fall through to workspace require resolution if ESM import fails.
+    }
     try {
       return createRequire(join(process.cwd(), "package.json"))(name);
-    } catch {}
+    } catch {
+      // Try next candidate package name.
+    }
   }
   console.error("Playwright is not installed. In your project, run `npm install -D playwright` followed by `npx playwright install chromium`.");
   process.exit(1);
@@ -138,7 +142,9 @@ try {
       if (!text) {
         try {
           text = [...sheet.cssRules].map((rule) => rule.cssText).join("\n");
-        } catch {}
+        } catch {
+          // Cross-origin stylesheets disallow cssRules access.
+        }
       }
       const media = sheet.media && sheet.media.mediaText;
       css.push(media && media !== "all" ? `@media ${media} {\n${text}\n}` : text);

@@ -1,14 +1,17 @@
 import * as React from "react";
 import * as Schema from "effect/Schema";
+import { useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
 
 export class ClipboardApiUnavailableError extends Schema.TaggedErrorClass<ClipboardApiUnavailableError>()(
   "ClipboardApiUnavailableError",
   {
     target: Schema.String,
+    operation: Schema.optional(Schema.Literals(["copy", "read"])),
   },
 ) {
   override get message(): string {
-    return `Clipboard API is unavailable while copying ${this.target}.`;
+    const verb = this.operation === "read" ? "reading" : "copying";
+    return `Clipboard API is unavailable while ${verb} ${this.target}.`;
   }
 }
 
@@ -24,12 +27,99 @@ export class ClipboardWriteError extends Schema.TaggedErrorClass<ClipboardWriteE
   }
 }
 
-export async function writeTextToClipboard(value: string, target = "text") {
+export class ClipboardReadError extends Schema.TaggedErrorClass<ClipboardReadError>()(
+  "ClipboardReadError",
+  {
+    target: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Failed to read ${this.target} from the clipboard.`;
+  }
+}
+
+export async function readTextFromClipboard(target = "text"): Promise<string> {
   if (
     typeof window === "undefined" ||
     typeof navigator === "undefined" ||
-    !navigator.clipboard?.writeText
+    !navigator.clipboard?.readText
   ) {
+    throw new ClipboardApiUnavailableError({
+      target,
+      operation: "read",
+    });
+  }
+
+  try {
+    return await navigator.clipboard.readText();
+  } catch (cause) {
+    throw new ClipboardReadError({
+      target,
+      cause,
+    });
+  }
+}
+
+function hasLegacyCopyCommand(): boolean {
+  return (
+    typeof document !== "undefined" &&
+    typeof document.createElement === "function" &&
+    Boolean(document.body) &&
+    typeof document.execCommand === "function"
+  );
+}
+
+function tryLegacyCopyText(value: string): boolean {
+  if (!hasLegacyCopyCommand()) {
+    return false;
+  }
+  const activeElement =
+    typeof HTMLElement !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+  const textarea = document.createElement("textarea");
+  textarea.value = value;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "-9999px";
+  textarea.style.opacity = "0";
+  document.body.append(textarea);
+  textarea.focus({ preventScroll: true });
+  textarea.select();
+  textarea.setSelectionRange(0, value.length);
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+    activeElement?.focus({ preventScroll: true });
+  }
+}
+
+function hasAsyncWriteClipboard(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof navigator !== "undefined" &&
+    typeof navigator.clipboard?.writeText === "function"
+  );
+}
+
+/**
+ * Whether `writeTextToClipboard` has either the async Clipboard API or the
+ * plain-HTTP `document.execCommand("copy")` fallback available.
+ */
+export function canWriteTextToClipboard(): boolean {
+  return hasAsyncWriteClipboard() || hasLegacyCopyCommand();
+}
+
+export async function writeTextToClipboard(value: string, target = "text") {
+  const hasAsyncClipboard = hasAsyncWriteClipboard();
+  const hasLegacyClipboard = hasLegacyCopyCommand();
+
+  if (!hasAsyncClipboard && !hasLegacyClipboard) {
     throw new ClipboardApiUnavailableError({
       target,
     });
@@ -37,15 +127,28 @@ export async function writeTextToClipboard(value: string, target = "text") {
 
   if (!value) return false;
 
-  try {
-    await navigator.clipboard.writeText(value);
-    return true;
-  } catch (cause) {
-    throw new ClipboardWriteError({
-      target,
-      cause,
-    });
+  if (hasAsyncClipboard) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch (cause) {
+      if (tryLegacyCopyText(value)) {
+        return true;
+      }
+      throw new ClipboardWriteError({
+        target,
+        cause,
+      });
+    }
   }
+
+  if (tryLegacyCopyText(value)) {
+    return true;
+  }
+
+  throw new ClipboardApiUnavailableError({
+    target,
+  });
 }
 
 export function useCopyToClipboard<TContext = void>({
@@ -66,10 +169,12 @@ export function useCopyToClipboard<TContext = void>({
   const targetRef = React.useRef(target);
   const timeoutRef = React.useRef(timeout);
 
-  onCopyRef.current = onCopy;
-  onErrorRef.current = onError;
-  targetRef.current = target;
-  timeoutRef.current = timeout;
+  useIsomorphicLayoutEffect(() => {
+    onCopyRef.current = onCopy;
+    onErrorRef.current = onError;
+    targetRef.current = target;
+    timeoutRef.current = timeout;
+  });
 
   const copyToClipboard = React.useCallback((value: string, ctx: TContext): void => {
     void writeTextToClipboard(value, targetRef.current).then(

@@ -56,12 +56,6 @@ export type OrchestratorLookupInput = typeof OrchestratorLookupInput.Type;
 
 export const ORCHESTRATOR_RUN_COMMAND_PATH = "/api/orchestrator/run-command";
 
-export const isOrchestratorThreadId = (threadId: string): boolean =>
-  threadId === ORCHESTRATOR_THREAD_ID;
-
-export const isOrchestratorProjectId = (projectId: string): boolean =>
-  projectId === ORCHESTRATOR_PROJECT_ID;
-
 /**
  * Built-in workspace backing "No project" quick chats. Like the orchestrator
  * project, `projection_threads.project_id` is NOT NULL, so quick chats live
@@ -70,6 +64,3 @@ export const isOrchestratorProjectId = (projectId: string): boolean =>
  */
 export const QUICK_CHAT_PROJECT_ID: ProjectId = ProjectId.make("solla-quick-chat");
 export const QUICK_CHAT_PROJECT_NAME = "No project";
-
-export const isQuickChatProjectId = (projectId: string): boolean =>
-  projectId === QUICK_CHAT_PROJECT_ID;

@@ -11,6 +11,7 @@ import {
   summarizeProjectOverviews,
   tokenTrackingNote,
   projectStorageBytes,
+  projectWindowTotalTokens,
   totalTokens,
   type AgentOverview,
   type ProjectOverview,
@@ -93,6 +94,11 @@ export function SettingsProjectsRouteScreen() {
           <SummaryTile
             label="Tokens · 30 days"
             value={hasStatistics ? formatTokenCount(summary.tokensLast30Days) : "—"}
+            detail={
+              hasStatistics && summary.tokensLast30DaysIncludesEstimate
+                ? "Incl. estimated"
+                : undefined
+            }
           />
           <SummaryTile
             label="Cost · 30 days"
@@ -151,6 +157,7 @@ export function SettingsProjectsRouteScreen() {
                   key={option.key}
                   accessibilityRole="button"
                   accessibilityState={{ selected }}
+                  hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
                   onPress={() => setSortKey(option.key)}
                   className={cn(
                     "rounded-full border px-3.5 py-1.5 active:opacity-70",
@@ -233,7 +240,11 @@ export function SettingsProjectsRouteScreen() {
   );
 }
 
-function SummaryTile(props: { readonly label: string; readonly value: string }) {
+function SummaryTile(props: {
+  readonly label: string;
+  readonly value: string;
+  readonly detail?: string | undefined;
+}) {
   return (
     <View className="min-w-[45%] flex-1 rounded-[18px] bg-card px-4 py-3">
       <Text className="text-2xs font-t3-bold tracking-[0.8px] text-foreground-muted uppercase">
@@ -245,6 +256,7 @@ function SummaryTile(props: { readonly label: string; readonly value: string }) 
       >
         {props.value}
       </Text>
+      {props.detail ? <Text className="text-xs text-foreground-muted">{props.detail}</Text> : null}
     </View>
   );
 }
@@ -293,7 +305,7 @@ function ProjectRow(props: {
           folder?.measuring && folder.bytes === null
             ? "measuring…"
             : formatByteSize(projectStorageBytes(props.entry)),
-          `${formatTokenCount(totalTokens(statistics.tokens.last30Days))} tokens`,
+          `${formatTokenCount(projectWindowTotalTokens(statistics, "last30Days"))} tokens`,
         ].join(" · ");
 
   return (

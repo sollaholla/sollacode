@@ -12,19 +12,26 @@ import {
   getProviderOptionDescriptors,
 } from "@t3tools/shared/model";
 import {
-  accountUsageWindowsForDriver,
-  asRecord,
-  isRetiredCodexFiveHourWindow,
   percentLeftForModel,
   type ProviderUsageWindow,
 } from "@t3tools/shared/providerUsageWindows";
 
+import {
+  assessProviderUsage,
+  isProviderUsable,
+  isWindowExhausted,
+  PROVIDER_USAGE_NEAR_LIMIT_PERCENT,
+  PROVIDER_USAGE_STALE_AFTER_MS,
+  windowModelScope,
+} from "../../../provider/providerUsagePolicy.ts";
 import type {
   ProviderUsageModelSummary,
   ProviderUsageStatus,
   ProviderUsageSummary,
   ProviderUsageWindowSummary,
 } from "./types.ts";
+
+export { isProviderUsable, PROVIDER_USAGE_NEAR_LIMIT_PERCENT, PROVIDER_USAGE_STALE_AFTER_MS };
 
 /**
  * Agent-facing reading of the same account usage the usage bar shows.
@@ -35,102 +42,16 @@ import type {
  * so "35%" here is the 35% on screen.
  */
 
-/** Same age the web bar uses before it labels a reading "Stale". */
-export const PROVIDER_USAGE_STALE_AFTER_MS = 20 * 60_000;
-/** The usage bar turns red here; agents get the same line. */
-export const PROVIDER_USAGE_NEAR_LIMIT_PERCENT = 75;
 /** Without a filter each instance lists this many models; `instanceId` lifts it. */
 export const PROVIDER_USAGE_MODEL_LIMIT = 25;
 const PROVIDER_USAGE_MODEL_LIMIT_FILTERED = 200;
 
-/** Drivers whose figure is one session's spend, not an account quota. */
-const SESSION_SCOPED_DRIVERS: ReadonlySet<string> = new Set(["muse", "opencode"]);
-
 const toIso = (ms: number | null): string | null =>
   ms === null || !Number.isFinite(ms) ? null : new Date(ms).toISOString();
-
-/**
- * Which models a window limits, when it is not the whole account's. Claude
- * meters Fable, Opus and Sonnet separately from its session and weekly limits;
- * Antigravity meters each model family on its own.
- */
-function windowModelScope(
-  driver: string,
-  window: ProviderUsageWindow,
-): { readonly label: string } | null {
-  if (driver === "claudeAgent") {
-    if (window.key === "fable") return { label: "Fable models" };
-    if (window.key === "seven_day_opus") return { label: "Opus models" };
-    if (window.key === "seven_day_sonnet") return { label: "Sonnet models" };
-    return null;
-  }
-  if (driver === "antigravity") return { label: `${window.label} models` };
-  return null;
-}
-
-/** Claude's limits that stop every model; the rest are per model or informational. */
-const CLAUDE_ACCOUNT_WINDOW_KEYS: ReadonlySet<string> = new Set([
-  "current_session",
-  "seven_day",
-  "one_day",
-  "daily",
-]);
-
-/** Claude bills past the plan limit when extra usage is on and not capped. */
-function claudeExtraUsageEnabled(raw: unknown): boolean {
-  const extra = asRecord(asRecord(asRecord(raw)?.rate_limits)?.extra_usage);
-  return (
-    extra?.is_enabled === true &&
-    extra.spend_limit_reached !== true &&
-    (extra.disabled_reason === null || extra.disabled_reason === undefined)
-  );
-}
-
-/** A window that is spent and has not reset yet. */
-function isWindowExhausted(window: ProviderUsageWindow, nowMs: number): boolean {
-  if (window.usedPercent === null || window.usedPercent < 100) return false;
-  return window.resetAt === null || window.resetAt > nowMs;
-}
-
-/**
- * Money the account can keep running on after its plan quota is spent: Codex
- * credits, Grok prepaid credit or pay-as-you-go headroom, Kimi extra usage.
- */
-function hasFallbackBalance(windows: ReadonlyArray<ProviderUsageWindow>, nowMs: number): boolean {
-  return windows.some((window) => {
-    if (window.key === "on-demand") return !isWindowExhausted(window, nowMs);
-    if (window.key !== "credits" && window.key !== "extra-usage") return false;
-    const detail = window.detail?.trim() ?? "";
-    if (detail === "Unlimited") return true;
-    const amount = Number(detail.replace(/[^0-9.]/g, ""));
-    return Number.isFinite(amount) && amount > 0;
-  });
-}
-
-/** Codex says outright when a limit has been reached, before any window reads 100%. */
-function codexReportsLimitReached(raw: unknown): boolean {
-  const envelope = asRecord(raw);
-  const snapshot = asRecord(envelope?.rateLimits) ?? envelope;
-  if (!snapshot) return false;
-  const reached = snapshot.rateLimitReachedType;
-  return (
-    (typeof reached === "string" && reached.length > 0) || snapshot.spendControlReached === true
-  );
-}
 
 function providerAccountLabel(provider: ServerProvider): string | null {
   if (provider.auth.status !== "authenticated") return null;
   return provider.auth.email?.trim() || provider.auth.label?.trim() || null;
-}
-
-/** Whether a turn could start on this instance right now, setting quota aside. */
-export function isProviderUsable(provider: ServerProvider): boolean {
-  return (
-    provider.enabled &&
-    provider.installed &&
-    provider.availability !== "unavailable" &&
-    provider.auth.status !== "unauthenticated"
-  );
 }
 
 function effortSummary(model: ServerProviderModel): {
@@ -155,54 +76,24 @@ export function summarizeProviderUsage(
   input: { readonly nowMs: number; readonly listAllModels: boolean },
 ): ProviderUsageSummary {
   const { nowMs } = input;
-  const driver = String(provider.driver);
-  const sessionScoped = SESSION_SCOPED_DRIVERS.has(driver);
-  const reportedAt =
-    provider.accountUsage !== undefined && provider.accountUsageReportedAt !== undefined
-      ? provider.accountUsageReportedAt
-      : null;
-  const windows =
-    reportedAt === null || sessionScoped
-      ? []
-      : accountUsageWindowsForDriver(driver, provider.accountUsage, reportedAt).filter(
-          (window) => driver !== "codex" || !isRetiredCodexFiveHourWindow(window),
-        );
+  const {
+    driver,
+    sessionScoped,
+    reportedAt,
+    windows,
+    live,
+    scoped,
+    accountWindows,
+    exhaustedAccountWindows,
+    fallbackBalance,
+    scopedOnly,
+    everyScopeExhausted,
+    claudeExtraUsage,
+    exhausted,
+  } = assessProviderUsage(provider, nowMs);
   const reportedAtMs = reportedAt === null ? Number.NaN : Date.parse(reportedAt);
   const stale =
     Number.isFinite(reportedAtMs) && nowMs - reportedAtMs > PROVIDER_USAGE_STALE_AFTER_MS;
-
-  // A window whose reset has passed says nothing about now (same rule as the
-  // pause card's percentLeftForModel), so it neither blocks nor counts.
-  const live = windows.filter((window) => window.resetAt === null || window.resetAt > nowMs);
-  const scoped = live.map((window) => ({ window, scope: windowModelScope(driver, window) }));
-  // The limits that stop every turn on the account. For Claude that is the
-  // session and weekly limits the usage chip reads, not OAuth-app or unknown
-  // rows; elsewhere every row without a model scope.
-  const accountWindows = scoped
-    .filter(
-      ({ scope, window }) =>
-        scope === null && (driver !== "claudeAgent" || CLAUDE_ACCOUNT_WINDOW_KEYS.has(window.key)),
-    )
-    .map(({ window }) => window);
-  const exhaustedAccountWindows = accountWindows.filter((window) =>
-    isWindowExhausted(window, nowMs),
-  );
-  const fallbackBalance = hasFallbackBalance(live, nowMs);
-  // An instance whose every limit is per model (Antigravity) is out only when
-  // every family is.
-  const scopedOnly = accountWindows.length === 0 && scoped.some(({ scope }) => scope !== null);
-  const everyScopeExhausted =
-    scopedOnly &&
-    scoped.every(({ window, scope }) => scope === null || isWindowExhausted(window, nowMs));
-  const deepCodeOutOfCredit =
-    driver === "deepcode" &&
-    windows.some((window) => window.key === "billing" && window.detail === "Insufficient credit");
-  const exhausted =
-    deepCodeOutOfCredit ||
-    everyScopeExhausted ||
-    (!fallbackBalance &&
-      (exhaustedAccountWindows.length > 0 ||
-        (driver === "codex" && codexReportsLimitReached(provider.accountUsage))));
 
   const highest = (rows: ReadonlyArray<ProviderUsageWindow>) =>
     rows.reduce<number | null>(
@@ -276,10 +167,6 @@ export function summarizeProviderUsage(
       };
     });
 
-  const claudeExtraUsage =
-    driver === "claudeAgent" &&
-    status === "exhausted" &&
-    claudeExtraUsageEnabled(provider.accountUsage);
   const message =
     status === "session_scoped"
       ? "Reports one session's spend, not an account quota; check the model provider for credit."

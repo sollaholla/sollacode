@@ -219,4 +219,39 @@ it.layer(NodeSqliteClient.layerMemory())("BackgroundTaskProjection", (it) => {
       ]);
     }),
   );
+
+  it.effect("fetches open tasks across many active threads in a single query", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedThread("thread-alpha", at(5));
+      yield* seedThread("thread-beta", at(4));
+      yield* task({
+        threadId: "thread-alpha",
+        taskId: "t1",
+        kind: "task.started",
+        createdAt: at(15),
+      });
+      yield* task({
+        threadId: "thread-beta",
+        taskId: "t2",
+        kind: "task.started",
+        createdAt: at(12),
+      });
+
+      let queryCount = 0;
+      const countingSql = new Proxy(sql, {
+        apply(target, thisArg, argArray) {
+          queryCount += 1;
+          return Reflect.apply(target, thisArg, argArray);
+        },
+      });
+
+      const rows = yield* listOpenBackgroundTasksBefore(countingSql, { before: at(1) });
+      assert.equal(queryCount, 1);
+      assert.includeDeepMembers(rows, [
+        { threadId: "thread-alpha", taskId: "t1" },
+        { threadId: "thread-beta", taskId: "t2" },
+      ]);
+    }),
+  );
 });

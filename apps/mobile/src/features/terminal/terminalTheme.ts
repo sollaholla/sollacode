@@ -14,7 +14,7 @@ const PIERRE_LIGHT_THEME: TerminalTheme = {
   // Pierre terminal palette with the app's shared screen background.
   background: "#f2f2f7",
   foreground: "#6C6C71",
-  mutedForeground: "#8E8E95",
+  mutedForeground: "#5f5f66",
   border: "#eeeeef",
   cursorForeground: "#009fff",
   cursorBackground: "#f2f2f7",

@@ -47,7 +47,7 @@ export const CHAT_REFERENCE_CHIP_CLASS_NAME = cn(
   REFERENCE_CHIP_WIDTH_CLASS_NAME,
   // `chat-markdown-file-link` opts out of the markdown link colour and
   // dotted hover underline, so the chip reads like a file chip.
-  "chat-markdown-file-link cursor-pointer transition-colors hover:border-border hover:bg-accent/70",
+  "chat-markdown-file-link relative cursor-pointer transition-colors hover:border-border hover:bg-accent/70 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11",
 );
 
 export interface ResolvedReference {

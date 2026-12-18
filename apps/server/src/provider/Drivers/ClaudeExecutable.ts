@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
@@ -25,11 +25,11 @@ const NPM_PACKAGE_ENTRY_CANDIDATES = [
   ["node_modules", "@anthropic-ai", "claude-code", "cli.js"],
 ] as const;
 
-export type ExecutableFileCheck = (filePath: string) => boolean;
+export type ExecutableFileCheck = (filePath: string) => boolean | Promise<boolean>;
 
-function isExistingFile(filePath: string): boolean {
+async function isExistingFile(filePath: string): Promise<boolean> {
   try {
-    return NodeFS.statSync(filePath).isFile();
+    return (await NodeFSP.stat(filePath)).isFile();
   } catch {
     return false;
   }
@@ -76,7 +76,7 @@ export const resolveClaudeSdkExecutablePath = Effect.fn("resolveClaudeSdkExecuta
     const shimDirectory = NodePath.win32.dirname(resolved);
     for (const entrySegments of NPM_PACKAGE_ENTRY_CANDIDATES) {
       const candidate = NodePath.win32.join(shimDirectory, ...entrySegments);
-      if (isFile(candidate)) {
+      if (yield* Effect.promise(() => Promise.resolve(isFile(candidate)))) {
         return candidate;
       }
     }
@@ -102,7 +102,7 @@ export const isMissingClaudeSdkExecutable = Effect.fn("isMissingClaudeSdkExecuta
   const isFile = yield* ClaudeExecutableFileCheck;
   if (platform !== "win32") {
     if (binaryPath.includes("/") && binaryPath.startsWith("/")) {
-      return !isFile(binaryPath);
+      return !(yield* Effect.promise(() => Promise.resolve(isFile(binaryPath))));
     }
     return false;
   }
@@ -114,5 +114,5 @@ export const isMissingClaudeSdkExecutable = Effect.fn("isMissingClaudeSdkExecuta
   if (!NodePath.win32.isAbsolute(binaryPath)) {
     return true;
   }
-  return !isFile(binaryPath);
+  return !(yield* Effect.promise(() => Promise.resolve(isFile(binaryPath))));
 });

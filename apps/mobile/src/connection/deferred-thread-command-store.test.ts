@@ -6,7 +6,9 @@ import {
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 
 import { MobileDatabase } from "../persistence/mobile-database";
@@ -141,5 +143,68 @@ describe("mobile deferred thread command store", () => {
         "archive",
       ]);
     }),
+  );
+
+  it.effect(
+    "serializes clear() through the store lock so concurrent enqueue() cannot resurrect cleared commands",
+    () =>
+      Effect.gen(function* () {
+        const values = new Map<string, string>();
+        const key = (environmentId: string, kind: string, cacheKey: string) =>
+          `${environmentId}:${kind}:${cacheKey}`;
+        const loadStarted = yield* Deferred.make<void>();
+        const releaseLoad = yield* Deferred.make<void>();
+        let blockFirstLoad = true;
+
+        const database = MobileDatabase.of({
+          loadCache: (environmentId, kind, cacheKey) =>
+            Effect.gen(function* () {
+              if (blockFirstLoad) {
+                blockFirstLoad = false;
+                yield* Deferred.succeed(loadStarted, undefined);
+                yield* Deferred.await(releaseLoad);
+              }
+              return Option.fromUndefinedOr(values.get(key(environmentId, kind, cacheKey)));
+            }),
+          saveCache: (environmentId, kind, cacheKey, _schemaVersion, payload) =>
+            Effect.sync(() => {
+              values.set(key(environmentId, kind, cacheKey), payload);
+            }),
+          removeCache: (environmentId, kind, cacheKey) =>
+            Effect.sync(() => {
+              values.delete(key(environmentId, kind, cacheKey));
+            }),
+          clearCacheKind: () => Effect.void,
+          clearEnvironmentCache: () => Effect.void,
+          clearAllCaches: Effect.void,
+          inspectCaches: Effect.succeed([]),
+          loadPreferencesJson: Effect.succeed(Option.none()),
+          savePreferencesJson: () => Effect.void,
+        });
+
+        const store = yield* make().pipe(Effect.provideService(MobileDatabase, database));
+        const enqueueFiber = yield* Effect.forkChild(
+          store.enqueue(ENVIRONMENT_ID, {
+            command: {
+              type: "thread.archive",
+              commandId: CommandId.make("archive-racing-clear"),
+              threadId: ThreadId.make("thread-1"),
+            },
+            enqueuedAt: "2026-06-06T00:03:00.000Z",
+          }),
+        );
+        yield* Deferred.await(loadStarted);
+
+        // Issue clear() while enqueue() holds the semaphore lock mid-load.
+        const clearFiber = yield* Effect.forkChild(store.clear(ENVIRONMENT_ID));
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(releaseLoad, undefined);
+
+        yield* Fiber.join(enqueueFiber);
+        yield* Fiber.join(clearFiber);
+
+        // clear() must run strictly after enqueue()'s save so the command is not resurrected.
+        expect(yield* store.list(ENVIRONMENT_ID)).toEqual([]);
+      }),
   );
 });

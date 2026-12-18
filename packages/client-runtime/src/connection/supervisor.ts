@@ -259,12 +259,35 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     yield* signals.offer(next);
   });
 
+  const applyNetworkStatus = Effect.fn("EnvironmentSupervisor.applyNetworkStatus")(function* (
+    network: NetworkStatus,
+  ) {
+    const result = yield* Ref.modify(intent, (current) => {
+      const changed = current.network !== network;
+      const nextIntent = changed ? { ...current, network } : current;
+      return [{ changed, previous: current.network, next: network }, nextIntent] as const;
+    });
+    if (result.changed) {
+      yield* signal({ _tag: "IntentChanged" });
+    }
+    return result;
+  });
+
+  const syncNetworkStatus = connectivity.status.pipe(Effect.flatMap(applyNetworkStatus));
+
+  const activeAttemptRef = yield* Ref.make(0);
+  const forceDialOfflineRef = yield* Ref.make(false);
+
   const reportProgress = Effect.fn("EnvironmentSupervisor.reportProgress")(function* (
+    attemptToken: number,
     attempt: number,
     generation: number,
     lastFailure: ConnectionAttemptError | null,
     progress: ConnectionDriver.ConnectionDriverProgress,
   ) {
+    if ((yield* Ref.get(activeAttemptRef)) !== attemptToken) {
+      return;
+    }
     if ("prepared" in progress) {
       yield* SubscriptionRef.set(prepared, Option.some(progress.prepared));
     }
@@ -274,23 +297,25 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   });
 
   const establishConnection = Effect.fnUntraced(function* (
+    attemptToken: number,
     attempt: number,
     generation: number,
     lastFailure: ConnectionAttemptError | null,
   ) {
     return yield* driver.connect(entry, (progress) =>
-      reportProgress(attempt, generation, lastFailure, progress),
+      reportProgress(attemptToken, attempt, generation, lastFailure, progress),
     );
   });
 
   const establishTracedConnection = Effect.fnUntraced(function* (
+    attemptToken: number,
     attempt: number,
     generation: number,
     lastFailure: ConnectionAttemptError | null,
     pendingRetry: Option.Option<PendingRetryTrace>,
   ) {
     if (Option.isNone(relayTracer)) {
-      return yield* establishConnection(attempt, generation, lastFailure).pipe(
+      return yield* establishConnection(attemptToken, attempt, generation, lastFailure).pipe(
         Effect.map((lease) => ({
           attemptSpan: Option.none<Tracer.Span>(),
           lease,
@@ -328,7 +353,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         },
       },
       (span) =>
-        establishConnection(attempt, generation, lastFailure).pipe(
+        establishConnection(attemptToken, attempt, generation, lastFailure).pipe(
           Effect.map((lease) => ({
             attemptSpan: Option.some(span),
             lease,
@@ -374,6 +399,11 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         case "IntentChanged": {
           const latestIntent = yield* Ref.get(intent);
           if (!latestIntent.desired || latestIntent.network === "offline") return;
+          yield* SubscriptionRef.update(state, (current) =>
+            current.phase === "connected" && current.network !== latestIntent.network
+              ? { ...current, network: latestIntent.network }
+              : current,
+          );
           break;
         }
         case "CredentialsChanged":
@@ -428,11 +458,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     generation: number,
     lastFailure: ConnectionAttemptError | null,
     pendingRetry: Option.Option<PendingRetryTrace>,
+    allowOfflineDial: boolean,
   ) {
+    const attemptToken = yield* Ref.updateAndGet(activeAttemptRef, (current) => current + 1);
     yield* SubscriptionRef.set(prepared, Option.none());
     const establishment = yield* Effect.raceAllFirst([
       exitUnlessInterrupted(
-        establishTracedConnection(attempt, generation, lastFailure, pendingRetry),
+        establishTracedConnection(attemptToken, attempt, generation, lastFailure, pendingRetry),
       ).pipe(
         Effect.map(
           (exit): EstablishmentEvent => ({
@@ -448,6 +480,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     ]);
 
     if (establishment._tag === "Interrupted") {
+      yield* Ref.update(activeAttemptRef, (current) =>
+        current === attemptToken ? current + 1 : current,
+      );
       return {
         _tag: "Interrupted",
         established: false,
@@ -455,6 +490,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       } satisfies AttemptOutcome;
     }
     if (establishment._tag === "TimedOut") {
+      yield* Ref.update(activeAttemptRef, (current) =>
+        current === attemptToken ? current + 1 : current,
+      );
       return {
         _tag: "Failure",
         established: false,
@@ -469,6 +507,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       } satisfies AttemptOutcome;
     }
     if (Exit.isFailure(establishment.exit)) {
+      yield* Ref.update(activeAttemptRef, (current) =>
+        current === attemptToken ? current + 1 : current,
+      );
       const isUnexpectedDefect =
         !Cause.hasInterruptsOnly(establishment.exit.cause) &&
         !establishment.exit.cause.reasons.some(Cause.isFailReason);
@@ -488,15 +529,27 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     }
 
     const active = establishment.exit.value;
-    const currentIntent = yield* Ref.get(intent);
-    if (!currentIntent.desired || currentIntent.network === "offline") {
+    let currentIntent = yield* Ref.get(intent);
+    if (!currentIntent.desired || (currentIntent.network === "offline" && !allowOfflineDial)) {
       return {
         _tag: "Interrupted",
         established: false,
         stable: false,
       } satisfies AttemptOutcome;
     }
+    // A live established session proves reachability even when a platform
+    // browser hint such as `navigator.onLine` is stale false on iOS PWAs.
+    if (currentIntent.network === "offline") {
+      currentIntent = yield* Ref.updateAndGet(intent, (current) => ({
+        ...current,
+        network: "online" as const,
+      }));
+    }
 
+    // Fence off any stray late progress callbacks from this establishment phase.
+    yield* Ref.update(activeAttemptRef, (current) =>
+      current === attemptToken ? current + 1 : current,
+    );
     const connectedAt = yield* Clock.currentTimeMillis;
     yield* SubscriptionRef.set(prepared, Option.some(active.lease.prepared));
     yield* SubscriptionRef.set(session, Option.some(active.lease.session));
@@ -562,6 +615,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     for (;;) {
       const currentIntent = yield* Ref.get(intent);
       if (!currentIntent.desired) {
+        yield* Ref.set(forceDialOfflineRef, false);
         failureCount = 0;
         latestFailure = null;
         pendingRetry = Option.none();
@@ -570,9 +624,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         yield* waitForSignal;
         continue;
       }
-      if (currentIntent.network === "offline") {
+      const allowOfflineDial = yield* Ref.getAndSet(forceDialOfflineRef, false);
+      if (currentIntent.network === "offline" && !allowOfflineDial) {
+        failureCount = 0;
+        latestFailure = null;
+        pendingRetry = Option.none();
         yield* clearLease;
-        yield* setState(offlineState(currentIntent, generation, failureCount + 1, latestFailure));
+        yield* setState(offlineState(currentIntent, generation, 0, null));
         yield* waitForSignal;
         continue;
       }
@@ -580,7 +638,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       const attempt = failureCount + 1;
       const nextGeneration = generation + 1;
       const outcome: AttemptOutcome = yield* Effect.scoped(
-        runAttempt(attempt, nextGeneration, latestFailure, pendingRetry),
+        runAttempt(attempt, nextGeneration, latestFailure, pendingRetry, allowOfflineDial),
       );
       if (outcome.established) {
         generation = nextGeneration;
@@ -622,6 +680,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         reason: error.reason,
       }));
       const failedIntent = yield* Ref.get(intent);
+      if (!failedIntent.desired || failedIntent.network === "offline") {
+        continue;
+      }
       yield* setState({
         desired: failedIntent.desired,
         network: failedIntent.network,
@@ -636,30 +697,32 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     }
   });
 
-  yield* connectivity.changes.pipe(
-    Stream.runForEach((network) =>
-      Ref.modify(intent, (current) =>
-        current.network === network ? [false, current] : ([true, { ...current, network }] as const),
-      ).pipe(
-        Effect.flatMap((changed) => (changed ? signal({ _tag: "IntentChanged" }) : Effect.void)),
-      ),
-    ),
-    Effect.forkScoped,
-  );
+  yield* connectivity.changes.pipe(Stream.runForEach(applyNetworkStatus), Effect.forkScoped);
+  yield* syncNetworkStatus;
   yield* wakeups.changes.pipe(
     Stream.runForEach((reason) =>
-      signal({
-        _tag: reason === "credentials-changed" ? "CredentialsChanged" : "ApplicationActive",
-      }),
+      reason === "credentials-changed"
+        ? signal({ _tag: "CredentialsChanged" })
+        : syncNetworkStatus.pipe(
+            Effect.flatMap(({ changed, previous, next }) =>
+              (changed && (previous === "offline" || next === "offline")) || next === "offline"
+                ? Effect.void
+                : signal({ _tag: "ApplicationActive" }),
+            ),
+          ),
     ),
     Effect.forkScoped,
   );
   yield* run().pipe(Effect.forkScoped);
 
-  const connect = Ref.update(intent, (current) => ({
-    ...current,
-    desired: true,
-  })).pipe(
+  const connect = connectivity.status.pipe(
+    Effect.flatMap((network) =>
+      Ref.update(intent, (current) => ({
+        ...current,
+        desired: true,
+        network,
+      })),
+    ),
     Effect.andThen(signal({ _tag: "IntentChanged" })),
     Effect.withSpan("EnvironmentSupervisor.connect"),
   );
@@ -672,7 +735,17 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     Effect.withSpan("EnvironmentSupervisor.disconnect"),
   );
 
-  const retryNow = signal({ _tag: "RetryRequested" }).pipe(
+  const retryNow = syncNetworkStatus.pipe(
+    Effect.flatMap(({ changed, previous, next }) =>
+      changed && previous === "offline"
+        ? Effect.void
+        : Effect.gen(function* () {
+            if (next === "offline") {
+              yield* Ref.set(forceDialOfflineRef, true);
+            }
+            yield* signal({ _tag: "RetryRequested" });
+          }),
+    ),
     Effect.withSpan("EnvironmentSupervisor.retryNow"),
   );
 

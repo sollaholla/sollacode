@@ -17,6 +17,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
+import { handleRovingTabListKeyDown } from "~/components/ui/rovingTablist";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 import {
@@ -199,13 +200,22 @@ export function PreviewDiagnosticsDrawer({
             <button
               type="button"
               role="tab"
+              tabIndex={activeTab === "console" ? 0 : -1}
               aria-selected={activeTab === "console"}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
+                "relative inline-flex min-h-6 items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 activeTab === "console"
                   ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70"
                   : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
               )}
+              onKeyDown={(event) =>
+                handleRovingTabListKeyDown({
+                  event,
+                  tabs: ["console", "network"] as const,
+                  currentTab: activeTab,
+                  onSelect: setActiveTab,
+                })
+              }
               onClick={() => setActiveTab("console")}
             >
               <TerminalIcon className="size-3" aria-hidden />
@@ -222,13 +232,22 @@ export function PreviewDiagnosticsDrawer({
             <button
               type="button"
               role="tab"
+              tabIndex={activeTab === "network" ? 0 : -1}
               aria-selected={activeTab === "network"}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
+                "relative inline-flex min-h-6 items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 activeTab === "network"
                   ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70"
                   : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
               )}
+              onKeyDown={(event) =>
+                handleRovingTabListKeyDown({
+                  event,
+                  tabs: ["console", "network"] as const,
+                  currentTab: activeTab,
+                  onSelect: setActiveTab,
+                })
+              }
               onClick={() => setActiveTab("network")}
             >
               <GlobeIcon className="size-3" aria-hidden />
@@ -251,8 +270,9 @@ export function PreviewDiagnosticsDrawer({
                   <button
                     key={option}
                     type="button"
+                    aria-pressed={consoleFilter === option}
                     className={cn(
-                      "rounded px-1.5 py-0.5 capitalize transition-colors",
+                      "inline-flex min-h-6 min-w-6 items-center justify-center rounded px-2 py-0.5 capitalize transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       consoleFilter === option
                         ? "bg-accent font-medium text-foreground"
                         : "text-muted-foreground hover:text-foreground",
@@ -269,8 +289,9 @@ export function PreviewDiagnosticsDrawer({
                   <button
                     key={option}
                     type="button"
+                    aria-pressed={networkFilter === option}
                     className={cn(
-                      "rounded px-1.5 py-0.5 capitalize transition-colors",
+                      "inline-flex min-h-6 min-w-6 items-center justify-center rounded px-2 py-0.5 capitalize transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       networkFilter === option
                         ? "bg-accent font-medium text-foreground"
                         : "text-muted-foreground hover:text-foreground",
@@ -295,7 +316,7 @@ export function PreviewDiagnosticsDrawer({
                 placeholder="Filter…"
                 aria-label={`Filter ${activeTab} entries`}
                 spellCheck={false}
-                className="h-6 w-full rounded-md border border-border/70 bg-background pl-6 pr-2 text-[11px] text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                className="h-11 w-full rounded-md border border-border/70 bg-background pl-6 pr-2 text-base text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:h-6 sm:text-[11px]"
               />
             </label>
 
@@ -377,14 +398,17 @@ export function PreviewDiagnosticsDrawer({
                       className={cn(
                         "group flex items-start gap-2 px-2.5 py-1",
                         isError && "bg-destructive/6 text-destructive",
-                        isWarn && "bg-amber-500/8 text-amber-700 dark:text-amber-300",
+                        isWarn && "bg-amber-500/8 text-amber-800 dark:text-amber-300",
                       )}
                     >
                       <span className="mt-0.5 shrink-0">
                         {isError ? (
                           <AlertCircleIcon className="size-3 text-destructive" aria-hidden />
                         ) : isWarn ? (
-                          <AlertTriangleIcon className="size-3 text-amber-500" aria-hidden />
+                          <AlertTriangleIcon
+                            className="size-3 text-amber-700 dark:text-amber-400"
+                            aria-hidden
+                          />
                         ) : (
                           <span className="inline-block size-3 text-center text-[10px] text-muted-foreground">
                             ›
@@ -410,7 +434,7 @@ export function PreviewDiagnosticsDrawer({
                               size="icon-xs"
                               variant="ghost"
                               aria-label="Send console entry to agent"
-                              className="size-5 shrink-0 opacity-70 transition-opacity hover:opacity-100"
+                              className="size-6 shrink-0 opacity-70 transition-opacity hover:opacity-100"
                               onClick={() =>
                                 onSendToAgent(formatConsoleEntryForAgent(entry, pageUrl))
                               }
@@ -464,7 +488,7 @@ export function PreviewDiagnosticsDrawer({
                   >
                     {formatShortUrl(entry.url)}
                     {entry.errorText ? (
-                      <span className="ml-1.5 text-[10px] text-destructive/80">
+                      <span className="ml-1.5 text-[10px] text-destructive-foreground">
                         ({entry.errorText})
                       </span>
                     ) : null}
@@ -480,7 +504,7 @@ export function PreviewDiagnosticsDrawer({
                           size="icon-xs"
                           variant="ghost"
                           aria-label="Send network request to agent"
-                          className="size-5 shrink-0 opacity-70 transition-opacity hover:opacity-100"
+                          className="size-6 shrink-0 opacity-70 transition-opacity hover:opacity-100"
                           onClick={() => onSendToAgent(formatNetworkEntryForAgent(entry, pageUrl))}
                         />
                       }

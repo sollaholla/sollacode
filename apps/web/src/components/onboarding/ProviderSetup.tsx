@@ -16,7 +16,7 @@ import {
   LogInIcon,
   RefreshCwIcon,
 } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { usePrimarySettings, useUpdatePrimarySettings } from "../../hooks/useSettings";
@@ -25,7 +25,8 @@ import { usePrimaryEnvironment } from "../../state/environments";
 import { primaryServerProvidersAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ProviderSettingsAuthDialog } from "../settings/ProviderSettingsSignIn";
-import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
+import { RedactedInlineText, RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -41,6 +42,7 @@ import {
   type ProviderSetupNeed,
   type ProviderSetupOption,
 } from "./providerSetup.logic";
+import { useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
 
 /**
  * First-run provider setup: choose which providers to turn on, then install
@@ -62,9 +64,10 @@ export function ProviderSetup({ onDone }: { readonly onDone: () => void }) {
     useState<ReadonlySet<ProviderDriverKind> | null>(null);
   const selection = explicitSelection ?? defaultProviderSetupSelection(options);
   const [chosen, setChosen] = useState<ReadonlyArray<ProviderDriverKind>>([]);
+  const [savingSelection, setSavingSelection] = useState(false);
 
   const finish = useCallback(() => {
-    updateSettings({ providerSetupVersion: PROVIDER_SETUP_VERSION });
+    void updateSettings({ providerSetupVersion: PROVIDER_SETUP_VERSION });
     onDone();
   }, [onDone, updateSettings]);
 
@@ -75,9 +78,18 @@ export function ProviderSetup({ onDone }: { readonly onDone: () => void }) {
     setExplicitSelection(next);
   };
 
-  const continueToSignIn = () => {
+  const continueToSignIn = async () => {
+    if (savingSelection) return;
     const patch = buildProviderSetupEnablementPatch({ settings, options, selection });
-    if (patch) updateSettings(patch);
+    if (patch) {
+      setSavingSelection(true);
+      try {
+        const saved = await updateSettings(patch);
+        if (!saved) return;
+      } finally {
+        setSavingSelection(false);
+      }
+    }
     setChosen(options.filter((option) => selection.has(option.driver)).map((o) => o.driver));
     setStep("sign-in");
   };
@@ -119,8 +131,12 @@ export function ProviderSetup({ onDone }: { readonly onDone: () => void }) {
               {selection.size === 0 ? (
                 <span className="text-xs text-muted-foreground">Choose at least one</span>
               ) : null}
-              <Button disabled={selection.size === 0} onClick={continueToSignIn}>
-                Continue <ArrowRightIcon aria-hidden className="size-4" />
+              <Button
+                disabled={selection.size === 0 || savingSelection}
+                onClick={() => void continueToSignIn()}
+              >
+                {savingSelection ? "Saving…" : "Continue"}{" "}
+                <ArrowRightIcon aria-hidden className="size-4" />
               </Button>
             </div>
           </div>
@@ -157,31 +173,34 @@ function ProviderChoiceRow({
   readonly onCheckedChange: (checked: boolean) => void;
 }) {
   const detectedAccount = providerSetupDetectedAccount(option);
+  const checkboxId = useId();
   return (
     <li>
-      <label className="flex cursor-pointer items-center gap-3 px-4 py-3.5 transition-colors hover:bg-muted/30 sm:px-5">
-        <ProviderIcon option={option} />
-        <span className="min-w-0 flex-1">
-          <span className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-medium text-foreground">{option.definition.label}</span>
+      <div className="flex items-center gap-3 px-4 py-3.5 transition-colors hover:bg-muted/30 sm:px-5">
+        <span className="shrink-0" aria-hidden>
+          <ProviderIcon option={option} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              htmlFor={checkboxId}
+              className="cursor-pointer text-sm font-medium text-foreground"
+            >
+              {option.definition.label}
+            </label>
             {option.definition.badgeLabel ? (
               <Badge variant="warning" size="sm">
                 {option.definition.badgeLabel}
               </Badge>
             ) : null}
-          </span>
-          <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground">
+          </div>
+          <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground">
             {detectedAccount ? (
               <>
                 <span>Signed in as</span>
-                <span
-                  className="inline-flex min-w-0"
-                  onClick={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                  }}
-                >
+                <span className="inline-flex min-w-0">
                   <RedactedSensitiveText
+                    inline
                     value={detectedAccount}
                     ariaLabel={`Toggle ${option.definition.label} account visibility`}
                     revealTooltip="Click to reveal account"
@@ -193,14 +212,14 @@ function ProviderChoiceRow({
             ) : (
               <span className="truncate">{describeProviderSetupDetection(option)}</span>
             )}
-          </span>
-        </span>
+          </div>
+        </div>
         <Checkbox
+          id={checkboxId}
           checked={checked}
           onCheckedChange={(next) => onCheckedChange(next === true)}
-          aria-label={`Use ${option.definition.label}`}
         />
-      </label>
+      </div>
     </li>
   );
 }
@@ -225,7 +244,10 @@ function ProviderSignInStep({
     reportFailure: false,
   });
   const [busy, setBusy] = useState<ReadonlySet<ProviderInstanceId>>(new Set());
-  const [signingIn, setSigningIn] = useState<ProviderSetupOption | null>(null);
+  const [signingInInstanceId, setSigningInInstanceId] = useState<ProviderInstanceId | null>(null);
+  const signingIn = signingInInstanceId
+    ? (options.find((option) => option.instanceId === signingInInstanceId) ?? null)
+    : null;
   const needs = options.map((option) => ({ option, need: deriveProviderSetupNeed(option) }));
   const pendingCount = needs.filter(({ need }) => need.kind !== "ready").length;
 
@@ -278,9 +300,11 @@ function ProviderSignInStep({
   // Terminal and browser sign-ins finish outside this window; check again
   // when the person comes back instead of polling.
   const unresolvedIdsRef = useRef<ReadonlyArray<ProviderInstanceId>>([]);
-  unresolvedIdsRef.current = needs
-    .filter(({ need }) => need.kind.startsWith("sign-in") || need.kind === "attention")
-    .map(({ option }) => option.instanceId);
+  useIsomorphicLayoutEffect(() => {
+    unresolvedIdsRef.current = needs
+      .filter(({ need }) => need.kind.startsWith("sign-in") || need.kind === "attention")
+      .map(({ option }) => option.instanceId);
+  });
   useEffect(() => {
     const onFocus = () => {
       for (const instanceId of unresolvedIdsRef.current) void refresh(instanceId);
@@ -295,8 +319,8 @@ function ProviderSignInStep({
         Sign in to your providers
       </h1>
       <p className="mt-4 max-w-lg text-sm leading-relaxed text-muted-foreground">
-        Each provider uses its own account on {environmentLabel}. No separate Solla Code account is
-        needed.
+        Each provider uses its own account on {notificationDisplayText(environmentLabel)}. No
+        separate Solla Code account is needed.
       </p>
       <ul
         aria-label="Provider sign-in"
@@ -307,11 +331,11 @@ function ProviderSignInStep({
             key={option.driver}
             option={option}
             need={need}
-            busy={busy.has(option.instanceId)}
+            busy={environmentId === null || busy.has(option.instanceId)}
             environmentLabel={environmentLabel}
             onInstall={() => void install(option)}
             onRefresh={() => void refresh(option.instanceId)}
-            onSignIn={() => setSigningIn(option)}
+            onSignIn={() => setSigningInInstanceId(option.instanceId)}
           />
         ))}
       </ul>
@@ -328,7 +352,7 @@ function ProviderSignInStep({
       </div>
       {signingIn && environmentId ? (
         <ProviderSettingsAuthDialog
-          key={signingIn.instanceId}
+          key={`${environmentId}:${signingIn.instanceId}`}
           environmentId={environmentId}
           environmentLabel={environmentLabel}
           instanceId={signingIn.instanceId}
@@ -336,7 +360,7 @@ function ProviderSignInStep({
           provider={signingIn.provider}
           onClose={() => {
             const instanceId = signingIn.instanceId;
-            setSigningIn(null);
+            setSigningInInstanceId(null);
             void refresh(instanceId);
           }}
         />
@@ -386,11 +410,12 @@ function ProviderSignInRow({
 
   let detail: ReactNode;
   let actions: ReactNode = null;
+  const safeHostLabel = notificationDisplayText(environmentLabel);
   switch (need.kind) {
     case "checking":
       detail = (
         <span className="inline-flex items-center gap-1.5">
-          <Spinner className="size-3" /> Checking {environmentLabel}…
+          <Spinner className="size-3" /> Checking {safeHostLabel}…
         </span>
       );
       break;
@@ -409,6 +434,7 @@ function ProviderSignInRow({
             <>
               <span>Signed in as</span>
               <RedactedSensitiveText
+                inline
                 value={need.account}
                 ariaLabel={`Toggle ${label} account visibility`}
                 revealTooltip="Click to reveal account"
@@ -423,13 +449,15 @@ function ProviderSignInRow({
       );
       break;
     case "install":
-      detail =
-        need.error ??
-        (need.canInstall
-          ? `Not installed on ${environmentLabel}.`
-          : need.command
-            ? `Not installed. Run this command in a terminal on ${environmentLabel}, then check again: ${need.command}`
-            : `Not installed. Install ${label} on ${environmentLabel}, then check again.`);
+      detail = need.error ? (
+        <RedactedInlineText text={need.error} />
+      ) : need.canInstall ? (
+        `Not installed on ${safeHostLabel}.`
+      ) : need.command ? (
+        `Not installed. Run this command in a terminal on ${safeHostLabel}, then check again: ${need.command}`
+      ) : (
+        `Not installed. Install ${label} on ${safeHostLabel}, then check again.`
+      );
       actions = need.canInstall ? (
         <Button size="sm" disabled={busy} onClick={onInstall}>
           <DownloadIcon aria-hidden className="size-3.5" />
@@ -443,11 +471,11 @@ function ProviderSignInRow({
       );
       break;
     case "sign-in-in-app":
-      detail = "Not signed in.";
+      detail = need.repair ? "Sign-in needs repair." : "Not signed in.";
       actions = (
         <Button size="sm" disabled={busy} onClick={onSignIn}>
           <LogInIcon aria-hidden className="size-3.5" />
-          Sign in
+          {need.repair ? "Repair sign-in" : "Sign in"}
         </Button>
       );
       break;
@@ -458,7 +486,7 @@ function ProviderSignInRow({
           <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
             {need.command}
           </code>{" "}
-          in a terminal on {environmentLabel}.
+          in a terminal on {safeHostLabel}.
         </>
       );
       actions = (
@@ -477,7 +505,7 @@ function ProviderSignInRow({
       );
       break;
     case "attention":
-      detail = need.detail;
+      detail = <RedactedInlineText text={need.detail} />;
       actions = checkAgain;
       break;
   }

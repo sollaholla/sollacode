@@ -99,7 +99,13 @@ it("lists every Claude login with its state, and signs in, removes, and adds the
   };
   const onUseAccount = vi.fn();
   const onSignInAccount = vi.fn();
-  const onAddAccount = vi.fn();
+  let finishAdd!: (created: boolean) => void;
+  const onAddAccount = vi.fn(
+    () =>
+      new Promise<boolean>((resolve) => {
+        finishAdd = resolve;
+      }),
+  );
   const onRemoveAccount = vi.fn();
   const open = () => clickButton("Provider account and switch-user controls");
   try {
@@ -124,13 +130,33 @@ it("lists every Claude login with its state, and signs in, removes, and adds the
     );
     // Sorted by name, whatever order the host sent.
     expect(rows).toEqual(["claude_work", "claude_account_2", "claude_account_3"]);
+    expect(
+      document.querySelector('[data-claude-account="claude_work"]')?.getAttribute("aria-current"),
+    ).toBe("true");
+    expect(
+      document
+        .querySelector('[data-claude-account="claude_account_2"]')
+        ?.getAttribute("aria-current"),
+    ).toBeNull();
     expect(document.body.textContent).toContain("Max");
-    expect(document.body.textContent).toContain("Not signed in");
+    expect(document.body.textContent).toContain("Signed out");
+
+    // Signed-in removal confirms inline inside the row without an AlertDialog portal.
+    await clickButton("Remove Claude 2");
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(
+      document.querySelector('[role="region"][aria-label="Confirm removing Claude 2"]'),
+    ).not.toBeNull();
+    await clickButton("Cancel");
+    expect(onRemoveAccount).not.toHaveBeenCalled();
+    await clickButton("Remove Claude 2");
+    await clickButton("Remove account");
+    expect(onRemoveAccount).toHaveBeenCalledWith(signedIn.instanceId);
 
     // The account in use cannot be picked again.
     await clickRow("claude_work");
     expect(onUseAccount).not.toHaveBeenCalled();
-    await clickRow("claude_account_2");
+    await clickButton("Use account Claude 2");
     expect(onUseAccount).toHaveBeenCalledWith(signedIn.instanceId, "claude-opus");
 
     await open();
@@ -146,6 +172,85 @@ it("lists every Claude login with its state, and signs in, removes, and adds the
 
     await clickButton("Add account");
     expect(onAddAccount).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[role="status"]')?.textContent).toContain(
+      "Creating a login on this host",
+    );
+    expect(
+      [...document.querySelectorAll("button")].find((button) =>
+        button.textContent?.includes("Adding account"),
+      )?.disabled,
+    ).toBe(true);
+    await act(async () => finishAdd(false));
+    expect(document.body.textContent).toContain("Add account");
+    await clickButton("Add account");
+    await act(async () => finishAdd(true));
+    expect(document.body.textContent).not.toContain("Add account");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps account activation and email reveal on separate native buttons", async () => {
+  const onUseAccount = vi.fn();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const model = { slug: "claude-opus", name: "Opus", isCustom: false, capabilities: null };
+  const signedIn: ServerProvider = {
+    ...provider,
+    instanceId: ProviderInstanceId.make("claude_account_2"),
+    displayName: "Claude 2",
+    auth: { status: "authenticated", label: "Claude Max", email: "home@example.com" },
+    models: [model],
+  };
+  const signedOut: ServerProvider = {
+    ...provider,
+    instanceId: ProviderInstanceId.make("claude_account_3"),
+    displayName: "Claude 3",
+    auth: { status: "unauthenticated" },
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <ProviderAccountSwitcher
+          providers={[provider, signedIn, signedOut]}
+          activeInstanceId={provider.instanceId}
+          activeSwitch={null}
+          activeModel="claude-opus"
+          onSwitchUser={() => undefined}
+          onUseAccount={onUseAccount}
+          onSignInAccount={() => undefined}
+          onRemoveAccount={() => undefined}
+          onManageAccounts={() => undefined}
+        />,
+      ),
+    );
+    const trigger = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Provider account and switch-user controls"]',
+    );
+    if (!trigger) throw new Error("Missing switcher trigger");
+    await act(async () => trigger.click());
+
+    const list = document.querySelector('ul[aria-label="Claude accounts"]')!;
+    expect(list.querySelectorAll("li")).toHaveLength(3);
+    const row = list.querySelector('[data-claude-account="claude_account_2"]')!;
+    const use = row.querySelector<HTMLButtonElement>('[aria-label="Use account Claude 2"]')!;
+    const reveal = row.querySelector<HTMLButtonElement>(
+      '[aria-label="Toggle Claude 2 account visibility"]',
+    )!;
+    expect(use).toBeInstanceOf(HTMLButtonElement);
+    expect(reveal).toBeInstanceOf(HTMLButtonElement);
+    expect(use.contains(reveal)).toBe(false);
+    expect(reveal.contains(use)).toBe(false);
+    expect(use.tabIndex).toBe(0);
+    await act(async () => reveal.click());
+    expect(document.body.textContent).toContain("Show the email?");
+    expect(onUseAccount).not.toHaveBeenCalled();
+    await act(async () => use.click());
+    expect(onUseAccount).toHaveBeenCalledWith(signedIn.instanceId, model.slug);
   } finally {
     await act(async () => root.unmount());
     container.remove();

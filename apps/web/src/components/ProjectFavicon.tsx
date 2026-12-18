@@ -12,14 +12,14 @@ import { cn } from "~/lib/utils";
 const loadedProjectFaviconSrcs = new Map<string, string>();
 
 const MONOGRAM_PALETTES = [
-  "bg-gradient-to-b from-amber-500/18 to-amber-500/10 text-amber-800 ring-amber-500/25 dark:from-amber-400/20 dark:to-amber-400/10 dark:text-amber-200 dark:ring-amber-400/25",
-  "bg-gradient-to-b from-sky-500/18 to-sky-500/10 text-sky-800 ring-sky-500/25 dark:from-sky-400/20 dark:to-sky-400/10 dark:text-sky-200 dark:ring-sky-400/25",
-  "bg-gradient-to-b from-emerald-500/18 to-emerald-500/10 text-emerald-800 ring-emerald-500/25 dark:from-emerald-400/20 dark:to-emerald-400/10 dark:text-emerald-200 dark:ring-emerald-400/25",
-  "bg-gradient-to-b from-violet-500/18 to-violet-500/10 text-violet-800 ring-violet-500/25 dark:from-violet-400/20 dark:to-violet-400/10 dark:text-violet-200 dark:ring-violet-400/25",
-  "bg-gradient-to-b from-rose-500/18 to-rose-500/10 text-rose-800 ring-rose-500/25 dark:from-rose-400/20 dark:to-rose-400/10 dark:text-rose-200 dark:ring-rose-400/25",
-  "bg-gradient-to-b from-cyan-500/18 to-cyan-500/10 text-cyan-800 ring-cyan-500/25 dark:from-cyan-400/20 dark:to-cyan-400/10 dark:text-cyan-200 dark:ring-cyan-400/25",
-  "bg-gradient-to-b from-orange-500/18 to-orange-500/10 text-orange-800 ring-orange-500/25 dark:from-orange-400/20 dark:to-orange-400/10 dark:text-orange-200 dark:ring-orange-400/25",
-  "bg-gradient-to-b from-indigo-500/18 to-indigo-500/10 text-indigo-800 ring-indigo-500/25 dark:from-indigo-400/20 dark:to-indigo-400/10 dark:text-indigo-200 dark:ring-indigo-400/25",
+  "bg-gradient-to-b from-amber-500/18 to-amber-500/10 text-amber-900 ring-amber-500/25 dark:from-amber-400/20 dark:to-amber-400/10 dark:text-amber-200 dark:ring-amber-400/25",
+  "bg-gradient-to-b from-sky-500/18 to-sky-500/10 text-sky-900 ring-sky-500/25 dark:from-sky-400/20 dark:to-sky-400/10 dark:text-sky-200 dark:ring-sky-400/25",
+  "bg-gradient-to-b from-emerald-500/18 to-emerald-500/10 text-emerald-900 ring-emerald-500/25 dark:from-emerald-400/20 dark:to-emerald-400/10 dark:text-emerald-200 dark:ring-emerald-400/25",
+  "bg-gradient-to-b from-violet-500/18 to-violet-500/10 text-violet-900 ring-violet-500/25 dark:from-violet-400/20 dark:to-violet-400/10 dark:text-violet-200 dark:ring-violet-400/25",
+  "bg-gradient-to-b from-rose-500/18 to-rose-500/10 text-rose-900 ring-rose-500/25 dark:from-rose-400/20 dark:to-rose-400/10 dark:text-rose-200 dark:ring-rose-400/25",
+  "bg-gradient-to-b from-cyan-500/18 to-cyan-500/10 text-cyan-900 ring-cyan-500/25 dark:from-cyan-400/20 dark:to-cyan-400/10 dark:text-cyan-200 dark:ring-cyan-400/25",
+  "bg-gradient-to-b from-orange-500/18 to-orange-500/10 text-orange-900 ring-orange-500/25 dark:from-orange-400/20 dark:to-orange-400/10 dark:text-orange-200 dark:ring-orange-400/25",
+  "bg-gradient-to-b from-indigo-500/18 to-indigo-500/10 text-indigo-900 ring-indigo-500/25 dark:from-indigo-400/20 dark:to-indigo-400/10 dark:text-indigo-200 dark:ring-indigo-400/25",
 ] as const;
 
 function extractProjectNameFromCwd(cwd: string): string {

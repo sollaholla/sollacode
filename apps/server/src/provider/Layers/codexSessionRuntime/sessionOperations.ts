@@ -1,0 +1,370 @@
+import {
+  isVibeReviewThreadId,
+  type ProviderSession,
+  type ProviderTurnStartResult,
+  TurnId,
+} from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import * as CodexErrors from "effect-codex-app-server/errors";
+import type * as EffectCodexSchema from "effect-codex-app-server/schema";
+
+import { buildCodexInitializeParams } from "../CodexProvider.ts";
+import { stopCodexBackgroundTask } from "./backgroundTasks.ts";
+import { toCodexUserInputAnswers } from "./mcpElicitation.ts";
+import {
+  buildTurnStartParams,
+  currentProviderThreadId,
+  hasConfiguredMcpServer,
+  normalizeCodexModelSlug,
+  openCodexThread,
+  parseThreadSnapshot,
+  readResumeCursorFork,
+  readResumeCursorThreadId,
+  updateSession,
+} from "./protocolParams.ts";
+import {
+  CodexSessionRuntimePendingApprovalNotFoundError,
+  CodexSessionRuntimePendingUserInputNotFoundError,
+  CodexSessionRuntimeThreadIdMissingError,
+  decodeV2TurnStartResponse,
+  isCodexAppServerRequestTimeoutError,
+  type CodexSessionRuntimeShape,
+  type CodexSessionRuntimeState,
+} from "./types.ts";
+
+export const createCodexSessionOperations = (
+  state: CodexSessionRuntimeState,
+): Effect.Effect<CodexSessionRuntimeShape> =>
+  Effect.gen(function* () {
+    const {
+      options,
+      runtimeScope,
+      client,
+      events,
+      serverNotifications,
+      sessionRef,
+      pendingApprovalsRef,
+      pendingUserInputsRef,
+      backgroundTasks,
+      providerThreadReady,
+      closedRef,
+      terminationHandler,
+      nowIso,
+      emitEvent,
+      emitSessionEvent,
+      settlePendingApprovals,
+      settlePendingUserInputs,
+    } = state;
+
+    const start = Effect.fn("CodexSessionRuntime.start")(function* () {
+      yield* emitSessionEvent("session/connecting", "Starting Codex App Server session.");
+      yield* client
+        .request("initialize", buildCodexInitializeParams())
+        .pipe(Effect.tap(() => client.notify("initialized", undefined)));
+
+      const requestedModel = normalizeCodexModelSlug(options.model);
+      const opened = yield* openCodexThread({
+        client,
+        threadId: options.threadId,
+        runtimeMode: options.runtimeMode,
+        cwd: options.cwd,
+        requestedModel,
+        serviceTier: options.serviceTier,
+        autoCompactionTokenLimit: options.autoCompactionTokenLimit,
+        resumeThreadId: readResumeCursorThreadId(options.resumeCursor),
+        forkThread: readResumeCursorFork(options.resumeCursor),
+      });
+
+      const providerThreadId = opened.thread.id;
+      const session = {
+        ...(yield* Ref.get(sessionRef)),
+        status: "ready",
+        cwd: opened.cwd,
+        model: opened.model,
+        resumeCursor: { threadId: providerThreadId },
+        updatedAt: yield* nowIso,
+      } satisfies ProviderSession;
+      yield* Ref.set(sessionRef, session);
+      yield* Deferred.succeed(providerThreadReady, providerThreadId);
+      yield* emitSessionEvent("session/ready", "Codex App Server session ready.");
+      return session;
+    });
+
+    const readProviderThreadId = Effect.gen(function* () {
+      const providerThreadId = currentProviderThreadId(yield* Ref.get(sessionRef));
+      if (!providerThreadId) {
+        return yield* new CodexSessionRuntimeThreadIdMissingError({
+          threadId: options.threadId,
+        });
+      }
+      return providerThreadId;
+    });
+
+    const close = Effect.gen(function* () {
+      const alreadyClosed = yield* Ref.getAndSet(closedRef, true);
+      if (alreadyClosed) {
+        return;
+      }
+      yield* settlePendingApprovals("cancel");
+      yield* settlePendingUserInputs({});
+      yield* updateSession(sessionRef, {
+        status: "closed",
+        activeTurnId: undefined,
+      });
+      yield* emitSessionEvent("session/closed", "Session stopped").pipe(
+        Effect.catch((cause) =>
+          Effect.logError("Failed to emit Codex session closed event.", { cause }),
+        ),
+      );
+      yield* Scope.close(runtimeScope, Exit.void);
+      yield* Queue.shutdown(serverNotifications);
+      yield* Queue.shutdown(events);
+    });
+
+    // The transport reader dying (defect, stream failure, or EOF) is the one
+    // failure mode with no process exit to observe: the child is alive but the
+    // session is deaf. Without this hook the session kept reporting "running"
+    // while every notification was lost and every request hung — mark it
+    // errored instead so recovery treats it like any other dead session. This
+    // runs inside the dying reader fiber, so it must not close the runtime
+    // scope (that would await its own interruption); teardown happens on the
+    // next request, which now fails fast against a terminated transport.
+    yield* Ref.set(terminationHandler, (error) =>
+      Effect.gen(function* () {
+        if (yield* Ref.get(closedRef)) return;
+        const current = yield* Ref.get(sessionRef);
+        if (current.status === "closed" || current.status === "error") return;
+        yield* Effect.logWarning(
+          "Codex App Server transport terminated; marking session errored.",
+          {
+            threadId: options.threadId,
+            error: error.message,
+          },
+        );
+        yield* updateSession(sessionRef, {
+          status: "error",
+          activeTurnId: undefined,
+        });
+        yield* emitSessionEvent(
+          "session/terminated",
+          `Codex App Server transport terminated: ${error.message}`,
+        ).pipe(Effect.ignore);
+      }),
+    );
+
+    /**
+     * A request timeout proves the app server has stopped servicing its stdin
+     * loop while holding the pipe open, so it will never answer this request or
+     * any later one. Closing the session converts a permanent silent wedge into
+     * an ordinary dead session, which the caller's recovery path restarts on the
+     * next attempt — otherwise every subsequent send waits out the full timeout
+     * against a process that is never coming back.
+     */
+    const closeIfWedged = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.tapError(effect, (error) =>
+        isCodexAppServerRequestTimeoutError(error)
+          ? Effect.logWarning("Codex App Server stopped responding; closing session.", {
+              threadId: options.threadId,
+              method: error.method,
+              timeoutMillis: error.timeoutMillis,
+            }).pipe(Effect.andThen(Effect.ignore(close)))
+          : Effect.void,
+      );
+
+    return {
+      start,
+      getSession: Ref.get(sessionRef),
+      sendTurn: (input) =>
+        Effect.gen(function* () {
+          const providerThreadId = yield* readProviderThreadId;
+          if (hasConfiguredMcpServer(options.appServerArgs)) {
+            yield* client.request("config/mcpServer/reload", undefined).pipe(
+              // Refreshing the catalog is best effort, but a timeout is not a
+              // failed refresh — it means the app server has stopped answering,
+              // so surface it instead of swallowing it and then waiting out the
+              // same timeout again on turn/start.
+              Effect.catch((cause) =>
+                isCodexAppServerRequestTimeoutError(cause)
+                  ? Effect.fail(cause)
+                  : Effect.logWarning("Failed to refresh Codex MCP tool catalog before turn.", {
+                      cause,
+                    }),
+              ),
+            );
+          }
+          const normalizedModel = normalizeCodexModelSlug(
+            input.model ?? (yield* Ref.get(sessionRef)).model,
+          );
+          const params = yield* buildTurnStartParams({
+            threadId: providerThreadId,
+            reviewer: isVibeReviewThreadId(options.threadId),
+            runtimeMode: options.runtimeMode,
+            ...(input.input ? { prompt: input.input } : {}),
+            ...(input.attachments ? { attachments: input.attachments } : {}),
+            ...(normalizedModel ? { model: normalizedModel } : {}),
+            ...(input.serviceTier ? { serviceTier: input.serviceTier } : {}),
+            ...(input.effort ? { effort: input.effort } : {}),
+            ...(input.interactionMode ? { interactionMode: input.interactionMode } : {}),
+            ...(input.agentContext ? { agentContext: input.agentContext } : {}),
+          });
+          const rawResponse = yield* client.raw.request("turn/start", params);
+          const response = yield* decodeV2TurnStartResponse(rawResponse).pipe(
+            Effect.mapError((error) =>
+              CodexErrors.CodexAppServerProtocolParseError.fromSchemaError(
+                "decode-response-payload",
+                error,
+                { method: "turn/start" },
+              ),
+            ),
+          );
+          const turnId = TurnId.make(response.turn.id);
+          yield* updateSession(sessionRef, {
+            status: "running",
+            activeTurnId: turnId,
+            ...(normalizedModel ? { model: normalizedModel } : {}),
+          });
+          const resumedProviderThreadId = currentProviderThreadId(yield* Ref.get(sessionRef));
+          return {
+            threadId: options.threadId,
+            turnId,
+            ...(resumedProviderThreadId
+              ? { resumeCursor: { threadId: resumedProviderThreadId } }
+              : {}),
+          } satisfies ProviderTurnStartResult;
+        }).pipe(closeIfWedged),
+      steerTurn: (input) =>
+        Effect.gen(function* () {
+          const providerThreadId = yield* readProviderThreadId;
+          const steerInput: Array<EffectCodexSchema.V2TurnSteerParams__UserInput> = [];
+          if (input.input) {
+            steerInput.push({ type: "text", text: input.input });
+          }
+          for (const attachment of input.attachments ?? []) {
+            steerInput.push(attachment);
+          }
+          const response = yield* client.request("turn/steer", {
+            threadId: providerThreadId,
+            expectedTurnId: input.expectedTurnId,
+            input: steerInput,
+          });
+          const resumedProviderThreadId = currentProviderThreadId(yield* Ref.get(sessionRef));
+          return {
+            threadId: options.threadId,
+            turnId: TurnId.make(response.turnId),
+            ...(resumedProviderThreadId
+              ? { resumeCursor: { threadId: resumedProviderThreadId } }
+              : {}),
+          } satisfies ProviderTurnStartResult;
+        }).pipe(closeIfWedged),
+      stopTask: (taskId) =>
+        Effect.gen(function* () {
+          const rootProviderThreadId = yield* readProviderThreadId;
+          yield* stopCodexBackgroundTask({
+            taskId,
+            rootProviderThreadId,
+            tasks: backgroundTasks,
+            readThread: (threadId, includeTurns) =>
+              client.request("thread/read", { threadId, includeTurns }),
+            interrupt: (target) => client.request("turn/interrupt", target),
+          });
+        }).pipe(closeIfWedged),
+      interruptTurn: (turnId) =>
+        Effect.gen(function* () {
+          const providerThreadId = yield* readProviderThreadId;
+          const session = yield* Ref.get(sessionRef);
+          const effectiveTurnId = turnId ?? session.activeTurnId;
+          if (!effectiveTurnId) {
+            return;
+          }
+          yield* client.request("turn/interrupt", {
+            threadId: providerThreadId,
+            turnId: effectiveTurnId,
+          });
+        }).pipe(closeIfWedged),
+      readThread: Effect.gen(function* () {
+        const providerThreadId = yield* readProviderThreadId;
+        const response = yield* client.request("thread/read", {
+          threadId: providerThreadId,
+          includeTurns: true,
+        });
+        return parseThreadSnapshot(response);
+      }),
+      rollbackThread: (numTurns) =>
+        Effect.gen(function* () {
+          const providerThreadId = yield* readProviderThreadId;
+          const response = yield* client.request("thread/rollback", {
+            threadId: providerThreadId,
+            numTurns,
+          });
+          yield* updateSession(sessionRef, {
+            status: "ready",
+            activeTurnId: undefined,
+          });
+          return parseThreadSnapshot(response);
+        }),
+      respondToRequest: (requestId, decision) =>
+        Effect.gen(function* () {
+          const pending = (yield* Ref.get(pendingApprovalsRef)).get(requestId);
+          if (!pending) {
+            return yield* new CodexSessionRuntimePendingApprovalNotFoundError({
+              requestId,
+            });
+          }
+          yield* Ref.update(pendingApprovalsRef, (current) => {
+            const next = new Map(current);
+            next.delete(requestId);
+            return next;
+          });
+          yield* Deferred.succeed(pending.decision, decision);
+          yield* emitEvent({
+            kind: "notification",
+            threadId: options.threadId,
+            method: "item/requestApproval/decision",
+            requestId: pending.requestId,
+            requestKind: pending.requestKind,
+            ...(pending.turnId ? { turnId: pending.turnId } : {}),
+            ...(pending.itemId ? { itemId: pending.itemId } : {}),
+            payload: {
+              requestId: pending.requestId,
+              requestKind: pending.requestKind,
+              decision,
+            },
+          });
+        }),
+      respondToUserInput: (requestId, answers) =>
+        Effect.gen(function* () {
+          const pending = (yield* Ref.get(pendingUserInputsRef)).get(requestId);
+          if (!pending) {
+            return yield* new CodexSessionRuntimePendingUserInputNotFoundError({
+              requestId,
+            });
+          }
+          const codexAnswers = yield* toCodexUserInputAnswers(answers);
+          yield* Ref.update(pendingUserInputsRef, (current) => {
+            const next = new Map(current);
+            next.delete(requestId);
+            return next;
+          });
+          yield* Deferred.succeed(pending.answers, answers);
+          yield* emitEvent({
+            kind: "notification",
+            threadId: options.threadId,
+            method: "item/tool/requestUserInput/answered",
+            requestId: pending.requestId,
+            ...(pending.turnId ? { turnId: pending.turnId } : {}),
+            ...(pending.itemId ? { itemId: pending.itemId } : {}),
+            payload: {
+              answers: codexAnswers,
+            },
+          });
+        }),
+      events: Stream.fromQueue(events),
+      close,
+    } satisfies CodexSessionRuntimeShape;
+  });

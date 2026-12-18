@@ -1,5 +1,6 @@
 import { StorageCleanupPopover } from "./StorageCleanupPopover";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import {
   BatteryChargingIcon,
   BatteryFullIcon,
@@ -26,9 +27,12 @@ import {
 const TOOLBAR_STATUS_CLASS =
   "h-7 gap-1.5 rounded-[10px] border border-[var(--line)] px-2.5 [&_svg]:shrink-0";
 
+const COMPACT_TOOLBAR_STATUS_CLASS =
+  "h-7 gap-1.5 rounded-[10px] border border-[var(--line)] px-2.5 max-md:h-6.5 max-md:gap-1 max-md:rounded-md max-md:px-1.5 max-md:text-[11px] [&_svg]:shrink-0";
+
 const SEVERITY_CLASS: Record<VitalSeverity, string> = {
   normal: "text-muted-foreground",
-  warning: "text-amber-600 dark:text-amber-400",
+  warning: "text-amber-700 dark:text-amber-400",
   critical: "font-medium text-destructive",
 };
 
@@ -40,8 +44,14 @@ export const HostVitalsChip = memo(function HostVitalsChip(props: {
   readonly environmentId: EnvironmentId;
   /** Extra classes for the chip, so a header can hide or size it. */
   readonly className?: string | undefined;
+  /** Keep compact mobile proportions without inflating the trigger layout box. */
+  readonly compact?: boolean | undefined;
+  /** Optional host label prefix when multiple environments are shown together. */
+  readonly hostLabel?: string | undefined;
+  /** Horizontal alignment of the storage cleanup popover relative to its trigger. */
+  readonly popoverAlign?: "start" | "center" | "end" | undefined;
 }) {
-  const { environmentId, className } = props;
+  const { environmentId, className, compact = false, hostLabel, popoverAlign } = props;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const showBattery = isRemoteDeviceEnvironment({
     activeEnvironmentId: environmentId,
@@ -55,6 +65,7 @@ export const HostVitalsChip = memo(function HostVitalsChip(props: {
   const battery = showBattery ? data.battery : null;
   if (battery === null && storage === null) return null;
 
+  const safeHostLabel = hostLabel ? redactSensitiveTextInline(hostLabel) : undefined;
   const BatteryIcon = battery
     ? battery.pluggedIn
       ? BatteryChargingIcon
@@ -68,10 +79,12 @@ export const HostVitalsChip = memo(function HostVitalsChip(props: {
   return (
     <div
       role="group"
-      aria-label="Host status"
+      data-slot="host-vitals-chip"
+      data-environment-id={environmentId}
+      aria-label={safeHostLabel ? `Host status for ${safeHostLabel}` : "Host status"}
       className={cn(
-        "inline-flex shrink-0 items-center gap-2 text-xs tabular-nums",
-        "@3xl/header-actions:gap-3",
+        "inline-flex shrink-0 items-center text-xs tabular-nums",
+        compact ? "gap-1 md:gap-2" : "gap-2 @3xl/header-actions:gap-3",
         className,
       )}
     >
@@ -80,18 +93,17 @@ export const HostVitalsChip = memo(function HostVitalsChip(props: {
           <TooltipTrigger
             render={
               <span
-                role="status"
-                aria-label={`Battery: ${describeBattery(battery)}`}
                 className={cn(
                   "inline-flex items-center gap-1",
-                  TOOLBAR_STATUS_CLASS,
+                  compact ? COMPACT_TOOLBAR_STATUS_CLASS : TOOLBAR_STATUS_CLASS,
                   SEVERITY_CLASS[batterySeverity(battery)],
                 )}
               />
             }
           >
-            <BatteryIcon className="size-3.5" aria-hidden />
-            {battery.percent}%
+            <BatteryIcon className={compact ? "size-3 md:size-3.5" : "size-3.5"} aria-hidden />
+            <span aria-hidden="true">{battery.percent}%</span>
+            <span className="sr-only">Battery: {describeBattery(battery)}</span>
           </TooltipTrigger>
           <TooltipPopup side="bottom">Battery: {describeBattery(battery)}</TooltipPopup>
         </Tooltip>
@@ -101,6 +113,9 @@ export const HostVitalsChip = memo(function HostVitalsChip(props: {
           key={environmentId}
           environmentId={environmentId}
           storage={storage}
+          compact={compact}
+          hostLabel={safeHostLabel}
+          popoverAlign={popoverAlign}
           className={SEVERITY_CLASS[storageSeverity(storage)]}
         />
       ) : null}

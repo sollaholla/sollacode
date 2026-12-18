@@ -1,4 +1,3 @@
-import { EnvironmentId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => {
@@ -96,72 +95,60 @@ vi.mock("react-native", () => ({
 
 import {
   loadPreferences,
-  loadSavedConnections,
-  saveConnection,
+  loadRecentThreadShortcuts,
   savePreferencesPatch,
+  saveRecentThreadShortcuts,
 } from "../persistence/imperative";
-import { toStableSavedRemoteConnection } from "./connection";
 
-const directConnection = {
-  environmentId: EnvironmentId.make("environment-1"),
-  environmentLabel: "Desktop",
-  pairingUrl: "https://desktop.example/",
-  displayUrl: "https://desktop.example/",
-  httpBaseUrl: "https://desktop.example/",
-  wsBaseUrl: "wss://desktop.example/",
-  bearerToken: "bearer-token",
-  authenticationMethod: "bearer",
+const sampleShortcut = {
+  environmentId: "environment-1",
+  threadId: "thread-1",
+  title: "Acme Studio",
 } as const;
 
-describe("mobile connection storage", () => {
+describe("mobile storage and preferences", () => {
   beforeEach(() => {
     mocks.clear();
     vi.clearAllMocks();
   });
 
-  it("persists direct bearer connections", async () => {
-    await saveConnection(directConnection);
+  it("persists and loads recent thread shortcuts", async () => {
+    await saveRecentThreadShortcuts([sampleShortcut]);
 
     const savedValue = mocks.setItemAsync.mock.calls[0]?.[1];
     expect(savedValue).toBeDefined();
     expect(JSON.parse(savedValue ?? "")).toEqual({
-      connections: [toStableSavedRemoteConnection(directConnection)],
+      threads: [sampleShortcut],
     });
-  });
-
-  it("loads direct bearer connection metadata", async () => {
-    await saveConnection(directConnection);
-
-    await expect(loadSavedConnections()).resolves.toEqual([
-      toStableSavedRemoteConnection(directConnection),
-    ]);
+    await expect(loadRecentThreadShortcuts()).resolves.toEqual([sampleShortcut]);
   });
 
   it("preserves secure-storage read failures with operation and key context", async () => {
     const cause = new Error("keychain unavailable");
     mocks.getItemAsync.mockRejectedValueOnce(cause);
 
-    await expect(loadSavedConnections()).rejects.toMatchObject({
+    await expect(loadRecentThreadShortcuts()).rejects.toMatchObject({
       _tag: "MobileSecureStorageError",
       operation: "read",
-      key: "t3code.connections",
+      key: "t3code.recent-thread-shortcuts",
       cause,
-      message: "Mobile secure storage operation read failed for key t3code.connections.",
+      message:
+        "Mobile secure storage operation read failed for key t3code.recent-thread-shortcuts.",
     });
   });
 
   it("logs structured decode failures before using the empty fallback", async () => {
-    await mocks.setItemAsync("t3code.connections", "{");
+    await mocks.setItemAsync("t3code.recent-thread-shortcuts", "{");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 
-    await expect(loadSavedConnections()).resolves.toEqual([]);
+    await expect(loadRecentThreadShortcuts()).resolves.toEqual([]);
     expect(warn).toHaveBeenCalledWith(
       "[mobile-storage] ignored invalid JSON",
       expect.objectContaining({
         _tag: "MobileStorageDecodeError",
-        key: "t3code.connections",
+        key: "t3code.recent-thread-shortcuts",
         cause: expect.any(SyntaxError),
-        message: "Failed to decode mobile storage value for key t3code.connections.",
+        message: "Failed to decode mobile storage value for key t3code.recent-thread-shortcuts.",
       }),
     );
 
@@ -176,7 +163,34 @@ describe("mobile connection storage", () => {
   });
 
   it("falls back to secure storage when SQLite cannot save preferences", async () => {
+    mocks.setDatabaseFailures(false, true);
+    await expect(savePreferencesPatch({ baseFontSize: 19 })).resolves.toEqual({ baseFontSize: 19 });
+    const fallback = JSON.parse(mocks.getStoredValue("t3code.preferences.fallback") ?? "") as {
+      readonly payload: string;
+      readonly updatedAt: number;
+    };
+    expect(JSON.parse(fallback.payload)).toEqual({ baseFontSize: 19 });
+    expect(fallback.updatedAt).toEqual(expect.any(Number));
+  });
+
+  it("fails closed instead of overwriting SQLite when SQLite cannot load and no fallback exists", async () => {
     mocks.setDatabaseFailures(true, true);
+    await expect(savePreferencesPatch({ baseFontSize: 19 })).rejects.toMatchObject({
+      _tag: "MobilePreferencesSaveError",
+    });
+    expect(mocks.getStoredValue("t3code.preferences.fallback")).toBeNull();
+  });
+
+  it("updates an existing secure-storage fallback when SQLite is unavailable", async () => {
+    mocks.setDatabaseFailures(true, true);
+    await mocks.setItemAsync(
+      "t3code.preferences.fallback",
+      JSON.stringify({
+        payload: JSON.stringify({ baseFontSize: 16 }),
+        updatedAt: 10,
+      }),
+    );
+
     await expect(savePreferencesPatch({ baseFontSize: 19 })).resolves.toEqual({ baseFontSize: 19 });
     const fallback = JSON.parse(mocks.getStoredValue("t3code.preferences.fallback") ?? "") as {
       readonly payload: string;

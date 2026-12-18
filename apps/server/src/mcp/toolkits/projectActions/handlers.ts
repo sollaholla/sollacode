@@ -1,7 +1,7 @@
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import {
   CommandId,
   EventId,
-  isAgentsProjectId,
   PROJECT_ACTION_SAVED_ACTIVITY_KIND,
   type ProjectScript,
 } from "@t3tools/contracts";
@@ -31,6 +31,11 @@ export const handleProjectActions = Effect.fn("ProjectActions.handle")(function*
   input: ProjectActionsInput,
 ) {
   const invocation = yield* McpInvocationContext.McpInvocationContext;
+  if (!invocation.capabilities.has("collaboration")) {
+    return yield* new ProjectActionsOperationFailedError({
+      operation: "managing project actions without the collaboration capability",
+    });
+  }
   const projection = yield* ProjectionSnapshotQuery;
   const readFailed = (operation: string) =>
     Effect.mapError(() => new ProjectActionsOperationFailedError({ operation }));
@@ -62,6 +67,13 @@ export const handleProjectActions = Effect.fn("ProjectActions.handle")(function*
 
   if (input.action === "list") {
     return result(undefined, project.scripts);
+  }
+
+  if (thread.value.runtimeMode !== "full-access" || thread.value.interactionMode === "plan") {
+    return yield* new ProjectActionsOperationFailedError({
+      operation:
+        "saving project actions requires Full Access mode (not Plan or approval-gated mode)",
+    });
   }
 
   let saved: ProjectScript;

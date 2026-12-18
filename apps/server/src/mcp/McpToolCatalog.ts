@@ -1,4 +1,5 @@
-import { isOrchestratorThreadId, type ThreadId } from "@t3tools/contracts";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { isVibeReviewThreadId, type ThreadId } from "@t3tools/contracts";
 import { findSollaFeatureMentions } from "@t3tools/shared/sollaFeatureMentions";
 import { findSollaToolMentions, resolveSollaToolMention } from "@t3tools/shared/sollaToolMentions";
 import { Tool } from "effect/unstable/ai";
@@ -14,12 +15,14 @@ import { ThreadCollaborationToolkit } from "./toolkits/collaboration/tools.ts";
 import { WorkspaceConsultToolkit } from "./toolkits/consult/tools.ts";
 import { ContactsToolkit } from "./toolkits/contacts/tools.ts";
 import { CredentialRequestToolkit } from "./toolkits/credentialRequest/tools.ts";
+import { DisplayImageToolkit } from "./toolkits/displayImage/tools.ts";
 import { ThreadHistoryToolkit } from "./toolkits/history/tools.ts";
 import { JevToolkit } from "./toolkits/jev/tools.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit } from "./toolkits/preview/tools.ts";
 import { ProjectActionsToolkit } from "./toolkits/projectActions/tools.ts";
 import { ProjectChatToolkit } from "./toolkits/projectChat/tools.ts";
 import { ReplyToolkit } from "./toolkits/reply/tools.ts";
+import { VibeBoardToolkit, VibeToolkit } from "./toolkits/vibe/tools.ts";
 import { ShipItToolkit } from "./toolkits/shipIt/tools.ts";
 import { ThreadTerminalsToolkit } from "./toolkits/terminals/tools.ts";
 import { UserQuestionToolkit } from "./toolkits/userQuestion/tools.ts";
@@ -73,6 +76,7 @@ const MCP_TOOLKIT_CATALOG_SPECS: ReadonlyArray<McpToolkitCatalogSpec> = [
     isAvailable: requiresCapability("history"),
   },
   { category: "t3-code", toolkit: ReplyToolkit, isAvailable: alwaysAvailable },
+  { category: "t3-code", toolkit: DisplayImageToolkit, isAvailable: alwaysAvailable },
   {
     category: "t3-collaboration",
     toolkit: ThreadCollaborationToolkit,
@@ -105,7 +109,11 @@ const MCP_TOOLKIT_CATALOG_SPECS: ReadonlyArray<McpToolkitCatalogSpec> = [
     toolkit: ThreadTerminalsToolkit,
     isAvailable: requiresCapability("terminals"),
   },
-  { category: "t3-projects", toolkit: ProjectActionsToolkit, isAvailable: alwaysAvailable },
+  {
+    category: "t3-projects",
+    toolkit: ProjectActionsToolkit,
+    isAvailable: requiresCapability("collaboration"),
+  },
   { category: "t3-code", toolkit: ShipItToolkit, isAvailable: alwaysAvailable },
   {
     category: "t3-workspace",
@@ -118,7 +126,11 @@ const MCP_TOOLKIT_CATALOG_SPECS: ReadonlyArray<McpToolkitCatalogSpec> = [
     isAvailable: requiresCapability("collaboration"),
   },
   { category: "t3-agents", toolkit: AgentWorkspaceToolkit, isAvailable: requiresCapability("vm") },
-  { category: "t3-contacts", toolkit: ContactsToolkit, isAvailable: alwaysAvailable },
+  {
+    category: "t3-contacts",
+    toolkit: ContactsToolkit,
+    isAvailable: requiresCapability("contacts"),
+  },
   {
     category: "t3-agents",
     toolkit: AgentBuilderToolkit,
@@ -133,6 +145,13 @@ const MCP_TOOLKIT_CATALOG_SPECS: ReadonlyArray<McpToolkitCatalogSpec> = [
     category: "t3-artifacts",
     toolkit: ThreadArtifactToolkit,
     isAvailable: requiresCapability("artifacts"),
+  },
+  { category: "t3-vibe", toolkit: VibeToolkit, isAvailable: requiresCapability("vibe") },
+  {
+    category: "t3-vibe",
+    toolkit: VibeBoardToolkit,
+    isAvailable: (scope) =>
+      isOrchestratorThreadId(scope.threadId) || scope.capabilities.has("collaboration"),
   },
 ];
 
@@ -166,7 +185,10 @@ const COMPILED_CATALOG: ReadonlyArray<CompiledCatalogEntry> = (() => {
           description,
           summary: summarizeMcpToolDescription(description),
         },
-        isAvailable: spec.isAvailable,
+        isAvailable:
+          tool.name === "vibe_ci_receipts"
+            ? (scope) => isVibeReviewThreadId(scope.threadId) && spec.isAvailable(scope)
+            : spec.isAvailable,
       });
     }
   }

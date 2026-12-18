@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   formatPendingPrimaryActionLabel,
   formatPushToTalkActionLabel,
+  formatSendUnavailableLabel,
   showSettingsUpdateContextMenu,
 } from "./ComposerPrimaryActions";
 
@@ -144,5 +145,17 @@ describe("showSettingsUpdateContextMenu", () => {
     });
 
     expect(onRevert).not.toHaveBeenCalled();
+  });
+});
+
+describe("formatSendUnavailableLabel", () => {
+  it("distinguishes no-provider, project-required, and environment-disconnected states", () => {
+    expect(formatSendUnavailableLabel("no-provider", true)).toBe("No provider available");
+    expect(formatSendUnavailableLabel("project-required", true)).toBe("Select a project");
+    expect(formatSendUnavailableLabel("environment-disconnected", true)).toBe(
+      "Environment disconnected",
+    );
+    expect(formatSendUnavailableLabel(null, true)).toBe("Environment disconnected");
+    expect(formatSendUnavailableLabel(null, false)).toBeNull();
   });
 });

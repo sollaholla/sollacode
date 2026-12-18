@@ -100,7 +100,7 @@ export function resolveSideChatOverviewStatus(
       kind: "approval",
       label: "Needs approval",
       dotClassName: "bg-amber-500",
-      labelClassName: "text-amber-600 dark:text-amber-400",
+      labelClassName: "text-amber-700 dark:text-amber-400",
       priority: 5,
     };
   }
@@ -109,7 +109,7 @@ export function resolveSideChatOverviewStatus(
       kind: "input",
       label: "Needs input",
       dotClassName: "bg-amber-500",
-      labelClassName: "text-amber-600 dark:text-amber-400",
+      labelClassName: "text-amber-700 dark:text-amber-400",
       priority: 4,
     };
   }
@@ -123,7 +123,7 @@ export function resolveSideChatOverviewStatus(
       kind: "working",
       label: "Working",
       dotClassName: "bg-amber-400",
-      labelClassName: "text-amber-600 dark:text-amber-300",
+      labelClassName: "text-amber-700 dark:text-amber-300",
       priority: 3,
     };
   }

@@ -2,7 +2,10 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
 import { isElectron } from "../env";
 import { cn } from "~/lib/utils";
-import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
+import {
+  COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+  COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
+} from "~/workspaceTitlebar";
 import { Spinner } from "./ui/spinner";
 import { Link } from "@tanstack/react-router";
 import { SearchIcon } from "lucide-react";
@@ -31,16 +34,18 @@ export function NoActiveThreadState() {
           className={cn(
             "border-b border-border px-3 transition-[padding-left] duration-200 ease-out motion-reduce:transition-none sm:px-5",
             isElectron ? "workspace-topbar drag-region" : "workspace-topbar",
-            COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+            isElectron
+              ? COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS
+              : COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
           )}
         >
           {isElectron ? (
-            <span className="text-xs text-muted-foreground/50 wco:pr-[var(--workspace-native-controls-inset)]">
+            <span className="text-xs text-muted-foreground wco:pr-[var(--workspace-native-controls-inset)]">
               No active thread
             </span>
           ) : (
             <div className="flex items-center gap-2">
-              <span className="text-sm font-medium text-foreground md:text-muted-foreground/60">
+              <span className="text-sm font-medium text-foreground md:text-muted-foreground">
                 No active thread
               </span>
             </div>
@@ -51,7 +56,7 @@ export function NoActiveThreadState() {
           <div className="w-full max-w-lg px-8 py-12">
             <EmptyHeader className="max-w-none">
               <EmptyTitle className="text-foreground text-xl">Open a thread to continue</EmptyTitle>
-              <EmptyDescription className="mt-2 text-sm text-muted-foreground/78">
+              <EmptyDescription className="mt-2 text-sm text-muted-foreground">
                 Find an existing conversation, or return to your workspace to start something new.
               </EmptyDescription>
               <div className="mt-5 flex flex-wrap justify-center gap-2">

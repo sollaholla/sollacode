@@ -1,4 +1,5 @@
-import { isOrchestratorThreadId, type OrchestratorSpokenEvents } from "@t3tools/contracts";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { type OrchestratorSpokenEvents } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 
 /**

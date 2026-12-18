@@ -2,6 +2,7 @@ import { type ServerLifecycleWelcomePayload } from "@t3tools/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
+  Link,
   Outlet,
   createRootRoute,
   type ErrorComponentProps,
@@ -9,7 +10,7 @@ import {
   useNavigate,
   useRouter,
 } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { APP_BASE_NAME, APP_DISPLAY_NAME, APP_STAGE_LABEL } from "../branding";
 import { resolveServerBackedAppDisplayName } from "../branding.logic";
@@ -23,10 +24,12 @@ import { StartupResumeCoordinator } from "../components/StartupResumeCoordinator
 import { TaskCompletionSoundCoordinator } from "../components/TaskCompletionSoundCoordinator";
 import { LanPairingCoordinator } from "../components/LanPairingCoordinator";
 import { Button } from "../components/ui/button";
+import { SidebarInset } from "../components/ui/sidebar";
 import { AppConfirmHost } from "../components/ui/appConfirm";
 import { PendingContactChangeDialogHost } from "../components/chat/PendingContactChangeDialogHost";
 import { PendingResponseApprovalNotificationHost } from "../components/chat/PendingResponseApprovalNotificationHost";
 import { UsageLimitNotificationHost } from "../components/chat/UsageLimitNotificationHost";
+import { VibeNotificationHost } from "../components/vibe/VibeNotificationHost";
 import {
   AnchoredToastProvider,
   stackedThreadToast,
@@ -34,6 +37,7 @@ import {
   toastManager,
 } from "../components/ui/toast";
 import { resolveAndPersistPreferredEditor } from "../editorPreferences";
+import { AskFewerQuestionsMigration } from "../components/AskFewerQuestionsMigration";
 import { useClientSettings } from "../hooks/useSettings";
 import {
   deriveLogicalProjectKeyFromSettings,
@@ -41,11 +45,12 @@ import {
   selectProjectGroupingSettings,
 } from "../logicalProject";
 import { useUiStateStore } from "../uiStateStore";
-import { syncBrowserChromeTheme } from "../hooks/useTheme";
+import { syncBrowserChromeTheme, useTheme } from "../hooks/useTheme";
 import { configureClientTracing } from "../observability/clientTracing";
 import {
   isPrimaryEnvironmentRequestError,
   isTransientBootstrapError,
+  resetInFlightServerAuthBootstrap,
   resolveInitialServerAuthGateState,
 } from "../environments/primary";
 import { hasHostedPairingRequest, isHostedStaticApp } from "../hostedPairing";
@@ -155,12 +160,16 @@ export const Route = createRootRoute({
   },
   component: RootRouteView,
   errorComponent: RootRouteErrorView,
+  notFoundComponent: RootNotFound,
   head: () => ({
     meta: [{ name: "title", content: APP_DISPLAY_NAME }],
   }),
 });
 
 function RootRouteView() {
+  // Keep OS prefers-color-scheme and cross-tab theme listeners active across
+  // every route (including Settings pages that do not mount ChatView).
+  useTheme();
   const pathname = useLocation({ select: (location) => location.pathname });
   useRememberSettingsReturn();
   useServiceWorkerNavigation();
@@ -291,6 +300,7 @@ function RootRouteView() {
           {primaryEnvironmentAuthenticated ? <PendingContactChangeDialogHost /> : null}
           {primaryEnvironmentAuthenticated ? <PendingResponseApprovalNotificationHost /> : null}
           {primaryEnvironmentAuthenticated ? <UsageLimitNotificationHost /> : null}
+          {primaryEnvironmentAuthenticated ? <VibeNotificationHost /> : null}
           {appShell}
         </DesktopPermissionsGate>
       </AnchoredToastProvider>
@@ -392,11 +402,35 @@ function HostedStaticEnvironmentBootstrap() {
     setActiveEnvironmentId(firstSavedEnvironment.environmentId);
   }, [activeEnvironmentId, environments]);
 
-  return null;
+  return <AskFewerQuestionsMigration environments={environments} />;
 }
 
-function RootRouteErrorView({ error }: ErrorComponentProps) {
+/** Styled fallback for unmatched top-level URLs so users always have a heading, landmark, and recovery action. */
+export function RootNotFound() {
+  return (
+    <SidebarInset className="min-h-dvh">
+      <StartupSplashDone />
+      <div className="flex flex-1 items-center justify-center px-4 py-10 text-foreground sm:px-6">
+        <div className="flex max-w-sm flex-col items-center gap-3 text-center">
+          <p className="text-[11px] font-semibold tracking-[0.18em] text-muted-foreground uppercase">
+            {APP_DISPLAY_NAME}
+          </p>
+          <h1 className="text-lg font-semibold tracking-tight text-foreground">Page not found</h1>
+          <p className="text-sm text-muted-foreground">
+            This page doesn&apos;t exist or may have moved.
+          </p>
+          <Button render={<Link to="/" />} size="sm">
+            Back to {APP_BASE_NAME}
+          </Button>
+        </div>
+      </div>
+    </SidebarInset>
+  );
+}
+
+function RootRouteErrorView({ error, reset }: ErrorComponentProps) {
   const router = useRouter();
+  const retryingRef = useRef(false);
   const dynamicImportFailure = isDynamicImportFailure(error);
   // The server was out of reach, not broken: try again on our own.
   const unreachable = isPrimaryEnvironmentRequestError(error) && isTransientBootstrapError(error);
@@ -410,6 +444,21 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
       : errorMessage(error);
   const details = errorDetails(error);
 
+  const retryRouteLoad = useCallback(
+    (supersedeBootstrap: boolean) => {
+      if (retryingRef.current && !supersedeBootstrap) return;
+      retryingRef.current = true;
+      if (supersedeBootstrap) {
+        resetInFlightServerAuthBootstrap();
+      }
+      reset();
+      void Promise.resolve(router.invalidate()).finally(() => {
+        retryingRef.current = false;
+      });
+    },
+    [reset, router],
+  );
+
   useEffect(() => {
     recordWebPageLifecycleEvent(dynamicImportFailure ? "module-error" : "route-error");
   }, [error, dynamicImportFailure]);
@@ -419,9 +468,9 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
     return installRootErrorAutoRetry({
       window,
       document,
-      retry: () => void router.invalidate(),
+      retry: () => retryRouteLoad(false),
     });
-  }, [unreachable, router]);
+  }, [unreachable, retryRouteLoad]);
 
   return (
     <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-background px-4 py-10 text-foreground sm:px-6">
@@ -449,9 +498,9 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
                 reloadWithFreshAppShell(window.location, Date.now());
                 return;
               }
-              // `reset` alone only re-renders this boundary; a failure while
-              // the root route loaded needs the route to run again.
-              void router.invalidate();
+              // Reset the error boundary, supersede any pre-sleep hung auth
+              // bootstrap, and re-run the root route loader.
+              retryRouteLoad(true);
             }}
           >
             {dynamicImportFailure ? "Reload app" : "Try again"}

@@ -13,9 +13,14 @@ irm https://dev.meta.ai/install.ps1 | iex            # Windows PowerShell
 
 Both scripts drop a launcher into a user-local bin directory (`~/.local/bin/muse` on POSIX), so neither needs elevation.
 
-Installing does not sign you in. Run `muse login` in a terminal to connect your Meta account — the provider card shows that command with one-tap copy. Solla Code reports the provider as installed-but-unauthenticated until `~/.config/muse/auth.json` exists; there is no in-app sign-in, because nothing in the app can complete Muse's own browser flow.
+After installing Muse, sign in from **Settings → Providers → Muse Code** (for the primary
+environment) and approve the device code in your browser. You can also run `muse login` in a
+terminal on the Muse host. If the primary environment reports a credential file that needs repair,
+choose **Repair sign-in** in Settings and confirm the replacement. On a connected peer project,
+choose **Repair sign-in** from that project's model picker, Vibe board usage bar, or account
+switcher — or run `muse login` on that peer host — to repair that peer's own credential.
 
-Signing in is not enough on its own: **the account also needs a Muse plan.** Without one, `model/list` still returns Meta's whole catalogue, but every entry comes back `isActive: false` — the CLI's own picker calls this "model catalog has no visible models". Solla Code offers only active models, and says so on the provider card rather than showing an empty list with no reason. Add a plan at <https://developer.meta.com/ai/lp/muse-code/>. (Muse's CLI prints an Accounts Center deep link instead, but that one only resolves for a browser already signed in to Meta - signed out it bounces through an OIDC login that dead-ends in a 404.)
+Signing in is not enough on its own: **the account also needs a Muse plan.** Without one, `model/list` still returns Meta's whole catalogue, but every entry comes back `isActive: false` — the CLI's own picker calls this "model catalog has no visible models". Solla Code offers only active models, and says so on the provider card rather than showing an empty list with no reason. Add a plan at <https://developer.meta.com/ai/lp/muse-code/>. (Muse's CLI prints an Accounts Center deep link instead, but that one only resolves for a browser already signed in to Meta — signed out it bounces through an OIDC login that dead-ends in a 404.)
 
 ## How the integration works
 
@@ -103,4 +108,4 @@ The probe uses an isolated local MCP server and verifies the exact `thread_histo
 
 ### Saved-session progress recovery
 
-When an old live-view cursor has expired, Solla continues reading the session’s durable progress pages instead of repeatedly trying the rejected anchor. This fallback does not add a warning to the work log. Authorization errors and failures to recover the final reply remain visible.
+When an old live-view cursor has expired, Solla continues reading the session's durable progress pages instead of repeatedly trying the rejected anchor. This fallback does not add a warning to the work log. Authorization errors and failures to recover the final reply remain visible.

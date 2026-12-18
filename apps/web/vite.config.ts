@@ -2,6 +2,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import babel from "@rolldown/plugin-babel";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
+import { playwright } from "@vitest/browser-playwright";
 import { defineProject, type TestProjectInlineConfiguration } from "vite-plus/test/config";
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
@@ -87,6 +88,30 @@ const unitTestProject = {
   },
 } satisfies TestProjectInlineConfiguration;
 
+const vibeGeometryTestProject = {
+  define: {
+    "import.meta.env.VIBE_CODEX_TRACE": JSON.stringify(process.env.VIBE_CODEX_TRACE ?? ""),
+  },
+  extends: true,
+  test: {
+    name: "vibe-geometry",
+    include: [
+      "src/components/vibe/{VibeBoardPage,VibeOverviewPage,VibeReleaseDialog}.test.tsx",
+      "src/components/ui/dialogGeometry.browser.tsx",
+      "src/components/settings/settingsGeometry.browser.tsx",
+      "src/components/chat/ModelPickerContent.browser.tsx",
+      ...(process.env.VIBE_CODEX_TRACE ? ["src/components/chat/VibeResume.browser.tsx"] : []),
+    ],
+    browser: {
+      enabled: true,
+      headless: true,
+      provider: playwright(),
+      instances: [{ browser: "chromium" }],
+    },
+    testTimeout: 60_000,
+  },
+} satisfies TestProjectInlineConfiguration;
+
 function resolveDevProxyTarget(
   backendPort: string | undefined,
   wsUrl: string | undefined,
@@ -156,8 +181,87 @@ const VENDOR_CHUNK_GROUPS = [
   },
 ];
 
-export default defineConfig(() => {
+export default defineConfig(({ command, mode }) => {
+  // `vp run` cached task environments can leave NODE_ENV unset or empty, which
+  // causes React/Babel to bundle development builds unless explicitly normalized.
+  if (command === "build" && mode === "production") {
+    process.env.NODE_ENV = "production";
+  }
   return {
+    run: {
+      tasks: {
+        build: {
+          command: "vp build --mode production",
+          cache: true as const,
+          env: [
+            "NODE_ENV",
+            "APP_VERSION",
+            "T3CODE_SINGLE_ORIGIN_DEV",
+            "T3CODE_WEB_SOURCEMAP",
+            "VITE_WS_URL",
+            "VITE_HTTP_URL",
+            "VITE_HOSTED_APP_URL",
+            "VITE_HOSTED_APP_CHANNEL",
+            "VERCEL_ENV",
+            "VERCEL_PROJECT_PRODUCTION_URL",
+            "VERCEL_URL",
+            "T3CODE_CLERK_PUBLISHABLE_KEY",
+            "VITE_CLERK_PUBLISHABLE_KEY",
+            "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY",
+            "T3CODE_CLERK_JWT_TEMPLATE",
+            "VITE_CLERK_JWT_TEMPLATE",
+            "EXPO_PUBLIC_CLERK_JWT_TEMPLATE",
+            "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID",
+            "VITE_CLERK_CLI_OAUTH_CLIENT_ID",
+            "T3CODE_RELAY_URL",
+            "VITE_T3CODE_RELAY_URL",
+            "T3CODE_RELAY_CLIENT_OTLP_TRACES_URL",
+            "VITE_RELAY_OTLP_TRACES_URL",
+            "T3CODE_RELAY_CLIENT_OTLP_TRACES_DATASET",
+            "VITE_RELAY_OTLP_TRACES_DATASET",
+            "T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN",
+            "VITE_RELAY_OTLP_TRACES_TOKEN",
+            "T3CODE_CLERK_PASSKEY_RP_DOMAINS",
+            "T3CODE_WEB_ROUTER_URL",
+            "T3CODE_WEB_LATEST_DOMAIN",
+            "T3CODE_WEB_NIGHTLY_DOMAIN",
+          ],
+          untrackedEnv: ["T3CODE_PRECOMPRESS_CACHE", "T3CODE_PRECOMPRESS_CACHE_DIR"],
+          input: [
+            "index.html",
+            "package.json",
+            "tsconfig.json",
+            "vite.config.ts",
+            "buildPerformance.ts",
+            "public/**",
+            "src/**",
+            "!src/**/*.test.*",
+            "!src/**/*.browser.*",
+            "!src/components/__screenshots__/**",
+            { pattern: "packages/contracts/src/**", base: "workspace" as const },
+            { pattern: "packages/contracts/package.json", base: "workspace" as const },
+            { pattern: "packages/shared/src/**", base: "workspace" as const },
+            { pattern: "packages/shared/package.json", base: "workspace" as const },
+            { pattern: "packages/client-runtime/src/**", base: "workspace" as const },
+            { pattern: "packages/client-runtime/package.json", base: "workspace" as const },
+            { pattern: "packages/ssh/src/**", base: "workspace" as const },
+            { pattern: "packages/ssh/package.json", base: "workspace" as const },
+            { pattern: "packages/tailscale/src/**", base: "workspace" as const },
+            { pattern: "packages/tailscale/package.json", base: "workspace" as const },
+            { pattern: "scripts/lib/public-config.ts", base: "workspace" as const },
+            { pattern: "pnpm-lock.yaml", base: "workspace" as const },
+            { pattern: "pnpm-workspace.yaml", base: "workspace" as const },
+            { pattern: ".env", base: "workspace" as const },
+            { pattern: ".env.local", base: "workspace" as const },
+            "!**/src/**/*.test.*",
+          ],
+          output: [
+            "dist/**",
+            { pattern: ".solla-cache/web-build-manifest.json", base: "workspace" as const },
+          ],
+        },
+      },
+    },
     plugins: [
       tanstackRouter(),
       react(),
@@ -257,7 +361,7 @@ export default defineConfig(() => {
       },
     },
     test: {
-      projects: [defineProject(unitTestProject)],
+      projects: [defineProject(unitTestProject), defineProject(vibeGeometryTestProject)],
     },
   };
 });

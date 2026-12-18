@@ -85,7 +85,7 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
             </Text>
           </View>
           {isDefaultRef ? (
-            <Text className="text-xs leading-normal text-amber-700 dark:text-amber-400">
+            <Text className="text-xs leading-normal text-amber-800 dark:text-amber-400">
               Warning: this is the default branch.
             </Text>
           ) : null}
@@ -102,6 +102,7 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
             <View className="flex-row items-center gap-2">
               {!allSelected && isEditingFiles ? (
                 <Pressable
+                  accessibilityRole="button"
                   className="bg-subtle rounded-full px-3 py-2"
                   onPress={() => setExcludedFiles(new Set())}
                 >
@@ -109,6 +110,7 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
                 </Pressable>
               ) : null}
               <Pressable
+                accessibilityRole="button"
                 className="bg-subtle rounded-full px-3 py-2"
                 onPress={() => setIsEditingFiles((current) => !current)}
               >
@@ -130,8 +132,12 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
                   <Text className="text-foreground flex-1 text-sm font-medium" numberOfLines={1}>
                     {file.path}
                   </Text>
-                  <Text className="text-xs font-t3-bold text-emerald-500">+{file.insertions}</Text>
-                  <Text className="text-xs font-t3-bold text-rose-500">-{file.deletions}</Text>
+                  <Text className="text-xs font-t3-bold text-emerald-700 dark:text-emerald-400">
+                    +{file.insertions}
+                  </Text>
+                  <Text className="text-xs font-t3-bold text-rose-700 dark:text-rose-400">
+                    -{file.deletions}
+                  </Text>
                 </View>
               ))}
               {selectedFiles.length > selectedFilePreview.length ? (
@@ -147,6 +153,8 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
                 return (
                   <Pressable
                     key={file.path}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: included }}
                     className={cn(
                       "rounded-[18px] border px-4 py-3",
                       included ? "border-border" : "border-border-subtle",
@@ -181,10 +189,10 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
                         ) : null}
                       </View>
                       <View className="items-end gap-1">
-                        <Text className="text-xs font-t3-bold text-emerald-500">
+                        <Text className="text-xs font-t3-bold text-emerald-700 dark:text-emerald-400">
                           +{file.insertions}
                         </Text>
-                        <Text className="text-xs font-t3-bold text-rose-500">
+                        <Text className="text-xs font-t3-bold text-rose-700 dark:text-rose-400">
                           -{file.deletions}
                         </Text>
                       </View>

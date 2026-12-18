@@ -96,11 +96,17 @@ export function CredentialsSettingsPanel() {
               type="button"
               variant="outline"
               size="sm"
+              className="max-md:min-h-11 pointer-coarse:min-h-11"
               onClick={() => void navigate({ to: "/settings/general", replace: true })}
             >
               Back to General
             </Button>
-            <Button type="button" size="sm" onClick={() => setConfirmOpen(true)}>
+            <Button
+              type="button"
+              size="sm"
+              className="max-md:min-h-11 pointer-coarse:min-h-11"
+              onClick={() => setConfirmOpen(true)}
+            >
               {ACCOUNTS_CONFIRM_ACTION}
             </Button>
           </div>

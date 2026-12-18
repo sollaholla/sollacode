@@ -6,10 +6,10 @@
  * Full-Access auto-approved) add/update changes through Contacts.app via JXA.
  */
 import * as NodeChildProcess from "node:child_process";
-import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeSqlite from "node:sqlite";
+import type * as NodeSqlite from "node:sqlite";
 
 import type { VmAgentMessagesAccess } from "@t3tools/contracts";
 import {
@@ -20,11 +20,13 @@ import {
   type ContactProfileFields,
 } from "@t3tools/shared/contactChangeRequest";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import { normalizeHandle } from "./messagesLogic.ts";
+import { querySqliteReadOnly } from "./sqliteReadWorker.ts";
 
 export interface MacContactRecord {
   readonly id: string;
@@ -58,14 +60,19 @@ export class ContactsAccessError extends Error {
 
 export interface ContactsHost {
   readonly supported: boolean;
-  readonly listContacts: () => ReadonlyArray<MacContactRecord>;
+  readonly listContacts: () =>
+    | Promise<ReadonlyArray<MacContactRecord>>
+    | ReadonlyArray<MacContactRecord>;
   readonly findContact: (query: {
     readonly handle?: string | null | undefined;
     readonly name?: string | null | undefined;
-  }) => MacContactRecord | null;
-  readonly searchContacts: (query: string, limit?: number) => ReadonlyArray<MacContactRecord>;
+  }) => Promise<MacContactRecord | null> | MacContactRecord | null;
+  readonly searchContacts: (
+    query: string,
+    limit?: number,
+  ) => Promise<ReadonlyArray<MacContactRecord>> | ReadonlyArray<MacContactRecord>;
   readonly applyContactChange: (request: ContactChangeRequest) => Promise<AppliedContactChange>;
-  readonly contactsAccess: () => VmAgentMessagesAccess;
+  readonly contactsAccess: () => Promise<VmAgentMessagesAccess> | VmAgentMessagesAccess;
 }
 
 export interface AgentContactsShape {
@@ -106,8 +113,6 @@ const TCC_DATABASE_PATH = NodePath.join(
 );
 /** Core Data / Apple reference date: 2001-01-01T00:00:00Z in Unix ms. */
 const APPLE_EPOCH_MS = 978_307_200_000;
-
-type RawRow = Record<string, NodeSqlite.SQLOutputValue>;
 
 const asString = (value: NodeSqlite.SQLOutputValue | undefined): string | null =>
   typeof value === "string" ? value : null;
@@ -156,150 +161,162 @@ export const contactRecordToProfileFields = (record: MacContactRecord): ContactP
   ...(record.note ? { note: record.note } : {}),
 });
 
-const addressBookPaths = (): ReadonlyArray<string> => {
-  const paths = [NodePath.join(ADDRESS_BOOK_DIR, "AddressBook-v22.abcddb")];
+const addressBookPaths = async (): Promise<ReadonlyArray<string>> => {
+  const candidates = [NodePath.join(ADDRESS_BOOK_DIR, "AddressBook-v22.abcddb")];
   try {
-    for (const source of NodeFS.readdirSync(NodePath.join(ADDRESS_BOOK_DIR, "Sources"))) {
-      paths.push(NodePath.join(ADDRESS_BOOK_DIR, "Sources", source, "AddressBook-v22.abcddb"));
+    for (const source of await NodeFSP.readdir(NodePath.join(ADDRESS_BOOK_DIR, "Sources"))) {
+      candidates.push(NodePath.join(ADDRESS_BOOK_DIR, "Sources", source, "AddressBook-v22.abcddb"));
     }
   } catch {
     // No account stores.
   }
-  return paths.filter((path) => NodeFS.existsSync(path));
+  const existing: Array<string> = [];
+  for (const candidate of candidates) {
+    try {
+      await NodeFSP.access(candidate);
+      existing.push(candidate);
+    } catch {
+      // Store does not exist.
+    }
+  }
+  return existing;
 };
 
-const readContactsFromDatabase = (dbPath: string): ReadonlyArray<MacContactRecord> => {
-  const database = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
-  try {
-    const query = (sql: string): ReadonlyArray<RawRow> => {
-      try {
-        return database.prepare(sql).all();
-      } catch {
-        return [];
-      }
-    };
-    const phonesByOwner = new Map<number, Array<ContactLabeledValue>>();
-    for (const row of query(
-      `SELECT ZOWNER AS owner, ZLABEL AS label, ZFULLNUMBER AS value
-       FROM ZABCDPHONENUMBER WHERE ZFULLNUMBER IS NOT NULL`,
-    )) {
-      const owner = asNumber(row["owner"]);
-      const value = asString(row["value"])?.trim();
-      if (owner === null || !value) continue;
-      const label = cleanAppleLabel(asString(row["label"]));
-      const list = phonesByOwner.get(owner) ?? [];
-      list.push({ value, ...(label ? { label } : {}) });
-      phonesByOwner.set(owner, list);
-    }
+const readContactsFromDatabase = async (
+  dbPath: string,
+): Promise<ReadonlyArray<MacContactRecord>> => {
+  const [phoneRows, emailRows, addressRows, noteRows, recordRows] = await querySqliteReadOnly(
+    dbPath,
+    [
+      {
+        sql: `SELECT ZOWNER AS owner, ZLABEL AS label, ZFULLNUMBER AS value
+              FROM ZABCDPHONENUMBER WHERE ZFULLNUMBER IS NOT NULL`,
+        ignoreError: true,
+      },
+      {
+        sql: `SELECT ZOWNER AS owner, ZLABEL AS label, ZADDRESS AS value
+              FROM ZABCDEMAILADDRESS WHERE ZADDRESS IS NOT NULL`,
+        ignoreError: true,
+      },
+      {
+        sql: `SELECT ZOWNER AS owner, ZLABEL AS label, ZSTREET AS street, ZCITY AS city,
+                     ZSTATE AS state, ZZIPCODE AS postalCode, ZCOUNTRYNAME AS country
+              FROM ZABCDPOSTALADDRESS`,
+        ignoreError: true,
+      },
+      {
+        sql: `SELECT ZCONTACT AS owner, ZTEXT AS text FROM ZABCDNOTE WHERE ZTEXT IS NOT NULL`,
+        ignoreError: true,
+      },
+      {
+        sql: `SELECT Z_PK AS pk, ZFIRSTNAME AS firstName, ZLASTNAME AS lastName,
+                     ZNICKNAME AS nickname, ZORGANIZATION AS organization,
+                     ZJOBTITLE AS jobTitle, ZBIRTHDAY AS birthday,
+                     ZBIRTHDAYYEAR AS birthdayYear, ZUNIQUEID AS uniqueId
+              FROM ZABCDRECORD`,
+        ignoreError: true,
+      },
+    ],
+  );
 
-    const emailsByOwner = new Map<number, Array<ContactLabeledValue>>();
-    for (const row of query(
-      `SELECT ZOWNER AS owner, ZLABEL AS label, ZADDRESS AS value
-       FROM ZABCDEMAILADDRESS WHERE ZADDRESS IS NOT NULL`,
-    )) {
-      const owner = asNumber(row["owner"]);
-      const value = asString(row["value"])?.trim();
-      if (owner === null || !value) continue;
-      const label = cleanAppleLabel(asString(row["label"]));
-      const list = emailsByOwner.get(owner) ?? [];
-      list.push({ value, ...(label ? { label } : {}) });
-      emailsByOwner.set(owner, list);
-    }
-
-    const addressesByOwner = new Map<number, Array<ContactPostalAddress>>();
-    for (const row of query(
-      `SELECT ZOWNER AS owner, ZLABEL AS label, ZSTREET AS street, ZCITY AS city,
-              ZSTATE AS state, ZZIPCODE AS postalCode, ZCOUNTRYNAME AS country
-       FROM ZABCDPOSTALADDRESS`,
-    )) {
-      const owner = asNumber(row["owner"]);
-      if (owner === null) continue;
-      const street = asString(row["street"])?.trim() || undefined;
-      const city = asString(row["city"])?.trim() || undefined;
-      const state = asString(row["state"])?.trim() || undefined;
-      const postalCode = asString(row["postalCode"])?.trim() || undefined;
-      const country = asString(row["country"])?.trim() || undefined;
-      if (!street && !city && !state && !postalCode && !country) continue;
-      const label = cleanAppleLabel(asString(row["label"]));
-      const list = addressesByOwner.get(owner) ?? [];
-      list.push({
-        ...(label ? { label } : {}),
-        ...(street ? { street } : {}),
-        ...(city ? { city } : {}),
-        ...(state ? { state } : {}),
-        ...(postalCode ? { postalCode } : {}),
-        ...(country ? { country } : {}),
-      });
-      addressesByOwner.set(owner, list);
-    }
-
-    const notesByOwner = new Map<number, string>();
-    for (const row of query(
-      `SELECT ZCONTACT AS owner, ZTEXT AS text FROM ZABCDNOTE WHERE ZTEXT IS NOT NULL`,
-    )) {
-      const owner = asNumber(row["owner"]);
-      const text = asString(row["text"])?.trim();
-      if (owner !== null && text) notesByOwner.set(owner, text);
-    }
-
-    const records: Array<MacContactRecord> = [];
-    for (const row of query(
-      `SELECT Z_PK AS pk, ZFIRSTNAME AS firstName, ZLASTNAME AS lastName,
-              ZNICKNAME AS nickname, ZORGANIZATION AS organization,
-              ZJOBTITLE AS jobTitle, ZBIRTHDAY AS birthday,
-              ZBIRTHDAYYEAR AS birthdayYear, ZUNIQUEID AS uniqueId
-       FROM ZABCDRECORD`,
-    )) {
-      const pk = asNumber(row["pk"]);
-      if (pk === null) continue;
-      const firstName = asString(row["firstName"])?.trim() || null;
-      const lastName = asString(row["lastName"])?.trim() || null;
-      const nickname = asString(row["nickname"])?.trim() || null;
-      const organization = asString(row["organization"])?.trim() || null;
-      const jobTitle = asString(row["jobTitle"])?.trim() || null;
-      const phones = phonesByOwner.get(pk) ?? [];
-      const emails = emailsByOwner.get(pk) ?? [];
-      const addresses = addressesByOwner.get(pk) ?? [];
-      const note = notesByOwner.get(pk) ?? null;
-      const birthday = formatAppleBirthday(
-        asNumber(row["birthday"]),
-        asNumber(row["birthdayYear"]),
-      );
-      if (
-        firstName === null &&
-        lastName === null &&
-        nickname === null &&
-        organization === null &&
-        phones.length === 0 &&
-        emails.length === 0
-      ) {
-        continue;
-      }
-      const displayName = formatContactName({
-        ...(firstName ? { firstName } : {}),
-        ...(lastName ? { lastName } : {}),
-        ...(nickname ? { nickname } : {}),
-        ...(organization ? { organization } : {}),
-      });
-      records.push({
-        id: asString(row["uniqueId"]) ?? `${dbPath}:${pk}`,
-        displayName,
-        firstName,
-        lastName,
-        nickname,
-        organization,
-        jobTitle,
-        birthday,
-        note,
-        phones,
-        emails,
-        addresses,
-      });
-    }
-    return records;
-  } finally {
-    database.close();
+  const phonesByOwner = new Map<number, Array<ContactLabeledValue>>();
+  for (const row of phoneRows ?? []) {
+    const owner = asNumber(row["owner"]);
+    const value = asString(row["value"])?.trim();
+    if (owner === null || !value) continue;
+    const label = cleanAppleLabel(asString(row["label"]));
+    const list = phonesByOwner.get(owner) ?? [];
+    list.push({ value, ...(label ? { label } : {}) });
+    phonesByOwner.set(owner, list);
   }
+
+  const emailsByOwner = new Map<number, Array<ContactLabeledValue>>();
+  for (const row of emailRows ?? []) {
+    const owner = asNumber(row["owner"]);
+    const value = asString(row["value"])?.trim();
+    if (owner === null || !value) continue;
+    const label = cleanAppleLabel(asString(row["label"]));
+    const list = emailsByOwner.get(owner) ?? [];
+    list.push({ value, ...(label ? { label } : {}) });
+    emailsByOwner.set(owner, list);
+  }
+
+  const addressesByOwner = new Map<number, Array<ContactPostalAddress>>();
+  for (const row of addressRows ?? []) {
+    const owner = asNumber(row["owner"]);
+    if (owner === null) continue;
+    const street = asString(row["street"])?.trim() || undefined;
+    const city = asString(row["city"])?.trim() || undefined;
+    const state = asString(row["state"])?.trim() || undefined;
+    const postalCode = asString(row["postalCode"])?.trim() || undefined;
+    const country = asString(row["country"])?.trim() || undefined;
+    if (!street && !city && !state && !postalCode && !country) continue;
+    const label = cleanAppleLabel(asString(row["label"]));
+    const list = addressesByOwner.get(owner) ?? [];
+    list.push({
+      ...(label ? { label } : {}),
+      ...(street ? { street } : {}),
+      ...(city ? { city } : {}),
+      ...(state ? { state } : {}),
+      ...(postalCode ? { postalCode } : {}),
+      ...(country ? { country } : {}),
+    });
+    addressesByOwner.set(owner, list);
+  }
+
+  const notesByOwner = new Map<number, string>();
+  for (const row of noteRows ?? []) {
+    const owner = asNumber(row["owner"]);
+    const text = asString(row["text"])?.trim();
+    if (owner !== null && text) notesByOwner.set(owner, text);
+  }
+
+  const records: Array<MacContactRecord> = [];
+  for (const row of recordRows ?? []) {
+    const pk = asNumber(row["pk"]);
+    if (pk === null) continue;
+    const firstName = asString(row["firstName"])?.trim() || null;
+    const lastName = asString(row["lastName"])?.trim() || null;
+    const nickname = asString(row["nickname"])?.trim() || null;
+    const organization = asString(row["organization"])?.trim() || null;
+    const jobTitle = asString(row["jobTitle"])?.trim() || null;
+    const phones = phonesByOwner.get(pk) ?? [];
+    const emails = emailsByOwner.get(pk) ?? [];
+    const addresses = addressesByOwner.get(pk) ?? [];
+    const note = notesByOwner.get(pk) ?? null;
+    const birthday = formatAppleBirthday(asNumber(row["birthday"]), asNumber(row["birthdayYear"]));
+    if (
+      firstName === null &&
+      lastName === null &&
+      nickname === null &&
+      organization === null &&
+      phones.length === 0 &&
+      emails.length === 0
+    ) {
+      continue;
+    }
+    const displayName = formatContactName({
+      ...(firstName ? { firstName } : {}),
+      ...(lastName ? { lastName } : {}),
+      ...(nickname ? { nickname } : {}),
+      ...(organization ? { organization } : {}),
+    });
+    records.push({
+      id: asString(row["uniqueId"]) ?? `${dbPath}:${pk}`,
+      displayName,
+      firstName,
+      lastName,
+      nickname,
+      organization,
+      jobTitle,
+      birthday,
+      note,
+      phones,
+      emails,
+      addresses,
+    });
+  }
+  return records;
 };
 
 export const findContactInList = (
@@ -400,21 +417,30 @@ function run(argv) {
           for (var p = 0; p < phones.length; p++) {
             if (matchHandles.indexOf(normalize(phones[p].value())) !== -1) { hit = true; break; }
           }
-        } catch (e) {}
+        } catch (e) {
+          // JXA throws AppleEvent -1728 when a contact has no phones collection.
+          void e;
+        }
         if (!hit) {
           try {
             var emails = person.emails();
             for (var em = 0; em < emails.length; em++) {
               if (matchHandles.indexOf(normalize(emails[em].value())) !== -1) { hit = true; break; }
             }
-          } catch (e) {}
+          } catch (e) {
+            // JXA throws when a contact has no emails collection.
+            void e;
+          }
         }
       }
       if (!hit && payload.action === "update" && matchName.length > 0) {
         try {
           var fullName = String(person.name() || "").trim().toLowerCase();
           if (fullName === matchName) hit = true;
-        } catch (e) {}
+        } catch (e) {
+          // JXA throws when a contact record lacks a name property.
+          void e;
+        }
       }
       if (hit) { target = person; break; }
     }
@@ -448,7 +474,10 @@ function run(argv) {
     var existingPhones = [];
     try {
       existingPhones = target.phones().map(function(ph) { return normalize(ph.value()); });
-    } catch (e) {}
+    } catch (e) {
+      // Newly created JXA contacts may not expose phones() before the first push.
+      void e;
+    }
     for (var pi = 0; pi < fields.phones.length; pi++) {
       var phone = fields.phones[pi];
       if (!phone || !phone.value) continue;
@@ -464,7 +493,10 @@ function run(argv) {
     var existingEmails = [];
     try {
       existingEmails = target.emails().map(function(em) { return normalize(em.value()); });
-    } catch (e) {}
+    } catch (e) {
+      // Newly created JXA contacts may not expose emails() before the first push.
+      void e;
+    }
     for (var ei = 0; ei < fields.emails.length; ei++) {
       var email = fields.emails[ei];
       if (!email || !email.value) continue;
@@ -505,7 +537,12 @@ function run(argv) {
   if (fields.note) noteParts.push(fields.note);
   if (noteParts.length > 0) {
     var existingNote = "";
-    try { existingNote = String(target.note() || "").trim(); } catch (e) {}
+    try {
+      existingNote = String(target.note() || "").trim();
+    } catch (e) {
+      // Contacts records without a note throw on note() in JXA.
+      void e;
+    }
     var additions = noteParts.filter(function(part) {
       return existingNote.toLowerCase().indexOf(part.toLowerCase()) === -1;
     });
@@ -517,7 +554,12 @@ function run(argv) {
 
   Contacts.save();
   var finalName = "";
-  try { finalName = String(target.name() || "").trim(); } catch (e) {}
+  try {
+    finalName = String(target.name() || "").trim();
+  } catch (e) {
+    // Fall back to payload.displayName when Contacts omits name().
+    void e;
+  }
   return JSON.stringify({
     action: actualAction,
     displayName: finalName || payload.displayName || "Contact",
@@ -542,7 +584,11 @@ const runJxa = (script: string, args: ReadonlyArray<string>, timeoutMs: number) 
     NodeChildProcess.execFile(
       "/usr/bin/osascript",
       ["-l", "JavaScript", "-e", script, ...args],
-      { timeout: timeoutMs, maxBuffer: 256 * 1024 },
+      {
+        timeout: timeoutMs,
+        maxBuffer: 256 * 1024,
+        env: scrubServerProcessEnv(process.env),
+      },
       (error, stdout, stderr) => {
         if (error === null) resolve(String(stdout).trim());
         else reject(new Error(String(stderr).trim() || error.message));
@@ -551,13 +597,13 @@ const runJxa = (script: string, args: ReadonlyArray<string>, timeoutMs: number) 
   });
 
 export const makeMacContactsHost = (platform: NodeJS.Platform): ContactsHost => {
-  const listContacts = (): ReadonlyArray<MacContactRecord> => {
+  const listContacts = async (): Promise<ReadonlyArray<MacContactRecord>> => {
     if (platform !== "darwin") return [];
     const seenIds = new Set<string>();
     const all: Array<MacContactRecord> = [];
-    for (const dbPath of addressBookPaths()) {
+    for (const dbPath of await addressBookPaths()) {
       try {
-        for (const record of readContactsFromDatabase(dbPath)) {
+        for (const record of await readContactsFromDatabase(dbPath)) {
           if (seenIds.has(record.id)) continue;
           seenIds.add(record.id);
           all.push(record);
@@ -572,8 +618,9 @@ export const makeMacContactsHost = (platform: NodeJS.Platform): ContactsHost => 
   return {
     supported: platform === "darwin",
     listContacts,
-    findContact: (query) => findContactInList(listContacts(), query),
-    searchContacts: (query, limit = 15) => searchContactsInList(listContacts(), query, limit),
+    findContact: async (query) => findContactInList(await listContacts(), query),
+    searchContacts: async (query, limit = 15) =>
+      searchContactsInList(await listContacts(), query, limit),
     applyContactChange: async (request) => {
       if (platform !== "darwin") {
         throw new ContactsAccessError("denied", "macOS Contacts is only available on a Mac.");
@@ -602,26 +649,22 @@ export const makeMacContactsHost = (platform: NodeJS.Platform): ContactsHost => 
         throw classifyContactsError(error);
       }
     },
-    contactsAccess: () => {
+    contactsAccess: async () => {
       if (platform !== "darwin") return "unknown";
       try {
-        const database = new NodeSqlite.DatabaseSync(TCC_DATABASE_PATH, { readOnly: true });
-        try {
-          const row = database
-            .prepare(
-              `SELECT auth_value AS value FROM access
-               WHERE client LIKE 'com.sollacode.%'
-                 AND (service = 'kTCCServiceAddressBook'
-                   OR (service = 'kTCCServiceAppleEvents' AND indirect_object_identifier = 'com.apple.AddressBook'))
-               ORDER BY last_modified DESC LIMIT 1`,
-            )
-            .get();
-          if (row === undefined) return "unknown";
-          const value = asNumber(row["value"]);
-          return value === 2 ? "granted" : value === 0 ? "denied" : "unknown";
-        } finally {
-          database.close();
-        }
+        const [rows] = await querySqliteReadOnly(TCC_DATABASE_PATH, [
+          {
+            sql: `SELECT auth_value AS value FROM access
+                  WHERE client LIKE 'com.sollacode.%'
+                    AND (service = 'kTCCServiceAddressBook'
+                      OR (service = 'kTCCServiceAppleEvents' AND indirect_object_identifier = 'com.apple.AddressBook'))
+                  ORDER BY last_modified DESC LIMIT 1`,
+          },
+        ]);
+        const row = rows?.[0];
+        if (row === undefined) return "unknown";
+        const value = asNumber(row["value"]);
+        return value === 2 ? "granted" : value === 0 ? "denied" : "unknown";
       } catch {
         return "unknown";
       }
@@ -634,10 +677,11 @@ export const makeAgentContacts = (host: ContactsHost): AgentContactsShape => {
   return {
     supported: host.supported,
     revision: Effect.sync(() => writeRevision),
-    contactsAccess: Effect.sync(() => host.contactsAccess()),
-    listContacts: Effect.sync(() => host.listContacts()),
-    findContact: (query) => Effect.sync(() => host.findContact(query)),
-    searchContacts: (query, limit) => Effect.sync(() => host.searchContacts(query, limit)),
+    contactsAccess: Effect.promise(() => Promise.resolve(host.contactsAccess())),
+    listContacts: Effect.promise(() => Promise.resolve(host.listContacts())),
+    findContact: (query) => Effect.promise(() => Promise.resolve(host.findContact(query))),
+    searchContacts: (query, limit) =>
+      Effect.promise(() => Promise.resolve(host.searchContacts(query, limit))),
     applyContactChange: (request) =>
       Effect.tryPromise({
         try: () => host.applyContactChange(request),

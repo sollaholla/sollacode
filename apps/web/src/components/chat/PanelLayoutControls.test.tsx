@@ -30,4 +30,19 @@ describe("PanelLayoutControls", () => {
 
     expect(markup).toMatch(/\sdisabled(?:=|\s|>)/);
   });
+
+  it("renders an explicit close button without aria-pressed in sheet-close mode", () => {
+    const markup = renderToStaticMarkup(
+      <PanelLayoutControls
+        mode="sheet-close"
+        rightPanelAvailable
+        rightPanelOpen
+        rightPanelShortcutLabel={null}
+        onToggleRightPanel={vi.fn()}
+      />,
+    );
+
+    expect(markup).toContain('aria-label="Close workspace panel"');
+    expect(markup).not.toContain("aria-pressed");
+  });
 });

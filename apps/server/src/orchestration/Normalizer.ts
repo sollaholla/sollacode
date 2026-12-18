@@ -1,3 +1,4 @@
+import * as NodeOS from "node:os";
 import { HostProcessPlatform, HostProcessEnvironment } from "@t3tools/shared/hostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -13,8 +14,10 @@ import {
 
 import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
 import { ServerConfig } from "../config.ts";
+import { isForbiddenWorkspaceRootPath } from "../fileView.ts";
 import { parseBase64DataUrl } from "../imageMime.ts";
 import { prepareModelCompatibleImage } from "../modelImageCompatibility.ts";
+import { canonicalizePathBestEffort, expandHomePath } from "../pathSecurity.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { readVoiceNotePcm, transcribeVoiceNote } from "../voiceNoteTranscription.ts";
 
@@ -59,25 +62,36 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
     const serverConfig = yield* ServerConfig;
     const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
 
-    const normalizeProjectWorkspaceRoot = (workspaceRoot: string) =>
-      workspacePaths.normalizeWorkspaceRoot(workspaceRoot).pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestrationDispatchCommandError({
-              message: cause.message,
-            }),
-        ),
-      );
+    const canonicalizeBestEffort = (target: string) =>
+      canonicalizePathBestEffort(fileSystem, path, expandHomePath(target.trim(), path));
 
-    const normalizeProjectWorkspaceRootForCreate = (
-      workspaceRoot: string,
-      createIfMissing: boolean | undefined,
-    ) =>
-      workspacePaths
-        .normalizeWorkspaceRoot(workspaceRoot, {
-          createIfMissing: createIfMissing === true,
-        })
-        .pipe(
+    const assertAllowedProjectWorkspaceRoot = (workspaceRoot: string) =>
+      Effect.gen(function* () {
+        const [canonicalTarget, canonicalHomeDir, canonicalStateDir, canonicalBaseDir] =
+          yield* Effect.all([
+            canonicalizeBestEffort(workspaceRoot),
+            canonicalizeBestEffort(NodeOS.homedir()),
+            canonicalizeBestEffort(serverConfig.stateDir),
+            canonicalizeBestEffort(serverConfig.baseDir),
+          ]);
+        if (
+          isForbiddenWorkspaceRootPath(canonicalTarget, {
+            homeDir: canonicalHomeDir,
+            stateDir: canonicalStateDir,
+            baseDir: canonicalBaseDir,
+          })
+        ) {
+          return yield* new OrchestrationDispatchCommandError({
+            message:
+              "Cannot use the home directory, a filesystem root, or a protected host directory as a project workspace.",
+          });
+        }
+      });
+
+    const normalizeProjectWorkspaceRoot = (workspaceRoot: string) =>
+      Effect.gen(function* () {
+        yield* assertAllowedProjectWorkspaceRoot(workspaceRoot);
+        const normalized = yield* workspacePaths.normalizeWorkspaceRoot(workspaceRoot).pipe(
           Effect.mapError(
             (cause) =>
               new OrchestrationDispatchCommandError({
@@ -85,6 +99,31 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
               }),
           ),
         );
+        yield* assertAllowedProjectWorkspaceRoot(normalized);
+        return normalized;
+      });
+
+    const normalizeProjectWorkspaceRootForCreate = (
+      workspaceRoot: string,
+      createIfMissing: boolean | undefined,
+    ) =>
+      Effect.gen(function* () {
+        yield* assertAllowedProjectWorkspaceRoot(workspaceRoot);
+        const normalized = yield* workspacePaths
+          .normalizeWorkspaceRoot(workspaceRoot, {
+            createIfMissing: createIfMissing === true,
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationDispatchCommandError({
+                  message: cause.message,
+                }),
+            ),
+          );
+        yield* assertAllowedProjectWorkspaceRoot(normalized);
+        return normalized;
+      });
 
     if (canonicalCommand.type === "project.create") {
       return {
@@ -107,9 +146,56 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
       } satisfies OrchestrationCommand;
     }
 
+    if (canonicalCommand.type === "thread.create" && canonicalCommand.worktreePath !== null) {
+      return {
+        ...canonicalCommand,
+        worktreePath: yield* normalizeProjectWorkspaceRoot(canonicalCommand.worktreePath),
+      } satisfies OrchestrationCommand;
+    }
+
+    if (
+      canonicalCommand.type === "thread.meta.update" &&
+      canonicalCommand.worktreePath !== undefined &&
+      canonicalCommand.worktreePath !== null
+    ) {
+      return {
+        ...canonicalCommand,
+        worktreePath: yield* normalizeProjectWorkspaceRoot(canonicalCommand.worktreePath),
+      } satisfies OrchestrationCommand;
+    }
+
     if (canonicalCommand.type !== "thread.turn.start") {
       return canonicalCommand as OrchestrationCommand;
     }
+
+    const normalizedBootstrap = canonicalCommand.bootstrap
+      ? {
+          ...canonicalCommand.bootstrap,
+          ...(canonicalCommand.bootstrap.createThread
+            ? {
+                createThread: {
+                  ...canonicalCommand.bootstrap.createThread,
+                  worktreePath:
+                    canonicalCommand.bootstrap.createThread.worktreePath !== null
+                      ? yield* normalizeProjectWorkspaceRoot(
+                          canonicalCommand.bootstrap.createThread.worktreePath,
+                        )
+                      : null,
+                },
+              }
+            : {}),
+          ...(canonicalCommand.bootstrap.prepareWorktree
+            ? {
+                prepareWorktree: {
+                  ...canonicalCommand.bootstrap.prepareWorktree,
+                  projectCwd: yield* normalizeProjectWorkspaceRoot(
+                    canonicalCommand.bootstrap.prepareWorktree.projectCwd,
+                  ),
+                },
+              }
+            : {}),
+        }
+      : undefined;
 
     const normalizedAttachments = yield* Effect.forEach(
       canonicalCommand.message.attachments,
@@ -258,6 +344,7 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
 
     return {
       ...canonicalCommand,
+      ...(normalizedBootstrap !== undefined ? { bootstrap: normalizedBootstrap } : {}),
       message: {
         ...canonicalCommand.message,
         attachments: normalizedAttachments,

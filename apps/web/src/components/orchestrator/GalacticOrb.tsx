@@ -1,5 +1,6 @@
 import { type CSSProperties, type ReactNode, type Ref, useEffect, useRef } from "react";
 
+import { isIosWebKit } from "../../browser/isIosWebKit";
 import { cn } from "../../lib/utils";
 import { ORCHESTRATOR_ORB } from "@t3tools/client-runtime/state/agent-appearance";
 import type { VoiceSessionState } from "~/orchestrator/realtimeSession";
@@ -26,7 +27,7 @@ const HALOS: Record<OrbTint, string> = {
 export function GalacticOrb({
   size,
   tint,
-  animated = true,
+  animated = false,
   intensity = 0,
   scale = 1,
   className,
@@ -47,6 +48,7 @@ export function GalacticOrb({
   readonly children?: ReactNode;
 }) {
   const clipRef = useRef<HTMLVideoElement>(null);
+  const mountClip = !isIosWebKit();
   const vars = {
     "--orb-size": `${size}px`,
     "--orb-edge": HALOS[tint],
@@ -55,15 +57,45 @@ export function GalacticOrb({
     ...style,
   } as CSSProperties;
 
-  // Only `animated` touches the clip. It changes when a session starts or ends;
-  // anything following speech would change many times a minute and show as a jump.
+  // Only `animated` (plus page visibility / reduced motion) touches the clip.
+  // It changes when a session starts or ends; anything following speech would
+  // change many times a minute and show as a jump.
   useEffect(() => {
     const clip = clipRef.current;
     if (!clip) return;
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (animated && !reduced) void clip.play().catch(() => undefined);
-    else clip.pause();
+    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const sync = () => {
+      const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+      if (animated && !hidden && !preference.matches) void clip.play().catch(() => undefined);
+      else clip.pause();
+    };
+    sync();
+    preference.addEventListener?.("change", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      preference.removeEventListener?.("change", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, [animated]);
+
+  useEffect(() => {
+    if (!mountClip) return;
+    const clip = clipRef.current;
+    const clipSrc = orbClipUrl(ORCHESTRATOR_ORB);
+    if (clip && clip.getAttribute("src") !== clipSrc) {
+      clip.setAttribute("src", clipSrc);
+    }
+    return () => {
+      if (!clip || clip.isConnected) return;
+      try {
+        clip.pause();
+        clip.removeAttribute("src");
+        clip.load();
+      } catch {
+        // Minimal test DOM implementations may omit media reload hooks.
+      }
+    };
+  }, [mountClip]);
 
   return (
     <div
@@ -94,15 +126,18 @@ export function GalacticOrb({
           draggable={false}
           fetchPriority="low"
         />
-        {/* Always here, so pausing keeps its place. Nothing loads until it first plays. */}
-        <video
-          ref={clipRef}
-          src={orbClipUrl(ORCHESTRATOR_ORB)}
-          muted
-          loop
-          playsInline
-          preload="none"
-        />
+        {/* Always here on non-iOS so pausing keeps its place; skipped on iOS WebKit
+            where CoreMedia/AVPlayer hardware decoders contribute to Jetsam kills. */}
+        {mountClip ? (
+          <video
+            ref={clipRef}
+            src={orbClipUrl(ORCHESTRATOR_ORB)}
+            muted
+            loop
+            playsInline
+            preload="none"
+          />
+        ) : null}
         <img
           src={orbLayerUrl(ORCHESTRATOR_ORB, "glass")}
           alt=""

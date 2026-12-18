@@ -14,7 +14,7 @@ const alertVariants = cva("relative rounded-xl border px-3.5 py-3 text-card-fore
       error:
         "border-destructive/32 bg-destructive/4 text-destructive-foreground [&_[data-slot=alert-description]]:text-destructive-foreground/80 [&_svg]:text-destructive",
       info: "border-info/32 bg-info/4 [&_svg]:text-info",
-      success: "border-success/32 bg-success/4 [&_svg]:text-success",
+      success: "border-success/32 bg-success/4 [&_svg]:text-success-foreground",
       warning: "border-warning/32 bg-warning/4 [&_svg]:text-warning",
     },
   },

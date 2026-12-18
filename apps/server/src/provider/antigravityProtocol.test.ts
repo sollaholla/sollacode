@@ -189,6 +189,25 @@ describe("AntigravityLineFramer", () => {
     framer.push('{"event":"init"}\n');
     NodeAssert.deepEqual(framer.flush(), []);
   });
+
+  it("drops oversized newline-free lines without unbounded buffering and resumes on the next line", () => {
+    const overflows: Array<{ maxLineChars: number; droppedChars: number }> = [];
+    const framer = new AntigravityLineFramer({
+      maxLineChars: 32,
+      onLineOverflow: (info) => overflows.push(info),
+    });
+
+    // Feed 100 chars across multiple chunks with no newline, then a newline + valid JSON frame.
+    NodeAssert.deepEqual(framer.push("x".repeat(20)), []);
+    NodeAssert.deepEqual(framer.push("y".repeat(30)), []);
+    NodeAssert.deepEqual(framer.push("z".repeat(50)), []);
+    const after = framer.push('end\n{"event":"init"}\n');
+
+    NodeAssert.deepEqual(after, ['{"event":"init"}']);
+    NodeAssert.equal(framer.droppedOversizedLines, 1);
+    NodeAssert.deepEqual(overflows, [{ maxLineChars: 32, droppedChars: 103 }]);
+    NodeAssert.deepEqual(framer.flush(), []);
+  });
 });
 
 describe("AntigravityTurnAccumulator", () => {

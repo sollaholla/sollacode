@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
+import { useEffect, useId, useRef, useState } from "react";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
   ProviderApiKeyAccount,
@@ -15,6 +17,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Checkbox } from "../ui/checkbox";
 import { Dialog, DialogPopup, DialogHeader, DialogTitle, DialogDescription } from "../ui/dialog";
+import { RedactedInlineText, RedactedSensitiveText } from "./RedactedSensitiveText";
 
 export function ProviderApiKeyAccountsView(props: {
   readonly instanceId: ProviderInstanceId;
@@ -32,6 +35,8 @@ export function ProviderApiKeyAccountsView(props: {
   const [validation, setValidation] = useState<string | null>(null);
   const accounts = props.accounts?.accounts ?? [];
   const activeId = props.accounts?.activeAccountId ?? null;
+  const maxAccountsReached = accounts.length >= 20;
+  const maxAccountsHintId = useId();
   const startEdit = (account: ProviderApiKeyAccount | "new") => {
     setEditing(account);
     setName(account === "new" ? "" : account.name);
@@ -95,8 +100,10 @@ export function ProviderApiKeyAccountsView(props: {
       activate,
       ...(nextKey ? { apiKey: nextKey } : {}),
     });
-    setKey("");
-    if (ok) setEditing(null);
+    if (ok) {
+      setKey("");
+      setEditing(null);
+    }
   };
   return (
     <section className="min-w-0 space-y-4" aria-label="Named API-key accounts">
@@ -108,13 +115,20 @@ export function ProviderApiKeyAccountsView(props: {
         <Button
           size="sm"
           variant="outline"
-          disabled={props.pending || accounts.length >= 20}
+          disabled={props.pending || maxAccountsReached}
+          aria-describedby={maxAccountsReached ? maxAccountsHintId : undefined}
+          title={maxAccountsReached ? "Maximum of 20 saved API-key accounts reached" : undefined}
           onClick={() => startEdit("new")}
         >
           <PlusIcon className="size-3.5" />
           Add key
         </Button>
       </div>
+      {maxAccountsReached ? (
+        <p id={maxAccountsHintId} className="text-xs text-muted-foreground">
+          You have reached the maximum of 20 saved API-key accounts. Remove one to add another.
+        </p>
+      ) : null}
       <p className="text-xs leading-relaxed text-muted-foreground">
         Save a name and key for each Deep Code account. The selected account is used for new work
         and balance checks. Running work keeps its current key.
@@ -144,30 +158,40 @@ export function ProviderApiKeyAccountsView(props: {
                 <p className="break-all font-mono text-muted-foreground text-xs">
                   •••• {account.keySuffix}
                 </p>
-                <p className="break-all text-muted-foreground text-xs">{account.baseUrl}</p>
+                <div className="min-w-0">
+                  <RedactedSensitiveText
+                    inline
+                    value={account.baseUrl}
+                    ariaLabel={`${account.name} API endpoint`}
+                    revealTooltip="Click to reveal API endpoint"
+                    hideTooltip="Click to hide API endpoint"
+                    confirmationMessage="Reveal this API endpoint URL? Make sure nobody else can see your screen."
+                    className="break-all text-xs"
+                  />
+                </div>
               </div>
               {/* Icon-only controls sit inside a 44px row on touch: at icon-sm
                   alone they were a ~28px target next to each other. */}
-              <div className="-mr-1 flex shrink-0 items-center gap-0.5">
+              <div className="-mr-1 flex shrink-0 items-center gap-0.5 pointer-coarse:gap-4">
                 <Button
                   size="icon-sm"
                   variant="ghost"
-                  className="size-9 max-sm:size-10"
+                  className="size-7 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
                   disabled={props.pending}
                   aria-label={`Edit ${account.name}`}
                   onClick={() => startEdit(account)}
                 >
-                  <PencilIcon className="size-4" />
+                  <PencilIcon className="size-3.5" />
                 </Button>
                 <Button
                   size="icon-sm"
                   variant="ghost"
-                  className="size-9 max-sm:size-10"
+                  className="size-7 text-muted-foreground hover:text-destructive pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
                   disabled={props.pending}
                   aria-label={`Remove ${account.name}`}
                   onClick={() => setRemoveId(account.id)}
                 >
-                  <Trash2Icon className="size-4" />
+                  <Trash2Icon className="size-3.5" />
                 </Button>
               </div>
             </div>
@@ -340,7 +364,7 @@ export function ProviderApiKeyAccountsView(props: {
       ) : null}
       {validation || props.error ? (
         <p role="alert" className="text-xs text-destructive">
-          {validation ?? props.error}
+          <RedactedInlineText text={validation ?? props.error ?? ""} />
         </p>
       ) : null}
       <p className="border-border/60 border-t pt-3 text-muted-foreground text-xs leading-relaxed">
@@ -393,7 +417,12 @@ export function ProviderApiKeyAccountsSettings(props: {
         busy.current = false;
         setPending(false);
         if (result._tag === "Failure") {
-          setError("Could not confirm the account update. Check the connection and try again.");
+          const failure = squashAtomCommandFailure(result);
+          setError(
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not confirm the account update. Check the connection and try again.",
+          );
           return false;
         }
         return true;
@@ -404,6 +433,8 @@ export function ProviderApiKeyAccountsSettings(props: {
 
 export function ProviderApiKeyAccountDialog(props: {
   readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly displayName: string;
   readonly instanceId: ProviderInstanceId;
   readonly onClose: () => void;
 }) {
@@ -417,7 +448,11 @@ export function ProviderApiKeyAccountDialog(props: {
       <DialogPopup className="max-h-[min(85dvh,48rem)] overflow-y-auto">
         <DialogHeader className="pb-0">
           <DialogTitle>Switch Deep Code account</DialogTitle>
-          <DialogDescription>Choose a saved API key or add an account.</DialogDescription>
+          <DialogDescription>
+            Choose a key for {props.displayName} on{" "}
+            {notificationDisplayText(props.environmentLabel)}. New work on this provider instance
+            will use that key.
+          </DialogDescription>
         </DialogHeader>
         {/* The view is unpadded by design - inside the provider card its parent
             already pads it - so the dialog supplies its own gutters. Without

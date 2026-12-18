@@ -1,10 +1,15 @@
-import { Platform, Text as NativeText, View } from "react-native";
+import { Platform, Text as NativeText, useColorScheme, View } from "react-native";
 
 import { cn } from "../../lib/cn";
 import { MOBILE_CODE_SURFACE } from "../../lib/typography";
 
 import type { ReviewRenderableLineRow } from "./reviewModel";
-import type { ReviewHighlightedToken } from "./shikiReviewHighlighter";
+import {
+  resolveMobileSyntaxTokenColor,
+  type MobileCodeSurface,
+  type ReviewDiffTheme,
+  type ReviewHighlightedToken,
+} from "./shikiReviewHighlighter";
 
 export const REVIEW_MONO_FONT_FAMILY = Platform.select({
   ios: "ui-monospace",
@@ -72,6 +77,7 @@ export function DiffTokenText(props: {
   readonly fontSize?: number;
   readonly lineHeight?: number;
 }) {
+  const theme: ReviewDiffTheme = useColorScheme() === "dark" ? "dark" : "light";
   const fontSize = props.fontSize ?? MOBILE_CODE_SURFACE.fontSize;
   const lineHeight = props.lineHeight ?? MOBILE_CODE_SURFACE.rowHeight;
   if (!props.tokens || props.tokens.length === 0) {
@@ -117,13 +123,28 @@ export function DiffTokenText(props: {
             token.fontStyle !== null && (token.fontStyle & 1) === 1
               ? ("italic" as const)
               : ("normal" as const);
+          const surface: MobileCodeSurface =
+            props.change === "add"
+              ? token.diffHighlight
+                ? "diffAddWord"
+                : "diffAddLine"
+              : props.change === "delete"
+                ? token.diffHighlight
+                  ? "diffDeleteWord"
+                  : "diffDeleteLine"
+                : "card";
+          const resolvedColor = resolveMobileSyntaxTokenColor({
+            color: token.color,
+            theme,
+            surface,
+          });
 
           return (
             <NativeText
-              key={`${start}:${token.content.length}:${token.color ?? ""}:${token.fontStyle ?? ""}`}
+              key={`${start}:${token.content.length}:${resolvedColor ?? ""}:${token.fontStyle ?? ""}`}
               selectable
               style={{
-                color: token.color ?? undefined,
+                color: resolvedColor,
                 fontFamily: REVIEW_MONO_FONT_FAMILY,
                 fontWeight,
                 fontStyle,

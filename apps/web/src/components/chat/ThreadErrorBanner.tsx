@@ -111,7 +111,7 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
               <Button
                 variant="destructive-outline"
                 size="sm"
-                className="h-11 touch-manipulation sm:h-8"
+                className="h-8 touch-manipulation"
                 aria-label="Resume thread"
                 disabled={resuming || resumeDisabled}
                 onPointerDown={(event) => event.stopPropagation()}
@@ -124,7 +124,7 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
               <Button
                 variant="destructive-outline"
                 size="sm"
-                className="h-11 touch-manipulation sm:h-8"
+                className="h-8 touch-manipulation"
                 disabled={resettingSession || resetSessionDisabled}
                 aria-label="Reset provider session"
                 title="Stop the provider session. Your conversation stays saved; your next message starts a fresh session."
@@ -138,7 +138,7 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
               <Button
                 variant="destructive-outline"
                 size="sm"
-                className="h-11 touch-manipulation gap-1.5 sm:h-8"
+                className="h-8 touch-manipulation gap-1.5"
                 disabled={fixingWithAi}
                 aria-label="Fix computer performance with AI"
                 data-chat-thread-error-fix-with-ai="true"
@@ -157,7 +157,7 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
               <Button
                 variant="destructive-outline"
                 size="icon-xs"
-                className="size-11 touch-manipulation text-destructive opacity-100 sm:size-6"
+                className="size-7 touch-manipulation text-destructive opacity-100 sm:size-6"
                 aria-label="Dismiss error"
                 title="Dismiss error"
                 data-chat-thread-error-dismiss="true"

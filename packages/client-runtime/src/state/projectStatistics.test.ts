@@ -31,6 +31,8 @@ import {
   projectStatisticsStatus,
   projectStorageBytes,
   projectUsageBarSegments,
+  projectWindowTokens,
+  projectWindowTotalTokens,
   providerUsageBarSegments,
   providerUsageRows,
   selectProviderUsageAnalytics,
@@ -192,6 +194,7 @@ describe("project overviews", () => {
       // Chats, then Alpha's folder: beta's is still being measured.
       storageBytes: 5_910 + 1_000,
       tokensLast30Days: 9_550,
+      tokensLast30DaysIncludesEstimate: false,
       costLast30DaysUsd: 1.5,
     });
   });
@@ -894,5 +897,74 @@ describe("advanced usage analytics selectors", () => {
       ["Scout", 4_000],
       ["Nova", 2_000],
     ]);
+  });
+
+  it("reconciles summarizeProjectOverviews and sorting with estimated-only 30-day usage analytics", () => {
+    const estimatedWindow = {
+      totals: usage(0),
+      cache: {
+        directInputTokens: 0,
+        directCachedInputTokens: 0,
+        directCacheWriteTokens: 0,
+        directOutputTokens: 0,
+        estimatedInputTokens: 1_200,
+        estimatedCachedInputTokens: 800,
+        estimatedCacheWriteTokens: 0,
+        estimatedOutputTokens: 410,
+        reportedTurns: 0,
+        estimatedTurns: 2,
+        source: "estimated" as const,
+      },
+      adeInjection: {
+        sessionPolicies: 0,
+        agentAndSideChatContext: 0,
+        hostToolsHints: 0,
+        automatedPrompts: 0,
+        totalTokens: 0,
+        source: "none" as const,
+      },
+      byCategory: [{ category: "projectChats" as const, usage: usage(0), estimatedTokens: 2_410 }],
+    };
+
+    const estimatedOverviews = joinProjectStatistics(
+      [project("alpha", "Alpha"), project("beta", "Beta")],
+      [
+        {
+          environmentId,
+          result: {
+            generatedAt: "2026-10-10T12:00:00.000Z",
+            tokenTrackingSince: "2026-10-01T00:00:00.000Z",
+            projects: [
+              {
+                ...statistics("alpha", { storage: 10, tokens: 0, lastActivityAt: null }),
+                analytics: { allTime: estimatedWindow, last30Days: estimatedWindow },
+              },
+              statistics("beta", { storage: 10, tokens: 500, lastActivityAt: null }),
+            ],
+          },
+          folders: null,
+          agentFolders: [],
+          error: null,
+          isLoading: false,
+        },
+      ],
+    );
+
+    const summary = summarizeProjectOverviews(estimatedOverviews);
+    const barSegments = projectUsageBarSegments(estimatedOverviews, "last30Days");
+    const barTotal = barSegments.reduce((sum, segment) => sum + segment.tokens, 0);
+
+    expect(summary.tokensLast30Days).toBe(2_910);
+    expect(summary.tokensLast30Days).toBe(barTotal);
+    expect(summary.tokensLast30DaysIncludesEstimate).toBe(true);
+    expect(projectWindowTokens(estimatedOverviews[0]!.statistics!, "last30Days")).toEqual({
+      reported: 0,
+      estimated: 2_410,
+      total: 2_410,
+    });
+    expect(projectWindowTotalTokens(estimatedOverviews[0]!.statistics!, "last30Days")).toBe(2_410);
+    expect(
+      sortProjectOverviews(estimatedOverviews, "tokens").map((entry) => entry.project.title),
+    ).toEqual(["Alpha", "Beta"]);
   });
 });

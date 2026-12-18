@@ -345,6 +345,38 @@ describe("extractResponseApprovalPrompt", () => {
     expect(extractResponseApprovalPrompt("Your call with the team is at noon.")).toBeNull();
   });
 
+  it("nudges for a Please confirm request with no question mark", () => {
+    const reply = [
+      "I replied to the battery text and moved the morning check to 9:45.",
+      "",
+      "**Please confirm:** last night's check says not to text the vendor unless you've lifted that rule. I sent the reply anyway because you'd texted him yourself. If the rule still stands, tell me and I'll stop.",
+      "",
+      "AGENT_STOP",
+    ].join("\n");
+    const prompt = extractResponseApprovalPrompt(reply);
+    expect(prompt?.kind).toBe("waiting-on-you");
+    expect(prompt?.question.startsWith("last night's check says not to text")).toBe(true);
+    expect(hasResponseWaitingOnPerson(reply)).toBe(true);
+
+    for (const text of [
+      "Please confirm if you want me to:\n1. Push the branch.\n2. Cut the release.",
+      "Please approve the migration plan before I run it.",
+      "Please decide which of the two layouts ships.",
+      "Confirmation needed: the vendor's new price is 12% higher.",
+      "## Confirm\n\nThe staging database will be wiped.",
+    ]) {
+      expect(extractResponseApprovalPrompt(text)?.kind).toBe("waiting-on-you");
+    }
+    for (const text of [
+      "Confirmed: the build passes on both machines.",
+      "I asked the vendor to please confirm the delivery address.",
+      "The tests confirm: the cache is warm.",
+      "Once you're back, you can confirm the layout yourself.",
+    ]) {
+      expect(extractResponseApprovalPrompt(text)?.kind).not.toBe("waiting-on-you");
+    }
+  });
+
   it("ignores Waiting on you when it is quoted, code, polite closing, or negated", () => {
     for (const text of [
       "> Waiting on you: upload the spreadsheet.",

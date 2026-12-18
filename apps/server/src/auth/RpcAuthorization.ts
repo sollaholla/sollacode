@@ -3,11 +3,13 @@ import {
   AuthAccessWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
-  AuthReviewWriteScope,
   AuthTerminalOperateScope,
   AuthVmOperateScope,
   ORCHESTRATION_WS_METHODS,
   type AuthEnvironmentScope,
+  type ClientOrchestrationCommand,
+  type OrchestrationCommand,
+  type ServerSettingsPatch,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -44,13 +46,15 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverGetConfig]: AuthOrchestrationReadScope,
   [WS_METHODS.serverRefreshProviders]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverConsumeProviderUsageReset]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverStartProviderAccountSwitch]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverGetProviderAccountSwitch]: AuthOrchestrationReadScope,
-  [WS_METHODS.serverOpenProviderAccountSwitchAuthLink]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverSubmitProviderAccountSwitchCode]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverCancelProviderAccountSwitch]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverUpdateProvider]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverUpdateServer]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverStartProviderAccountSwitch]: AuthTerminalOperateScope,
+  [WS_METHODS.serverLegacyStartProviderAccountSwitch]: AuthTerminalOperateScope,
+  [WS_METHODS.serverCreateClaudeAccount]: AuthTerminalOperateScope,
+  [WS_METHODS.serverGetProviderAccountSwitch]: AuthTerminalOperateScope,
+  [WS_METHODS.serverOpenProviderAccountSwitchAuthLink]: AuthTerminalOperateScope,
+  [WS_METHODS.serverSubmitProviderAccountSwitchCode]: AuthTerminalOperateScope,
+  [WS_METHODS.serverCancelProviderAccountSwitch]: AuthTerminalOperateScope,
+  [WS_METHODS.serverUpdateProvider]: AuthTerminalOperateScope,
+  [WS_METHODS.serverUpdateServer]: AuthAccessWriteScope,
   [WS_METHODS.serverUpsertKeybinding]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverRemoveKeybinding]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverGetSettings]: AuthOrchestrationReadScope,
@@ -63,24 +67,26 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverGetProcessResourceHistory]: AuthOrchestrationReadScope,
   [WS_METHODS.serverGetResourceTelemetryHistory]: AuthOrchestrationReadScope,
   [WS_METHODS.serverRetryResourceTelemetry]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverStartStorageCleanup]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverStartStorageCleanup]: AuthTerminalOperateScope,
   [WS_METHODS.serverAskChatsToCleanStorage]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverProjectStorage]: AuthTerminalOperateScope,
   [WS_METHODS.serverGetDatabaseStorage]: AuthOrchestrationReadScope,
   [WS_METHODS.serverPreviewChatHistoryCleanup]: AuthOrchestrationReadScope,
   [WS_METHODS.serverDeleteChatHistory]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverScheduleDatabaseCompaction]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverCancelDatabaseCompaction]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverStartHostRepair]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverSignalProcess]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverReclaimDatabaseSpace]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverStartHostRepair]: AuthTerminalOperateScope,
+  [WS_METHODS.serverSignalProcess]: AuthTerminalOperateScope,
   [WS_METHODS.serverReportClientActivity]: AuthOrchestrationReadScope,
   [WS_METHODS.serverReportHostPowerState]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverGetBackgroundPolicy]: AuthOrchestrationReadScope,
   [WS_METHODS.sourceControlLookupRepository]: AuthOrchestrationReadScope,
-  [WS_METHODS.sourceControlCloneRepository]: AuthOrchestrationOperateScope,
+  [WS_METHODS.sourceControlCloneRepository]: AuthTerminalOperateScope,
   [WS_METHODS.sourceControlPublishRepository]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectsCheckWorkspaceRoot]: AuthOrchestrationReadScope,
   [WS_METHODS.projectsCheckFolderRemoval]: AuthOrchestrationReadScope,
-  [WS_METHODS.projectsRemoveWithFolder]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectsRemoveWithFolder]: AuthTerminalOperateScope,
   [WS_METHODS.projectsListEntries]: AuthOrchestrationReadScope,
   [WS_METHODS.projectsReadFile]: AuthOrchestrationReadScope,
   [WS_METHODS.projectsSearchContents]: AuthOrchestrationReadScope,
@@ -92,7 +98,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.shellOpenInEditor]: AuthOrchestrationOperateScope,
   [WS_METHODS.shellInspectExecutable]: AuthOrchestrationReadScope,
   [WS_METHODS.shellRunExecutable]: AuthTerminalOperateScope,
-  [WS_METHODS.filesystemBrowse]: AuthOrchestrationReadScope,
+  [WS_METHODS.filesystemBrowse]: AuthOrchestrationOperateScope,
   [WS_METHODS.filesystemPathsExist]: AuthOrchestrationReadScope,
   [WS_METHODS.assetsCreateUrl]: AuthOrchestrationReadScope,
   [WS_METHODS.threadArtifactsList]: AuthOrchestrationReadScope,
@@ -118,16 +124,16 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.vcsSwitchRef]: AuthOrchestrationOperateScope,
   [WS_METHODS.vcsDiscardFile]: AuthOrchestrationOperateScope,
   [WS_METHODS.vcsInit]: AuthOrchestrationOperateScope,
-  [WS_METHODS.reviewGetDiffPreview]: AuthReviewWriteScope,
+  [WS_METHODS.reviewGetDiffPreview]: AuthOrchestrationReadScope,
   [WS_METHODS.codeGitBlame]: AuthOrchestrationReadScope,
   [WS_METHODS.codeGitFileHistory]: AuthOrchestrationReadScope,
   [WS_METHODS.codeGitRevisionDiff]: AuthOrchestrationReadScope,
   [WS_METHODS.codeGitWorkingDiffMarkers]: AuthOrchestrationReadScope,
   [WS_METHODS.codeLspStatus]: AuthOrchestrationReadScope,
-  [WS_METHODS.codeLspSyncDocument]: AuthOrchestrationReadScope,
-  [WS_METHODS.codeLspComplete]: AuthOrchestrationReadScope,
-  [WS_METHODS.codeLspHover]: AuthOrchestrationReadScope,
-  [WS_METHODS.codeLspDefinition]: AuthOrchestrationReadScope,
+  [WS_METHODS.codeLspSyncDocument]: AuthOrchestrationOperateScope,
+  [WS_METHODS.codeLspComplete]: AuthOrchestrationOperateScope,
+  [WS_METHODS.codeLspHover]: AuthOrchestrationOperateScope,
+  [WS_METHODS.codeLspDefinition]: AuthOrchestrationOperateScope,
   [WS_METHODS.codeDebugDetectConfigs]: AuthOrchestrationReadScope,
   [WS_METHODS.codeDebugStart]: AuthTerminalOperateScope,
   [WS_METHODS.codeDebugControl]: AuthTerminalOperateScope,
@@ -149,7 +155,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.subscribeTerminalMetadata]: AuthTerminalOperateScope,
   [WS_METHODS.subscribeTerminalLayouts]: AuthTerminalOperateScope,
   [WS_METHODS.previewOpen]: AuthOrchestrationOperateScope,
-  [WS_METHODS.previewNavigate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.previewNavigate]: AuthTerminalOperateScope,
   [WS_METHODS.previewResize]: AuthOrchestrationOperateScope,
   [WS_METHODS.previewRefresh]: AuthOrchestrationOperateScope,
   [WS_METHODS.previewClose]: AuthOrchestrationOperateScope,
@@ -157,7 +163,7 @@ export const RPC_REQUIRED_SCOPES = {
   // Stopping a listener ends a process on the host, like closing a terminal.
   [WS_METHODS.previewStopLocalServer]: AuthTerminalOperateScope,
   [WS_METHODS.previewRemoteSnapshot]: AuthOrchestrationReadScope,
-  [WS_METHODS.previewRemoteInput]: AuthOrchestrationOperateScope,
+  [WS_METHODS.previewRemoteInput]: AuthTerminalOperateScope,
   [WS_METHODS.previewMediaWatch]: AuthOrchestrationReadScope,
   [WS_METHODS.previewMediaTicket]: AuthOrchestrationReadScope,
   [WS_METHODS.previewHostMediaTicket]: AuthOrchestrationOperateScope,
@@ -171,15 +177,22 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.previewAutomationConnect]: AuthOrchestrationOperateScope,
   [WS_METHODS.previewAutomationRespond]: AuthOrchestrationOperateScope,
   [WS_METHODS.previewAutomationFocusHost]: AuthOrchestrationOperateScope,
-  [WS_METHODS.previewCredentialsList]: AuthOrchestrationReadScope,
-  [WS_METHODS.previewCredentialsSave]: AuthOrchestrationOperateScope,
-  [WS_METHODS.previewCredentialsRemove]: AuthOrchestrationOperateScope,
-  [WS_METHODS.previewAccountsSnapshot]: AuthOrchestrationReadScope,
-  [WS_METHODS.previewAccountsSignOut]: AuthOrchestrationOperateScope,
-  [WS_METHODS.previewAccountsLink]: AuthOrchestrationOperateScope,
-  [WS_METHODS.previewPasskeysSnapshot]: AuthOrchestrationReadScope,
-  [WS_METHODS.previewPasskeysSetSite]: AuthOrchestrationOperateScope,
-  [WS_METHODS.previewPasskeysRemove]: AuthOrchestrationOperateScope,
+  // Vault, browser account, and passkey RPCs carry host-operator trust
+  // (the same boundary as hostApprovalRespond and remoteControlSendInput) so
+  // read-only and chat-only pairings cannot inspect or mutate them, while
+  // standard paired owner devices (mobile QuickConnect / LAN) can seamlessly
+  // answer in-chat credential prompts and manage Settings -> Accounts without
+  // holding access:write (credential minting / self-update). Saved secrets
+  // remain strictly write-only and never leave the desktop host.
+  [WS_METHODS.previewCredentialsList]: AuthTerminalOperateScope,
+  [WS_METHODS.previewCredentialsSave]: AuthTerminalOperateScope,
+  [WS_METHODS.previewCredentialsRemove]: AuthTerminalOperateScope,
+  [WS_METHODS.previewAccountsSnapshot]: AuthTerminalOperateScope,
+  [WS_METHODS.previewAccountsSignOut]: AuthTerminalOperateScope,
+  [WS_METHODS.previewAccountsLink]: AuthTerminalOperateScope,
+  [WS_METHODS.previewPasskeysSnapshot]: AuthTerminalOperateScope,
+  [WS_METHODS.previewPasskeysSetSite]: AuthTerminalOperateScope,
+  [WS_METHODS.previewPasskeysRemove]: AuthTerminalOperateScope,
   [WS_METHODS.devicesList]: AuthOrchestrationReadScope,
   [WS_METHODS.devicesCatalog]: AuthOrchestrationReadScope,
   [WS_METHODS.devicesCreate]: AuthOrchestrationOperateScope,
@@ -195,14 +208,14 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.remoteControlHostAcknowledgeInput]: AuthOrchestrationOperateScope,
   [WS_METHODS.remoteControlRequestAccess]: AuthOrchestrationOperateScope,
   [WS_METHODS.remoteControlWatch]: AuthOrchestrationOperateScope,
-  [WS_METHODS.remoteControlSendInput]: AuthOrchestrationOperateScope,
+  [WS_METHODS.remoteControlSendInput]: AuthTerminalOperateScope,
   [WS_METHODS.remoteControlCancel]: AuthOrchestrationOperateScope,
   [WS_METHODS.remoteControlMediaTicket]: AuthOrchestrationOperateScope,
   [WS_METHODS.remoteControlHostMediaTicket]: AuthOrchestrationOperateScope,
   [WS_METHODS.remoteControlHostReportPointer]: AuthOrchestrationOperateScope,
   [WS_METHODS.hostApprovalSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.hostApprovalRequest]: AuthOrchestrationOperateScope,
-  [WS_METHODS.hostApprovalRespond]: AuthOrchestrationOperateScope,
+  [WS_METHODS.hostApprovalRespond]: AuthTerminalOperateScope,
   [WS_METHODS.hostApprovalCancel]: AuthOrchestrationOperateScope,
   [WS_METHODS.vmAgentCreate]: AuthVmOperateScope,
   [WS_METHODS.vmAgentBuilderOpen]: AuthVmOperateScope,
@@ -265,7 +278,162 @@ export const RPC_REQUIRED_SCOPES = {
   // administrative client (the host's own desktop app) may do it.
   [WS_METHODS.relayedEnvironmentsPublish]: AuthAccessWriteScope,
   [WS_METHODS.subscribeRelayedEnvironments]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeOverviewSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeBoardSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeItemImages]: AuthOrchestrationReadScope,
+  // Durable verification jobs launch and control host commands in an item's
+  // checkout, so they share the host-operator trust boundary (`terminal:operate`)
+  // with `shellRunExecutable`, `serverSignalProcess`, and `terminalOpen`. That
+  // keeps read-only and chat-only pairings out while letting standard paired
+  // owner devices (mobile QuickConnect, LAN, and relayed remote desktops)
+  // inspect and manage durable jobs without holding `access:write` (credential
+  // minting / self-update).
+  [WS_METHODS.vibeDurableJobs]: AuthTerminalOperateScope,
+  [WS_METHODS.vibeItemDetail]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeClearDone]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeSetWorktreeRetention]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeCleanupStorage]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeRepositorySuggestions]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeReleasePreview]: AuthOrchestrationReadScope,
+  // Board changes start, stop and steer agent chats in the project, the same
+  // reach as dispatching orchestration commands.
+  [WS_METHODS.vibeBoardUpdate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeBoardSteer]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemCreate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemUpdate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemMove]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemDelete]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemCancelMerge]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeReviewerEditDiff]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeReviewerEditDecision]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemRetry]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemRequeue]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemAccept]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemAttest]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemStart]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemHoldDecision]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemSteer]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeAutoIntake]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeAutoIntakeRetry]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeAutoIntakeDismiss]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeTagRename]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeReleaseShip]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeReleaseAcknowledgeDeployFailure]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeReleaseReject]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeReleaseHistorySubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeReleaseDeployAttempts]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeReleaseDeploy]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeClearInterruptHold]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeResourceLeaseRevoke]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemClearMergeWait]: AuthOrchestrationOperateScope,
 } as const satisfies Readonly<Record<WsRpcMethod, AuthEnvironmentScope>>;
+
+const PRIVILEGED_PROVIDER_PATCH_KEYS = new Set<string>([
+  "binaryPath",
+  "homePath",
+  "shadowHomePath",
+  "launchArgs",
+  "serverUrl",
+  "serverPassword",
+  "apiEndpoint",
+  "trustWorkspace",
+]);
+
+const PRIVILEGED_ORCHESTRATOR_PATCH_KEYS = new Set<string>([
+  "apiKey",
+  "openAiApiKey",
+  "xaiApiKey",
+  "enabled",
+  "authority",
+  "confirmDestructiveActions",
+]);
+
+/**
+ * Settings patches that alter host process execution, provider environments,
+ * secret/key storage, autonomous approval policy, or remote security boundaries
+ * require `terminal:operate` so a restricted `orchestration:operate` token
+ * cannot escalate to host RCE or unattended privileged execution.
+ */
+export function serverSettingsPatchRequiresTerminalScope(patch: ServerSettingsPatch): boolean {
+  if (
+    patch.providerInstances !== undefined ||
+    patch.providerInstanceChanges !== undefined ||
+    patch.providerApiKeyAccountAction !== undefined ||
+    patch.threadModelPolicies !== undefined ||
+    patch.archivedThreadAutoDelete !== undefined ||
+    patch.attachmentRetentionHours !== undefined ||
+    patch.sourceControlWritingStyle !== undefined ||
+    patch.remoteElevationApproval !== undefined ||
+    patch.passkeyApprovalRequired !== undefined ||
+    patch.shareConnectedComputers !== undefined ||
+    patch.observability !== undefined ||
+    patch.addProjectBaseDirectory !== undefined ||
+    patch.backupWorktreesDir !== undefined ||
+    patch.agentModeAnswers !== undefined ||
+    patch.agentModeAutoShip !== undefined ||
+    patch.startChatsInAgentMode !== undefined
+  ) {
+    return true;
+  }
+  if (patch.orchestrator !== undefined) {
+    for (const key of Object.keys(patch.orchestrator)) {
+      if (PRIVILEGED_ORCHESTRATOR_PATCH_KEYS.has(key)) {
+        return true;
+      }
+    }
+  }
+  if (patch.providers !== undefined) {
+    for (const providerPatch of Object.values(patch.providers)) {
+      if (!providerPatch || typeof providerPatch !== "object") continue;
+      for (const key of Object.keys(providerPatch)) {
+        if (PRIVILEGED_PROVIDER_PATCH_KEYS.has(key)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Orchestration commands that register/retarget host filesystem roots (which
+ * expand `WorkspaceAuthorizer` roots), mutate project shell scripts, or run
+ * bootstrap setup scripts require `terminal:operate` so a restricted
+ * `orchestration:operate` token cannot self-authorize arbitrary host paths or
+ * escalate to host RCE.
+ */
+export function orchestrationCommandRequiresTerminalScope(
+  command: ClientOrchestrationCommand | OrchestrationCommand,
+): boolean {
+  if (command.type === "project.create") {
+    return true;
+  }
+  if (command.type === "project.meta.update") {
+    return command.scripts !== undefined || command.workspaceRoot !== undefined;
+  }
+  if (command.type === "thread.create" || command.type === "thread.meta.update") {
+    return command.worktreePath !== undefined && command.worktreePath !== null;
+  }
+  if (command.type === "thread.turn.start") {
+    return (
+      "bootstrap" in command &&
+      (command.bootstrap?.runSetupScript === true ||
+        (command.bootstrap?.createThread?.worktreePath !== undefined &&
+          command.bootstrap.createThread.worktreePath !== null))
+    );
+  }
+  return false;
+}
+
+/**
+ * Opening a host preview tab with an explicit navigation URL crosses the same
+ * boundary as `preview.navigate` and therefore requires `terminal:operate`.
+ */
+export function previewOpenRequiresTerminalScope(input: {
+  readonly url?: string | undefined;
+}): boolean {
+  return input.url !== undefined;
+}
 
 export function requiredScopeForRpcMethod(method: string): AuthEnvironmentScope {
   if (!Object.hasOwn(RPC_REQUIRED_SCOPES, method)) {

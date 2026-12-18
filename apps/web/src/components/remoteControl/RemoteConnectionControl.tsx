@@ -6,7 +6,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { LoaderCircleIcon, MonitorSmartphoneIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { environmentCatalog } from "~/connection/catalog";
 import { isRemoteDeviceEnvironment } from "~/lib/remoteDevice";
@@ -14,7 +14,7 @@ import { cn } from "~/lib/utils";
 import { useEnvironment, usePrimaryEnvironmentId } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
 
-import { TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL, ToolbarControl } from "../ui/toolbar-control";
+import { ToolbarControl } from "../ui/toolbar-control";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { RemoteControlViewerDialog } from "./RemoteControlViewerDialog";
@@ -32,12 +32,22 @@ export function remoteConnectionHeaderAction(input: {
   return input.connectionPhase === "connected" ? "open-control" : "connect-control";
 }
 
+export interface RemoteConnectionHeaderActionHandle {
+  readonly label: string;
+  readonly isConnecting: boolean;
+  readonly trigger: () => void;
+}
+
 export function RemoteConnectionControl(props: {
   readonly activeEnvironmentId: EnvironmentId;
   /** Extra classes for the trigger, so a header can size it to its neighbours. */
   readonly className?: string | undefined;
+  /** Optional registration so a narrow mobile overflow menu can invoke remote control. */
+  readonly onActionChange?:
+    | ((action: RemoteConnectionHeaderActionHandle | null) => void)
+    | undefined;
 }) {
-  const { activeEnvironmentId } = props;
+  const { activeEnvironmentId, onActionChange } = props;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const environment = useEnvironment(activeEnvironmentId);
   const retryEnvironment = useAtomCommand(environmentCatalog.retryNow, {
@@ -70,9 +80,8 @@ export function RemoteConnectionControl(props: {
     }
   }, [activeEnvironmentId, environment?.connection.phase, pendingEnvironmentId]);
 
-  if (action === "hidden" || !environment) return null;
-
-  const connectAndOpen = async () => {
+  const connectAndOpen = useCallback(async () => {
+    if (!environment) return;
     if (action === "open-control") {
       setViewerOpen(true);
       return;
@@ -101,7 +110,25 @@ export function RemoteConnectionControl(props: {
             : "The remote host could not be reached.",
       }),
     );
-  };
+  }, [action, activeEnvironmentId, environment, retryEnvironment]);
+
+  useEffect(() => {
+    if (!onActionChange) return;
+    if (action === "hidden" || !environment) {
+      onActionChange(null);
+      return () => onActionChange(null);
+    }
+    onActionChange({
+      label: isConnecting ? `Connecting to ${environment.label}` : label,
+      isConnecting,
+      trigger: () => {
+        void connectAndOpen();
+      },
+    });
+    return () => onActionChange(null);
+  }, [action, connectAndOpen, environment, isConnecting, label, onActionChange]);
+
+  if (action === "hidden" || !environment) return null;
 
   return (
     <>
@@ -109,8 +136,11 @@ export function RemoteConnectionControl(props: {
         <TooltipTrigger
           render={
             <ToolbarControl
-              // Square like the panel toggle beside it until the label shows.
-              className={cn(TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL, props.className)}
+              // Square like the panel toggle beside it until its label shows (`5xl`).
+              className={cn(
+                "@max-5xl/header-actions:w-7 @max-5xl/header-actions:px-0 max-sm:w-9",
+                props.className,
+              )}
               aria-label={label}
               disabled={isConnecting}
               onClick={() => void connectAndOpen()}
@@ -122,7 +152,9 @@ export function RemoteConnectionControl(props: {
           ) : (
             <MonitorSmartphoneIcon className="size-3.5 text-foreground opacity-100" />
           )}
-          <span className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5">
+          {/* One step after the other header labels: this one names a computer
+              and is the widest, so it waits until the title has room. */}
+          <span className="sr-only @5xl/header-actions:not-sr-only @5xl/header-actions:ml-0.5">
             {isConnecting ? `Connecting to ${environment.label}` : label}
           </span>
         </TooltipTrigger>

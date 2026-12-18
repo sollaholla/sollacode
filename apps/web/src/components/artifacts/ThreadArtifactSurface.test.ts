@@ -92,4 +92,34 @@ describe("artifact revision resources", () => {
       }),
     ).toBeNull();
   });
+
+  it("uses the owning parent threadId for historical revisions opened from a connected side chat", () => {
+    const parentThreadId = ThreadId.make("thread-parent");
+    const sideChatThreadId = ThreadId.make("thread-side-chat");
+    expect(
+      resolveArtifactContentResource({
+        threadId: sideChatThreadId,
+        artifactId,
+        displayedRevision: 2,
+        summary: null,
+        detail: {
+          artifact: { threadId: parentThreadId },
+          entryResource: {
+            _tag: "artifact-revision",
+            threadId: parentThreadId,
+            artifactId,
+            revision: 3,
+            path: "index.html",
+          },
+          revisions: [revision],
+        },
+      }),
+    ).toEqual({
+      _tag: "artifact-revision",
+      threadId: parentThreadId,
+      artifactId,
+      revision: 2,
+      path: "nested/index.html",
+    });
+  });
 });

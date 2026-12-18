@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 /** Pointer travel above this counts as a drag/scroll/swipe, not a click/tap. */
 const ROW_PRESS_MAX_TRAVEL_PX = 10;
@@ -59,12 +60,9 @@ export function useScrollResilientRowPress(options: {
   readonly shouldSuppressFallback?: () => boolean;
   readonly onFallbackActivate: (event: RowPressActivationEvent) => void;
 }) {
-  const disabledRef = useRef(options.disabled ?? false);
-  disabledRef.current = options.disabled ?? false;
-  const shouldSuppressFallbackRef = useRef(options.shouldSuppressFallback);
-  shouldSuppressFallbackRef.current = options.shouldSuppressFallback;
-  const onFallbackActivateRef = useRef(options.onFallbackActivate);
-  onFallbackActivateRef.current = options.onFallbackActivate;
+  const disabledRef = useLatestRef(options.disabled ?? false);
+  const shouldSuppressFallbackRef = useLatestRef(options.shouldSuppressFallback);
+  const onFallbackActivateRef = useLatestRef(options.onFallbackActivate);
 
   const pendingRef = useRef<PendingRowPress | null>(null);
   const fallbackTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);

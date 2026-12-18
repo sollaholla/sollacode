@@ -53,7 +53,7 @@ import {
   ProviderAdapterValidationError,
   type ProviderAdapterError,
 } from "../Errors.ts";
-import { mapAcpToAdapterError } from "../acp/AcpAdapterSupport.ts";
+import { appendBoundedAcpTurnItem, mapAcpToAdapterError } from "../acp/AcpAdapterSupport.ts";
 import {
   makeAcpAssistantItemEvent,
   makeAcpContentDeltaEvent,
@@ -275,7 +275,10 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
     const makeAcpNativeLoggers = yield* makeAcpNativeLoggerFactory();
 
     const sessions = new Map<ThreadId, KimiSessionContext>();
-    const startLocks = new Map<string, Semaphore.Semaphore>();
+    const startLocks = new Map<
+      string,
+      { readonly semaphore: Semaphore.Semaphore; waiters: number }
+    >();
     const runtimeEventPubSub = yield* PubSub.unbounded<ProviderRuntimeEvent>();
 
     const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
@@ -306,14 +309,25 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
       );
 
     const withStartLock = <A, E, R>(threadId: string, effect: Effect.Effect<A, E, R>) =>
-      Effect.suspend(() => {
-        let lock = startLocks.get(threadId);
-        if (!lock) {
-          lock = Semaphore.makeUnsafe(1);
-          startLocks.set(threadId, lock);
-        }
-        return lock.withPermit(effect);
-      });
+      Effect.acquireUseRelease(
+        Effect.sync(() => {
+          let entry = startLocks.get(threadId);
+          if (!entry) {
+            entry = { semaphore: Semaphore.makeUnsafe(1), waiters: 0 };
+            startLocks.set(threadId, entry);
+          }
+          entry.waiters += 1;
+          return entry;
+        }),
+        (entry) => entry.semaphore.withPermit(effect),
+        (entry) =>
+          Effect.sync(() => {
+            entry.waiters = Math.max(0, entry.waiters - 1);
+            if (entry.waiters === 0 && startLocks.get(threadId) === entry) {
+              startLocks.delete(threadId);
+            }
+          }),
+      );
 
     const logNative = (threadId: ThreadId, method: string, payload: unknown) =>
       Effect.gen(function* () {
@@ -438,8 +452,13 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
               },
               raw: { source: "acp.jsonrpc", method: "session/request_permission", payload: params },
             });
-            const resolved = yield* Deferred.await(answers);
-            pendingUserInputs.delete(requestId);
+            const resolved = yield* Deferred.await(answers).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  pendingUserInputs.delete(requestId);
+                }),
+              ),
+            );
             yield* offerRuntimeEvent({
               type: "user-input.resolved",
               ...(yield* makeEventStamp()),
@@ -485,8 +504,13 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
                 rawPayload: params,
               }),
             );
-            const resolved = yield* Deferred.await(decision);
-            pendingApprovals.delete(requestId);
+            const resolved = yield* Deferred.await(decision).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  pendingApprovals.delete(requestId);
+                }),
+              ),
+            );
             yield* offerRuntimeEvent(
               makeAcpRequestResolvedEvent({
                 stamp: yield* makeEventStamp(),
@@ -544,6 +568,7 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
           const acp = yield* makeKimiAcpRuntime({
             kimiSettings: settings,
             sollaThreadId: input.threadId,
+            ...(input.scratchDir ? { sollaScratchDir: input.scratchDir } : {}),
             ...(options?.environment ? { environment: options.environment } : {}),
             childProcessSpawner,
             cwd,
@@ -861,7 +886,7 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
             // Updates are queued behind the prompt response; let the event
             // loop catch up before judging whether the turn showed anything.
             yield* ctx.acp.drainEvents;
-            ctx.turns.push({ id: turnId, items: [{ prompt: promptParts, result }] });
+            appendBoundedAcpTurnItem(ctx.turns, turnId, promptParts, result);
 
             const silentFailure = result.stopReason === "end_turn" && !ctx.activeTurnHasOutput;
             yield* offerRuntimeEvent({
@@ -964,7 +989,7 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
 
     const rollbackThread: KimiAdapterShape["rollbackThread"] = (threadId, numTurns) =>
       Effect.gen(function* () {
-        const ctx = yield* requireSession(threadId);
+        yield* requireSession(threadId);
         if (!Number.isInteger(numTurns) || numTurns < 1) {
           return yield* new ProviderAdapterValidationError({
             provider: PROVIDER,
@@ -972,8 +997,11 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
             issue: "numTurns must be an integer >= 1.",
           });
         }
-        ctx.turns.splice(Math.max(0, ctx.turns.length - numTurns));
-        return { threadId, turns: ctx.turns };
+        return yield* new ProviderAdapterRequestError({
+          provider: PROVIDER,
+          method: "thread/rollback",
+          detail: "Kimi Code ACP sessions do not support provider-side rollback.",
+        });
       });
 
     const stopSession: KimiAdapterShape["stopSession"] = (threadId) =>
@@ -988,21 +1016,34 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
         return ctx !== undefined && !ctx.stopped;
       });
 
+    const clearIdleStartLocks = Effect.sync(() => {
+      for (const [threadId, entry] of startLocks) {
+        if (entry.waiters <= 0) startLocks.delete(threadId);
+      }
+    });
+
     const stopAll: KimiAdapterShape["stopAll"] = () =>
-      Effect.forEach(sessions.values(), stopSessionInternal, { discard: true });
+      Effect.forEach(sessions.values(), stopSessionInternal, { discard: true }).pipe(
+        Effect.ensuring(clearIdleStartLocks),
+      );
 
     yield* Effect.addFinalizer(() =>
       Effect.forEach(sessions.values(), stopSessionInternal, { discard: true }).pipe(
         Effect.catch((cause) =>
           Effect.logError("Failed to emit Kimi session shutdown event.", { cause }),
         ),
+        Effect.tap(() => clearIdleStartLocks),
         Effect.tap(() => PubSub.shutdown(runtimeEventPubSub)),
       ),
     );
 
     return {
       provider: PROVIDER,
-      capabilities: { sessionModelSwitch: "in-session", liveSteering: "unsupported" },
+      capabilities: {
+        sessionModelSwitch: "in-session",
+        liveSteering: "unsupported",
+        threadRollback: false,
+      },
       startSession,
       sendTurn,
       interruptTurn,

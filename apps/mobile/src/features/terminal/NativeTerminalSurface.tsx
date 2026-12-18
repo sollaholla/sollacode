@@ -152,6 +152,9 @@ const FallbackTerminalSurface = memo(function FallbackTerminalSurface(props: Ter
           }}
         />
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Send interrupt signal"
+          hitSlop={6}
           disabled={!props.isRunning}
           style={({ pressed }) => ({
             opacity: !props.isRunning ? 0.35 : pressed ? 0.65 : 1,

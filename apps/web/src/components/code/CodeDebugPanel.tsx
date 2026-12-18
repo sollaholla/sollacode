@@ -130,9 +130,10 @@ export function CodeDebugSidebar({
             <div className="flex items-center gap-1 text-[11px]">
               <button
                 type="button"
+                aria-pressed={!attachMode}
                 onClick={() => setAttachMode(false)}
                 className={cn(
-                  "rounded px-2 py-0.5 font-medium",
+                  "inline-flex min-h-6 items-center justify-center rounded px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   !attachMode
                     ? "bg-[var(--gold-tint)] text-foreground"
                     : "text-muted-foreground hover:bg-accent",
@@ -142,9 +143,10 @@ export function CodeDebugSidebar({
               </button>
               <button
                 type="button"
+                aria-pressed={attachMode}
                 onClick={() => setAttachMode(true)}
                 className={cn(
-                  "rounded px-2 py-0.5 font-medium",
+                  "inline-flex min-h-6 items-center justify-center rounded px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   attachMode
                     ? "bg-[var(--gold-tint)] text-foreground"
                     : "text-muted-foreground hover:bg-accent",
@@ -163,7 +165,7 @@ export function CodeDebugSidebar({
                   placeholder="9229"
                   aria-label="Node Inspector port"
                   className={cn(
-                    "min-w-0 flex-1 rounded-md border border-border bg-card px-2 font-mono text-foreground outline-none focus:border-primary/60",
+                    "min-w-0 flex-1 rounded-md border border-border bg-card px-2 font-mono text-foreground outline-none focus:border-primary/60 focus:ring-2 focus:ring-ring/60 focus-visible:ring-ring",
                     compactMobile ? "h-9 text-base" : "h-7 text-xs",
                   )}
                 />
@@ -184,7 +186,7 @@ export function CodeDebugSidebar({
                     }}
                     aria-label="Debug launch configuration"
                     className={cn(
-                      "w-full rounded-md border border-border bg-card px-2 text-foreground outline-none focus:border-primary/60",
+                      "w-full rounded-md border border-border bg-card px-2 text-foreground outline-none focus:border-primary/60 focus:ring-2 focus:ring-ring/60 focus-visible:ring-ring",
                       compactMobile ? "h-9 text-base" : "h-7 text-xs",
                     )}
                   >
@@ -204,7 +206,7 @@ export function CodeDebugSidebar({
                     }}
                     aria-label="Debug runtime"
                     className={cn(
-                      "shrink-0 rounded-md border border-border bg-card px-1.5 text-foreground outline-none",
+                      "shrink-0 rounded-md border border-border bg-card px-1.5 text-foreground outline-none focus:border-primary/60 focus:ring-2 focus:ring-ring/60 focus-visible:ring-ring",
                       compactMobile ? "h-9 w-24 text-base" : "h-7 w-20 text-[11px]",
                     )}
                   >
@@ -218,7 +220,7 @@ export function CodeDebugSidebar({
                     placeholder={effectiveConfig?.program ?? activeTabPath ?? "path/to/script.ts"}
                     aria-label="Script path to debug"
                     className={cn(
-                      "min-w-0 flex-1 rounded-md border border-border bg-card px-2 font-mono text-foreground outline-none focus:border-primary/60",
+                      "min-w-0 flex-1 rounded-md border border-border bg-card px-2 font-mono text-foreground outline-none focus:border-primary/60 focus:ring-2 focus:ring-ring/60 focus-visible:ring-ring",
                       compactMobile ? "h-9 text-base" : "h-7 text-[11px]",
                     )}
                   />
@@ -373,7 +375,7 @@ export function CodeDebugSidebar({
                     />
                   }
                 >
-                  <MessageSquarePlus className="size-3.5 text-gold-500" />
+                  <MessageSquarePlus className="size-3.5 text-gold-600 dark:text-gold-400" />
                 </TooltipTrigger>
                 <TooltipPopup>Send stack & variables to Chat</TooltipPopup>
               </Tooltip>
@@ -392,8 +394,9 @@ export function CodeDebugSidebar({
         <div className="border-b border-border">
           <button
             type="button"
+            aria-expanded={callStackOpen}
             onClick={() => setCallStackOpen((v) => !v)}
-            className="flex w-full items-center gap-1 px-2 py-1.5 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50"
+            className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {callStackOpen ? (
               <ChevronDown className="size-3" />
@@ -423,10 +426,10 @@ export function CodeDebugSidebar({
                       }
                     }}
                     className={cn(
-                      "flex w-full items-center gap-1.5 px-3 py-1 text-left font-mono text-[11px]",
+                      "flex min-h-6 w-full items-center gap-1.5 px-3 py-1 text-left font-mono text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       frame.relativePath
                         ? "text-foreground hover:bg-accent/60"
-                        : "cursor-default text-muted-foreground/60",
+                        : "cursor-default text-muted-foreground",
                       frameOrder === 0 && "bg-amber-500/12",
                     )}
                   >
@@ -447,8 +450,9 @@ export function CodeDebugSidebar({
         <div className="border-b border-border">
           <button
             type="button"
+            aria-expanded={variablesOpen}
             onClick={() => setVariablesOpen((v) => !v)}
-            className="flex w-full items-center gap-1 px-2 py-1.5 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50"
+            className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {variablesOpen ? (
               <ChevronDown className="size-3" />
@@ -470,14 +474,14 @@ export function CodeDebugSidebar({
                       {scope.name}
                     </div>
                     {scope.variables.length === 0 ? (
-                      <div className="pl-2 text-[11px] text-muted-foreground/70">(empty)</div>
+                      <div className="pl-2 text-[11px] text-muted-foreground">(empty)</div>
                     ) : (
                       scope.variables.map((v) => (
                         <div
                           key={`${scope.name}:${v.name}`}
                           className="flex items-baseline gap-1.5 py-0.5 pl-2 font-mono text-[11px]"
                         >
-                          <span className="shrink-0 text-sky-600 dark:text-sky-400">{v.name}:</span>
+                          <span className="shrink-0 text-sky-700 dark:text-sky-400">{v.name}:</span>
                           <span className="min-w-0 flex-1 truncate text-foreground" title={v.value}>
                             {v.value}
                           </span>
@@ -493,11 +497,12 @@ export function CodeDebugSidebar({
 
         {/* Breakpoints */}
         <div>
-          <div className="flex items-center justify-between px-2 py-1.5">
+          <div className="flex items-center justify-between px-2 py-0.5">
             <button
               type="button"
+              aria-expanded={breakpointsOpen}
               onClick={() => setBreakpointsOpen((v) => !v)}
-              className="flex items-center gap-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:text-foreground"
+              className="flex min-h-6 flex-1 items-center gap-1 rounded text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {breakpointsOpen ? (
                 <ChevronDown className="size-3" />
@@ -531,34 +536,45 @@ export function CodeDebugSidebar({
                 breakpoints.map((bp) => (
                   <div
                     key={bp.id}
-                    className="group flex items-center gap-1.5 px-2.5 py-1 text-xs hover:bg-accent/50"
+                    className="group flex items-center gap-1 px-1.5 py-0.5 text-xs hover:bg-accent/50"
                   >
-                    <input
-                      type="checkbox"
-                      checked={bp.enabled}
-                      onChange={() => onToggleBreakpointEnabled(bp.id)}
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={bp.enabled}
+                      onClick={() => onToggleBreakpointEnabled(bp.id)}
                       aria-label={`Toggle breakpoint at ${bp.relativePath}:${bp.line}`}
-                      className="size-3 accent-red-500"
-                    />
+                      className="inline-flex size-6 shrink-0 items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "size-3.5 rounded-sm border transition-colors",
+                          bp.enabled
+                            ? "border-red-500 bg-red-500"
+                            : "border-muted-foreground/60 bg-transparent",
+                        )}
+                      />
+                    </button>
                     <button
                       type="button"
                       onClick={() => onJumpToLocation(bp.relativePath, bp.line)}
-                      className="flex min-w-0 flex-1 flex-col text-left"
+                      className="flex min-h-6 min-w-0 flex-1 flex-col justify-center rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <span className="truncate font-mono text-[11px] text-foreground">
                         {basename(bp.relativePath)}:{bp.line}
                       </span>
                       {bp.condition ? (
-                        <span className="truncate font-mono text-[10px] text-amber-500">
+                        <span className="truncate font-mono text-[10px] text-amber-800 dark:text-amber-400">
                           if ({bp.condition})
                         </span>
                       ) : null}
                     </button>
                     <button
                       type="button"
-                      aria-label={`Remove breakpoint ${bp.id}`}
+                      aria-label={`Remove breakpoint at ${basename(bp.relativePath)}:${bp.line}`}
                       onClick={() => onRemoveBreakpoint(bp.id)}
-                      className="text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100 pointer-coarse:opacity-100"
+                      className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-accent hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:opacity-100"
                     >
                       <Trash2 className="size-3" />
                     </button>
@@ -619,7 +635,7 @@ export function CodeDebugConsole({
                   : entry.stream === "system"
                     ? "text-muted-foreground italic"
                     : entry.stream === "eval"
-                      ? "text-sky-600 dark:text-sky-400"
+                      ? "text-sky-700 dark:text-sky-400"
                       : "text-foreground",
               )}
             >
@@ -630,7 +646,7 @@ export function CodeDebugConsole({
       </div>
       <form
         onSubmit={(event) => void submit(event)}
-        className="mt-1 flex shrink-0 items-center gap-1.5 border-t border-border pt-1.5"
+        className="mt-1 flex shrink-0 items-center gap-1.5 border-t border-border pt-1.5 focus-within:border-primary/60"
       >
         <span className="font-mono text-xs text-muted-foreground">&gt;</span>
         <input
@@ -638,14 +654,15 @@ export function CodeDebugConsole({
           value={expr}
           onChange={(event) => setExpr(event.target.value)}
           disabled={!session || session.status === "stopped" || evaluating}
+          aria-label="Evaluate debug expression"
           placeholder={
             session?.status === "paused"
               ? "Evaluate expression in paused frame…"
               : "Pause at a breakpoint to evaluate expressions…"
           }
           className={cn(
-            "min-w-0 flex-1 bg-transparent font-mono text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-50",
-            compactMobile ? "text-base" : "text-xs",
+            "min-w-0 flex-1 rounded bg-transparent px-1 font-mono text-foreground outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-ring/60 focus-visible:ring-ring disabled:opacity-50",
+            compactMobile ? "h-9 text-base" : "h-7 text-xs",
           )}
         />
         <Button

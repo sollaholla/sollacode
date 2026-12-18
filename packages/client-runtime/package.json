@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./state/provider-capacity": {
+      "types": "./src/state/providerCapacity.ts",
+      "default": "./src/state/providerCapacity.ts"
+    },
     "./state/message-replies": {
       "types": "./src/state/messageReplies.ts",
       "default": "./src/state/messageReplies.ts"
@@ -22,6 +26,18 @@
     "./state/thread-images": {
       "types": "./src/state/threadImages.ts",
       "default": "./src/state/threadImages.ts"
+    },
+    "./state/thread-pause-choices": {
+      "types": "./src/state/threadPauseChoices.ts",
+      "default": "./src/state/threadPauseChoices.ts"
+    },
+    "./state/model-class": {
+      "types": "./src/state/modelClass.ts",
+      "default": "./src/state/modelClass.ts"
+    },
+    "./state/bulk-selection": {
+      "types": "./src/state/bulkSelection.ts",
+      "default": "./src/state/bulkSelection.ts"
     },
     "./state/image-markup": {
       "types": "./src/state/imageMarkup.ts",
@@ -87,9 +103,21 @@
       "types": "./src/state/agentModeAutoAnswers.ts",
       "default": "./src/state/agentModeAutoAnswers.ts"
     },
+    "./state/agent-messages": {
+      "types": "./src/state/agentMessages.ts",
+      "default": "./src/state/agentMessages.ts"
+    },
+    "./state/client-bindings": {
+      "types": "./src/state/clientBindings.ts",
+      "default": "./src/state/clientBindings.ts"
+    },
     "./state/event-window": {
       "types": "./src/state/eventWindow.ts",
       "default": "./src/state/eventWindow.ts"
+    },
+    "./state/link-previews": {
+      "types": "./src/state/linkPreviews.ts",
+      "default": "./src/state/linkPreviews.ts"
     },
     "./preview/remote-frame": {
       "types": "./src/preview/remoteFrame.ts",
@@ -287,6 +315,14 @@
       "types": "./src/state/threadSettled.ts",
       "default": "./src/state/threadSettled.ts"
     },
+    "./state/thread-snooze": {
+      "types": "./src/state/threadSnooze.ts",
+      "default": "./src/state/threadSnooze.ts"
+    },
+    "./state/thread-status": {
+      "types": "./src/state/threadStatus.ts",
+      "default": "./src/state/threadStatus.ts"
+    },
     "./state/sidebar-inbox-grouping": {
       "types": "./src/state/sidebarInboxGrouping.ts",
       "default": "./src/state/sidebarInboxGrouping.ts"
@@ -311,17 +347,41 @@
       "types": "./src/state/threadActivity.ts",
       "default": "./src/state/threadActivity.ts"
     },
+    "./state/thread-timeline": {
+      "types": "./src/state/threadTimeline.ts",
+      "default": "./src/state/threadTimeline.ts"
+    },
+    "./state/thread-list-v2": {
+      "types": "./src/state/threadListV2.ts",
+      "default": "./src/state/threadListV2.ts"
+    },
+    "./state/work-log-derivation": {
+      "types": "./src/state/workLogDerivation.ts",
+      "default": "./src/state/workLogDerivation.ts"
+    },
     "./state/queued-turn-promotion": {
       "types": "./src/state/queuedTurnPromotion.ts",
       "default": "./src/state/queuedTurnPromotion.ts"
+    },
+    "./state/composer-drafts": {
+      "types": "./src/state/composerDrafts.ts",
+      "default": "./src/state/composerDrafts.ts"
     },
     "./state/thread-search": {
       "types": "./src/state/threadSearch.ts",
       "default": "./src/state/threadSearch.ts"
     },
+    "./state/chat-local-search": {
+      "types": "./src/state/chatLocalSearch.ts",
+      "default": "./src/state/chatLocalSearch.ts"
+    },
     "./state/thread-artifact-presets": {
       "types": "./src/state/threadArtifactPresets.ts",
       "default": "./src/state/threadArtifactPresets.ts"
+    },
+    "./state/project-storage": {
+      "types": "./src/state/projectStorage.ts",
+      "default": "./src/state/projectStorage.ts"
     },
     "./state/project-statistics": {
       "types": "./src/state/projectStatistics.ts",
@@ -334,6 +394,30 @@
     "./state/vcs": {
       "types": "./src/state/vcs.ts",
       "default": "./src/state/vcs.ts"
+    },
+    "./state/vibe": {
+      "types": "./src/state/vibe.ts",
+      "default": "./src/state/vibe.ts"
+    },
+    "./state/vibe-board-status": {
+      "types": "./src/state/vibeBoardStatus.ts",
+      "default": "./src/state/vibeBoardStatus.ts"
+    },
+    "./state/vibe-fast-mode": {
+      "types": "./src/state/vibeFastMode.ts",
+      "default": "./src/state/vibeFastMode.ts"
+    },
+    "./state/vibe-item-models": {
+      "types": "./src/state/vibeItemModels.ts",
+      "default": "./src/state/vibeItemModels.ts"
+    },
+    "./state/vibe-schedule": {
+      "types": "./src/state/vibeSchedule.ts",
+      "default": "./src/state/vibeSchedule.ts"
+    },
+    "./files/file-path": {
+      "types": "./src/files/filePath.ts",
+      "default": "./src/files/filePath.ts"
     },
     "./preview/link-routing": {
       "types": "./src/preview/linkRouting.ts",

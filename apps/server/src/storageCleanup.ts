@@ -1,11 +1,13 @@
+import { isAgentBuilderThreadId, isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import {
-  CommandId,
-  MessageId,
-  isAgentBuilderThreadId,
-  isAgentsProjectId,
   isOrchestratorProjectId,
   isOrchestratorThreadId,
   isQuickChatProjectId,
+} from "@t3tools/shared/orchestratorIds";
+import {
+  CommandId,
+  isVibeThreadId,
+  MessageId,
   type OrchestrationCommand,
   type OrchestrationShellSnapshot,
   type OrchestrationThreadShell,
@@ -63,6 +65,7 @@ function hasActiveSideChatAncestry(
       !projectIds.has(parent.projectId) ||
       isOrchestratorThreadId(parent.id) ||
       isAgentBuilderThreadId(parent.id) ||
+      isVibeThreadId(parent.id) ||
       !isThreadActiveForStorageCleanup(parent, now)
     ) {
       return false;
@@ -84,6 +87,7 @@ export function projectStorageCleanupRecipients(snapshot: OrchestrationShellSnap
       projectIds.has(thread.projectId) &&
       !isOrchestratorThreadId(thread.id) &&
       !isAgentBuilderThreadId(thread.id) &&
+      !isVibeThreadId(thread.id) &&
       thread.latestUserMessageAt !== null,
   );
   const eligible = chats.filter(

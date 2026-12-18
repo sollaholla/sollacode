@@ -1,5 +1,3 @@
-import { createAuthEnvironmentAtoms } from "@t3tools/client-runtime/state/auth";
+import { clientEnvironmentBindings } from "./clientBindings";
 
-import { connectionAtomRuntime } from "../connection/runtime";
-
-export const authEnvironment = createAuthEnvironmentAtoms(connectionAtomRuntime);
+export const authEnvironment = clientEnvironmentBindings.auth;

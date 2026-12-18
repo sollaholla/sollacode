@@ -140,6 +140,77 @@ const applyDevelopmentIconOverrides = Effect.fn("applyDevelopmentIconOverrides")
 // build subcommand
 // ---------------------------------------------------------------------------
 
+const WebBuildManifestSchema = Schema.fromJsonString(
+  Schema.Struct({
+    schemaVersion: Schema.Literal(1),
+    files: Schema.Array(
+      Schema.Struct({
+        path: Schema.String,
+        sha256: Schema.String,
+      }),
+    ),
+  }),
+);
+const decodeWebBuildManifest = Schema.decodeUnknownEffect(WebBuildManifestSchema);
+
+const copyWebDistToClient = Effect.fn("copyWebDistToClient")(function* (
+  repoRoot: string,
+  webDist: string,
+  clientTarget: string,
+) {
+  const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  const manifestPath = path.join(repoRoot, ".solla-cache", "web-build-manifest.json");
+  const manifestRaw = yield* fs
+    .readFileString(manifestPath)
+    .pipe(Effect.orElseSucceed(() => undefined));
+
+  if (manifestRaw !== undefined) {
+    const manifest = yield* decodeWebBuildManifest(manifestRaw).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (manifest && manifest.files.length > 0) {
+      const normalizedEntries = manifest.files
+        .map((entry) => entry.path.replaceAll("\\", "/"))
+        .filter(
+          (relativePath) =>
+            relativePath.length > 0 &&
+            !relativePath.startsWith("/") &&
+            !relativePath.split("/").some((segment) => segment === "." || segment === ".."),
+        );
+
+      if (normalizedEntries.length === manifest.files.length) {
+        const allExist = yield* Effect.forEach(
+          normalizedEntries,
+          (relativePath) => fs.exists(path.join(webDist, relativePath)),
+          { concurrency: 16 },
+        ).pipe(Effect.map((flags) => flags.every(Boolean)));
+
+        if (allExist) {
+          const directories = new Set<string>();
+          for (const relativePath of normalizedEntries) {
+            directories.add(path.dirname(path.join(clientTarget, relativePath)));
+          }
+          yield* Effect.forEach(
+            [...directories],
+            (dir) => fs.makeDirectory(dir, { recursive: true }),
+            { concurrency: 8 },
+          );
+          yield* Effect.forEach(
+            normalizedEntries,
+            (relativePath) =>
+              fs.copyFile(path.join(webDist, relativePath), path.join(clientTarget, relativePath)),
+            { concurrency: 16 },
+          );
+          return;
+        }
+      }
+    }
+  }
+
+  yield* fs.copy(webDist, clientTarget);
+});
+
 const buildCmd = Command.make(
   "build",
   {
@@ -166,7 +237,7 @@ const buildCmd = Command.make(
       const clientTarget = path.join(serverDir, "dist/client");
 
       if (yield* fs.exists(webDist)) {
-        yield* fs.copy(webDist, clientTarget);
+        yield* copyWebDistToClient(repoRoot, webDist, clientTarget);
         yield* applyDevelopmentIconOverrides(repoRoot, serverDir);
         yield* Effect.log("[cli] Bundled web app into dist/client");
       } else {

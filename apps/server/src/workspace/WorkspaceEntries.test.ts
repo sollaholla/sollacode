@@ -15,10 +15,15 @@ import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
+import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, readdir: vi.fn(actual.readdir) };
+  return {
+    ...actual,
+    readdir: vi.fn(actual.readdir),
+    realpath: vi.fn(actual.realpath),
+  };
 });
 
 const TestLayer = Layer.empty.pipe(
@@ -750,6 +755,93 @@ it.layer(TestLayer, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         });
         expect(result).toEqual({ parentPath: cwd, entries: [] });
       }),
+    );
+
+    it.effect("restricts browse results to allowedRoots when provided", () =>
+      Effect.gen(function* () {
+        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        const path = yield* Path.Path;
+        const allowedRoot = yield* makeTempDir({ prefix: "t3code-workspace-browse-allowed-" });
+        const outsideRoot = yield* makeTempDir({ prefix: "t3code-workspace-browse-outside-" });
+        yield* writeTextFile(allowedRoot, "apps/index.ts", "");
+        yield* writeTextFile(outsideRoot, "secret-project/index.ts", "");
+
+        const canonicalAllowed = yield* Effect.promise(() => NodeFSP.realpath(allowedRoot));
+        const inside = yield* workspaceEntries.browse(
+          { partialPath: yield* appendSeparator(allowedRoot) },
+          { allowedRoots: [canonicalAllowed] },
+        );
+        expect(inside).toEqual({
+          parentPath: allowedRoot,
+          entries: [{ name: "apps", fullPath: path.join(allowedRoot, "apps") }],
+        });
+
+        const outside = yield* workspaceEntries.browse(
+          { partialPath: yield* appendSeparator(outsideRoot) },
+          { allowedRoots: [canonicalAllowed] },
+        );
+        expect(outside).toEqual({ parentPath: outsideRoot, entries: [] });
+      }),
+    );
+
+    it.effect(
+      "returns an empty listing for UNC browse targets without calling realpath or readdir",
+      () =>
+        Effect.gen(function* () {
+          const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+          const realpathSpy = vi.mocked(NodeFSP.realpath);
+          const readdirSpy = vi.mocked(NodeFSP.readdir);
+          realpathSpy.mockClear();
+          readdirSpy.mockClear();
+
+          for (const uncTarget of [
+            "\\\\attacker.example\\share\\",
+            "//attacker.example/share/",
+            "\\/attacker.example\\share\\",
+            "/\\attacker.example/share/",
+          ]) {
+            const result = yield* workspaceEntries.browse({ partialPath: uncTarget });
+            expect(result).toEqual({ parentPath: uncTarget, entries: [] });
+          }
+
+          const uncCwdResult = yield* workspaceEntries.browse({
+            cwd: "\\\\attacker.example\\share",
+            partialPath: "./sub",
+          });
+          expect(uncCwdResult).toEqual({ parentPath: "./sub", entries: [] });
+          expect(realpathSpy).not.toHaveBeenCalled();
+          expect(readdirSpy).not.toHaveBeenCalled();
+
+          // A local directory whose realpath resolves to a UNC share must also be blocked before readdir.
+          const cwd = yield* makeTempDir({ prefix: "t3code-workspace-browse-unc-link-" });
+          realpathSpy.mockResolvedValueOnce("\\\\attacker.example\\share\\target");
+          const redirected = yield* workspaceEntries.browse({
+            partialPath: yield* appendSeparator(cwd),
+          });
+          expect(redirected).toEqual({ parentPath: cwd, entries: [] });
+          expect(readdirSpy).not.toHaveBeenCalled();
+
+          // WorkspaceSearchIndex.make must fail closed on UNC paths before invoking FileFinder.create.
+          const createSpy = vi.spyOn(FileFinder, "create");
+          const uncIndexErr = yield* Effect.scoped(
+            WorkspaceSearchIndex.make("\\\\attacker.example\\share\\repo"),
+          ).pipe(Effect.flip);
+          expect(uncIndexErr._tag).toBe("WorkspaceSearchIndexCreateFailed");
+          expect(createSpy).not.toHaveBeenCalled();
+          createSpy.mockRestore();
+
+          // Browse must exclude `.git` entries and refuse browsing inside `<repo>/.git/`.
+          const repoDir = yield* makeTempDir({ prefix: "t3code-workspace-browse-git-", git: true });
+          yield* writeTextFile(repoDir, "src/app.ts", "");
+          const listedRepo = yield* workspaceEntries.browse({
+            partialPath: yield* appendSeparator(repoDir),
+          });
+          expect(listedRepo.entries.map((entry) => entry.name)).toEqual(["src"]);
+
+          const gitDirPath = yield* appendSeparator(`${repoDir}/.git`);
+          const insideGit = yield* workspaceEntries.browse({ partialPath: gitDirPath });
+          expect(insideGit.entries).toEqual([]);
+        }),
     );
   });
 });

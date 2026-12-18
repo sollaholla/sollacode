@@ -2,14 +2,23 @@
 
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { XIcon } from "lucide-react";
+import { useCallback, useRef } from "react";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
+import { useModalInertBackground } from "./modalInert";
 import {
   DIALOG_BACKDROP_CLASS,
+  DIALOG_FOOTER_ACTIONS_CLASS,
   DIALOG_MOBILE_SHEET_CLASS,
+  DIALOG_MOBILE_SHEET_VIEWPORT_CLASS,
   DIALOG_POPUP_CLASS,
+  DIALOG_VIEWPORT_CLASS,
 } from "~/components/ui/dialog-styles";
 import { ScrollArea } from "~/components/ui/scroll-area";
+import {
+  isCoarsePointerDevice,
+  useVisualViewportOverlayStyle,
+} from "./useVisualViewportInsetStyle";
 
 const DialogCreateHandle = DialogPrimitive.createHandle;
 
@@ -36,14 +45,14 @@ function DialogBackdrop({ className, ...props }: DialogPrimitive.Backdrop.Props)
   );
 }
 
-function DialogViewport({ className, ...props }: DialogPrimitive.Viewport.Props) {
+function DialogViewport({ className, style, ...props }: DialogPrimitive.Viewport.Props) {
+  const { style: viewportStyle, keyboardOpen } = useVisualViewportOverlayStyle();
   return (
     <DialogPrimitive.Viewport
-      className={cn(
-        "fixed inset-0 z-50 grid grid-rows-[1fr_auto_1fr] justify-items-center p-4",
-        className,
-      )}
+      className={cn(DIALOG_VIEWPORT_CLASS, className, keyboardOpen && "max-sm:pt-2")}
+      data-keyboard-open={keyboardOpen ? "true" : undefined}
       data-slot="dialog-viewport"
+      style={viewportStyle ? { ...viewportStyle, ...style } : style}
       {...props}
     />
   );
@@ -54,25 +63,52 @@ function DialogPopup({
   children,
   showCloseButton = true,
   bottomStickOnMobile = true,
+  focusPopupOnOpen = false,
+  initialFocus,
+  ref,
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean;
   bottomStickOnMobile?: boolean;
+  /** Focuses the dialog popup container instead of the first tabbable child on open. */
+  focusPopupOnOpen?: boolean;
 }) {
+  useModalInertBackground();
+  const internalPopupRef = useRef<HTMLDivElement | null>(null);
+  const mergedRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      internalPopupRef.current = node;
+      if (typeof ref === "function") {
+        ref(node);
+      } else if (ref) {
+        ref.current = node;
+      }
+    },
+    [ref],
+  );
+  const effectiveInitialFocus =
+    initialFocus !== undefined
+      ? initialFocus
+      : focusPopupOnOpen || isCoarsePointerDevice()
+        ? internalPopupRef
+        : undefined;
+
   return (
     <DialogPortal>
       <DialogBackdrop />
-      <DialogViewport
-        className={cn(bottomStickOnMobile && "max-sm:grid-rows-[1fr_auto] max-sm:p-0 max-sm:pt-12")}
-      >
+      <DialogViewport className={cn(bottomStickOnMobile && DIALOG_MOBILE_SHEET_VIEWPORT_CLASS)}>
         <DialogPrimitive.Popup
+          ref={mergedRef}
+          aria-modal="true"
           className={cn(
             DIALOG_POPUP_CLASS,
             "row-start-2 max-h-full max-w-lg text-popover-foreground",
             bottomStickOnMobile && DIALOG_MOBILE_SHEET_CLASS,
             className,
           )}
+          data-has-close={showCloseButton || undefined}
           data-slot="dialog-popup"
+          initialFocus={effectiveInitialFocus}
           {...props}
         >
           {children}
@@ -95,6 +131,7 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       className={cn(
+        "in-[[data-slot=dialog-popup][data-has-close]]:[&>:first-child]:me-6",
         "flex flex-col gap-2 p-6 in-[[data-slot=dialog-popup]:has([data-slot=dialog-panel])]:pb-3 max-sm:pb-4",
         className,
       )}
@@ -114,7 +151,8 @@ function DialogFooter({
   return (
     <div
       className={cn(
-        "flex flex-col-reverse gap-2 px-6 sm:flex-row sm:justify-end sm:rounded-b-[calc(var(--radius-2xl)-1px)]",
+        "flex flex-col-reverse gap-2 px-6 sm:flex-row sm:flex-wrap sm:justify-end sm:rounded-b-[calc(var(--radius-2xl)-1px)]",
+        DIALOG_FOOTER_ACTIONS_CLASS,
         variant === "default" && "border-t bg-muted/72 py-4",
         variant === "bare" && "py-4",
         className,
@@ -128,7 +166,10 @@ function DialogFooter({
 function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
   return (
     <DialogPrimitive.Title
-      className={cn("font-heading font-semibold text-xl leading-none", className)}
+      className={cn(
+        "min-w-0 wrap-anywhere font-heading font-semibold text-xl leading-none",
+        className,
+      )}
       data-slot="dialog-title"
       {...props}
     />
@@ -138,7 +179,7 @@ function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
 function DialogDescription({ className, ...props }: DialogPrimitive.Description.Props) {
   return (
     <DialogPrimitive.Description
-      className={cn("text-muted-foreground text-sm", className)}
+      className={cn("wrap-anywhere text-muted-foreground text-sm", className)}
       data-slot="dialog-description"
       {...props}
     />

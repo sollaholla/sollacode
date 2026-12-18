@@ -311,7 +311,87 @@ effectIt.live("refuses a process that no longer holds the port, and Solla's own"
     expect(reasonOf(yield* stopWith(4314, process.pid, { port: 4314, pid: process.pid }))).toBe(
       "protected",
     );
+
+    // System daemons and sibling Solla Code copies are marked stoppable: false
+    // by withDetails and must be refused even when called directly via RPC.
+    const output = (stdout: string) =>
+      Effect.succeed({
+        stdout,
+        stderr: "",
+        code: 0 as ProcessRunner.ProcessRunOutput["code"],
+        timedOut: false,
+        stdoutTruncated: false,
+        stderrTruncated: false,
+      });
+    const protectedLayer = makeProbeFailureLayer((input) => {
+      if (input.command === "lsof" && input.args.includes("-sTCP:LISTEN")) {
+        return output(
+          "p777001\ncControlCe\nn127.0.0.1:5000\np777002\ncSolla Code\nn127.0.0.1:5733\n",
+        );
+      }
+      if (input.command === "ps") {
+        return output(
+          "777001 /System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter\n777002 /Applications/Solla Code.app/Contents/MacOS/Solla Code\n",
+        );
+      }
+      return output("");
+    }, "darwin");
+
+    const systemExit = yield* Effect.flatMap(PortScanner.PortDiscovery, (scanner) =>
+      scanner.stop({ port: 5000, pid: 777001 }),
+    ).pipe(Effect.provide(protectedLayer), Effect.exit);
+    expect(reasonOf(systemExit)).toBe("protected");
+
+    const siblingSollaExit = yield* Effect.flatMap(PortScanner.PortDiscovery, (scanner) =>
+      scanner.stop({ port: 5733, pid: 777002 }),
+    ).pipe(Effect.provide(protectedLayer), Effect.exit);
+    expect(reasonOf(siblingSollaExit)).toBe("protected");
   }),
+);
+
+effectIt.effect(
+  "cold retain runs a single scan and getLatestOrScan reuses it without spawning duplicate scans",
+  () =>
+    Effect.gen(function* () {
+      let lsofScanCount = 0;
+      const output = (stdout: string) =>
+        Effect.succeed({
+          stdout,
+          stderr: "",
+          code: 0 as ProcessRunner.ProcessRunOutput["code"],
+          timedOut: false,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+        });
+      const singleScanLayer = makeProbeFailureLayer((input) => {
+        if (input.command === "lsof" && input.args.includes("-sTCP:LISTEN")) {
+          lsofScanCount += 1;
+          return output("p888001\ncnode\nn127.0.0.1:4173\n");
+        }
+        if (input.command === "ps") {
+          return output("888001 node vite.js --port 4173\n");
+        }
+        return output("");
+      }, "darwin");
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const scanner = yield* PortScanner.PortDiscovery;
+          const broadcasts: Array<ReadonlyArray<{ readonly port: number }>> = [];
+          yield* scanner.subscribe((servers) =>
+            Effect.sync(() => {
+              broadcasts.push(servers);
+            }),
+          );
+          yield* scanner.retain;
+          const latest = yield* scanner.getLatestOrScan;
+          expect(lsofScanCount).toBe(1);
+          expect(broadcasts).toHaveLength(1);
+          expect(latest.map((s) => s.port)).toEqual([4173]);
+          expect(broadcasts[0]?.map((s) => s.port)).toEqual([4173]);
+        }),
+      ).pipe(Effect.provide(singleScanLayer));
+    }),
 );
 
 function isAlive(pid: number): boolean {

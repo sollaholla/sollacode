@@ -1,3 +1,4 @@
+import { isAgentBuilderThreadId, isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
@@ -5,12 +6,7 @@ import {
   effectiveSnoozed,
   threadWokeAt,
 } from "@t3tools/client-runtime/state/thread-settled";
-import {
-  type ContextMenuItem,
-  isAgentBuilderThreadId,
-  isAgentsProjectId,
-  type ServerConfig,
-} from "@t3tools/contracts";
+import { type ContextMenuItem, type ServerConfig } from "@t3tools/contracts";
 
 import { isAutoResumePendingWork } from "../agentMode";
 
@@ -143,7 +139,10 @@ export function collectCompletedCheckmarkTargets(input: {
   readonly startupResumePendingByThreadKey: Readonly<Record<string, string>>;
   readonly sidebarV2Enabled: boolean;
   readonly includeAgents: boolean;
-  readonly serverConfigs?: ReadonlyMap<string, ServerConfig>;
+  readonly serverConfigs?: ReadonlyMap<
+    string,
+    { readonly environment: { readonly capabilities: ServerConfig["environment"]["capabilities"] } }
+  >;
   readonly autoSettleAfterDays?: number | null;
   /** Optional exact set of snoozed/settled keys already partitioned by SidebarV2. */
   readonly hiddenSidebarV2Keys?: ReadonlySet<string>;

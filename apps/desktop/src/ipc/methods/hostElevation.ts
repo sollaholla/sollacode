@@ -12,6 +12,7 @@ import * as Electron from "electron";
 
 import { HostElevationManager } from "../../app/HostElevationManager.ts";
 import { desktopPasskeyApprovalGate } from "../../app/PasskeyApprovalGate.ts";
+import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 
@@ -133,15 +134,16 @@ export const resolvePasskeyVerification = DesktopIpc.makeIpcMethod({
   }),
 });
 
-/** Broadcasts interactive passkey verification requests from main to all renderer windows. */
+/** Broadcasts interactive passkey verification requests from main to primary app windows only. */
 export const installHostElevationEventForwarding = Effect.fn(
   "desktop.ipc.hostElevation.installForwarding",
 )(function* () {
+  const electronWindow = yield* ElectronWindow.ElectronWindow;
   yield* Effect.acquireRelease(
     Effect.sync(() =>
       desktopPasskeyApprovalGate.subscribe((request: DesktopPasskeyVerificationRequest) => {
         for (const window of Electron.BrowserWindow.getAllWindows()) {
-          if (window.isDestroyed()) continue;
+          if (window.isDestroyed() || !electronWindow.isMainWindowId(window.id)) continue;
           window.webContents.send(IpcChannels.HOST_ELEVATION_PASSKEY_REQUESTED_CHANNEL, request);
         }
       }),

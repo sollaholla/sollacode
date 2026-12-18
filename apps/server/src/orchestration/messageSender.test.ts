@@ -1,6 +1,7 @@
+import { makeRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import { describe, expect, it } from "@effect/vitest";
 
-import { makeRemoteThreadId, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import { providerTextOf, providerTextOfMessages } from "./messageSender.ts";
 

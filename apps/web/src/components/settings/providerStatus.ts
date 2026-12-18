@@ -3,6 +3,7 @@ import type {
   ServerProviderUpdateState,
   ServerProviderVersionAdvisory,
 } from "@t3tools/contracts";
+import { providerNeedsAccountRepair } from "../chat/providerAccountActions";
 
 /**
  * Visual treatment for each server-reported provider status. Centralized so
@@ -65,6 +66,12 @@ export function getProviderSummary(provider: ServerProvider | undefined) {
     return {
       headline: "Not found",
       detail: provider.message ?? "CLI not detected on PATH.",
+    };
+  }
+  if (providerNeedsAccountRepair(provider)) {
+    return {
+      headline: "Sign-in needs repair",
+      detail: provider.message ?? "Replace the saved credential to repair sign-in.",
     };
   }
   if (provider.auth.status === "authenticated") {

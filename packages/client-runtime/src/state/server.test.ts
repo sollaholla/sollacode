@@ -1,5 +1,7 @@
 import {
   EnvironmentId,
+  ProviderInstanceId,
+  type ProviderAccountSwitchState,
   type ServerConfig,
   type ServerConfigStreamEvent,
   type ServerLifecycleWelcomePayload,
@@ -7,6 +9,8 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { Atom, AtomRegistry } from "effect/unstable/reactivity";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -15,18 +19,25 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import {
   AVAILABLE_CONNECTION_STATE,
   PrimaryConnectionTarget,
+  RelayConnectionTarget,
+  SshConnectionTarget,
+  type ConnectionTarget,
   type PreparedConnection,
 } from "../connection/model.ts";
+import { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as Persistence from "../platform/persistence.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import {
   applyServerConfigProjection,
+  createServerEnvironmentAtoms,
   makeEnvironmentServerConfigState,
   projectServerWelcome,
   resolveServerConfigValue,
 } from "./server.ts";
+
+import { squashAtomCommandFailure } from "./runtime.ts";
 
 const CONFIG = {
   availableEditors: [],
@@ -51,10 +62,10 @@ const TARGET = new PrimaryConnectionTarget({
   wsBaseUrl: "wss://environment.example.test",
 });
 
-function session(client: WsRpcProtocolClient): RpcSession {
+function session(client: WsRpcProtocolClient, config = CONFIG): RpcSession {
   return {
     client,
-    initialConfig: Effect.succeed(CONFIG),
+    initialConfig: Effect.succeed(config),
     ready: Effect.void,
     probe: Effect.void,
     closed: Effect.never,
@@ -153,6 +164,29 @@ describe("server state projection", () => {
         type: "providerStatusesPatch",
         payload,
       }) as unknown as ServerConfigStreamEvent;
+
+    it("replaces a remote Codex catalog on a live patch and on reconnect", () => {
+      const catalog = (slug: string) => provider("codex", { models: [{ slug }] });
+      const remote = withProviders([catalog("gpt-6.2-sol")]);
+      const astra = catalog("gpt-6.3-astra");
+      const updated = applyServerConfigProjection(
+        remote,
+        patchEvent({
+          order: ["codex"],
+          upserted: [astra],
+          volatile: [],
+        }),
+      );
+      expect(Option.getOrThrow(updated).config.providers).toEqual([astra]);
+      const reconnected = applyServerConfigProjection(
+        updated,
+        snapshotEvent({
+          ...CONFIG,
+          providers: [catalog("gpt-6.2-sol")],
+        }),
+      );
+      expect(Option.getOrThrow(reconnected).config.providers).toEqual([catalog("gpt-6.2-sol")]);
+    });
 
     it("lays volatile fields over the provider already held, leaving its catalogue alone", () => {
       const held = provider("codex", { accountUsage: { used: 1 } });
@@ -381,3 +415,193 @@ describe("server state projection", () => {
     }),
   );
 });
+
+it.effect(
+  "dispatches catalog refreshes and account changes through the requested environment session",
+  () =>
+    Effect.gen(function* () {
+      const relay = new RelayConnectionTarget({
+        environmentId: EnvironmentId.make("relay"),
+        label: "Relay",
+        viaEnvironmentId: TARGET.environmentId,
+        viaLabel: TARGET.label,
+        viaHttpBaseUrl: TARGET.httpBaseUrl,
+        viaConnectionId: null,
+      });
+      const ssh = new SshConnectionTarget({
+        environmentId: EnvironmentId.make("ssh"),
+        label: "SSH",
+        connectionId: "ssh-1",
+      });
+      const legacy = new SshConnectionTarget({
+        environmentId: EnvironmentId.make("legacy"),
+        label: "Legacy host",
+        connectionId: "ssh-legacy",
+      });
+      const calls: unknown[] = [];
+      const instanceId = ProviderInstanceId.make("claudeAgent");
+      const flow = {
+        id: "auth-flow",
+        instanceId,
+        status: "waiting_for_code",
+      } as ProviderAccountSwitchState;
+      const supervisorFor = (target: ConnectionTarget) =>
+        Effect.gen(function* () {
+          const receive = (tag: string, value: unknown) => (input: unknown) =>
+            Effect.sync(() => {
+              calls.push({ target, tag, input });
+              return value;
+            });
+          const client = {
+            [WS_METHODS.serverRefreshProviders]: receive(WS_METHODS.serverRefreshProviders, {
+              providers: [],
+            }),
+            [WS_METHODS.serverStartProviderAccountSwitch]: receive(
+              WS_METHODS.serverStartProviderAccountSwitch,
+              flow,
+            ),
+            [WS_METHODS.serverOpenProviderAccountSwitchAuthLink]: receive(
+              WS_METHODS.serverOpenProviderAccountSwitchAuthLink,
+              flow,
+            ),
+            [WS_METHODS.serverSubmitProviderAccountSwitchCode]: receive(
+              WS_METHODS.serverSubmitProviderAccountSwitchCode,
+              flow,
+            ),
+            [WS_METHODS.serverUpdateSettings]: receive(
+              WS_METHODS.serverUpdateSettings,
+              CONFIG.settings,
+            ),
+          } as unknown as WsRpcProtocolClient;
+          return EnvironmentSupervisor.EnvironmentSupervisor.of({
+            target,
+            state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+            session: yield* SubscriptionRef.make(
+              Option.some(
+                session(
+                  client,
+                  target === legacy ? CONFIG : { ...CONFIG, providerAccountManagement: true },
+                ),
+              ),
+            ),
+            prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
+            connect: Effect.void,
+            disconnect: Effect.void,
+            retryNow: Effect.void,
+          });
+        });
+      const supervisors = new Map(
+        yield* Effect.forEach([TARGET, relay, ssh, legacy], (target) =>
+          supervisorFor(target).pipe(
+            Effect.map((supervisor) => [target.environmentId, supervisor] as const),
+          ),
+        ),
+      );
+      const run: EnvironmentRegistry["Service"]["run"] = (id, effect) =>
+        Effect.provideService(
+          effect,
+          EnvironmentSupervisor.EnvironmentSupervisor,
+          supervisors.get(id)!,
+        );
+      const runtime = Atom.runtime(
+        Layer.mergeAll(
+          Layer.succeed(EnvironmentRegistry, { run } as EnvironmentRegistry["Service"]),
+          Layer.succeed(
+            Persistence.EnvironmentCacheStore,
+            {} as Persistence.EnvironmentCacheStore["Service"],
+          ),
+        ),
+      );
+      const server = createServerEnvironmentAtoms(runtime, {
+        initialConfigValueAtom: () => Atom.make(null as ServerConfig | null),
+      });
+      const atoms = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => atoms.dispose()));
+      yield* Effect.promise(async () => {
+        const refresh = { instanceId: ProviderInstanceId.make("codex-work") };
+        const start = { instanceId, intent: "sign-in" } as const;
+        const open = { instanceId, switchId: flow.id };
+        const code = { ...open, code: "fixture-code" };
+        for (const target of [TARGET, relay, ssh]) {
+          const environmentId = target.environmentId;
+          expect(
+            (await server.refreshProviders.run(atoms, { environmentId, input: refresh }))._tag,
+          ).toBe("Success");
+          expect(
+            (await server.startProviderAccountSwitch.run(atoms, { environmentId, input: start }))
+              ._tag,
+          ).toBe("Success");
+          expect(
+            (
+              await server.openProviderAccountSwitchAuthLink.run(atoms, {
+                environmentId,
+                input: open,
+              })
+            )._tag,
+          ).toBe("Success");
+          expect(
+            (
+              await server.submitProviderAccountSwitchCode.run(atoms, {
+                environmentId,
+                input: code,
+              })
+            )._tag,
+          ).toBe("Success");
+        }
+        const key = {
+          patch: {
+            providerApiKeyAccountAction: {
+              action: "select",
+              instanceId: ProviderInstanceId.make("deepcode"),
+              id: "remote-key",
+            },
+          },
+        } as const;
+        expect(
+          (
+            await server.updateSettings.run(atoms, {
+              environmentId: relay.environmentId,
+              input: key,
+            })
+          )._tag,
+        ).toBe("Success");
+        const environmentId = legacy.environmentId;
+        const legacyAccountActions = [
+          server.startProviderAccountSwitch.run(atoms, { environmentId, input: start }),
+          server.startProviderAccountSwitch.run(atoms, {
+            environmentId,
+            input: { ...start, intent: "reauthenticate" },
+          }),
+          server.createClaudeAccount.run(atoms, { environmentId, input: {} }),
+          server.updateSettings.run(atoms, {
+            environmentId,
+            input: {
+              patch: { ...key.patch, providerInstanceChanges: { [instanceId]: null } },
+            },
+          }),
+        ];
+        for (const result of await Promise.all(legacyAccountActions)) {
+          expect(result._tag).toBe("Failure");
+          if (result._tag === "Failure") {
+            expect(squashAtomCommandFailure(result)).toMatchObject({
+              message:
+                "Update Solla Code on Legacy host to manage provider accounts and instances.",
+            });
+          }
+        }
+        expect((await server.updateSettings.run(atoms, { environmentId, input: key }))._tag).toBe(
+          "Success",
+        );
+        expect(calls).toEqual([
+          ...[TARGET, relay, ssh].flatMap((target) => [
+            { target, tag: WS_METHODS.serverRefreshProviders, input: refresh },
+            { target, tag: WS_METHODS.serverStartProviderAccountSwitch, input: start },
+            { target, tag: WS_METHODS.serverOpenProviderAccountSwitchAuthLink, input: open },
+            { target, tag: WS_METHODS.serverSubmitProviderAccountSwitchCode, input: code },
+          ]),
+          { target: relay, tag: WS_METHODS.serverUpdateSettings, input: key },
+          { target: legacy, tag: WS_METHODS.serverUpdateSettings, input: key },
+        ]);
+      });
+    }),
+);

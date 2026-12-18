@@ -3,6 +3,7 @@ import type { DesktopServerExposureState } from "@t3tools/contracts";
 export interface TailscaleServePresentation {
   readonly label: string;
   readonly description: string;
+  readonly endpointUrl: string | null;
   readonly isError: boolean;
   readonly canRetry: boolean;
 }
@@ -16,6 +17,7 @@ export function presentTailscaleServe(
       label: "Off",
       description:
         "Private HTTPS access for devices on your tailnet. This does not enable Funnel or public access.",
+      endpointUrl: null,
       isError: false,
       canRetry: false,
     };
@@ -26,6 +28,7 @@ export function presentTailscaleServe(
       return {
         label: "Checking…",
         description: "Checking Tailscale and the private HTTPS endpoint.",
+        endpointUrl: null,
         isError: false,
         canRetry: false,
       };
@@ -35,7 +38,8 @@ export function presentTailscaleServe(
         description:
           endpointUrl === null
             ? "Tailscale HTTPS is ready for devices signed into the same tailnet. Funnel remains off."
-            : `${endpointUrl} Create a one-time link under Authorized clients; its QR opens this private endpoint and pairs the phone safely.`,
+            : "Create a one-time link under Authorized clients; its QR opens this private endpoint and pairs the phone safely.",
+        endpointUrl,
         isError: false,
         canRetry: true,
       };
@@ -43,6 +47,7 @@ export function presentTailscaleServe(
       return {
         label: "Tailscale not found",
         description: "Install Tailscale on this computer, sign in, then check again.",
+        endpointUrl: null,
         isError: true,
         canRetry: true,
       };
@@ -50,6 +55,7 @@ export function presentTailscaleServe(
       return {
         label: "Tailscale stopped",
         description: "Start Tailscale on this computer, then check again.",
+        endpointUrl: null,
         isError: true,
         canRetry: true,
       };
@@ -57,6 +63,7 @@ export function presentTailscaleServe(
       return {
         label: "Sign-in required",
         description: "Sign in to Tailscale and make sure this computer is connected to a tailnet.",
+        endpointUrl: null,
         isError: true,
         canRetry: true,
       };
@@ -65,6 +72,7 @@ export function presentTailscaleServe(
         label: "Approval required",
         description:
           "Your tailnet must approve HTTPS certificates before private Serve access can start.",
+        endpointUrl: null,
         isError: false,
         canRetry: true,
       };
@@ -72,6 +80,7 @@ export function presentTailscaleServe(
       return {
         label: "Port in use",
         description: `Tailscale HTTPS port ${String(state.tailscaleServePort)} is already in use. Choose another port or clear its existing Serve mapping.`,
+        endpointUrl: null,
         isError: true,
         canRetry: true,
       };
@@ -80,6 +89,7 @@ export function presentTailscaleServe(
         label: "Not reachable",
         description:
           "Serve was configured, but the HTTPS endpoint did not answer yet. Check Tailscale connectivity and retry.",
+        endpointUrl: null,
         isError: true,
         canRetry: true,
       };
@@ -88,6 +98,7 @@ export function presentTailscaleServe(
         label: "Setup failed",
         description:
           "Tailscale Serve could not be configured. Check Tailscale status and the selected HTTPS port, then retry.",
+        endpointUrl: null,
         isError: true,
         canRetry: true,
       };
@@ -95,6 +106,7 @@ export function presentTailscaleServe(
       return {
         label: "Waiting to start",
         description: "Private HTTPS was requested but is not active. Check again to retry setup.",
+        endpointUrl: null,
         isError: true,
         canRetry: true,
       };

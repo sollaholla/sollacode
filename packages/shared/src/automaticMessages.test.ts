@@ -6,7 +6,7 @@ import {
   isSyntheticHousekeepingUserMessageId,
   PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX,
 } from "./automaticMessages.ts";
-import { noSlopRequestMessage } from "./noSlop.ts";
+import { perfectRequestMessage } from "./perfect.ts";
 import { responseRequestNudgeMessageId } from "./responseApprovalPrompt.ts";
 import { RESUME_PROMPT } from "./resumePrompt.ts";
 import {
@@ -199,45 +199,43 @@ describe("automaticMessageChip", () => {
     ).toBeNull();
   });
 
-  it("collapses /noslop prompts to a chip while leaving plain user text alone", () => {
-    const prompt = noSlopRequestMessage("UI/UX design, programming");
+  it("collapses /perfect prompts to a chip while leaving plain user text alone", () => {
     expect(
       automaticMessageChip({
-        id: "m-noslop-1",
-        text: prompt,
+        id: "m-perfect-1",
+        text: perfectRequestMessage("Polish the onboarding flow"),
       }),
-    ).toEqual({ kind: "no-slop", label: "No slop: UI/UX design, programming" });
-
+    ).toEqual({ kind: "perfect", label: "Perfect: Polish the onboarding flow" });
     expect(
       automaticMessageChip({
-        id: "m-noslop-ultrathink",
-        text: `Ultrathink:\n${prompt}`,
+        id: "m-perfect-ultrathink",
+        text: `Ultrathink:\n${perfectRequestMessage("Polish the\nonboarding flow")}`,
       }),
-    ).toEqual({ kind: "no-slop", label: "No slop: UI/UX design, programming" });
+    ).toEqual({ kind: "perfect", label: "Perfect: Polish the onboarding flow" });
+    expect(automaticMessageChip({ id: "m-perfect-bare", text: perfectRequestMessage("") })).toEqual(
+      { kind: "perfect", label: "Perfect" },
+    );
 
-    const longNoSlop = automaticMessageChip({
-      id: "m-noslop-long",
-      text: noSlopRequestMessage(`${"design ".repeat(20)}`),
+    const long = automaticMessageChip({
+      id: "m-perfect-long",
+      text: perfectRequestMessage("design ".repeat(20)),
     });
-    expect(longNoSlop?.kind).toBe("no-slop");
-    expect(longNoSlop?.label.length).toBeLessThanOrEqual("No slop: ".length + 60);
-    expect(longNoSlop?.label.endsWith("…")).toBe(true);
+    expect(long?.kind).toBe("perfect");
+    expect(long?.label.length).toBeLessThanOrEqual("Perfect: ".length + 60);
+    expect(long?.label.endsWith("…")).toBe(true);
 
-    expect(
-      automaticMessageChip({
-        id: "m-noslop-target",
-        text: noSlopRequestMessage({
-          role: "UI/UX design",
-          target: "Composer command menu",
-        }),
-      }),
-    ).toEqual({ kind: "no-slop", label: "No slop: UI/UX design · Composer command menu" });
+    expect(automaticMessageChip({ id: "m-perfect-plain", text: "Perfect: thanks" })).toBeNull();
+  });
 
+  it("still collapses prompts sent by the retired /noslop command", () => {
+    const recorded =
+      "No-slop audit: UI/UX design, programming\n\nCreate a sub-agent who is an expert in UI/UX design and programming with 10 years of industry experience at the highest level in each field.\n\nReview target: Composer command menu";
+    expect(automaticMessageChip({ id: "m-noslop-1", text: recorded })).toEqual({
+      kind: "no-slop",
+      label: "No slop: UI/UX design, programming · Composer command menu",
+    });
     expect(
-      automaticMessageChip({
-        id: "m-noslop-plain",
-        text: "No-slop audit: check the spacing",
-      }),
+      automaticMessageChip({ id: "m-noslop-plain", text: "No-slop audit: check the spacing" }),
     ).toBeNull();
   });
 

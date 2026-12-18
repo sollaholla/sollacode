@@ -42,7 +42,12 @@ function TaskStatusIcon({ task }: { readonly task: ProviderTask }) {
   if (task.status === "stale") {
     // Not a spinner: a spinner asserts liveness, and silence is exactly what we
     // cannot call live.
-    return <CircleHelp aria-hidden className="mt-0.5 size-4 shrink-0 text-amber-500" />;
+    return (
+      <CircleHelp
+        aria-hidden
+        className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400"
+      />
+    );
   }
   if (task.status === "failed") {
     return <CircleX aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />;
@@ -177,7 +182,7 @@ export function ProviderTaskDetails(props: {
                     onClick={() => props.onStopTask?.(task.taskId)}
                     aria-label={`Stop ${task.title}`}
                     title="Stop this task. It leaves the list once it stops."
-                    className="rounded p-1 text-muted-foreground/60 hover:bg-muted hover:text-foreground"
+                    className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <CircleStop aria-hidden className="size-3.5" />
                   </button>
@@ -197,7 +202,7 @@ export function ProviderTaskDetails(props: {
                     onClick={() => dismissTasks([task.taskId])}
                     aria-label={`Dismiss ${task.title}`}
                     title="Hide this row."
-                    className="rounded p-1 text-muted-foreground/60 hover:bg-muted hover:text-foreground"
+                    className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <X aria-hidden className="size-3.5" />
                   </button>

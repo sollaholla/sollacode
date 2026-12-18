@@ -3,6 +3,7 @@ import {
   type ChatHistoryCleanupPreview,
   type ChatHistoryCleanupResult,
   type DatabaseCompactionResult,
+  type DatabaseReclaimResult,
   type DatabaseStorageStatus,
 } from "@t3tools/contracts";
 
@@ -130,6 +131,13 @@ export interface DatabaseStorageView {
   readonly summary: string;
   /** Whether compacting would return anything to the disk. */
   readonly reclaimable: boolean;
+  /**
+   * Whether "Reclaim now" has something to do on this server: free pages on
+   * an incremental database, or a write-ahead log worth truncating.
+   */
+  readonly reclaimNow: boolean;
+  /** Whether "Compact database…" is still the way to return free pages. */
+  readonly compactionNeeded: boolean;
   /** Time and disk the next start will need, and whether the disk has it now. */
   readonly requirement: string;
   /** Set when the disk is too full right now; the start would skip compaction. */
@@ -139,20 +147,36 @@ export interface DatabaseStorageView {
   readonly lastResult: DatabaseCompactionResultView | null;
 }
 
+/** Below this a write-ahead log is ordinary working space, not worth a button. */
+export const DATABASE_WAL_RECLAIM_FLOOR_BYTES = 32 * 1024 * 1024;
+
 export function describeDatabaseStorage(status: DatabaseStorageStatus): DatabaseStorageView {
   const onDisk = status.fileBytes + status.walBytes;
   const percent =
     status.pageCount > 0 ? Math.round((status.freePageCount / status.pageCount) * 100) : 0;
+  const incremental = status.autoVacuum === "incremental";
+  const wal =
+    status.walBytes >= 1_000_000 ? ` (${formatStorageBytes(status.walBytes)} write-ahead log)` : "";
   const summary =
     status.reclaimableBytes > 0
-      ? `${formatStorageBytes(onDisk)} on disk · ${formatStorageBytes(status.reclaimableBytes)} (${percent}%) is free space compaction can return`
-      : `${formatStorageBytes(onDisk)} on disk · no free space to return`;
+      ? `${formatStorageBytes(onDisk)} on disk${wal} · ${formatStorageBytes(status.reclaimableBytes)} (${percent}%) is free space ${incremental ? "that can be returned now" : "compaction can return"}`
+      : `${formatStorageBytes(onDisk)} on disk${wal} · no free space to return`;
   const available = status.availableDiskBytes;
-  const requirement = `Takes ${formatCompactionEstimate(status.estimatedSeconds)} at the next start and needs ${formatStorageBytes(
-    status.requiredFreeBytes,
-  )} of free disk${available === null ? "" : ` (${formatStorageBytes(available)} free now)`}.`;
+  const requirement =
+    status.reclaimableBytes === 0
+      ? "No compaction needed right now. When compaction runs, SQLite reserves a temporary copy plus at least 512 MB of safety headroom."
+      : incremental
+        ? "Reclaim now returns it while Solla Code keeps running, a small batch at a time, for up to a minute per run. Solla Code also returns some on its own every 10 minutes."
+        : `Takes ${formatCompactionEstimate(status.estimatedSeconds)} at the next start and needs ${formatStorageBytes(
+            status.requiredFreeBytes,
+          )} of free disk${available === null ? "" : ` (${formatStorageBytes(available)} free now)`}.${
+            // Servers that report auto_vacuum make the compacted copy incremental.
+            status.autoVacuum === undefined
+              ? ""
+              : " Afterwards, free space can be returned without a restart."
+          }`;
   const diskWarning =
-    available !== null && available < status.requiredFreeBytes
+    !incremental && available !== null && available < status.requiredFreeBytes
       ? `Only ${formatStorageBytes(available)} is free. Free up ${formatStorageBytes(
           status.requiredFreeBytes - available,
         )} or the next start will skip compaction.`
@@ -166,6 +190,11 @@ export function describeDatabaseStorage(status: DatabaseStorageStatus): Database
   return {
     summary,
     reclaimable: status.reclaimableBytes > 0,
+    reclaimNow:
+      status.autoVacuum !== undefined &&
+      ((incremental && status.reclaimableBytes > 0) ||
+        status.walBytes >= DATABASE_WAL_RECLAIM_FLOOR_BYTES),
+    compactionNeeded: !incremental && status.reclaimableBytes > 0,
     requirement,
     diskWarning,
     scheduledNote,
@@ -184,4 +213,47 @@ export function databaseCompactionConfirmMessage(status: DatabaseStorageStatus):
     "Solla Code stays unavailable until it finishes. Nothing is deleted, and the original is kept if anything goes wrong.",
     ...(view.diskWarning === null ? [] : [view.diskWarning]),
   ].join(" ");
+}
+
+/** The in-app confirmation shown before "Reclaim now". */
+export function databaseReclaimConfirmMessage(status: DatabaseStorageStatus): string {
+  const freePages =
+    status.autoVacuum === "incremental" && status.reclaimableBytes > 0
+      ? `return up to ${formatStorageBytes(status.reclaimableBytes)} of free space to the disk`
+      : null;
+  const wal =
+    status.walBytes >= DATABASE_WAL_RECLAIM_FLOOR_BYTES
+      ? `fold the ${formatStorageBytes(status.walBytes)} write-ahead log into the database`
+      : null;
+  const work = [freePages, wal].filter((part) => part !== null).join(" and ");
+  return [
+    `Reclaim database space now? This will ${work.length === 0 ? "check for space to return" : work}.`,
+    "Solla Code keeps running; the work pauses between small batches and stops after a minute.",
+    "Nothing is deleted: every chat, message, and setting is kept, and stopping part way is safe.",
+  ].join(" ");
+}
+
+/** What a finished "Reclaim now" did, for a toast or alert. */
+export function describeReclaimResult(result: DatabaseReclaimResult): {
+  readonly title: string;
+  readonly detail: string;
+} {
+  const returned = Math.max(0, result.beforeBytes - result.afterBytes);
+  const title =
+    returned > 0 ? `Returned ${formatStorageBytes(returned)} to the disk` : "No space was returned";
+  const notes = [
+    `${formatStorageBytes(result.beforeBytes)} → ${formatStorageBytes(result.afterBytes)}.`,
+    ...(result.complete
+      ? []
+      : [
+          `${formatStorageBytes(result.remainingFreeBytes)} of free space is left; run it again to continue.`,
+        ]),
+    ...(result.walTruncated
+      ? []
+      : ["The write-ahead log was in use and will shrink on its own once it is idle."]),
+    ...(result.status.autoVacuum === "incremental" || result.remainingFreeBytes === 0
+      ? []
+      : ["Compact the database once to return free pages without a restart from then on."]),
+  ];
+  return { title, detail: notes.join(" ") };
 }

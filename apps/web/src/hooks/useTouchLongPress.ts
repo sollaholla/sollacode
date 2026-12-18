@@ -1,4 +1,5 @@
 import { useEffect, useRef, type MouseEvent, type PointerEvent } from "react";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 /** How long a finger rests before a press counts as a long press. */
 export const TOUCH_LONG_PRESS_MS = 500;
@@ -21,8 +22,7 @@ interface PendingPress {
 export function useTouchLongPress(onLongPress: (point: { x: number; y: number }) => void) {
   const pendingRef = useRef<PendingPress | null>(null);
   const firedRef = useRef(false);
-  const onLongPressRef = useRef(onLongPress);
-  onLongPressRef.current = onLongPress;
+  const onLongPressRef = useLatestRef(onLongPress);
 
   const cancel = () => {
     const pending = pendingRef.current;

@@ -1,0 +1,2182 @@
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+
+import {
+  IsoDateTime,
+  NonNegativeInt,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+  TrimmedString,
+} from "./baseSchemas.ts";
+import { ModelSelection } from "./orchestration/model.ts";
+import { ChatImageAttachment, UploadChatImageAttachment } from "./orchestration/shared.ts";
+
+// ---------------------------------------------------------------------------
+// Vibe: a project's agentic kanban board.
+//
+// The server owns the loop. Every item is worked in its own Solla chat and
+// reaches Done only when a fresh, independent reviewer chat grades it at or
+// above the board's target grade.
+// ---------------------------------------------------------------------------
+
+/** Grades from best to worst. The order is the contract: index 0 is the best. */
+export const VIBE_GRADES = ["A+", "A", "A-", "B+", "B", "B-", "C+", "C", "C-", "D", "F"] as const;
+export const VibeGrade = Schema.Literals(VIBE_GRADES);
+export type VibeGrade = typeof VibeGrade.Type;
+
+export const VIBE_DEFAULT_TARGET_GRADE: VibeGrade = "A";
+/** Agents one board may run at once. */
+export const VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD = 32;
+/** Agents every board on one server may run at once, leaving the person's own chats room. */
+export const VIBE_MAX_CONCURRENT_AGENTS_GLOBAL = 64;
+export const VIBE_DEFAULT_MAX_REVIEW_ROUNDS = 10;
+export const VIBE_MAX_REVIEW_ROUNDS_LIMIT = 20;
+export const VIBE_ITEM_TITLE_MAX_LENGTH = 200;
+export const VIBE_ITEM_DESCRIPTION_MAX_LENGTH = 20_000;
+export const VIBE_NOTE_MAX_LENGTH = 2_000;
+export const VIBE_STEER_MESSAGE_MAX_LENGTH = 8_000;
+export const VIBE_FINDINGS_MAX_LENGTH = 6_000;
+export const VIBE_MAX_TAGS_PER_ITEM = 12;
+export const VIBE_TAG_MAX_LENGTH = 32;
+export const VIBE_MAX_ALLOWED_TAGS = 24;
+export const VIBE_HOST_RESOURCE_NAME_MAX_LENGTH = 64;
+export const VIBE_MAX_HOST_RESOURCES = 16;
+export const VIBE_MAX_HOST_RESOURCE_CAPACITY = 32;
+export const VIBE_MERGE_WAIT_REASON_MAX_LENGTH = 500;
+export const VIBE_SCHEDULE_TIMEZONE_MAX_LENGTH = 100;
+export const VIBE_SCHEDULE_CRON_MAX_LENGTH = 128;
+/** Maximum recurring schedule interval in minutes (1 year = 365 days). */
+export const VIBE_SCHEDULE_MAX_INTERVAL_MINUTES = 525_600;
+export const VIBE_MAX_ITEM_ATTACHMENTS = 10;
+export const VIBE_MAX_DEPLOY_WORKFLOW_FILES = 16;
+export const VIBE_DEPLOY_WORKFLOW_FILE_MAX_LENGTH = 512;
+export const VIBE_DEPLOY_PROMPT_MAX_LENGTH = 16_000;
+export const VIBE_DEPLOY_SUMMARY_MAX_LENGTH = 4_000;
+
+export const VIBE_ITEM_TYPES = ["bug", "feature", "chore", "refactor", "docs", "perf"] as const;
+export const VibeItemType = Schema.Literals(VIBE_ITEM_TYPES);
+export type VibeItemType = typeof VibeItemType.Type;
+
+export const VIBE_ITEM_PRIORITIES = ["blocker", "high", "medium", "low"] as const;
+export const VibeItemPriority = Schema.Literals(VIBE_ITEM_PRIORITIES);
+export type VibeItemPriority = typeof VibeItemPriority.Type;
+
+export const VibeTag = TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_TAG_MAX_LENGTH));
+export type VibeTag = typeof VibeTag.Type;
+
+/** Default canonical area tags enforced for agent tagging (orthogonal to itemType and priority). */
+export const VIBE_DEFAULT_TAGS = [
+  "ui",
+  "ux",
+  "mobile",
+  "backend",
+  "api",
+  "auth",
+  "data",
+  "infra",
+  "testing",
+  "security",
+] as const;
+export const VibeDefaultTag = Schema.Literals(VIBE_DEFAULT_TAGS);
+export type VibeDefaultTag = typeof VibeDefaultTag.Type;
+
+export const VIBE_TAG_COLORS = [
+  "rose",
+  "orange",
+  "amber",
+  "emerald",
+  "teal",
+  "sky",
+  "blue",
+  "indigo",
+  "violet",
+  "fuchsia",
+  "slate",
+] as const;
+export const VibeTagColor = Schema.Literals(VIBE_TAG_COLORS);
+export type VibeTagColor = typeof VibeTagColor.Type;
+
+export const VibeTagStyle = Schema.Struct({
+  label: Schema.optionalKey(VibeTag),
+  color: Schema.optionalKey(VibeTagColor),
+});
+export type VibeTagStyle = typeof VibeTagStyle.Type;
+
+export const VibeTagStylesMap = Schema.Record(Schema.String, VibeTagStyle);
+export type VibeTagStylesMap = typeof VibeTagStylesMap.Type;
+export const VIBE_MAX_REVIEW_CHECKS = 256;
+export const VIBE_REVIEW_SUMMARY_MAX_LENGTH = 4_000;
+export const VIBE_MAX_REVIEW_DISCIPLINES = 8;
+/** Items one board holds, done ones included; keeps the board snapshot bounded. */
+export const VIBE_MAX_ITEMS_PER_BOARD = 500;
+/** Progress notes kept per item; older ones are pruned. */
+export const VIBE_MAX_NOTES_PER_ITEM = 200;
+/** Progress notes per item sent in a board snapshot. */
+export const VIBE_SNAPSHOT_NOTES_PER_ITEM = 30;
+
+export const VibeItemId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
+  Schema.brand("VibeItemId"),
+);
+export type VibeItemId = typeof VibeItemId.Type;
+
+export const VibeAutoIntakeRunId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
+  Schema.brand("VibeAutoIntakeRunId"),
+);
+export type VibeAutoIntakeRunId = typeof VibeAutoIntakeRunId.Type;
+
+export const VIBE_AUTO_INTAKE_STATUSES = ["running", "succeeded", "failed", "dismissed"] as const;
+export const VibeAutoIntakeStatus = Schema.Literals(VIBE_AUTO_INTAKE_STATUSES);
+export type VibeAutoIntakeStatus = typeof VibeAutoIntakeStatus.Type;
+
+export const VIBE_AUTO_INTAKE_FAILURE_KINDS = [
+  "start_failed",
+  "turn_failed",
+  "no_routing_result",
+  "interrupted",
+] as const;
+export const VibeAutoIntakeFailureKind = Schema.Literals(VIBE_AUTO_INTAKE_FAILURE_KINDS);
+export type VibeAutoIntakeFailureKind = typeof VibeAutoIntakeFailureKind.Type;
+
+export const VIBE_AUTO_INTAKE_ROUTED_OUTCOMES = [
+  "created_item",
+  "updated_item",
+  "notified_thread",
+] as const;
+export const VibeAutoIntakeRoutedOutcome = Schema.Literals(VIBE_AUTO_INTAKE_ROUTED_OUTCOMES);
+export type VibeAutoIntakeRoutedOutcome = typeof VibeAutoIntakeRoutedOutcome.Type;
+
+export const VibeAutoIntakeRun = Schema.Struct({
+  intakeId: VibeAutoIntakeRunId,
+  projectId: ProjectId,
+  prompt: Schema.String,
+  attachments: Schema.Array(ChatImageAttachment).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  keepWorktree: Schema.NullOr(Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  modelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  threadId: Schema.NullOr(ThreadId),
+  /** Whether the linked intake chat still exists on the server (false when deleted or never created). */
+  threadExists: Schema.optionalKey(Schema.Boolean),
+  status: VibeAutoIntakeStatus,
+  failureKind: Schema.NullOr(VibeAutoIntakeFailureKind),
+  failureMessage: Schema.NullOr(Schema.String),
+  routedOutcome: Schema.NullOr(VibeAutoIntakeRoutedOutcome),
+  routedItemId: Schema.NullOr(VibeItemId),
+  routedThreadId: Schema.NullOr(ThreadId),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type VibeAutoIntakeRun = typeof VibeAutoIntakeRun.Type;
+
+export const VibeReviewId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
+  Schema.brand("VibeReviewId"),
+);
+export type VibeReviewId = typeof VibeReviewId.Type;
+
+export const VibeNoteId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
+  Schema.brand("VibeNoteId"),
+);
+export type VibeNoteId = typeof VibeNoteId.Type;
+
+export const VibeReleaseId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
+  Schema.brand("VibeReleaseId"),
+);
+export type VibeReleaseId = typeof VibeReleaseId.Type;
+
+export const VibeHostResourceName = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(VIBE_HOST_RESOURCE_NAME_MAX_LENGTH),
+);
+export type VibeHostResourceName = typeof VibeHostResourceName.Type;
+
+export const VibeResourceLeaseId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
+  Schema.brand("VibeResourceLeaseId"),
+);
+export type VibeResourceLeaseId = typeof VibeResourceLeaseId.Type;
+
+/** Owner-configured named heavy host resource for FIFO leasing. */
+export const VibeHostResourceConfig = Schema.Struct({
+  name: VibeHostResourceName,
+  capacity: NonNegativeInt.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(VIBE_MAX_HOST_RESOURCE_CAPACITY),
+  ),
+});
+export type VibeHostResourceConfig = typeof VibeHostResourceConfig.Type;
+
+export const VibeResourceLeaseState = Schema.Literals(["held", "granted", "waiting"]);
+export type VibeResourceLeaseState = typeof VibeResourceLeaseState.Type;
+
+export const VibeItemResourceWait = Schema.Struct({
+  resource: VibeHostResourceName,
+  /** 1-based FIFO queue position while waiting; 0 once granted and awaiting the next free slot. */
+  position: NonNegativeInt,
+  state: Schema.Literals(["waiting", "granted"]),
+  requestedAt: IsoDateTime,
+  grantedAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeItemResourceWait = typeof VibeItemResourceWait.Type;
+
+export const VibeItemMergeWaitState = Schema.Literals(["waiting", "ready"]);
+export type VibeItemMergeWaitState = typeof VibeItemMergeWaitState.Type;
+
+export const VibeItemMergeWaitResolution = Schema.Literals([
+  "merged",
+  "done",
+  "deleted",
+  "cancelled",
+  "cleared",
+]);
+export type VibeItemMergeWaitResolution = typeof VibeItemMergeWaitResolution.Type;
+
+export const VibeItemMergeWait = Schema.Struct({
+  /** Sibling item on the same board whose merge this item is waiting on. */
+  targetItemId: VibeItemId,
+  /** Current title of the target item (or snapshot title if the target was removed). */
+  targetItemTitle: Schema.String.check(Schema.isMaxLength(VIBE_ITEM_TITLE_MAX_LENGTH)),
+  /** Optional short explanation of why this item needs the target item merged first. */
+  reason: Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_MERGE_WAIT_REASON_MAX_LENGTH))),
+  /** `waiting` until target merges/cancels/deletes or owner clears; `ready` while awaiting next free slot. */
+  state: VibeItemMergeWaitState,
+  /** How the wait became `ready`, or `null` while still waiting. */
+  resolution: Schema.optionalKey(Schema.NullOr(VibeItemMergeWaitResolution)),
+  /** Target item's landed commit SHA when unblocked by a merge. */
+  mergedCommit: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  /** Target branch the dependency merged into, when known. */
+  mergedBranch: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  requestedAt: IsoDateTime,
+  readyAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeItemMergeWait = typeof VibeItemMergeWait.Type;
+
+export const VibeScheduleTimezone = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(VIBE_SCHEDULE_TIMEZONE_MAX_LENGTH),
+);
+export type VibeScheduleTimezone = typeof VibeScheduleTimezone.Type;
+
+export const VibeScheduleWeekday = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 6 }));
+export type VibeScheduleWeekday = typeof VibeScheduleWeekday.Type;
+
+export const VibeScheduleHour = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 23 }));
+export type VibeScheduleHour = typeof VibeScheduleHour.Type;
+
+export const VibeScheduleMinute = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 59 }));
+export type VibeScheduleMinute = typeof VibeScheduleMinute.Type;
+
+/**
+ * One-time or recurring schedule controlling when a Vibe ticket becomes eligible
+ * to run. A scheduled ticket stays a single item in place so overlapping triggers
+ * and catch-up after downtime/pause never duplicate items in the queue.
+ */
+export const VibeItemSchedule = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("once"),
+    /** Target start timestamp (normalized to canonical UTC ISO on save). */
+    runAt: IsoDateTime,
+    timezone: Schema.optionalKey(VibeScheduleTimezone),
+    /** When false, holds the scheduled start without losing the configured time. */
+    enabled: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("interval"),
+    /** Repeat cadence in whole minutes (1..525600). */
+    everyMinutes: Schema.Int.check(
+      Schema.isBetween({ minimum: 1, maximum: VIBE_SCHEDULE_MAX_INTERVAL_MINUTES }),
+    ),
+    /** Optional anchor/first start timestamp (UTC ISO); defaults to `now + everyMinutes`. */
+    startAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+    timezone: Schema.optionalKey(VibeScheduleTimezone),
+    /** When false, disables recurrence and holds fresh queued runs until resumed or cleared. */
+    enabled: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("daily"),
+    hour: VibeScheduleHour,
+    minute: VibeScheduleMinute,
+    timezone: VibeScheduleTimezone,
+    enabled: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("weekly"),
+    /** Days of week (0 = Sunday .. 6 = Saturday), non-empty. */
+    weekdays: Schema.Array(VibeScheduleWeekday).check(Schema.isMinLength(1), Schema.isMaxLength(7)),
+    hour: VibeScheduleHour,
+    minute: VibeScheduleMinute,
+    timezone: VibeScheduleTimezone,
+    enabled: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("cron"),
+    /** Standard 5-field cron expression: `minute hour dayOfMonth month dayOfWeek`. */
+    expression: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_SCHEDULE_CRON_MAX_LENGTH)),
+    timezone: VibeScheduleTimezone,
+    enabled: Schema.optionalKey(Schema.Boolean),
+  }),
+]);
+export type VibeItemSchedule = typeof VibeItemSchedule.Type;
+
+export const VibeResourceLeaseEntry = Schema.Struct({
+  leaseId: VibeResourceLeaseId,
+  resource: VibeHostResourceName,
+  state: VibeResourceLeaseState,
+  projectId: ProjectId,
+  itemId: VibeItemId,
+  itemTitle: Schema.String.check(Schema.isMaxLength(VIBE_ITEM_TITLE_MAX_LENGTH)),
+  threadId: ThreadId,
+  /** 1-based FIFO position for waiters; `null` for active holders/granted reservations. */
+  position: Schema.NullOr(NonNegativeInt),
+  requestedAt: IsoDateTime,
+  grantedAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeResourceLeaseEntry = typeof VibeResourceLeaseEntry.Type;
+
+/** Host-wide holder and FIFO queue view for one configured host resource. */
+export const VibeHostResourceState = Schema.Struct({
+  name: VibeHostResourceName,
+  capacity: NonNegativeInt,
+  holders: Schema.Array(VibeResourceLeaseEntry),
+  queue: Schema.Array(VibeResourceLeaseEntry),
+});
+export type VibeHostResourceState = typeof VibeHostResourceState.Type;
+
+export const VibeBoardStatus = Schema.Literals(["running", "paused"]);
+export type VibeBoardStatus = typeof VibeBoardStatus.Type;
+
+/** Whether passed worktree items auto-merge on pass (default) or wait in Done/Release for manual approval. */
+export const VibeReleaseApprovalMode = Schema.Literals(["manual", "auto"]);
+export type VibeReleaseApprovalMode = typeof VibeReleaseApprovalMode.Type;
+export const VIBE_DEFAULT_RELEASE_APPROVAL: VibeReleaseApprovalMode = "auto";
+
+/** Whether a shipped release deploys only on manual trigger or automatically after landing. */
+export const VibeDeployMode = Schema.Literals(["manual", "auto"]);
+export type VibeDeployMode = typeof VibeDeployMode.Type;
+
+export const VibeDeployQueuePolicy = Schema.Literals(["every", "newest"]);
+export type VibeDeployQueuePolicy = typeof VibeDeployQueuePolicy.Type;
+export const VibeAutoDeploySettleMinutes = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: 240 }),
+);
+/**
+ * Minutes a deploy waits for running Vibe work on this host before it starts
+ * the Deploy Agent. `0` (the default) starts deploys at once.
+ */
+export const VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES = 120;
+export const VibePreInstallDrainMinutes = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES }),
+);
+/** Most entries a restart-impact list or drain record carries. */
+export const VIBE_MAX_RESTART_IMPACT_ENTRIES = 64;
+
+/**
+ * Running Vibe work tracked for pre-install drain: a background task the
+ * provider reported, or a process left running in a worker's job after its
+ * parent exited. `leftover` marks a detached process whose chat is no longer
+ * the item's current Builder, Advisor or running Reviewer (a finished review
+ * round, a replaced chat): it is listed for display as possibly orphaned and
+ * never holds a pre-install wait. The key is absent otherwise, never `false`.
+ */
+export const VibeRestartImpactEntry = Schema.Struct({
+  threadId: ThreadId,
+  role: Schema.Literals(["Builder", "Advisor", "Reviewer"]),
+  projectId: ProjectId,
+  itemId: VibeItemId,
+  itemTitle: Schema.String.check(Schema.isMaxLength(160)),
+  kind: Schema.Literals(["background-task", "process"]),
+  label: Schema.String.check(Schema.isMaxLength(120)),
+  pid: Schema.optionalKey(Schema.Int),
+  startedAt: Schema.NullOr(IsoDateTime),
+  leftover: Schema.optionalKey(Schema.Literal(true)),
+});
+export type VibeRestartImpactEntry = typeof VibeRestartImpactEntry.Type;
+
+/**
+ * The pre-install drain of one deploy. `waiting` is live (the deploy is held);
+ * the rest record how it started: `off` (setting off, started at once),
+ * `cleared` (nothing left running), `bound` (the wait ran out) or
+ * `unavailable` (running work could not be read, so it started at once).
+ * `entries` is what was still running while waiting or when the deploy started.
+ * Leftover entries are listed there too but never hold the wait, so a
+ * `cleared` drain can still list possibly orphaned processes.
+ */
+export const VibeDeployDrain = Schema.Struct({
+  state: Schema.Literals(["off", "waiting", "cleared", "bound", "unavailable"]),
+  minutes: VibePreInstallDrainMinutes,
+  startedAt: IsoDateTime,
+  until: Schema.NullOr(IsoDateTime),
+  entries: Schema.Array(VibeRestartImpactEntry).check(
+    Schema.isMaxLength(VIBE_MAX_RESTART_IMPACT_ENTRIES),
+  ),
+  notifiedThreadIds: Schema.Array(ThreadId).check(
+    Schema.isMaxLength(VIBE_MAX_RESTART_IMPACT_ENTRIES),
+  ),
+});
+export type VibeDeployDrain = typeof VibeDeployDrain.Type;
+export const VibeDeployedCommit = Schema.String.check(
+  Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i),
+);
+
+/** Lifecycle state of a release's Deploy Agent run (`null` means not triggered / awaiting manual deploy). */
+export const VibeReleaseDeployStatus = Schema.Literals([
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+]);
+export type VibeReleaseDeployStatus = typeof VibeReleaseDeployStatus.Type;
+
+/** Repo-relative workflow file path executed by the Deploy Agent. */
+export const VibeDeployWorkflowFile = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(VIBE_DEPLOY_WORKFLOW_FILE_MAX_LENGTH),
+);
+export type VibeDeployWorkflowFile = typeof VibeDeployWorkflowFile.Type;
+
+export const VIBE_ITEM_STATUS_MAX_LENGTH = 128;
+
+/** Item statuses natively understood by this build. */
+export const VIBE_KNOWN_ITEM_STATUSES = [
+  "queued",
+  "working",
+  "waiting-resource",
+  "waiting-merge",
+  "reviewing",
+  "ready-to-release",
+  "merging",
+  "done",
+  "needs-you",
+] as const;
+
+export const VibeKnownItemStatus = Schema.Literals(VIBE_KNOWN_ITEM_STATUSES);
+export type VibeKnownItemStatus = typeof VibeKnownItemStatus.Type;
+
+export type VibeItemStatus = VibeKnownItemStatus | (string & {});
+
+const VibeFutureItemStatus = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(VIBE_ITEM_STATUS_MAX_LENGTH),
+  Schema.isPattern(/^[^\p{Cc}]+$/u),
+);
+
+/**
+ * Where an item stands.
+ *
+ * `ready-to-release` holds a passed worktree item staged for user release approval
+ * (without occupying an agent slot). `merging` is the step while the item's branch
+ * lands on its base branch; `needs-you` holds anything the loop cannot settle on its
+ * own, with the reason in `attention`.
+ *
+ * Forward-compatible on the wire: accepts every status in `VIBE_KNOWN_ITEM_STATUSES`
+ * as well as any printable non-empty future status string emitted by a newer host
+ * so version-skewed clients can still decode and render the board.
+ */
+export const VibeItemStatus: Schema.Codec<VibeItemStatus, string> = Schema.Union([
+  VibeKnownItemStatus,
+  VibeFutureItemStatus,
+]);
+
+export const VibeAttentionKind = Schema.Literals([
+  /** Creating the item's worktree or chat failed. */
+  "setup-failed",
+  /** Not enough free disk space to create a new git worktree. */
+  "low-disk",
+  /** The worker, advisor, or reviewer hit a provider usage limit. */
+  "usage-limit",
+  /** The worker, advisor, or reviewer's turn errored. */
+  "turn-failed",
+  /** Someone stopped the worker or reviewer in its chat. */
+  "stopped",
+  /** The worker stopped without handing the work in. */
+  "no-submit",
+  /** The reviewer stopped without submitting grades. */
+  "review-not-submitted",
+  /** The checkout changed during a review or audit, or could not be verified. */
+  "reviewer-edited",
+  "reviewer-edit-cancelled",
+  /** The approved review checkout could not be committed. */
+  "review-commit-blocked",
+  /** The acknowledged release checkout could not be committed. */
+  "release-commit-blocked",
+  /** Every allowed review round failed, or review stalled on unattestable/unchanged verification criteria. */
+  "review-cap",
+  /** The review passed and only `[owner]` acceptance criteria wait for the owner's attestation. */
+  "owner-attestation",
+  /**
+   * Legacy: a role's question once parked the item here. Questions now keep the
+   * item in its lane (`VibeItem.openQuestions`); older rows are moved back.
+   */
+  "owner-question",
+  /** A Vibe scheduler step exceeded its execution timeout. */
+  "scheduler-timeout",
+  /** The passed work could not land on its base branch. */
+  "merge-blocked",
+  /** The item's chat was deleted. */
+  "chat-deleted",
+  /** The prompt never started a turn after retries. */
+  "dispatch-failed",
+]);
+export type VibeAttentionKind = typeof VibeAttentionKind.Type;
+
+export const VibeReviewerEditPause = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  source: Schema.Literals(["review", "release"]),
+  cancelling: Schema.optionalKey(Schema.Boolean),
+  verificationFailed: Schema.optionalKey(Schema.Boolean),
+});
+
+export const VibeAttention = Schema.Struct({
+  kind: VibeAttentionKind,
+  message: TrimmedNonEmptyString,
+  at: IsoDateTime,
+  reviewerEditPause: Schema.optionalKey(VibeReviewerEditPause),
+});
+export type VibeAttention = typeof VibeAttention.Type;
+
+/** `worktree`: the item has its own git branch and checkout. `folder`: it works in the project folder. */
+export const VibeWorkspaceKind = Schema.Literals(["worktree", "folder"]);
+export type VibeWorkspaceKind = typeof VibeWorkspaceKind.Type;
+
+export const VibeGitRepoPath = Schema.String.check(Schema.isMaxLength(4096));
+
+const VibeRepositoryFields = {
+  deployWorkspacePath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
+  deployWorkspaceRoot: Schema.optionalKey(Schema.String),
+  gitRepoPath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
+  repositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  workspaceRoot: Schema.optionalKey(Schema.String),
+  gitDetectionReason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+};
+
+export const VibeBoard = Schema.Struct({
+  keepWorktreeDefault: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+  projectId: ProjectId,
+  status: VibeBoardStatus,
+  maxConcurrentAgents: NonNegativeInt,
+  targetGrade: VibeGrade,
+  /** Legacy persisted field; review rounds are unlimited. */
+  maxReviewRounds: NonNegativeInt,
+  /** Builder model for new item chats; `null` uses the project's default model. */
+  modelSelection: Schema.NullOr(ModelSelection),
+  /** Optional Advisor model for initial guidance and when grades stall; `null` disables Advisor. */
+  advisorModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Optional Reviewer model for independent grading; `null` uses the Builder's model. */
+  reviewerModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Optional Release Agent model for final merge/release review; `null` uses the Reviewer's model. */
+  releaseModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Whether passed worktree items auto-merge on pass (default) or wait in Done/Release for approval. */
+  releaseApproval: VibeReleaseApprovalMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(VIBE_DEFAULT_RELEASE_APPROVAL)),
+  ),
+  /** Explicit host path. Null uses project-folder detection. */
+  gitRepoPath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
+  deployWorkspacePath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
+  /** Target branch that Release merges Done items into; `null` uses the repository's current base branch. */
+  targetBranch: Schema.NullOr(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Whether the Release Agent audits the candidate merge commit before landing (defaults to true). */
+  autoReleaseReview: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  deployQueuePolicy: VibeDeployQueuePolicy.pipe(
+    Schema.withDecodingDefault(Effect.succeed("every" as const)),
+  ),
+  autoDeploySettleMinutes: VibeAutoDeploySettleMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(0)),
+  ),
+  /** Pre-install drain bound in minutes; `0` (default) deploys without waiting. */
+  preInstallDrainMinutes: VibePreInstallDrainMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(0)),
+  ),
+  /** Whether a shipped release deploys only on manual trigger (default) or automatically. */
+  deployMode: VibeDeployMode.pipe(Schema.withDecodingDefault(Effect.succeed("manual" as const))),
+  /** Repo-relative workflow files the Deploy Agent reads and executes in order. */
+  deployWorkflowFiles: Schema.Array(VibeDeployWorkflowFile).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  /** Optional custom instructions prompt for the Deploy Agent. */
+  deployPrompt: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** Optional Deploy Agent model remembered per project; `null` falls back to Release/Reviewer/Builder. */
+  deployModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Whether queued items start automatically as agent slots open (defaults to true). */
+  autoDequeue: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
+   * Whether Vibe reuses chats per ticket for prompt-cache efficiency (defaults to true):
+   * 1 main Builder chat + up to 2 reusable side chats (Reviewer & Advisor), settling once on Done.
+   * When false, spawns fresh separate top-level chats per round (busts prompt cache).
+   */
+  reuseChats: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
+   * Board default for fast (expedited) build and review (defaults to false). Fast items skip
+   * test runs and visual checks: the Builder delivers a direct one-shot change and the Reviewer
+   * grades it statically. Items override it with `VibeItem.fastMode`.
+   */
+  fastMode: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Whether the Release Agent audits candidate merges statically without running tests (defaults to false). */
+  fastRelease: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Whether the Deploy Agent skips optional test and verification steps for this deploy directory (defaults to false). */
+  fastDeploy: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Custom display labels and colors keyed by `priority:<p>`, `type:<t>`, or `tag:<lowercase>`. */
+  tagStyles: Schema.optionalKey(VibeTagStylesMap),
+  /** Board-level curated tag list enforced for agent tagging; `null` uses `VIBE_DEFAULT_TAGS`. */
+  allowedTags: Schema.optionalKey(Schema.NullOr(Schema.Array(VibeTag))),
+  /** Opt-in named heavy host resources for host-wide FIFO leasing (default empty). */
+  hostResources: Schema.optionalKey(Schema.Array(VibeHostResourceConfig)),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type VibeBoard = typeof VibeBoard.Type;
+
+export const VibeDeployFailureCategory = Schema.Literals([
+  "build",
+  "tests",
+  "configuration",
+  "authentication",
+  "artifact",
+  "rollout",
+  "verification",
+  "other",
+]);
+export type VibeDeployFailureCategory = typeof VibeDeployFailureCategory.Type;
+
+export const VibeDeployRecovery = Schema.Struct({
+  releaseId: VibeReleaseId,
+  targetBranch: Schema.NullOr(Schema.String),
+  deployThreadId: Schema.NullOr(ThreadId),
+  failedAt: IsoDateTime,
+  reason: Schema.optionalKey(Schema.String),
+  /** A person must decide whether to retry the recovery or handle the deploy separately. */
+  manual: Schema.Boolean,
+  capacityHold: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Set when the owner vetoed this recovery's board hold: the item stays visible
+   * but no longer blocks other work (`mergePriority` is false) and nothing starts
+   * it automatically. A newer deploy failure or Reinstate clears it.
+   */
+  holdVetoedAt: Schema.optionalKey(IsoDateTime),
+});
+export type VibeDeployRecovery = typeof VibeDeployRecovery.Type;
+
+/** Why a reviewed item went back to its Builder to finish its merge. */
+export const VibeMergeResolutionSource = Schema.Literals([
+  /** The Release Agent sent it back with issues or conflicts. */
+  "release-kickback",
+  /** Merging into the target conflicted. */
+  "merge-conflict",
+  /** The merge step failed and the owner sent it back to the queue. */
+  "merge-failed",
+]);
+export type VibeMergeResolutionSource = typeof VibeMergeResolutionSource.Type;
+
+export const VIBE_MERGE_RESOLUTION_MAX_FILES = 200;
+export const VIBE_MERGE_RESOLUTION_DETAIL_MAX_LENGTH = 4_000;
+
+/**
+ * A reviewed item whose remaining work is only to land: every Builder turn it
+ * gets is the narrow merge-resolution brief (resolve against `targetBranch`,
+ * keep the reviewed intent), never a fresh build round. Cleared when it lands,
+ * when the owner cancels the blocker, or when it is deleted.
+ */
+export const VibeMergeResolution = Schema.Struct({
+  source: VibeMergeResolutionSource,
+  targetBranch: Schema.String,
+  conflictFiles: Schema.Array(Schema.String).check(
+    Schema.isMaxLength(VIBE_MERGE_RESOLUTION_MAX_FILES),
+  ),
+  /**
+   * The commit of the passed review this resolution builds on. A hand-in that is
+   * this commit plus only merges of the target may skip its re-review; `null`
+   * means the next hand-in needs a full review round.
+   */
+  reviewedCommit: Schema.NullOr(Schema.String),
+  /** Release Agent summary and issues, or the failure message. */
+  detail: Schema.NullOr(
+    Schema.String.check(Schema.isMaxLength(VIBE_MERGE_RESOLUTION_DETAIL_MAX_LENGTH)),
+  ),
+  /** When this resolution started; hold decisions name it so a newer one is reviewed first. */
+  since: IsoDateTime,
+  /**
+   * Set when the owner vetoed this item's merge-priority hold: it stays visible
+   * but no longer blocks other work (`mergePriority` is false) and nothing starts
+   * it automatically. A newer kickback or Reinstate clears it.
+   */
+  holdVetoedAt: Schema.optionalKey(IsoDateTime),
+});
+export type VibeMergeResolution = typeof VibeMergeResolution.Type;
+
+export const VIBE_ITEM_QUESTIONS_MAX = 4;
+// Worst case about 50 KB per card: 4 questions of 4 KB with 8 options each.
+export const VIBE_ITEM_QUESTION_PROMPTS_MAX = 4;
+export const VIBE_ITEM_QUESTION_OPTIONS_MAX = 8;
+export const VIBE_ITEM_QUESTION_TEXT_MAX_LENGTH = 4_000;
+export const VIBE_ITEM_QUESTION_HEADER_MAX_LENGTH = 200;
+export const VIBE_ITEM_QUESTION_OPTION_LABEL_MAX_LENGTH = 300;
+export const VIBE_ITEM_QUESTION_OPTION_DESCRIPTION_MAX_LENGTH = 500;
+export const VIBE_ITEM_QUESTION_REQUEST_ID_MAX_LENGTH = 512;
+
+/** The Vibe role whose chat asked a question. */
+export const VibeQuestionRole = Schema.Literals(["builder", "reviewer", "advisor"]);
+export type VibeQuestionRole = typeof VibeQuestionRole.Type;
+
+/**
+ * Why a role's question waits for the owner instead of being answered
+ * automatically. `auto-answer-off`: the Agent-mode answers setting is off.
+ * `outside-brief`: the role did not mark it as settled by the brief.
+ * The rest are the safety boundary's categories.
+ */
+export const VibeQuestionOwnerReason = Schema.Literals([
+  "auto-answer-off",
+  "no-recommendation",
+  "outside-brief",
+  "write-scope",
+  "destructive",
+  "external-action",
+  "secrets",
+  "owner-decision",
+  "unsupported",
+]);
+export type VibeQuestionOwnerReason = typeof VibeQuestionOwnerReason.Type;
+
+/** One question in a role's open question card, shaped like `UserInputQuestion`. */
+export const VibeItemQuestionPrompt = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_ITEM_QUESTION_HEADER_MAX_LENGTH)),
+  header: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_ITEM_QUESTION_HEADER_MAX_LENGTH)),
+  question: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_ITEM_QUESTION_TEXT_MAX_LENGTH)),
+  /** Empty when the card offers none, or a label was too long to answer by. */
+  options: Schema.Array(
+    Schema.Struct({
+      label: TrimmedNonEmptyString.check(
+        Schema.isMaxLength(VIBE_ITEM_QUESTION_OPTION_LABEL_MAX_LENGTH),
+      ),
+      description: Schema.String.check(
+        Schema.isMaxLength(VIBE_ITEM_QUESTION_OPTION_DESCRIPTION_MAX_LENGTH),
+      ),
+    }),
+  ).check(Schema.isMaxLength(VIBE_ITEM_QUESTION_OPTIONS_MAX)),
+  multiSelect: Schema.Boolean,
+});
+export type VibeItemQuestionPrompt = typeof VibeItemQuestionPrompt.Type;
+
+/**
+ * A question card still open in one of the item's role chats. The item stays
+ * in its lane while it waits. Answering it resolves `requestId` in `threadId`
+ * through `thread.user-input.respond`, the same path the chat uses.
+ */
+export const VibeItemQuestion = Schema.Struct({
+  threadId: ThreadId,
+  requestId: TrimmedNonEmptyString.check(
+    Schema.isMaxLength(VIBE_ITEM_QUESTION_REQUEST_ID_MAX_LENGTH),
+  ),
+  role: VibeQuestionRole,
+  askedAt: IsoDateTime,
+  questions: Schema.Array(VibeItemQuestionPrompt).check(
+    Schema.isMaxLength(VIBE_ITEM_QUESTION_PROMPTS_MAX),
+  ),
+  /**
+   * True when the board cannot answer this card whole (a sign-in or contact
+   * card, or more questions than `questions` carries): answer it in the chat.
+   */
+  answerInChat: Schema.optionalKey(Schema.Boolean),
+  /** `auto-answer`: Agent mode answers it after its countdown. `owner`: it waits for you. */
+  waitingOn: Schema.Literals(["auto-answer", "owner"]),
+  /** Set when `waitingOn` is `owner`. */
+  ownerReason: Schema.optionalKey(VibeQuestionOwnerReason),
+});
+export type VibeItemQuestion = typeof VibeItemQuestion.Type;
+
+export const VibeItem = Schema.Struct({
+  keepWorktree: Schema.optionalKey(Schema.Boolean),
+  repositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  itemId: VibeItemId,
+  projectId: ProjectId,
+  title: TrimmedNonEmptyString,
+  description: Schema.String,
+  status: VibeItemStatus,
+  /** Queue order: lower runs first. Only meaningful while queued. */
+  position: Schema.Number,
+  workerThreadId: Schema.NullOr(ThreadId),
+  advisorThreadId: Schema.NullOr(ThreadId).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  workspaceKind: Schema.NullOr(VibeWorkspaceKind),
+  branch: Schema.NullOr(TrimmedNonEmptyString),
+  baseBranch: Schema.NullOr(TrimmedNonEmptyString),
+  worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  reviewRound: NonNegativeInt,
+  /** Legacy persisted field; review rounds are unlimited. */
+  reviewRoundLimit: NonNegativeInt,
+  /** Highest review round invalidated by a merge conflict, deploy failure or failed release check; rounds <= this cannot be accepted. */
+  reviewInvalidatedThroughRound: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
+  /** What the worker said it did when it last handed the work in. */
+  submittedSummary: Schema.NullOr(Schema.String),
+  /** Live wait/grant status while `status === "waiting-resource"`. */
+  resourceWait: Schema.optionalKey(Schema.NullOr(VibeItemResourceWait)),
+  /** Live wait/ready status while `status === "waiting-merge"`. */
+  mergeWait: Schema.optionalKey(Schema.NullOr(VibeItemMergeWait)),
+  /**
+   * Question cards open in the item's Builder, Reviewer or Advisor chat, oldest
+   * first. Derived when the board is read; omitted when there are none.
+   */
+  openQuestions: Schema.optionalKey(
+    Schema.Array(VibeItemQuestion).check(Schema.isMaxLength(VIBE_ITEM_QUESTIONS_MAX)),
+  ),
+  attention: Schema.NullOr(VibeAttention),
+  mergedCommit: Schema.NullOr(TrimmedNonEmptyString),
+  /** Set once the user approves the item for release (or auto-release approves it). */
+  releaseApprovedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /** Active or last Release Agent review chat for this item. */
+  releaseThreadId: Schema.NullOr(ThreadId).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** Latest Release Agent verdict (`approved` or `changes-requested`). */
+  releaseDecision: Schema.NullOr(Schema.Literals(["approved", "changes-requested"])).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Latest Release Agent summary preserved even after its thread is settled/archived. */
+  releaseSummary: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Version badge assigned when this item shipped in a release (e.g. `v1.2.4`). */
+  releaseVersion: Schema.NullOr(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /**
+   * The board hold: while true, no other item starts until this one lands, the
+   * owner cancels or vetoes the hold, or deletes the item. Set when the Release
+   * Agent sends an item back to finish its merge, and for deploy recoveries.
+   */
+  mergePriority: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Set while the item's remaining work is only to land (see `VibeMergeResolution`). */
+  mergeResolution: Schema.optionalKey(Schema.NullOr(VibeMergeResolution)),
+  /** True while an acknowledged reviewer-edit checkout is still awaiting scheduler handoff/commit. */
+  pendingCheckoutHandoff: Schema.optionalKey(Schema.Boolean),
+  deployRecovery: Schema.optionalKey(VibeDeployRecovery),
+  itemType: Schema.optionalKey(Schema.NullOr(VibeItemType)),
+  priority: Schema.optionalKey(Schema.NullOr(VibeItemPriority)),
+  tags: Schema.optionalKey(Schema.Array(VibeTag)),
+  attachments: Schema.optionalKey(Schema.Array(ChatImageAttachment)),
+  /** Optional per-ticket Builder model override; `null` or omitted inherits the board default. */
+  builderModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  /** Optional per-ticket Advisor model override; `null` or omitted inherits the board default. */
+  advisorModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  /** Optional per-ticket Reviewer model override; `null` or omitted inherits the board default. */
+  reviewerModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  /** Per-ticket fast (expedited) build and review override; `null` or omitted inherits `VibeBoard.fastMode`. */
+  fastMode: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+  /** Optional one-time or recurring schedule controlling when this item triggers. */
+  schedule: Schema.optionalKey(Schema.NullOr(VibeItemSchedule)),
+  /** Next scheduled UTC ISO run time (`null` when unscheduled, paused, or one-time already started). */
+  nextRunAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /** Most recent UTC ISO timestamp when this item started a scheduled run. */
+  lastTriggeredAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /** Total number of runs started for this scheduled/recurring ticket. */
+  scheduleRunCount: Schema.optionalKey(NonNegativeInt),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  startedAt: Schema.NullOr(IsoDateTime),
+  completedAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeItem = typeof VibeItem.Type;
+
+export const VibeNoteKind = Schema.Literals(["progress", "system"]);
+export type VibeNoteKind = typeof VibeNoteKind.Type;
+
+export const VibeNote = Schema.Struct({
+  noteId: VibeNoteId,
+  itemId: VibeItemId,
+  kind: VibeNoteKind,
+  text: Schema.String,
+  createdAt: IsoDateTime,
+});
+export type VibeNote = typeof VibeNote.Type;
+
+export const VibeDisciplineGrade = Schema.Struct({
+  discipline: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
+  grade: VibeGrade,
+  findings: Schema.String.check(Schema.isMaxLength(VIBE_FINDINGS_MAX_LENGTH)),
+});
+export type VibeDisciplineGrade = typeof VibeDisciplineGrade.Type;
+
+export const VibeReviewStatus = Schema.Literals([
+  "running",
+  "paused",
+  "passed",
+  "failed",
+  "invalid",
+]);
+export type VibeReviewStatus = typeof VibeReviewStatus.Type;
+
+const EvidenceText = TrimmedNonEmptyString.check(Schema.isMaxLength(1200));
+const EvidenceLabel = TrimmedNonEmptyString.check(Schema.isMaxLength(160));
+const EvidenceLabels = Schema.Array(EvidenceLabel).check(Schema.isMaxLength(128));
+/** Who captured a graphics view. */
+const EvidenceSource = Schema.Literals(["reviewer", "builder"]);
+const EvidenceStatus = Schema.Literals(["passed", "failed", "skipped", "unavailable"]);
+const CheckEvidenceStatus = Schema.Literals([...EvidenceStatus.literals, "waived"]);
+
+const ReportedCheck = Schema.Struct({
+  criterion: EvidenceLabel,
+  // Legacy checks carry no kind. Neither value is an execution receipt.
+  kind: Schema.optionalKey(Schema.Literals(["inspection", "execution"])),
+  // `runner` checks name a verification runner receipt that Solla itself checks.
+  source: Schema.Literals([...EvidenceSource.literals, "runner", "attested-ci"]),
+  status: CheckEvidenceStatus,
+});
+
+export const VibeReviewSubmission = Schema.Struct({
+  revision: EvidenceLabel,
+  checks: Schema.Array(
+    Schema.Struct({
+      ...ReportedCheck.fields,
+      steps: EvidenceText,
+      result: EvidenceText,
+      artifact: EvidenceText,
+    }),
+  ).check(Schema.isMaxLength(VIBE_MAX_REVIEW_CHECKS)),
+  graphics: Schema.optionalKey(
+    Schema.Struct({
+      inventory: EvidenceLabels,
+      run: EvidenceText,
+      improvement: Schema.Boolean,
+      pieces: Schema.Array(
+        Schema.Struct({
+          asset: EvidenceLabel,
+          kind: Schema.Literals(["2D", "3D"]),
+          grade: VibeGrade,
+          status: EvidenceStatus,
+          findings: EvidenceText,
+          states: Schema.optionalKey(EvidenceLabels),
+          backgrounds: Schema.optionalKey(EvidenceLabels),
+          views: Schema.Array(
+            Schema.Struct({
+              source: EvidenceSource,
+              grade: VibeGrade,
+              scale: Schema.Literals(["scene", "detail", "native", "intended"]),
+              angle: Schema.optionalKey(EvidenceLabel),
+              lighting: Schema.optionalKey(EvidenceLabel),
+              state: Schema.optionalKey(EvidenceLabel),
+              background: Schema.optionalKey(EvidenceLabel),
+              capture: EvidenceText,
+              before: Schema.optionalKey(EvidenceText),
+            }),
+          ).check(Schema.isMaxLength(128)),
+        }),
+      ).check(Schema.isMaxLength(128)),
+    }),
+  ),
+});
+/** An acceptance criterion's review ID, such as `C3`. */
+export const VibeCriterionId = Schema.String.check(Schema.isPattern(/^C[1-9][0-9]{0,2}$/u));
+const CiReceipt = Schema.Struct({
+  criterion: VibeCriterionId,
+  keySha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+});
+export const VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH = 1200;
+export const VIBE_OWNER_CRITERION_TEXT_MAX_LENGTH = 2000;
+
+/**
+ * The owner's word that they verified an `[owner]` acceptance criterion
+ * themselves. It is bound to the reviewed commit and the criterion's wording:
+ * a new Builder commit or a reworded criterion needs a fresh attestation.
+ * Only the owner's own client records one. Reviewer, runner and CI evidence
+ * can never stand in for it.
+ */
+export const VibeOwnerAttestation = Schema.Struct({
+  criterion: VibeCriterionId,
+  /** SHA-256 of the criterion text that was attested. */
+  textSha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+  /** The reviewed commit, or the checkout fingerprint for a folder item. */
+  commit: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  attestedBy: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  attestedAt: IsoDateTime,
+  /** What the owner ran and what they saw. */
+  note: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH)),
+});
+export type VibeOwnerAttestation = typeof VibeOwnerAttestation.Type;
+
+export const VibeReviewEvidence = Schema.Struct({
+  ...VibeReviewSubmission.fields,
+  ownerAttestations: Schema.optionalKey(
+    Schema.Array(VibeOwnerAttestation).check(Schema.isMaxLength(VIBE_MAX_REVIEW_CHECKS)),
+  ),
+  attestations: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        ...CiReceipt.fields,
+        envelope: Schema.String.check(Schema.isMaxLength(8192)),
+      }),
+    ).check(Schema.isMaxLength(32)),
+  ),
+});
+export type VibeReviewEvidence = typeof VibeReviewEvidence.Type;
+
+export const VibeReview = Schema.Struct({
+  /** Active board snapshots omit the full evidence payload. */
+  reportedChecks: Schema.optionalKey(
+    Schema.Array(ReportedCheck).check(Schema.isMaxLength(VIBE_MAX_REVIEW_CHECKS)),
+  ),
+  ciReceipts: Schema.optionalKey(Schema.Array(CiReceipt).check(Schema.isMaxLength(32))),
+  evidence: Schema.optionalKey(Schema.NullOr(VibeReviewEvidence)),
+  reviewId: VibeReviewId,
+  itemId: VibeItemId,
+  round: NonNegativeInt,
+  reviewerThreadId: ThreadId,
+  /**
+   * Whether `reviewerThreadId` currently exists as an active (non-deleted) thread.
+   * Omitted on legacy payloads (treated as true). Set to `false` while the reviewer
+   * chat is pending creation or if it was never created / was deleted, so clients
+   * never render a Review chat link pointing to a non-existent thread.
+   */
+  reviewerThreadExists: Schema.optionalKey(Schema.Boolean),
+  status: VibeReviewStatus,
+  targetGrade: VibeGrade,
+  /** True when this round was started in fast (expedited) mode and is gated on static review. */
+  fastMode: Schema.optionalKey(Schema.Boolean),
+  grades: Schema.Array(VibeDisciplineGrade),
+  summary: Schema.NullOr(Schema.String),
+  /** Worktree commit SHA snapshotted when this review round started, enabling rollback on accept. */
+  reviewedCommit: Schema.NullOr(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  createdAt: IsoDateTime,
+  completedAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeReview = typeof VibeReview.Type;
+
+export const VibeReleaseStatus = Schema.Literals([
+  "shipping",
+  "changes-requested",
+  "shipped",
+  "cancelled",
+]);
+export type VibeReleaseStatus = typeof VibeReleaseStatus.Type;
+
+export const VibeReleaseMemberOutcome = Schema.Union([
+  Schema.Struct({ itemId: VibeItemId, status: Schema.Literal("landed"), commit: Schema.String }),
+  Schema.Struct({ itemId: VibeItemId, status: Schema.Literals(["cancelled", "removed"]) }),
+]);
+export type VibeReleaseMemberOutcome = typeof VibeReleaseMemberOutcome.Type;
+
+export const VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH = 500;
+
+/** Why a shipped release deliberately carries no version label. */
+export const VibeReleaseVersionSkip = Schema.Literal("no-build-changes");
+export type VibeReleaseVersionSkip = typeof VibeReleaseVersionSkip.Type;
+
+export const VibeReleaseHistoryEntry = Schema.Struct({
+  deployedCommit: Schema.optionalKey(Schema.NullOr(VibeDeployedCommit)),
+  deployNotBefore: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /** Pre-install drain of the current or last deploy attempt. */
+  deployDrain: Schema.optionalKey(Schema.NullOr(VibeDeployDrain)),
+  carriedBy: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(160)))),
+  /**
+   * Label of the newer release that was queued after this one, or whose started or
+   * successful deploy already contains its commits. Set when a queued deploy was retired as
+   * superseded and never ran.
+   */
+  deploySupersededBy: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(160))),
+  ),
+  pendingAutoDeploy: Schema.optionalKey(Schema.Boolean),
+  deployApprovalRequired: Schema.optionalKey(Schema.Boolean),
+  deployConfigured: Schema.optionalKey(Schema.Boolean),
+  workspaceRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  releaseId: VibeReleaseId,
+  projectId: ProjectId,
+  baseBranch: Schema.NullOr(Schema.String),
+  /** Release version badge (e.g. `v1.2.4`) determined by the Release Agent or specified by the user. */
+  releaseVersion: Schema.NullOr(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /**
+   * Set when Vibe landed the release without a version on purpose. Absent on
+   * releases recorded before Vibe versioned every landing.
+   */
+  releaseVersionSkip: Schema.optionalKey(Schema.NullOr(VibeReleaseVersionSkip)),
+  status: VibeReleaseStatus,
+  autoApproved: Schema.Boolean,
+  itemIds: Schema.Array(VibeItemId),
+  itemTitles: Schema.Array(Schema.String),
+  memberOutcomes: Schema.optionalKey(Schema.Array(VibeReleaseMemberOutcome)),
+  landedCommits: Schema.Array(Schema.String),
+  createdAt: IsoDateTime,
+  shippedAt: Schema.NullOr(IsoDateTime),
+  /** Deploy lifecycle (`null` = not triggered / awaiting manual deploy). */
+  deployStatus: Schema.NullOr(VibeReleaseDeployStatus).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Active or last Deploy Agent thread for this release. */
+  deployThreadId: Schema.NullOr(ThreadId).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** Summary reported by the Deploy Agent upon completion or failure. */
+  deploySummary: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Error message when deployment failed or could not start. */
+  deployError: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  deployStartedAt: Schema.NullOr(IsoDateTime).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  deployCompletedAt: Schema.NullOr(IsoDateTime).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  hasPreviousDeployAttempts: Schema.optionalKey(Schema.Boolean),
+  /** Latest archived attempt, used to refresh open deploy history. */
+  latestArchivedDeployAttemptId: Schema.optionalKey(NonNegativeInt),
+  /** A newer deployment has replaced this failure alert without acknowledging it. */
+  deployFailureSuperseded: Schema.optionalKey(Schema.Boolean),
+  /** When the current failed deploy was acknowledged, if it has been. */
+  deployFailureAcknowledgedAt: Schema.NullOr(IsoDateTime).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /**
+   * When the owner abandoned this failed deploy (deleting its recovery item with
+   * "Abandon deploy"). The failure stays recorded; nothing was redeployed.
+   */
+  deployAbandonedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /** Why the failed deploy was abandoned, as recorded at the time. */
+  deployAbandonNote: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH))),
+  ),
+  /** True when a strictly newer release in the same workspace and branch has already deployed successfully. */
+  supersededByDeploy: Schema.optionalKey(Schema.Boolean),
+  /** True when a strictly newer release in the same workspace and branch is currently queued or running a deploy. */
+  blockedByNewerDeploy: Schema.optionalKey(Schema.Boolean),
+});
+export type VibeReleaseHistoryEntry = typeof VibeReleaseHistoryEntry.Type;
+
+export const VibeReleaseHistoryCursor = Schema.Struct({
+  createdAt: IsoDateTime,
+  releaseId: VibeReleaseId,
+});
+export type VibeReleaseHistoryCursor = typeof VibeReleaseHistoryCursor.Type;
+
+export const VibeReleaseHistoryInput = Schema.Struct({
+  projectId: ProjectId,
+  before: Schema.optionalKey(VibeReleaseHistoryCursor),
+  failuresOnly: Schema.optionalKey(Schema.Boolean),
+});
+export type VibeReleaseHistoryInput = typeof VibeReleaseHistoryInput.Type;
+
+export const VibeReleaseHistoryPage = Schema.Struct({
+  releases: Schema.Array(VibeReleaseHistoryEntry),
+  next: Schema.NullOr(VibeReleaseHistoryCursor),
+});
+export type VibeReleaseHistoryPage = typeof VibeReleaseHistoryPage.Type;
+
+export const VibeDeployAttempt = Schema.Struct({
+  attemptId: NonNegativeInt,
+  deployStatus: Schema.Literals(["succeeded", "failed"]),
+  deployedCommit: VibeReleaseHistoryEntry.fields.deployedCommit,
+  deployDrain: VibeReleaseHistoryEntry.fields.deployDrain,
+  deployThreadId: VibeReleaseHistoryEntry.fields.deployThreadId,
+  deploySummary: VibeReleaseHistoryEntry.fields.deploySummary,
+  deployError: VibeReleaseHistoryEntry.fields.deployError,
+  deployStartedAt: VibeReleaseHistoryEntry.fields.deployStartedAt,
+  deployCompletedAt: VibeReleaseHistoryEntry.fields.deployCompletedAt,
+  deployFailureAcknowledgedAt: VibeReleaseHistoryEntry.fields.deployFailureAcknowledgedAt,
+  deployAbandonedAt: VibeReleaseHistoryEntry.fields.deployAbandonedAt,
+  deployAbandonNote: VibeReleaseHistoryEntry.fields.deployAbandonNote,
+});
+export type VibeDeployAttempt = typeof VibeDeployAttempt.Type;
+
+export const VibeDeployAttemptsInput = Schema.Struct({
+  projectId: ProjectId,
+  releaseId: VibeReleaseId,
+  beforeAttemptId: Schema.optionalKey(NonNegativeInt),
+});
+export type VibeDeployAttemptsInput = typeof VibeDeployAttemptsInput.Type;
+
+export const VibeDeployAttemptsPage = Schema.Struct({
+  attempts: Schema.Array(VibeDeployAttempt),
+  nextBeforeAttemptId: Schema.NullOr(NonNegativeInt),
+});
+export type VibeDeployAttemptsPage = typeof VibeDeployAttemptsPage.Type;
+
+/** The part of a scheduler pass that is running. */
+export const VibeSchedulerPhase = Schema.Literals([
+  "load",
+  "deploy",
+  "needs-you",
+  "item",
+  "claim",
+  "settle",
+]);
+export type VibeSchedulerPhase = typeof VibeSchedulerPhase.Type;
+
+/**
+ * Host-wide: one scheduler pass steps every board in turn, so a step that
+ * never finishes stops all of them. `itemId` or `releaseId` names what the
+ * stuck step was working on; it may belong to another project's board.
+ */
+export const VibeSchedulerStall = Schema.Struct({
+  since: IsoDateTime,
+  phase: VibeSchedulerPhase,
+  itemId: Schema.optionalKey(VibeItemId),
+  itemStatus: Schema.optionalKey(VibeItemStatus),
+  releaseId: Schema.optionalKey(VibeReleaseId),
+});
+export type VibeSchedulerStall = typeof VibeSchedulerStall.Type;
+
+export const VIBE_BOARD_STEER_PROMPT_SUMMARY_MAX_LENGTH = 200;
+
+export const VibeBoardSteeringState = Schema.Struct({
+  /** True while the board-level steering chat is actively starting or running a turn. */
+  active: Schema.Boolean,
+  /** Steering chat thread ID for this board, kept reachable after completion for follow-ups. */
+  threadId: ThreadId,
+  /** When the latest board-level steering request was started. */
+  startedAt: IsoDateTime,
+  /** Short preview of the latest steering prompt submitted from the board. */
+  promptSummary: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.String.check(Schema.isMaxLength(VIBE_BOARD_STEER_PROMPT_SUMMARY_MAX_LENGTH)),
+    ),
+  ),
+});
+export type VibeBoardSteeringState = typeof VibeBoardSteeringState.Type;
+
+export const VibeBoardSnapshot = Schema.Struct({
+  board: VibeBoard,
+  ...VibeRepositoryFields,
+  /** Active or most recent board-level steering run and its steering chat thread. */
+  steering: Schema.optionalKey(Schema.NullOr(VibeBoardSteeringState)),
+  items: Schema.Array(VibeItem),
+  /** Present while a scheduler step has run past the stall bound. */
+  schedulerStall: Schema.optionalKey(VibeSchedulerStall),
+  pendingInterrupts: Schema.optionalKey(Schema.Boolean),
+  interruptStopUnconfirmed: Schema.optionalKey(Schema.Boolean),
+  unconfirmedInterruptThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
+  deployHolds: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        releaseId: VibeReleaseId,
+        itemId: VibeItemId,
+      }),
+    ),
+  ),
+  /** The newest notes of each item, at most `VIBE_SNAPSHOT_NOTES_PER_ITEM` per item, oldest first. */
+  notes: Schema.Array(VibeNote),
+  reviews: Schema.Array(VibeReview),
+  /** Recent releases for this board, newest first, so deploy status streams live without polling. */
+  recentReleases: Schema.Array(VibeReleaseHistoryEntry).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  /** Current deploy failures requiring attention across the whole board. */
+  failedDeployCount: Schema.optionalKey(NonNegativeInt),
+  /** Queued or running deploys across the whole board. */
+  activeDeployCount: Schema.optionalKey(NonNegativeInt),
+  /** Whether items get their own git worktree; `false` for a folder that is not a git repository. */
+  usesWorktrees: Schema.Boolean,
+  /** Repository's detected base branch, or `null` for non-worktree boards. */
+  baseBranch: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** Non-vibe local git branches available as merge targets. */
+  availableBranches: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  /** Done items on this board that still have a worktree path waiting on cleanup. */
+  keptWorktreeCount: Schema.optionalKey(NonNegativeInt),
+  /** Host-wide lease status for resources configured on this board (omitted when none configured). */
+  hostResources: Schema.optionalKey(Schema.Array(VibeHostResourceState)),
+  /** Durable Auto-route intake runs requiring attention (failed runs for this project, newest first). */
+  autoIntakeRuns: Schema.optionalKey(Schema.Array(VibeAutoIntakeRun)),
+});
+export type VibeBoardSnapshot = typeof VibeBoardSnapshot.Type;
+
+export const VibeItemCounts = Schema.Struct({
+  queued: NonNegativeInt,
+  /** Subset of queued items currently held for a future or paused schedule. */
+  scheduled: Schema.optionalKey(NonNegativeInt),
+  working: NonNegativeInt,
+  waitingResource: Schema.optionalKey(NonNegativeInt),
+  waitingMerge: Schema.optionalKey(NonNegativeInt),
+  reviewing: NonNegativeInt,
+  /** Items in Done that still hold an agent slot; merges parked behind the board hold do not. */
+  merging: Schema.optionalKey(NonNegativeInt),
+  readyToRelease: Schema.optionalKey(NonNegativeInt),
+  /** Items in the Done column, including merging and ready-to-release items. */
+  done: NonNegativeInt,
+  needsYou: NonNegativeInt,
+});
+export type VibeItemCounts = typeof VibeItemCounts.Type;
+
+export const VibeBoardAttentionItem = Schema.Struct({
+  itemId: VibeItemId,
+  title: TrimmedNonEmptyString,
+  kind: VibeAttentionKind,
+  message: TrimmedNonEmptyString,
+  at: IsoDateTime,
+});
+export type VibeBoardAttentionItem = typeof VibeBoardAttentionItem.Type;
+
+export const VibeBoardDeployFailure = Schema.Struct({
+  releaseId: VibeReleaseId,
+  releaseVersion: Schema.NullOr(Schema.String),
+  error: Schema.String,
+  at: IsoDateTime,
+});
+export type VibeBoardDeployFailure = typeof VibeBoardDeployFailure.Type;
+
+export const VibeBoardSummary = Schema.Struct({
+  projectId: ProjectId,
+  status: VibeBoardStatus,
+  maxConcurrentAgents: NonNegativeInt,
+  targetGrade: VibeGrade,
+  counts: VibeItemCounts,
+  /** Review rounds that passed or failed, across the board's items. */
+  reviewsPassed: NonNegativeInt,
+  reviewsFailed: NonNegativeInt,
+  /** Titles of the items being worked on or reviewed right now. */
+  activeTitles: Schema.Array(Schema.String),
+  /** Items currently waiting on user attention (usage limit, error, merge block, etc.). */
+  attentionItems: Schema.optionalKey(Schema.Array(VibeBoardAttentionItem)),
+  /** Queued and running deployments. */
+  activeDeployCount: Schema.optionalKey(NonNegativeInt),
+  /** Releases whose latest Deploy Agent run failed. */
+  deployFailures: Schema.optionalKey(Schema.Array(VibeBoardDeployFailure)),
+  /** Active or most recent board-level steering run and its steering chat thread. */
+  steering: Schema.optionalKey(Schema.NullOr(VibeBoardSteeringState)),
+  updatedAt: IsoDateTime,
+});
+export type VibeBoardSummary = typeof VibeBoardSummary.Type;
+
+export const VibeOverview = Schema.Struct({
+  boards: Schema.Array(VibeBoardSummary),
+  /** Present while this computer's scheduler step has run past the stall bound. */
+  schedulerStall: Schema.optionalKey(VibeSchedulerStall),
+});
+export type VibeOverview = typeof VibeOverview.Type;
+
+export const VibeBoardStreamItem = Schema.Struct({
+  kind: Schema.Literal("snapshot"),
+  snapshot: VibeBoardSnapshot,
+});
+export type VibeBoardStreamItem = typeof VibeBoardStreamItem.Type;
+
+export const VibeOverviewStreamItem = Schema.Struct({
+  kind: Schema.Literal("snapshot"),
+  overview: VibeOverview,
+});
+export type VibeOverviewStreamItem = typeof VibeOverviewStreamItem.Type;
+
+// ---------------------------------------------------------------------------
+// RPC inputs
+// ---------------------------------------------------------------------------
+
+const VibeItemTitle = TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_ITEM_TITLE_MAX_LENGTH));
+const VibeItemDescription = Schema.String.check(
+  Schema.isMaxLength(VIBE_ITEM_DESCRIPTION_MAX_LENGTH),
+);
+
+export const VibeBoardRef = Schema.Struct({ projectId: ProjectId });
+export type VibeBoardRef = typeof VibeBoardRef.Type;
+
+const DurableJobId = Schema.String.check(Schema.isMaxLength(64));
+const DurableJobArgv = Schema.Array(Schema.String.check(Schema.isMaxLength(4096))).check(
+  Schema.isMaxLength(64),
+);
+/** What the item's builder may do: inspect and control its jobs, or ask a person to launch one. */
+export const DurableJobControl = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literals(["list", "cancel", "pause", "resume"]),
+    jobId: Schema.optionalKey(DurableJobId),
+  }),
+  Schema.Struct({ action: Schema.Literal("request"), jobId: DurableJobId, argv: DurableJobArgv }),
+]);
+export type DurableJobControl = typeof DurableJobControl.Type;
+export const DurableJobInput = Schema.Struct({
+  itemId: VibeItemId,
+  request: Schema.Union([
+    DurableJobControl,
+    Schema.Struct({ action: Schema.Literals(["enable", "disable"]) }),
+    Schema.Struct({ action: Schema.Literal("dismiss"), jobId: DurableJobId }),
+    /** Approves the waiting request only if its command is still exactly the one shown. */
+    Schema.Struct({
+      action: Schema.Literal("approve"),
+      jobId: DurableJobId,
+      command: Schema.String.check(Schema.isMaxLength(8192)),
+    }),
+    Schema.Struct({ action: Schema.Literal("launch"), jobId: DurableJobId, argv: DurableJobArgv }),
+  ]),
+});
+export type DurableJobInput = typeof DurableJobInput.Type;
+export const DurableJobSnapshot = Schema.Struct({
+  enabled: Schema.Boolean,
+  /** Launches the builder asked for, waiting for a person to approve the exact command. */
+  requests: Schema.Array(
+    Schema.Struct({ id: Schema.String, requested: Schema.String, command: Schema.String }),
+  ),
+  jobs: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      started: Schema.String,
+      command: Schema.String,
+      status: Schema.Literals([
+        "starting",
+        "running",
+        "paused",
+        "cancelled",
+        "lost",
+        "failed",
+        "passed",
+      ]),
+      pending: Schema.NullOr(Schema.String),
+      exitCode: Schema.NullOr(Schema.Int),
+      output: Schema.String,
+    }),
+  ),
+});
+export type DurableJobSnapshot = typeof DurableJobSnapshot.Type;
+
+export const VibeItemRef = Schema.Struct({ itemId: VibeItemId });
+export type VibeItemRef = typeof VibeItemRef.Type;
+
+export const VibeItemDeleteInput = Schema.Struct({
+  itemId: VibeItemId,
+  /**
+   * Deletes a deploy-recovery item that still holds failed deploys: marks each
+   * held release's failure abandoned and acknowledged in Release History and
+   * releases the hold. Nothing is redeployed. Without it, deleting such an item
+   * is refused.
+   */
+  abandonDeploy: Schema.optionalKey(Schema.Boolean),
+});
+export type VibeItemDeleteInput = typeof VibeItemDeleteInput.Type;
+
+export const VibeItemRetryInput = Schema.Struct({
+  itemId: VibeItemId,
+  /**
+   * When true on a `merge-blocked` item whose target checkout has overlapping
+   * uncommitted local changes or untracked files, safely runs
+   * `git stash push --include-untracked` on the target checkout before retrying
+   * the merge.
+   */
+  stashTargetChanges: Schema.optionalKey(Schema.Boolean),
+});
+export type VibeItemRetryInput = typeof VibeItemRetryInput.Type;
+
+export const VibeReviewerEditRef = Schema.Struct({
+  itemId: VibeItemId,
+  pauseId: TrimmedNonEmptyString,
+});
+export type VibeReviewerEditRef = typeof VibeReviewerEditRef.Type;
+
+// Includes the HEAD, index tree and Git-visible working tree from one inspection.
+const VibeCheckoutToken = Schema.String.check(
+  Schema.isPattern(/^tree-v1:(?:(?:[0-9a-f]{40}|[0-9a-f]{64}):){2}(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
+);
+
+export const VibeReviewerEditDecisionInput = Schema.Union([
+  Schema.Struct({
+    ...VibeReviewerEditRef.fields,
+    decision: Schema.Literal("resume"),
+    checkoutToken: VibeCheckoutToken,
+  }),
+  Schema.Struct({ ...VibeReviewerEditRef.fields, decision: Schema.Literal("cancel") }),
+]);
+export type VibeReviewerEditDecisionInput = typeof VibeReviewerEditDecisionInput.Type;
+
+export const VibeReviewerEditDiff = Schema.Struct({
+  diff: Schema.String,
+  truncated: Schema.Boolean,
+  against: Schema.Literals(["check-start", "check-start-commit", "head"]),
+  checkoutToken: VibeCheckoutToken,
+  headChanged: Schema.optionalKey(Schema.Boolean),
+  indexChanged: Schema.optionalKey(Schema.Boolean),
+  baselineHead: Schema.optionalKey(Schema.String),
+  currentHead: Schema.optionalKey(Schema.String),
+});
+export type VibeReviewerEditDiff = typeof VibeReviewerEditDiff.Type;
+
+export const VibeItemAcceptInput = Schema.Struct({
+  itemId: VibeItemId,
+  /** Optional specific graded review round to accept; resets worktree back to its reviewedCommit. */
+  reviewId: Schema.optional(VibeReviewId),
+  /** When true on a worktree board, ships straight into the base branch instead of staging in Release. */
+  shipImmediately: Schema.optional(Schema.Boolean),
+});
+export type VibeItemAcceptInput = typeof VibeItemAcceptInput.Type;
+
+export const VibeBoardUpdateInput = Schema.Struct({
+  keepWorktreeDefault: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+  projectId: ProjectId,
+  status: Schema.optional(VibeBoardStatus),
+  maxConcurrentAgents: Schema.optional(
+    NonNegativeInt.check(
+      Schema.isGreaterThanOrEqualTo(1),
+      Schema.isLessThanOrEqualTo(VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD),
+    ),
+  ),
+  targetGrade: Schema.optional(VibeGrade),
+  maxReviewRounds: Schema.optional(
+    NonNegativeInt.check(
+      Schema.isGreaterThanOrEqualTo(1),
+      Schema.isLessThanOrEqualTo(VIBE_MAX_REVIEW_ROUNDS_LIMIT),
+    ),
+  ),
+  modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  advisorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  releaseModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  releaseApproval: Schema.optional(VibeReleaseApprovalMode),
+  targetBranch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  gitRepoPath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
+  deployWorkspacePath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
+  expectedWorkspaceRoot: Schema.optionalKey(Schema.String),
+  expectedGitRepoPath: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  expectedRepositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  autoReleaseReview: Schema.optional(Schema.Boolean),
+  deployQueuePolicy: Schema.optional(VibeDeployQueuePolicy),
+  autoDeploySettleMinutes: Schema.optional(VibeAutoDeploySettleMinutes),
+  preInstallDrainMinutes: Schema.optional(VibePreInstallDrainMinutes),
+  deployMode: Schema.optional(VibeDeployMode),
+  deployWorkflowFiles: Schema.optional(
+    Schema.Array(VibeDeployWorkflowFile).check(Schema.isMaxLength(VIBE_MAX_DEPLOY_WORKFLOW_FILES)),
+  ),
+  deployPrompt: Schema.optional(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_DEPLOY_PROMPT_MAX_LENGTH))),
+  ),
+  deployModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  autoDequeue: Schema.optional(Schema.Boolean),
+  reuseChats: Schema.optional(Schema.Boolean),
+  fastMode: Schema.optional(Schema.Boolean),
+  fastRelease: Schema.optional(Schema.Boolean),
+  fastDeploy: Schema.optional(Schema.Boolean),
+  tagStyles: Schema.optional(VibeTagStylesMap),
+  allowedTags: Schema.optional(
+    Schema.NullOr(Schema.Array(VibeTag).check(Schema.isMaxLength(VIBE_MAX_ALLOWED_TAGS))),
+  ),
+  hostResources: Schema.optional(
+    Schema.Array(VibeHostResourceConfig).check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES)),
+  ),
+});
+export type VibeBoardUpdateInput = typeof VibeBoardUpdateInput.Type;
+
+export const VibeResourceLeaseRevokeInput = Schema.Struct({
+  projectId: ProjectId,
+  leaseId: VibeResourceLeaseId,
+});
+export type VibeResourceLeaseRevokeInput = typeof VibeResourceLeaseRevokeInput.Type;
+
+export const VibeItemCreateInput = Schema.Struct({
+  keepWorktree: Schema.optionalKey(Schema.Boolean),
+  projectId: ProjectId,
+  title: VibeItemTitle,
+  description: VibeItemDescription,
+  itemType: Schema.optional(Schema.NullOr(VibeItemType)),
+  priority: Schema.optional(Schema.NullOr(VibeItemPriority)),
+  tags: Schema.optional(Schema.Array(VibeTag).check(Schema.isMaxLength(VIBE_MAX_TAGS_PER_ITEM))),
+  attachments: Schema.optional(
+    Schema.Array(UploadChatImageAttachment).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
+  ),
+  attachmentIds: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
+  ),
+  builderModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  advisorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  fastMode: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)),
+});
+export type VibeItemCreateInput = typeof VibeItemCreateInput.Type;
+
+export const VibeItemUpdateInput = Schema.Struct({
+  itemId: VibeItemId,
+  title: Schema.optional(VibeItemTitle),
+  description: Schema.optional(VibeItemDescription),
+  itemType: Schema.optional(Schema.NullOr(VibeItemType)),
+  priority: Schema.optional(Schema.NullOr(VibeItemPriority)),
+  tags: Schema.optional(Schema.Array(VibeTag).check(Schema.isMaxLength(VIBE_MAX_TAGS_PER_ITEM))),
+  addAttachments: Schema.optional(
+    Schema.Array(UploadChatImageAttachment).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
+  ),
+  addAttachmentIds: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
+  ),
+  removeAttachmentIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  builderModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  advisorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  fastMode: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)),
+});
+export type VibeItemUpdateInput = typeof VibeItemUpdateInput.Type;
+
+export const VibeAutoIntakeInput = Schema.Struct({
+  keepWorktree: Schema.optionalKey(Schema.Boolean),
+  projectId: ProjectId,
+  prompt: VibeItemDescription,
+  /** Optional model/account override chosen in the Auto intake dialog; remembered per project. */
+  modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  attachments: Schema.optional(
+    Schema.Array(UploadChatImageAttachment).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
+  ),
+});
+export type VibeAutoIntakeInput = typeof VibeAutoIntakeInput.Type;
+
+export const VibeAutoIntakeResult = Schema.Struct({
+  threadId: ThreadId,
+  intakeId: Schema.optionalKey(VibeAutoIntakeRunId),
+});
+export type VibeAutoIntakeResult = typeof VibeAutoIntakeResult.Type;
+
+export const VibeAutoIntakeRetryInput = Schema.Struct({
+  projectId: ProjectId,
+  intakeId: VibeAutoIntakeRunId,
+  /** Optional updated request text when retrying after editing. */
+  prompt: Schema.optional(VibeItemDescription),
+  keepWorktree: Schema.optionalKey(Schema.Boolean),
+  modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  /** IDs of previously persisted attachments on this run to keep (omit to keep all). */
+  keepAttachmentIds: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
+  ),
+  /** Newly added image uploads appended alongside kept attachments. */
+  attachments: Schema.optional(
+    Schema.Array(UploadChatImageAttachment).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
+  ),
+});
+export type VibeAutoIntakeRetryInput = typeof VibeAutoIntakeRetryInput.Type;
+
+export const VibeAutoIntakeRetryResult = Schema.Struct({
+  status: Schema.Literals(["started", "reconciled"]),
+  intakeId: VibeAutoIntakeRunId,
+  threadId: Schema.NullOr(ThreadId),
+  routedOutcome: Schema.NullOr(VibeAutoIntakeRoutedOutcome),
+  routedItemId: Schema.NullOr(VibeItemId),
+  routedThreadId: Schema.NullOr(ThreadId),
+});
+export type VibeAutoIntakeRetryResult = typeof VibeAutoIntakeRetryResult.Type;
+
+export const VibeAutoIntakeDismissInput = Schema.Struct({
+  projectId: ProjectId,
+  intakeId: VibeAutoIntakeRunId,
+});
+export type VibeAutoIntakeDismissInput = typeof VibeAutoIntakeDismissInput.Type;
+
+export const VibeTagRenameInput = Schema.Struct({
+  projectId: ProjectId,
+  fromTag: VibeTag,
+  toTag: VibeTag,
+  color: Schema.optional(Schema.NullOr(VibeTagColor)),
+});
+export type VibeTagRenameInput = typeof VibeTagRenameInput.Type;
+
+/** Moves a queued item to just before `beforeItemId`, or to the end of the queue when `null`. */
+export const VibeItemMoveInput = Schema.Struct({
+  itemId: VibeItemId,
+  beforeItemId: Schema.NullOr(VibeItemId),
+  /**
+   * When true while returning an active (`working` or `reviewing`) item to the queue,
+   * switches the board's `autoDequeue` to `false` (Manual) instead of letting Auto
+   * immediately start the next queued item or pausing the whole board.
+   */
+  pauseAutoDequeue: Schema.optional(Schema.Boolean),
+});
+export type VibeItemMoveInput = typeof VibeItemMoveInput.Type;
+
+/** Starts a queued item immediately, optionally swapping out an active item when slots are full. */
+export const VibeItemStartInput = Schema.Struct({
+  itemId: VibeItemId,
+  /**
+   * Optional active (`working` or `reviewing`) item on the same board to stop and return
+   * to the front of the queue atomically so this item can take its agent slot.
+   */
+  replaceItemId: Schema.optional(VibeItemId),
+});
+export type VibeItemStartInput = typeof VibeItemStartInput.Type;
+
+/**
+ * Owner decisions on a deploy-recovery board hold:
+ * - `escalate` starts the recovery now, ahead of everything else;
+ * - `cancel` stops pursuing the recovery (an ordinary queued item, or removes a capacity hold);
+ * - `veto` keeps the item visible but lets other work run;
+ * - `reinstate` restores a vetoed hold.
+ */
+export const VibeHoldDecision = Schema.Literals(["escalate", "cancel", "veto", "reinstate"]);
+export type VibeHoldDecision = typeof VibeHoldDecision.Type;
+
+export const VibeItemHoldDecisionInput = Schema.Struct({
+  itemId: VibeItemId,
+  decision: VibeHoldDecision,
+  /**
+   * `deployRecovery.failedAt` (or `mergeResolution.since` for a merge hold) the
+   * owner saw; a newer failure refuses the decision.
+   */
+  expectedFailedAt: IsoDateTime,
+  /** For `escalate` when agent slots are full: an active item to return to the queue. */
+  replaceItemId: Schema.optionalKey(VibeItemId),
+});
+export type VibeItemHoldDecisionInput = typeof VibeItemHoldDecisionInput.Type;
+
+export const VibeItemHoldDecisionResult = Schema.Struct({
+  /** The item after the decision, or `null` when cancelling removed a capacity hold. */
+  item: Schema.NullOr(VibeItem),
+  detail: Schema.String,
+});
+export type VibeItemHoldDecisionResult = typeof VibeItemHoldDecisionResult.Type;
+
+const VibeSteerAttachments = Schema.Array(UploadChatImageAttachment).check(
+  Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS),
+);
+
+/** Sends an inline steering instruction to an existing Vibe ticket item from the board. */
+export const VibeItemSteerInput = Schema.Struct({
+  itemId: VibeItemId,
+  message: TrimmedString.check(Schema.isMaxLength(VIBE_STEER_MESSAGE_MAX_LENGTH)),
+  attachments: Schema.optional(VibeSteerAttachments),
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      input.message.length > 0 ||
+      (input.attachments !== undefined && input.attachments.length > 0) ||
+      "Enter a steering instruction or attach an image before sending.",
+  ),
+);
+export type VibeItemSteerInput = typeof VibeItemSteerInput.Type;
+
+export const VibeItemSteerDelivery = Schema.Literals(["thread", "queued"]);
+export type VibeItemSteerDelivery = typeof VibeItemSteerDelivery.Type;
+
+export const VibeItemSteerResult = Schema.Struct({
+  item: VibeItem,
+  delivery: VibeItemSteerDelivery,
+  threadId: Schema.NullOr(ThreadId),
+});
+export type VibeItemSteerResult = typeof VibeItemSteerResult.Type;
+
+/** Launches a project-scoped board-level steering chat with `vibe_board` management capability. */
+export const VibeBoardSteerInput = Schema.Struct({
+  projectId: ProjectId,
+  prompt: TrimmedString.check(Schema.isMaxLength(VIBE_STEER_MESSAGE_MAX_LENGTH)),
+  /** Optional model/account override; defaults to board Builder / project default / Advisor / latest model. */
+  modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  attachments: Schema.optional(VibeSteerAttachments),
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      input.prompt.length > 0 ||
+      (input.attachments !== undefined && input.attachments.length > 0) ||
+      "Enter a board steering instruction or attach an image before submitting.",
+  ),
+);
+export type VibeBoardSteerInput = typeof VibeBoardSteerInput.Type;
+
+export const VibeBoardSteerResult = Schema.Struct({
+  threadId: ThreadId,
+  steering: VibeBoardSteeringState,
+});
+export type VibeBoardSteerResult = typeof VibeBoardSteerResult.Type;
+
+export const VibeItemImagesInput = Schema.Struct({
+  itemId: VibeItemId,
+});
+export type VibeItemImagesInput = typeof VibeItemImagesInput.Type;
+
+export const VibeItemImage = Schema.Struct({
+  /** Thread the image was produced in: the worker chat or a reviewer chat. */
+  threadId: ThreadId,
+  attachmentId: TrimmedNonEmptyString,
+  title: Schema.NullOr(Schema.String),
+  createdAt: IsoDateTime,
+});
+export type VibeItemImage = typeof VibeItemImage.Type;
+
+export const VibeItemImagesResult = Schema.Struct({
+  images: Schema.Array(VibeItemImage),
+});
+export type VibeItemImagesResult = typeof VibeItemImagesResult.Type;
+
+/** An `[owner]` acceptance criterion and, once given, its attestation for the reviewed commit. */
+export const VibeOwnerCriterion = Schema.Struct({
+  criterion: VibeCriterionId,
+  text: Schema.String.check(Schema.isMaxLength(VIBE_OWNER_CRITERION_TEXT_MAX_LENGTH)),
+  attestation: Schema.NullOr(VibeOwnerAttestation),
+});
+export type VibeOwnerCriterion = typeof VibeOwnerCriterion.Type;
+
+const VibeOwnerCriteria = Schema.Array(VibeOwnerCriterion).check(
+  Schema.isMaxLength(VIBE_MAX_REVIEW_CHECKS),
+);
+
+export const VibeItemDetailResult = Schema.Struct({
+  item: VibeItem,
+  notes: Schema.Array(VibeNote),
+  reviews: Schema.Array(VibeReview),
+  /** The brief's `[owner]` criteria, with attestations that hold for the latest valid review. */
+  ownerCriteria: Schema.optionalKey(VibeOwnerCriteria),
+});
+export type VibeItemDetailResult = typeof VibeItemDetailResult.Type;
+
+/** The owner attests one `[owner]` criterion of an item waiting on owner attestation. */
+export const VibeItemAttestInput = Schema.Struct({
+  itemId: VibeItemId,
+  criterion: VibeCriterionId,
+  note: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH)),
+});
+export type VibeItemAttestInput = typeof VibeItemAttestInput.Type;
+
+export const VibeItemAttestResult = Schema.Struct({
+  item: VibeItem,
+  ownerCriteria: VibeOwnerCriteria,
+});
+export type VibeItemAttestResult = typeof VibeItemAttestResult.Type;
+
+export const VibeClearDoneInput = Schema.Struct({
+  projectId: ProjectId,
+  /** When set, only deletes done items completed more than this many days ago. */
+  olderThanDays: Schema.optional(NonNegativeInt),
+});
+export type VibeClearDoneInput = typeof VibeClearDoneInput.Type;
+
+export const VibeClearDoneResult = Schema.Struct({
+  deletedCount: NonNegativeInt,
+});
+export type VibeClearDoneResult = typeof VibeClearDoneResult.Type;
+
+export const VibeKeptWorktreeReason = Schema.Literals([
+  "uncommitted-changes",
+  "unmerged-commits",
+  "unregistered",
+  "remove-failed",
+]);
+export type VibeKeptWorktreeReason = typeof VibeKeptWorktreeReason.Type;
+
+export const VibeKeptWorktreeDetail = Schema.Struct({
+  keepWorktree: Schema.optionalKey(Schema.Boolean),
+  deletedCheckoutId: Schema.optionalKey(TrimmedNonEmptyString),
+  /** Present only when the checkout still matches a recorded item deletion. */
+  deletedItemId: Schema.optionalKey(VibeItemId),
+  /** False for incomplete metadata or an unsafe checkout. */
+  discardable: Schema.optionalKey(Schema.Boolean),
+  /** Fingerprint of the checkout and losses presented for confirmation. */
+  discardToken: Schema.optionalKey(Schema.String),
+  ignoredFileCount: Schema.optionalKey(NonNegativeInt),
+  itemId: Schema.NullOr(VibeItemId),
+  title: Schema.NullOr(Schema.String),
+  worktreePath: Schema.String,
+  branch: Schema.NullOr(Schema.String),
+  mergedCommit: Schema.NullOr(Schema.String),
+  reason: Schema.NullOr(VibeKeptWorktreeReason),
+  detail: Schema.String,
+  /** Whether this worktree is clean and safe for automatic removal right now. */
+  removableCleanly: Schema.Boolean,
+  /** Bounded sample of modified/untracked relative paths for quick inspection. */
+  dirtyFiles: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Total number of modified/untracked entries reported by Git status (may exceed `dirtyFiles.length`). */
+  dirtyFileCount: Schema.optionalKey(NonNegativeInt),
+});
+export type VibeKeptWorktreeDetail = typeof VibeKeptWorktreeDetail.Type;
+
+export const VibeWorktreeRetentionInput = Schema.Struct({
+  projectId: ProjectId,
+  itemId: VibeItemId,
+  keep: Schema.Boolean,
+  deletedCheckoutId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+});
+export type VibeWorktreeRetentionInput = typeof VibeWorktreeRetentionInput.Type;
+
+export const VibeCleanupStorageInput = Schema.Struct({
+  measureUsage: Schema.optionalKey(Schema.Boolean),
+  /** Narrow a clean removal to this inspected path. Never authorizes a discard. */
+  onlyCleanPath: Schema.optionalKey(TrimmedNonEmptyString),
+  projectId: ProjectId,
+  /** When true, inspects kept worktrees without mutating disk or database state. */
+  dryRun: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Explicit Done item IDs whose kept worktrees the user has confirmed discarding
+   * even if they contain uncommitted or unmerged changes. Active/in-flight or
+   * deploy-held items are never eligible.
+   */
+  forceRemoveItemIds: Schema.optionalKey(Schema.Array(VibeItemId)),
+  /** Each requested discard must still match a token from the inspected rows. */
+  discardTokens: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * Explicit orphaned Vibe worktree paths (under the repository's managed worktrees
+   * directory) that the user has confirmed discarding. Active and deploy-held
+   * worktrees are never eligible.
+   */
+  forceRemovePaths: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type VibeCleanupStorageInput = typeof VibeCleanupStorageInput.Type;
+
+export const VibeStorageCleanupResult = Schema.Struct({
+  usage: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        worktreePath: Schema.String,
+        title: Schema.NullOr(Schema.String),
+        bytes: Schema.NullOr(NonNegativeInt),
+        state: Schema.Literals(["protected", "clean", "review", "unverified"]),
+      }),
+    ),
+  ),
+  usageTruncated: Schema.optionalKey(Schema.Boolean),
+  freeBytes: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
+  removedWorktrees: NonNegativeInt,
+  removedBranches: NonNegativeInt,
+  keptWorktrees: NonNegativeInt,
+  notes: Schema.Array(Schema.String),
+  /** Number of remaining kept Done worktrees that can be auto-removed safely. */
+  cleanRemovableCount: Schema.optionalKey(NonNegativeInt),
+  /** Structured inspection details for remaining kept Done worktrees. */
+  keptDetails: Schema.optionalKey(Schema.Array(VibeKeptWorktreeDetail)),
+});
+export type VibeStorageCleanupResult = typeof VibeStorageCleanupResult.Type;
+
+// ---------------------------------------------------------------------------
+// Release inspection & shipping
+// ---------------------------------------------------------------------------
+
+export const VibeReleaseFileStatus = Schema.Literals([
+  "added",
+  "modified",
+  "deleted",
+  "renamed",
+  "copied",
+  "other",
+]);
+export type VibeReleaseFileStatus = typeof VibeReleaseFileStatus.Type;
+
+export const VibeReleaseChangedFile = Schema.Struct({
+  path: Schema.String,
+  status: VibeReleaseFileStatus,
+  additions: NonNegativeInt,
+  deletions: NonNegativeInt,
+});
+export type VibeReleaseChangedFile = typeof VibeReleaseChangedFile.Type;
+
+export const VibeReleaseCommit = Schema.Struct({
+  hash: Schema.String,
+  shortHash: Schema.String,
+  subject: Schema.String,
+  authoredAt: Schema.String,
+});
+export type VibeReleaseCommit = typeof VibeReleaseCommit.Type;
+
+export const VibeReleaseMergeStatus = Schema.Literals(["clean", "conflict", "unknown"]);
+export type VibeReleaseMergeStatus = typeof VibeReleaseMergeStatus.Type;
+
+export const VibeReleasePreviewItem = Schema.Struct({
+  repositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  itemId: VibeItemId,
+  title: TrimmedNonEmptyString,
+  status: VibeItemStatus,
+  itemType: Schema.NullOr(VibeItemType),
+  priority: Schema.NullOr(VibeItemPriority),
+  tags: Schema.Array(VibeTag),
+  branch: Schema.NullOr(Schema.String),
+  baseBranch: Schema.NullOr(Schema.String),
+  lowestGrade: Schema.NullOr(VibeGrade),
+  reviewSummary: Schema.NullOr(Schema.String),
+  releaseApprovedAt: Schema.NullOr(IsoDateTime),
+  commits: Schema.Array(VibeReleaseCommit),
+  files: Schema.Array(VibeReleaseChangedFile),
+  totalAdditions: NonNegativeInt,
+  totalDeletions: NonNegativeInt,
+  diff: Schema.String,
+  diffTruncated: Schema.Boolean,
+  mergeStatus: VibeReleaseMergeStatus,
+  conflictFiles: Schema.Array(Schema.String),
+  error: Schema.NullOr(Schema.String),
+});
+export type VibeReleasePreviewItem = typeof VibeReleasePreviewItem.Type;
+
+export const VibeReleasePreviewInput = Schema.Struct({
+  projectId: ProjectId,
+  releaseId: Schema.optionalKey(VibeReleaseId),
+});
+
+export const VibeReleasePreviewResult = Schema.Struct({
+  ...VibeRepositoryFields,
+  boardUpdatedAt: Schema.optionalKey(IsoDateTime),
+  repositorySuggestions: Schema.optionalKey(Schema.Array(Schema.String)),
+  stagedInOtherRepositories: Schema.optionalKey(NonNegativeInt),
+  projectId: ProjectId,
+  usesWorktrees: Schema.Boolean,
+  baseBranch: Schema.NullOr(Schema.String),
+  /** Effective merge target branch (`board.targetBranch ?? baseBranch`). */
+  targetBranch: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** Non-vibe local branches available for target selection. */
+  availableBranches: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  releaseApproval: VibeReleaseApprovalMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(VIBE_DEFAULT_RELEASE_APPROVAL)),
+  ),
+  autoReleaseReview: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  fastRelease: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  deployQueuePolicy: VibeDeployQueuePolicy.pipe(
+    Schema.withDecodingDefault(Effect.succeed("every" as const)),
+  ),
+  autoDeploySettleMinutes: VibeAutoDeploySettleMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(0)),
+  ),
+  /** Pre-install drain bound in minutes; `0` (default) deploys without waiting. */
+  preInstallDrainMinutes: VibePreInstallDrainMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(0)),
+  ),
+  /** Whether a shipped release deploys only on manual trigger (default) or automatically. */
+  deployMode: VibeDeployMode.pipe(Schema.withDecodingDefault(Effect.succeed("manual" as const))),
+  deployWorkflowFiles: Schema.Array(VibeDeployWorkflowFile).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  deployPrompt: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  deployModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  fastDeploy: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  stagedItems: Schema.Array(VibeReleasePreviewItem),
+  shippingItems: Schema.Array(VibeReleasePreviewItem),
+  /** Files modified by more than one staged/shipping item (auto-conflict resolution handles overlaps). */
+  overlappingFiles: Schema.Array(Schema.String),
+  totalFiles: NonNegativeInt,
+  totalAdditions: NonNegativeInt,
+  totalDeletions: NonNegativeInt,
+  recentReleases: Schema.Array(VibeReleaseHistoryEntry),
+  focusedRelease: Schema.optionalKey(Schema.NullOr(VibeReleaseHistoryEntry)),
+});
+export type VibeReleasePreviewResult = typeof VibeReleasePreviewResult.Type;
+
+export const VibeReleaseShipInput = Schema.Struct({
+  projectId: ProjectId,
+  repositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** When omitted, approves and ships every item currently staged in `ready-to-release`. */
+  itemIds: Schema.optional(Schema.Array(VibeItemId)),
+  /** Optional explicit target branch override for this release. */
+  targetBranch: Schema.optional(TrimmedNonEmptyString),
+  /** Optional explicit release version badge (otherwise determined by the Release Agent). */
+  releaseVersion: Schema.optional(TrimmedNonEmptyString),
+});
+export type VibeReleaseShipInput = typeof VibeReleaseShipInput.Type;
+
+export const VibeReleaseShipResult = Schema.Struct({
+  releaseId: VibeReleaseId,
+  shippedCount: NonNegativeInt,
+});
+export type VibeReleaseShipResult = typeof VibeReleaseShipResult.Type;
+
+export const VibeReleaseRejectInput = Schema.Struct({
+  itemId: VibeItemId,
+  feedback: Schema.optional(Schema.String.check(Schema.isMaxLength(VIBE_FINDINGS_MAX_LENGTH))),
+});
+export type VibeReleaseRejectInput = typeof VibeReleaseRejectInput.Type;
+
+export const VibeReleaseDeployInput = Schema.Union([
+  Schema.Struct({
+    releaseId: VibeReleaseId,
+    cancelPending: Schema.optionalKey(Schema.Literal(true)),
+  }),
+  Schema.Struct({ projectId: ProjectId, workspaceRoot: Schema.optionalKey(Schema.String) }),
+]);
+export type VibeReleaseDeployInput = typeof VibeReleaseDeployInput.Type;
+
+export const VibeReleaseAcknowledgeDeployFailureInput = Schema.Struct({
+  projectId: Schema.optionalKey(ProjectId),
+  releaseId: VibeReleaseId,
+  /** Identify the failed attempt shown to the caller. */
+  deployCompletedAt: Schema.NullOr(IsoDateTime),
+  deployThreadId: Schema.NullOr(ThreadId),
+});
+export type VibeReleaseAcknowledgeDeployFailureInput =
+  typeof VibeReleaseAcknowledgeDeployFailureInput.Type;
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+export class VibeNotFoundError extends Schema.TaggedErrorClass<VibeNotFoundError>()(
+  "VibeNotFoundError",
+  { detail: Schema.String },
+) {
+  override get message() {
+    return this.detail;
+  }
+}
+
+export class VibeInvalidRequestError extends Schema.TaggedErrorClass<VibeInvalidRequestError>()(
+  "VibeInvalidRequestError",
+  { detail: Schema.String },
+) {
+  override get message() {
+    return this.detail;
+  }
+}
+
+export class VibeOperationError extends Schema.TaggedErrorClass<VibeOperationError>()(
+  "VibeOperationError",
+  { operation: Schema.String, detail: Schema.String },
+) {
+  override get message() {
+    return `${this.operation} failed: ${this.detail}`;
+  }
+}
+
+export class VibeReviewerEditStaleError extends Schema.TaggedErrorClass<VibeReviewerEditStaleError>()(
+  "VibeReviewerEditStaleError",
+  { detail: Schema.String },
+) {
+  override get message() {
+    return this.detail;
+  }
+}
+
+export const VibeError = Schema.Union([
+  VibeNotFoundError,
+  VibeInvalidRequestError,
+  VibeOperationError,
+  VibeReviewerEditStaleError,
+]);
+export type VibeError = typeof VibeError.Type;
+
+// ---------------------------------------------------------------------------
+// Thread and message ids the loop mints
+// ---------------------------------------------------------------------------
+
+export const VIBE_WORKER_THREAD_ID_PREFIX = "vibe-item:";
+export const VIBE_ADVISOR_THREAD_ID_PREFIX = "vibe-advisor:";
+export const VIBE_REVIEW_THREAD_ID_PREFIX = "vibe-review:";
+export const VIBE_RELEASE_THREAD_ID_PREFIX = "vibe-release:";
+export const VIBE_DEPLOY_THREAD_ID_PREFIX = "vibe-deploy:";
+export const VIBE_INTAKE_THREAD_ID_PREFIX = "vibe-intake:";
+export const VIBE_TAG_THREAD_ID_PREFIX = "vibe-tag:";
+export const VIBE_STEER_THREAD_ID_PREFIX = "vibe-steer:";
+/** Message-id prefix of every prompt the Vibe loop sends. */
+export const VIBE_PROMPT_MESSAGE_ID_PREFIX = "vibe:";
+
+export const isVibeWorkerThreadId = (threadId: string): boolean =>
+  threadId.startsWith(VIBE_WORKER_THREAD_ID_PREFIX);
+export const isVibeAdvisorThreadId = (threadId: string): boolean =>
+  threadId.startsWith(VIBE_ADVISOR_THREAD_ID_PREFIX);
+export const isVibeReviewThreadId = (threadId: string): boolean =>
+  threadId.startsWith(VIBE_REVIEW_THREAD_ID_PREFIX);
+export const isVibeReleaseThreadId = (threadId: string): boolean =>
+  threadId.startsWith(VIBE_RELEASE_THREAD_ID_PREFIX);
+export const isVibeDeployThreadId = (threadId: string): boolean =>
+  threadId.startsWith(VIBE_DEPLOY_THREAD_ID_PREFIX);
+export const isVibeIntakeThreadId = (threadId: string): boolean =>
+  threadId.startsWith(VIBE_INTAKE_THREAD_ID_PREFIX);
+export const isVibeTagThreadId = (threadId: string): boolean =>
+  threadId.startsWith(VIBE_TAG_THREAD_ID_PREFIX);
+export const isVibeSteerThreadId = (threadId: string): boolean =>
+  threadId.startsWith(VIBE_STEER_THREAD_ID_PREFIX);
+export const isVibeThreadId = (threadId: string): boolean =>
+  isVibeWorkerThreadId(threadId) ||
+  isVibeAdvisorThreadId(threadId) ||
+  isVibeReviewThreadId(threadId) ||
+  isVibeReleaseThreadId(threadId) ||
+  isVibeDeployThreadId(threadId) ||
+  isVibeIntakeThreadId(threadId) ||
+  isVibeTagThreadId(threadId) ||
+  isVibeSteerThreadId(threadId);
+export const isVibeReadOnlyThreadId = (threadId: string): boolean =>
+  isVibeAdvisorThreadId(threadId) ||
+  isVibeReviewThreadId(threadId) ||
+  isVibeReleaseThreadId(threadId) ||
+  isVibeIntakeThreadId(threadId) ||
+  isVibeTagThreadId(threadId) ||
+  isVibeSteerThreadId(threadId);
+export const isVibePromptMessageId = (messageId: string): boolean =>
+  messageId.startsWith(VIBE_PROMPT_MESSAGE_ID_PREFIX);

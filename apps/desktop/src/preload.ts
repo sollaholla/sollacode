@@ -117,6 +117,17 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     }
     return result as ReturnType<DesktopBridge["getLocalEnvironmentBootstraps"]>;
   },
+  getLocalEnvironmentBootstrapsAsync: async () => {
+    const result = await ipcRenderer.invoke(
+      IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_ASYNC_CHANNEL,
+    );
+    if (!Array.isArray(result)) {
+      return [];
+    }
+    return result as Awaited<
+      ReturnType<NonNullable<DesktopBridge["getLocalEnvironmentBootstrapsAsync"]>>
+    >;
+  },
   getLocalEnvironmentBearerToken: () =>
     ipcRenderer.invoke(IpcChannels.GET_LOCAL_ENVIRONMENT_BEARER_TOKEN_CHANNEL),
   getClientSettings: () => ipcRenderer.invoke(IpcChannels.GET_CLIENT_SETTINGS_CHANNEL),

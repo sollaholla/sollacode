@@ -16,9 +16,9 @@
 
       /* Text */
       --color-foreground: #262626;
-      --color-foreground-secondary: #525252;
-      --color-foreground-muted: #737373;
-      --color-foreground-tertiary: #8e8e93;
+      --color-foreground-secondary: #404040;
+      --color-foreground-muted: #57575c;
+      --color-foreground-tertiary: #5b5b63;
 
       /* Borders & separators */
       --color-border: rgba(0, 0, 0, 0.08);
@@ -33,31 +33,32 @@
       --color-inline-skill-foreground: #a21caf;
 
       /* Primary action */
-      --color-primary: #a67a1e;
+      --color-primary: #7f5a10;
       --color-primary-foreground: #ffffff;
-      --color-primary-shadow: rgba(166, 122, 30, 0.22);
+      --color-primary-shadow: rgba(127, 90, 16, 0.22);
 
       /* Secondary action */
       --color-secondary: #ffffff;
       --color-secondary-foreground: #262626;
       --color-secondary-border: rgba(0, 0, 0, 0.08);
-      --color-switch-active: #b98a26;
+      --color-switch-active: #966b15;
+      --color-switch-track: #71717a;
 
       /* Danger */
       --color-danger: #fef2f2;
       --color-danger-border: rgba(239, 68, 68, 0.12);
-      --color-danger-foreground: #dc2626;
+      --color-danger-foreground: #c10007;
 
       /* Inputs */
       --color-input: #ffffff;
       --color-input-border: rgba(0, 0, 0, 0.1);
       --color-sidebar-search: rgba(118, 118, 128, 0.12);
-      --color-placeholder: #a3a3a3;
+      --color-placeholder: #5f5f66;
 
       /* Icons */
       --color-icon: #262626;
       --color-icon-muted: #525252;
-      --color-icon-subtle: #a3a3a3;
+      --color-icon-subtle: #63636b;
 
       /* Header / glass chrome */
       --color-header: rgba(255, 255, 255, 0.97);
@@ -71,21 +72,21 @@
       /* Markdown */
       --color-md-body: #111111;
       --color-md-strong: #000000;
-      --color-md-link: #2563eb;
+      --color-md-link: #1d4ed8;
       --color-md-blockquote-border: rgba(185, 138, 38, 0.42);
       --color-md-blockquote-bg: rgba(0, 0, 0, 0.02);
       --color-md-code-bg: rgba(0, 0, 0, 0.04);
       --color-md-code-text: #262626;
-      --color-md-user-code-bg: rgba(255, 255, 255, 0.22);
+      --color-md-user-code-bg: rgba(0, 0, 0, 0.18);
       --color-md-user-code-text: #ffffff;
       --color-md-user-fence-bg: rgba(0, 0, 0, 0.16);
       --color-md-user-fence-text: #ffffff;
       --color-md-hr: rgba(0, 0, 0, 0.08);
 
       /* iMessage-style user bubble */
-      --color-user-bubble: #007aff;
+      --color-user-bubble: #0066d6;
       --color-user-bubble-foreground: #ffffff;
-      --color-user-bubble-foreground-muted: rgba(255, 255, 255, 0.78);
+      --color-user-bubble-foreground-muted: rgba(255, 255, 255, 0.92);
 
       /* Drawer / modal backdrop */
       --color-backdrop: rgba(0, 0, 0, 0.22);
@@ -111,8 +112,8 @@
       /* Text */
       --color-foreground: #f5f5f5;
       --color-foreground-secondary: #a3a3a3;
-      --color-foreground-muted: #8e8e93;
-      --color-foreground-tertiary: #636366;
+      --color-foreground-muted: #a1a1aa;
+      --color-foreground-tertiary: #98989f;
 
       /* Borders & separators */
       --color-border: rgba(255, 255, 255, 0.06);
@@ -136,6 +137,7 @@
       --color-secondary-foreground: #f5f5f5;
       --color-secondary-border: rgba(255, 255, 255, 0.06);
       --color-switch-active: #d9a93a;
+      --color-switch-track: #6b6b74;
 
       /* Danger */
       --color-danger: rgba(239, 68, 68, 0.14);
@@ -146,12 +148,12 @@
       --color-input: #141414;
       --color-input-border: rgba(255, 255, 255, 0.08);
       --color-sidebar-search: rgba(118, 118, 128, 0.24);
-      --color-placeholder: #8e8e93;
+      --color-placeholder: #98989f;
 
       /* Icons */
       --color-icon: #f5f5f5;
       --color-icon-muted: #a3a3a3;
-      --color-icon-subtle: #8e8e93;
+      --color-icon-subtle: #98989f;
 
       /* Header / glass chrome */
       --color-header: rgba(10, 10, 10, 0.97);
@@ -170,16 +172,16 @@
       --color-md-blockquote-bg: rgba(255, 255, 255, 0.03);
       --color-md-code-bg: rgba(255, 255, 255, 0.06);
       --color-md-code-text: #e5e5e5;
-      --color-md-user-code-bg: rgba(255, 255, 255, 0.18);
+      --color-md-user-code-bg: rgba(0, 0, 0, 0.24);
       --color-md-user-code-text: #ffffff;
       --color-md-user-fence-bg: rgba(0, 0, 0, 0.28);
       --color-md-user-fence-text: #ffffff;
       --color-md-hr: rgba(255, 255, 255, 0.08);
 
       /* iMessage-style user bubble */
-      --color-user-bubble: #0a84ff;
+      --color-user-bubble: #0066d6;
       --color-user-bubble-foreground: #ffffff;
-      --color-user-bubble-foreground-muted: rgba(255, 255, 255, 0.78);
+      --color-user-bubble-foreground-muted: rgba(255, 255, 255, 0.92);
 
       /* Drawer / modal backdrop */
       --color-backdrop: rgba(0, 0, 0, 0.48);
@@ -225,6 +227,11 @@
 /* ─── Custom utilities ──────────────────────────────────────────────── */
 @utility font-t3-medium {
   font-family: var(--font-medium);
+}
+
+@utility font-t3-semibold {
+  font-family: var(--font-medium);
+  font-weight: 600;
 }
 
 @utility font-t3-bold {

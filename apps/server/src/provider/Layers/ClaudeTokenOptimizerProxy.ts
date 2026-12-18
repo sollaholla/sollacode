@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // @effect-diagnostics globalTimers:off - This Promise is an abort-aware HTTP retry delay outside the Effect runtime.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
@@ -83,6 +84,8 @@ export const FABLE_RENDER_FONT = "jetbrains-mono-12";
  */
 export const FABLE_RENDER_COLS = 160;
 const MAX_RENDERED_PAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_CLAUDE_PROXY_REQUEST_BYTES = 64 * 1024 * 1024;
+export const MAX_REPORTED_TOKEN_OPTIMIZER_REQUESTS = 512;
 // Keep ordinary (non-streaming) Claude responses replayable until the upstream
 // body closes. This prevents a mid-response ECONNRESET from committing a
 // truncated response to the CLI. The cap bounds aggregate memory when many side
@@ -127,11 +130,75 @@ function installFableRenderProfile(): void {
   };
   process.env["PXPIPE_GPT_PROFILES"] = JSON.stringify(profiles);
 }
-installFableRenderProfile();
+let activeFableRenderProfileLeases = 0;
+let savedPxpipeProfilesEnv: string | undefined;
 
-// pxpipe has profiles for other providers/models, but Solla's beta deliberately
-// starts with the reader that was measured for this transport.
-setAllowedModelBases([FABLE_MODEL_ID]);
+/**
+ * Installs the Fable render profile for the lifetime of an active proxy lease
+ * and restores `process.env["PXPIPE_GPT_PROFILES"]` once the last proxy closes
+ * so global process environment state does not linger across teardowns or tests.
+ */
+function acquireFableRenderProfile(): () => void {
+  if (activeFableRenderProfileLeases === 0) {
+    savedPxpipeProfilesEnv = process.env["PXPIPE_GPT_PROFILES"];
+    installFableRenderProfile();
+    // pxpipe has profiles for other providers/models, but Solla's beta deliberately
+    // starts with the reader that was measured for this transport.
+    setAllowedModelBases([FABLE_MODEL_ID]);
+  }
+  activeFableRenderProfileLeases += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeFableRenderProfileLeases = Math.max(0, activeFableRenderProfileLeases - 1);
+    if (activeFableRenderProfileLeases === 0) {
+      if (savedPxpipeProfilesEnv === undefined) {
+        delete process.env["PXPIPE_GPT_PROFILES"];
+      } else {
+        process.env["PXPIPE_GPT_PROFILES"] = savedPxpipeProfilesEnv;
+      }
+      savedPxpipeProfilesEnv = undefined;
+    }
+  };
+}
+
+/**
+ * Lazily installs the Fable render profile and model allowlist when called
+ * directly. Prefer `startClaudeTokenOptimizerProxy`, which acquires and
+ * releases the profile lease automatically on `close()`.
+ */
+export function ensureFableRenderProfileInstalled(): void {
+  if (activeFableRenderProfileLeases > 0) return;
+  installFableRenderProfile();
+  setAllowedModelBases([FABLE_MODEL_ID]);
+}
+
+/**
+ * Tracks deduplicated optimizer request keys in bounded FIFO order so long-lived
+ * sessions never accumulate an unbounded Set in memory.
+ */
+export function rememberReportedRequest(
+  reportedRequests: Set<string>,
+  requestKey: string,
+  maxEntries = MAX_REPORTED_TOKEN_OPTIMIZER_REQUESTS,
+): boolean {
+  if (reportedRequests.has(requestKey)) return false;
+  while (reportedRequests.size >= maxEntries) {
+    const oldestKey = reportedRequests.values().next().value;
+    if (oldestKey === undefined) break;
+    reportedRequests.delete(oldestKey);
+  }
+  reportedRequests.add(requestKey);
+  return true;
+}
+
+class PayloadTooLargeError extends Error {
+  constructor(maxBytes: number) {
+    super(`Claude proxy request body exceeded maximum size of ${maxBytes} bytes.`);
+    this.name = "PayloadTooLargeError";
+  }
+}
 
 export interface ClaudeTokenOptimizerState {
   enabled: boolean;
@@ -227,13 +294,26 @@ function requestHeaders(req: NodeHttp.IncomingMessage): Headers {
   return headers;
 }
 
-async function requestBody(req: NodeHttp.IncomingMessage): Promise<Buffer | null> {
+async function requestBody(
+  req: NodeHttp.IncomingMessage,
+  maxBytes = MAX_CLAUDE_PROXY_REQUEST_BYTES,
+): Promise<Buffer | null> {
   if (req.method === "GET" || req.method === "HEAD") return null;
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  const declaredLength = Number(req.headers["content-length"]);
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    throw new PayloadTooLargeError(maxBytes);
   }
-  return Buffer.concat(chunks);
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  for await (const chunk of req) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += bytes.byteLength;
+    if (totalBytes > maxBytes) {
+      throw new PayloadTooLargeError(maxBytes);
+    }
+    chunks.push(bytes);
+  }
+  return Buffer.concat(chunks, totalBytes);
 }
 
 function waitForRetry(delayMs: number, signal: AbortSignal): Promise<void> {
@@ -437,7 +517,89 @@ function optimizerResult(input: {
   };
 }
 
+type ClaudeRequestHandler = (
+  req: NodeHttp.IncomingMessage,
+  res: NodeHttp.ServerResponse,
+  path: string,
+) => Promise<void>;
+
+/**
+ * One listener per adapter. The opaque route selects a session before reading
+ * the body. No prompt, tool, retry or optimizer state lives on the listener.
+ */
+export function makeClaudeTransport() {
+  const routes = new Map<string, ClaudeRequestHandler>();
+  let listening: Promise<{ server: NodeHttp.Server; origin: string }> | undefined;
+
+  function listen() {
+    const server = NodeHttp.createServer((req, res) => {
+      const url = req.url ?? "";
+      const match = /^\/s\/([0-9a-f]{32})(?=[/?]|$)/u.exec(url);
+      const handler = match?.[1] && routes.get(match[1]);
+      if (!match || !handler) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: { type: "forbidden", message: "Unauthorized local Claude proxy request." },
+          }),
+        );
+        req.resume();
+        return;
+      }
+      const path = url.slice(match[0].length);
+      void handler(req, res, path.startsWith("/") ? path : `/${path}`).catch(() => res.destroy());
+    });
+    return new Promise<{ server: NodeHttp.Server; origin: string }>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject);
+        const address = server.address();
+        if (!address || typeof address === "string") {
+          server.close();
+          reject(new Error("Claude transport did not bind to a TCP port."));
+          return;
+        }
+        server.unref();
+        resolve({ server, origin: `http://127.0.0.1:${address.port}` });
+      });
+    });
+  }
+
+  return async (handle: ClaudeRequestHandler): Promise<ClaudeTokenOptimizerProxy> => {
+    const key = NodeCrypto.randomBytes(16).toString("hex");
+    const requests = new Set<NodeHttp.ServerResponse>();
+    routes.set(key, async (req, res, path) => {
+      requests.add(res);
+      try {
+        await handle(req, res, path);
+      } finally {
+        requests.delete(res);
+      }
+    });
+    const start = (listening ??= listen());
+    const { server, origin } = await start.catch((error: unknown) => {
+      routes.delete(key);
+      if (listening === start) listening = undefined;
+      throw error;
+    });
+    return {
+      baseUrl: `${origin}/s/${key}`,
+      close: async () => {
+        if (!routes.delete(key)) return;
+        for (const response of requests) response.destroy();
+        if (routes.size > 0) return;
+        listening = undefined;
+        await new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+          server.closeAllConnections();
+        });
+      },
+    };
+  };
+}
+
 export async function startClaudeTokenOptimizerProxy(input: {
+  readonly transport?: ReturnType<typeof makeClaudeTransport> | undefined;
   readonly threadId: ThreadId;
   readonly attachmentsDir: string;
   readonly upstream?: string | undefined;
@@ -451,7 +613,9 @@ export async function startClaudeTokenOptimizerProxy(input: {
   readonly initialRetryDelayMs?: number | undefined;
   readonly maxRetryDelayMs?: number | undefined;
   readonly upstreamHeadersTimeoutMs?: number | undefined;
+  readonly maxRequestBodyBytes?: number | undefined;
 }): Promise<ClaudeTokenOptimizerProxy> {
+  const maxRequestBodyBytes = input.maxRequestBodyBytes ?? MAX_CLAUDE_PROXY_REQUEST_BYTES;
   const reportedRequests = new Set<string>();
   const upstream = normalizeUpstream(input.upstream);
   const proxy = createProxy({
@@ -485,8 +649,7 @@ export async function startClaudeTokenOptimizerProxy(input: {
         const requestKey =
           event.reqBodySha8 ??
           `${input.state.activeTurnId ?? "no-turn"}:${info.systemSha8 ?? "no-system"}:${info.compressedChars}:${info.imageCount}`;
-        if (reportedRequests.has(requestKey)) return;
-        reportedRequests.add(requestKey);
+        if (!rememberReportedRequest(reportedRequests, requestKey)) return;
 
         const attachments = await persistRenderedPages({
           attachmentsDir: input.attachmentsDir,
@@ -512,8 +675,10 @@ export async function startClaudeTokenOptimizerProxy(input: {
     },
   });
 
-  const server = NodeHttp.createServer((req, res) => {
-    void (async () => {
+  const transport = input.transport ?? makeClaudeTransport();
+  const releaseFableRenderProfile = acquireFableRenderProfile();
+  try {
+    const channel = await transport(async (req, res, forwardedPath) => {
       try {
         const controller = new AbortController();
         req.once("aborted", () => controller.abort());
@@ -527,12 +692,12 @@ export async function startClaudeTokenOptimizerProxy(input: {
           headers,
           signal: controller.signal,
         };
-        const received = await requestBody(req);
+        const received = await requestBody(req, maxRequestBodyBytes);
         const pinnedEffort = input.state.pinnedEffort;
         const pinned =
           received !== null &&
           pinnedEffort !== undefined &&
-          isClaudeMessagesRequest(req.method, req.url)
+          isClaudeMessagesRequest(req.method, forwardedPath)
             ? pinClaudeRequestEffort(received, pinnedEffort)
             : undefined;
         if (pinned?.perMessageEffort === true) input.state.perMessageEffort = true;
@@ -541,7 +706,7 @@ export async function startClaudeTokenOptimizerProxy(input: {
           init.body = body;
           if (body !== received) headers.set("content-length", String(body.byteLength));
         }
-        const url = new URL(req.url ?? "/", origin).toString();
+        const url = new URL(forwardedPath, origin).toString();
         let attempt = 0;
         while (!controller.signal.aborted) {
           try {
@@ -582,6 +747,25 @@ export async function startClaudeTokenOptimizerProxy(input: {
         }
       } catch (cause) {
         if (req.aborted || res.destroyed) return;
+        if (cause instanceof PayloadTooLargeError) {
+          if (!res.headersSent) {
+            res.statusCode = 413;
+            res.setHeader("content-type", "application/json");
+            res.setHeader("connection", "close");
+          }
+          if (!res.writableEnded) {
+            res.end(
+              JSON.stringify({
+                error: {
+                  type: "request_too_large",
+                  message: cause.message,
+                },
+              }),
+            );
+          }
+          req.resume();
+          return;
+        }
         if (!res.headersSent) {
           res.statusCode = 502;
           res.setHeader("content-type", "application/json");
@@ -597,29 +781,13 @@ export async function startClaudeTokenOptimizerProxy(input: {
           );
         }
       }
-    })();
-  });
-
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      server.off("error", reject);
-      resolve();
     });
-  });
-  server.unref();
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    server.close();
-    throw new Error("Token Optimizer proxy did not bind to a TCP port.");
+    return {
+      baseUrl: channel.baseUrl,
+      close: () => channel.close().finally(releaseFableRenderProfile),
+    };
+  } catch (error) {
+    releaseFableRenderProfile();
+    throw error;
   }
-
-  return {
-    baseUrl: `http://127.0.0.1:${address.port}`,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-        server.closeAllConnections?.();
-      }),
-  };
 }

@@ -1,0 +1,1288 @@
+import {
+  isVibeAdvisorThreadId,
+  isVibeDeployThreadId,
+  isVibeReleaseThreadId,
+  isVibeReviewThreadId,
+  isVibeWorkerThreadId,
+  NonNegativeInt,
+  VIBE_REVIEW_SUMMARY_MAX_LENGTH,
+  type ModelSelection,
+  type ProjectId,
+  type ServerProvider,
+  type VibeItemId,
+} from "@t3tools/contracts";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import {
+  formatVibeQueuedBehindBlocker,
+  resolveVibeAllowedTags,
+  validateVibeAgentTags,
+  vibeCanActivate,
+} from "@t3tools/shared/vibe";
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+
+import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
+import { VibeBoards } from "../../../vibe/VibeBoards.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { resolveModelSwitch, summarizeProviderUsage } from "../workspace/providerUsage.ts";
+import { VibeBoardToolkit, VibeToolkit } from "./tools.ts";
+import {
+  type CiLookup,
+  VibeToolError,
+  type VibeBoardRoleModelInput,
+  type VibeBoardToolAction,
+  type VibeBoardToolInput,
+  type VibeMergeWaitInput,
+  type VibeReportProgressInput,
+  type VibeResourceLeaseInput,
+  type VibeSubmitDeployResultInput,
+  type VibeSubmitReleaseDecisionInput,
+  type VibeSubmitReviewInput,
+  type VibeSubmitWorkInput,
+  type VibeVerificationInput,
+} from "./types.ts";
+import {
+  VibeVerification,
+  type VibeVerificationError,
+} from "../../../vibe/verification/VibeVerification.ts";
+
+/** Read-only Vibe board inspection actions available to Vibe role threads. */
+const VIBE_ROLE_READONLY_BOARD_ACTIONS: ReadonlySet<VibeBoardToolAction> = new Set([
+  "list_boards",
+  "get_board",
+  "get_item_detail",
+  "provider_usage",
+  "preview_release",
+  "release_history",
+]);
+
+/** Actions a Vibe worker thread is allowed to call (read-only inspection, own durable jobs, or filing a separate follow-up bug). */
+const VIBE_WORKER_ALLOWED_BOARD_ACTIONS: ReadonlySet<VibeBoardToolAction> = new Set([
+  ...VIBE_ROLE_READONLY_BOARD_ACTIONS,
+  "durable_jobs",
+  "create_item",
+]);
+
+/**
+ * The chat is the identity: every call acts only on the item bound to the
+ * calling thread, and the board service refuses chats that are not that
+ * item's worker or open reviewer.
+ */
+const invokingVibeChat = Effect.gen(function* () {
+  const invocation = yield* McpInvocationContext.McpInvocationContext;
+  if (!invocation.capabilities.has("vibe")) {
+    return yield* new VibeToolError({
+      threadId: invocation.threadId,
+      detail: "This chat is not running a Vibe board item.",
+    });
+  }
+  return { threadId: invocation.threadId, boards: yield* VibeBoards };
+});
+
+const toToolError =
+  (threadId: VibeToolError["threadId"]) => (error: { readonly message: string }) =>
+    new VibeToolError({ threadId, detail: error.message });
+
+export const handleVibeReportProgress = Effect.fn("VibeToolkit.reportProgress")(function* (
+  input: VibeReportProgressInput,
+) {
+  const { threadId, boards } = yield* invokingVibeChat;
+  yield* boards
+    .reportProgress({ threadId, text: input.note })
+    .pipe(Effect.mapError(toToolError(threadId)));
+  return { status: "recorded" as const, detail: "Noted on the board." };
+});
+
+export const handleVibeSubmitWork = Effect.fn("VibeToolkit.submitWork")(function* (
+  input: VibeSubmitWorkInput,
+) {
+  const { threadId, boards } = yield* invokingVibeChat;
+  yield* boards
+    .submitWork({ threadId, summary: input.summary })
+    .pipe(Effect.mapError(toToolError(threadId)));
+  yield* boards.wake;
+  return {
+    status: "recorded" as const,
+    detail: "Handed in. An independent reviewer grades it next; end your turn with AGENT_STOP.",
+  };
+});
+
+export const handleVibeSubmitReview = Effect.fn("VibeToolkit.submitReview")(function* (
+  input: VibeSubmitReviewInput,
+) {
+  const { threadId, boards } = yield* invokingVibeChat;
+  yield* boards.submitReview({ ...input, threadId }).pipe(Effect.mapError(toToolError(threadId)));
+  yield* boards.wake;
+  return {
+    status: "recorded" as const,
+    detail: "Grades recorded. End your turn with AGENT_STOP.",
+  };
+});
+
+function normalizeReleaseDecisionIssues(
+  issues: VibeSubmitReleaseDecisionInput["issues"],
+): string | undefined {
+  if (typeof issues === "string") {
+    return issues;
+  }
+  if (!Array.isArray(issues)) {
+    return undefined;
+  }
+  const formatted = issues
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+    .map((entry) => (entry.startsWith("- ") ? entry : `- ${entry}`))
+    .join("\n")
+    .slice(0, VIBE_REVIEW_SUMMARY_MAX_LENGTH);
+  return formatted.length > 0 ? formatted : undefined;
+}
+
+export const handleVibeSubmitReleaseDecision = Effect.fn("VibeToolkit.submitReleaseDecision")(
+  function* (input: VibeSubmitReleaseDecisionInput) {
+    const { threadId, boards } = yield* invokingVibeChat;
+    yield* boards
+      .submitReleaseDecision({
+        threadId,
+        verdict: input.verdict,
+        summary: input.summary,
+        issues: normalizeReleaseDecisionIssues(input.issues),
+        blocker: input.blocker ?? undefined,
+        releaseVersion: input.releaseVersion ?? undefined,
+      })
+      .pipe(Effect.mapError(toToolError(threadId)));
+    yield* boards.wake;
+    return {
+      status: "recorded" as const,
+      detail:
+        input.verdict === "approve"
+          ? "Release approved. Solla will finish merging; end your turn with AGENT_STOP."
+          : "Changes requested. Solla sent the item back to the Builder with priority; end your turn with AGENT_STOP.",
+    };
+  },
+);
+
+export const handleVibeSubmitDeployResult = Effect.fn("VibeToolkit.submitDeployResult")(function* (
+  input: VibeSubmitDeployResultInput,
+) {
+  const { threadId, boards } = yield* invokingVibeChat;
+  yield* boards
+    .submitDeployResult({
+      threadId,
+      status: input.status,
+      summary: input.summary,
+      error: input.error ?? undefined,
+      failureCategory: input.failureCategory,
+    })
+    .pipe(Effect.mapError(toToolError(threadId)));
+  yield* boards.wake;
+  return {
+    status: "recorded" as const,
+    detail:
+      input.status === "succeeded"
+        ? "Deployment marked succeeded. End your turn with AGENT_STOP."
+        : "Deployment failure recorded. End your turn with AGENT_STOP.",
+  };
+});
+
+export const handleVibeVerification = Effect.fn("VibeToolkit.verification")(function* (
+  input: VibeVerificationInput,
+) {
+  const invocation = yield* McpInvocationContext.McpInvocationContext;
+  const threadId = invocation.threadId;
+  if (!isVibeReviewThreadId(threadId))
+    return yield* new VibeToolError({
+      threadId,
+      detail: "Only a Vibe reviewer can use the verification runner.",
+    });
+  const service = yield* Effect.serviceOption(VibeVerification);
+  if (Option.isNone(service))
+    return {
+      action: input.action,
+      result: { enabled: false, reason: "The runner is not available." },
+    };
+  const toToolError = (error: VibeVerificationError) =>
+    new VibeToolError({ threadId, detail: error.detail });
+  switch (input.action) {
+    case "list":
+      return {
+        action: "list",
+        result: yield* service.value.list(threadId).pipe(Effect.mapError(toToolError)),
+      };
+    case "get":
+      if (!input.receiptId)
+        return yield* new VibeToolError({ threadId, detail: "receiptId is required for get." });
+      return {
+        action: "get",
+        result: yield* service.value
+          .get(threadId, input.receiptId)
+          .pipe(Effect.mapError(toToolError)),
+      };
+    case "run":
+      if (input.argv && input.argv.length > 0) {
+        if (!input.criteria?.length)
+          return yield* new VibeToolError({
+            threadId,
+            detail:
+              "criteria is required for an argv run: list the criterion IDs (such as C1) it proves. Its receipt counts for those only.",
+          });
+        return {
+          action: "run",
+          result: yield* service.value
+            .runAdHoc(threadId, {
+              argv: input.argv,
+              criteria: input.criteria,
+              ...(input.includeRoots ? { includeRoots: input.includeRoots } : {}),
+              ...(input.cwd ? { cwd: input.cwd } : {}),
+              ...(input.timeoutSeconds !== undefined
+                ? { timeoutSeconds: input.timeoutSeconds }
+                : {}),
+              ...(input.waitSeconds !== undefined ? { waitSeconds: input.waitSeconds } : {}),
+            })
+            .pipe(Effect.mapError(toToolError)),
+        };
+      }
+      if (!input.commandId)
+        return yield* new VibeToolError({
+          threadId,
+          detail: "commandId or argv is required for run.",
+        });
+      return {
+        action: "run",
+        result: yield* service.value
+          .run(threadId, input.commandId)
+          .pipe(Effect.mapError(toToolError)),
+      };
+  }
+});
+
+export const handleVibeResourceLease = Effect.fn("VibeToolkit.resourceLease")(function* (
+  input: VibeResourceLeaseInput,
+) {
+  const { threadId, boards } = yield* invokingVibeChat;
+  if (!isVibeWorkerThreadId(threadId)) {
+    return yield* new VibeToolError({
+      threadId,
+      detail: "Only an active Vibe Builder worker can request or release host resource leases.",
+    });
+  }
+  const mapErr = toToolError(threadId);
+  switch (input.action) {
+    case "request": {
+      if (!input.resource || input.resource.trim().length === 0) {
+        return yield* new VibeToolError({
+          threadId,
+          detail: "resource is required for action='request'.",
+        });
+      }
+      const res = yield* boards
+        .requestResourceLease({ threadId, resource: input.resource })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: "request" as const,
+        status: res.status,
+        resource: res.resource,
+        leaseId: res.leaseId,
+        ...(res.position !== undefined ? { position: NonNegativeInt.make(res.position) } : {}),
+        detail: res.detail,
+      };
+    }
+    case "release": {
+      const res = yield* boards
+        .releaseResourceLease({
+          threadId,
+          ...(input.resource !== undefined ? { resource: input.resource } : {}),
+        })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: "release" as const,
+        status: res.released.length > 0 ? ("released" as const) : ("idle" as const),
+        ...(res.released[0] ? { resource: res.released[0] } : {}),
+        detail: res.detail,
+      };
+    }
+    case "status": {
+      const res = yield* boards
+        .resourceLeaseStatus({
+          threadId,
+          ...(input.resource !== undefined ? { resource: input.resource } : {}),
+        })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: "status" as const,
+        status: "ok" as const,
+        detail: res.detail,
+        resources: res.resources,
+      };
+    }
+  }
+});
+
+export const handleVibeMergeWait = Effect.fn("VibeToolkit.mergeWait")(function* (
+  input: VibeMergeWaitInput,
+) {
+  const { threadId, boards } = yield* invokingVibeChat;
+  if (!isVibeWorkerThreadId(threadId)) {
+    return yield* new VibeToolError({
+      threadId,
+      detail: "Only an active Vibe Builder worker can declare or clear merge waits.",
+    });
+  }
+  const mapErr = toToolError(threadId);
+  switch (input.action) {
+    case "wait": {
+      if (!input.itemId) {
+        return yield* new VibeToolError({
+          threadId,
+          detail: "itemId is required for action='wait'.",
+        });
+      }
+      const res = yield* boards
+        .requestMergeWait({
+          threadId,
+          targetItemId: input.itemId,
+          ...(input.reason !== undefined ? { reason: input.reason } : {}),
+        })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: "wait" as const,
+        status: res.status,
+        targetItemId: res.targetItemId,
+        targetItemTitle: res.targetItemTitle,
+        targetItemStatus: res.targetItemStatus,
+        reason: res.reason,
+        mergedCommit: res.mergedCommit,
+        mergedBranch: res.mergedBranch,
+        detail: res.detail,
+      };
+    }
+    case "clear": {
+      const res = yield* boards.clearWorkerMergeWait({ threadId }).pipe(Effect.mapError(mapErr));
+      return {
+        action: "clear" as const,
+        status: res.status,
+        ...(res.targetItemId ? { targetItemId: res.targetItemId } : {}),
+        ...(res.targetItemTitle ? { targetItemTitle: res.targetItemTitle } : {}),
+        detail: res.detail,
+      };
+    }
+    case "status": {
+      const res = yield* boards.mergeWaitStatus({ threadId }).pipe(Effect.mapError(mapErr));
+      return {
+        action: "status" as const,
+        status: res.status,
+        ...(res.targetItemId ? { targetItemId: res.targetItemId } : {}),
+        ...(res.targetItemTitle ? { targetItemTitle: res.targetItemTitle } : {}),
+        ...(res.targetItemStatus !== undefined ? { targetItemStatus: res.targetItemStatus } : {}),
+        ...(res.reason !== undefined ? { reason: res.reason } : {}),
+        ...(res.mergedCommit !== undefined ? { mergedCommit: res.mergedCommit } : {}),
+        ...(res.mergedBranch !== undefined ? { mergedBranch: res.mergedBranch } : {}),
+        detail: res.detail,
+      };
+    }
+  }
+});
+
+export const VibeToolkitHandlersLive = VibeToolkit.toLayer({
+  vibe_ci_receipts: Effect.fn("VibeToolkit.ciReceipts")(function* (input: CiLookup) {
+    const { threadId, boards } = yield* invokingVibeChat;
+    return {
+      detail: yield* boards
+        .ciReceipts(threadId, input.criterion)
+        .pipe(Effect.mapError(toToolError(threadId))),
+    };
+  }),
+  vibe_merge_wait: handleVibeMergeWait,
+  vibe_report_progress: handleVibeReportProgress,
+  vibe_resource_lease: handleVibeResourceLease,
+  vibe_submit_work: handleVibeSubmitWork,
+  vibe_submit_review: handleVibeSubmitReview,
+  vibe_submit_release_decision: handleVibeSubmitReleaseDecision,
+  vibe_submit_deploy_result: handleVibeSubmitDeployResult,
+  vibe_verification: handleVibeVerification,
+} satisfies Parameters<typeof VibeToolkit.toLayer>[0]);
+
+const requireItemId = (
+  threadId: VibeToolError["threadId"],
+  itemId: VibeItemId | null | undefined,
+  action: string,
+) =>
+  itemId != null
+    ? Effect.succeed(itemId)
+    : Effect.fail(new VibeToolError({ threadId, detail: `itemId is required for ${action}.` }));
+
+const resolveBoardProjectId = Effect.fn("VibeBoardToolkit.resolveProjectId")(function* (
+  threadId: VibeToolError["threadId"],
+  explicitProjectId: ProjectId | null | undefined,
+) {
+  if (explicitProjectId != null) return explicitProjectId;
+  const projection = yield* ProjectionSnapshotQuery;
+  const shell = yield* projection
+    .getThreadShellById(threadId)
+    .pipe(Effect.mapError(toToolError(threadId)));
+  if (Option.isSome(shell) && !isAgentsProjectId(shell.value.projectId)) {
+    return shell.value.projectId;
+  }
+  return yield* new VibeToolError({
+    threadId,
+    detail:
+      "This chat is not inside a project. Pass projectId explicitly (use action=list_boards or workspace_consult list_projects to find it).",
+  });
+});
+
+function resolveRoleModelOrError(input: {
+  readonly threadId: VibeToolError["threadId"];
+  readonly roleLabel: string;
+  readonly requested: VibeBoardRoleModelInput | null;
+  readonly current: ModelSelection | null;
+  readonly providers: ReadonlyArray<ServerProvider>;
+}): Effect.Effect<ModelSelection | null, VibeToolError> {
+  if (input.requested === null) return Effect.succeed(null);
+  const provider = input.providers.find(
+    (candidate) => candidate.instanceId === input.requested?.instanceId,
+  );
+  const currentFallback: ModelSelection =
+    input.current ??
+    ({
+      instanceId: input.requested.instanceId,
+      model: "",
+    } as ModelSelection);
+  const resolved = resolveModelSwitch({
+    provider,
+    instanceId: input.requested.instanceId,
+    model: input.requested.model,
+    effort: input.requested.effort ?? undefined,
+    current: currentFallback,
+  });
+  if ("refused" in resolved) {
+    return Effect.fail(
+      new VibeToolError({
+        threadId: input.threadId,
+        detail: `${input.roleLabel}: ${resolved.refused}`,
+      }),
+    );
+  }
+  return Effect.succeed(resolved);
+}
+
+export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
+  input: VibeBoardToolInput,
+) {
+  const invocation = yield* McpInvocationContext.McpInvocationContext;
+  const { threadId } = invocation;
+  if (!isOrchestratorThreadId(threadId) && !invocation.capabilities.has("collaboration")) {
+    return yield* new VibeToolError({
+      threadId,
+      detail: "This chat does not have access to manage Vibe boards.",
+    });
+  }
+  if (isVibeWorkerThreadId(threadId) && !VIBE_WORKER_ALLOWED_BOARD_ACTIONS.has(input.action)) {
+    return yield* new VibeToolError({
+      threadId,
+      detail:
+        "Vibe worker chats cannot manage the board workflow, accept items, attest owner criteria, decide on board holds, change board settings, or ship releases. Use vibe_report_progress and vibe_submit_work for your assigned item, or create_item only to file a separate follow-up bug.",
+    });
+  }
+  if (
+    (isVibeReviewThreadId(threadId) ||
+      isVibeAdvisorThreadId(threadId) ||
+      isVibeReleaseThreadId(threadId) ||
+      isVibeDeployThreadId(threadId)) &&
+    !VIBE_ROLE_READONLY_BOARD_ACTIONS.has(input.action)
+  ) {
+    return yield* new VibeToolError({
+      threadId,
+      detail:
+        "Vibe reviewer, advisor, release, and deploy chats have read-only access to vibe_board (list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history) and cannot mutate board settings, items, or releases.",
+    });
+  }
+
+  const boards = yield* VibeBoards;
+  const mapErr = toToolError(threadId);
+
+  switch (input.action) {
+    case "check_verification_config": {
+      const service = yield* Effect.serviceOption(VibeVerification);
+      if (Option.isNone(service))
+        return {
+          action: input.action,
+          detail: "The verification runner is not available on this server.",
+        };
+      const report = yield* service.value.check;
+      return {
+        action: input.action,
+        detail:
+          report.file === "absent"
+            ? "No vibe-verification.json: the runner is off."
+            : report.file === "invalid"
+              ? `vibe-verification.json is invalid: ${report.reason}.`
+              : report.file === "error"
+                ? (report.reason ?? "The check could not complete.")
+                : `Checked ${report.projects.length} runner ${report.projects.length === 1 ? "project" : "projects"}: ${report.problems} ${report.problems === 1 ? "problem" : "problems"}.`,
+        verificationConfig: report,
+      };
+    }
+    case "list_boards": {
+      const overview = yield* boards.overview.pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Found ${overview.boards.length} Vibe ${overview.boards.length === 1 ? "board" : "boards"}.`,
+        overview,
+      };
+    }
+    case "get_board": {
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const board = yield* boards.snapshot(projectId).pipe(Effect.mapError(mapErr));
+      const allowedTags = resolveVibeAllowedTags(board.board.allowedTags);
+      return {
+        action: input.action,
+        detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval}, fastMode=${board.board.fastMode ? "on" : "off"}, fastRelease=${board.board.fastRelease ? "on" : "off"}, fastDeploy=${board.board.fastDeploy ? "on" : "off"}, allowedTags=[${allowedTags.join(", ")}]).`,
+        board,
+      };
+    }
+    case "durable_jobs": {
+      if (
+        !isVibeWorkerThreadId(threadId) ||
+        !invocation.capabilities.has("vibe") ||
+        !input.durableJobs
+      )
+        return yield* new VibeToolError({
+          threadId,
+          detail: "Only the assigned builder can control its durable verification jobs.",
+        });
+      const durableJobs = yield* boards
+        .workerDurableJobs(threadId, input.durableJobs)
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: "Current durable verification jobs for this item.",
+        durableJobs,
+      };
+    }
+    case "get_item_detail": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const itemDetail = yield* boards.itemDetail(itemId).pipe(Effect.mapError(mapErr));
+      // The board's default is in get_board; this names the item's own choice.
+      const fastChoice =
+        itemDetail.item.fastMode == null
+          ? "inherit board default"
+          : itemDetail.item.fastMode
+            ? "fast"
+            : "standard";
+      return {
+        action: input.action,
+        detail: `Loaded full detail for "${itemDetail.item.title}" (${itemDetail.notes.length} notes, ${itemDetail.reviews.length} reviews, fastMode=${fastChoice}).`,
+        item: itemDetail.item,
+        itemDetail,
+      };
+    }
+    case "provider_usage": {
+      const providerRegistry = yield* ProviderRegistry;
+      const providers = yield* providerRegistry.getProviders;
+      const nowMs = yield* Clock.currentTimeMillis;
+      const filterInstanceId = input.instanceId?.trim() || undefined;
+      const filtered =
+        filterInstanceId !== undefined
+          ? providers.filter((provider) => provider.instanceId === filterInstanceId)
+          : providers;
+      if (filterInstanceId !== undefined && filtered.length === 0) {
+        return yield* new VibeToolError({
+          threadId,
+          detail: `No provider instance '${filterInstanceId}'. Call vibe_board action=provider_usage without instanceId to list all instances.`,
+        });
+      }
+      const summaries = filtered.map((provider) =>
+        summarizeProviderUsage(provider, {
+          nowMs,
+          listAllModels: filterInstanceId !== undefined,
+        }),
+      );
+      return {
+        action: input.action,
+        detail: `Loaded usage and models for ${summaries.length} provider ${summaries.length === 1 ? "instance" : "instances"}.`,
+        providers: summaries,
+      };
+    }
+    case "create_item": {
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const title = input.title?.trim();
+      if (!title) {
+        return yield* new VibeToolError({
+          threadId,
+          detail: "title is required for create_item.",
+        });
+      }
+      if (input.fastMode != null && isVibeWorkerThreadId(threadId)) {
+        // Fast mode lowers the verification bar, so only the owner's chats may choose it.
+        return yield* new VibeToolError({
+          threadId,
+          detail:
+            "Vibe worker chats cannot set fastMode. File the follow-up without it; the owner decides whether an item runs in fast mode.",
+        });
+      }
+      let builderModelSelection: ModelSelection | null | undefined;
+      let advisorModelSelection: ModelSelection | null | undefined;
+      let reviewerModelSelection: ModelSelection | null | undefined;
+      if (
+        input.builderModel !== undefined ||
+        input.advisorModel !== undefined ||
+        input.reviewerModel !== undefined
+      ) {
+        const [providers, currentBoard] = yield* Effect.all([
+          (yield* ProviderRegistry).getProviders,
+          boards.ensureBoard(projectId).pipe(Effect.mapError(mapErr)),
+        ]);
+        if (input.builderModel !== undefined) {
+          builderModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "builderModel",
+            requested: input.builderModel,
+            current: currentBoard.modelSelection,
+            providers,
+          });
+        }
+        if (input.advisorModel !== undefined) {
+          advisorModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "advisorModel",
+            requested: input.advisorModel,
+            current: currentBoard.advisorModelSelection ?? null,
+            providers,
+          });
+        }
+        if (input.reviewerModel !== undefined) {
+          reviewerModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "reviewerModel",
+            requested: input.reviewerModel,
+            current: currentBoard.reviewerModelSelection ?? null,
+            providers,
+          });
+        }
+      }
+      const item = yield* boards
+        .createItem(
+          {
+            projectId,
+            title,
+            description: input.description ?? "",
+            ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
+            ...(input.priority !== undefined ? { priority: input.priority } : {}),
+            ...(input.tags != null ? { tags: input.tags } : {}),
+            ...(input.attachmentIds != null ? { attachmentIds: input.attachmentIds } : {}),
+            ...(builderModelSelection !== undefined ? { builderModelSelection } : {}),
+            ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
+            ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
+            ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
+            ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
+          },
+          { enforceAllowedTags: true, intakeThreadId: threadId },
+        )
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail:
+          item.nextRunAt != null
+            ? `Scheduled "${item.title}" on the Vibe board (next run at ${item.nextRunAt}).`
+            : item.schedule != null && item.schedule.enabled === false
+              ? `Added "${item.title}" to the Vibe board with a paused schedule.`
+              : `Queued "${item.title}" on the Vibe board.`,
+        item,
+      };
+    }
+    case "update_item": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const title = input.title?.trim();
+      let builderModelSelection: ModelSelection | null | undefined;
+      let advisorModelSelection: ModelSelection | null | undefined;
+      let reviewerModelSelection: ModelSelection | null | undefined;
+      if (
+        input.builderModel !== undefined ||
+        input.advisorModel !== undefined ||
+        input.reviewerModel !== undefined
+      ) {
+        const [providers, detail] = yield* Effect.all([
+          (yield* ProviderRegistry).getProviders,
+          boards.itemDetail(itemId).pipe(Effect.mapError(mapErr)),
+        ]);
+        const currentBoard = yield* boards
+          .ensureBoard(detail.item.projectId)
+          .pipe(Effect.mapError(mapErr));
+        if (input.builderModel !== undefined) {
+          builderModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "builderModel",
+            requested: input.builderModel,
+            current: detail.item.builderModelSelection ?? currentBoard.modelSelection,
+            providers,
+          });
+        }
+        if (input.advisorModel !== undefined) {
+          advisorModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "advisorModel",
+            requested: input.advisorModel,
+            current:
+              detail.item.advisorModelSelection ?? currentBoard.advisorModelSelection ?? null,
+            providers,
+          });
+        }
+        if (input.reviewerModel !== undefined) {
+          reviewerModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "reviewerModel",
+            requested: input.reviewerModel,
+            current:
+              detail.item.reviewerModelSelection ?? currentBoard.reviewerModelSelection ?? null,
+            providers,
+          });
+        }
+      }
+      const item = yield* boards
+        .updateItem(
+          {
+            itemId,
+            ...(title ? { title } : {}),
+            ...(input.description != null ? { description: input.description } : {}),
+            ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
+            ...(input.priority !== undefined ? { priority: input.priority } : {}),
+            ...(input.tags != null ? { tags: input.tags } : {}),
+            ...(input.attachmentIds != null ? { addAttachmentIds: input.attachmentIds } : {}),
+            ...(builderModelSelection !== undefined ? { builderModelSelection } : {}),
+            ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
+            ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
+            ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
+            ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
+          },
+          { enforceAllowedTags: true, intakeThreadId: threadId },
+        )
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail:
+          input.schedule === null
+            ? `Updated "${item.title}" (schedule cleared).`
+            : input.schedule !== undefined && item.nextRunAt != null
+              ? `Updated "${item.title}" (next run at ${item.nextRunAt}).`
+              : input.schedule !== undefined && item.schedule?.enabled === false
+                ? `Updated "${item.title}" (schedule paused).`
+                : `Updated "${item.title}".`,
+        item,
+      };
+    }
+    case "move_item": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const item = yield* boards
+        .moveItem({
+          itemId,
+          beforeItemId: input.beforeItemId ?? null,
+          ...(input.pauseAutoDequeue === true ? { pauseAutoDequeue: true } : {}),
+        })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Moved "${item.title}" in the queue.`,
+        item,
+      };
+    }
+    case "delete_item": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const abandonDeploy = input.abandonDeploy === true;
+      yield* boards
+        .deleteItem(itemId, abandonDeploy ? { abandonDeploy } : undefined)
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: abandonDeploy
+          ? "Deleted the Vibe board item. Any failed deploy it held is recorded as abandoned in Release History; nothing was redeployed. Unless Keep worktree was on, its worktree and branch are removed, including commits that never merged."
+          : "Deleted the Vibe board item.",
+      };
+    }
+    case "cancel_merge": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const item = yield* boards.cancelMerge(itemId).pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Cancelled the merge of "${item.title}". It is in Needs you: Retry merge to try again, or delete it.`,
+        item,
+      };
+    }
+    case "clear_done": {
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const result = yield* boards
+        .clearDone({
+          projectId,
+          ...(input.olderThanDays != null ? { olderThanDays: input.olderThanDays } : {}),
+        })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Cleared ${result.deletedCount} finished Done ${result.deletedCount === 1 ? "item" : "items"} from the Vibe board.`,
+        deletedCount: result.deletedCount,
+      };
+    }
+    case "cleanup_storage": {
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const storageCleanup = yield* boards.cleanupStorage(projectId).pipe(Effect.mapError(mapErr));
+      // The notes carry what else the cleanup did (verification sandbox
+      // sweeps, stale lock pruning); without them "Removed 0 worktree(s)"
+      // reads as if nothing happened.
+      const notes = storageCleanup.notes.join(" ").slice(0, 800);
+      return {
+        action: input.action,
+        detail:
+          `Removed ${storageCleanup.removedWorktrees} worktree(s) and ${storageCleanup.removedBranches} branch(es); ${storageCleanup.keptWorktrees} worktree(s) kept.` +
+          (notes ? ` ${notes}` : ""),
+        storageCleanup,
+      };
+    }
+    case "retry_item": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const item = yield* boards
+        .retryItem(
+          itemId,
+          "front",
+          input.stashTargetChanges === true ? { stashTargetChanges: true } : undefined,
+        )
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail:
+          item.status === "done"
+            ? `"${item.title}" had already landed${item.mergedCommit ? ` at ${item.mergedCommit.slice(0, 10)}` : ""}; recorded it as merged without merging again.`
+            : item.status === "needs-you"
+              ? `"${item.title}" still needs you: ${item.attention?.message ?? "the retry could not start."}`
+              : input.stashTargetChanges === true
+                ? `Stashed target local changes and scheduled "${item.title}" to retry merging.`
+                : `Scheduled "${item.title}" to retry.`,
+        item,
+      };
+    }
+    case "requeue_item": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const item = yield* boards.retryItem(itemId, "end").pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Moved "${item.title}" to the end of the queue.`,
+        item,
+      };
+    }
+    case "start_item": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const item = yield* boards
+        .startItem(
+          itemId,
+          input.replaceItemId != null ? { replaceItemId: input.replaceItemId } : undefined,
+        )
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail:
+          input.replaceItemId != null
+            ? `Started "${item.title}" from the queue (swapped active slot).`
+            : `Started "${item.title}" from the queue.`,
+        item,
+      };
+    }
+    case "decide_hold": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      if (input.holdDecision == null || input.expectedFailedAt == null) {
+        return yield* new VibeToolError({
+          threadId,
+          detail:
+            "decide_hold needs holdDecision ('escalate', 'cancel', 'veto' or 'reinstate') and expectedFailedAt (deployRecovery.failedAt, or mergeResolution.since for a merge-priority item, from get_item_detail).",
+        });
+      }
+      const result = yield* boards
+        .decideHold(
+          {
+            itemId,
+            decision: input.holdDecision,
+            expectedFailedAt: input.expectedFailedAt,
+            ...(input.replaceItemId != null ? { replaceItemId: input.replaceItemId } : {}),
+          },
+          `Owner via chat ${threadId}`,
+        )
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: result.detail,
+        ...(result.item ? { item: result.item } : {}),
+      };
+    }
+    case "accept_item": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const item = yield* boards
+        .acceptItem({
+          itemId,
+          ...(input.reviewId != null ? { reviewId: input.reviewId } : {}),
+          ...(input.shipImmediately != null ? { shipImmediately: input.shipImmediately } : {}),
+        })
+        .pipe(Effect.mapError(mapErr));
+      const holdNote =
+        item.status === "merging"
+          ? yield* boards.activationGate(item.projectId).pipe(
+              Effect.flatMap((gate) => {
+                if (vibeCanActivate(gate, item.itemId)) return Effect.succeed(null);
+                const readTargetBranch =
+                  typeof boards.store?.getItem === "function"
+                    ? boards.store.getItem(item.itemId).pipe(
+                        Effect.map((opt) => Option.getOrNull(opt)?.releaseTargetBranch ?? null),
+                        Effect.catchCause(() => Effect.succeed(null)),
+                      )
+                    : Effect.succeed(null);
+                return Effect.map(readTargetBranch, (releaseTargetBranch) =>
+                  formatVibeQueuedBehindBlocker(
+                    gate.blockerId !== null && gate.blockerTitle !== null
+                      ? {
+                          itemId: gate.blockerId,
+                          title: gate.blockerTitle,
+                          isDeployRecovery: gate.blockerIsDeployRecovery,
+                          isCapacityHold: gate.blockerIsCapacityHold,
+                          isActive: gate.blockerActive === true,
+                        }
+                      : null,
+                    releaseTargetBranch ?? item.baseBranch ?? "base branch",
+                  ),
+                );
+              }),
+              Effect.catchCause(() => Effect.succeed(null)),
+            )
+          : null;
+      return {
+        action: input.action,
+        detail: holdNote
+          ? `Accepted "${item.title}" (${item.status}). ${holdNote}`
+          : `Accepted "${item.title}" (${item.status}).`,
+        item,
+      };
+    }
+    case "attest_criterion": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      if (!input.attestCriterion || !input.attestNote) {
+        return yield* new VibeToolError({
+          threadId,
+          detail:
+            "attest_criterion needs attestCriterion (for example C3) and the owner's attestNote.",
+        });
+      }
+      const result = yield* boards
+        .attestCriterion(
+          { itemId, criterion: input.attestCriterion, note: input.attestNote },
+          `Owner via chat ${threadId}`,
+          threadId,
+        )
+        .pipe(Effect.mapError(mapErr));
+      const waiting = result.ownerCriteria.filter((entry) => entry.attestation === null);
+      return {
+        action: input.action,
+        detail: waiting.length
+          ? `Attested ${input.attestCriterion} on "${result.item.title}". Still waiting on ${waiting.map((entry) => entry.criterion).join(", ")}.`
+          : `Attested ${input.attestCriterion}. Every owner criterion on "${result.item.title}" is attested; it continues from its passed review.`,
+        item: result.item,
+      };
+    }
+    case "update_board": {
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      let modelSelection: ModelSelection | null | undefined;
+      let advisorModelSelection: ModelSelection | null | undefined;
+      let reviewerModelSelection: ModelSelection | null | undefined;
+      let releaseModelSelection: ModelSelection | null | undefined;
+      let deployModelSelection: ModelSelection | null | undefined;
+
+      if (
+        input.builderModel !== undefined ||
+        input.advisorModel !== undefined ||
+        input.reviewerModel !== undefined ||
+        input.releaseModel !== undefined ||
+        input.deployModel !== undefined
+      ) {
+        const [providers, currentBoard] = yield* Effect.all([
+          (yield* ProviderRegistry).getProviders,
+          boards.ensureBoard(projectId).pipe(Effect.mapError(mapErr)),
+        ]);
+        if (input.builderModel !== undefined) {
+          modelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "builderModel",
+            requested: input.builderModel,
+            current: currentBoard.modelSelection,
+            providers,
+          });
+        }
+        if (input.advisorModel !== undefined) {
+          advisorModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "advisorModel",
+            requested: input.advisorModel,
+            current: currentBoard.advisorModelSelection ?? null,
+            providers,
+          });
+        }
+        if (input.reviewerModel !== undefined) {
+          reviewerModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "reviewerModel",
+            requested: input.reviewerModel,
+            current: currentBoard.reviewerModelSelection ?? null,
+            providers,
+          });
+        }
+        if (input.releaseModel !== undefined) {
+          releaseModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "releaseModel",
+            requested: input.releaseModel,
+            current: currentBoard.releaseModelSelection ?? null,
+            providers,
+          });
+        }
+        if (input.deployModel !== undefined) {
+          deployModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "deployModel",
+            requested: input.deployModel,
+            current: currentBoard.deployModelSelection ?? null,
+            providers,
+          });
+        }
+      }
+
+      const board = yield* boards
+        .updateBoard({
+          projectId,
+          ...(input.status != null ? { status: input.status } : {}),
+          ...(input.maxConcurrentAgents != null
+            ? { maxConcurrentAgents: input.maxConcurrentAgents }
+            : {}),
+          ...(input.targetGrade != null ? { targetGrade: input.targetGrade } : {}),
+          ...(input.maxReviewRounds != null ? { maxReviewRounds: input.maxReviewRounds } : {}),
+          ...(input.releaseApproval != null ? { releaseApproval: input.releaseApproval } : {}),
+          ...(input.targetBranch !== undefined ? { targetBranch: input.targetBranch } : {}),
+          ...(input.autoReleaseReview != null
+            ? { autoReleaseReview: input.autoReleaseReview }
+            : {}),
+          ...(input.deployQueuePolicy != null
+            ? { deployQueuePolicy: input.deployQueuePolicy }
+            : {}),
+          ...(input.autoDeploySettleMinutes != null
+            ? { autoDeploySettleMinutes: input.autoDeploySettleMinutes }
+            : {}),
+          ...(input.preInstallDrainMinutes != null
+            ? { preInstallDrainMinutes: input.preInstallDrainMinutes }
+            : {}),
+          ...(input.deployMode != null ? { deployMode: input.deployMode } : {}),
+          ...(input.gitRepoPath !== undefined ? { gitRepoPath: input.gitRepoPath } : {}),
+          ...(input.deployWorkspacePath !== undefined
+            ? { deployWorkspacePath: input.deployWorkspacePath }
+            : {}),
+          ...(input.expectedWorkspaceRoot !== undefined
+            ? { expectedWorkspaceRoot: input.expectedWorkspaceRoot }
+            : {}),
+          ...(input.expectedGitRepoPath !== undefined
+            ? { expectedGitRepoPath: input.expectedGitRepoPath }
+            : {}),
+          ...(input.expectedRepositoryRoot !== undefined
+            ? { expectedRepositoryRoot: input.expectedRepositoryRoot }
+            : {}),
+          ...(input.deployWorkflowFiles != null
+            ? { deployWorkflowFiles: input.deployWorkflowFiles }
+            : {}),
+          ...(input.deployPrompt !== undefined ? { deployPrompt: input.deployPrompt } : {}),
+          ...(input.autoDequeue != null ? { autoDequeue: input.autoDequeue } : {}),
+          ...(input.reuseChats != null ? { reuseChats: input.reuseChats } : {}),
+          ...(input.fastMode != null ? { fastMode: input.fastMode } : {}),
+          ...(input.fastRelease != null ? { fastRelease: input.fastRelease } : {}),
+          ...(input.fastDeploy != null ? { fastDeploy: input.fastDeploy } : {}),
+          ...(input.allowedTags !== undefined ? { allowedTags: input.allowedTags } : {}),
+          ...(input.hostResources !== undefined
+            ? { hostResources: input.hostResources ?? [] }
+            : {}),
+          ...(modelSelection !== undefined ? { modelSelection } : {}),
+          ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
+          ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
+          ...(releaseModelSelection !== undefined ? { releaseModelSelection } : {}),
+          ...(deployModelSelection !== undefined ? { deployModelSelection } : {}),
+        })
+        .pipe(Effect.mapError(mapErr));
+      const allowedTags = resolveVibeAllowedTags(board.board.allowedTags);
+      return {
+        action: input.action,
+        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, fastMode=${board.board.fastMode ? "on" : "off"}, fastRelease=${board.board.fastRelease ? "on" : "off"}, fastDeploy=${board.board.fastDeploy ? "on" : "off"}, releaseApproval=${board.board.releaseApproval}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}, deployQueuePolicy=${board.board.deployQueuePolicy}, autoDeploySettleMinutes=${board.board.autoDeploySettleMinutes}, preInstallDrainMinutes=${board.board.preInstallDrainMinutes}, allowedTags=[${allowedTags.join(", ")}]).`,
+        board,
+      };
+    }
+    case "preview_release": {
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const releasePreview = yield* boards.releasePreview(projectId).pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Release preview: ${releasePreview.stagedItems.length} staged ${releasePreview.stagedItems.length === 1 ? "item" : "items"}, ${releasePreview.shippingItems.length} shipping (targetBranch=${releasePreview.targetBranch ?? "default"}, releaseApproval=${releasePreview.releaseApproval}).`,
+        releasePreview,
+      };
+    }
+    case "ship_release": {
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const repositoryRoot =
+        input.expectedRepositoryRoot !== undefined
+          ? input.expectedRepositoryRoot
+          : Option.match(yield* boards.projectContext(projectId), {
+              onNone: () => null,
+              onSome: ({ detection }) =>
+                detection.kind === "worktree" ? detection.repositoryRoot : null,
+            });
+      const releaseShip = yield* boards
+        .shipRelease({
+          projectId,
+          repositoryRoot,
+          ...(input.itemIds != null && input.itemIds.length > 0 ? { itemIds: input.itemIds } : {}),
+          ...(input.targetBranch != null ? { targetBranch: input.targetBranch } : {}),
+          ...(input.releaseVersion != null ? { releaseVersion: input.releaseVersion } : {}),
+        })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Started shipping ${releaseShip.shippedCount} staged ${releaseShip.shippedCount === 1 ? "item" : "items"} (release ${releaseShip.releaseId}).`,
+        releaseShip,
+      };
+    }
+    case "reject_release": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const item = yield* boards
+        .rejectReleaseItem({
+          itemId,
+          feedback: input.feedback ?? "",
+        })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Sent "${item.title}" back from Release for revision.`,
+        item,
+      };
+    }
+    case "deploy_release": {
+      const target = yield* Effect.gen(function* () {
+        if (input.releaseId != null) {
+          return {
+            releaseId: input.releaseId,
+            ...(input.cancelPending ? { cancelPending: true as const } : {}),
+          };
+        }
+        if (input.cancelPending)
+          return yield* new VibeToolError({
+            threadId,
+            detail: "Canceling a pending deploy requires releaseId.",
+          });
+        const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+        const expected =
+          input.expectedWorkspaceRoot ??
+          Option.getOrUndefined(yield* boards.projectContext(projectId))?.deployWorkspaceRoot;
+        return { projectId, ...(expected ? { workspaceRoot: expected } : {}) };
+      });
+      const release = yield* boards.deployRelease(target).pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: input.cancelPending
+          ? "Canceled pending automatic deploy."
+          : `Queued Deploy Agent for release ${release.releaseVersion ?? release.releaseId}.`,
+        release,
+      };
+    }
+    case "release_history": {
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const releaseHistory = yield* boards
+        .releaseHistory({
+          projectId,
+          ...(input.before === undefined ? {} : { before: input.before }),
+          ...(input.failuresOnly === undefined ? {} : { failuresOnly: input.failuresOnly }),
+        })
+        .pipe(Effect.mapError(mapErr));
+      return { action: input.action, detail: "Loaded release history.", releaseHistory };
+    }
+    case "acknowledge_deploy_failure": {
+      if (input.releaseId == null || input.deployCompletedAt === undefined) {
+        return yield* new VibeToolError({
+          threadId,
+          detail: "releaseId and deployCompletedAt are required for acknowledge_deploy_failure.",
+        });
+      }
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const release = yield* boards
+        .acknowledgeDeployFailure({
+          projectId,
+          releaseId: input.releaseId,
+          deployCompletedAt: input.deployCompletedAt,
+          deployThreadId: input.deployThreadId ?? null,
+        })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Acknowledged the deploy failure for release ${release.releaseVersion ?? release.releaseId}.`,
+        release,
+      };
+    }
+    case "rename_tag": {
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const fromTag = input.fromTag?.trim();
+      const toTag = input.toTag?.trim();
+      if (!fromTag || !toTag) {
+        return yield* new VibeToolError({
+          threadId,
+          detail: "fromTag and toTag are required for rename_tag.",
+        });
+      }
+      const board = yield* boards
+        .renameTag(
+          {
+            projectId,
+            fromTag: fromTag as NonNullable<VibeBoardToolInput["fromTag"]>,
+            toTag: toTag as NonNullable<VibeBoardToolInput["toTag"]>,
+            ...(input.color !== undefined ? { color: input.color } : {}),
+          },
+          { enforceAllowedTags: true },
+        )
+        .pipe(Effect.mapError(mapErr));
+      const canonicalToTag = (() => {
+        const checked = validateVibeAgentTags([toTag], board.board.allowedTags);
+        return checked.ok && checked.tags[0] ? checked.tags[0] : toTag;
+      })();
+      return {
+        action: input.action,
+        detail: `Updated tag "${fromTag}" -> "${canonicalToTag}".`,
+        board,
+      };
+    }
+    case "revoke_resource_lease": {
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      if (input.leaseId == null) {
+        return yield* new VibeToolError({
+          threadId,
+          detail: "leaseId is required for revoke_resource_lease.",
+        });
+      }
+      const board = yield* boards
+        .revokeResourceLease({ projectId, leaseId: input.leaseId })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Revoked host resource lease ${input.leaseId}.`,
+        board,
+      };
+    }
+    case "clear_merge_wait": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const item = yield* boards.clearMergeWait(itemId).pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Cleared merge wait on "${item.title}". It will resume on the next free slot.`,
+        item,
+      };
+    }
+  }
+});
+
+export const VibeBoardToolkitHandlersLive = VibeBoardToolkit.toLayer({
+  vibe_board: handleVibeBoard,
+} satisfies Parameters<typeof VibeBoardToolkit.toLayer>[0]);

@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - The account log is appended from synchronous Electron cookie callbacks.
 // @effect-diagnostics globalDate:off globalTimers:off - Those same callbacks stamp events and debounce with no Effect context.
-import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import type { Cookie, CookiesSetDetails, Session } from "electron";
 
@@ -69,6 +69,58 @@ export const ACCOUNT_PROVIDERS: Readonly<Record<PreviewAccountProvider, Provider
 };
 
 const PROVIDER_IDS = Object.keys(ACCOUNT_PROVIDERS) as ReadonlyArray<PreviewAccountProvider>;
+
+const GOOGLE_ROOT_SESSION_COOKIE_NAMES: ReadonlySet<string> = new Set([
+  "SID",
+  "__Secure-1PSID",
+  "__Secure-3PSID",
+  "HSID",
+  "SSID",
+  "SAPISID",
+  "__Secure-1PAPISID",
+  "__Secure-3PAPISID",
+]);
+const GOOGLE_ACCOUNTS_SESSION_COOKIE_NAMES: ReadonlySet<string> = new Set([
+  "LSID",
+  "__Host-1PLSID",
+  "__Host-3PLSID",
+]);
+
+/**
+ * Whether a cookie list holds a non-empty, unexpired Google authentication
+ * session cookie on `.google.com` or `accounts.google.com`. Returns a boolean
+ * only so cookie names and values never leave the desktop process.
+ */
+export function hasGoogleSessionCookies(
+  cookies: ReadonlyArray<Pick<Cookie, "name" | "value" | "domain" | "expirationDate">>,
+  nowMs: number = Date.now(),
+): boolean {
+  for (const cookie of cookies) {
+    if (typeof cookie.value !== "string" || cookie.value.trim().length === 0) continue;
+    if (cookie.expirationDate !== undefined && cookie.expirationDate * 1_000 <= nowMs) continue;
+    const domain = (cookie.domain ?? "").trim().toLowerCase().replace(/^\./, "");
+    if (domain === "google.com" && GOOGLE_ROOT_SESSION_COOKIE_NAMES.has(cookie.name)) {
+      return true;
+    }
+    if (domain === "accounts.google.com" && GOOGLE_ACCOUNTS_SESSION_COOKIE_NAMES.has(cookie.name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether an Electron browser session currently holds an authenticated
+ * Google session cookie without exposing any cookie values or account details.
+ */
+export async function sessionHasGoogleAuthCookie(
+  session: Pick<Session, "cookies"> | null | undefined,
+  nowMs: number = Date.now(),
+): Promise<boolean> {
+  if (!session?.cookies || typeof session.cookies.get !== "function") return false;
+  const cookies = await session.cookies.get({ url: "https://accounts.google.com/" });
+  return hasGoogleSessionCookies(cookies, nowMs);
+}
 
 export function providerForCookieDomain(domain: string): PreviewAccountProvider | null {
   const group = cookieSiteGroup(domain);
@@ -185,7 +237,15 @@ export interface BrowserAccountTracker {
   readonly refreshAll: () => Promise<void>;
   readonly sessions: () => ReadonlyArray<PreviewAccountSession>;
   readonly recentEvents: () => ReadonlyArray<PreviewAccountEvent>;
+  readonly flushLog?: () => Promise<void>;
   readonly hasLiveAccount: (directory: string, provider: PreviewAccountProvider) => boolean;
+  /**
+   * Tracker-verified Google session state for a profile directory.
+   * `"live"` means Google confirmed a signed-in account; `"signed-out"` means
+   * Google confirmed only signed-out remembered accounts and no cookie refresh
+   * is pending; `"unknown"` means callers should inspect the session cookie jar.
+   */
+  readonly googleSessionState?: (directory: string) => "live" | "signed-out" | "unknown";
   readonly findLiveElsewhere: (
     directory: string,
     provider: PreviewAccountProvider,
@@ -205,7 +265,14 @@ export function makeBrowserAccountTracker(
   const sessions = new Map<string, Session>();
   /** Directory -> provider -> accounts. */
   const accounts = new Map<string, Map<PreviewAccountProvider, ReadonlyArray<KnownAccount>>>();
-  const events: Array<PreviewAccountEvent> = readRecentEvents(options.logPath);
+  const events: Array<PreviewAccountEvent> = [];
+  const logLoadPromise: Promise<void> = readRecentEventsAsync(options.logPath).then((loaded) => {
+    if (loaded.length === 0) return;
+    // Historical entries stay behind any newer events recorded during startup.
+    events.push(...loaded);
+    events.length = Math.min(events.length, MAX_MEMORY_EVENTS);
+  });
+  let logWriteChain: Promise<void> = logLoadPromise;
   /**
    * Reference-counted, expiring markers for writes this tracker initiated, so
    * overlapping writes to the same target never collapse into a single Set
@@ -253,7 +320,9 @@ export function makeBrowserAccountTracker(
     };
     events.unshift(complete);
     events.length = Math.min(events.length, MAX_MEMORY_EVENTS);
-    appendEvent(options.logPath, complete, options.onFailure);
+    logWriteChain = logWriteChain.then(() =>
+      appendEventAsync(options.logPath, complete, options.onFailure),
+    );
     options.onEvent(complete);
   };
 
@@ -655,8 +724,18 @@ export function makeBrowserAccountTracker(
         );
       }),
     recentEvents: () => [...events],
+    flushLog: async () => {
+      await logLoadPromise;
+      await logWriteChain;
+    },
     hasLiveAccount: (directory, provider) =>
       accountsIn(directory, provider).some((account) => account.live),
+    googleSessionState: (directory) => {
+      const known = accountsIn(directory, "google");
+      if (known.some((account) => account.live)) return "live";
+      if (refreshTimers.has(directory)) return "unknown";
+      return known.length > 0 ? "signed-out" : "unknown";
+    },
     findLiveElsewhere: (directory, provider) => {
       // Linking carries a profile's whole sign-in for this provider, and Google
       // keeps several accounts in one. So the profile adding the most accounts
@@ -751,9 +830,10 @@ export function makeBrowserAccountTracker(
   };
 }
 
-function readRecentEvents(logPath: string): Array<PreviewAccountEvent> {
+async function readRecentEventsAsync(logPath: string): Promise<Array<PreviewAccountEvent>> {
   try {
-    return NodeFS.readFileSync(logPath, "utf8")
+    const raw = await NodeFSP.readFile(logPath, "utf8");
+    return raw
       .split("\n")
       .filter((line) => line.length > 0)
       .slice(-MAX_MEMORY_EVENTS)
@@ -764,19 +844,21 @@ function readRecentEvents(logPath: string): Array<PreviewAccountEvent> {
   }
 }
 
-function appendEvent(
+async function appendEventAsync(
   logPath: string,
   event: PreviewAccountEvent,
   onFailure: (operation: string, cause: unknown) => void,
-): void {
+): Promise<void> {
   try {
-    NodeFS.mkdirSync(NodePath.dirname(logPath), { recursive: true });
-    const size = NodeFS.statSync(logPath, { throwIfNoEntry: false })?.size ?? 0;
+    await NodeFSP.mkdir(NodePath.dirname(logPath), { recursive: true });
+    const size = await NodeFSP.stat(logPath)
+      .then((stat) => stat.size)
+      .catch(() => 0);
     if (size > MAX_LOG_BYTES) {
-      const kept = NodeFS.readFileSync(logPath, "utf8").split("\n").slice(-MAX_MEMORY_EVENTS);
-      NodeFS.writeFileSync(logPath, kept.join("\n"), { mode: 0o600 });
+      const kept = (await NodeFSP.readFile(logPath, "utf8")).split("\n").slice(-MAX_MEMORY_EVENTS);
+      await NodeFSP.writeFile(logPath, kept.join("\n"), { mode: 0o600 });
     }
-    NodeFS.appendFileSync(logPath, `${JSON.stringify(event)}\n`, { mode: 0o600 });
+    await NodeFSP.appendFile(logPath, `${JSON.stringify(event)}\n`, { mode: 0o600 });
   } catch (cause) {
     onFailure("write account log", cause);
   }

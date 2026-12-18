@@ -3,46 +3,140 @@ import type { Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 
+export const DARK_CODE_HIGHLIGHT_COLORS = {
+  keyword: "#c792ea",
+  function: "#82aaff",
+  type: "#ffcb6b",
+  string: "#c3e88d",
+  number: "#f78c6c",
+  property: "#89ddff",
+  variable: "#e4e4e7",
+  comment: "#9c9ca6",
+  operator: "#89ddff",
+  heading: "#82aaff",
+  link: "#89ddff",
+  invalid: "#ff6b85",
+} as const;
+
+export const LIGHT_CODE_HIGHLIGHT_COLORS = {
+  keyword: "#6d28d9",
+  function: "#1d4ed8",
+  type: "#9a4506",
+  string: "#116932",
+  number: "#a6360a",
+  property: "#075985",
+  variable: "#18181b",
+  comment: "#55555f",
+  operator: "#0b637a",
+  heading: "#1d4ed8",
+  link: "#075985",
+  invalid: "#b91c1c",
+} as const;
+
 const DARK_HIGHLIGHT_STYLE = HighlightStyle.define([
-  { tag: [t.keyword, t.modifier, t.operatorKeyword, t.controlKeyword], color: "#c792ea" },
-  { tag: [t.function(t.variableName), t.function(t.propertyName)], color: "#82aaff" },
-  { tag: [t.typeName, t.className, t.namespace, t.tagName], color: "#ffcb6b" },
-  { tag: [t.string, t.special(t.string), t.regexp], color: "#c3e88d" },
-  { tag: [t.number, t.bool, t.null, t.atom], color: "#f78c6c" },
-  { tag: [t.propertyName, t.attributeName], color: "#89ddff" },
-  { tag: [t.variableName, t.definition(t.variableName)], color: "#e4e4e7" },
+  {
+    tag: [t.keyword, t.modifier, t.operatorKeyword, t.controlKeyword],
+    color: DARK_CODE_HIGHLIGHT_COLORS.keyword,
+  },
+  {
+    tag: [t.function(t.variableName), t.function(t.propertyName)],
+    color: DARK_CODE_HIGHLIGHT_COLORS.function,
+  },
+  {
+    tag: [t.typeName, t.className, t.namespace, t.tagName],
+    color: DARK_CODE_HIGHLIGHT_COLORS.type,
+  },
+  {
+    tag: [t.string, t.special(t.string), t.regexp],
+    color: DARK_CODE_HIGHLIGHT_COLORS.string,
+  },
+  {
+    tag: [t.number, t.bool, t.null, t.atom],
+    color: DARK_CODE_HIGHLIGHT_COLORS.number,
+  },
+  {
+    tag: [t.propertyName, t.attributeName],
+    color: DARK_CODE_HIGHLIGHT_COLORS.property,
+  },
+  {
+    tag: [t.variableName, t.definition(t.variableName)],
+    color: DARK_CODE_HIGHLIGHT_COLORS.variable,
+  },
   {
     tag: [t.comment, t.lineComment, t.blockComment, t.docComment],
-    color: "#71717a",
+    color: DARK_CODE_HIGHLIGHT_COLORS.comment,
     fontStyle: "italic",
   },
-  { tag: [t.operator, t.punctuation, t.separator], color: "#89ddff" },
-  { tag: [t.heading], color: "#82aaff", fontWeight: "600" },
-  { tag: [t.link, t.url], color: "#89ddff", textDecoration: "underline" },
+  {
+    tag: [t.operator, t.punctuation, t.separator],
+    color: DARK_CODE_HIGHLIGHT_COLORS.operator,
+  },
+  { tag: [t.heading], color: DARK_CODE_HIGHLIGHT_COLORS.heading, fontWeight: "600" },
+  {
+    tag: [t.link, t.url],
+    color: DARK_CODE_HIGHLIGHT_COLORS.link,
+    textDecoration: "underline",
+  },
   { tag: [t.strong], fontWeight: "600" },
   { tag: [t.emphasis], fontStyle: "italic" },
-  { tag: [t.invalid], color: "#ff5370", textDecoration: "underline wavy" },
+  {
+    tag: [t.invalid],
+    color: DARK_CODE_HIGHLIGHT_COLORS.invalid,
+    textDecoration: "underline wavy",
+  },
 ]);
 
 const LIGHT_HIGHLIGHT_STYLE = HighlightStyle.define([
-  { tag: [t.keyword, t.modifier, t.operatorKeyword, t.controlKeyword], color: "#7c3aed" },
-  { tag: [t.function(t.variableName), t.function(t.propertyName)], color: "#2563eb" },
-  { tag: [t.typeName, t.className, t.namespace, t.tagName], color: "#b45309" },
-  { tag: [t.string, t.special(t.string), t.regexp], color: "#15803d" },
-  { tag: [t.number, t.bool, t.null, t.atom], color: "#c2410c" },
-  { tag: [t.propertyName, t.attributeName], color: "#0369a1" },
-  { tag: [t.variableName, t.definition(t.variableName)], color: "#18181b" },
+  {
+    tag: [t.keyword, t.modifier, t.operatorKeyword, t.controlKeyword],
+    color: LIGHT_CODE_HIGHLIGHT_COLORS.keyword,
+  },
+  {
+    tag: [t.function(t.variableName), t.function(t.propertyName)],
+    color: LIGHT_CODE_HIGHLIGHT_COLORS.function,
+  },
+  {
+    tag: [t.typeName, t.className, t.namespace, t.tagName],
+    color: LIGHT_CODE_HIGHLIGHT_COLORS.type,
+  },
+  {
+    tag: [t.string, t.special(t.string), t.regexp],
+    color: LIGHT_CODE_HIGHLIGHT_COLORS.string,
+  },
+  {
+    tag: [t.number, t.bool, t.null, t.atom],
+    color: LIGHT_CODE_HIGHLIGHT_COLORS.number,
+  },
+  {
+    tag: [t.propertyName, t.attributeName],
+    color: LIGHT_CODE_HIGHLIGHT_COLORS.property,
+  },
+  {
+    tag: [t.variableName, t.definition(t.variableName)],
+    color: LIGHT_CODE_HIGHLIGHT_COLORS.variable,
+  },
   {
     tag: [t.comment, t.lineComment, t.blockComment, t.docComment],
-    color: "#71717a",
+    color: LIGHT_CODE_HIGHLIGHT_COLORS.comment,
     fontStyle: "italic",
   },
-  { tag: [t.operator, t.punctuation, t.separator], color: "#0e7490" },
-  { tag: [t.heading], color: "#1d4ed8", fontWeight: "600" },
-  { tag: [t.link, t.url], color: "#0284c7", textDecoration: "underline" },
+  {
+    tag: [t.operator, t.punctuation, t.separator],
+    color: LIGHT_CODE_HIGHLIGHT_COLORS.operator,
+  },
+  { tag: [t.heading], color: LIGHT_CODE_HIGHLIGHT_COLORS.heading, fontWeight: "600" },
+  {
+    tag: [t.link, t.url],
+    color: LIGHT_CODE_HIGHLIGHT_COLORS.link,
+    textDecoration: "underline",
+  },
   { tag: [t.strong], fontWeight: "600" },
   { tag: [t.emphasis], fontStyle: "italic" },
-  { tag: [t.invalid], color: "#dc2626", textDecoration: "underline wavy" },
+  {
+    tag: [t.invalid],
+    color: LIGHT_CODE_HIGHLIGHT_COLORS.invalid,
+    textDecoration: "underline wavy",
+  },
 ]);
 
 function createBaseEditorTheme(isDark: boolean, compactMobile: boolean): Extension {
@@ -71,7 +165,7 @@ function createBaseEditorTheme(isDark: boolean, compactMobile: boolean): Extensi
       },
       "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
         {
-          backgroundColor: isDark ? "rgba(217, 165, 67, 0.24)" : "rgba(217, 165, 67, 0.28)",
+          backgroundColor: isDark ? "rgba(217, 165, 67, 0.24)" : "rgba(217, 165, 67, 0.18)",
         },
       ".cm-selectionMatch": {
         backgroundColor: isDark ? "rgba(255, 255, 255, 0.09)" : "rgba(0, 0, 0, 0.08)",
@@ -94,15 +188,10 @@ function createBaseEditorTheme(isDark: boolean, compactMobile: boolean): Extensi
         padding: compactMobile ? "0 5px 0 3px" : "0 8px 0 4px",
         minWidth: compactMobile ? "26px" : "34px",
         fontSize: compactMobile ? "10.5px" : "11px",
-        opacity: "0.75",
       },
       ".cm-foldGutter .cm-gutterElement": {
         padding: "0 3px",
         cursor: "pointer",
-        opacity: "0.65",
-      },
-      ".cm-foldGutter .cm-gutterElement:hover": {
-        opacity: "1",
       },
       ".cm-breakpoint-gutter": {
         width: "16px",
@@ -138,7 +227,7 @@ function createBaseEditorTheme(isDark: boolean, compactMobile: boolean): Extensi
         display: "inline-block",
       },
       ".cm-debug-active-line": {
-        backgroundColor: isDark ? "rgba(245, 158, 11, 0.22)" : "rgba(245, 158, 11, 0.25)",
+        backgroundColor: isDark ? "rgba(245, 158, 11, 0.22)" : "rgba(245, 158, 11, 0.16)",
       },
       ".cm-git-diff-gutter": {
         width: "4px",
@@ -158,14 +247,13 @@ function createBaseEditorTheme(isDark: boolean, compactMobile: boolean): Extensi
       ".cm-inline-blame-widget": {
         marginLeft: compactMobile ? "14px" : "28px",
         color: "var(--muted-foreground)",
-        opacity: "0.62",
         fontSize: "11px",
         fontFamily: "var(--font-sans)",
         userSelect: "none",
         cursor: "pointer",
       },
       ".cm-inline-blame-widget:hover": {
-        opacity: "0.95",
+        color: "var(--foreground)",
         textDecoration: "underline",
       },
       ".cm-blame-gutter": {
@@ -173,13 +261,13 @@ function createBaseEditorTheme(isDark: boolean, compactMobile: boolean): Extensi
         borderRight: "1px solid var(--border)",
         fontSize: "10.5px",
         fontFamily: "var(--font-sans)",
+        color: "var(--muted-foreground)",
       },
       ".cm-blame-gutter .cm-gutterElement": {
         padding: "0 8px",
         overflow: "hidden",
         textOverflow: "ellipsis",
         whiteSpace: "nowrap",
-        opacity: "0.75",
       },
       ".cm-tooltip": {
         backgroundColor: "var(--popover)",

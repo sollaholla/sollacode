@@ -82,10 +82,6 @@ export type AgentCallNativeMessage = {
   readonly detail?: string;
 };
 
-/** Web route a notification or the phone app opens to answer or join a call. */
-export const agentCallRoutePath = (environmentId: string, callId: string) =>
-  `/call/${encodeURIComponent(environmentId)}/${encodeURIComponent(callId)}`;
-
 export const AgentCallId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
   Schema.brand("AgentCallId"),
 );

@@ -1,4 +1,17 @@
-import { EnvironmentId, IsoDateTime, MessageId, ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  ApprovalRequestId,
+  EnvironmentId,
+  IsoDateTime,
+  MessageId,
+  ProjectId,
+  ProviderApprovalDecision,
+  ProviderInteractionMode,
+  ProviderUserInputAnswers,
+  RuntimeMode,
+  ThreadId,
+  UsageLimitErrorCode,
+  UsageLimitPauseInfo,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 /**
@@ -25,9 +38,12 @@ export const WorkspaceConsultInput = Schema.Struct({
     "ask",
     "read_thread",
     "search_threads",
+    "set_runtime_mode",
+    "respond_approval",
+    "respond_user_input",
   ]).annotate({
     description:
-      "What to do. `list_projects` and `list_threads` discover what exists; `ask` puts a question to a project or an existing thread and waits for the reply; `read_thread` reads a conversation's messages (use it to collect an answer that was still being written); `search_threads` finds text across every conversation.",
+      "What to do. `list_projects` and `list_threads` discover what exists; `ask` puts a question to a project or an existing thread and waits for the reply; `read_thread` reads a conversation's messages and open approvals/questions; `search_threads` finds text across every conversation; `set_runtime_mode`, `respond_approval`, and `respond_user_input` (Full Access owner chats only) change a thread's access mode, approve/decline pending approval prompts, or answer open question cards on this computer or a connected computer.",
   }),
   projectId: Schema.optional(ProjectId).annotate({
     description:
@@ -78,6 +94,30 @@ export const WorkspaceConsultInput = Schema.Struct({
   cursor: Schema.optional(Schema.String.check(Schema.isMaxLength(4_096))).annotate({
     description: "`nextCursor` from the previous page of `read_thread` or `search_threads`.",
   }),
+  runtimeMode: Schema.optional(RuntimeMode).annotate({
+    description:
+      "For `set_runtime_mode`: target access mode (`full-access`, `auto`, `auto-accept-edits`, or `approval-required`). Switching to `full-access` also auto-approves any open approval requests on that thread.",
+  }),
+  requestId: Schema.optional(ApprovalRequestId).annotate({
+    description:
+      "For `respond_approval` or `respond_user_input`: specific open requestId to resolve (omit to resolve all pending approvals or the sole open question card on `threadId`).",
+  }),
+  decision: Schema.optional(ProviderApprovalDecision).annotate({
+    description:
+      "For `respond_approval`: `accept`, `acceptForSession` (default), `decline`, or `cancel`.",
+  }),
+  answers: Schema.optional(ProviderUserInputAnswers).annotate({
+    description:
+      "For `respond_user_input`: explicit questionId -> answer map (string or string[]) matching the card's question ids.",
+  }),
+  answerText: Schema.optional(Schema.String.check(Schema.isMaxLength(8_000))).annotate({
+    description:
+      "For `respond_user_input`: answer text (or exact option label) for a single-question card.",
+  }),
+  optionIndex: Schema.optional(LenientNumber).annotate({
+    description:
+      "For `respond_user_input`: 1-based option index (1, 2, 3, …) to select on a single-question multiple-choice card.",
+  }),
 });
 export type WorkspaceConsultInput = typeof WorkspaceConsultInput.Type;
 
@@ -110,6 +150,16 @@ export const ConsultThreadSummary = Schema.Struct({
   isWorking: Schema.Boolean,
   /** True for a custom agent's own chat: ask it to reach that agent. */
   isAgent: Schema.Boolean,
+  /** Thread's current access mode (`full-access`, `auto`, `auto-accept-edits`, `approval-required`). */
+  runtimeMode: Schema.optional(RuntimeMode),
+  /** Present and true when the thread has open approval prompts. */
+  hasPendingApprovals: Schema.optional(Schema.Boolean),
+  /** Present and true when the thread has an open question card waiting for input. */
+  hasPendingUserInput: Schema.optional(Schema.Boolean),
+  /** Present and true when the chat is currently paused on a usage limit. */
+  pausedOnUsageLimit: Schema.optional(Schema.Boolean),
+  /** Present when the chat is paused on a usage limit or its provider/model is out of usage. */
+  usageLimit: Schema.optional(UsageLimitPauseInfo),
   lastActivityAt: Schema.optional(IsoDateTime),
   ...ConsultRemoteLocation,
 });
@@ -144,6 +194,28 @@ export const ConsultSearchMatch = Schema.Struct({
   ...ConsultRemoteLocation,
 });
 
+export const ConsultPendingApproval = Schema.Struct({
+  requestId: ApprovalRequestId,
+  requestKind: Schema.optional(Schema.String),
+  detail: Schema.optional(Schema.String),
+  createdAt: IsoDateTime,
+});
+export type ConsultPendingApproval = typeof ConsultPendingApproval.Type;
+
+export const ConsultPendingUserInputQuestion = Schema.Struct({
+  id: Schema.String,
+  question: Schema.String,
+  options: Schema.optional(Schema.Array(Schema.String)),
+});
+export type ConsultPendingUserInputQuestion = typeof ConsultPendingUserInputQuestion.Type;
+
+export const ConsultPendingUserInput = Schema.Struct({
+  requestId: ApprovalRequestId,
+  questions: Schema.Array(ConsultPendingUserInputQuestion),
+  createdAt: IsoDateTime,
+});
+export type ConsultPendingUserInput = typeof ConsultPendingUserInput.Type;
+
 export const WorkspaceConsultResult = Schema.Struct({
   action: Schema.String,
   /** Short human-readable summary of what happened. */
@@ -158,6 +230,14 @@ export const WorkspaceConsultResult = Schema.Struct({
   nextCursor: Schema.optional(Schema.String),
   /** The conversation `ask` used, so a follow-up can continue or poll it. */
   threadId: Schema.optional(ThreadId),
+  /** Current or updated access mode for `threadId`. */
+  runtimeMode: Schema.optional(RuntimeMode),
+  /** Open approval prompts currently waiting on `threadId` (returned by `read_thread`). */
+  pendingApprovals: Schema.optional(Schema.Array(ConsultPendingApproval)),
+  /** Open question cards currently waiting on `threadId` (returned by `read_thread`). */
+  pendingUserInputs: Schema.optional(Schema.Array(ConsultPendingUserInput)),
+  /** Approval or user-input request ids resolved by a control action. */
+  resolvedRequestIds: Schema.optional(Schema.Array(ApprovalRequestId)),
   /** The reply, when one arrived before the wait elapsed. */
   answer: Schema.optional(Schema.String),
   /** Message id of `answer` in `threadId`, so `read_thread` can read the full text if truncated. */
@@ -166,6 +246,10 @@ export const WorkspaceConsultResult = Schema.Struct({
   answerTruncated: Schema.optional(Schema.Boolean),
   answerNextCharOffset: Schema.optional(Schema.Int),
   answered: Schema.optional(Schema.Boolean),
+  /** Present and true when the target chat is paused on a usage limit. */
+  pausedOnUsageLimit: Schema.optional(Schema.Boolean),
+  /** Present when the target chat is paused on a usage limit or its provider/model is out of usage. */
+  usageLimit: Schema.optional(UsageLimitPauseInfo),
   /** Set when `threadId` is on a connected computer: pass it back to continue or poll. */
   environmentId: Schema.optional(EnvironmentId),
   computer: Schema.optional(Schema.String),
@@ -186,7 +270,11 @@ export class WorkspaceConsultUnavailableError extends Schema.TaggedErrorClass<Wo
 /** A guard declined the request; `reason` tells the calling chat what to do instead. */
 export class WorkspaceConsultRefusedError extends Schema.TaggedErrorClass<WorkspaceConsultRefusedError>()(
   "WorkspaceConsultRefusedError",
-  { reason: Schema.String },
+  {
+    reason: Schema.String,
+    code: Schema.optional(UsageLimitErrorCode),
+    usageLimit: Schema.optional(UsageLimitPauseInfo),
+  },
 ) {
   override get message(): string {
     return this.reason;
@@ -254,6 +342,17 @@ export const RemoteConsultCaller = Schema.Struct({
    * orchestrator. Older computers leave it out, which reads as no.
    */
   managesAgents: Schema.optional(Schema.Boolean),
+  /**
+   * Caller's access ceiling on its own computer so remote asks cannot widen
+   * permissions past the originating thread. Older computers leave this out,
+   * which fails closed to `"approval-required"`.
+   */
+  runtimeMode: Schema.optional(RuntimeMode),
+  /**
+   * Caller's interaction mode on its own computer (`plan` / `default` / `agent`).
+   * Older computers leave this out, which defaults to `"default"`.
+   */
+  interactionMode: Schema.optional(ProviderInteractionMode),
 });
 export type RemoteConsultCaller = typeof RemoteConsultCaller.Type;
 

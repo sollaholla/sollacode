@@ -1,3 +1,4 @@
+import { ProjectStorageBrowser } from "./ProjectStorageBrowser";
 import {
   dailyTokenSeries,
   folderUsageNotes,
@@ -5,6 +6,7 @@ import {
   formatTokenCount,
   formatUsdAmount,
   projectStorageBytes,
+  projectWindowTokens,
   providerUsageRows,
   storageSegments,
   tokenSegments,
@@ -18,7 +20,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type { OrchestrationProjectStatistics, ProjectFolderRemovalCheck } from "@t3tools/contracts";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef, type RefObject } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -83,6 +85,7 @@ function failureMessage(cause: unknown, fallback: string): string {
 }
 
 export function SettingsProjectDetailRouteScreen({ route }: SettingsProjectDetailRouteProps) {
+  const scroll = useRef<ScrollView>(null);
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const { overviews, environments, isLoading, tokenTrackingSince, refresh } = useProjectOverviews();
@@ -108,6 +111,7 @@ export function SettingsProjectDetailRouteScreen({ route }: SettingsProjectDetai
         <NativeStackScreenOptions options={{ title }} />
       )}
       <ScrollView
+        ref={scroll}
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
@@ -135,6 +139,7 @@ export function SettingsProjectDetailRouteScreen({ route }: SettingsProjectDetai
           </View>
         ) : (
           <ProjectDetail
+            scroll={scroll}
             entry={entry}
             generatedAt={generatedAt}
             isLoading={isLoading}
@@ -148,6 +153,7 @@ export function SettingsProjectDetailRouteScreen({ route }: SettingsProjectDetai
 }
 
 function ProjectDetail(props: {
+  readonly scroll: RefObject<ScrollView | null>;
   readonly entry: ProjectOverview;
   readonly generatedAt: string | null;
   readonly isLoading: boolean;
@@ -207,6 +213,13 @@ function ProjectDetail(props: {
         />
       </View>
 
+      {!builtIn && (
+        <ProjectStorageBrowser
+          scroll={props.scroll}
+          key={JSON.stringify([project.environmentId, project.id])}
+          project={project}
+        />
+      )}
       {statistics ? (
         <>
           <TokenUsage
@@ -303,6 +316,8 @@ function TokenUsage(props: {
   readonly trackingSince: string | null;
 }) {
   const { allTime, last30Days, daily, byProvider } = props.statistics.tokens;
+  const last30DaysTokens = projectWindowTokens(props.statistics, "last30Days");
+  const allTimeTokens = projectWindowTokens(props.statistics, "allTime");
   const series = useMemo(
     () => (props.generatedAt === null ? [] : dailyTokenSeries(daily, props.generatedAt)),
     [daily, props.generatedAt],
@@ -323,9 +338,10 @@ function TokenUsage(props: {
           <View>
             <Text className="text-xs text-foreground-muted">Last 30 days</Text>
             <Text className="text-2xl font-t3-bold text-foreground">
-              {formatTokenCount(totalTokens(last30Days))}
+              {formatTokenCount(last30DaysTokens.total)}
             </Text>
             <Text className="text-xs text-foreground-muted">
+              {last30DaysTokens.estimated > 0 ? "incl. est. · " : ""}
               {plural(last30Days.turns, "turn")}
               {last30Days.costUsd > 0 ? ` · ${formatUsdAmount(last30Days.costUsd)}` : ""}
             </Text>
@@ -333,7 +349,8 @@ function TokenUsage(props: {
           <View className="items-end">
             <Text className="text-xs text-foreground-muted">All time</Text>
             <Text className="text-sm font-t3-medium text-foreground">
-              {formatTokenCount(totalTokens(allTime))}
+              {formatTokenCount(allTimeTokens.total)}
+              {allTimeTokens.estimated > 0 ? " (incl. est.)" : ""}
               {allTime.costUsd > 0 ? ` · ${formatUsdAmount(allTime.costUsd)}` : ""}
             </Text>
           </View>
@@ -363,6 +380,9 @@ function TokenUsage(props: {
               {series.map((entry, index) => (
                 <Pressable
                   key={entry.day}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${entry.day}: ${entry.tokens.toLocaleString()} tokens`}
+                  accessibilityState={{ selected: selected === index }}
                   className="h-full flex-1 justify-end"
                   onPress={() => setSelected((current) => (current === index ? null : index))}
                 >
@@ -676,10 +696,9 @@ function DeleteProject(props: { readonly entry: ProjectOverview; readonly onDele
     props.onDeleted();
   };
 
+  const resolvedFolderBytes = props.entry.folder?.bytes ?? folderCheck?.folderBytes ?? null;
   const folderSize =
-    props.entry.folder?.bytes != null
-      ? ` (${formatByteSize(props.entry.folder.bytes)} on disk)`
-      : "";
+    resolvedFolderBytes != null ? ` (${formatByteSize(resolvedFolderBytes)} on disk)` : "";
   const confirm = () => {
     const title = `Remove “${project.title}”?`;
     const message = [

@@ -1,4 +1,5 @@
-import { isAgentsProjectId, type PreviewAccountOwner, type ThreadId } from "@t3tools/contracts";
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { type PreviewAccountOwner, type ThreadId } from "@t3tools/contracts";
 
 /**
  * Which thread can show a sign-in page for a profile, so its tab uses the right

@@ -1,15 +1,19 @@
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { liveBackgroundTasks } from "@t3tools/client-runtime/state/thread-activity";
 import {
-  isSideChatSessionPreparing,
-  isThreadUsageLocked,
-  isThreadWorking,
-  liveBackgroundTasks,
-} from "@t3tools/client-runtime/state/thread-activity";
+  firstValidTimestampMs,
+  parseTimestampMs,
+  resolveThreadListV2Status,
+  sortThreadsForListV2,
+  type ThreadListV2StatusInput,
+} from "@t3tools/client-runtime/state/thread-list-v2";
+import {
+  hasUnseenCompletion as hasCanonicalUnseenCompletion,
+  resolveCanonicalThreadStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 import * as React from "react";
-import {
-  isAgentsProjectId,
-  isOrchestratorThreadId,
-  type ContextMenuItem,
-} from "@t3tools/contracts";
+import type { ContextMenuItem } from "@t3tools/contracts";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
 import type { SidebarInboxThreadStatus } from "@t3tools/client-runtime/state/sidebar-inbox-grouping";
 import {
@@ -21,7 +25,6 @@ import {
 import type { SidebarThreadSummary, Thread } from "../types";
 import type { ThreadRouteTarget } from "../threadRoutes";
 import { cn } from "../lib/utils";
-import { isLatestTurnSettled } from "../session-logic";
 import { resolveServerBackedAppStageLabel } from "../branding.logic";
 
 export const THREAD_SELECTION_SAFE_SELECTOR = "[data-thread-item], [data-thread-selection-safe]";
@@ -287,14 +290,7 @@ export function useThreadJumpHintVisibility(): {
 }
 
 export function hasUnseenCompletion(thread: ThreadStatusInput): boolean {
-  if (!thread.latestTurn?.completedAt) return false;
-  const completedAt = Date.parse(thread.latestTurn.completedAt);
-  if (Number.isNaN(completedAt)) return false;
-  if (!thread.lastVisitedAt) return false;
-
-  const lastVisitedAt = Date.parse(thread.lastVisitedAt);
-  if (Number.isNaN(lastVisitedAt)) return true;
-  return completedAt > lastVisitedAt;
+  return hasCanonicalUnseenCompletion(thread);
 }
 
 export function shouldClearThreadSelectionOnMouseDown(target: HTMLElement | null): boolean {
@@ -561,27 +557,7 @@ export function resolveSidebarV2Status(
   nowMs: number = Date.now(),
 ): SidebarV2Status {
   // Retain the last observed state while reconnecting; connectivity has its own indicator.
-  if (thread.hasPendingApprovals) {
-    return "approval";
-  }
-  if (thread.hasPendingUserInput) {
-    return "input";
-  }
-  if (isThreadUsageLocked(thread)) {
-    return "paused";
-  }
-  // Shared with the mobile list and the server's agent-facing thread
-  // summaries. It includes a started turn whose session projection lags it
-  // (the resume window, reported 2026-08-15 as a blank row beside a chat
-  // reading "Working for 3m"), unless the session failed, stopped, or was
-  // interrupted, so a turn left incomplete cannot spin forever.
-  if (isThreadWorking(thread, nowMs)) {
-    return "working";
-  }
-  if (thread.session?.status === "error") {
-    return "failed";
-  }
-  return "ready";
+  return resolveThreadListV2Status(thread as ThreadListV2StatusInput, nowMs);
 }
 
 /**
@@ -621,26 +597,7 @@ export function resolveAutoResumeStartedAt(input: {
   return input.nowMs - startedMs >= AUTO_RESUME_LABEL_MIN_AGE_MS ? startedAt : null;
 }
 
-/** NaN-safe Date.parse for sort comparators: a malformed timestamp must not
-    poison the whole ordering, so it sinks to the epoch instead. */
-export function parseTimestampMs(isoDate: string): number {
-  const parsed = Date.parse(isoDate);
-  return Number.isNaN(parsed) ? 0 : parsed;
-}
-
-/** First VALID timestamp wins: `a ?? b` falls through on null, but a present-
-    yet-malformed string must also fall through to the next candidate rather
-    than sink the row to the epoch. */
-export function firstValidTimestampMs(
-  ...candidates: ReadonlyArray<string | null | undefined>
-): number {
-  for (const candidate of candidates) {
-    if (candidate == null) continue;
-    const parsed = Date.parse(candidate);
-    if (!Number.isNaN(parsed)) return parsed;
-  }
-  return 0;
-}
+export { firstValidTimestampMs, parseTimestampMs };
 
 /** String twin of firstValidTimestampMs for callers that need the ISO string
     (display labels, tick anchors) rather than epoch ms. */
@@ -658,15 +615,7 @@ export function firstValidTimestamp(
 // reorders the list — a row holds its position from open until settled, so
 // the screen only moves at lifecycle transitions. Status (including pending
 // approval) is carried by each card's edge strip, not by position.
-export function sortThreadsForSidebarV2<
-  T extends { readonly id: string; readonly createdAt: string },
->(threads: readonly T[]): T[] {
-  return [...threads].toSorted(
-    (left, right) =>
-      parseTimestampMs(right.createdAt) - parseTimestampMs(left.createdAt) ||
-      left.id.localeCompare(right.id),
-  );
-}
+export const sortThreadsForSidebarV2 = sortThreadsForListV2;
 
 type SettledTimestampInput = Pick<
   SidebarThreadSummary,
@@ -758,88 +707,63 @@ export function resolveThreadStatusPill(input: {
   thread: ThreadStatusInput;
   nowMs?: number;
 }): ThreadStatusPill | null {
-  const { thread } = input;
-  const nowMs = input.nowMs ?? Date.now();
-
-  if (thread.hasPendingApprovals || thread.hasHeldDownloads === true) {
-    return {
-      label: "Pending Approval",
-      colorClass: "text-amber-600 dark:text-amber-300/90",
-      dotClass: "bg-amber-500 dark:bg-amber-300/90",
-      pulse: false,
-    };
+  const kind = resolveCanonicalThreadStatus({
+    thread: input.thread,
+    nowMs: input.nowMs,
+  });
+  switch (kind) {
+    case "pending-approval":
+      return {
+        label: "Pending Approval",
+        colorClass: "text-amber-700 dark:text-amber-300/90",
+        dotClass: "bg-amber-500 dark:bg-amber-300/90",
+        pulse: false,
+      };
+    case "awaiting-input":
+      return {
+        label: "Awaiting Input",
+        colorClass: "text-blue-600 dark:text-blue-300/90",
+        dotClass: "bg-blue-500 dark:bg-blue-300/90",
+        pulse: false,
+      };
+    case "paused":
+      return {
+        label: "Paused",
+        colorClass: "text-amber-700 dark:text-amber-300",
+        dotClass: "bg-amber-500 dark:bg-amber-300",
+        pulse: false,
+      };
+    case "working":
+      return {
+        label: "Working",
+        colorClass: "text-gold-600 dark:text-gold-300/80",
+        dotClass: "bg-gold-500 dark:bg-gold-300/80",
+        pulse: true,
+      };
+    case "connecting":
+      return {
+        label: "Connecting",
+        colorClass: "text-gold-600 dark:text-gold-300/80",
+        dotClass: "bg-gold-500 dark:bg-gold-300/80",
+        pulse: true,
+      };
+    case "plan-ready":
+      return {
+        label: "Plan Ready",
+        colorClass: "text-gold-600 dark:text-gold-300/90",
+        dotClass: "bg-gold-500 dark:bg-gold-300/90",
+        pulse: false,
+      };
+    case "completed":
+      return {
+        label: "Completed",
+        colorClass: "text-emerald-600 dark:text-emerald-300/90",
+        dotClass: "bg-emerald-500 dark:bg-emerald-300/90",
+        pulse: false,
+      };
+    default:
+      return null;
   }
-
-  if (thread.hasPendingUserInput) {
-    return {
-      label: "Awaiting Input",
-      colorClass: "text-blue-600 dark:text-blue-300/90",
-      dotClass: "bg-blue-500 dark:bg-blue-300/90",
-      pulse: false,
-    };
-  }
-
-  if (isThreadUsageLocked(thread)) {
-    return {
-      label: "Paused",
-      colorClass: "text-amber-700 dark:text-amber-300",
-      dotClass: "bg-amber-500 dark:bg-amber-300",
-      pulse: false,
-    };
-  }
-
-  if (thread.session?.status === "running") {
-    return {
-      label: "Working",
-      colorClass: "text-gold-600 dark:text-gold-300/80",
-      dotClass: "bg-gold-500 dark:bg-gold-300/80",
-      pulse: true,
-    };
-  }
-
-  if (liveBackgroundTasks(thread, nowMs) !== null) {
-    return {
-      label: "Working",
-      colorClass: "text-gold-600 dark:text-gold-300/80",
-      dotClass: "bg-gold-500 dark:bg-gold-300/80",
-      pulse: true,
-    };
-  }
-
-  if (thread.session?.status === "starting" && !isSideChatSessionPreparing(thread)) {
-    return {
-      label: "Connecting",
-      colorClass: "text-gold-600 dark:text-gold-300/80",
-      dotClass: "bg-gold-500 dark:bg-gold-300/80",
-      pulse: true,
-    };
-  }
-
-  // The newest plan, still open, in any mode: a plan is implemented when the person
-  // continues in Build or Agent, and an agent can propose one outside Plan mode.
-  const hasPlanReadyPrompt =
-    !thread.hasPendingUserInput &&
-    isLatestTurnSettled(thread.latestTurn, thread.session) &&
-    thread.hasActionableProposedPlan;
-  if (hasPlanReadyPrompt) {
-    return {
-      label: "Plan Ready",
-      colorClass: "text-gold-600 dark:text-gold-300/90",
-      dotClass: "bg-gold-500 dark:bg-gold-300/90",
-      pulse: false,
-    };
-  }
-
-  if (hasUnseenCompletion(thread)) {
-    return {
-      label: "Completed",
-      colorClass: "text-emerald-600 dark:text-emerald-300/90",
-      dotClass: "bg-emerald-500 dark:bg-emerald-300/90",
-      pulse: false,
-    };
-  }
-
-  return null;
 }
 
 export function resolveProjectStatusIndicator(

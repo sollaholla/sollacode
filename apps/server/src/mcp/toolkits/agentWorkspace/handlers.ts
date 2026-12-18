@@ -1,11 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import * as NodeCrypto from "node:crypto";
-import {
-  isOrchestratorThreadId,
-  VmAgentBlockerId,
-  VmAgentTaskId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { VmAgentBlockerId, VmAgentTaskId, type ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 

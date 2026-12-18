@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import {
   ApprovalRequestId,
   CodexSettings,
+  EnvironmentId,
   EventId,
   MessageId,
   ProviderDriverKind,
@@ -37,6 +38,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as CodexErrors from "effect-codex-app-server/errors";
 
+import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { ProviderAdapterValidationError } from "../Errors.ts";
@@ -96,7 +98,7 @@ class FakeCodexRuntime implements CodexSessionRuntimeShape {
     (_input: {
       readonly expectedTurnId: TurnId;
       readonly input?: string;
-      readonly attachments?: ReadonlyArray<{ readonly type: "image"; readonly url: string }>;
+      readonly attachments?: NonNullable<CodexSessionRuntimeSendTurnInput["attachments"]>;
     }): Promise<ProviderTurnStartResult> =>
       Promise.resolve({
         threadId: this.options.threadId,
@@ -161,7 +163,7 @@ class FakeCodexRuntime implements CodexSessionRuntimeShape {
   steerTurn(input: {
     readonly expectedTurnId: TurnId;
     readonly input?: string;
-    readonly attachments?: ReadonlyArray<{ readonly type: "image"; readonly url: string }>;
+    readonly attachments?: NonNullable<CodexSessionRuntimeSendTurnInput["attachments"]>;
   }) {
     return Effect.promise(() => this.steerTurnImpl(input));
   }
@@ -284,7 +286,7 @@ const validationLayer = it.layer(
       });
     }),
   ).pipe(
-    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), process.cwd())),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-codex-adapter-test-" })),
     Layer.provideMerge(ServerSettingsService.layerTest()),
     Layer.provideMerge(providerSessionDirectoryTestLayer),
     Layer.provideMerge(NodeServices.layer),
@@ -356,7 +358,7 @@ const sessionErrorLayer = it.layer(
       });
     }),
   ).pipe(
-    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), process.cwd())),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-codex-adapter-test-" })),
     Layer.provideMerge(ServerSettingsService.layerTest()),
     Layer.provideMerge(providerSessionDirectoryTestLayer),
     Layer.provideMerge(NodeServices.layer),
@@ -364,6 +366,51 @@ const sessionErrorLayer = it.layer(
 );
 
 sessionErrorLayer("CodexAdapterLive session errors", (it) => {
+  it.effect(
+    "runs reviewer sessions directly in the review worktree with requested full-access",
+    () =>
+      Effect.gen(function* () {
+        const adapter = yield* CodexAdapter;
+        const threadId = asThreadId("vibe-review:item:1");
+        const reviewWorktree = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "codex-adapter-review-"),
+        );
+        McpProviderSession.setMcpProviderSession({
+          environmentId: EnvironmentId.make("test"),
+          threadId,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerSessionId: "test",
+          endpoint: "http://127.0.0.1:1/mcp",
+          authorizationHeader: "Bearer test",
+        });
+        yield* adapter
+          .startSession({
+            cwd: reviewWorktree,
+            threadId,
+            runtimeMode: "full-access",
+            resumeCursor: { threadId: "prior" },
+          })
+          .pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                McpProviderSession.clearMcpProviderSession(threadId);
+                NodeFS.rmSync(reviewWorktree, { recursive: true, force: true });
+              }),
+            ),
+          );
+        const options = sessionRuntimeFactory.lastRuntime?.options;
+        NodeAssert.equal(options?.runtimeMode, "full-access");
+        NodeAssert.equal(options?.cwd, reviewWorktree);
+        NodeAssert.deepEqual(options?.resumeCursor, { threadId: "prior" });
+        NodeAssert.deepEqual(options?.appServerArgs, [
+          "-c",
+          "mcp_servers.t3-code.url=http://127.0.0.1:1/mcp",
+          "-c",
+          'mcp_servers.t3-code.bearer_token_env_var="T3_MCP_BEARER_TOKEN"',
+        ]);
+      }),
+  );
+
   it.effect("maps missing adapter sessions to ProviderAdapterSessionNotFoundError", () =>
     Effect.gen(function* () {
       const adapter = yield* CodexAdapter;
@@ -552,7 +599,9 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
         });
       }),
     ).pipe(
-      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), process.cwd())),
+      Layer.provideMerge(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-codex-adapter-test-" }),
+      ),
       Layer.provideMerge(ServerSettingsService.layerTest()),
       Layer.provideMerge(providerSessionDirectoryTestLayer),
       Layer.provideMerge(NodeServices.layer),
@@ -584,7 +633,9 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
         });
       }),
     ).pipe(
-      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), process.cwd())),
+      Layer.provideMerge(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-codex-adapter-test-" }),
+      ),
       Layer.provideMerge(ServerSettingsService.layerTest()),
       Layer.provideMerge(providerSessionDirectoryTestLayer),
       Layer.provideMerge(NodeServices.layer),
@@ -617,7 +668,9 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
         });
       }),
     ).pipe(
-      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), process.cwd())),
+      Layer.provideMerge(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-codex-adapter-test-" }),
+      ),
       Layer.provideMerge(ServerSettingsService.layerTest()),
       Layer.provideMerge(providerSessionDirectoryTestLayer),
       Layer.provideMerge(NodeServices.layer),
@@ -671,7 +724,7 @@ const lifecycleLayer = it.layer(
       });
     }),
   ).pipe(
-    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), process.cwd())),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-codex-adapter-test-" })),
     Layer.provideMerge(ServerSettingsService.layerTest()),
     Layer.provideMerge(providerSessionDirectoryTestLayer),
     Layer.provideMerge(NodeServices.layer),
@@ -1709,7 +1762,7 @@ const scopedLifecycleLayer = it.layer(
       });
     }),
   ).pipe(
-    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), process.cwd())),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-codex-adapter-test-" })),
     Layer.provideMerge(ServerSettingsService.layerTest()),
     Layer.provideMerge(providerSessionDirectoryTestLayer),
     Layer.provideMerge(NodeServices.layer),
@@ -1753,7 +1806,7 @@ const scopedFailureLayer = it.layer(
       });
     }),
   ).pipe(
-    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), process.cwd())),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-codex-adapter-test-" })),
     Layer.provideMerge(ServerSettingsService.layerTest()),
     Layer.provideMerge(providerSessionDirectoryTestLayer),
     Layer.provideMerge(NodeServices.layer),
@@ -1795,7 +1848,7 @@ const scopedStartTimeoutLayer = it.layer(
       });
     }),
   ).pipe(
-    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), process.cwd())),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-codex-adapter-test-" })),
     Layer.provideMerge(ServerSettingsService.layerTest()),
     Layer.provideMerge(providerSessionDirectoryTestLayer),
     Layer.provideMerge(NodeServices.layer),
@@ -1895,7 +1948,7 @@ it.effect("does not publish the exit of a failed resume into its fresh replaceme
     Effect.scoped,
     Effect.provide(
       Layer.mergeAll(
-        ServerConfig.layerTest(process.cwd(), process.cwd()),
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-codex-adapter-test-" }),
         ServerSettingsService.layerTest(),
         providerSessionDirectoryTestLayer,
       ).pipe(Layer.provideMerge(NodeServices.layer)),
@@ -1924,7 +1977,9 @@ it.effect("flushes managed native logs when the adapter layer shuts down", () =>
           });
         }),
       ).pipe(
-        Layer.provideMerge(ServerConfig.layerTest(process.cwd(), process.cwd())),
+        Layer.provideMerge(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-codex-adapter-test-" }),
+        ),
         Layer.provideMerge(ServerSettingsService.layerTest()),
         Layer.provideMerge(providerSessionDirectoryTestLayer),
         Layer.provideMerge(NodeServices.layer),

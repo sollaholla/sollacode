@@ -130,7 +130,7 @@ describe("resolveThreadListV2Status", () => {
     ).toBe("working");
   });
 
-  it("keeps reaped usage-locked threads marked as failed", () => {
+  it("marks usage-locked threads as paused rather than failed, matching web", () => {
     expect(
       resolveThreadListV2Status(
         makeThread({
@@ -148,7 +148,7 @@ describe("resolveThreadListV2Status", () => {
           },
         }),
       ),
-    ).toBe("failed");
+    ).toBe("paused");
   });
 
   it("resolves ready for quiescent threads", () => {
@@ -226,6 +226,7 @@ describe("buildThreadListV2Items", () => {
 
     expect(layout.items.map((item) => item.thread.id)).toEqual(["just-woke"]);
     expect(layout.snoozedCount).toBe(1);
+    expect(layout.snoozedThreads.map((thread) => thread.id)).toEqual(["still-snoozed"]);
     expect(layout.nextSnoozeWakeAt).toBe("2026-06-02T09:00:00.000Z");
   });
 

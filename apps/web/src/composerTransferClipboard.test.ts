@@ -458,6 +458,146 @@ describe("writeComposerTransferToClipboard image bytes", () => {
     expect(typeof result).toBe("boolean");
     discardComposerTransfer(staged.token);
   });
+
+  it("falls back to the synchronous copy event on plain-HTTP browsers for image drafts", async () => {
+    const values: Record<string, string> = {};
+    let copyListener: ((event: ClipboardEvent) => void) | null = null;
+    const originalClipboard = globalThis.navigator?.clipboard;
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      configurable: true,
+      value: undefined,
+    });
+    vi.stubGlobal("document", {
+      addEventListener: (type: string, listener: (event: ClipboardEvent) => void) => {
+        if (type === "copy") copyListener = listener;
+      },
+      removeEventListener: vi.fn(),
+      execCommand: () => {
+        copyListener?.({
+          preventDefault: vi.fn(),
+          clipboardData: {
+            setData: (type: string, value: string) => {
+              values[type] = value;
+            },
+          },
+        } as unknown as ClipboardEvent);
+        return true;
+      },
+    });
+    try {
+      const png = new File([new Uint8Array([9, 8, 7])], "http-shot.png", { type: "image/png" });
+      const staged = stageComposerTransfer("plain http cut", [png]);
+      await expect(writeComposerTransferToClipboard(staged, [png])).resolves.toBe(true);
+      expect(values["text/plain"]).toBe("plain http cut");
+      expect(values["text/html"]).toContain(`data-solla-composer-transfer="${staged.token}"`);
+      expect(values["application/x-solla-composer-transfer"]).toBe(staged.token);
+      discardComposerTransfer(staged.token);
+    } finally {
+      if (originalClipboard === undefined) {
+        Reflect.deleteProperty(globalThis.navigator, "clipboard");
+      } else {
+        Object.defineProperty(globalThis.navigator, "clipboard", {
+          configurable: true,
+          value: originalClipboard,
+        });
+      }
+    }
+  });
+
+  it("falls back to text+HTML ClipboardItem when a browser rejects mixed image/png + text/html", async () => {
+    const written: Array<Record<string, Blob | Promise<Blob>>> = [];
+    const originalClipboard = globalThis.navigator?.clipboard;
+    const originalItem = globalThis.ClipboardItem;
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      configurable: true,
+      value: {
+        write: (items: Array<{ readonly parts: Record<string, Blob | Promise<Blob>> }>) => {
+          const parts = items[0]?.parts ?? {};
+          written.push(parts);
+          if ("image/png" in parts) {
+            return Promise.reject(new DOMException("mixed types rejected", "NotAllowedError"));
+          }
+          return Promise.resolve();
+        },
+      },
+    });
+    (globalThis as { ClipboardItem?: unknown }).ClipboardItem = class {
+      readonly parts: Record<string, Blob | Promise<Blob>>;
+      constructor(parts: Record<string, Blob | Promise<Blob>>) {
+        this.parts = parts;
+      }
+    };
+    try {
+      const png = new File([new Uint8Array([3, 2, 1])], "safari.png", { type: "image/png" });
+      const staged = stageComposerTransfer("safari cut", [png]);
+      await expect(writeComposerTransferToClipboard(staged, [png])).resolves.toBe(true);
+      expect(written).toHaveLength(2);
+      expect(Object.keys(written[1] ?? {}).toSorted()).toEqual(["text/html", "text/plain"]);
+      discardComposerTransfer(staged.token);
+    } finally {
+      if (originalClipboard === undefined) {
+        Reflect.deleteProperty(globalThis.navigator, "clipboard");
+      } else {
+        Object.defineProperty(globalThis.navigator, "clipboard", {
+          configurable: true,
+          value: originalClipboard,
+        });
+      }
+      (globalThis as { ClipboardItem?: unknown }).ClipboardItem = originalItem;
+    }
+  });
+
+  it("recovers full prompt and multi-image draft via PNG fingerprint when Chromium strips text and HTML", async () => {
+    const metadataStorage = createMetadataStorage();
+    const { persistence } = createTransferPersistence();
+    setComposerTransferPersistenceForTest({ persistence, metadataStorage });
+    const writeComposerClipboard = vi.fn(() => Promise.resolve(true));
+    vi.stubGlobal("window", { desktopBridge: { writeComposerClipboard } });
+
+    const first = new File([new Uint8Array([10, 20, 30, 40])], "first.png", {
+      type: "image/png",
+      lastModified: 100,
+    });
+    const second = new File([new Uint8Array([50, 60, 70])], "second.webp", {
+      type: "image/webp",
+      lastModified: 200,
+    });
+    const staged = stageComposerTransfer("prompt lost by OS pasteboard", [first, second]);
+    await expect(writeComposerTransferToClipboard(staged, [first, second])).resolves.toBe(true);
+    await expect(persistComposerTransfer(staged)).resolves.toBe(true);
+
+    // Simulate Chromium/OS dropping text/plain and text/html while leaving only the PNG bytes.
+    const imageOnlyClipboard = clipboardData({ "text/plain": "", "text/html": "" });
+    const pastedSamePng = new File([new Uint8Array([10, 20, 30, 40])], "image.png", {
+      type: "image/png",
+    });
+    expect(hasPersistedComposerTransfer(imageOnlyClipboard, [pastedSamePng])).toBe(true);
+    const recoveredInMemory = await resolveComposerTransferFromClipboard(imageOnlyClipboard, [
+      pastedSamePng,
+    ]);
+    expect(recoveredInMemory?.prompt).toBe("prompt lost by OS pasteboard");
+    expect(recoveredInMemory?.files.map((file) => file.name)).toEqual(["first.png", "second.webp"]);
+
+    // Also works after a renderer reload (from IndexedDB + metadata).
+    clearInMemoryComposerTransfersForTest();
+    const recoveredPersisted = await resolveComposerTransferFromClipboard(imageOnlyClipboard, [
+      pastedSamePng,
+    ]);
+    expect(recoveredPersisted?.prompt).toBe("prompt lost by OS pasteboard");
+    expect(recoveredPersisted?.files.map((file) => file.name)).toEqual([
+      "first.png",
+      "second.webp",
+    ]);
+
+    // A different image copied afterwards must NOT match the cut.
+    const unrelatedPng = new File([new Uint8Array([99, 98, 97, 96])], "new-shot.png", {
+      type: "image/png",
+    });
+    await expect(
+      resolveComposerTransferFromClipboard(imageOnlyClipboard, [unrelatedPng]),
+    ).resolves.toBeNull();
+    discardComposerTransfer(staged.token);
+  });
 });
 
 describe("readClipboardFiles", () => {

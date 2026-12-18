@@ -175,6 +175,10 @@ usage points you to the current thread's bar instead of offering an account refr
 Available in web, desktop, and mobile web. The native mobile app does not yet have
 a provider usage bar.
 
+## Simultaneous turns
+
+[Shared Backend](./shared-backend-mode.md) routes chats for each provider through one conversation on its selected account. Your account quota still applies.
+
 ## Agents can read usage and move chats
 
 Agents see the same readings. Any chat can call `workspace_orchestration` with `provider_usage` to

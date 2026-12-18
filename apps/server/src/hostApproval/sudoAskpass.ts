@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 
+import { readBoundedJson } from "../http/auth.ts";
 import * as HostApprovalBroker from "./HostApprovalBroker.ts";
 
 export const HOST_APPROVAL_ASKPASS_ROUTE_PATH = "/api/internal/host-approval/askpass";
@@ -20,13 +21,14 @@ export const SOLLA_ASKPASS_TOKEN_ENV = "SOLLA_ASKPASS_TOKEN";
 export const SOLLA_ASKPASS_COMMAND_ENV = "SOLLA_ASKPASS_COMMAND";
 
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
+const LOOPBACK_REMOTE_ADDRESSES = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+const ASKPASS_MAX_BODY_BYTES = 16 * 1024;
 
 const AskpassRequestBody = Schema.Struct({
   prompt: Schema.optional(Schema.String.check(Schema.isMaxLength(1_000))),
   cwd: Schema.optional(Schema.String.check(Schema.isMaxLength(1_000))),
   command: Schema.optional(Schema.String.check(Schema.isMaxLength(1_000))),
 });
-const decodeAskpassBody = Schema.decodeUnknownEffect(AskpassRequestBody);
 
 /**
  * POSIX SUDO_ASKPASS helper invoked by `sudo -A` (or SSH_ASKPASS).
@@ -46,7 +48,7 @@ cwd_text=$(pwd 2>/dev/null || printf '')
 cmd_text=\${SOLLA_ASKPASS_COMMAND:-}
 
 json_escape() {
-  printf '%s' "$1" | /usr/bin/awk 'BEGIN{ORS="";} {gsub(/\\\\/,"\\\\\\\\"); gsub(/"/,"\\\\\\""); gsub(/\t/,"\\\\t"); gsub(/\r/,"\\\\r"); if (NR>1) printf "\\\\n"; printf "%s", $0}'
+  printf '%s' "$1" | /usr/bin/awk 'BEGIN{ORS="";} {gsub(/\\\\/,"\\\\\\\\"); gsub(/"/,"\\\\\\""); gsub(/\t/,"\\\\t"); gsub(/\r/,"\\\\r"); gsub(/\\010/,"\\\\b"); gsub(/\\014/,"\\\\f"); gsub(/[\\001-\\037]/,""); if (NR>1) printf "\\\\n"; printf "%s", $0}'
 }
 
 payload=$(printf '{"prompt":"%s","cwd":"%s","command":"%s"}' \
@@ -69,6 +71,29 @@ export function timingSafeTokenEqual(expected: string, actual: string): boolean 
 
 export function isLoopbackAskpassUrl(url: URL): boolean {
   return LOOPBACK_HOSTNAMES.has(url.hostname.toLowerCase());
+}
+
+/**
+ * Checks the actual TCP peer address (`socket.remoteAddress`) when available so
+ * a remote client cannot bypass loopback enforcement by forging `Host: 127.0.0.1`.
+ */
+export function isLoopbackRemoteAddress(address: string | undefined): boolean {
+  if (address === undefined) return false;
+  return LOOPBACK_REMOTE_ADDRESSES.has(address.trim().toLowerCase());
+}
+
+function readRequestRemoteAddress(
+  request: HttpServerRequest.HttpServerRequest,
+): string | undefined {
+  if (Option.isSome(request.remoteAddress) && request.remoteAddress.value.length > 0) {
+    return request.remoteAddress.value;
+  }
+  const source = request.source as
+    | { readonly socket?: { readonly remoteAddress?: unknown } }
+    | undefined;
+  return typeof source?.socket?.remoteAddress === "string"
+    ? source.socket.remoteAddress
+    : undefined;
 }
 
 export class HostApprovalAskpass extends Context.Service<
@@ -134,7 +159,12 @@ export const hostApprovalAskpassRouteLayer = Layer.unwrap(
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
         const url = HttpServerRequest.toURL(request);
-        if (Option.isNone(url) || !isLoopbackAskpassUrl(url.value)) {
+        const remoteAddress = readRequestRemoteAddress(request);
+        if (
+          Option.isNone(url) ||
+          !isLoopbackAskpassUrl(url.value) ||
+          !isLoopbackRemoteAddress(remoteAddress)
+        ) {
           return HttpServerResponse.text("Forbidden", { status: 403 });
         }
 
@@ -146,20 +176,36 @@ export const hostApprovalAskpassRouteLayer = Layer.unwrap(
           return HttpServerResponse.text("Unauthorized", { status: 401 });
         }
 
-        const rawBody = yield* request.json.pipe(Effect.orElseSucceed(() => ({})));
-        const parsed = yield* decodeAskpassBody(rawBody).pipe(
-          Effect.orElseSucceed(() => ({}) as typeof AskpassRequestBody.Type),
+        const bodyResult = yield* readBoundedJson(
+          request,
+          AskpassRequestBody,
+          ASKPASS_MAX_BODY_BYTES,
+        ).pipe(
+          Effect.match({
+            onSuccess: (value) => ({ ok: true as const, value }),
+            onFailure: (reason) => ({ ok: false as const, reason }),
+          }),
         );
+        if (!bodyResult.ok) {
+          return bodyResult.reason === "too_large"
+            ? HttpServerResponse.text("Request body is too large.", { status: 413 })
+            : HttpServerResponse.text("Invalid askpass request.", { status: 400 });
+        }
+        const parsed = bodyResult.value;
         const promptText = parsed.prompt?.trim() || "Administrator password required";
         const commandLine = parsed.command?.trim() || undefined;
         const cwd = parsed.cwd?.trim() || undefined;
+        const contextNote = "Terminal-reported prompt — verify before approving";
+        const message = cwd
+          ? `${promptText} (${cwd}) · ${contextNote}`
+          : `${promptText} · ${contextNote}`;
 
         const resolution = yield* broker
           .request({
             kind: "macos-sudo",
             inputMode: "password",
             title: "Administrator password required",
-            message: cwd ? `${promptText} (${cwd})` : promptText,
+            message,
             appName: "sudo",
             ...(commandLine ? { commandLine } : {}),
           })

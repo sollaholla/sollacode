@@ -40,11 +40,12 @@ import {
 import { AppText as Text, AppTextInput as TextInput } from "../../components/AppText";
 import { SymbolView } from "../../components/AppSymbol";
 import { EmptyState } from "../../components/EmptyState";
+import { useThemeColor } from "../../lib/useThemeColor";
 import { useAssetUrl, useHeldArtifactUrl } from "../../state/assets";
 import { useEnvironmentQuery } from "../../state/query";
 import { threadArtifactEnvironment } from "../../state/threadArtifacts";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { isAllowedArtifactNavigation } from "./artifactNavigation";
+import { isAllowedArtifactNavigation, resolveArtifactOrigin } from "./artifactNavigation";
 
 function commandErrorMessage(cause: Cause.Cause<unknown>, fallback: string): string {
   const failure = Cause.squash(cause);
@@ -179,7 +180,7 @@ function ArtifactRequestModal(props: ArtifactRequestModalProps) {
             {!isRevise ? (
               <View className="gap-1.5">
                 <Text className="text-xs font-t3-medium text-foreground-muted">Presets</Text>
-                <View className="flex-row flex-wrap gap-1.5">
+                <View className="flex-row flex-wrap gap-x-2.5 gap-y-4">
                   {THREAD_ARTIFACT_PRESETS.map((preset) => {
                     const selected = activePreset?.id === preset.id;
                     return (
@@ -187,6 +188,7 @@ function ArtifactRequestModal(props: ArtifactRequestModalProps) {
                         key={preset.id}
                         accessibilityRole="button"
                         accessibilityState={{ selected, disabled: submitting }}
+                        hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
                         disabled={submitting}
                         onPress={() => selectPreset(preset)}
                         className={`rounded-lg border px-2.5 py-1.5 disabled:opacity-50 ${
@@ -255,7 +257,7 @@ function ArtifactRequestModal(props: ArtifactRequestModalProps) {
             </View>
 
             {error !== null ? (
-              <Text accessibilityRole="alert" className="text-sm text-red-600 dark:text-red-300">
+              <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
                 {error}
               </Text>
             ) : null}
@@ -304,12 +306,13 @@ function ArtifactIcon(props: {
   readonly environmentId: EnvironmentId;
   readonly summary: ThreadArtifactSummary;
 }) {
+  const iconSubtleColor = useThemeColor("--color-icon-subtle");
   const pending = isPendingThreadArtifact(props.summary.artifact);
   const uri = useAssetUrl(props.environmentId, props.summary.iconResource);
   if (pending) {
     return (
       <View className="size-10 items-center justify-center rounded-xl bg-subtle">
-        <SymbolView name="clock" size={18} tintColor="#737373" />
+        <SymbolView name="clock" size={18} tintColor={iconSubtleColor} />
       </View>
     );
   }
@@ -345,6 +348,7 @@ export function ThreadArtifactsRouteScreen({ route }: ThreadArtifactListRoutePro
   const [selected, setSelected] = useState<ReadonlySet<ThreadArtifactId> | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [requestModalOpen, setRequestModalOpen] = useState(false);
+  const primaryForeground = useThemeColor("--color-primary-foreground");
   const deleteArtifact = useAtomCommand(threadArtifactEnvironment.delete, {
     reportFailure: false,
   });
@@ -516,7 +520,7 @@ export function ThreadArtifactsRouteScreen({ route }: ThreadArtifactListRoutePro
                   }`}
                 >
                   {selected.has(summary.artifact.artifactId) ? (
-                    <SymbolView name="checkmark" size={13} tintColor="#ffffff" />
+                    <SymbolView name="checkmark" size={13} tintColor={primaryForeground} />
                   ) : null}
                 </View>
               ) : null}
@@ -574,7 +578,17 @@ function ArtifactWebSurface(props: { readonly title: string; readonly uri: strin
     );
   }
   const entryUri = props.uri;
-  const entryOrigin = new URL(entryUri).origin;
+  const entryOrigin = resolveArtifactOrigin(entryUri);
+  if (entryOrigin === null) {
+    return (
+      <View className="flex-1 items-center justify-center gap-2 bg-card px-6">
+        <Text className="text-center text-sm font-t3-bold text-foreground">Preview blocked</Text>
+        <Text className="text-center text-xs text-foreground-muted">
+          This artifact URL is not a supported HTTP(S) host surface.
+        </Text>
+      </View>
+    );
+  }
 
   return (
     <View className="min-h-0 flex-1 bg-card">
@@ -588,6 +602,10 @@ function ArtifactWebSurface(props: { readonly title: string; readonly uri: strin
         source={{ uri: entryUri }}
         accessibilityLabel={`${props.title} artifact preview`}
         originWhitelist={[`${entryOrigin}/*`, "about:blank"]}
+        incognito
+        sharedCookiesEnabled={false}
+        thirdPartyCookiesEnabled={false}
+        domStorageEnabled={false}
         javaScriptCanOpenWindowsAutomatically={false}
         setSupportMultipleWindows={false}
         allowsBackForwardNavigationGestures={false}
@@ -639,6 +657,7 @@ export function ThreadArtifactRouteScreen({ route }: ThreadArtifactRouteProps) {
     readonly revision: number;
   } | null>(null);
   const [busyAction, setBusyAction] = useState<"archive" | "cancel" | null>(null);
+  const iconSubtleColor = useThemeColor("--color-icon-subtle");
   const busy = busyAction !== null;
   const [reviseModalOpen, setReviseModalOpen] = useState(false);
   const revisingBaseRevisionRef = useRef<number | null>(null);
@@ -694,12 +713,12 @@ export function ThreadArtifactRouteScreen({ route }: ThreadArtifactRouteProps) {
     if (!revision) return null;
     return {
       _tag: "artifact-revision",
-      threadId,
+      threadId: artifact?.threadId ?? threadId,
       artifactId,
       revision: pinnedRevision,
       path: revision.entryPath,
     };
-  }, [artifactId, detail.data, pinnedRevision, revision, summary, threadId]);
+  }, [artifact?.threadId, artifactId, detail.data, pinnedRevision, revision, summary, threadId]);
   const uri = useHeldArtifactUrl(environmentId, resource, `${artifactId}/${pinnedRevision}`);
   const archive = useAtomCommand(threadArtifactEnvironment.archive, { reportFailure: false });
   const restore = useAtomCommand(threadArtifactEnvironment.restore, { reportFailure: false });
@@ -861,7 +880,7 @@ export function ThreadArtifactRouteScreen({ route }: ThreadArtifactRouteProps) {
           <View className="w-full max-w-md gap-3 rounded-2xl border border-border bg-sheet p-5">
             <View className="flex-row items-center gap-3">
               <View className="size-10 items-center justify-center rounded-xl bg-subtle">
-                <SymbolView name="clock" size={20} tintColor="#737373" />
+                <SymbolView name="clock" size={20} tintColor={iconSubtleColor} />
               </View>
               <View className="min-w-0 flex-1">
                 <Text className="text-base font-t3-bold text-foreground">Work in progress</Text>

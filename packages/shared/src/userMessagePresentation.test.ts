@@ -3,9 +3,11 @@ import {
   ASK_FEWER_QUESTIONS_NOTE,
   formatUserInputResponseQuestion,
   IMAGE_ONLY_BOOTSTRAP_PROMPT,
+  LEGACY_VIBE_WORKTREE_QUESTION_NOTE,
   parseUserInputResponseMessage,
   USER_INPUT_RESPONSE_PREFIX,
   userInputQuestionExcerpt,
+  VIBE_WORKTREE_QUESTION_NOTE,
   visibleAttachmentMessageText,
 } from "./userMessagePresentation.ts";
 
@@ -33,6 +35,22 @@ describe("question responses delivered as messages", () => {
       preferFewerQuestions: true,
     });
     expect(parseUserInputResponseMessage("ordinary-message", text)).toBeNull();
+  });
+
+  it.each([VIBE_WORKTREE_QUESTION_NOTE, LEGACY_VIBE_WORKTREE_QUESTION_NOTE])(
+    "strips the current and the stored Vibe Builder preference footer (%#)",
+    (note) => {
+      const text = `${USER_INPUT_RESPONSE_PREFIX}Ship it now?\nYes.\n\n${note}`;
+      expect(parseUserInputResponseMessage(responseId, text)).toEqual({
+        sections: [{ offset: 0, question: "Ship it now?", answer: "Yes." }],
+        preferFewerQuestions: true,
+      });
+    },
+  );
+
+  it("tells Vibe Builders the OS temp dir is open for writes", () => {
+    expect(VIBE_WORKTREE_QUESTION_NOTE).toContain("or a folder you create in the OS temp dir");
+    expect(VIBE_WORKTREE_QUESTION_NOTE).not.toContain("Keep all writes in your worktree");
   });
 
   it("retains multi-paragraph answers and other responses", () => {

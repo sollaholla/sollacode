@@ -1,5 +1,6 @@
 "use client";
 
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import {
   ACCOUNT_PROVIDER_LABELS,
   accountDisplayName,
@@ -13,7 +14,6 @@ import {
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { credentialErrorMessage } from "@t3tools/client-runtime/preview/credential-form";
 import {
-  isAgentsProjectId,
   type DesktopPreviewBridge,
   type EnvironmentId,
   type PreviewAccountOwner,

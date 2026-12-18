@@ -5,9 +5,44 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 
 describe("ComposerPendingUserInputPanel", () => {
+  it("describes the scope of the question preference on a regular question", () => {
+    const markup = renderToStaticMarkup(
+      <ComposerPendingUserInputPanel
+        askFewerQuestionsAvailable
+        pendingUserInputs={[
+          {
+            requestId: ApprovalRequestId.make("question-1"),
+            createdAt: "2026-08-21T22:45:52.000Z",
+            turnId: null,
+            questions: [
+              {
+                id: "theme",
+                header: "Theme",
+                question: "Which theme?",
+                options: [],
+                multiSelect: false,
+              },
+            ],
+          },
+        ]}
+        respondingRequestIds={[]}
+        answers={{}}
+        questionIndex={0}
+        onToggleOption={vi.fn()}
+        onAdvance={vi.fn()}
+        environmentId={EnvironmentId.make("environment-1")}
+        onRespond={vi.fn()}
+      />,
+    );
+    expect(markup).toContain('aria-label="Ask fewer questions"');
+    expect(markup).toContain('aria-describedby="pending-user-input-ask-fewer-hint"');
+    expect(markup).toContain("Required approvals still apply");
+  });
+
   it("renders the action approval as a phone-safe in-chat button", () => {
     const markup = renderToStaticMarkup(
       <ComposerPendingUserInputPanel
+        askFewerQuestionsAvailable
         pendingUserInputs={[
           {
             requestId: ApprovalRequestId.make("action-approval-1"),
@@ -34,6 +69,7 @@ describe("ComposerPendingUserInputPanel", () => {
       />,
     );
 
+    expect(markup).not.toContain("Ask fewer questions");
     expect(markup).toContain("Action approval");
     expect(markup).toContain(">Approve</span>");
     expect(markup).toContain("overflow-x-hidden");
@@ -44,6 +80,7 @@ describe("ComposerPendingUserInputPanel", () => {
   const credentialPanel = (mode: "password" | "code" | "person" | "manual") =>
     renderToStaticMarkup(
       <ComposerPendingUserInputPanel
+        askFewerQuestionsAvailable
         pendingUserInputs={[
           {
             requestId: ApprovalRequestId.make("credential-request:1"),
@@ -89,6 +126,7 @@ describe("ComposerPendingUserInputPanel", () => {
     const markup = credentialPanel("password");
     expect(markup).toContain("app.example.com");
     expect(markup).toContain("The agent says: Acme billing needs a login");
+    expect(markup).not.toContain("Ask fewer questions");
     expect(markup).toContain('type="password"');
     expect(markup).toContain("Username or email");
     expect(markup).toContain('value="work@example.com"');

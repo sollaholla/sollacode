@@ -1,6 +1,7 @@
 import { splitPromptIntoComposerSegments } from "./composer-editor-mentions";
 import { INLINE_TERMINAL_CONTEXT_PLACEHOLDER } from "./lib/terminalContext";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts";
+import { isSupportedImageFile } from "./lib/heicImage";
 
 export type ComposerTriggerKind = "path" | "slash-command" | "skill";
 export type ComposerSlashCommand =
@@ -10,7 +11,7 @@ export type ComposerSlashCommand =
   | "refresh-plan"
   | "action"
   | "sidechat"
-  | "noslop";
+  | "perfect";
 
 export interface ComposerTrigger {
   kind: ComposerTriggerKind;
@@ -338,7 +339,7 @@ export function detectComposerTrigger(text: string, cursorInput: number): Compos
 
 export function parseStandaloneComposerSlashCommand(
   text: string,
-): Exclude<ComposerSlashCommand, "model" | "action" | "sidechat" | "noslop"> | null {
+): Exclude<ComposerSlashCommand, "model" | "action" | "sidechat" | "perfect"> | null {
   // "refresh-plan" is listed before "plan" so the alternation cannot match the
   // shorter name first and read `/refresh-plan` as a mode switch.
   const match = /^\/(refresh-plan|plan|default)\s*$/i.exec(text.trim());
@@ -405,7 +406,7 @@ export function classifyComposerFileIntake(
   let error: string | null = null;
   let slots = options.imageSlotsUsed;
   for (const file of files) {
-    if (!file.type.startsWith("image/")) {
+    if (!isSupportedImageFile(file)) {
       const path = options.resolvePath(file);
       if (path !== null) {
         referencedPaths.push(path);

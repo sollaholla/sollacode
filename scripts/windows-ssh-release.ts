@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Standalone release orchestration needs hard subprocess timeouts.
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Standalone release orchestration needs hard subprocess timeouts.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -6,6 +6,17 @@ import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers";
+
+import {
+  RELEASE_SCRATCH_OWNER_FILE,
+  WINDOWS_RELEASE_SCRATCH_PREFIX,
+} from "@t3tools/shared/releaseRetentionPolicy";
+
+import { hashPaths } from "./lib/desktop-build-cache.ts";
+import {
+  parseWindowsPayloadManifest,
+  WINDOWS_PAYLOAD_MANIFEST_MAX_BYTES,
+} from "./lib/windows-payload-manifest.ts";
 
 interface CommandResult {
   readonly exitCode: number;
@@ -36,10 +47,13 @@ export interface WindowsReleaseBuildContext {
   readonly buildEnvironment: NodeJS.ProcessEnv;
   readonly repoRoot: string;
   readonly version: string;
+  /** Primary workspace root that owns `release/` caches, outputs, and prebuilds when building from a pinned worktree. */
+  readonly workspaceRoot?: string;
 }
 
 const WINDOWS_ARCH = "x64";
 const WINDOWS_INSTALLER_SCRIPT = "windows-release-install.ps1";
+const WINDOWS_PAYLOAD_MANIFEST = "windows-payload.json";
 const SSH_OPTIONS = [
   "-o",
   "BatchMode=yes",
@@ -51,6 +65,23 @@ const SSH_OPTIONS = [
   "StrictHostKeyChecking=accept-new",
   "-o",
   "LogLevel=ERROR",
+  // Some tunnel/relay paths (seen on the tailnet relay 2026-12-15) drop
+  // DSCP-marked packets after the TCP handshake, so the session hangs at the
+  // banner exchange. Plain best-effort marking connects reliably.
+  "-o",
+  "IPQoS=none",
+] as const;
+// Backstop for the remote guarded installer, which bounds each of its own
+// steps (about 20 minutes in the worst case). Ending ssh does not stop the
+// remote script, so this only keeps the release from waiting forever on a
+// dropped connection or a stuck step.
+const WINDOWS_INSTALL_SSH_TIMEOUT_MS = 30 * 60_000;
+// Notice a silently dropped connection during the minutes-long install.
+const SSH_KEEPALIVE_OPTIONS = [
+  "-o",
+  "ServerAliveInterval=15",
+  "-o",
+  "ServerAliveCountMax=8",
 ] as const;
 const WINDOWS_PROBE_COMMAND =
   'powershell -NoProfile -NonInteractive -Command "$result = [ordered]@{ Platform = [System.Environment]::OSVersion.Platform.ToString(); ComputerName = $env:COMPUTERNAME; UserProfile = $env:USERPROFILE }; $result | ConvertTo-Json -Compress"';
@@ -215,9 +246,24 @@ export function resolveWindowsSshDestinations(input: {
   );
 }
 
+export type WindowsLocalCompression = "store" | "normal" | "maximum";
+
+export function resolveWindowsLocalCompression(
+  configuredValue: string | undefined,
+): WindowsLocalCompression {
+  const value = configuredValue?.trim().toLowerCase();
+  if (!value) return "store";
+  if (value === "store" || value === "normal" || value === "maximum") return value;
+  throw new Error(
+    `The configured Windows local release compression is invalid: ${configuredValue ?? ""} (expected "store", "normal", or "maximum").`,
+  );
+}
+
 export function buildWindowsArtifactArgs(input: {
   readonly artifactBuildScript: string;
+  readonly compression?: WindowsLocalCompression;
   readonly outputDirectory: string;
+  readonly payloadManifestOut: string;
   readonly resourceMonitorPrebuild: string;
   readonly wslPrebuild: string;
 }): ReadonlyArray<string> {
@@ -235,7 +281,18 @@ export function buildWindowsArtifactArgs(input: {
     input.resourceMonitorPrebuild,
     "--wsl-prebuild",
     input.wslPrebuild,
+    "--payload-manifest-out",
+    input.payloadManifestOut,
+    ...(input.compression !== undefined ? ["--compression", input.compression] : []),
   ];
+}
+
+export function buildWindowsScpArgs(input: {
+  readonly destination: string;
+  readonly localPaths: ReadonlyArray<string>;
+  readonly remoteDirectory: string;
+}): ReadonlyArray<string> {
+  return [...SSH_OPTIONS, ...input.localPaths, `${input.destination}:${input.remoteDirectory}/`];
 }
 
 export async function runWindowsThenMacRelease(input: {
@@ -345,17 +402,18 @@ async function discoverWindowsSshProbe(): Promise<WindowsSshProbe | undefined> {
     users,
   });
 
-  for (const destination of destinations) {
-    const result = await runCommandCapture("ssh", [
-      ...SSH_OPTIONS,
-      destination,
-      WINDOWS_PROBE_COMMAND,
-    ]).catch(() => undefined);
-    if (!result || result.exitCode !== 0) continue;
-    const probe = parseProbeOutput(destination, result.stdout);
-    if (probe) return probe;
-  }
-  return undefined;
+  const probeResults = await Promise.all(
+    destinations.map(async (destination) => {
+      const result = await runCommandCapture("ssh", [
+        ...SSH_OPTIONS,
+        destination,
+        WINDOWS_PROBE_COMMAND,
+      ]).catch(() => undefined);
+      if (!result || result.exitCode !== 0) return undefined;
+      return parseProbeOutput(destination, result.stdout);
+    }),
+  );
+  return probeResults.find((probe): probe is WindowsSshProbe => probe !== undefined);
 }
 
 function assertExistingFile(filePath: string, description: string): string {
@@ -366,22 +424,26 @@ function assertExistingFile(filePath: string, description: string): string {
   return resolved;
 }
 
-function resolveResourceMonitorPrebuild(repoRoot: string): string {
-  const configured = process.env.T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD?.trim();
-  if (configured) return assertExistingFile(configured, "The Windows resource-monitor prebuild");
-  const prebuild = assertExistingFile(
-    NodePath.join(
-      repoRoot,
-      "native",
-      "resource-monitor",
-      "target",
-      "x86_64-pc-windows-msvc",
-      "release",
-      "t3-resource-monitor.exe",
-    ),
-    "The Windows resource-monitor prebuild",
+const RESOURCE_MONITOR_SOURCE_PATHS = [
+  "native/resource-monitor/Cargo.toml",
+  "native/resource-monitor/Cargo.lock",
+  "native/resource-monitor/src",
+] as const;
+
+function resourceMonitorPrebuildPath(root: string): string {
+  return NodePath.join(
+    root,
+    "native",
+    "resource-monitor",
+    "target",
+    "x86_64-pc-windows-msvc",
+    "release",
+    "t3-resource-monitor.exe",
   );
-  const sourceDirectory = NodePath.join(repoRoot, "native", "resource-monitor");
+}
+
+function assertPrebuildNotOlderThanSources(prebuildPath: string, sourceRepoRoot: string): void {
+  const sourceDirectory = NodePath.join(sourceRepoRoot, "native", "resource-monitor");
   const sourceFiles = [
     NodePath.join(sourceDirectory, "Cargo.toml"),
     NodePath.join(sourceDirectory, "Cargo.lock"),
@@ -389,7 +451,7 @@ function resolveResourceMonitorPrebuild(repoRoot: string): string {
       .map((entry) => NodePath.join(sourceDirectory, "src", String(entry)))
       .filter((entry) => NodeFS.existsSync(entry) && NodeFS.statSync(entry).isFile()),
   ];
-  const prebuildModifiedAt = NodeFS.statSync(prebuild).mtimeMs;
+  const prebuildModifiedAt = NodeFS.statSync(prebuildPath).mtimeMs;
   const newerSource = sourceFiles.find(
     (sourceFile) => NodeFS.statSync(sourceFile).mtimeMs > prebuildModifiedAt,
   );
@@ -398,7 +460,35 @@ function resolveResourceMonitorPrebuild(repoRoot: string): string {
       `The Windows resource-monitor prebuild is older than ${newerSource}. Rebuild it on Windows or set T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD to a current x64 binary.`,
     );
   }
-  return prebuild;
+}
+
+export function resolveResourceMonitorPrebuild(
+  repoRoot: string,
+  workspaceRoot = repoRoot,
+  configuredPrebuild = process.env.T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD,
+): string {
+  const configured = configuredPrebuild?.trim();
+  if (configured) return assertExistingFile(configured, "The Windows resource-monitor prebuild");
+  const sameRoot = NodePath.resolve(repoRoot) === NodePath.resolve(workspaceRoot);
+  const localPrebuild = resourceMonitorPrebuildPath(repoRoot);
+  if (sameRoot || NodeFS.existsSync(localPrebuild)) {
+    const prebuild = assertExistingFile(localPrebuild, "The Windows resource-monitor prebuild");
+    assertPrebuildNotOlderThanSources(prebuild, repoRoot);
+    return prebuild;
+  }
+  const workspacePrebuild = assertExistingFile(
+    resourceMonitorPrebuildPath(workspaceRoot),
+    "The Windows resource-monitor prebuild",
+  );
+  const pinnedSourcesHash = hashPaths(RESOURCE_MONITOR_SOURCE_PATHS, repoRoot);
+  const workspaceSourcesHash = hashPaths(RESOURCE_MONITOR_SOURCE_PATHS, workspaceRoot);
+  if (pinnedSourcesHash !== workspaceSourcesHash) {
+    throw new Error(
+      `The pinned commit's native/resource-monitor sources differ from the workspace prebuild at ${workspacePrebuild}. Rebuild it on Windows or set T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD to a matching x64 binary.`,
+    );
+  }
+  assertPrebuildNotOlderThanSources(workspacePrebuild, workspaceRoot);
+  return workspacePrebuild;
 }
 
 function assertLinuxX64Binary(filePath: string): string {
@@ -493,7 +583,11 @@ async function resolveDockerRuntime(): Promise<DockerRuntime> {
   }
 }
 
-async function buildWslNodePtyPrebuild(repoRoot: string, outputPath: string): Promise<string> {
+async function buildWslNodePtyPrebuild(
+  repoRoot: string,
+  outputPath: string,
+  releaseDirectory = NodePath.join(repoRoot, "release"),
+): Promise<string> {
   const configured = process.env.T3CODE_DESKTOP_WSL_PREBUILD?.trim();
   if (configured) return assertLinuxX64Binary(configured);
 
@@ -510,8 +604,7 @@ async function buildWslNodePtyPrebuild(repoRoot: string, outputPath: string): Pr
     throw new Error("Could not resolve the installed node-pty version for the WSL prebuild.");
   }
   const cachePath = NodePath.join(
-    repoRoot,
-    "release",
+    releaseDirectory,
     ".native-cache",
     `node-pty-${nodePtyManifest.version}-linux-x64`,
     "pty.node",
@@ -568,9 +661,10 @@ async function buildWslNodePtyPrebuild(repoRoot: string, outputPath: string): Pr
   }
 }
 
-function sha256(filePath: string): string {
+// Streamed: the installer is a couple of hundred megabytes.
+async function sha256(filePath: string): Promise<string> {
   const hash = NodeCrypto.createHash("sha256");
-  hash.update(NodeFS.readFileSync(filePath));
+  for await (const chunk of NodeFS.createReadStream(filePath)) hash.update(chunk as Buffer);
   return hash.digest("hex");
 }
 
@@ -578,21 +672,52 @@ function powerShellLiteral(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
+/** The ssh command that runs the guarded installer from `remoteDirectory` under the user profile. */
+export function buildWindowsInstallCommand(input: {
+  readonly installerName: string;
+  readonly installerSha256: string;
+  readonly remoteDirectory: string;
+  readonly version: string;
+}): string {
+  const remotePath = (name: string) =>
+    `(Join-Path $env:USERPROFILE ${powerShellLiteral(`${input.remoteDirectory}/${name}`)})`;
+  return [
+    "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command",
+    `"& ${remotePath(WINDOWS_INSTALLER_SCRIPT)}`,
+    `-InstallerPath ${remotePath(input.installerName)}`,
+    `-ExpectedVersion ${powerShellLiteral(input.version)}`,
+    `-ExpectedSha256 ${powerShellLiteral(input.installerSha256)}`,
+    `-PayloadManifestPath ${remotePath(WINDOWS_PAYLOAD_MANIFEST)}"`,
+  ].join(" ");
+}
+
+/** Reads the manifest the Windows build wrote, refusing one the installer would reject. */
+function readWindowsPayloadManifest(filePath: string) {
+  const resolved = assertExistingFile(filePath, "The Windows payload manifest");
+  if (NodeFS.statSync(resolved).size > WINDOWS_PAYLOAD_MANIFEST_MAX_BYTES) {
+    throw new Error(`The Windows payload manifest at ${resolved} is too large.`);
+  }
+  return parseWindowsPayloadManifest(NodeFS.readFileSync(resolved, "utf8"));
+}
+
 async function createRemoteDirectory(probe: WindowsSshProbe, relativePath: string): Promise<void> {
   const command = `powershell -NoProfile -NonInteractive -Command "New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE ${powerShellLiteral(relativePath)}) | Out-Null"`;
   await runCommand("ssh", [...SSH_OPTIONS, probe.destination, command]);
 }
 
-async function copyToWindows(
+async function copyFilesToWindows(
   probe: WindowsSshProbe,
-  localPath: string,
-  remoteRelativePath: string,
+  localPaths: ReadonlyArray<string>,
+  remoteDirectory: string,
 ): Promise<void> {
-  await runCommand("scp", [
-    ...SSH_OPTIONS,
-    localPath,
-    `${probe.destination}:${remoteRelativePath}`,
-  ]);
+  await runCommand(
+    "scp",
+    buildWindowsScpArgs({
+      destination: probe.destination,
+      localPaths,
+      remoteDirectory,
+    }),
+  );
 }
 
 async function cleanRemoteDirectory(probe: WindowsSshProbe, relativePath: string): Promise<void> {
@@ -635,6 +760,31 @@ async function verifyExternalWindowsHealth(probe: WindowsSshProbe): Promise<void
   });
 }
 
+/**
+ * Create this run's scratch folder under `release/` and stamp it with the owning process, so
+ * post-install housekeeping can tell a live run from one that was killed before its `finally`.
+ */
+export function createWindowsReleaseScratchDirectory(releaseDirectory: string): string {
+  const directory = NodeFS.mkdtempSync(
+    NodePath.join(releaseDirectory, WINDOWS_RELEASE_SCRATCH_PREFIX),
+  );
+  try {
+    NodeFS.writeFileSync(
+      NodePath.join(directory, RELEASE_SCRATCH_OWNER_FILE),
+      `${JSON.stringify({
+        pid: process.pid,
+        host: NodeOS.hostname(),
+        startedAt: new Date().toISOString(),
+      })}\n`,
+      { flag: "wx", mode: 0o600 },
+    );
+  } catch (error) {
+    NodeFS.rmSync(directory, { force: true, recursive: true });
+    throw error;
+  }
+  return directory;
+}
+
 export async function installWindowsReleaseOverSshIfAvailable(
   context: WindowsReleaseBuildContext,
 ): Promise<boolean> {
@@ -649,19 +799,24 @@ export async function installWindowsReleaseOverSshIfAvailable(
   process.stdout.write(
     `Detected Windows SSH host ${probe.computerName}. Building and installing Windows before macOS...\n`,
   );
-  const releaseDirectory = NodePath.join(context.repoRoot, "release");
+  const workspaceRoot = context.workspaceRoot ?? context.repoRoot;
+  const releaseDirectory = NodePath.join(workspaceRoot, "release");
   NodeFS.mkdirSync(releaseDirectory, { recursive: true });
-  const temporaryDirectory = NodeFS.mkdtempSync(
-    NodePath.join(releaseDirectory, ".windows-release-"),
-  );
+  const temporaryDirectory = createWindowsReleaseScratchDirectory(releaseDirectory);
   const remoteDirectory = `t3code-release-${NodeCrypto.randomBytes(6).toString("hex")}`;
   let remoteDirectoryCreated = false;
   try {
     const wslPrebuild = await buildWslNodePtyPrebuild(
       context.repoRoot,
       NodePath.join(temporaryDirectory, "pty.node"),
+      releaseDirectory,
     );
-    const resourceMonitorPrebuild = resolveResourceMonitorPrebuild(context.repoRoot);
+    const resourceMonitorPrebuild = resolveResourceMonitorPrebuild(
+      context.repoRoot,
+      workspaceRoot,
+      context.buildEnvironment.T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD ??
+        process.env.T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD,
+    );
     // Its own folder: a Mac build can run at the same time (see
     // scripts/lib/desktop-build-lock.ts), and retention keeps the newest few.
     const outputDirectory = NodePath.join(releaseDirectory, "win");
@@ -669,12 +824,21 @@ export async function installWindowsReleaseOverSshIfAvailable(
       outputDirectory,
       `Solla-Code-${context.version}-${WINDOWS_ARCH}.exe`,
     );
+    // In the fresh temporary directory, so it can never be a stale copy from
+    // an earlier build of the same version.
+    const payloadManifestPath = NodePath.join(temporaryDirectory, WINDOWS_PAYLOAD_MANIFEST);
 
+    const compression = resolveWindowsLocalCompression(
+      context.buildEnvironment.T3CODE_WINDOWS_LOCAL_COMPRESSION ??
+        process.env.T3CODE_WINDOWS_LOCAL_COMPRESSION,
+    );
     await runCommand(
       process.execPath,
       buildWindowsArtifactArgs({
         artifactBuildScript: context.artifactBuildScript,
+        compression,
         outputDirectory,
+        payloadManifestOut: payloadManifestPath,
         resourceMonitorPrebuild,
         wslPrebuild,
       }),
@@ -684,32 +848,47 @@ export async function installWindowsReleaseOverSshIfAvailable(
       },
     );
     assertExistingFile(artifactPath, "The Windows NSIS release artifact");
-
-    await createRemoteDirectory(probe, remoteDirectory);
-    remoteDirectoryCreated = true;
+    const payloadSummary = readWindowsPayloadManifest(payloadManifestPath)
+      .files.map((file) => `${NodePath.posix.basename(file.path)} ${file.sha256.slice(0, 12)}`)
+      .join(", ");
     const installerName = NodePath.basename(artifactPath);
     const installerScriptPath = assertExistingFile(
       NodePath.join(context.repoRoot, "scripts", WINDOWS_INSTALLER_SCRIPT),
       "The Windows guarded installer",
     );
-    await copyToWindows(probe, artifactPath, `${remoteDirectory}/${installerName}`);
-    await copyToWindows(
+
+    const [installerSha256] = await Promise.all([
+      sha256(artifactPath),
+      createRemoteDirectory(probe, remoteDirectory).then(() => {
+        remoteDirectoryCreated = true;
+      }),
+    ]);
+    await copyFilesToWindows(
       probe,
-      installerScriptPath,
-      `${remoteDirectory}/${WINDOWS_INSTALLER_SCRIPT}`,
+      [artifactPath, installerScriptPath, payloadManifestPath],
+      remoteDirectory,
     );
 
-    const installerCommand = [
-      "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command",
-      `"& (Join-Path $env:USERPROFILE ${powerShellLiteral(`${remoteDirectory}/${WINDOWS_INSTALLER_SCRIPT}`)})`,
-      `-InstallerPath (Join-Path $env:USERPROFILE ${powerShellLiteral(`${remoteDirectory}/${installerName}`)})`,
-      `-ExpectedVersion ${powerShellLiteral(context.version)}`,
-      `-ExpectedSha256 ${powerShellLiteral(sha256(artifactPath))}"`,
-    ].join(" ");
-    await runCommand("ssh", [...SSH_OPTIONS, probe.destination, installerCommand]);
+    const installerCommand = buildWindowsInstallCommand({
+      installerName,
+      installerSha256,
+      remoteDirectory,
+      version: context.version,
+    });
+    await runCommand(
+      "ssh",
+      [...SSH_OPTIONS, ...SSH_KEEPALIVE_OPTIONS, probe.destination, installerCommand],
+      {},
+      WINDOWS_INSTALL_SSH_TIMEOUT_MS,
+    ).catch((error: unknown) => {
+      throw new Error(
+        `The Windows guarded install did not complete: ${error instanceof Error ? error.message : String(error)} Check that Solla Code is still running on ${probe.computerName}.`,
+        { cause: error },
+      );
+    });
     await verifyExternalWindowsHealth(probe);
     process.stdout.write(
-      `Windows ${context.version} is installed, running with --auto-resume, and remotely healthy.\n`,
+      `Windows ${context.version} is installed with this build's payload (${payloadSummary}), running with --auto-resume, and remotely healthy.\n`,
     );
     return true;
   } finally {

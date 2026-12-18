@@ -46,11 +46,13 @@ import {
   orchestratorLookupRouteLayer,
   assetRouteLayer,
   fileViewRouteLayer,
+  imageConversionRouteLayer,
   linkPreviewRouteLayer,
   serverEnvironmentHttpApiLayer,
   staticAndDevRouteLayer,
   browserApiCorsLayer,
   httpCompressionLayer,
+  httpRequestBodyLimitLayer,
 } from "./http.ts";
 import { fixPath } from "./os-jank.ts";
 import { voiceNoteRuntimeStartupLayer } from "./voiceNoteRuntimeStartup.ts";
@@ -65,6 +67,8 @@ import { ProviderSessionDirectoryLive } from "./provider/Layers/ProviderSessionD
 import * as ProviderSessionRuntime from "./persistence/ProviderSessionRuntime.ts";
 import { ProviderAdapterRegistryLive } from "./provider/Layers/ProviderAdapterRegistry.ts";
 import * as ProviderEventLoggers from "./provider/Layers/ProviderEventLoggers.ts";
+import { ProjectCheckStoreLive } from "./provider/projectCheckHook.ts";
+import { SollaSkillsStoreLive } from "./provider/sollaSkills.ts";
 import { ProviderServiceLive } from "./provider/Layers/ProviderService.ts";
 import { ProviderSessionReaperLive } from "./provider/Layers/ProviderSessionReaper.ts";
 import { RuntimeLeaseRegistryLive } from "./provider/Layers/RuntimeLeaseRegistry.ts";
@@ -94,6 +98,10 @@ import * as PreviewManager from "./preview/Manager.ts";
 import * as VmManager from "./vm/VmManager.ts";
 import * as VmAgentWorkspace from "./vm/VmAgentWorkspace.ts";
 import { VmAgentTaskSchedulerLive } from "./vm/VmAgentTaskScheduler.ts";
+import { VibeStoreLive } from "./persistence/Layers/VibeStore.ts";
+import { VibeBoardsLive } from "./vibe/VibeBoards.ts";
+import { VibeVerificationLive } from "./vibe/verification/VibeVerification.ts";
+import { VibeSchedulerLive } from "./vibe/VibeScheduler.ts";
 import { VmAgentStoreLive } from "./persistence/Layers/VmAgents.ts";
 import { PreviewSessionStoreLive } from "./persistence/Layers/PreviewSessions.ts";
 import { VmAgentWorkspaceStoreLive } from "./persistence/Layers/VmAgentWorkspaces.ts";
@@ -234,24 +242,39 @@ const HttpServerLive = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     if (typeof Bun !== "undefined") {
-      const BunHttpServer = yield* Effect.promise(
-        () => import("@effect/platform-bun/BunHttpServer"),
-      );
+      const [{ DEFAULT_HTTP_MAX_BODY_BYTES }, BunHttpServer] = yield* Effect.all([
+        Effect.promise(() => import("./http.ts")),
+        Effect.promise(() => import("@effect/platform-bun/BunHttpServer")),
+      ]);
       return BunHttpServer.layer({
         port: config.port,
         hostname: config.host ?? "127.0.0.1",
+        // Parity with NodeHttpServer's 30s headersTimeout & 32 MiB HTTP body limit.
+        // Patched @effect/platform-bun enforces a 32 MiB WebSocket maxPayloadLength
+        // globally, while MediaRelay and relay pipeSockets enforce 4 MiB on /ws/media.
+        idleTimeout: 30,
+        maxRequestBodySize: DEFAULT_HTTP_MAX_BODY_BYTES,
         gracefulShutdownTimeout: HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS,
       });
     } else {
-      const [NodeHttpServer, NodeHttp] = yield* Effect.all([
-        Effect.promise(() => import("@effect/platform-node/NodeHttpServer")),
+      const [{ layerBoundedNodeHttpServer }, NodeHttp] = yield* Effect.all([
+        Effect.promise(() => import("./http/boundedNodeHttpServer.ts")),
         Effect.promise(() => import("node:http")),
       ]);
-      return NodeHttpServer.layer(() => answerRequestsWhileStarting(NodeHttp.createServer()), {
-        host: config.host ?? "127.0.0.1",
-        port: config.port,
-        gracefulShutdownTimeout: HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS,
-      });
+      return layerBoundedNodeHttpServer(
+        () => {
+          const httpServer = NodeHttp.createServer();
+          // Bound slow-header attacks without cutting off long-lived SSE or
+          // WebSocket streams.
+          httpServer.headersTimeout = 30_000;
+          return answerRequestsWhileStarting(httpServer);
+        },
+        {
+          host: config.host ?? "127.0.0.1",
+          port: config.port,
+          gracefulShutdownTimeout: HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS,
+        },
+      );
     }
   }),
 );
@@ -271,17 +294,22 @@ const PlatformServicesLive = Layer.unwrap(
   }),
 );
 
-const ProviderCommandReactorWithActionApprovalLive = Layer.mergeAll(
-  ActionApprovalBroker.layer,
-  ProviderCommandReactorLive.pipe(Layer.provide(ActionApprovalBroker.layer)),
-);
-
 // A compaction scheduled from Settings runs first: it needs the database file
 // to itself, before the SQLite client below opens it. The HTTP listener is
 // already up by then and labels its "starting" page while it runs.
 const PersistenceLayerLive = Layer.empty.pipe(
   Layer.provideMerge(SqlitePersistenceLayerLive),
   Layer.provideMerge(DatabaseCompaction.startupLayer),
+);
+
+const VibePersistenceLive = VibeStoreLive.pipe(Layer.provide(PersistenceLayerLive));
+
+const ProviderCommandReactorWithActionApprovalLive = Layer.mergeAll(
+  ActionApprovalBroker.layer,
+  ProviderCommandReactorLive.pipe(
+    Layer.provide(ActionApprovalBroker.layer),
+    Layer.provide(VibePersistenceLive),
+  ),
 );
 
 const ThreadArtifactLayerLive = ThreadArtifactService.layer.pipe(
@@ -316,6 +344,7 @@ const ProviderSessionDirectoryLayerLive = ProviderSessionDirectoryLive.pipe(
 // NDJSON writers and is provided at the outer runtime layer so both
 // `ProviderService` and the per-instance drivers read the same logger pair.
 const ProviderLayerLive = ProviderServiceLive.pipe(
+  Layer.provide(VibePersistenceLive),
   Layer.provide(ProviderAdapterRegistryLive),
   Layer.provideMerge(ProviderSessionDirectoryLayerLive),
 );
@@ -441,6 +470,23 @@ const VmAgentTaskSchedulerLayerLive = VmAgentTaskSchedulerLive.pipe(
   Layer.provide(VmAgentTaskSchedulerDependenciesLive),
 );
 
+// Vibe boards: the store, the board service and the loop that runs items.
+// Self-contained like the agent task scheduler, so the runtime chain's type
+// stays small enough for the compiler to resolve.
+const VibeLayerLive = VibeSchedulerLive.pipe(
+  Layer.provideMerge(VibeBoardsLive),
+  Layer.provideMerge(VibeVerificationLive),
+  Layer.provideMerge(VibePersistenceLive),
+  Layer.provide(
+    Layer.mergeAll(
+      OrchestrationLayerLive,
+      GitVcsDriver.layer,
+      ProviderLayerLive,
+      ServerSettingsLayerLive,
+    ),
+  ),
+);
+
 const WorkspaceEntriesLayerLive = WorkspaceEntries.layer.pipe(Layer.provide(WorkspacePaths.layer));
 
 const WorkspaceFileSystemLayerLive = WorkspaceFileSystem.layer.pipe(
@@ -486,7 +532,7 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   Layer.provideMerge(VcsLayerLive),
   Layer.provideMerge(ProviderRuntimeLayerLive),
   Layer.provideMerge(Layer.mergeAll(TerminalLayerLive, PreviewLayerLive, VmLayerLive)),
-  Layer.provideMerge(VmAgentTaskSchedulerLayerLive),
+  Layer.provideMerge(Layer.merge(VmAgentTaskSchedulerLayerLive, VibeLayerLive)),
   Layer.provideMerge(PersistenceLayerLive),
   Layer.provideMerge(Keybindings.layer),
   Layer.provideMerge(ProviderRegistryLive),
@@ -501,7 +547,9 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   // `ProviderService` (canonical stream, written after event normalization).
   // Provided once at the runtime level so every consumer sees the same
   // logger instances.
-  Layer.provideMerge(ProviderEventLoggers.layer),
+  Layer.provideMerge(
+    Layer.mergeAll(ProviderEventLoggers.layer, ProjectCheckStoreLive, SollaSkillsStoreLive),
+  ),
   // `OpenCodeDriver.create()` yields `OpenCodeRuntime`; previously the old
   // `ProviderRegistryLive` pulled `OpenCodeRuntimeLive` in for itself, but
   // the rewritten registry reads snapshots off the instance registry and
@@ -612,6 +660,7 @@ export const makeRoutesLayer = Layer.mergeAll(
     agentCallRouteLayer,
     assetRouteLayer,
     fileViewRouteLayer,
+    imageConversionRouteLayer,
     linkPreviewRouteLayer,
     staticAndDevRouteLayer,
     websocketRpcRouteLayer,
@@ -651,6 +700,7 @@ export const makeRoutesLayer = Layer.mergeAll(
   Layer.provide(HostApprovalBroker.layer),
   Layer.provide(ServerSelfUpdate.layer),
   Layer.provide(browserApiCorsLayer),
+  Layer.provide(httpRequestBodyLimitLayer),
   Layer.provide(httpCompressionLayer),
 );
 

@@ -27,6 +27,7 @@ import type {
 import { PREFERRED_DEFAULT_CODEX_MODELS, ServerSettingsError } from "@t3tools/contracts";
 
 import { createModelCapabilities } from "@t3tools/shared/model";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { codexAppServerArgs, resolveCodexLaunchArgs } from "./codexLaunchArgs.ts";
 import {
@@ -432,16 +433,19 @@ interface CodexAppServerConnectionInput {
   readonly launchArgs?: string;
   readonly cwd: string;
   readonly environment?: NodeJS.ProcessEnv;
+  readonly isolatedEnvironment?: boolean;
+  readonly maxIncomingMessageLength?: number;
 }
 
-const connectCodexAppServer = Effect.fn("CodexProvider.connectAppServer")(function* (
+export const connectCodexAppServer = Effect.fn("CodexProvider.connectAppServer")(function* (
   input: CodexAppServerConnectionInput,
 ) {
   // `~` is not shell-expanded when env vars are set via `child_process.spawn`,
   // so resolve isolated account homes before launching the provider.
   const resolvedHomePath = input.homePath ? expandHomePath(input.homePath) : undefined;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const environment = {
+  const environment: NodeJS.ProcessEnv = {
+    ...(input.isolatedEnvironment ? {} : scrubServerProcessEnv(process.env)),
     ...input.environment,
     ...(resolvedHomePath ? { CODEX_HOME: resolvedHomePath } : {}),
   };
@@ -450,15 +454,23 @@ const connectCodexAppServer = Effect.fn("CodexProvider.connectAppServer")(functi
     codexAppServerArgs(input.launchArgs),
     {
       env: environment,
-      extendEnv: true,
+      extendEnv: false,
     },
+  ).pipe(
+    Effect.mapError(
+      (cause) =>
+        new CodexErrors.CodexAppServerSpawnError({
+          command: `${input.binaryPath} app-server`,
+          cause,
+        }),
+    ),
   );
   const child = yield* spawner
     .spawn(
       ChildProcess.make(spawnCommand.command, spawnCommand.args, {
         cwd: input.cwd,
         env: environment,
-        extendEnv: true,
+        extendEnv: false,
         forceKillAfter: CODEX_APP_SERVER_PROBE_FORCE_KILL_AFTER,
         shell: spawnCommand.shell,
       }),
@@ -472,7 +484,14 @@ const connectCodexAppServer = Effect.fn("CodexProvider.connectAppServer")(functi
           }),
       ),
     );
-  const clientContext = yield* Layer.build(CodexClient.layerChildProcess(child));
+  const clientContext = yield* Layer.build(
+    CodexClient.layerChildProcess(
+      child,
+      input.maxIncomingMessageLength
+        ? { maxIncomingMessageLength: input.maxIncomingMessageLength }
+        : {},
+    ),
+  );
   const client = yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
     Effect.provide(clientContext),
   );
@@ -699,7 +718,8 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     environment: resolvedEnvironment,
   });
   const probeResult = yield* Effect.gen(function* () {
-    while (true) {
+    // A hung app-server must release the instance refresh lock for the next request.
+    for (let attemptNumber = 1; ; attemptNumber++) {
       const attempt = yield* probeEffect.pipe(
         Effect.scoped,
         Effect.timeoutOption(Duration.millis(AUTH_PROBE_TIMEOUT_MS)),
@@ -707,6 +727,9 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       );
       if (Result.isFailure(attempt) || Option.isSome(attempt.success)) {
         return attempt;
+      }
+      if (attemptNumber === 2) {
+        return Result.fail(new Error("Timed out waiting for Codex after two attempts"));
       }
       yield* Effect.logDebug("Codex provider status probe timed out; retrying");
       yield* Effect.sleep(CODEX_PROVIDER_STATUS_RETRY_DELAY);

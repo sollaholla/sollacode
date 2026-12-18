@@ -35,7 +35,7 @@ describe("describeLocalServer", () => {
     );
     expect(details.label).toBe("Vite");
     expect(details.project).toBe("harbor");
-    expect(details.command).toBe("node node_modules/.bin/vite --host 127.0.0.1 --port 8981");
+    expect(details.command).toBe("node node_modules/.bin/vite --host ••• --port 8981");
   });
 
   it("finds packages run from an npx cache", () => {
@@ -89,7 +89,7 @@ describe("describeLocalServer", () => {
     expect(details.label).toBe("Python file server");
     expect(details.project).toBe("share");
     expect(details.command).toBe(
-      "Python -m http.server 8931 --bind 127.0.0.1 --directory ~/Music/mixtape/share",
+      "Python -m http.server 8931 --bind ••• --directory ~/Music/mixtape/share",
     );
   });
 
@@ -155,7 +155,7 @@ describe("describeLocalServer", () => {
 });
 
 describe("maskSecrets", () => {
-  it("masks values that look like secrets", () => {
+  it("masks values that look like secrets, IP addresses, and emails", () => {
     expect(
       maskSecrets([
         "--token",
@@ -163,6 +163,16 @@ describe("maskSecrets", () => {
         "--api-key=xyz",
         "AUTH_TOKEN=s3cret",
         "https://user:pass@example.test/db",
+        "--host",
+        "100.64.1.2",
+        "--bind=192.168.1.5",
+        "--listen",
+        "[::1]:3000",
+        "--ipv6",
+        "fe80::1",
+        "http://10.0.0.5:8080/api",
+        "--email",
+        "work@example.com",
         "--port",
         "80",
       ]),
@@ -172,8 +182,110 @@ describe("maskSecrets", () => {
       "--api-key=•••",
       "AUTH_TOKEN=•••",
       "https://•••@example.test/db",
+      "--host",
+      "•••",
+      "--bind=•••",
+      "--listen",
+      "[•••]:3000",
+      "--ipv6",
+      "•••",
+      "http://•••:8080/api",
+      "--email",
+      "•••@•••",
       "--port",
       "80",
+    ]);
+  });
+
+  it("masks URL query secrets, fragment tokens, inline Bearer headers, and bare token prefixes", () => {
+    const fakeApiKey = ["sk", "test", "0".repeat(20)].join("-");
+    const fakeClassicPat = ["ghp", "0".repeat(36)].join("_");
+    const fakeFinePat = ["github", "pat", "0".repeat(28)].join("_");
+    const fakeBotToken = ["xoxb", "0".repeat(10), "0".repeat(10)].join("-");
+    const fakeJwt = ["eyJhbGciOiJub25lIn0", "eyJzdWIiOiJ0ZXN0In0", "c2lnbmF0dXJlMTIzNA"].join(".");
+    expect(
+      maskSecrets([
+        "https://api.example.test/hook?token=abc123&mode=fast&api_key=xyz789&secret=s1&password=p1&key=k1#access_token=frag1",
+        "Authorization: Bearer top-secret-value",
+        fakeApiKey,
+        fakeClassicPat,
+        fakeFinePat,
+        fakeBotToken,
+        fakeJwt,
+        "--config=vite.config.ts",
+      ]),
+    ).toEqual([
+      "https://api.example.test/hook?token=•••&mode=fast&api_key=•••&secret=•••&password=•••&key=•••#access_token=•••",
+      "Authorization: Bearer •••",
+      "•••",
+      "•••",
+      "•••",
+      "•••",
+      "•••",
+      "--config=vite.config.ts",
+    ]);
+  });
+
+  it("masks unquoted split Bearer/Authorization header arguments and single-component URL credentials", () => {
+    expect(
+      maskSecrets([
+        "curl",
+        "-H",
+        "Authorization:",
+        "Bearer",
+        "supersecret123",
+        "https://api.example.test",
+        "-H",
+        "Authorization:",
+        "rawtoken456",
+        "redis-cli",
+        "-u",
+        "redis://mysecret@redis:6379",
+      ]),
+    ).toEqual([
+      "curl",
+      "-H",
+      "Authorization:",
+      "Bearer",
+      "•••",
+      "https://api.example.test",
+      "-H",
+      "Authorization:",
+      "•••",
+      "redis-cli",
+      "-u",
+      "redis://•••@redis:6379",
+    ]);
+  });
+
+  it("masks quoted sensitive headers, curl basic auth, single-quoted tokens, and bare xAI/Google keys while preserving python -u", () => {
+    const xaiKey = ["xai", "a".repeat(24)].join("-");
+    const googleKey = ["AIza", "B".repeat(28)].join("");
+    expect(
+      maskSecrets(
+        splitCommandLine(
+          `curl -H "Cookie: session=super-secret" -H 'X-API-Key: top-secret-val' --header="Authorization: Bearer tok123" -u admin:pass123 --user alice:pw456 --key=${xaiKey} ${googleKey} https://api.example.test`,
+        ),
+      ),
+    ).toEqual([
+      "curl",
+      "-H",
+      "Cookie: •••",
+      "-H",
+      "X-API-Key: •••",
+      "--header=Authorization: Bearer •••",
+      "-u",
+      "•••",
+      "--user",
+      "•••",
+      "--key=•••",
+      "•••",
+      "https://api.example.test",
+    ]);
+    expect(maskSecrets(splitCommandLine("python3 -u bot/dashboard.py"))).toEqual([
+      "python3",
+      "-u",
+      "bot/dashboard.py",
     ]);
   });
 });

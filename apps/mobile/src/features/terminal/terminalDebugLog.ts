@@ -6,9 +6,8 @@
  */
 export function isTerminalDebugEnabled(): boolean {
   return (
-    (typeof __DEV__ !== "undefined" && __DEV__) ||
-    (typeof globalThis !== "undefined" &&
-      (globalThis as { __T3_TERMINAL_DEBUG__?: boolean }).__T3_TERMINAL_DEBUG__ === true)
+    typeof globalThis !== "undefined" &&
+    (globalThis as { __T3_TERMINAL_DEBUG__?: boolean }).__T3_TERMINAL_DEBUG__ === true
   );
 }
 

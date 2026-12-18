@@ -3,11 +3,14 @@
 Solla Code keeps active conversation history, tool activity, browser state, artifacts, and chat
 attachments in the environment that owns the thread.
 
+For individual folders and cache files, use [Settings → Projects](projects.md#browse-files-and-review-cache-cleanup).
+
 ## Start a storage cleanup thread
 
-Tap the free-space number beside the disk icon in the thread header or the phone browser's top
-bar. The chip is also available in the desktop app on the host itself. The popup shows the
-machine's free and total space and a **Create cleanup thread** button.
+Tap the free-space number beside the disk icon in the thread header, the Vibe overview or project
+board header, or the phone browser's top bar. The chip is also available in the desktop app on the
+host itself. The popup shows the machine's free and total space and a **Create cleanup thread**
+button.
 
 The button starts a dedicated thread in a **Storage cleanup** workspace on the machine whose
 storage is displayed. The host creates and checks its own maintenance folder and uses its
@@ -68,10 +71,12 @@ A long conversation's history is removed a batch at a time, so deleting one does
 other threads. If Solla Code quits or restarts before a deletion finishes, it finishes that
 deletion the next time it starts.
 
-Database pages freed by deletion are reused by SQLite, but the database file never shrinks on its
-own. Solla Code does not compact it automatically during startup, because compacting a large
-database blocks launch for minutes and temporarily needs a second copy's worth of free disk. You
-can ask for it instead; see [Compacting the database](#compacting-the-database).
+Database pages freed by deletion are reused by SQLite. On a database that has never been
+compacted, the file never shrinks on its own. Solla Code does not compact it automatically during
+startup, because compacting a large database blocks launch for minutes and temporarily needs a
+second copy's worth of free disk. You can ask for it instead; see
+[Compacting the database](#compacting-the-database). After one compaction, free space is returned
+while Solla Code runs; see [Reclaiming space without a restart](#reclaiming-space-without-a-restart).
 
 ## Delete old chat history
 
@@ -95,8 +100,9 @@ to the disk by scheduling compaction separately.
 ## Compacting the database
 
 **Settings → General → Storage → Database** shows how large the environment's `state.sqlite` is
-and how much of it is free space: pages left by deleted chats and history that SQLite reuses but
-never returns to the disk. On a long-used install that can be more than half the file.
+(including its write-ahead log when that is over 1 MB) and how much of it is free space: pages left
+by deleted chats and history that SQLite reuses but does not return to the disk on its own. On a
+long-used install that can be more than half the file.
 
 **Compact database…** asks for an in-app confirmation, then schedules a compaction for the next
 time that environment's server starts. The row then says it is scheduled and offers **Cancel**; on
@@ -124,6 +130,9 @@ splash says "Compacting the database…" and browsers that load the server meanw
 reconnecting state until the server answers. The desktop gives such a start
 up to 30 minutes before it logs a readiness warning.
 
+The compacted database is written with SQLite's incremental auto-vacuum turned on, so from then on
+free space can be returned without another restart (below).
+
 Compaction removes only free space: every chat, message, and setting is kept. It is safe to stop:
 the rename is the only step that changes which file `state.sqlite` is, so a crash or a forced quit
 leaves either the original or the complete, checked copy. Anything left from an interrupted run is
@@ -139,6 +148,69 @@ Starts made by the app updater never compact: the updater checks that the new ve
 within about two minutes and restores the previous version if not, so a compaction scheduled before
 an update waits for the next ordinary start (Settings says so). **Restart now** counts as an
 ordinary start. Servers running under Bun cannot compact and report the request as skipped.
+
+## Reclaiming space without a restart
+
+On a database that has been compacted once, the Database row offers **Reclaim now…** instead of
+**Compact database…**. After an in-app confirmation (on the phone, an alert naming the computer), the
+server:
+
+1. Returns free pages to the disk with SQLite's `incremental_vacuum`, in small batches sized to hold
+   the write lock for about 25 ms each, with a pause between batches so chats keep saving. The run
+   stops after one minute; the result says how much free space is left, and you can run it again.
+2. Folds the write-ahead log into the database and truncates it to zero bytes
+   (`wal_checkpoint(TRUNCATE)`). If a reader is still using it, the log is left for SQLite's own
+   checkpoints to shrink and the result says so.
+
+The work runs on a separate thread, so the app stays responsive. Each batch is an ordinary SQLite
+transaction: quitting, a crash, or a power cut part way leaves a consistent database with every row,
+and the next run carries on. Nothing is deleted; only empty pages are returned.
+
+**Reclaim now…** is also offered on a database that was never compacted when its write-ahead log is
+over 32 MB; there it only truncates the log, and the result suggests compacting once.
+
+Every 10 minutes, whatever else is running, the server also returns up to 256 MB of free space on
+its own, for at most 3 seconds, when more than 64 MB is free. It uses the same small batches. Databases
+created by this version start with incremental auto-vacuum, so they never need a first compaction.
+Servers running under Bun do not offer **Reclaim now…**. Older servers do not report incremental vacuum, so clients
+show only compaction for them.
+
+## Measuring what fills the database
+
+`scripts/measure-state-db.ts` reports where a `state.sqlite` spends its space. It needs the
+repository's Node version (24.13 or newer) and runs from a checkout of this repository:
+
+```sh
+node scripts/measure-state-db.ts /path/to/userdata/state.sqlite --snapshot-dir /a/volume/with/room
+```
+
+It reads only the page counters and the write-ahead log size from the file you name (free pages and
+the log exist only there), then measures a `VACUUM INTO` snapshot, which is consistent even while
+Solla Code is running. It refuses to start unless the snapshot's volume has the database's live size
+plus 10% and 512 MB free, and deletes the snapshot when it finishes or is interrupted
+(`--keep-snapshot` keeps it). While the snapshot is being written, the running server's write-ahead
+log cannot be folded back into the database, so it may grow until the snapshot finishes. The report
+lists:
+
+- the file, write-ahead log, free-page, and live sizes, and the auto-vacuum mode;
+- every table's and index's size from SQLite's `dbstat`, with row counts;
+- the largest row groups: events by type and by chat, activities by kind, messages by role;
+- event bytes per day for the last 14 days;
+- bytes per turn for each history table, and event bytes per Vibe review round (builder and
+  reviewer chats);
+- large payloads (16 KB and over) stored more than once in the same table.
+
+`--json` prints the same report as JSON, and `--top <n>` sets how many rows each list shows.
+
+What a long-used install measured (2026-12-14, a 20.6 GB database): 53% of the file was free pages.
+Of the live data, about 4 GB was the event store (`orchestration_events`, mostly
+`thread.activity-appended`) and about 3 GB the activity projection, almost all of it completed tool
+results; each tool result is in both, because the projection is rebuilt from the events. Command
+receipts and their indexes took about 0.7 GB. In-progress tool updates added about 0.4 GB, nearly all
+from before the newest day; in the newest 60,000 activities they took 20 MB against 54 MB of completed
+results, so no table was writing the same large payload again each round. Reclaiming and compaction
+return only free pages and never remove history. The only feature that deletes chats to save space
+is [Delete old chat history](#delete-old-chat-history), which you start and confirm yourself.
 
 ## Archived chat retention
 
@@ -200,6 +272,14 @@ attachment, and browser-recording retention.
   standalone versions per platform plus the current, explicitly configured, and running versions.
   Cleanup stops while Codex's installer lock is open or a process inventory is unavailable. Recent
   versions, unknown builds, conversation logs, and provider configuration are preserved.
+
+- **Server compile cache:** the desktop server keeps V8 bytecode for its own code in
+  `<Solla home>/caches/node-compile-cache` so it starts faster. Only the server uses it: provider
+  CLIs, terminals, Vibe commands, and anything else it starts run without `NODE_COMPILE_CACHE`.
+  One minute after the server starts, it removes the folders left by other Node versions and wipes
+  the current one if it holds more than 256 MiB; the next launch compiles it again. This bound is
+  always on, independent of the setting above, and touches nothing outside that folder. The
+  server log records what it removed.
 
 The desktop log records cache/runtime cleanup results; the updater log records retired installers.
 Both include the measured change in available disk space, which can also reflect concurrent work.

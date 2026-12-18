@@ -57,8 +57,16 @@ export function resolveArtifactContentResource(input: {
   readonly threadId: ScopedThreadRef["threadId"];
   readonly artifactId: ThreadArtifactId;
   readonly displayedRevision: number;
-  readonly summary: Pick<ThreadArtifactSummary, "entryResource" | "revision"> | null;
-  readonly detail: Pick<ThreadArtifactDetail, "entryResource" | "revisions"> | null;
+  readonly summary:
+    | (Pick<ThreadArtifactSummary, "entryResource" | "revision"> & {
+        readonly artifact?: Pick<ThreadArtifactSummary["artifact"], "threadId"> | undefined;
+      })
+    | null;
+  readonly detail:
+    | (Pick<ThreadArtifactDetail, "entryResource" | "revisions"> & {
+        readonly artifact?: Pick<ThreadArtifactDetail["artifact"], "threadId"> | undefined;
+      })
+    | null;
 }): AssetResource | null {
   if (input.displayedRevision < 1) return null;
   if (input.summary?.entryResource?.revision === input.displayedRevision) {
@@ -70,10 +78,12 @@ export function resolveArtifactContentResource(input: {
   const revision =
     input.detail?.revisions.find((entry) => entry.revision === input.displayedRevision) ??
     (input.summary?.revision?.revision === input.displayedRevision ? input.summary.revision : null);
+  const ownerThreadId =
+    input.detail?.artifact?.threadId ?? input.summary?.artifact?.threadId ?? input.threadId;
   return revision
     ? {
         _tag: "artifact-revision",
-        threadId: input.threadId,
+        threadId: ownerThreadId,
         artifactId: input.artifactId,
         revision: input.displayedRevision,
         path: revision.entryPath,
@@ -238,7 +248,7 @@ function MarkdownArtifactPreview(props: { readonly url: string }) {
     );
   }
   return (
-    <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+    <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
       <div className="mx-auto w-full max-w-3xl px-4 py-4">
         <ChatMarkdown text={state.text} cwd={undefined} />
       </div>
@@ -309,11 +319,12 @@ export function ThreadArtifactSurface(props: {
     }
     return {
       _tag: "artifact-icon",
-      threadId: props.threadRef.threadId,
+      threadId: artifact?.threadId ?? props.threadRef.threadId,
       artifactId,
       revision: props.surface.revision,
     };
   }, [
+    artifact?.threadId,
     artifactId,
     detailQuery.data?.iconResource,
     isPending,

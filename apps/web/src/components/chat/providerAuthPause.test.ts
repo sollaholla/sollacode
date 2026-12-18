@@ -20,6 +20,20 @@ const provider = (
 ): ServerProvider => ({ instanceId, auth: { status } }) as unknown as ServerProvider;
 
 describe("isProviderAuthenticationPauseActive", () => {
+  it("lets a send go when another signed-in provider is picked for it", () => {
+    const base = {
+      sessionStatus: "error",
+      sessionLastError: AUTH_ERROR,
+      providerAuthStatus: "unauthenticated",
+    } as const;
+    expect(
+      isProviderAuthenticationPauseActive({ ...base, stagedProviderAuthStatus: "authenticated" }),
+    ).toBe(false);
+    expect(
+      isProviderAuthenticationPauseActive({ ...base, stagedProviderAuthStatus: "unauthenticated" }),
+    ).toBe(true);
+  });
+
   it("pauses while the provider is still signed out", () => {
     expect(
       isProviderAuthenticationPauseActive({
@@ -102,7 +116,13 @@ describe("chat view wiring", () => {
     // `isProviderAuthenticationFailure` directly here is exactly the latch
     // that left the user unable to send after signing back in.
     const source = NodeFS.readFileSync(
-      NodePath.join(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..", "ChatView.tsx"),
+      // The chat view's thread state moved out of ChatView.tsx on 2026-12-06.
+      NodePath.join(
+        NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)),
+        "..",
+        "chatView",
+        "useChatViewThreadState.tsx",
+      ),
       "utf8",
     );
     expect(source).toContain("isProviderAuthenticationPauseActive({");

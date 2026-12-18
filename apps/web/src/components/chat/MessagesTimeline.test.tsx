@@ -1,20 +1,19 @@
-import { deriveWorkLogEntries } from "../../session-logic";
 import {
-  CheckpointRef,
-  EnvironmentId,
-  EventId,
-  MessageId,
-  ThreadId,
-  TurnId,
-} from "@t3tools/contracts";
-import { createRef, type ReactNode, type Ref } from "react";
+  buildProps,
+  buildUserTimelineEntry,
+  MESSAGE_CREATED_AT,
+} from "./MessagesTimeline.fixtures";
+import { deriveWorkLogEntries } from "../../session-logic";
+import { CheckpointRef, EventId, MessageId, ThreadId, TurnId } from "@t3tools/contracts";
+import { type ReactNode, type Ref } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import type { LegendListRef } from "@legendapp/list/react";
 import { AGENT_CONTINUE_PROMPT } from "../../agentMode";
 import { RESUME_PROMPT } from "../../resumePrompt";
 import { formatEditedMessagePrompt, makeEditedMessageId } from "@t3tools/shared/messageEdit";
-import { noSlopRequestMessage } from "@t3tools/shared/noSlop";
+import { formatVibeChatInactiveDetail } from "@t3tools/shared/vibe";
+import { perfectRequestMessage } from "@t3tools/shared/perfect";
 import { USER_INPUT_RESPONSE_PREFIX } from "@t3tools/shared/userMessagePresentation";
 
 const assetUrlStateCalls = vi.hoisted(() => [] as Array<unknown>);
@@ -210,64 +209,10 @@ beforeAll(async () => {
   ({ MessagesTimeline } = await import("./MessagesTimeline"));
 }, 30_000);
 
-const ACTIVE_THREAD_ENVIRONMENT_ID = EnvironmentId.make("environment-local");
-const MESSAGE_CREATED_AT = "2026-03-17T19:12:28.000Z";
-
-function buildProps() {
-  return {
-    isWorking: false,
-    activeTurnInProgress: false,
-    activeTurnStartedAt: null,
-    listRef: createRef<LegendListRef | null>(),
-    latestTurn: null,
-    runningTurnId: null,
-    turnDiffSummaryByAssistantMessageId: new Map(),
-    routeThreadKey: "environment-local:thread-1",
-    onOpenTurnDiff: () => {},
-    revertTurnCountByUserMessageId: new Map(),
-    onRevertUserMessage: () => {},
-    isRevertingCheckpoint: false,
-    onImageExpand: () => {},
-    activeThreadEnvironmentId: ACTIVE_THREAD_ENVIRONMENT_ID,
-    markdownCwd: undefined,
-    resolvedTheme: "light" as const,
-    diffThemeName: "pierre-light",
-    timestampFormat: "locale" as const,
-    workspaceRoot: undefined,
-    onIsAtEndChange: () => {},
-    onManualNavigation: () => {},
-    onScrollStateChange: () => {},
-    onCompactAndContinue: () => {},
-    isCompactAndContinueBusy: false,
-    resumableAssistantMessageId: null,
-    resumableRuntimeErrorActivityId: null,
-    onResumeIncompleteTurn: () => {},
-    isResumeIncompleteTurnBusy: false,
-    isResumeIncompleteTurnDisabled: false,
-  };
-}
-
 function buildLongUserMessageText(tail = "deep hidden detail only after expand") {
   return Array.from({ length: 9 }, (_, index) =>
     index === 8 ? tail : `Line ${index + 1}: ${"verbose prompt content ".repeat(8).trim()}`,
   ).join("\n");
-}
-
-function buildUserTimelineEntry(text: string) {
-  return {
-    id: "entry-1",
-    kind: "message" as const,
-    createdAt: MESSAGE_CREATED_AT,
-    message: {
-      id: MessageId.make("message-1"),
-      role: "user" as const,
-      text,
-      turnId: null,
-      createdAt: MESSAGE_CREATED_AT,
-      updatedAt: MESSAGE_CREATED_AT,
-      streaming: false,
-    },
-  };
 }
 
 describe("MessagesTimeline", () => {
@@ -577,6 +522,84 @@ describe("MessagesTimeline", () => {
     expect(markup).toContain("Queued for Codex");
   });
 
+  it.each(["vibe:example:2", "vibe:resume:example:abc"])(
+    "waits for a provider receipt before showing a working builder %s",
+    (messageId) => {
+      const entry = buildUserTimelineEntry("resume");
+      const id = MessageId.make(messageId);
+      const render = (received: boolean, failed = false) =>
+        renderToStaticMarkup(
+          <MessagesTimeline
+            {...buildProps()}
+            isWorking
+            timelineEntries={[{ ...entry, message: { ...entry.message, id } }]}
+            newestUserMessageId={id}
+            deliveryReceiptsExpected
+            deliveredMessageIds={new Set(received ? [id] : ["older"])}
+            deliveryProviderName="Codex"
+            unsentMessage={failed ? { messageId: id, detail: "Cancelled" } : null}
+          />,
+        );
+      expect(render(false)).toContain("Queued for Codex");
+      expect(render(false)).not.toContain("Working...");
+      expect(render(false, true)).toContain("Retry the item in Vibe");
+      expect(render(false, true)).not.toContain("Working...");
+      expect(render(true)).toContain("Working...");
+      expect(render(true)).not.toContain("Queued for Codex");
+    },
+  );
+
+  it.each(["vibe:example:2", "vibe:resume:example:abc"])(
+    "routes a failed builder pickup %s through Vibe",
+    (messageId) => {
+      const entry = buildUserTimelineEntry("resume");
+      const id = MessageId.make(messageId);
+      const markup = renderToStaticMarkup(
+        <MessagesTimeline
+          {...buildProps()}
+          timelineEntries={[{ ...entry, message: { ...entry.message, id } }]}
+          newestUserMessageId={id}
+          deliveryReceiptsExpected
+          deliveryProviderName="Codex"
+          unsentMessage={{ messageId: id, detail: "Cancelled" }}
+        />,
+      );
+      expect(markup).toContain("Retry the item in Vibe");
+      expect(markup).not.toContain("Queued for Codex");
+      expect(markup).not.toContain("Send again");
+    },
+  );
+
+  it.each([
+    ["retry", true],
+    ["ended", false],
+  ] as const)(
+    "replaces Send again for a Vibe chat the board has no work for (%s)",
+    (remedy, offersRetry) => {
+      const entry = buildUserTimelineEntry("Resume");
+      const reason = formatVibeChatInactiveDetail(remedy, "Explanation.");
+      const markup = renderToStaticMarkup(
+        <MessagesTimeline
+          {...buildProps()}
+          routeThreadKey="environment-local:vibe-review:item-1"
+          timelineEntries={[entry]}
+          newestUserMessageId={entry.message.id}
+          deliveryReceiptsExpected
+          deliveryProviderName="Codex"
+          unsentMessage={{
+            messageId: entry.message.id,
+            detail: `Provider validation failed in ProviderService.startSession: ${reason}`,
+          }}
+        />,
+      );
+      expect(markup).toContain("Not sent");
+      expect(markup).toContain(reason.replaceAll("'", "&#x27;"));
+      expect(markup).not.toContain("Send again");
+      expect(markup).not.toContain("ProviderService.startSession");
+      expect(markup.includes("Retry item")).toBe(offersRetry);
+    },
+  );
+
   it("replaces the queued label with Not sent and Send again once delivery failed for good", () => {
     const entry = buildUserTimelineEntry("Let's do Moose");
     const markup = renderToStaticMarkup(
@@ -617,7 +640,7 @@ describe("MessagesTimeline", () => {
     );
 
     expect(markup).toContain(
-      "mt-2 flex w-full flex-wrap items-center justify-start gap-x-2 gap-y-1.5 text-xs tabular-nums",
+      "mt-1.5 sm:mt-2 flex w-full flex-wrap items-center justify-start gap-x-2 gap-y-1 text-xs tabular-nums",
     );
     expect(markup).toContain("ml-auto");
     expect(markup).toContain("Not sent");
@@ -664,6 +687,25 @@ describe("MessagesTimeline", () => {
     );
 
     expect(markup).toContain("Sending…");
+  });
+
+  it("shows Shared Mode once on the active response only", () => {
+    const render = (isWorking: boolean, sharedModeActive: boolean) =>
+      renderToStaticMarkup(
+        <MessagesTimeline
+          {...buildProps()}
+          isWorking={isWorking}
+          sharedModeActive={sharedModeActive}
+          timelineEntries={[]}
+        />,
+      );
+    const active = render(true, true);
+    expect(active.match(/Shared Mode/g)).toHaveLength(1);
+    expect(active).toContain(
+      "Shared mode active, tool calls will not be displayed but the agent will reply here with updates as it works.",
+    );
+    expect(render(true, false)).not.toContain("Shared Mode");
+    expect(render(false, true)).not.toContain("Shared Mode");
   });
 
   it("labels compaction and continuation work explicitly without fake percentages", () => {
@@ -942,9 +984,9 @@ describe("MessagesTimeline", () => {
       <MessagesTimeline {...buildProps()} timelineEntries={timelineEntries} topFadeEnabled />,
     );
 
-    expect(compactMarkup).toContain('class="py-3 sm:py-4"');
+    expect(compactMarkup).toContain('class="py-2 sm:py-4"');
     expect(compactMarkup).not.toContain("chat-timeline-scroll-fade");
-    expect(fadedMarkup).toContain('class="pb-3 pt-10 sm:pt-12"');
+    expect(fadedMarkup).toContain('class="pb-2 pt-8 sm:pb-3 sm:pt-12"');
     expect(fadedMarkup).toContain("chat-timeline-scroll-fade");
   });
 
@@ -1040,7 +1082,9 @@ describe("MessagesTimeline", () => {
     expect(resolveTimelineIsExactlyAtEnd({ isNearEnd: false, isAtEnd: true })).toBe(true);
     expect(resolveTimelineIsExactlyAtEnd({ isNearEnd: true })).toBe(true);
     expect(resolveTimelineDrawDistance(false)).toBe(4_000);
+    expect(resolveTimelineDrawDistance(false, true)).toBe(2_200);
     expect(resolveTimelineDrawDistance(true)).toBe(6_000);
+    expect(resolveTimelineDrawDistance(true, true)).toBe(6_000);
 
     expect(resolveTimelineMinimapHeightStyle(500)).toContain("240px");
     expect(resolveTimelineMinimapHeightStyle(5)).toBe(
@@ -1334,7 +1378,7 @@ describe("MessagesTimeline", () => {
       />,
     );
 
-    expect(markup).toContain("rounded-t-[14px] rounded-tl-[5px] border-t pt-3");
+    expect(markup).toContain("rounded-t-[14px] rounded-tl-[5px] border-t pt-2 sm:pt-3");
   });
 
   it("collapses the synthetic Agent continuation into an inline fast-forward chip", () => {
@@ -1503,7 +1547,7 @@ describe("MessagesTimeline", () => {
         timelineEntries={[buildUserTimelineEntry("Always visible user metadata")]}
       />,
     );
-    expect(userMarkup).toContain('class="flex shrink-0 items-center gap-2"');
+    expect(userMarkup).toContain('class="flex shrink-0 items-center gap-1.5 sm:gap-2"');
     expect(userMarkup).not.toContain(
       'class="flex shrink-0 items-center gap-2 opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover:opacity-100"',
     );
@@ -1530,7 +1574,7 @@ describe("MessagesTimeline", () => {
       />,
     );
     expect(assistantMarkup).toContain(
-      'class="mt-1.5 flex items-center gap-2 text-xs tabular-nums"',
+      'class="mt-0.5 sm:mt-1.5 flex items-center gap-1 sm:gap-2 max-md:-ml-1.5 pointer-coarse:-ml-1.5 text-xs tabular-nums"',
     );
     expect(assistantMarkup).not.toContain(
       'class="mt-1.5 flex items-center gap-2 text-xs tabular-nums opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover/assistant:opacity-100"',
@@ -2148,19 +2192,19 @@ describe("MessagesTimeline", () => {
     );
   });
 
-  it("renders a /noslop prompt as a collapsed chip by default and keeps attached images visible", () => {
+  it("renders a /perfect prompt as a collapsed chip by default and keeps attached images visible", () => {
     const markup = renderToStaticMarkup(
       <MessagesTimeline
         {...buildProps()}
         timelineEntries={[
           {
-            id: "msg-noslop-1",
+            id: "msg-perfect-1",
             kind: "message",
             createdAt: MESSAGE_CREATED_AT,
             message: {
-              id: MessageId.make("msg-noslop-1"),
+              id: MessageId.make("msg-perfect-1"),
               role: "user",
-              text: noSlopRequestMessage("UI/UX design, programming"),
+              text: perfectRequestMessage("Polish the settings page"),
               turnId: null,
               createdAt: MESSAGE_CREATED_AT,
               updatedAt: MESSAGE_CREATED_AT,
@@ -2180,9 +2224,9 @@ describe("MessagesTimeline", () => {
         ]}
       />,
     );
-    expect(markup).toContain("No slop: UI/UX design, programming");
+    expect(markup).toContain("Perfect: Polish the settings page");
     expect(markup).toContain('aria-expanded="false"');
-    expect(markup).not.toContain("Iterate until you receive an A.");
+    expect(markup).not.toContain("Iterate until every reviewer gives an A.");
     expect(markup).toContain('aria-label="Preview screen.png"');
   });
 

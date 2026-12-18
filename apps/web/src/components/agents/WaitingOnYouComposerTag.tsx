@@ -29,7 +29,7 @@ export function WaitingOnYouComposerTag(props: {
           type="button"
           size="icon"
           variant="ghost"
-          className="size-5 shrink-0 rounded-full"
+          className="size-6 shrink-0 rounded-full"
           aria-label="Detach this request from the message"
           onClick={props.onDetach}
         >

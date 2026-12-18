@@ -11,7 +11,7 @@ const COMMANDS: ReadonlyArray<ServerProviderSlashCommand> = [
   { name: "review", input: { hint: "<focus>" } },
   { name: "frontend:design" },
   { name: "plan", description: "A provider command that shares Solla's name" },
-  { name: "noslop", description: "A provider command sharing Solla's /noslop" },
+  { name: "perfect", description: "A provider command sharing Solla's /perfect" },
   { name: "sidechat", description: "A provider command sharing Solla's /sidechat" },
 ];
 
@@ -46,7 +46,7 @@ describe("findLeadingProviderSlashCommand", () => {
 
   it("never marks a command Solla handles itself", () => {
     expect(findLeadingProviderSlashCommand("/plan", COMMANDS)).toBeNull();
-    expect(findLeadingProviderSlashCommand("/noslop UI/UX design", COMMANDS)).toBeNull();
+    expect(findLeadingProviderSlashCommand("/perfect polish the menu", COMMANDS)).toBeNull();
     expect(findLeadingProviderSlashCommand("/sidechat check the tests", COMMANDS)).toBeNull();
   });
 

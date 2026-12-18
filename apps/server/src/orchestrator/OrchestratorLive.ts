@@ -7,7 +7,6 @@ import {
   OPENAI_LIVE_MODEL,
   ORCHESTRATOR_THREAD_ID,
   ORCHESTRATOR_THREAD_TITLE,
-  liveVoiceFor,
   type OrchestratorLiveStartInput,
   type OrchestratorLiveDelegationInput,
   type OrchestratorLiveWorkEvent,
@@ -15,6 +14,7 @@ import {
   type TurnId,
   VmAgentDelegationId,
 } from "@t3tools/contracts";
+import { liveVoiceFor } from "@t3tools/shared/orchestratorVoice";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

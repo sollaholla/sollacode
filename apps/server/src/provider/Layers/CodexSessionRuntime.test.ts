@@ -761,8 +761,11 @@ describe("openCodexThread", () => {
         calls.map((call) => call.method),
         ["thread/fork"],
       );
-      NodeAssert.equal((calls[0]?.payload as { threadId?: string }).threadId, "source-thread");
-      NodeAssert.deepStrictEqual((calls[0]?.payload as { config?: unknown }).config, {
+      NodeAssert.equal(
+        (calls[0]?.payload as { threadId?: string } | undefined)?.threadId,
+        "source-thread",
+      );
+      NodeAssert.deepStrictEqual((calls[0]?.payload as { config?: unknown } | undefined)?.config, {
         model_auto_compact_token_limit: 206_720,
         model_auto_compact_token_limit_scope: "total",
       });
@@ -1095,3 +1098,19 @@ describe("Codex retained background task stops", () => {
     }),
   );
 });
+
+it.effect("applies full-access sandbox and reviewer policy for Vibe reviewer turns", () =>
+  Effect.gen(function* () {
+    const params = yield* buildTurnStartParams({
+      threadId: "provider-id",
+      runtimeMode: "full-access",
+      reviewer: true,
+      interactionMode: "agent",
+    });
+    NodeAssert.equal(params.sandboxPolicy?.type, "dangerFullAccess");
+    const instructions = params.collaborationMode?.settings.developer_instructions ?? "";
+    NodeAssert.match(instructions, /disposable review worktree/);
+    NodeAssert.match(instructions, /Never control the desktop/);
+    NodeAssert.doesNotMatch(instructions, /preview_open/);
+  }),
+);

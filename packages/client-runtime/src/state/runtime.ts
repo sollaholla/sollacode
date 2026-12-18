@@ -559,18 +559,50 @@ export function cachedQueryAtom<A, E>(
   );
 }
 
+const environmentSubscriptionAtoms = new WeakSet<object>();
+
+/**
+ * Returns whether an atom was produced by `createEnvironmentSubscriptionAtomFamily`
+ * (or `createEnvironmentRpcSubscriptionAtomFamily`), where the backing Effect
+ * `Stream` stays open indefinitely with `AsyncResult.waiting === true`.
+ */
+export function isEnvironmentSubscriptionAtom(atom: object | null | undefined): boolean {
+  return atom !== null && atom !== undefined && environmentSubscriptionAtoms.has(atom);
+}
+
+/**
+ * Derives pending UI state for environment queries and live subscriptions.
+ *
+ * One-shot queries are pending whenever `result.waiting` is true (initial load
+ * or refetch). Live stream subscriptions keep `result.waiting === true` while
+ * listening for future updates, so they are only pending before the first
+ * settled emission (`Initial`).
+ */
+export function isEnvironmentQueryPending<A, E>(
+  atom: Atom.Atom<AsyncResult.AsyncResult<A, E>> | null,
+  result: AsyncResult.AsyncResult<A, E>,
+): boolean {
+  if (atom === null) return false;
+  if (isEnvironmentSubscriptionAtom(atom)) {
+    return result._tag === "Initial" && result.waiting;
+  }
+  return result.waiting;
+}
+
 export function createEnvironmentSubscriptionAtomFamily<R, ER, Input, A, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, ER>,
   options: EnvironmentSubscriptionAtomOptions<Input, A, E, EnvironmentSupervisor | R>,
 ) {
   const family = Atom.family((key: string) => {
     const target = parseEnvironmentRpcKey<Input>(key);
-    return runtime
+    const subscriptionAtom = runtime
       .atom(followStreamInEnvironment(target.environmentId, options.subscribe(target.input)))
       .pipe(
         Atom.setIdleTTL(options.idleTtlMs ?? 5 * 60_000),
         Atom.withLabel(`${options.label}:${key}`),
       );
+    environmentSubscriptionAtoms.add(subscriptionAtom);
+    return subscriptionAtom;
   });
   return (target: { readonly environmentId: EnvironmentIdType; readonly input: Input }) =>
     family(environmentRpcKey(target));

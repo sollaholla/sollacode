@@ -5,6 +5,8 @@ import * as Effect from "effect/Effect";
 import { HttpServer } from "effect/unstable/http";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { McpInvocationContext, requireMcpCapability } from "./McpInvocationContext.ts";
+import { mcpServerInstructionsForScope } from "./McpServerInstructions.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
@@ -47,7 +49,7 @@ it.effect("stores only a token hash, resolves the bearer token, and revokes by t
     const resolved = yield* registry.resolve(token);
     expect(resolved?.threadId).toBe(threadId);
     expect(resolved?.capabilities).toEqual(
-      new Set(["app-update", "artifacts", "collaboration", "history", "preview", "terminals"]),
+      new Set(["artifacts", "collaboration", "history", "preview", "terminals"]),
     );
 
     yield* registry.revokeThread(threadId);
@@ -179,6 +181,45 @@ it.effect("refreshes one provider session without extending its sibling", () =>
     expect(yield* registry.resolve(firstToken)).toBeUndefined();
     expect((yield* registry.resolve(secondToken))?.providerSessionId).toBe(
       second.config.providerSessionId,
+    );
+  }),
+);
+
+it.effect("preserves granted standard MCP capabilities on Vibe reviewer and advisor threads", () =>
+  Effect.gen(function* () {
+    const registry = yield* makeRegistry(() => 1000);
+    for (const id of ["vibe-review:item", "vibe-review:item:2:fresh"]) {
+      const issued = yield* registry.issue({
+        threadId: ThreadId.make(id),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        capabilities: new Set([...McpSessionRegistry.DEFAULT_MCP_CAPABILITIES, "vibe"]),
+      });
+      const scope = yield* registry.resolve(
+        issued.config.authorizationHeader.slice("Bearer ".length),
+      );
+      if (!scope) return yield* Effect.die("expected reviewer credential");
+      expect(scope.capabilities).toEqual(
+        new Set(["artifacts", "collaboration", "history", "preview", "terminals", "vibe"]),
+      );
+      const previewScope = yield* requireMcpCapability("preview").pipe(
+        Effect.provideService(McpInvocationContext, scope),
+      );
+      expect(previewScope.threadId).toBe(ThreadId.make(id));
+      const guidance = mcpServerInstructionsForScope(scope);
+      expect(guidance).toContain("vibe_board");
+      expect(guidance).toContain("disposable review worktree");
+      expect(guidance).toContain("Never control the desktop");
+    }
+
+    const advisorIssued = yield* registry.issue({
+      threadId: ThreadId.make("vibe-advisor:item:start"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+    });
+    const advisorScope = yield* registry.resolve(
+      advisorIssued.config.authorizationHeader.slice("Bearer ".length),
+    );
+    expect(advisorScope?.capabilities).toEqual(
+      new Set(["artifacts", "collaboration", "history", "preview", "terminals"]),
     );
   }),
 );

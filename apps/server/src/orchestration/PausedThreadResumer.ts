@@ -10,10 +10,11 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
-import { isPausedFailedSession } from "@t3tools/shared/threadPause";
+import { isChatPauseUiSuppressed, isPausedFailedSession } from "@t3tools/shared/threadPause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -34,8 +35,11 @@ export type ResumeOutcome = "working" | "refused";
 
 /** A thread still paused: stopped by a provider, nothing running, no work queued. */
 export const isPausedShell = (
-  shell: Pick<OrchestrationThreadShell, "session" | "pendingWork" | "archivedAt">,
-) => shell.archivedAt === null && isPausedFailedSession(shell);
+  shell: Pick<OrchestrationThreadShell, "session" | "pendingWork" | "archivedAt"> & {
+    readonly id?: string | null | undefined;
+    readonly settledOverride?: string | null | undefined;
+  },
+) => shell.archivedAt === null && !isChatPauseUiSuppressed(shell) && isPausedFailedSession(shell);
 
 /** What an event says about a chat just resumed; null when it says nothing yet. */
 export function resumeOutcomeOf(event: OrchestrationEvent): ResumeOutcome | null {
@@ -124,6 +128,7 @@ export const makePausedThreadResumer = Effect.gen(function* () {
     const unsent = Option.isSome(detail) ? undeliveredMessageId(detail.value) : null;
     const createdAt = DateTime.formatIso(yield* DateTime.now);
     if (unsent !== null) {
+      // Normally already moved by `resume`; not when it was mid-turn then.
       if (modelSelection !== undefined)
         yield* engine.dispatch({
           type: "thread.meta.update",
@@ -170,6 +175,32 @@ export const makePausedThreadResumer = Effect.gen(function* () {
       }
       return yield* Fiber.join(outcome);
     });
+
+  /**
+   * Moves every listed chat that is not mid-turn to `modelSelection` at once.
+   * Only restarting them waits its turn: a switch applied as each chat came
+   * up meant a run of 15 switched nothing for minutes, skipped any chat with
+   * work still pending (a startup resume retrying a dead account), and Stop
+   * left the rest on the account the person had just left (2026-12-08).
+   */
+  const switchAll = Effect.fn("PausedThreadResumer.switchAll")(function* (
+    threadIds: ReadonlyArray<ThreadId>,
+    modelSelection: ModelSelection,
+  ) {
+    for (const threadId of threadIds) {
+      const shell = yield* projection.getThreadShellById(threadId);
+      if (Option.isNone(shell)) continue;
+      const { archivedAt, session, modelSelection: current } = shell.value;
+      if (archivedAt !== null || session?.activeTurnId != null) continue;
+      if (Equal.equals(current, modelSelection)) continue;
+      yield* engine.dispatch({
+        type: "thread.meta.update",
+        commandId: commandId(),
+        threadId,
+        modelSelection,
+      });
+    }
+  });
 
   const runThrough = Effect.fn("PausedThreadResumer.run")(function* (
     input: OrchestrationResumePausedThreadsInput,
@@ -224,6 +255,13 @@ export const makePausedThreadResumer = Effect.gen(function* () {
       input: OrchestrationResumePausedThreadsInput,
     ) {
       yield* stop;
+      if (input.modelSelection !== undefined) {
+        yield* switchAll(input.threadIds, input.modelSelection).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("could not switch every paused chat", { cause }),
+          ),
+        );
+      }
       const fiber: Fiber.Fiber<void> = yield* runThrough(input).pipe(
         Effect.raceFirst(stoppedByPerson(input)),
         Effect.ignore,
@@ -237,7 +275,7 @@ export const makePausedThreadResumer = Effect.gen(function* () {
       run = fiber;
       return { queued: input.threadIds.length };
     }),
-    /** Ends the run. Chats it had already started carry on; the rest stay paused. */
+    /** Ends the run. Chats it had already started carry on; the rest stay paused, already switched. */
     stop: stop.pipe(Effect.map((stopped) => ({ stopped }))),
   };
 });

@@ -77,7 +77,7 @@ export function EnvironmentPasskeys(props: {
           asking each time. Google can't use this.
         </Text>
         {error ? (
-          <Text accessibilityRole="alert" className="text-sm text-red-600">
+          <Text accessibilityRole="alert" className="text-sm text-red-700 dark:text-red-400">
             {error}
           </Text>
         ) : null}
@@ -122,7 +122,9 @@ export function EnvironmentPasskeys(props: {
                           );
                         }}
                       >
-                        <Text className="text-sm font-t3-bold text-red-600">Remove for good</Text>
+                        <Text className="text-sm font-t3-bold text-red-700 dark:text-red-400">
+                          Remove for good
+                        </Text>
                       </Pressable>
                     ) : (
                       <Pressable

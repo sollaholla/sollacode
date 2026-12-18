@@ -2,6 +2,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { ChevronDownIcon, FileCodeIcon, Maximize2Icon } from "lucide-react";
 import { lazy, memo, Suspense, useMemo, useState } from "react";
 
+import { SHARED_DIFF_CONTRAST_UNSAFE_CSS } from "~/components/diffPanel/styles";
 import { Button } from "~/components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { formatWorkspaceRelativePath, resolveWorkspaceRelativeFilePath } from "~/filePathDisplay";
@@ -29,6 +30,7 @@ const FileDiff = lazy(() =>
 );
 
 const INLINE_WORK_DIFF_UNSAFE_CSS = `
+${SHARED_DIFF_CONTRAST_UNSAFE_CSS}
 [data-diff] {
   font-size: 11px;
   --diffs-font-size: 11px;
@@ -207,13 +209,13 @@ const WorkEntryWindowedDiff = memo(function WorkEntryWindowedDiff(props: {
               >
                 <span
                   aria-hidden
-                  className="w-9 shrink-0 select-none pr-1.5 text-right text-[10px] text-muted-foreground/50 tabular-nums"
+                  className="w-9 shrink-0 select-none pr-1.5 text-right text-[10px] text-muted-foreground tabular-nums"
                 >
                   {line.oldLine ?? ""}
                 </span>
                 <span
                   aria-hidden
-                  className="w-9 shrink-0 select-none pr-1.5 text-right text-[10px] text-muted-foreground/50 tabular-nums"
+                  className="w-9 shrink-0 select-none pr-1.5 text-right text-[10px] text-muted-foreground tabular-nums"
                 >
                   {line.newLine ?? ""}
                 </span>
@@ -221,9 +223,9 @@ const WorkEntryWindowedDiff = memo(function WorkEntryWindowedDiff(props: {
                   aria-hidden
                   className={cn(
                     "w-4 shrink-0 select-none text-center font-semibold",
-                    isAdd && "text-success",
+                    isAdd && "text-success-foreground",
                     isDel && "text-destructive",
-                    !isAdd && !isDel && "text-muted-foreground/40",
+                    !isAdd && !isDel && "text-muted-foreground",
                   )}
                 >
                   {isAdd ? "+" : isDel ? "-" : " "}
@@ -383,7 +385,7 @@ const WorkEntrySingleFileDiff = memo(function WorkEntrySingleFileDiff(props: {
               aria-label={
                 isCollapsed ? `Expand ${displayPath} diff` : `Collapse ${displayPath} diff`
               }
-              className="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="relative flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => setCollapsed((value) => !value)}
             >
               <ChevronDownIcon
@@ -408,7 +410,7 @@ const WorkEntrySingleFileDiff = memo(function WorkEntrySingleFileDiff(props: {
             </span>
           ) : null}
           {file.truncated ? (
-            <span className="shrink-0 rounded bg-amber-500/12 px-1 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+            <span className="shrink-0 rounded bg-amber-500/12 px-1 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
               Preview
             </span>
           ) : null}

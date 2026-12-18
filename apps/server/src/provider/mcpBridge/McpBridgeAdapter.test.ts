@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import * as NodeTimersPromises from "node:timers/promises";
 
@@ -1049,11 +1050,17 @@ it.effect("stops event polling before remote session teardown", () =>
         runtimeMode: "approval-required",
         modelSelection: { instanceId, model: "fake-default" },
       });
+      let markStopStarted!: () => void;
+      const stopStartedPromise = new Promise<void>((resolve) => {
+        markStopStarted = resolve;
+      });
+      fake.onSessionStopStart = markStopStarted;
       const stopFiber = yield* adapter.stopSession(threadId).pipe(Effect.forkChild);
-      while (!fake.stopStarted) {
-        yield* Effect.promise(() => NodeTimersPromises.setTimeout(1));
-      }
-      yield* Effect.promise(() => NodeTimersPromises.setTimeout(700));
+      yield* Effect.promise(() => stopStartedPromise);
+      // Advance virtual clock across multiple poll intervals while stop is gated to confirm
+      // polling already terminated before remote teardown completes.
+      yield* TestClock.adjust("700 millis");
+      yield* Effect.yieldNow;
       assert.equal(fake.sessionStartCount, 1);
       releaseStop();
       yield* Fiber.join(stopFiber).pipe(Effect.timeout("2 seconds"));

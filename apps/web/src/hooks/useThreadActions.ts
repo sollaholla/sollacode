@@ -1,3 +1,5 @@
+import { isAgentBuilderThreadId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentPresentations } from "../state/presentation";
 import {
@@ -9,8 +11,7 @@ import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime
 import { canSettle, canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import {
   EnvironmentId,
-  isAgentBuilderThreadId,
-  isOrchestratorThreadId,
+  isVibeDeployThreadId,
   type ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
@@ -18,7 +19,7 @@ import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { useRouter } from "@tanstack/react-router";
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useMemo } from "react";
 
 import { getFallbackThreadIdAfterDelete } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
@@ -47,6 +48,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { useRightPanelStore } from "../rightPanelStore";
 import { markSideChatPromoted, sideChatDisplayTitle } from "../sideChat";
 import { environmentShell } from "../state/shell";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 function notifyDeferredThreadAction(action: string) {
   toastManager.add({
@@ -185,8 +187,7 @@ export function useThreadActions() {
   // its dependency array — handleNewThread is inherently unstable (depends on
   // the projects list) and would otherwise cascade new references into every
   // sidebar row via archiveThread → attemptArchiveThread.
-  const handleNewThreadRef = useRef(handleNewThread);
-  handleNewThreadRef.current = handleNewThread;
+  const handleNewThreadRef = useLatestRef(handleNewThread);
 
   const resolveThreadTarget = useCallback((target: ScopedThreadRef) => {
     const thread = readThreadShell(target);
@@ -460,7 +461,10 @@ export function useThreadActions() {
         ? formatWorktreePathForDisplay(orphanedWorktreePath)
         : null;
       const canDeleteWorktree =
-        opts.preserveWorktree !== true && orphanedWorktreePath !== null && threadProject !== null;
+        opts.preserveWorktree !== true &&
+        !isVibeDeployThreadId(threadRef.threadId) &&
+        orphanedWorktreePath !== null &&
+        threadProject !== null;
       const localApi = readLocalApi();
       let shouldDeleteWorktree = false;
       if (canDeleteWorktree && localApi) {

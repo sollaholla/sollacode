@@ -70,15 +70,28 @@ const EMPTY_CONTEXT: RunContext = {
 
 const INLINE_HTML_TAG_PATTERN = /<\/?(?:kbd|mark|sub|sup|u)(?:\s[^>]*)?>/gi;
 
+function decodeNumericHtmlEntity(entity: string, raw: string, radix: 10 | 16): string {
+  const codePoint = Number.parseInt(raw, radix);
+  if (
+    !Number.isSafeInteger(codePoint) ||
+    codePoint <= 0 ||
+    codePoint > 0x10ffff ||
+    (codePoint >= 0xd800 && codePoint <= 0xdfff)
+  ) {
+    return entity;
+  }
+  return String.fromCodePoint(codePoint);
+}
+
 function decodeHtmlEntitiesOnce(value: string): string {
   return value.replace(
     /&(?:#(\d+)|#x([0-9a-f]+)|amp|apos|gt|lt|nbsp|quot);/gi,
     (entity, decimal: string | undefined, hexadecimal: string | undefined) => {
       if (decimal) {
-        return String.fromCodePoint(Number.parseInt(decimal, 10));
+        return decodeNumericHtmlEntity(entity, decimal, 10);
       }
       if (hexadecimal) {
-        return String.fromCodePoint(Number.parseInt(hexadecimal, 16));
+        return decodeNumericHtmlEntity(entity, hexadecimal, 16);
       }
       switch (entity.toLowerCase()) {
         case "&amp;":

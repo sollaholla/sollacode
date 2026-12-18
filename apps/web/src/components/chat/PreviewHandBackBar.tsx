@@ -37,7 +37,7 @@ export function PreviewHandBackBar({
   return (
     <div data-preview-hand-back-bar="true" className="mb-2 flex items-center justify-center px-2">
       <div className="inline-flex max-w-full items-center gap-2 rounded-full border border-border/80 bg-card/90 py-1 pl-3 pr-1 text-xs shadow-sm backdrop-blur-md">
-        <HandIcon className="size-3.5 shrink-0 text-amber-500 dark:text-amber-400" aria-hidden />
+        <HandIcon className="size-3.5 shrink-0 text-amber-700 dark:text-amber-400" aria-hidden />
         {onFocusTab ? (
           <button
             type="button"
@@ -82,7 +82,7 @@ export function PreviewHandBackBar({
           disabled={disabled}
           data-preview-hand-back-button="true"
           onClick={onHandBackAll}
-          className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/12 px-3 text-xs font-medium text-amber-700 transition-colors hover:bg-amber-500/20 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 dark:border-amber-400/25 dark:bg-amber-400/12 dark:text-amber-200 dark:hover:bg-amber-400/20"
+          className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/12 px-3 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-500/20 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 dark:border-amber-400/25 dark:bg-amber-400/12 dark:text-amber-200 dark:hover:bg-amber-400/20"
         >
           <Undo2Icon className="size-3 shrink-0" aria-hidden />
           <span>{actionLabel}</span>

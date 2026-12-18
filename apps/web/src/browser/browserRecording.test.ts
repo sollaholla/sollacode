@@ -516,7 +516,9 @@ describe("browser recording", () => {
 
     const stopPromise = stopBrowserRecording("recording-tab");
     const restartAfterStop = stopPromise.then(() => startBrowserRecording("recording-tab"));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    for (let step = 0; step < 6; step += 1) {
+      await Promise.resolve();
+    }
     const startCallsBeforeFirstSettled = startScreencast.mock.calls.length;
 
     finishStartingScreencast?.();

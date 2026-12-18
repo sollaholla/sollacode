@@ -119,6 +119,32 @@ const makeActivityFullOutputRepository = Effect.gen(function* () {
     return { truncated: capped.truncated, byteLength: encoded.byteLength };
   });
 
+  const MAX_ACTIVITY_OUTPUT_UNCOMPRESSED_BYTES = ACTIVITY_FULL_OUTPUT_MAX_CHARS * 4;
+  const gunzipAsync = (rawBytes: Uint8Array): Effect.Effect<Uint8Array, PersistenceDecodeError> =>
+    Effect.callback<Uint8Array, PersistenceDecodeError>((resume) => {
+      NodeZlib.gunzip(
+        rawBytes,
+        { maxOutputLength: MAX_ACTIVITY_OUTPUT_UNCOMPRESSED_BYTES },
+        (cause, result) => {
+          if (cause !== null) {
+            resume(
+              Effect.fail(
+                new PersistenceDecodeError({
+                  operation: "ActivityFullOutputRepository.get:decompress",
+                  issue: "Could not decompress the stored activity",
+                  cause,
+                }),
+              ),
+            );
+            return;
+          }
+          resume(
+            Effect.succeed(new Uint8Array(result.buffer, result.byteOffset, result.byteLength)),
+          );
+        },
+      );
+    });
+
   const get: ActivityFullOutputRepositoryShape["get"] = Effect.fn(
     "ActivityFullOutputRepository.get",
   )(function* (input: GetActivityFullOutputInput) {
@@ -142,18 +168,8 @@ const makeActivityFullOutputRepository = Effect.gen(function* () {
     }
     const rawBytes = toUint8Array(row.contentBlob);
     const compressed = row.encoding === "gzip";
-    const decodedText = yield* Effect.try({
-      try: () => {
-        const plainBytes = compressed ? NodeZlib.gunzipSync(rawBytes) : rawBytes;
-        return Buffer.from(plainBytes).toString("utf8");
-      },
-      catch: (cause) =>
-        new PersistenceDecodeError({
-          operation: "ActivityFullOutputRepository.get:decompress",
-          issue: "Could not decompress the stored activity",
-          cause,
-        }),
-    });
+    const plainBytes = compressed ? yield* gunzipAsync(rawBytes) : rawBytes;
+    const decodedText = Buffer.from(plainBytes).toString("utf8");
     const byteLength = NonNegativeInt.make(
       Number.isSafeInteger(row.uncompressedBytes) && row.uncompressedBytes >= 0
         ? row.uncompressedBytes
@@ -205,39 +221,65 @@ const makeActivityFullOutputRepository = Effect.gen(function* () {
     if (input.activityIdPairs.length === 0) {
       return;
     }
-    for (const pair of input.activityIdPairs) {
-      yield* sql`
-        INSERT OR REPLACE INTO activity_full_outputs (
-          thread_id,
-          activity_id,
-          content_format,
-          encoding,
-          content_blob,
-          uncompressed_bytes,
-          truncated,
-          created_at,
-          updated_at,
-          compressed_at
-        )
-        SELECT
-          ${input.targetThreadId},
-          ${pair.targetActivityId},
-          content_format,
-          encoding,
-          content_blob,
-          uncompressed_bytes,
-          truncated,
-          created_at,
-          updated_at,
-          compressed_at
-        FROM activity_full_outputs
-        WHERE thread_id = ${input.sourceThreadId}
-          AND activity_id = ${pair.sourceActivityId}
-      `.pipe(
+    yield* sql
+      .withTransaction(
+        Effect.forEach(
+          input.activityIdPairs,
+          (pair) => sql`
+            INSERT OR REPLACE INTO activity_full_outputs (
+              thread_id,
+              activity_id,
+              content_format,
+              encoding,
+              content_blob,
+              uncompressed_bytes,
+              truncated,
+              created_at,
+              updated_at,
+              compressed_at
+            )
+            SELECT
+              ${input.targetThreadId},
+              ${pair.targetActivityId},
+              content_format,
+              encoding,
+              content_blob,
+              uncompressed_bytes,
+              truncated,
+              created_at,
+              updated_at,
+              compressed_at
+            FROM activity_full_outputs
+            WHERE thread_id = ${input.sourceThreadId}
+              AND activity_id = ${pair.sourceActivityId}
+          `,
+          { discard: true },
+        ),
+      )
+      .pipe(
         Effect.mapError(toPersistenceSqlError("ActivityFullOutputRepository.copyForFork:query")),
       );
-    }
   });
+
+  const COMPRESS_TRANSACTION_BATCH_SIZE = 32;
+  const gzipAsync = (rawBytes: Uint8Array): Effect.Effect<Uint8Array, PersistenceDecodeError> =>
+    Effect.callback<Uint8Array, PersistenceDecodeError>((resume) => {
+      NodeZlib.gzip(rawBytes, { level: 6 }, (cause, result) => {
+        if (cause !== null) {
+          resume(
+            Effect.fail(
+              new PersistenceDecodeError({
+                operation: "ActivityFullOutputRepository.compressOlderThan:gzip",
+                issue: "Could not compress the stored activity",
+                cause,
+              }),
+            ),
+          );
+          return;
+        }
+        resume(Effect.succeed(new Uint8Array(result.buffer, result.byteOffset, result.byteLength)));
+      });
+    });
 
   const compressOlderThan: ActivityFullOutputRepositoryShape["compressOlderThan"] = Effect.fn(
     "ActivityFullOutputRepository.compressOlderThan",
@@ -273,66 +315,72 @@ const makeActivityFullOutputRepository = Effect.gen(function* () {
     let skippedRows = 0;
     let bytesSaved = 0;
 
-    for (const row of rows) {
-      const rawBytes = toUint8Array(row.contentBlob);
-      if (row.encoding !== "utf8") {
-        yield* sql`
-          UPDATE activity_full_outputs
-          SET compressed_at = ${input.nowIso}
-          WHERE thread_id = ${row.threadId}
-            AND activity_id = ${row.activityId}
-            AND compressed_at IS NULL
-        `.pipe(
-          Effect.mapError(
-            toPersistenceSqlError("ActivityFullOutputRepository.compressOlderThan:mark"),
-          ),
-        );
-        skippedRows += 1;
-        continue;
-      }
-
-      const gzipped = yield* Effect.try({
-        try: () => new Uint8Array(NodeZlib.gzipSync(rawBytes, { level: 6 })),
-        catch: (cause) =>
-          new PersistenceDecodeError({
-            operation: "ActivityFullOutputRepository.compressOlderThan:gzip",
-            issue: "Could not compress the stored activity",
-            cause,
+    for (let offset = 0; offset < rows.length; offset += COMPRESS_TRANSACTION_BATCH_SIZE) {
+      const batch = rows.slice(offset, offset + COMPRESS_TRANSACTION_BATCH_SIZE);
+      const prepared = yield* Effect.forEach(
+        batch,
+        (row) =>
+          Effect.gen(function* () {
+            if (row.encoding !== "utf8") {
+              return { kind: "mark" as const, row };
+            }
+            const rawBytes = toUint8Array(row.contentBlob);
+            const gzipped = yield* gzipAsync(rawBytes);
+            if (gzipped.byteLength < rawBytes.byteLength) {
+              return {
+                kind: "compress" as const,
+                row,
+                gzipped,
+                savedBytes: rawBytes.byteLength - gzipped.byteLength,
+              };
+            }
+            return { kind: "skip" as const, row };
           }),
-      });
+        { concurrency: 4 },
+      );
 
-      if (gzipped.byteLength < rawBytes.byteLength) {
-        yield* sql`
-          UPDATE activity_full_outputs
-          SET
-            encoding = 'gzip',
-            content_blob = ${gzipped},
-            compressed_at = ${input.nowIso}
-          WHERE thread_id = ${row.threadId}
-            AND activity_id = ${row.activityId}
-            AND encoding = 'utf8'
-            AND compressed_at IS NULL
-        `.pipe(
+      yield* sql
+        .withTransaction(
+          Effect.forEach(
+            prepared,
+            (item) => {
+              if (item.kind === "compress") {
+                return sql`
+                  UPDATE activity_full_outputs
+                  SET
+                    encoding = 'gzip',
+                    content_blob = ${item.gzipped},
+                    compressed_at = ${input.nowIso}
+                  WHERE thread_id = ${item.row.threadId}
+                    AND activity_id = ${item.row.activityId}
+                    AND encoding = 'utf8'
+                    AND compressed_at IS NULL
+                `;
+              }
+              return sql`
+                UPDATE activity_full_outputs
+                SET compressed_at = ${input.nowIso}
+                WHERE thread_id = ${item.row.threadId}
+                  AND activity_id = ${item.row.activityId}
+                  AND compressed_at IS NULL
+              `;
+            },
+            { discard: true },
+          ),
+        )
+        .pipe(
           Effect.mapError(
             toPersistenceSqlError("ActivityFullOutputRepository.compressOlderThan:update"),
           ),
         );
-        compressedRows += 1;
-        bytesSaved += rawBytes.byteLength - gzipped.byteLength;
-      } else {
-        // Tiny or incompressible payload: stamp compressed_at so future sweeps skip it.
-        yield* sql`
-          UPDATE activity_full_outputs
-          SET compressed_at = ${input.nowIso}
-          WHERE thread_id = ${row.threadId}
-            AND activity_id = ${row.activityId}
-            AND compressed_at IS NULL
-        `.pipe(
-          Effect.mapError(
-            toPersistenceSqlError("ActivityFullOutputRepository.compressOlderThan:skip"),
-          ),
-        );
-        skippedRows += 1;
+
+      for (const item of prepared) {
+        if (item.kind === "compress") {
+          compressedRows += 1;
+          bytesSaved += item.savedBytes;
+        } else {
+          skippedRows += 1;
+        }
       }
     }
 

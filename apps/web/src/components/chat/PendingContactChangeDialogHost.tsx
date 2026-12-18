@@ -1,14 +1,19 @@
+import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ApprovalRequestId, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { ApprovalRequestId, EnvironmentId, ThreadId, VmAgentId } from "@t3tools/contracts";
 import type { ContactChangeRequest } from "@t3tools/shared/contactChangeRequest";
 import { useLocation, useNavigate } from "@tanstack/react-router";
+import * as Option from "effect/Option";
+import { AsyncResult } from "effect/unstable/reactivity";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { isIosWebKit } from "../../browser/isIosWebKit";
 import { derivePendingUserInputs } from "../../session-logic";
 import { useThreadDetail, useThreadShells } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { vmAgentEnvironment } from "../../state/vmAgents";
 import { Button } from "../ui/button";
 import { Dialog, DialogFooter, DialogPanel, DialogPopup } from "../ui/dialog";
 import { ContactChangeApprovalCard } from "./ContactChangeApprovalCard";
@@ -17,6 +22,8 @@ interface PendingContactPrompt {
   readonly key: string;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly vmAgentId: VmAgentId | null;
+  readonly agentsResolved: boolean;
   readonly threadTitle: string;
   readonly requestId: ApprovalRequestId;
   readonly questionId: string;
@@ -25,6 +32,7 @@ interface PendingContactPrompt {
 }
 
 const MAX_WATCHED_PENDING_THREADS = 6;
+const IOS_MAX_WATCHED_PENDING_THREADS = 2;
 
 function ThreadPendingContactWatcher(props: {
   readonly thread: EnvironmentThreadShell;
@@ -37,6 +45,17 @@ function ThreadPendingContactWatcher(props: {
   );
   const threadKey = scopedThreadKey(threadRef);
   const detail = useThreadDetail(threadRef);
+  const agentsAtom = useMemo(
+    () => vmAgentEnvironment.agents({ environmentId: thread.environmentId, input: {} }),
+    [thread.environmentId],
+  );
+  const agentsResult = useAtomValue(agentsAtom);
+  const agentsItem = Option.getOrNull(AsyncResult.value(agentsResult));
+  const agentsResolved = agentsItem?.type === "snapshot" || AsyncResult.isFailure(agentsResult);
+  const owningAgent = useMemo(() => {
+    const agents = agentsItem?.type === "snapshot" ? agentsItem.agents : [];
+    return agents.find((agent) => agent.threadId === thread.id) ?? null;
+  }, [agentsItem, thread.id]);
 
   const prompts = useMemo<ReadonlyArray<PendingContactPrompt>>(() => {
     if (!detail) return [];
@@ -50,7 +69,9 @@ function ThreadPendingContactWatcher(props: {
         key: `${threadKey}:${item.requestId}`,
         environmentId: thread.environmentId,
         threadId: thread.id,
-        threadTitle: thread.title,
+        vmAgentId: owningAgent?.vmAgentId ?? null,
+        agentsResolved,
+        threadTitle: owningAgent?.name ?? thread.title,
         requestId: item.requestId,
         questionId: question.id,
         createdAt: item.createdAt,
@@ -58,14 +79,27 @@ function ThreadPendingContactWatcher(props: {
       });
     }
     return out;
-  }, [detail, thread.environmentId, thread.id, thread.title, threadKey]);
+  }, [
+    agentsResolved,
+    detail,
+    owningAgent?.name,
+    owningAgent?.vmAgentId,
+    thread.environmentId,
+    thread.id,
+    thread.title,
+    threadKey,
+  ]);
 
   useEffect(() => {
     onUpdate(threadKey, prompts);
-    return () => {
-      onUpdate(threadKey, []);
-    };
   }, [onUpdate, prompts, threadKey]);
+
+  useEffect(
+    () => () => {
+      onUpdate(threadKey, []);
+    },
+    [onUpdate, threadKey],
+  );
 
   return null;
 }
@@ -83,13 +117,16 @@ export function PendingContactChangeDialogHost() {
     reportFailure: false,
   });
 
+  const maxWatchedPendingThreads = isIosWebKit()
+    ? IOS_MAX_WATCHED_PENDING_THREADS
+    : MAX_WATCHED_PENDING_THREADS;
   const candidateThreads = useMemo(
     () =>
       threads
         .filter((thread) => thread.hasPendingUserInput && thread.archivedAt === null)
         .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-        .slice(0, MAX_WATCHED_PENDING_THREADS),
-    [threads],
+        .slice(0, maxWatchedPendingThreads),
+    [maxWatchedPendingThreads, threads],
   );
 
   const [promptsByThread, setPromptsByThread] = useState<
@@ -105,7 +142,13 @@ export function PendingContactChangeDialogHost() {
         if (
           prev &&
           prev.length === prompts.length &&
-          prev.every((entry, idx) => entry.key === prompts[idx]?.key)
+          prev.every(
+            (entry, idx) =>
+              entry.key === prompts[idx]?.key &&
+              entry.vmAgentId === prompts[idx]?.vmAgentId &&
+              entry.agentsResolved === prompts[idx]?.agentsResolved &&
+              entry.threadTitle === prompts[idx]?.threadTitle,
+          )
         ) {
           return current;
         }
@@ -126,9 +169,20 @@ export function PendingContactChangeDialogHost() {
       .flat()
       .filter((prompt) => {
         if (dismissedKeys.has(prompt.key)) return false;
-        // Skip the modal when the user is already viewing that thread's inline composer card.
+        // Defer modal while on an agent route until the environment's agent snapshot resolves,
+        // preventing a one-frame flash when the user is already viewing this agent's inline card.
+        if (!prompt.agentsResolved && pathname.startsWith(`/agents/${prompt.environmentId}/`)) {
+          return false;
+        }
+        // Skip the modal when the user is already viewing that thread's or agent's inline composer card.
         const directThreadPath = `/${prompt.environmentId}/${prompt.threadId}`;
-        if (pathname === directThreadPath || pathname.startsWith(`${directThreadPath}/`)) {
+        const agentPath =
+          prompt.vmAgentId !== null ? `/agents/${prompt.environmentId}/${prompt.vmAgentId}` : null;
+        if (
+          pathname === directThreadPath ||
+          pathname.startsWith(`${directThreadPath}/`) ||
+          (agentPath !== null && (pathname === agentPath || pathname.startsWith(`${agentPath}/`)))
+        ) {
           return false;
         }
         return true;
@@ -198,6 +252,16 @@ export function PendingContactChangeDialogHost() {
                 variant="ghost"
                 onClick={() => {
                   dismissPrompt(activePrompt.key);
+                  if (activePrompt.vmAgentId !== null) {
+                    void navigate({
+                      to: "/agents/$environmentId/$agentId",
+                      params: {
+                        environmentId: activePrompt.environmentId,
+                        agentId: activePrompt.vmAgentId,
+                      },
+                    });
+                    return;
+                  }
                   void navigate({
                     to: "/$environmentId/$threadId",
                     params: {

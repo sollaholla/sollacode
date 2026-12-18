@@ -3,7 +3,7 @@
  * Spark got from pairing; reads need `orchestration:read`, sending and
  * answering `orchestration:operate`, and calls `vm:operate`.
  */
-import { Effect, Layer, Option, Schema, Stream } from "effect";
+import { Data, Effect, Layer, Option, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 import * as HttpServerRespondable from "effect/unstable/http/HttpServerRespondable";
 import {
@@ -35,14 +35,19 @@ import * as DateTime from "effect/DateTime";
 import { normalizeDispatchCommand } from "../orchestration/Normalizer.ts";
 
 import * as SessionStore from "../auth/SessionStore.ts";
-import { authenticateRawRouteWithScope } from "../http.ts";
+import { withSessionRevocationScope } from "../auth/sessionLifetime.ts";
+import { authenticateRawRouteWithScope, readBoundedJson } from "../http.ts";
+import type { HttpRequestSecurityError } from "../httpSecurity.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { SparkPush } from "./SparkPush.ts";
 import { replyToAgentCall } from "../vm/AgentCallReply.ts";
 import { SparkService } from "./SparkService.ts";
 import { SparkInbox, withAutoAnswers } from "./SparkInbox.ts";
 import { getLinkPreview, getLinkPreviewImage } from "../linkPreview.ts";
-import { readSparkImage, readSparkPdf } from "./sparkImages.ts";
+import * as ServerConfig from "../config.ts";
+import { fileViewResponseHeaders, resolveByteRange } from "../fileView.ts";
+import { RELAY_HOP_HEADER } from "../relay/relayHeaders.ts";
+import { readSparkImage, resolveSparkPdfFile } from "./sparkImages.ts";
 import { sparkStream } from "./SparkStream.ts";
 
 const PlaceCallInput = Schema.Struct({ vmAgentId: Schema.String.check(Schema.isMinLength(1)) });
@@ -54,6 +59,25 @@ const json = (body: unknown) =>
 
 const badRequest = (message: string) => HttpServerResponse.jsonUnsafe({ message }, { status: 400 });
 
+const relayForbiddenResponse = () =>
+  HttpServerResponse.jsonUnsafe(
+    {
+      error: "relay_forbidden",
+      message: "Spark session management is not available through a relay.",
+    },
+    { status: 403 },
+  );
+
+const isRelayedSparkRequest = Effect.map(
+  HttpServerRequest.HttpServerRequest,
+  (request) => request.headers[RELAY_HOP_HEADER] !== undefined,
+);
+
+/** Generous cap for Spark JSON requests including base64 photo uploads (up to 2 MB each). */
+const SPARK_MAX_BODY_BYTES = 16 * 1024 * 1024;
+
+class SparkPayloadTooLargeError extends Data.TaggedError("SparkPayloadTooLargeError") {}
+
 /** Spark's own errors are written for the person; anything else stays generic. */
 const respondToFailure = <R>(
   effect: Effect.Effect<
@@ -61,7 +85,9 @@ const respondToFailure = <R>(
     | EnvironmentAuthInvalidError
     | EnvironmentInternalError
     | EnvironmentScopeRequiredError
-    | SparkError,
+    | HttpRequestSecurityError
+    | SparkError
+    | SparkPayloadTooLargeError,
     R
   >,
 ) =>
@@ -70,6 +96,11 @@ const respondToFailure = <R>(
       EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
       EnvironmentInternalError: HttpServerRespondable.toResponse,
       EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      HttpRequestSecurityError: HttpServerRespondable.toResponse,
+      SparkPayloadTooLargeError: () =>
+        Effect.succeed(
+          HttpServerResponse.jsonUnsafe({ message: "Request body is too large." }, { status: 413 }),
+        ),
       SparkError: (error) =>
         Effect.succeed(HttpServerResponse.jsonUnsafe({ message: error.message }, { status: 409 })),
     }),
@@ -78,9 +109,13 @@ const respondToFailure = <R>(
 const body = <A, I>(schema: Schema.Codec<A, I>) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    return yield* request.json.pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(schema)),
-      Effect.option,
+    return yield* readBoundedJson(request, schema, SPARK_MAX_BODY_BYTES).pipe(
+      Effect.map(Option.some),
+      Effect.catch((reason) =>
+        reason === "too_large"
+          ? Effect.fail(new SparkPayloadTooLargeError())
+          : Effect.succeed(Option.none<A>()),
+      ),
     );
   });
 
@@ -114,7 +149,10 @@ const threadIdParam = HttpRouter.params.pipe(Effect.map((params) => params.threa
 
 const beforeParam = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
-  const before = new URL(request.url, "http://spark.local").searchParams.get("before");
+  const before = Option.match(HttpServerRequest.toURL(request), {
+    onNone: () => null,
+    onSome: (url) => url.searchParams.get("before"),
+  });
   return before === null || before.length === 0 ? undefined : before;
 });
 
@@ -126,7 +164,9 @@ const route = <R>(
     | EnvironmentAuthInvalidError
     | EnvironmentInternalError
     | EnvironmentScopeRequiredError
-    | SparkError,
+    | HttpRequestSecurityError
+    | SparkError
+    | SparkPayloadTooLargeError,
     R
   >,
 ) => HttpRouter.add(method, `${SPARK_API_PREFIX}${path}`, respondToFailure(handler));
@@ -156,7 +196,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/summary-settings",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(SparkSummarySettingsPatch);
       if (input._tag === "None") return badRequest("Those summary settings are out of range.");
       const updated = yield* (yield* ServerSettingsService)
@@ -197,7 +239,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/threads/:threadId/messages",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(SparkSendInput);
       if (input._tag === "None") {
         return badRequest("That message couldn't be read. Photos must be under 2 MB each.");
@@ -238,14 +282,18 @@ export const sparkRouteLayer = Layer.mergeAll(
         index,
       );
       if (Option.isNone(path)) return notFound;
-      const image = yield* readSparkImage(path.value);
+      const configOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+      const pathOpts = Option.isSome(configOpt)
+        ? { stateDir: configOpt.value.stateDir, baseDir: configOpt.value.baseDir }
+        : undefined;
+      const image = yield* readSparkImage(path.value, pathOpts);
       if (Option.isNone(image)) return notFound;
       return HttpServerResponse.uint8Array(image.value.bytes, {
         contentType: image.value.contentType,
         headers: {
+          ...fileViewResponseHeaders(image.value.contentType),
           // The file can be rewritten under the same name; the phone keeps its own copy.
           "cache-control": "private, no-cache",
-          "x-content-type-options": "nosniff",
         },
       });
     }),
@@ -255,6 +303,7 @@ export const sparkRouteLayer = Layer.mergeAll(
     "/threads/:threadId/messages/:messageId/files/:index",
     Effect.gen(function* () {
       yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
       const params = yield* HttpRouter.params;
       const index = /^\d{1,2}$/u.test(params.index ?? "") ? Number(params.index) : -1;
       const notFound = HttpServerResponse.empty({ status: 404 });
@@ -265,15 +314,41 @@ export const sparkRouteLayer = Layer.mergeAll(
         index,
       );
       if (Option.isNone(path)) return notFound;
-      const file = yield* readSparkPdf(path.value);
+      const configOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+      const pathOpts = Option.isSome(configOpt)
+        ? { stateDir: configOpt.value.stateDir, baseDir: configOpt.value.baseDir }
+        : undefined;
+      const file = yield* resolveSparkPdfFile(path.value, pathOpts);
       if (Option.isNone(file)) return notFound;
-      return HttpServerResponse.uint8Array(file.value.bytes, {
-        contentType: file.value.contentType,
-        headers: {
-          "cache-control": "private, no-cache",
-          "x-content-type-options": "nosniff",
-        },
-      });
+      const baseHeaders = {
+        ...fileViewResponseHeaders(file.value.contentType),
+        "cache-control": "private, no-cache",
+        "Accept-Ranges": "bytes",
+      };
+      const range = resolveByteRange(request.headers.range, file.value.size);
+      if (range === "unsatisfiable") {
+        return HttpServerResponse.text("Range Not Satisfiable", {
+          status: 416,
+          headers: { ...baseHeaders, "Content-Range": `bytes */${file.value.size}` },
+        });
+      }
+      const options = range
+        ? {
+            status: 206,
+            headers: {
+              ...baseHeaders,
+              "Content-Range": `bytes ${range.offset}-${range.offset + range.bytesToRead - 1}/${file.value.size}`,
+            },
+            offset: range.offset,
+            bytesToRead: range.bytesToRead,
+          }
+        : { status: 200, headers: baseHeaders };
+      return yield* HttpServerResponse.file(file.value.canonicalPath, options).pipe(
+        Effect.map((response) =>
+          HttpServerResponse.setHeader(response, "content-type", file.value.contentType),
+        ),
+        Effect.orElseSucceed(() => notFound),
+      );
     }),
   ),
   route(
@@ -317,8 +392,8 @@ export const sparkRouteLayer = Layer.mergeAll(
       return HttpServerResponse.uint8Array(image.bytes, {
         contentType: image.contentType,
         headers: {
-          "cache-control": "private, max-age=1800",
-          "x-content-type-options": "nosniff",
+          ...fileViewResponseHeaders(image.contentType),
+          "Cache-Control": "private, max-age=1800",
         },
       });
     }),
@@ -327,7 +402,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/threads/:threadId/respond",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(SparkRespondInput);
       if (input._tag === "None") return badRequest("That answer isn't complete.");
       yield* (yield* SparkService).respond(yield* threadIdParam, input.value);
@@ -346,7 +423,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/threads/:threadId/hold",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(SparkHoldInput);
       if (input._tag === "None") return badRequest("That hold isn't complete.");
       yield* (yield* SparkInbox).hold(yield* threadIdParam, input.value);
@@ -357,7 +436,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/threads/:threadId/stop",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+        rejectSimpleContentTypes: true,
+      });
       yield* (yield* SparkService).stop(yield* threadIdParam);
       return HttpServerResponse.empty({ status: 204 });
     }),
@@ -374,7 +455,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/team",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(SparkTeamPostInput);
       if (input._tag === "None") return badRequest("Mention at least one agent with @.");
       return json(
@@ -390,29 +473,31 @@ export const sparkRouteLayer = Layer.mergeAll(
     "GET",
     "/stream",
     Effect.gen(function* () {
-      const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
       const sessions = yield* SessionStore.SessionStore;
-      // Revoking the phone ends the feed it has open, not only its next request.
-      const revoked = sessions.streamChanges.pipe(
-        Stream.filter(
-          (change) => change.type === "clientRemoved" && change.sessionId === session.sessionId,
-        ),
-        Stream.runHead,
-      );
-      const events = yield* sparkStream;
-      return HttpServerResponse.stream(
-        events.pipe(
-          Stream.interruptWhen(revoked),
-          Stream.map((event) => encoder.encode(`${JSON.stringify(event)}\n`)),
-          // Keeps proxies and the phone's idle timer from closing a quiet feed.
-          Stream.merge(Stream.tick("15 seconds").pipe(Stream.map(() => encoder.encode("\n"))), {
-            haltStrategy: "left",
-          }),
-        ),
-        {
-          contentType: "application/x-ndjson",
-          headers: { "cache-control": "no-store", "x-accel-buffering": "no" },
-        },
+      // Subscribe before authenticating so revoking the phone during handshake
+      // or stream setup still closes the feed immediately.
+      return yield* withSessionRevocationScope(sessions, (revocation) =>
+        Effect.gen(function* () {
+          const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+          const events = yield* sparkStream;
+          return HttpServerResponse.stream(
+            revocation.attachToStream(
+              session.sessionId,
+              events.pipe(
+                Stream.map((event) => encoder.encode(`${JSON.stringify(event)}\n`)),
+                // Keeps proxies and the phone's idle timer from closing a quiet feed.
+                Stream.merge(
+                  Stream.tick("15 seconds").pipe(Stream.map(() => encoder.encode("\n"))),
+                  { haltStrategy: "left" },
+                ),
+              ),
+            ),
+            {
+              contentType: "application/x-ndjson",
+              headers: { "cache-control": "no-store", "x-accel-buffering": "no" },
+            },
+          );
+        }),
       );
     }),
   ),
@@ -420,7 +505,10 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/device",
     Effect.gen(function* () {
-      const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      if (yield* isRelayedSparkRequest) return relayForbiddenResponse();
+      const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(SparkDeviceRegisterInput);
       if (input._tag === "None") return badRequest("This phone sent an unreadable registration.");
       return json(yield* (yield* SparkPush).register(session.sessionId, input.value));
@@ -430,7 +518,10 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/device/remove",
     Effect.gen(function* () {
-      const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      if (yield* isRelayedSparkRequest) return relayForbiddenResponse();
+      const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope, {
+        requireJsonContentType: true,
+      });
       yield* (yield* SparkPush).unregister(session.sessionId);
       return HttpServerResponse.empty({ status: 204 });
     }),
@@ -439,7 +530,10 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/sign-out",
     Effect.gen(function* () {
-      const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      if (yield* isRelayedSparkRequest) return relayForbiddenResponse();
+      const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope, {
+        requireJsonContentType: true,
+      });
       yield* (yield* SparkPush).unregister(session.sessionId);
       yield* (yield* SparkService).signOut(session.sessionId);
       return HttpServerResponse.empty({ status: 204 });
@@ -449,7 +543,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/calls",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthVmOperateScope);
+      yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(Schema.Struct({ ...PlaceCallInput.fields, ...DeviceLabel.fields }));
       if (input._tag === "None") return badRequest("Pick an agent to call.");
       const label = input.value.label?.trim();
@@ -464,7 +560,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/calls/decline",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthVmOperateScope);
+      yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(CallRef);
       if (input._tag === "None") return badRequest("Which call?");
       yield* (yield* SparkService).declineCall(input.value.callId);
@@ -475,7 +573,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/calls/reply",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthVmOperateScope);
+      yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(AgentCallReplyInput);
       if (input._tag === "None") return badRequest("Write a reply.");
       return yield* replyToAgentCall(input.value).pipe(
@@ -490,7 +590,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/calls/end",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthVmOperateScope);
+      yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(CallRef);
       if (input._tag === "None") return badRequest("Which call?");
       yield* (yield* SparkService).endCall(input.value.callId);
@@ -501,7 +603,10 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/web-session",
     Effect.gen(function* () {
-      const session = yield* authenticateRawRouteWithScope(AuthVmOperateScope);
+      if (yield* isRelayedSparkRequest) return relayForbiddenResponse();
+      const session = yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+        requireJsonContentType: true,
+      });
       return json(
         yield* (yield* SparkService).webSession({
           sessionId: session.sessionId,

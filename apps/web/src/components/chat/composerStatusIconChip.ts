@@ -13,7 +13,7 @@ export const COMPOSER_STATUS_COUNT_CHIP_CLASS_NAME =
 
 /** Something is running: a side chat, a terminal, a background task. */
 export const COMPOSER_WORKING_CHIP_CLASS_NAME =
-  "border-gold-500/30 text-gold-600 hover:text-gold-500 dark:text-gold-400";
+  "border-gold-500/35 text-gold-700 hover:text-gold-800 dark:text-gold-400 dark:hover:text-gold-300";
 
 /** Nothing is running, but there is something to look at. */
 export const COMPOSER_IDLE_CHIP_CLASS_NAME =

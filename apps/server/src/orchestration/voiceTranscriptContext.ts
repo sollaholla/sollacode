@@ -1,4 +1,5 @@
-import { isOrchestratorThreadId, type OrchestrationMessage } from "@t3tools/contracts";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { type OrchestrationMessage } from "@t3tools/contracts";
 
 /**
  * Folds the orchestrator's spoken conversation into the next text turn.

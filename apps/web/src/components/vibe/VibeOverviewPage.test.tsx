@@ -1,0 +1,1975 @@
+// @vitest-environment happy-dom
+
+import type {
+  EnvironmentId,
+  HostVitals,
+  ProjectId,
+  VibeBoardSummary,
+  VibeItemId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import { AsyncResult } from "effect/unstable/reactivity";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it as defineTest, vi } from "vite-plus/test";
+import {
+  expectSafeScrollport,
+  expectSeparateTargets,
+  inBrowser,
+  simulateBottomSafeArea,
+} from "../../../test/browserGeometry";
+
+const fixture = vi.hoisted(() => ({
+  configsAtom: { _tag: "configs" },
+  overviewAtom: { _tag: "overview" },
+  overviewResult: null as unknown,
+  /** Bumped by `publishFixture` so mocked atom reads re-render like a real atom update. */
+  version: 0,
+  listeners: new Set<() => void>(),
+  refreshOverview: vi.fn(),
+  connection: { phase: "connected" } as {
+    readonly phase: "connected" | "connecting" | "reconnecting" | "offline" | "error";
+    readonly lostConnectionAt?: number;
+  },
+  retryNow: vi.fn(async (_environmentId?: unknown) => ({ _tag: "Success" })),
+  navigate: vi.fn(),
+  refresh: vi.fn(),
+  isLoading: false,
+  error: null as string | null,
+  isElectron: false,
+  activeEnvironmentId: null as EnvironmentId | null,
+  primaryEnvironmentId: "env-1" as EnvironmentId | null,
+  hostVitalsByEnv: new Map<string, HostVitals | null>(),
+  hostVitalsQueries: [] as Array<string>,
+  startStorageCleanup: vi.fn(async () =>
+    AsyncResult.success({ projectId: "cleanup-proj", threadId: "cleanup-thread" }),
+  ),
+  askChatsToCleanStorage: vi.fn(async () =>
+    AsyncResult.success({ requested: 1, skipped: 0, failed: 0 }),
+  ),
+  configs: new Map<
+    string,
+    { readonly vibeBoards?: boolean; readonly environment: { readonly label: string } }
+  >(),
+  projects: [] as Array<{
+    readonly environmentId: EnvironmentId;
+    readonly id: ProjectId;
+    readonly title: string;
+    readonly workspaceRoot: string;
+  }>,
+  boards: [] as Array<VibeBoardSummary>,
+  projectOverviews: [] as Array<{
+    readonly project: { readonly environmentId: EnvironmentId; readonly id: ProjectId };
+    readonly statistics?: {
+      readonly tokens: {
+        readonly daily: ReadonlyArray<{ readonly day: string; readonly tokens: number }>;
+      };
+    };
+  }>,
+}));
+
+const useFixtureVersion = vi.hoisted(() => {
+  let useSyncExternalStore: typeof import("react").useSyncExternalStore | null = null;
+  const subscribe = (listener: () => void) => {
+    fixture.listeners.add(listener);
+    return () => fixture.listeners.delete(listener);
+  };
+  return Object.assign(() => useSyncExternalStore!(subscribe, () => fixture.version), {
+    bind: (hook: typeof import("react").useSyncExternalStore) => {
+      useSyncExternalStore = hook;
+    },
+  });
+});
+
+/** Tells every mocked atom and environment read that the fixture changed. */
+function publishFixture() {
+  fixture.version += 1;
+  for (const listener of fixture.listeners) listener();
+}
+
+vi.mock("@effect/atom-react", async (importOriginal) => {
+  useFixtureVersion.bind((await import("react")).useSyncExternalStore);
+  return {
+    ...(await importOriginal<typeof import("@effect/atom-react")>()),
+    useAtomValue: (atom: unknown) => {
+      useFixtureVersion();
+      if (atom === fixture.configsAtom) return fixture.configs;
+      return fixture.overviewResult;
+    },
+    useAtomRefresh: () => fixture.refreshOverview,
+  };
+});
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => fixture.navigate,
+}));
+
+vi.mock("../../state/entities", () => ({
+  useActiveEnvironmentId: () => fixture.activeEnvironmentId,
+  useProject: () => null,
+  useProjects: () => fixture.projects,
+  useThreadShell: () => null,
+  useThreadShells: () => [],
+}));
+
+vi.mock("../../state/environments", () => ({
+  usePrimaryEnvironmentId: () => fixture.primaryEnvironmentId,
+  useEnvironment: (id: EnvironmentId | null) => {
+    useFixtureVersion();
+    if (!id) return null;
+    const config = fixture.configs.get(id);
+    if (!config) return null;
+    return {
+      environmentId: id,
+      label: config.environment.label,
+      connection: fixture.connection,
+      serverConfig: { storageCleanupThreads: true, storageCleanupAskChats: true },
+    };
+  },
+}));
+
+vi.mock("../../state/query", () => ({
+  useEnvironmentQuery: (
+    atom: { readonly _tag?: string; readonly environmentId?: string } | null,
+  ) => {
+    if (atom?._tag === "hostVitals" && atom.environmentId) {
+      fixture.hostVitalsQueries.push(atom.environmentId);
+      return {
+        data: fixture.hostVitalsByEnv.get(atom.environmentId) ?? null,
+        error: null,
+        isPending: false,
+        refresh: vi.fn(),
+      };
+    }
+    return { data: null, error: null, isPending: false, refresh: vi.fn() };
+  },
+}));
+
+vi.mock("../../state/server", () => ({
+  environmentServerConfigsAtom: fixture.configsAtom,
+  serverEnvironment: {
+    hostVitals: (target: { readonly environmentId: string }) => ({
+      _tag: "hostVitals",
+      environmentId: target.environmentId,
+    }),
+    startStorageCleanup: { _tag: "startStorageCleanup" },
+    askChatsToCleanStorage: { _tag: "askChatsToCleanStorage" },
+  },
+}));
+
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (cmd: { readonly _tag?: string }) => {
+    if (cmd?._tag === "startStorageCleanup") return fixture.startStorageCleanup;
+    if (cmd?._tag === "askChatsToCleanStorage") return fixture.askChatsToCleanStorage;
+    if (cmd?._tag === "retryNow") return fixture.retryNow;
+    return vi.fn(async () => AsyncResult.success(undefined));
+  },
+}));
+
+vi.mock("../../state/vibe", () => ({
+  vibeEnvironment: {
+    overview: () => fixture.overviewAtom,
+  },
+}));
+
+vi.mock("../../env", () => ({
+  get isElectron() {
+    return fixture.isElectron;
+  },
+}));
+
+vi.mock("../../lib/projectStatisticsState", () => ({
+  useProjectOverviews: () => ({
+    overviews: fixture.projectOverviews,
+    environments: [{ result: { generatedAt: "2026-12-10T12:00:00.000Z" } }],
+    isLoading: fixture.isLoading,
+    error: fixture.error,
+    refresh: fixture.refresh,
+  }),
+}));
+
+vi.mock("../../connection/catalog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../connection/catalog")>();
+  return {
+    ...actual,
+    environmentCatalog: { ...actual.environmentCatalog, retryNow: { _tag: "retryNow" } },
+  };
+});
+
+vi.mock("../ProjectFavicon", () => ({
+  ProjectFavicon: () => null,
+}));
+
+import {
+  COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+  COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
+} from "../../workspaceTitlebar";
+import { useVibeNavigationStore } from "../../vibeStore";
+import { SidebarProvider } from "../ui/sidebar";
+import { TooltipProvider } from "../ui/tooltip";
+import {
+  getVibeOverviewHeaderClassName,
+  orderVibeOverviewEnvironments,
+  VibeOverviewPage,
+} from "./VibeOverviewPage";
+
+function makeBoardSummary(
+  projectId: string,
+  overrides: Partial<VibeBoardSummary> = {},
+): VibeBoardSummary {
+  return {
+    projectId: projectId as ProjectId,
+    status: "running",
+    maxConcurrentAgents: 2,
+    targetGrade: "A",
+    counts: {
+      queued: 0,
+      working: 0,
+      reviewing: 0,
+      done: 0,
+      needsYou: 0,
+    },
+    reviewsPassed: 0,
+    reviewsFailed: 0,
+    activeTitles: [],
+    updatedAt: "2026-12-10T12:00:00.000Z",
+    ...overrides,
+  };
+}
+
+describe("VibeOverviewPage", () => {
+  const it = defineTest.skipIf(inBrowser);
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    fixture.navigate.mockReset();
+    fixture.refresh.mockReset();
+    fixture.refreshOverview.mockReset();
+    fixture.retryNow.mockClear();
+    fixture.connection = { phase: "connected" };
+    fixture.isLoading = false;
+    fixture.error = null;
+    fixture.isElectron = false;
+    fixture.activeEnvironmentId = null;
+    fixture.primaryEnvironmentId = "env-1" as EnvironmentId;
+    fixture.hostVitalsByEnv = new Map();
+    fixture.hostVitalsQueries = [];
+    fixture.startStorageCleanup.mockClear();
+    fixture.askChatsToCleanStorage.mockClear();
+    useVibeNavigationStore.setState({ lastBoard: null, returnPath: null });
+    fixture.configs = new Map([
+      ["env-1", { vibeBoards: true, environment: { label: "Studio Mac" } }],
+    ]);
+    fixture.projects = [];
+    fixture.boards = [];
+    fixture.overviewResult = AsyncResult.success({ boards: fixture.boards });
+    fixture.projectOverviews = [];
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("warns when a computer's Vibe scheduler is stuck, naming the computer when several show", async () => {
+    const stall = {
+      since: "2026-12-10T08:03:25.000Z",
+      phase: "item" as const,
+      itemId: "item-stuck" as VibeItemId,
+      itemStatus: "working" as const,
+    };
+    fixture.overviewResult = AsyncResult.success({ boards: [], schedulerStall: stall });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const renderPage = () =>
+      act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+    try {
+      await renderPage();
+      const single = container.querySelectorAll('[data-testid="vibe-scheduler-stall-banner"]');
+      expect(single).toHaveLength(1);
+      expect(single[0]?.getAttribute("role")).toBe("alert");
+      expect(single[0]?.textContent).toContain("has been stuck since");
+      expect(single[0]?.textContent).toContain(": an item");
+      expect(single[0]?.textContent).toContain("No board on this computer");
+
+      fixture.configs = new Map([
+        ["env-1", { vibeBoards: true, environment: { label: "Studio Mac" } }],
+        ["env-2", { vibeBoards: true, environment: { label: "Build Box" } }],
+      ]);
+      await renderPage();
+      const banners = [
+        ...container.querySelectorAll('[data-testid="vibe-scheduler-stall-banner"]'),
+      ].map((banner) => banner.textContent ?? "");
+      expect(banners).toHaveLength(2);
+      expect(banners[0]).toContain("Vibe on Studio Mac has been stuck");
+      expect(banners[1]).toContain("Vibe on Build Box has been stuck");
+      expect(banners[1]).toContain("No board on that computer");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("bounds long project and environment labels and opens the same scoped board", async () => {
+    const environmentId = "env-1" as EnvironmentId;
+    const projectId = "proj-long-name" as ProjectId;
+    const title = "LongProjectIdentifier".repeat(8);
+    const environmentLabel = "LongEnvironmentIdentifier".repeat(6);
+    fixture.configs = new Map([
+      [environmentId, { vibeBoards: true, environment: { label: environmentLabel } }],
+      ["env-2", { vibeBoards: true, environment: { label: "Second studio" } }],
+    ]);
+    fixture.projects = [{ environmentId, id: projectId, title, workspaceRoot: "/Users/me/acme" }];
+    fixture.overviewResult = AsyncResult.success({ boards: [makeBoardSummary(projectId)] });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      const titleElement = container.querySelector('[data-testid="vibe-overview-project-title"]')!;
+      expect(titleElement.textContent).toBe(title);
+      expect(titleElement.classList.contains("wrap-anywhere")).toBe(true);
+      const card = titleElement.closest("button")!;
+      expect(card.textContent).toContain(environmentLabel);
+      expect(card.querySelector("button, [tabindex]")).toBeNull();
+      await act(async () => card.click());
+      expect(fixture.navigate).toHaveBeenCalledWith({
+        to: "/vibe/$environmentId/$projectId",
+        params: { environmentId, projectId },
+      });
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("pins a single-row workspace top bar with accessible refresh loading guard, safe-area parity, and zero-project handling", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      // Zero-project state omits summary strips and the no-op Refresh action.
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(container.querySelector('[data-testid="vibe-overview-summary"]')).toBeNull();
+      expect(container.querySelector('[data-testid="vibe-overview-mobile-summary"]')).toBeNull();
+      expect(container.querySelector('button[aria-label="Refresh stats"]')).toBeNull();
+
+      // Initial load with projects should not announce a user-initiated refresh.
+      fixture.projects = [
+        {
+          environmentId: "env-1" as EnvironmentId,
+          id: "proj-1" as ProjectId,
+          title: "Acme",
+          workspaceRoot: "/Users/me/acme",
+        },
+      ];
+      fixture.projectOverviews = [
+        {
+          project: { environmentId: "env-1" as EnvironmentId, id: "proj-1" as ProjectId },
+          statistics: { tokens: { daily: [{ day: "2026-12-10", tokens: 12_500 }] } },
+        },
+      ];
+      fixture.isLoading = true;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toBe("");
+
+      fixture.isLoading = false;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+
+      const main = container.querySelector<HTMLElement>("main#main-content");
+      const header = container.querySelector<HTMLElement>('[data-slot="vibe-overview-header"]');
+      const scrollport = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-overview-scrollport"]',
+      );
+      expect(main).not.toBeNull();
+      expect(header).not.toBeNull();
+      expect(scrollport).not.toBeNull();
+      expect(main?.classList.contains("max-md:pb-safe")).toBe(true);
+      expect(main?.classList.contains("surface-grain")).toBe(true);
+      expect(header?.parentElement).toBe(main);
+      expect(scrollport?.parentElement).toBe(main);
+      expect(header?.classList.contains("workspace-topbar")).toBe(true);
+      expect(header?.className).not.toContain("safe-area-inset-top");
+      expect(header?.className).toContain("safe-area-inset-left");
+      expect(header?.className).toContain("safe-area-inset-right");
+      expect(header?.textContent).toContain(
+        "Autonomous Kanban boards with Builder, Advisor, and independent Reviewer models.",
+      );
+
+      const content = scrollport?.querySelector(".max-w-6xl");
+      expect(content?.className).toContain("safe-area-inset-left");
+      expect(content?.className).toContain("safe-area-inset-right");
+
+      const refreshButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Refresh stats"]',
+      );
+      expect(refreshButton).not.toBeNull();
+      expect(refreshButton?.hasAttribute("title")).toBe(false);
+      expect(refreshButton?.querySelector(".sr-only")).toBeNull();
+      expect(refreshButton?.disabled).toBe(false);
+      expect(refreshButton?.getAttribute("aria-disabled")).toBeNull();
+      expect(refreshButton?.getAttribute("aria-busy")).toBeNull();
+
+      await act(async () => {
+        refreshButton?.focus();
+        refreshButton?.click();
+      });
+      expect(fixture.refresh).toHaveBeenCalledTimes(1);
+
+      expect(
+        container.querySelector('[data-testid="vibe-overview-summary"]')?.textContent,
+      ).toContain("1 project");
+      expect(
+        container.querySelector('[data-testid="vibe-overview-mobile-summary"]')?.textContent,
+      ).toContain("12.5K tokens (30d)");
+
+      // Loading state uses aria-disabled (preserving keyboard focus & tooltip reachability),
+      // suppresses press-scale, announces status for user-initiated refreshes, and blocks duplicate clicks.
+      fixture.isLoading = true;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      const loadingRefreshButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Refreshing stats"]',
+      );
+      expect(loadingRefreshButton).not.toBeNull();
+      expect(loadingRefreshButton?.disabled).toBe(false);
+      expect(loadingRefreshButton?.getAttribute("aria-disabled")).toBe("true");
+      expect(loadingRefreshButton?.getAttribute("aria-busy")).toBe("true");
+      expect(loadingRefreshButton?.hasAttribute("data-no-press-scale")).toBe(true);
+      expect(document.activeElement).toBe(loadingRefreshButton);
+      expect(header?.querySelector('[role="status"]')?.textContent).toBe(
+        "Refreshing project stats…",
+      );
+      await act(async () => {
+        loadingRefreshButton?.click();
+      });
+      expect(fixture.refresh).toHaveBeenCalledTimes(1);
+
+      // Completing the user-initiated refresh announces completion.
+      fixture.isLoading = false;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(header?.querySelector('[role="status"]')?.textContent).toBe("Project stats updated.");
+
+      // A subsequent background reload (without a user click) resets to silent and stays silent.
+      fixture.isLoading = true;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(header?.querySelector('[role="status"]')?.textContent).toBe("");
+      fixture.isLoading = false;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(header?.querySelector('[role="status"]')?.textContent).toBe("");
+
+      // Error completion on a second user-initiated refresh announces the failure cleanly.
+      const retryRefreshButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Refresh stats"]',
+      );
+      await act(async () => {
+        retryRefreshButton?.click();
+      });
+      expect(fixture.refresh).toHaveBeenCalledTimes(2);
+      fixture.isLoading = true;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      fixture.isLoading = false;
+      fixture.error = "Network timeout";
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(header?.querySelector('[role="status"]')?.textContent).toBe(
+        "Couldn't refresh project stats.",
+      );
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("guards repeat clicks during requested, disarms without isLoading, and auto-clears completion status", async () => {
+    vi.useFakeTimers();
+    fixture.projects = [
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-1" as ProjectId,
+        title: "Acme",
+        workspaceRoot: "/Users/me/acme",
+      },
+    ];
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      const refreshButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Refresh stats"]',
+      );
+      await act(async () => {
+        refreshButton?.click();
+      });
+      expect(fixture.refresh).toHaveBeenCalledTimes(1);
+
+      // A second click while still in the requested phase (before isLoading flips true) is ignored.
+      await act(async () => {
+        refreshButton?.click();
+      });
+      expect(fixture.refresh).toHaveBeenCalledTimes(1);
+
+      // If refresh() settles without toggling isLoading, disarm after fallback timeout.
+      await act(async () => {
+        vi.advanceTimersByTime(600);
+      });
+      fixture.isLoading = true;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toBe("");
+
+      // After a completed user-initiated refresh, the completion message auto-clears so it does not linger.
+      fixture.isLoading = false;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('button[aria-label="Refresh stats"]')?.click();
+      });
+      fixture.isLoading = true;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      fixture.isLoading = false;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        "Project stats updated.",
+      );
+      await act(async () => {
+        vi.advanceTimersByTime(4100);
+      });
+      expect(container.querySelector('[role="status"]')?.textContent).toBe("");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves workspace-topbar height and md-only collapsed sidebar inset in Electron", async () => {
+    fixture.isElectron = true;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      const header = container.querySelector<HTMLElement>('[data-slot="vibe-overview-header"]');
+      expect(header?.classList.contains("workspace-topbar")).toBe(true);
+      expect(header?.classList.contains("drag-region")).toBe(true);
+      // Electron keeps workspace-topbar height on narrow WCO windows, clears --workspace-controls-left below md,
+      // and applies collapsed-sidebar inset only from md up where SidebarControl exists.
+      expect(header?.classList.contains("max-md:h-12")).toBe(false);
+      expect(header?.classList.contains("pl-[var(--workspace-controls-left)]")).toBe(true);
+      expect(header?.classList.contains(COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS)).toBe(true);
+      expect(header?.classList.contains(COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS)).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps the top bar single-row, exact height, non-truncating, and full-width across mobile and desktop viewports",
+    async () => {
+      fixture.projects = [
+        {
+          environmentId: "env-1" as EnvironmentId,
+          id: "proj-1" as ProjectId,
+          title: "Acme",
+          workspaceRoot: "/Users/me/acme",
+        },
+        {
+          environmentId: "env-1" as EnvironmentId,
+          id: "proj-2" as ProjectId,
+          title: "Studio",
+          workspaceRoot: "/Users/me/studio",
+        },
+      ];
+      fixture.projectOverviews = [
+        {
+          project: { environmentId: "env-1" as EnvironmentId, id: "proj-1" as ProjectId },
+          statistics: { tokens: { daily: [{ day: "2026-12-10", tokens: 25_000 }] } },
+        },
+      ];
+      await import("../../index.css");
+      const { page } = await import("vite-plus/test/browser");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const root = createRoot(container);
+      try {
+        // 1. Mobile 375x812: exact 48px single-row bar, compact 32x32 controls, no heading truncation.
+        await page.viewport(375, 812);
+        await act(async () =>
+          root.render(
+            <SidebarProvider className="h-full">
+              <VibeOverviewPage />
+            </SidebarProvider>,
+          ),
+        );
+
+        const header = container.querySelector<HTMLElement>('[data-slot="vibe-overview-header"]')!;
+        const sidebarToggle = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle main sidebar"]',
+        )!;
+        const sidebarToggleIcon = sidebarToggle.querySelector<SVGSVGElement>("svg")!;
+        const heading = header.querySelector<HTMLElement>("h1")!;
+        const subtitle = header.querySelector<HTMLElement>("p")!;
+        const refreshButton = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Refresh stats"]',
+        )!;
+        const refreshIcon = refreshButton.querySelector<SVGSVGElement>("svg")!;
+        const desktopSummary = container.querySelector<HTMLElement>(
+          '[data-testid="vibe-overview-summary"]',
+        )!;
+        const mobileSummary = container.querySelector<HTMLElement>(
+          '[data-testid="vibe-overview-mobile-summary"]',
+        )!;
+
+        const headerRect = header.getBoundingClientRect();
+        const toggleRect = sidebarToggle.getBoundingClientRect();
+        const toggleIconRect = sidebarToggleIcon.getBoundingClientRect();
+        const headingRect = heading.getBoundingClientRect();
+        const refreshRect = refreshButton.getBoundingClientRect();
+        const refreshIconRect = refreshIcon.getBoundingClientRect();
+
+        expect(headerRect.height).toBeCloseTo(48, 0);
+        // Header stays transparent so <main>'s surface-grain renders continuously across the top bar.
+        expect(getComputedStyle(header).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+        expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth + 1);
+        expect(heading.scrollWidth).toBeLessThanOrEqual(heading.clientWidth);
+        const centerY = (rect: DOMRect) => rect.top + rect.height / 2;
+        expect(Math.abs(centerY(toggleRect) - centerY(headingRect))).toBeLessThanOrEqual(4);
+        expect(Math.abs(centerY(refreshRect) - centerY(headingRect))).toBeLessThanOrEqual(4);
+        expect(refreshRect.left).toBeGreaterThan(headingRect.right);
+        expect(toggleRect.width).toBeCloseTo(32, 0);
+        expect(toggleRect.height).toBeCloseTo(32, 0);
+        expect(refreshRect.width).toBeCloseTo(32, 0);
+        expect(refreshRect.height).toBeCloseTo(32, 0);
+        // Balanced 16x16 mobile edge icon weight on both left and right ghost buttons.
+        expect(toggleIconRect.width).toBeCloseTo(16, 0);
+        expect(refreshIconRect.width).toBeCloseTo(16, 0);
+        // Refresh icon inherits current button text color so hover brightens both icon and label.
+        expect(getComputedStyle(refreshIcon).color).toBe(getComputedStyle(refreshButton).color);
+        expect(getComputedStyle(desktopSummary).display).toBe("none");
+        expect(getComputedStyle(mobileSummary).display).not.toBe("none");
+
+        // 2. Tablet / sm breakpoint 680x800: mobile SidebarTrigger and desktop summary + Refresh coexist on one row.
+        header.style.transition = "none";
+        await act(async () => {
+          await page.viewport(680, 800);
+        });
+        const smHeaderRect = header.getBoundingClientRect();
+        const smToggleRect = sidebarToggle.getBoundingClientRect();
+        const smToggleIconRect = sidebarToggleIcon.getBoundingClientRect();
+        const smHeadingRect = heading.getBoundingClientRect();
+        const smRefreshRect = refreshButton.getBoundingClientRect();
+        expect(smHeaderRect.height).toBeCloseTo(48, 0);
+        // SidebarTrigger glyph optically aligns with the 24px (sm:pl-6) scrollport card edge below.
+        expect(smToggleIconRect.left).toBeCloseTo(24, 0);
+        expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth + 1);
+        expect(heading.scrollWidth).toBeLessThanOrEqual(heading.clientWidth);
+        expect(getComputedStyle(sidebarToggle).display).not.toBe("none");
+        expect(getComputedStyle(desktopSummary).display).not.toBe("none");
+        expect(getComputedStyle(mobileSummary).display).toBe("none");
+        expect(Math.abs(centerY(smToggleRect) - centerY(smHeadingRect))).toBeLessThanOrEqual(4);
+        expect(Math.abs(centerY(smRefreshRect) - centerY(smHeadingRect))).toBeLessThanOrEqual(4);
+        expect(smRefreshRect.height).toBeCloseTo(28, 0);
+        // Refresh label renders at 12px (matching the 12px summary strip, not Button's 14px sm:text-sm).
+        expect(getComputedStyle(refreshButton).fontSize).toBe("12px");
+        expect(getComputedStyle(desktopSummary).fontSize).toBe("12px");
+
+        // 3. Narrow desktop 1024x800 with 288px sidebar open (736px main pane): exact 52px height, no "Vi..." truncation.
+        await act(async () => {
+          await page.viewport(1024, 800);
+          container.style.width = "736px";
+        });
+        const lgHeaderRect = header.getBoundingClientRect();
+        const lgHeadingRect = heading.getBoundingClientRect();
+        const lgRefreshRect = refreshButton.getBoundingClientRect();
+        expect(lgHeaderRect.height).toBeCloseTo(52, 0);
+        expect(heading.scrollWidth).toBeLessThanOrEqual(heading.clientWidth);
+        expect(lgHeadingRect.width).toBeGreaterThanOrEqual(30);
+        expect(getComputedStyle(subtitle).display).toBe("none");
+        expect(Math.abs(centerY(lgRefreshRect) - centerY(lgHeadingRect))).toBeLessThanOrEqual(4);
+        expect(lgRefreshRect.height).toBeCloseTo(28, 0);
+
+        // 4. Wide desktop 1600x900: full-width 52px header, visible xl subtitle without truncating <h1>.
+        await act(async () => {
+          container.style.width = "";
+          await page.viewport(1600, 900);
+        });
+        const wideHeaderRect = header.getBoundingClientRect();
+        const wideContainerRect = container.getBoundingClientRect();
+        const wideRefreshRect = refreshButton.getBoundingClientRect();
+        const wideHeadingRect = heading.getBoundingClientRect();
+        expect(wideHeaderRect.height).toBeCloseTo(52, 0);
+        expect(wideHeaderRect.width).toBeCloseTo(wideContainerRect.width, 0);
+        expect(heading.scrollWidth).toBeLessThanOrEqual(heading.clientWidth);
+        expect(getComputedStyle(subtitle).display).not.toBe("none");
+        expect(Math.abs(centerY(wideRefreshRect) - centerY(wideHeadingRect))).toBeLessThanOrEqual(
+          4,
+        );
+        expect(wideRefreshRect.width).toBeGreaterThan(56);
+        expect(wideRefreshRect.height).toBeCloseTo(28, 0);
+        expect(getComputedStyle(desktopSummary).display).not.toBe("none");
+        expect(getComputedStyle(mobileSummary).display).toBe("none");
+
+        // 5. Collapsed desktop sidebar (1280x800): header shifts left padding to clear SidebarControl while staying full-width 52px.
+        await act(async () => {
+          await page.viewport(1280, 800);
+          root.render(
+            <SidebarProvider key="collapsed" open={false} className="h-full">
+              <VibeOverviewPage />
+            </SidebarProvider>,
+          );
+        });
+        const collapsedHeader = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-overview-header"]',
+        )!;
+        const collapsedHeaderRect = collapsedHeader.getBoundingClientRect();
+        const collapsedContainerRect = container.getBoundingClientRect();
+        expect(collapsedHeaderRect.height).toBeCloseTo(52, 0);
+        expect(collapsedHeaderRect.width).toBeCloseTo(collapsedContainerRect.width, 0);
+        expect(Number.parseFloat(getComputedStyle(collapsedHeader).paddingLeft)).toBeGreaterThan(
+          80,
+        );
+        const collapsedRefreshButton = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Refresh stats"]',
+        )!;
+        expect(getComputedStyle(collapsedRefreshButton).fontSize).toBe("12px");
+
+        // 6. Busy aria-disabled Refresh button suppresses pressed/hover accent fill even when data-pressed is set.
+        fixture.isLoading = true;
+        await act(async () => {
+          root.render(
+            <SidebarProvider key="collapsed" open={false} className="h-full">
+              <VibeOverviewPage />
+            </SidebarProvider>,
+          );
+        });
+        const busyRefreshButton = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Refreshing stats"]',
+        )!;
+        busyRefreshButton.setAttribute("data-pressed", "");
+        expect(getComputedStyle(busyRefreshButton).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+        busyRefreshButton.removeAttribute("data-pressed");
+
+        // 7. Narrow Electron (< md) clears only --workspace-controls-left (no double inset),
+        //    and .wco resets sm:-mr-2.5 to preserve full right-edge native window control clearance.
+        fixture.isLoading = false;
+        container.classList.add("wco");
+        container.style.setProperty("--workspace-controls-left", "90px");
+        container.style.setProperty("--workspace-native-controls-inset", "140px");
+        await act(async () => {
+          await page.viewport(680, 800);
+          root.render(
+            <SidebarProvider key="electron-narrow" open={false} className="h-full">
+              <VibeOverviewPage />
+            </SidebarProvider>,
+          );
+        });
+        const electronHeader = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-overview-header"]',
+        )!;
+        electronHeader.style.transition = "none";
+        electronHeader.className = getVibeOverviewHeaderClassName(true);
+        const electronRefresh = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Refresh stats"]',
+        )!;
+        const electronHeaderRect = electronHeader.getBoundingClientRect();
+        const electronRefreshRect = electronRefresh.getBoundingClientRect();
+        expect(Number.parseFloat(getComputedStyle(electronHeader).paddingLeft)).toBeCloseTo(90, 0);
+        expect(Number.parseFloat(getComputedStyle(electronHeader).paddingRight)).toBeCloseTo(
+          140,
+          0,
+        );
+        expect(Number.parseFloat(getComputedStyle(electronRefresh).marginRight)).toBeCloseTo(0, 0);
+        expect(electronHeaderRect.right - electronRefreshRect.right).toBeGreaterThanOrEqual(139);
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser).each([
+    { platform: "web", dark: false },
+    { platform: "win32", dark: true },
+    { platform: "darwin", dark: false },
+  ])(
+    "keeps Vibe, counts and live host controls separate after resizing on $platform",
+    async ({ platform, dark }) => {
+      await import("../../index.css");
+      const { page } = await import("vite-plus/test/browser");
+      fixture.isElectron = platform !== "web";
+      const id = "env-1" as EnvironmentId;
+      fixture.configs.set("env-2", {
+        vibeBoards: true,
+        environment: { label: "RemoteWorkspace".repeat(12) },
+      });
+      fixture.activeEnvironmentId = "env-2" as EnvironmentId;
+      fixture.projects = Array.from({ length: 12 }, (_, index) => ({
+        environmentId: id,
+        id: ("project-" + index) as ProjectId,
+        title: "LongProjectLabel".repeat(5),
+        workspaceRoot: "/workspace/" + index,
+      }));
+      fixture.projectOverviews = [
+        {
+          project: { environmentId: id, id: "project-0" as ProjectId },
+          statistics: { tokens: { daily: [{ day: "2026-12-10", tokens: 29400000000 }] } },
+        },
+      ];
+      for (const host of fixture.configs.keys()) {
+        fixture.hostVitalsByEnv.set(host, {
+          readAt: DateTime.makeUnsafe(0),
+          battery: { percent: 100, pluggedIn: true },
+          storage: { freeBytes: 7800000000, totalBytes: 500000000000 },
+        });
+      }
+      const container = document.createElement("div");
+      container.classList.toggle("dark", dark);
+      document.body.append(container);
+      const root = createRoot(container);
+      try {
+        const zoomByWidth = new Map([
+          [1024, 1.25],
+          [1600, 1.5],
+          [1281, 2],
+        ]);
+        for (const width of [
+          320, 375, 639, 640, 641, 767, 768, 769, 840, 1024, 1279, 1280, 1281, 1600, 1920, 840,
+        ]) {
+          const open = width >= 768 && width !== 1280;
+          const sidebar = open ? Math.min(288, Math.max(208, width - 640)) : 0;
+          // The viewport is the client area. Native chrome lives outside it.
+          const scale = fixture.isElectron ? (zoomByWidth.get(width) ?? 1) : 1;
+          await act(async () => {
+            await page.viewport(width, 800);
+            container.style.cssText = `position:fixed;inset:0 0 0 ${sidebar}px`;
+            root.render(
+              <TooltipProvider>
+                <SidebarProvider open={open} className="h-full min-h-0!">
+                  <VibeOverviewPage />
+                </SidebarProvider>
+              </TooltipProvider>,
+            );
+          });
+          const header = container.querySelector("header")!;
+          // Browser-mode ESM captures the mocked environment flag at import.
+          header.className = getVibeOverviewHeaderClassName(fixture.isElectron);
+          header.style.transition = "none";
+          const wrapper = container.querySelector<HTMLElement>('[data-slot="sidebar-wrapper"]')!;
+          wrapper.style.zoom = String(scale);
+          await act(async () => {
+            await new Promise((resolve) =>
+              requestAnimationFrame(() => requestAnimationFrame(resolve)),
+            );
+          });
+          const summary = container.querySelector('[data-testid="vibe-overview-summary"]')!;
+          const secondary = container.querySelector(
+            '[data-testid="vibe-overview-mobile-summary"]',
+          )!;
+          expect(
+            [summary, secondary].filter((el) => el.getBoundingClientRect().width),
+          ).toHaveLength(1);
+          expect(header.querySelector("h1")!.getBoundingClientRect().width).toBeGreaterThan(20);
+          expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
+          expect(container.querySelectorAll('[data-slot="host-vitals-chip"] button')).toHaveLength(
+            2,
+          );
+          const parked = !open && width >= 768 ? 100 : sidebar;
+          const reserved = [new DOMRect(0, 0, parked, 52)];
+          expectSeparateTargets(
+            [
+              ...header.querySelectorAll(
+                'button,h1,p,div[aria-hidden=true],[data-slot="host-vitals-chip"] > span',
+              ),
+              ...summary.children,
+              ...secondary.children,
+              ...container.querySelectorAll(
+                '[data-slot="vibe-overview-overflow-host-vitals"] button',
+              ),
+            ],
+            reserved,
+          );
+          const refresh = header.querySelector<HTMLButtonElement>(
+            'button[aria-label="Refresh stats"]',
+          )!;
+          await act(async () => refresh.focus({ preventScroll: true }));
+          expect(document.activeElement).toBe(refresh);
+          if (width === 840 && platform === "win32") {
+            // Also cover the original side-by-side caption layout with a docked sidebar.
+            container.classList.add("wco");
+            container.style.setProperty("--workspace-native-controls-inset", "150px");
+            await act(async () => {
+              await new Promise((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(resolve)),
+              );
+            });
+            expect(getComputedStyle(header).paddingRight).toBe("150px");
+            expectSeparateTargets(
+              [...header.querySelectorAll("h1,div[aria-hidden=true],button"), ...summary.children],
+              [...reserved, new DOMRect(width - 138, 0, 138, 40)],
+            );
+            expect(secondary.getBoundingClientRect().width).toBeGreaterThan(0);
+            container.classList.remove("wco");
+            container.style.removeProperty("--workspace-native-controls-inset");
+          }
+        }
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)("browser geometry clips project links during scrolling", async () => {
+    fixture.projects = Array.from({ length: 24 }, (_, index) => ({
+      environmentId: "env-1" as EnvironmentId,
+      id: `proj-${index}` as ProjectId,
+      title: `Sample project ${index.toString().padStart(2, "0")}`,
+      workspaceRoot: `/Users/me/example-${index}`,
+    }));
+    const { page } = await import("vite-plus/test/browser");
+    await page.viewport(430, 932);
+    const restore = await simulateBottomSafeArea();
+    const container = document.createElement("div");
+    container.style.height = "100dvh";
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider className="h-full">
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      const target = Array.from(container.querySelectorAll("button")).find((button) =>
+        button.textContent.includes("Sample project 12"),
+      );
+      const scrollport = target?.closest<HTMLElement>(".overflow-y-auto");
+      if (!target || !scrollport) throw new Error("Missing overview scroll fixture");
+      expectSafeScrollport(scrollport, target);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      restore();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps connection notices and badges compact in light and dark at phone and desktop widths",
+    async () => {
+      fixture.projects = [
+        {
+          environmentId: "env-1" as EnvironmentId,
+          id: "proj-remote" as ProjectId,
+          title: "Acme Remote",
+          workspaceRoot: "/Users/me/acme",
+        },
+      ];
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const hadDark = document.documentElement.classList.contains("dark");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      try {
+        for (const dark of [false, true]) {
+          document.documentElement.classList.toggle("dark", dark);
+          for (const [width, height] of [
+            [375, 760],
+            [1280, 800],
+          ] as const) {
+            await page.viewport(width, height);
+            for (const state of ["unreachable", "stale", "waiting"] as const) {
+              fixture.overviewResult =
+                state === "stale"
+                  ? AsyncResult.success({
+                      boards: [makeBoardSummary("proj-remote", { status: "paused" })],
+                    })
+                  : AsyncResult.initial(true);
+              fixture.connection =
+                state === "waiting"
+                  ? { phase: "connected" }
+                  : { phase: "reconnecting", lostConnectionAt: Date.now() - 5_000 };
+              const root = createRoot(container);
+              if (state === "waiting") {
+                vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+              }
+              try {
+                await act(async () =>
+                  root.render(
+                    <SidebarProvider className="h-full">
+                      <VibeOverviewPage />
+                    </SidebarProvider>,
+                  ),
+                );
+                await act(async () => publishFixture());
+                if (state === "waiting") {
+                  await act(async () => {
+                    vi.advanceTimersByTime(10_000);
+                  });
+                }
+              } finally {
+                vi.useRealTimers();
+              }
+              const notice = container.querySelector<HTMLElement>(
+                '[data-testid="vibe-connection-notice"]',
+              );
+              if (!notice) throw new Error(`Missing ${state} notice`);
+              expect(notice.dataset.status).toBe(state);
+              const retry = notice.querySelector("button")!;
+              const retryRect = retry.getBoundingClientRect();
+              expect(retryRect.height).toBeLessThanOrEqual(28);
+              expect(retryRect.right).toBeLessThanOrEqual(width);
+              const badge = container.querySelector<HTMLElement>(
+                {
+                  unreachable: '[data-testid="vibe-board-status-unreachable"]',
+                  stale: '[data-testid="vibe-overview-stale-badge"]',
+                  waiting: '[data-testid="vibe-board-status-loading"]',
+                }[state],
+              );
+              expect(badge?.getBoundingClientRect().height).toBeLessThanOrEqual(22);
+              expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+              await act(async () => root.unmount());
+            }
+          }
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDark);
+        container.remove();
+      }
+    },
+  );
+
+  it("renders a loading state instead of Idle before the environment overview hydrates", async () => {
+    fixture.projects = [
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-hydrating" as ProjectId,
+        title: "Acme Hydrating",
+        workspaceRoot: "/Users/me/acme",
+      },
+    ];
+    fixture.overviewResult = AsyncResult.initial();
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+
+      expect(container.querySelector('[data-testid="vibe-board-status-badge"]')).toBeNull();
+      const loadingBadge = container.querySelector('[data-testid="vibe-board-status-loading"]');
+      expect(loadingBadge?.textContent?.trim()).toBe("Loading");
+      expect(loadingBadge?.getAttribute("aria-busy")).toBe("true");
+      expect(loadingBadge?.getAttribute("aria-label")).toBe("Loading board status");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  describe("connection to a Vibe environment", () => {
+    const START = Date.parse("2026-12-10T12:00:00.000Z");
+    beforeEach(() => {
+      vi.useFakeTimers({ now: START, toFake: ["setTimeout", "clearTimeout", "Date"] });
+      fixture.projects = [
+        {
+          environmentId: "env-1" as EnvironmentId,
+          id: "proj-remote" as ProjectId,
+          title: "Acme Remote",
+          workspaceRoot: "/Users/me/acme",
+        },
+      ];
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    async function mount() {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      return {
+        container,
+        publish: () => act(async () => publishFixture()),
+        advance: (ms: number) =>
+          act(async () => {
+            vi.advanceTimersByTime(ms);
+          }),
+        notice: () =>
+          container.querySelector<HTMLElement>('[data-testid="vibe-connection-notice"]'),
+        unmount: async () => {
+          await act(async () => root.unmount());
+          container.remove();
+        },
+      };
+    }
+
+    it("says the computer is unreachable instead of Loading, with Retry", async () => {
+      fixture.overviewResult = AsyncResult.initial(true);
+      fixture.connection = { phase: "reconnecting", lostConnectionAt: START };
+      const page = await mount();
+      try {
+        await page.advance(2_900);
+        expect(page.notice()).toBeNull();
+        expect(
+          page.container.querySelector('[data-testid="vibe-board-status-loading"]'),
+        ).not.toBeNull();
+
+        await page.advance(100);
+        expect(page.notice()?.dataset.status).toBe("unreachable");
+        expect(page.notice()?.textContent).toContain("Reconnecting to Studio Mac…");
+        expect(page.notice()?.textContent).not.toContain("….");
+        expect(
+          page.container.querySelector('[data-testid="vibe-board-status-loading"]'),
+        ).toBeNull();
+        const badge = page.container.querySelector('[data-testid="vibe-board-status-unreachable"]');
+        expect(badge?.textContent).toContain("Reconnecting");
+        expect(badge?.textContent).toContain(
+          "Board status unavailable until the connection is back",
+        );
+
+        const retry = [...(page.notice()?.querySelectorAll("button") ?? [])].find(
+          (button) => button.textContent === "Retry",
+        );
+        await act(async () => retry?.click());
+        expect(fixture.retryNow).toHaveBeenCalledWith("env-1");
+        expect(fixture.refreshOverview).toHaveBeenCalledOnce();
+
+        fixture.connection = { phase: "connected" };
+        fixture.overviewResult = AsyncResult.success({
+          boards: [makeBoardSummary("proj-remote", { status: "paused" })],
+        });
+        await page.publish();
+        expect(page.notice()).toBeNull();
+        expect(
+          page.container.querySelector('[data-testid="vibe-board-status-unreachable"]'),
+        ).toBeNull();
+        expect(
+          page.container
+            .querySelector('[data-testid="vibe-board-status-badge"]')
+            ?.getAttribute("data-status-kind"),
+        ).toBe("paused");
+      } finally {
+        await page.unmount();
+      }
+    });
+
+    it("marks statuses out of date through a reconnect until the next overview arrives", async () => {
+      fixture.overviewResult = AsyncResult.success({
+        boards: [makeBoardSummary("proj-remote", { status: "paused" })],
+      });
+      const page = await mount();
+      try {
+        fixture.connection = { phase: "reconnecting", lostConnectionAt: START };
+        await page.publish();
+        await page.advance(3_000);
+        expect(page.notice()?.dataset.status).toBe("stale");
+        expect(
+          page.container.querySelector('[data-testid="vibe-overview-stale-badge"]'),
+        ).not.toBeNull();
+        expect(
+          page.container
+            .querySelector('[data-testid="vibe-board-status-badge"]')
+            ?.getAttribute("data-status-kind"),
+        ).toBe("paused");
+
+        fixture.connection = { phase: "connected" };
+        await page.publish();
+        expect(page.notice()?.dataset.status).toBe("stale");
+
+        fixture.overviewResult = AsyncResult.success({
+          boards: [makeBoardSummary("proj-remote", { status: "paused", maxConcurrentAgents: 3 })],
+        });
+        await page.publish();
+        expect(page.notice()?.dataset.status).toBe("updated");
+        expect(
+          page.container.querySelector('[data-testid="vibe-overview-stale-badge"]'),
+        ).toBeNull();
+        await page.advance(4_000);
+        expect(page.notice()).toBeNull();
+      } finally {
+        await page.unmount();
+      }
+    });
+  });
+
+  it("renders Idle, Running (including reviewing/merging), Paused, and Pausing (draining) states with accessible labels and correct ranking", async () => {
+    fixture.projects = [
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-empty-enabled" as ProjectId,
+        title: "Alpha Empty",
+        workspaceRoot: "/Users/me/alpha",
+      },
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-uninitialized" as ProjectId,
+        title: "Beta Unopened",
+        workspaceRoot: "/Users/me/beta",
+      },
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-active" as ProjectId,
+        title: "Gamma Active",
+        workspaceRoot: "/Users/me/gamma",
+      },
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-reviewing" as ProjectId,
+        title: "Epsilon Reviewing",
+        workspaceRoot: "/Users/me/epsilon",
+      },
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-paused" as ProjectId,
+        title: "Delta Paused",
+        workspaceRoot: "/Users/me/delta",
+      },
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-draining" as ProjectId,
+        title: "Zeta Draining",
+        workspaceRoot: "/Users/me/zeta",
+      },
+    ];
+
+    fixture.boards = [
+      makeBoardSummary("proj-empty-enabled", { status: "running" }),
+      makeBoardSummary("proj-active", {
+        status: "running",
+        counts: { queued: 1, working: 2, reviewing: 0, done: 0, needsYou: 0 },
+        activeTitles: ["Fix status badge"],
+      }),
+      makeBoardSummary("proj-reviewing", {
+        status: "running",
+        counts: { queued: 0, working: 0, reviewing: 1, merging: 0, done: 0, needsYou: 0 },
+        activeTitles: ["Review changes"],
+      }),
+      makeBoardSummary("proj-paused", { status: "paused" }),
+      makeBoardSummary("proj-draining", {
+        status: "paused",
+        counts: { queued: 1, working: 1, reviewing: 0, done: 0, needsYou: 0 },
+        activeTitles: ["Finishing active work"],
+      }),
+    ];
+    fixture.overviewResult = AsyncResult.success({ boards: fixture.boards });
+
+    // Give the unopened project 30d token activity so we also verify empty enabled boards don't outrank it.
+    fixture.projectOverviews = [
+      {
+        project: {
+          environmentId: "env-1" as EnvironmentId,
+          id: "proj-uninitialized" as ProjectId,
+        },
+        statistics: {
+          tokens: {
+            daily: [{ day: "2026-12-10", tokens: 25_000 }],
+          },
+        },
+      },
+    ];
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+
+      const cards = [...container.querySelectorAll("button")].filter((btn) =>
+        btn.querySelector('[data-testid="vibe-board-status-badge"]'),
+      );
+      expect(cards).toHaveLength(6);
+
+      const summary = cards.map((card) => {
+        const badge = card.querySelector('[data-testid="vibe-board-status-badge"]');
+        const icon = badge?.querySelector("svg");
+        const visibleLabel = badge?.querySelector<HTMLElement>('span[aria-hidden="true"]');
+        const srDescription = badge?.querySelector<HTMLElement>(".sr-only");
+        return {
+          title: card.querySelector('[data-testid="vibe-overview-project-title"]')?.textContent,
+          badge: visibleLabel?.textContent?.trim(),
+          srDescription: srDescription?.textContent?.trim(),
+          hasAriaLabel: badge?.hasAttribute("aria-label"),
+          hasNativeTitle: badge?.hasAttribute("title"),
+          iconAriaHidden: icon?.getAttribute("aria-hidden"),
+        };
+      });
+
+      expect(summary).toEqual([
+        {
+          title: "Gamma Active",
+          badge: "Running",
+          srDescription: "2 active agents running",
+          hasAriaLabel: false,
+          hasNativeTitle: false,
+          iconAriaHidden: "true",
+        },
+        {
+          title: "Zeta Draining",
+          badge: "Pausing",
+          srDescription: "Board is paused — 1 active agent finishing",
+          hasAriaLabel: false,
+          hasNativeTitle: false,
+          iconAriaHidden: "true",
+        },
+        {
+          title: "Epsilon Reviewing",
+          badge: "Running",
+          srDescription: "1 active agent running",
+          hasAriaLabel: false,
+          hasNativeTitle: false,
+          iconAriaHidden: "true",
+        },
+        {
+          title: "Beta Unopened",
+          badge: "Idle",
+          srDescription: "Board is enabled and idle — no active agents",
+          hasAriaLabel: false,
+          hasNativeTitle: false,
+          iconAriaHidden: "true",
+        },
+        {
+          title: "Alpha Empty",
+          badge: "Idle",
+          srDescription: "Board is enabled and idle — no active agents",
+          hasAriaLabel: false,
+          hasNativeTitle: false,
+          iconAriaHidden: "true",
+        },
+        {
+          title: "Delta Paused",
+          badge: "Paused",
+          srDescription: "Board is paused — queued items will not start automatically",
+          hasAriaLabel: false,
+          hasNativeTitle: false,
+          iconAriaHidden: "true",
+        },
+      ]);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("shows Deploying badge during active deploys, counts merging under Done and active agents, and handles shipped vs failed-only review footers", async () => {
+    fixture.projects = [
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-deploying" as ProjectId,
+        title: "Acme Deploying",
+        workspaceRoot: "/Users/me/acme-deploying",
+      },
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-needs-you" as ProjectId,
+        title: "Acme Needs You",
+        workspaceRoot: "/Users/me/acme-needs-you",
+      },
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-merging" as ProjectId,
+        title: "Acme Merging",
+        workspaceRoot: "/Users/me/acme-merging",
+      },
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-shipped" as ProjectId,
+        title: "Acme Shipped",
+        workspaceRoot: "/Users/me/acme-shipped",
+      },
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-revised-only" as ProjectId,
+        title: "Acme Revised Only",
+        workspaceRoot: "/Users/me/acme-revised-only",
+      },
+    ];
+
+    fixture.boards = [
+      makeBoardSummary("proj-deploying", {
+        status: "paused",
+        counts: { queued: 0, working: 0, reviewing: 0, merging: 0, done: 0, needsYou: 0 },
+        activeDeployCount: 1,
+      }),
+      makeBoardSummary("proj-needs-you", {
+        status: "running",
+        counts: { queued: 0, working: 0, reviewing: 0, merging: 0, done: 0, needsYou: 1 },
+      }),
+      makeBoardSummary("proj-merging", {
+        status: "running",
+        counts: {
+          queued: 0,
+          working: 0,
+          reviewing: 0,
+          merging: 1,
+          readyToRelease: 2,
+          done: 3,
+          needsYou: 0,
+        },
+        activeTitles: ["Ship release"],
+      }),
+      makeBoardSummary("proj-shipped", {
+        status: "running",
+        counts: { queued: 0, working: 0, reviewing: 0, merging: 0, done: 0, needsYou: 0 },
+        reviewsPassed: 4,
+        reviewsFailed: 1,
+      }),
+      makeBoardSummary("proj-revised-only", {
+        status: "paused",
+        counts: { queued: 0, working: 0, reviewing: 0, merging: 0, done: 0, needsYou: 0 },
+        reviewsPassed: 0,
+        reviewsFailed: 2,
+      }),
+    ];
+    fixture.overviewResult = AsyncResult.success({ boards: fixture.boards });
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+
+      const cards = [...container.querySelectorAll("button")].filter((btn) =>
+        btn.querySelector('[data-testid="vibe-board-status-badge"]'),
+      );
+      expect(cards).toHaveLength(5);
+
+      const byTitle = new Map(
+        cards.map((card) => [
+          card.querySelector('[data-testid="vibe-overview-project-title"]')?.textContent ?? "",
+          card,
+        ]),
+      );
+
+      // Boards holding active slots (including needsYou) sort first, ahead of deploying and idle boards.
+      const orderedTitles = cards.map(
+        (card) => card.querySelector('[data-testid="vibe-overview-project-title"]')?.textContent,
+      );
+      expect(orderedTitles).toEqual([
+        "Acme Needs You",
+        "Acme Merging",
+        "Acme Deploying",
+        "Acme Revised Only",
+        "Acme Shipped",
+      ]);
+
+      // Deploying card shows "Deploying" badge via ARIA-valid sr-only description and paused indicator in footer.
+      const deployingCard = byTitle.get("Acme Deploying")!;
+      const deployingBadge = deployingCard.querySelector('[data-testid="vibe-board-status-badge"]');
+      expect(deployingBadge?.hasAttribute("aria-label")).toBe(false);
+      expect(deployingBadge?.querySelector('span[aria-hidden="true"]')?.textContent?.trim()).toBe(
+        "Deploying",
+      );
+      expect(deployingBadge?.querySelector(".sr-only")?.textContent?.trim()).toBe(
+        "Deploying — 1 release deployment queued or running (board is paused)",
+      );
+      expect(deployingCard.textContent).toContain(
+        "1 release deployment in progress · Scheduler paused",
+      );
+
+      // Merging card keeps Review at 0 (not merging, not readyToRelease), Staged at 3, and active agents at 1.
+      const mergingCard = byTitle.get("Acme Merging")!;
+      expect(mergingCard.textContent).toContain("1/ 2 agents");
+      expect(mergingCard.textContent).toContain("0Review");
+      expect(mergingCard.textContent).not.toContain("ready");
+      expect(mergingCard.textContent).toContain("3Staged");
+
+      // Shipped card has Staged at 0 but still shows its passed-reviews summary with green check icon.
+      const shippedCard = byTitle.get("Acme Shipped")!;
+      expect(shippedCard.textContent).toContain("0Staged");
+      expect(shippedCard.textContent).toContain("4 passed · 1 revised");
+      expect(shippedCard.querySelector("svg.text-emerald-500")).not.toBeNull();
+
+      // Failed-only reviews card shows neutral revised count without a green checkmark or "0 passed".
+      const revisedOnlyCard = byTitle.get("Acme Revised Only")!;
+      expect(revisedOnlyCard.textContent).toContain("2 revised");
+      expect(revisedOnlyCard.textContent).not.toContain("0 passed");
+      expect(revisedOnlyCard.querySelector("svg.text-emerald-500")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("renders the host storage indicator scoped to the connected Vibe environment and opens the cleanup popover", async () => {
+    const remoteEnvId = "remote-studio" as EnvironmentId;
+    fixture.primaryEnvironmentId = "local-env" as EnvironmentId;
+    fixture.configs = new Map([
+      [remoteEnvId, { vibeBoards: true, environment: { label: "Remote Studio" } }],
+    ]);
+    fixture.hostVitalsByEnv = new Map([
+      [
+        remoteEnvId,
+        {
+          readAt: DateTime.makeUnsafe(0),
+          battery: null,
+          storage: { freeBytes: 42_000_000_000, totalBytes: 500_000_000_000 },
+        },
+      ],
+    ]);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <TooltipProvider>
+            <SidebarProvider>
+              <VibeOverviewPage />
+            </SidebarProvider>
+          </TooltipProvider>,
+        ),
+      );
+      const header = container.querySelector<HTMLElement>('[data-slot="vibe-overview-header"]')!;
+      const chip = header.querySelector<HTMLElement>(
+        `[data-slot="host-vitals-chip"][data-environment-id="${remoteEnvId}"]`,
+      );
+      expect(chip).not.toBeNull();
+      expect(chip?.textContent).toContain("42 GB");
+      // Single connected environment renders the clean free-space reading without repeating the host name.
+      expect(chip?.textContent).not.toContain("Remote Studio");
+      expect(fixture.hostVitalsQueries).toContain(remoteEnvId);
+
+      const trigger = chip?.querySelector<HTMLButtonElement>("button");
+      expect(trigger).not.toBeNull();
+      await act(async () => trigger?.click());
+      expect(document.body.textContent).toContain("Free up storage space");
+      expect(document.body.textContent).toContain("Dedicated workspace on Remote Studio");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("prioritizes the active Vibe environment and shows labeled storage chips for multiple connected environments", async () => {
+    const envA = "env-local" as EnvironmentId;
+    const envB = "env-remote" as EnvironmentId;
+    const envC = "env-build" as EnvironmentId;
+
+    expect(
+      orderVibeOverviewEnvironments({
+        environments: [
+          { environmentId: envA, label: "Studio Mac" },
+          { environmentId: envB, label: "Remote Mini" },
+          { environmentId: envC, label: "Build Box" },
+        ],
+        lastBoardEnvironmentId: envB,
+        activeEnvironmentId: envC,
+        primaryEnvironmentId: envA,
+      }).map((entry) => entry.environmentId),
+    ).toEqual([envB, envC, envA]);
+
+    fixture.primaryEnvironmentId = envA;
+    fixture.activeEnvironmentId = envB;
+    fixture.configs = new Map([
+      [envA, { vibeBoards: true, environment: { label: "Studio Mac" } }],
+      [envB, { vibeBoards: true, environment: { label: "Remote Mini" } }],
+    ]);
+    fixture.hostVitalsByEnv = new Map([
+      [
+        envA,
+        {
+          readAt: DateTime.makeUnsafe(0),
+          battery: null,
+          storage: { freeBytes: 120_000_000_000, totalBytes: 1_000_000_000_000 },
+        },
+      ],
+      [
+        envB,
+        {
+          readAt: DateTime.makeUnsafe(0),
+          battery: null,
+          storage: { freeBytes: 14_000_000_000, totalBytes: 500_000_000_000 },
+        },
+      ],
+    ]);
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <TooltipProvider>
+            <SidebarProvider>
+              <VibeOverviewPage />
+            </SidebarProvider>
+          </TooltipProvider>,
+        ),
+      );
+      const header = container.querySelector<HTMLElement>('[data-slot="vibe-overview-header"]')!;
+      // Active environment leads in the header, labeled so multi-host storage is unambiguous.
+      const headerChip = header.querySelector<HTMLElement>(
+        `[data-slot="host-vitals-chip"][data-environment-id="${envB}"]`,
+      );
+      expect(headerChip).not.toBeNull();
+      expect(headerChip?.textContent).toContain("Remote Mini");
+      expect(headerChip?.textContent).toContain("14 GB");
+
+      // Both connected environments are mounted exactly once across header + overflow strip.
+      const allChips = container.querySelectorAll<HTMLElement>('[data-slot="host-vitals-chip"]');
+      expect(allChips).toHaveLength(2);
+      expect(
+        container.querySelector(`[data-slot="host-vitals-chip"][data-environment-id="${envA}"]`)
+          ?.textContent,
+      ).toContain("120 GB");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps the overview header compact and non-overflowing with live storage vitals across phone, tablet, desktop, and Electron WCO",
+    async () => {
+      fixture.projects = [
+        {
+          environmentId: "env-1" as EnvironmentId,
+          id: "proj-1" as ProjectId,
+          title: "Acme",
+          workspaceRoot: "/Users/me/acme",
+        },
+      ];
+      fixture.projectOverviews = [
+        {
+          project: { environmentId: "env-1" as EnvironmentId, id: "proj-1" as ProjectId },
+          statistics: { tokens: { daily: [{ day: "2026-12-10", tokens: 25_000 }] } },
+        },
+      ];
+      fixture.hostVitalsByEnv = new Map([
+        [
+          "env-1",
+          {
+            readAt: DateTime.makeUnsafe(0),
+            battery: null,
+            storage: { freeBytes: 48_000_000_000, totalBytes: 500_000_000_000 },
+          },
+        ],
+      ]);
+      await import("../../index.css");
+      const { page } = await import("vite-plus/test/browser");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const root = createRoot(container);
+      try {
+        for (const [width, height, expectedHeaderHeight] of [
+          [375, 812, 48],
+          [680, 800, 48],
+          [1280, 800, 52],
+          [1600, 900, 52],
+        ] as const) {
+          await page.viewport(width, height);
+          await act(async () =>
+            root.render(
+              <TooltipProvider>
+                <SidebarProvider className="h-full">
+                  <VibeOverviewPage />
+                </SidebarProvider>
+              </TooltipProvider>,
+            ),
+          );
+          const header = container.querySelector<HTMLElement>(
+            '[data-slot="vibe-overview-header"]',
+          )!;
+          const storageBtn = header.querySelector<HTMLButtonElement>(
+            '[data-slot="host-vitals-chip"] button',
+          )!;
+          const headerRect = header.getBoundingClientRect();
+          const btnRect = storageBtn.getBoundingClientRect();
+          expect(headerRect.height, `header height at ${width}px`).toBeCloseTo(
+            expectedHeaderHeight,
+            0,
+          );
+          expect(header.scrollWidth, `overflow at ${width}px`).toBeLessThanOrEqual(
+            header.clientWidth + 1,
+          );
+          expect(btnRect.height, `chip height at ${width}px`).toBeLessThanOrEqual(30);
+          expect(btnRect.height, `chip min height at ${width}px`).toBeGreaterThanOrEqual(24);
+          expect(btnRect.right, `chip right bound at ${width}px`).toBeLessThanOrEqual(
+            headerRect.right + 0.5,
+          );
+        }
+
+        // Electron WCO at 680px keeps full right native-controls clearance with storage chip visible.
+        container.classList.add("wco");
+        container.style.setProperty("--workspace-controls-left", "90px");
+        container.style.setProperty("--workspace-native-controls-inset", "140px");
+        await page.viewport(680, 800);
+        await act(async () =>
+          root.render(
+            <TooltipProvider>
+              <SidebarProvider key="wco-storage" open={false} className="h-full">
+                <VibeOverviewPage />
+              </SidebarProvider>
+            </TooltipProvider>,
+          ),
+        );
+        const wcoHeader = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-overview-header"]',
+        )!;
+        wcoHeader.style.transition = "none";
+        wcoHeader.className = getVibeOverviewHeaderClassName(true);
+        const wcoRefresh = wcoHeader.querySelector<HTMLButtonElement>(
+          'button[aria-label="Refresh stats"]',
+        )!;
+        const wcoStorageBtn = wcoHeader.querySelector<HTMLButtonElement>(
+          '[data-slot="host-vitals-chip"] button',
+        )!;
+        const wcoHeaderRect = wcoHeader.getBoundingClientRect();
+        expect(wcoHeader.scrollWidth).toBeLessThanOrEqual(wcoHeader.clientWidth + 1);
+        expect(wcoStorageBtn.getBoundingClientRect().width).toBeGreaterThan(40);
+        expect(
+          wcoHeaderRect.right - wcoRefresh.getBoundingClientRect().right,
+        ).toBeGreaterThanOrEqual(139);
+
+        // Multi-environment narrow phone (375px) with remote battery keeps header single-row without overflow.
+        container.classList.remove("wco");
+        container.style.removeProperty("--workspace-controls-left");
+        container.style.removeProperty("--workspace-native-controls-inset");
+        fixture.primaryEnvironmentId = "env-local" as EnvironmentId;
+        fixture.activeEnvironmentId = "env-remote" as EnvironmentId;
+        fixture.configs = new Map([
+          ["env-local", { vibeBoards: true, environment: { label: "Studio Mac" } }],
+          ["env-remote", { vibeBoards: true, environment: { label: "Remote Build Machine" } }],
+        ]);
+        fixture.hostVitalsByEnv = new Map([
+          [
+            "env-local",
+            {
+              readAt: DateTime.makeUnsafe(0),
+              battery: null,
+              storage: { freeBytes: 120_000_000_000, totalBytes: 1_000_000_000_000 },
+            },
+          ],
+          [
+            "env-remote",
+            {
+              readAt: DateTime.makeUnsafe(0),
+              battery: { percent: 87, pluggedIn: false },
+              storage: { freeBytes: 14_000_000_000, totalBytes: 500_000_000_000 },
+            },
+          ],
+        ]);
+        await page.viewport(375, 812);
+        await act(async () =>
+          root.render(
+            <TooltipProvider>
+              <SidebarProvider key="multi-mobile" className="h-full">
+                <VibeOverviewPage />
+              </SidebarProvider>
+            </TooltipProvider>,
+          ),
+        );
+        const multiHeader = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-overview-header"]',
+        )!;
+        expect(multiHeader.getBoundingClientRect().height).toBeCloseTo(48, 0);
+        expect(multiHeader.scrollWidth).toBeLessThanOrEqual(multiHeader.clientWidth + 1);
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    },
+  );
+
+  it("shows a Steering badge on project cards while board-level steering is active and hides it once inactive", async () => {
+    const projectId = "proj-steer" as ProjectId;
+    const envId = "env-1" as EnvironmentId;
+    fixture.configs = new Map([
+      [envId, { vibeBoards: true, environment: { label: "Studio Mac" } }],
+    ]);
+    fixture.projects = [
+      {
+        environmentId: envId,
+        id: projectId,
+        title: "Acme",
+        workspaceRoot: "/Users/me/acme",
+      },
+    ];
+    fixture.projectOverviews = [
+      {
+        project: { environmentId: envId, id: projectId },
+        statistics: { tokens: { daily: [] } },
+      },
+    ];
+    const baseBoard: VibeBoardSummary = {
+      projectId,
+      status: "running",
+      maxConcurrentAgents: 2,
+      targetGrade: "A",
+      counts: { queued: 2, working: 0, reviewing: 0, done: 1, needsYou: 0 },
+      reviewsPassed: 1,
+      reviewsFailed: 0,
+      activeTitles: [],
+      steering: {
+        active: true,
+        threadId: "vibe-steer:proj-steer:run1" as never,
+        startedAt: "2026-12-15T10:00:00.000Z" as never,
+        promptSummary: "Clean up outdated tickets",
+      },
+      updatedAt: "2026-12-15T10:00:00.000Z" as never,
+    };
+    fixture.overviewResult = AsyncResult.success({ boards: [baseBoard] });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <TooltipProvider>
+            <SidebarProvider>
+              <VibeOverviewPage />
+            </SidebarProvider>
+          </TooltipProvider>,
+        ),
+      );
+      expect(
+        container.querySelector('[data-testid="vibe-overview-steering-badge"]')?.textContent,
+      ).toBe("Steering");
+
+      fixture.overviewResult = AsyncResult.success({
+        boards: [
+          {
+            ...baseBoard,
+            steering: { ...baseBoard.steering!, active: false },
+          },
+        ],
+      });
+      await act(async () => publishFixture());
+      expect(container.querySelector('[data-testid="vibe-overview-steering-badge"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+});

@@ -1,11 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import {
   ApprovalRequestId,
   CommandId,
-  defaultInstanceIdForDriver,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_MODEL,
   DEFAULT_MODEL_BY_PROVIDER,
@@ -18,10 +18,8 @@ import {
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 
 import type { TestTurnResponse } from "./TestProviderAdapter.integration.ts";
 import {
@@ -52,35 +50,6 @@ const CLAUDE_AGENT_PROVIDER = ProviderDriverKind.make("claudeAgent");
 
 function nowIso() {
   return "2026-05-01T00:00:00.000Z";
-}
-
-class IntegrationWaitTimeoutError extends Schema.TaggedErrorClass<IntegrationWaitTimeoutError>()(
-  "IntegrationWaitTimeoutError",
-  {
-    description: Schema.String,
-  },
-) {}
-
-function waitForSync<A>(
-  read: () => A,
-  predicate: (value: A) => boolean,
-  description: string,
-  timeoutMs = 10_000,
-): Effect.Effect<A, never> {
-  return Effect.gen(function* () {
-    const deadline = (yield* Clock.currentTimeMillis) + timeoutMs;
-
-    while (true) {
-      const value = read();
-      if (predicate(value)) {
-        return value;
-      }
-      if ((yield* Clock.currentTimeMillis) >= deadline) {
-        return yield* Effect.die(new IntegrationWaitTimeoutError({ description }));
-      }
-      yield* Effect.sleep(10);
-    }
-  });
 }
 
 function runtimeBase(
@@ -624,7 +593,7 @@ it.live("tracks approval requests and resolves pending approvals on user respons
       assert.equal(resolvedRow.status, "resolved");
       assert.equal(resolvedRow.decision, "accept");
 
-      const approvalResponses = yield* waitForSync(
+      const approvalResponses = yield* harness.adapterHarness!.waitForState(
         () => harness.adapterHarness!.getApprovalResponses(THREAD_ID),
         (responses) => responses.length === 1,
         "provider approval response",
@@ -1065,7 +1034,7 @@ it.live("recovers claudeAgent sessions after provider stopAll using persisted re
         );
 
         yield* harness.adapterHarness!.adapter.stopAll();
-        yield* waitForSync(
+        yield* harness.adapterHarness!.waitForState(
           () => harness.adapterHarness!.listActiveSessionIds(),
           (sessionIds) => sessionIds.length === 0,
           "provider stopAll",
@@ -1114,7 +1083,7 @@ it.live("recovers claudeAgent sessions after provider stopAll using persisted re
           messageId: "msg-user-claude-recover-2",
           text: "After restart",
         });
-        yield* waitForSync(
+        yield* harness.adapterHarness!.waitForState(
           () => harness.adapterHarness!.getStartCount(),
           (count) => count === 2,
           "claude provider recovery start",
@@ -1211,7 +1180,7 @@ it.live("forwards claudeAgent approval responses to the provider session", () =>
           (row) => row.status === "resolved" && row.decision === "accept",
         );
 
-        const approvalResponses = yield* waitForSync(
+        const approvalResponses = yield* harness.adapterHarness!.waitForState(
           () => harness.adapterHarness!.getApprovalResponses(THREAD_ID),
           (responses) => responses.length === 1,
           "claude provider approval response",
@@ -1296,7 +1265,7 @@ it.live("forwards thread.turn.interrupt to claudeAgent provider sessions", () =>
           (event) => event.type === "thread.turn-interrupt-requested",
         );
 
-        const interruptCalls = yield* waitForSync(
+        const interruptCalls = yield* harness.adapterHarness!.waitForState(
           () => harness.adapterHarness!.getInterruptCalls(THREAD_ID),
           (calls) => calls.length === 1,
           "claude provider interrupt call",
@@ -1539,7 +1508,7 @@ it.live("a settings update sent mid-turn interrupts the codex turn and starts a 
       });
 
       // The live turn is stopped rather than steered into.
-      const interruptCalls = yield* waitForSync(
+      const interruptCalls = yield* harness.adapterHarness!.waitForState(
         () => harness.adapterHarness!.getInterruptCalls(THREAD_ID),
         (calls) => calls.length >= 1,
         "settings update interrupt call",

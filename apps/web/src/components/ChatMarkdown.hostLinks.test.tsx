@@ -53,11 +53,11 @@ beforeEach(() => {
   mocks.openPreview.mockReset().mockResolvedValue(
     AsyncResult.success({
       tabId: "tab-1",
-      url: "https://host.example/asset",
       title: "Sample.cs",
       canGoBack: false,
       canGoForward: false,
-      loading: false,
+      navStatus: { _tag: "Loaded" as const, url: "https://host.example/asset" },
+      updatedAt: "2026-01-01T00:00:00.000Z",
     }),
   );
   mocks.createAssetUrl
@@ -123,12 +123,21 @@ it("requires exact confirmation before launching a chat-linked executable on the
   }
 });
 
-it.each([false, true])(
-  "opens a tool-only text file in its own panel tab with its activity ID (older host: %s)",
-  async (olderHost) => {
-    if (olderHost) {
+it.each(["live", "older-host", "workspace-restricted"] as const)(
+  "opens a tool-only text file in its own panel tab with its activity ID (%s)",
+  async (mode) => {
+    if (mode === "older-host") {
       mocks.inspectExecutable.mockResolvedValue(
         AsyncResult.failure(Cause.die("Unknown request tag: shell.inspectExecutable")),
+      );
+    } else if (mode === "workspace-restricted") {
+      mocks.inspectExecutable.mockResolvedValue(
+        AsyncResult.failure(
+          Cause.fail({
+            _tag: "EnvironmentAuthorizationError",
+            message: "Executable inspection is restricted to authorized workspaces.",
+          }),
+        ),
       );
     }
     Object.defineProperty(window, "desktopBridge", { configurable: true, value: {} });
@@ -151,6 +160,14 @@ it.each([false, true])(
       const link = container.querySelector("a");
       expect(link).not.toBeNull();
       await act(async () => link!.click());
+      expect(mocks.inspectExecutable).toHaveBeenCalledExactlyOnceWith({
+        environmentId: threadRef.environmentId,
+        input: {
+          path: "D:/work/Sample.cs",
+          threadId: threadRef.threadId,
+          sourceActivityId,
+        },
+      });
       // The panel's own viewer reads the file; no browser tab on the host.
       expect(
         selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, threadRef),
@@ -172,6 +189,7 @@ it.each([false, true])(
 );
 
 it("still opens a tool-only HTML page in the browser preview, which renders it", async () => {
+  const errorSpy = vi.spyOn(console, "error");
   Object.defineProperty(window, "desktopBridge", { configurable: true, value: {} });
   const threadRef = { environmentId: "host-1", threadId: "thread-1" } as ScopedThreadRef;
   const sourceActivityId = EventId.make("read-file");
@@ -211,7 +229,9 @@ it("still opens a tool-only HTML page in the browser preview, which renders it",
       },
     });
     expect(mocks.openExternal).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
   } finally {
+    errorSpy.mockRestore();
     await act(async () => root.unmount());
     container.remove();
   }

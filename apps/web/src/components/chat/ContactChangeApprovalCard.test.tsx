@@ -63,7 +63,7 @@ function clickButtonByText(container: HTMLElement, text: string) {
 const sampleRequest: ContactChangeRequest = {
   action: "update",
   displayName: "Alex Rivera",
-  reason: "Alex shared their updated phone number and birthday in chat.",
+  reason: "Alex shared their updated phone number and email (alex@example.com) in chat.",
   matchedContactName: "Alex Rivera",
   fields: {
     firstName: "Alex",
@@ -86,14 +86,27 @@ describe("ContactChangeApprovalCard", () => {
     const container = mountCard({ request: sampleRequest, onRespond });
 
     expect(container.textContent).toContain("Alex Rivera");
-    expect(container.textContent).toContain(sampleRequest.reason);
+    expect(container.textContent).toContain("Alex shared their updated phone number and email");
+    // Raw personal values and emails in reason must NOT exist in the DOM before confirmation.
+    for (const secret of [
+      "+15550101234",
+      "+15550109999",
+      "1990-05-14",
+      "742 Evergreen Terrace",
+      "Prefers morning meetings",
+      "alex@example.com",
+    ]) {
+      expect(container.textContent).not.toContain(secret);
+    }
 
-    // Personal fields start blurred and hidden behind reveal buttons.
+    // Personal fields start blurred and hidden behind reveal buttons meeting SC 2.5.8 (>= 24px).
     const blurredPhone = container.querySelector<HTMLButtonElement>(
       '[data-testid="contact-field-blurred-phones"]',
     );
     expect(blurredPhone).not.toBeNull();
+    expect(blurredPhone?.className).toContain("min-h-6");
     expect(container.querySelector('[data-testid="contact-field-value-phones"]')).toBeNull();
+    expect(container.innerHTML).not.toContain("text-muted-foreground/75");
 
     // Single click prompts Reveal / Cancel confirmation.
     act(() => {
@@ -107,20 +120,23 @@ describe("ContactChangeApprovalCard", () => {
     expect(container.querySelector('[data-testid="contact-change-reveal-confirm"]')).toBeNull();
     expect(container.querySelector('[data-testid="contact-field-value-phones"]')).toBeNull();
 
-    // Clicking Reveal unblurs fields including diff previous values.
+    // Clicking Reveal unblurs fields including diff previous values at full muted contrast.
     clickButtonByText(container, "Reveal details");
     clickButtonByText(container, "Reveal");
     const revealedPhone = container.querySelector('[data-testid="contact-field-value-phones"]');
     expect(revealedPhone?.textContent).toContain("+15550101234");
     expect(revealedPhone?.textContent).toContain("+15550109999");
+    expect(container.innerHTML).not.toContain("text-muted-foreground/70");
     expect(
       container.querySelector('[data-testid="contact-field-value-address"]')?.textContent,
     ).toContain("742 Evergreen Terrace");
 
-    // Hide re-blurs immediately.
+    // Hide re-blurs immediately and removes raw PII from the DOM again.
     clickButtonByText(container, "Hide");
     expect(container.querySelector('[data-testid="contact-field-value-phones"]')).toBeNull();
     expect(container.querySelector('[data-testid="contact-field-blurred-phones"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("+15550101234");
+    expect(container.textContent).not.toContain("742 Evergreen Terrace");
   });
 
   it("submits Approve or Decline answers cleanly", () => {

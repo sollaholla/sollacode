@@ -79,6 +79,8 @@ export const ProviderSessionStartInput = Schema.Struct({
   // See ProviderSession for the migration story.
   providerInstanceId: Schema.optional(ProviderInstanceId),
   cwd: Schema.optional(TrimmedNonEmptyString),
+  /** Optional managed private (0700) per-worktree or per-job scratch root exported as `SOLLA_SCRATCH_DIR`. */
+  scratchDir: Schema.optional(TrimmedNonEmptyString),
   modelSelection: Schema.optional(ModelSelection),
   /** `null` explicitly starts fresh instead of inheriting a persisted cursor. */
   resumeCursor: Schema.optional(Schema.Unknown),
@@ -109,6 +111,10 @@ export const ProviderSendTurnInput = Schema.Struct({
   messageId: Schema.optional(MessageId),
   input: Schema.optional(
     TrimmedNonEmptyString.check(Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_INPUT_CHARS)),
+  ),
+  /** Origin of each image in provider order, including carried messages. */
+  imageMessageIds: Schema.optional(
+    Schema.Array(MessageId).check(Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS)),
   ),
   attachments: Schema.optional(
     Schema.Array(ChatAttachment).check(Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS)),

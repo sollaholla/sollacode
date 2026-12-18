@@ -1,6 +1,3 @@
-import { createThreadArtifactEnvironmentAtoms } from "@t3tools/client-runtime/state/thread-artifacts";
+import { clientEnvironmentBindings } from "./clientBindings";
 
-import { connectionAtomRuntime } from "../connection/runtime";
-
-export const threadArtifactEnvironment =
-  createThreadArtifactEnvironmentAtoms(connectionAtomRuntime);
+export const threadArtifactEnvironment = clientEnvironmentBindings.threadArtifacts;

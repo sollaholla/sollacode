@@ -14,11 +14,15 @@ describe("Solla feature mentions", () => {
       "@sidechat",
       "@action",
       "@browser",
+      "@vibe",
     ]);
     expect(searchSollaFeatureMentions("SID")).toMatchObject([
       { label: "@sidechat", description: expect.stringContaining("inherits context") },
     ]);
     expect(searchSollaFeatureMentions("BROW")).toMatchObject([{ label: "@browser" }]);
+    expect(searchSollaFeatureMentions("VIB")).toMatchObject([
+      { label: "@vibe", description: expect.stringContaining("Kanban") },
+    ]);
     expect(searchSollaFeatureMentions("project")).toMatchObject([{ label: "@action" }]);
     expect(searchSollaFeatureMentions("action.ts")).toEqual([]);
   });
@@ -32,6 +36,10 @@ describe("Solla feature mentions", () => {
       "@action",
     ]);
     expect(getSollaFeatureMention("@SIDECHAT")?.title).toBe("Side chat");
+    expect(getSollaFeatureMention("@vibe")?.guidance).toContain(
+      "preInstallDrainMinutes (0-120, wait for running Vibe work before starting a deploy)",
+    );
+    expect(getSollaFeatureMention("@vibe")?.guidance).not.toMatch(/restarts?\s+Solla/i);
     expect(getSollaFeatureMention("@action.")).toBeUndefined();
   });
 

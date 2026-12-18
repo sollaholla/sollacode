@@ -3,7 +3,10 @@ import * as Option from "effect/Option";
 
 import { actionApprovalFingerprint } from "@t3tools/shared/actionApproval";
 
-import { agentModeAnswersEnabled } from "../../../agentMode/agentModeSettings.ts";
+import {
+  agentModeAnswersEnabled,
+  isVibeOwnerQuestionThread,
+} from "../../../agentMode/agentModeSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import * as ActionApprovalBroker from "./ActionApprovalBroker.ts";
@@ -40,9 +43,16 @@ export const handleActionApproval = Effect.fn("ActionApproval.handle")(function*
     });
   }
 
+  // Vibe runs Builder, Reviewer and Advisor chats in Full access and Agent
+  // mode so routine work inside their checkout never prompts. A consequential
+  // action they ask for is still the owner's call, so it always reaches the
+  // person. Release and Deploy chats are not included: they carry out the
+  // board's own workflow, which the owner configured.
+  const ownerDecides = isVibeOwnerQuestionThread(invocation.threadId);
+
   // Full access means the person already said yes to everything this chat
   // does, whatever its interaction mode, so no card asks them again.
-  if (thread.value.runtimeMode === "full-access") {
+  if (thread.value.runtimeMode === "full-access" && !ownerDecides) {
     return {
       status: "approved" as const,
       approvalMode: "full-access" as const,
@@ -53,7 +63,11 @@ export const handleActionApproval = Effect.fn("ActionApproval.handle")(function*
   // work another chat started or messaged into. This is decided here, on the
   // server, so an approval never waits for a client to have the chat open.
   // Only while the person lets Agent mode answer for them (Settings).
-  if (thread.value.interactionMode === "agent" && (yield* agentModeAnswersEnabled)) {
+  if (
+    thread.value.interactionMode === "agent" &&
+    !ownerDecides &&
+    (yield* agentModeAnswersEnabled)
+  ) {
     return {
       status: "approved" as const,
       approvalMode: "agent" as const,

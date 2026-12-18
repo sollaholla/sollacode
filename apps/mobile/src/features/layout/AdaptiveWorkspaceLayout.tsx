@@ -45,6 +45,7 @@ import { HomeListOptionsProvider, resolveProjectGroupingMode } from "../home/hom
 import { ThreadNavigationSidebar } from "../threads/ThreadNavigationSidebar";
 import { WORKSPACE_PANE_TIMING } from "./workspace-pane-animation";
 import { WorkspaceInspectorPane } from "./workspace-inspector-pane";
+import { useLatestRef } from "../../hooks/useLatestRef";
 
 interface AdaptiveWorkspaceContextValue {
   readonly layout: Layout;
@@ -145,8 +146,7 @@ export function useRegisterWorkspaceInspector(render: (() => ReactNode) | undefi
     );
   }, [navigation, render, route]);
 
-  const wrappedRenderRef = useRef(wrappedRender);
-  wrappedRenderRef.current = wrappedRender;
+  const wrappedRenderRef = useLatestRef(wrappedRender);
   const focusedRef = useRef(false);
   const deactivateRef = useRef<(() => void) | null>(null);
 

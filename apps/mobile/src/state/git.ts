@@ -1,5 +1,3 @@
-import { createGitEnvironmentAtoms } from "@t3tools/client-runtime/state/git";
+import { clientEnvironmentBindings } from "./clientBindings";
 
-import { connectionAtomRuntime } from "../connection/runtime";
-
-export const gitEnvironment = createGitEnvironmentAtoms(connectionAtomRuntime);
+export const gitEnvironment = clientEnvironmentBindings.git;

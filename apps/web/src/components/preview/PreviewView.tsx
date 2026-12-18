@@ -12,53 +12,55 @@ import {
 } from "@t3tools/contracts";
 import { normalizePreviewUrl } from "@t3tools/shared/preview";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ExternalLinkIcon, LoaderCircleIcon, ShieldAlertIcon } from "lucide-react";
 
-import { useComposerDraftStore } from "~/composerDraftStore";
-import { useComposerHandleContext } from "~/composerHandleContext";
-import { shortcutLabelForCommand } from "~/keybindings";
-import { previewAnnotationScreenshotFile } from "~/lib/previewAnnotation";
-import { ensureLocalApi } from "~/localApi";
 import {
-  rememberPreviewUrl,
-  updatePreviewServerSnapshot,
-  useThreadPreviewState,
-} from "~/previewStateStore";
+  findActiveBrowserRecordingRuntimeTabId,
+  useActiveBrowserRecordingTabIds,
+} from "~/browser/browserRecording";
+import { BrowserSurfaceSlot } from "~/browser/BrowserSurfaceSlot";
+import { useBrowserSurfaceStore } from "~/browser/browserSurfaceStore";
 import { resolveDiscoveredServerUrl } from "~/browser/browserTargetResolver";
-import { useEnvironment, useEnvironmentHttpBaseUrl } from "~/state/environments";
-import { previewEnvironment } from "~/state/preview";
-import { primaryServerKeybindingsAtom } from "~/state/server";
-import { useAtomCommand } from "~/state/use-atom-command";
-import { selectThreadPreviewMiniPlayer, usePreviewMiniPlayerStore } from "~/previewMiniPlayerStore";
-import { useRightPanelStore } from "~/rightPanelStore";
-
-import { previewBridge } from "./previewBridge";
-import { subscribePreviewAction } from "./previewActionBus";
-import { openPreviewSession } from "./openPreviewSession";
-import { PreviewChromeRow } from "./PreviewChromeRow";
-import { PreviewDiagnosticsDrawer } from "./PreviewDiagnosticsDrawer";
-import { countPreviewDiagnosticIssues } from "./previewDiagnosticsFormat";
-import { formatPreviewUrl } from "./previewUrlPresentation";
-import { PreviewEmptyState } from "./PreviewEmptyState";
-import { PreviewMoreMenu } from "./PreviewMoreMenu";
 import {
   commitBrowserViewportChange,
   subscribeBrowserViewportChange,
 } from "~/browser/browserViewportActions";
 import { resolveResponsiveBrowserViewportSize } from "~/browser/browserViewportLayout";
 import { previewRuntimeTabId } from "~/browser/previewRuntimeTabId";
-import { PreviewUnreachable } from "./PreviewUnreachable";
-import { revealInFileExplorerLabel } from "./fileExplorerLabel";
-import { shouldShowPreviewEmptyState } from "./previewEmptyStateLogic";
-import { BrowserSurfaceSlot } from "~/browser/BrowserSurfaceSlot";
-import { isElectron } from "~/env";
+import { toastManager } from "~/components/ui/toast";
+import { useComposerDraftStore } from "~/composerDraftStore";
+import { useComposerHandleContext } from "~/composerHandleContext";
 import { isDesktopOwnedConnectionTarget } from "~/connection/desktopLocal";
-import { RemoteBrowserFrame } from "./RemoteBrowserFrame";
-import { useBrowserSurfaceStore } from "~/browser/browserSurfaceStore";
-import { useLoadingProgress } from "./useLoadingProgress";
-import { usePreviewSession } from "./usePreviewSession";
-import { ZoomIndicator } from "./ZoomIndicator";
+import { isElectron } from "~/env";
+import { shortcutLabelForCommand } from "~/keybindings";
+import { ensureLocalApi } from "~/localApi";
+import { selectThreadPreviewMiniPlayer, usePreviewMiniPlayerStore } from "~/previewMiniPlayerStore";
+import {
+  rememberPreviewUrl,
+  updatePreviewServerSnapshot,
+  useThreadPreviewState,
+} from "~/previewStateStore";
+import { useRightPanelStore } from "~/rightPanelStore";
+import { useEnvironment, useEnvironmentHttpBaseUrl } from "~/state/environments";
+import { previewEnvironment } from "~/state/preview";
+import { primaryServerKeybindingsAtom } from "~/state/server";
+import { useAtomCommand } from "~/state/use-atom-command";
+
 import { AgentBrowserCursor } from "./AgentBrowserCursor";
+import { openPreviewSession } from "./openPreviewSession";
+import { PreviewAccountPrompts } from "./PreviewAccountPrompts";
+import type { PreviewAction } from "./previewActionBus";
+import { previewBridge } from "./previewBridge";
+import { capturePreviewArtifact } from "./previewCaptureActions";
+import { PreviewChromeRow } from "./PreviewChromeRow";
+import { PreviewDiagnosticsDrawer } from "./PreviewDiagnosticsDrawer";
+import { countPreviewDiagnosticIssues } from "./previewDiagnosticsFormat";
+import { PreviewDownloadApprovalPrompt } from "./PreviewDownloadApprovalPrompt";
+import { PreviewDownloadNotice } from "./PreviewDownloadNotice";
+import { PreviewEmptyState } from "./PreviewEmptyState";
+import { shouldShowPreviewEmptyState } from "./previewEmptyStateLogic";
+import { usePreviewHumanVerification } from "./previewHumanVerification";
+import { PreviewHumanVerificationBanner } from "./PreviewHumanVerificationBanner";
+import { PreviewMoreMenu } from "./PreviewMoreMenu";
 import { previewControllerFromAgentControl } from "./previewTabAgentIndicator";
 import {
   PreviewAgentControlCover,
@@ -67,21 +69,14 @@ import {
   previewControlChipState,
   usePreviewTabControl,
 } from "./PreviewTabControl";
-import { PreviewAccountPrompts } from "./PreviewAccountPrompts";
-import { PreviewDownloadApprovalPrompt } from "./PreviewDownloadApprovalPrompt";
-import { PreviewDownloadNotice } from "./PreviewDownloadNotice";
-import {
-  findActiveBrowserRecordingRuntimeTabId,
-  startBrowserRecording,
-  stopBrowserRecording,
-  useActiveBrowserRecordingTabIds,
-} from "~/browser/browserRecording";
-import { stackedThreadToast, toastManager } from "~/components/ui/toast";
-import { Button } from "~/components/ui/button";
-import {
-  inspectPreviewHumanVerification,
-  usePreviewHumanVerification,
-} from "./previewHumanVerification";
+import { PreviewUnreachable } from "./PreviewUnreachable";
+import { formatPreviewUrl } from "./previewUrlPresentation";
+import { RemoteBrowserFrame } from "./RemoteBrowserFrame";
+import { useLoadingProgress } from "./useLoadingProgress";
+import { usePreviewActionTarget } from "./usePreviewActionTarget";
+import { usePreviewElementPicker } from "./usePreviewElementPicker";
+import { usePreviewSession } from "./usePreviewSession";
+import { ZoomIndicator } from "./ZoomIndicator";
 
 interface Props {
   threadRef: ScopedThreadRef;
@@ -93,9 +88,6 @@ interface Props {
 }
 
 const localApi = typeof window === "undefined" ? null : ensureLocalApi();
-const mountedVisiblePreviewRoots = new Map<string, HTMLElement | null>();
-let lastInteractedPreviewInstanceId: string | null = null;
-let previewInstanceSeq = 0;
 
 const NEXT_COLOR_SCHEME: Record<DesktopPreviewColorScheme, DesktopPreviewColorScheme> = {
   system: "light",
@@ -117,23 +109,16 @@ export function PreviewView({
   visible,
   isPrimaryActionTarget = true,
 }: Props) {
-  const [instanceId] = useState(() => `preview-view:${++previewInstanceSeq}`);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [focusUrlNonce, setFocusUrlNonce] = useState<number | undefined>(undefined);
-  const [pickActive, setPickActive] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
-  const [checkingVerification, setCheckingVerification] = useState(false);
   const activeRecordingTabIds = useActiveBrowserRecordingTabIds();
-  const pickActiveRef = useRef(false);
-  const isMountedRef = useRef(true);
   const composerHandleRef = useComposerHandleContext();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const previewState = useThreadPreviewState(threadRef);
   const miniPlayer = usePreviewMiniPlayerStore((state) =>
     selectThreadPreviewMiniPlayer(state.byThreadKey, threadRef),
   );
-  const addPreviewAnnotation = useComposerDraftStore((store) => store.addPreviewAnnotation);
-  const addImage = useComposerDraftStore((store) => store.addImage);
   const environment = useEnvironment(threadRef.environmentId);
   const locallyHosted =
     isElectron && environment !== null && isDesktopOwnedConnectionTarget(environment.entry.target);
@@ -143,13 +128,6 @@ export function PreviewView({
   const resize = useAtomCommand(previewEnvironment.resize, "preview viewport resize");
 
   usePreviewSession(threadRef);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, []);
 
   const tabId = requestedTabId ?? previewState.activeTabId;
   const runtimeTabId = tabId
@@ -341,45 +319,6 @@ export function PreviewView({
     }
     dispatchRemoteHistory("reload");
   }, [dispatchRemoteHistory, humanVerification, localPreviewBridge, runtimeTabId, takeOverTab]);
-
-  const handleCheckHumanVerification = useCallback(async () => {
-    const bridge = localPreviewBridge;
-    if (!bridge || !runtimeTabId) return;
-    setCheckingVerification(true);
-    try {
-      const result = await inspectPreviewHumanVerification({
-        runtimeTabId,
-        force: true,
-        evaluate: (expression) =>
-          bridge.automation.evaluate(runtimeTabId, {
-            expression,
-            awaitPromise: true,
-            returnByValue: true,
-          }),
-      });
-      toastManager.add(
-        result
-          ? {
-              type: "warning",
-              title: "Verification is still active",
-              description: "Finish the challenge manually in this tab, then check again.",
-            }
-          : {
-              type: "success",
-              title: "Browser automation resumed",
-              description: "The verification gate is no longer visible in this tab.",
-            },
-      );
-    } catch (error) {
-      toastManager.add({
-        type: "error",
-        title: "Could not check the verification page",
-        description: error instanceof Error ? error.message : "The browser tab is unavailable.",
-      });
-    } finally {
-      setCheckingVerification(false);
-    }
-  }, [localPreviewBridge, runtimeTabId]);
 
   const handleOpenRemoteInNewTab = useCallback(
     async (url: string) => {
@@ -599,238 +538,14 @@ export function PreviewView({
   const handleCapture = useCallback(
     (record: boolean) => {
       if (!localPreviewBridge || !runtimeTabId || !tabId) return;
-      const bridge = localPreviewBridge;
-      if (record && recordingRuntimeTabId) {
-        void stopBrowserRecording(recordingRuntimeTabId).then(
-          (artifact) => {
-            if (!artifact) return;
-            let pathCopied = false;
-            let toastId: ReturnType<typeof toastManager.add>;
-
-            const copyPath = () => {
-              if (!navigator.clipboard?.writeText) {
-                toastManager.update(
-                  toastId,
-                  stackedThreadToast({
-                    type: "error",
-                    title: "Unable to copy recording path",
-                    description: "Clipboard API unavailable.",
-                    actionProps: revealAction,
-                  }),
-                );
-                return;
-              }
-
-              void navigator.clipboard.writeText(artifact.path).then(
-                () => {
-                  pathCopied = true;
-                  updateRecordingToast();
-                  window.setTimeout(() => {
-                    pathCopied = false;
-                    updateRecordingToast();
-                  }, 2_000);
-                },
-                (error) => {
-                  toastManager.update(
-                    toastId,
-                    stackedThreadToast({
-                      type: "error",
-                      title: "Unable to copy recording path",
-                      description: error instanceof Error ? error.message : "An error occurred.",
-                      actionProps: revealAction,
-                    }),
-                  );
-                },
-              );
-            };
-
-            const revealAction = {
-              children: revealInFileExplorerLabel(navigator.platform),
-              onClick: () => void bridge.revealArtifact(artifact.path),
-            };
-            const updateRecordingToast = () => {
-              toastManager.update(
-                toastId,
-                stackedThreadToast({
-                  type: "success",
-                  title: "Recording saved",
-                  actionProps: revealAction,
-                  data: {
-                    secondaryActionProps: {
-                      children: pathCopied ? "Copied!" : "Copy path",
-                      disabled: pathCopied,
-                      onClick: copyPath,
-                    },
-                    secondaryActionVariant: "outline",
-                  },
-                }),
-              );
-            };
-
-            toastId = toastManager.add(
-              stackedThreadToast({
-                type: "success",
-                title: "Recording saved",
-                actionProps: revealAction,
-                data: {
-                  secondaryActionProps: {
-                    children: "Copy path",
-                    onClick: copyPath,
-                  },
-                  secondaryActionVariant: "outline",
-                },
-              }),
-            );
-          },
-          (error) => {
-            toastManager.add({
-              type: "error",
-              title: "Unable to stop recording",
-              description: error instanceof Error ? error.message : "An error occurred.",
-            });
-          },
-        );
-        return;
-      }
-      if (record) {
-        void startBrowserRecording(runtimeTabId, threadRef, tabId).catch((error) => {
-          toastManager.add({
-            type: "error",
-            title: "Unable to start recording",
-            description: error instanceof Error ? error.message : "An error occurred.",
-          });
-        });
-        return;
-      }
-      void bridge.captureScreenshot(runtimeTabId).then(
-        (artifact) => {
-          const revealAction = {
-            children: revealInFileExplorerLabel(navigator.platform),
-            onClick: () => void bridge.revealArtifact(artifact.path),
-          };
-          let pathCopied = false;
-          let imageCopied = false;
-          let toastId: ReturnType<typeof toastManager.add>;
-
-          const updateScreenshotToast = (
-            type: "success" | "error" = "success",
-            title = "Screenshot saved",
-            description?: string,
-          ) => {
-            toastManager.update(
-              toastId,
-              stackedThreadToast({
-                type,
-                title,
-                description,
-                actionProps: {
-                  children: imageCopied ? "Copied!" : "Copy image",
-                  disabled: imageCopied,
-                  onClick: copyImage,
-                },
-                data: {
-                  additionalActions: [
-                    {
-                      id: "copy-path",
-                      props: {
-                        children: pathCopied ? "Copied!" : "Copy path",
-                        disabled: pathCopied,
-                        onClick: copyPath,
-                      },
-                    },
-                  ],
-                  secondaryActionProps: {
-                    ...revealAction,
-                  },
-                  secondaryActionVariant: "outline",
-                },
-              }),
-            );
-          };
-
-          const copyPath = () => {
-            if (!navigator.clipboard?.writeText) {
-              updateScreenshotToast(
-                "error",
-                "Unable to copy screenshot path",
-                "Clipboard API unavailable.",
-              );
-              return;
-            }
-
-            void navigator.clipboard.writeText(artifact.path).then(
-              () => {
-                pathCopied = true;
-                updateScreenshotToast();
-                window.setTimeout(() => {
-                  pathCopied = false;
-                  updateScreenshotToast();
-                }, 2_000);
-              },
-              (error) => {
-                updateScreenshotToast(
-                  "error",
-                  "Unable to copy screenshot path",
-                  error instanceof Error ? error.message : "An error occurred.",
-                );
-              },
-            );
-          };
-
-          const copyImage = () => {
-            void bridge.copyArtifactToClipboard(artifact.path).then(
-              () => {
-                imageCopied = true;
-                updateScreenshotToast();
-                window.setTimeout(() => {
-                  imageCopied = false;
-                  updateScreenshotToast();
-                }, 2_000);
-              },
-              (error) => {
-                updateScreenshotToast(
-                  "error",
-                  "Unable to copy screenshot",
-                  error instanceof Error ? error.message : "An error occurred.",
-                );
-              },
-            );
-          };
-
-          toastId = toastManager.add(
-            stackedThreadToast({
-              type: "success",
-              title: "Screenshot saved",
-              actionProps: {
-                children: "Copy image",
-                onClick: copyImage,
-              },
-              data: {
-                additionalActions: [
-                  {
-                    id: "copy-path",
-                    props: {
-                      children: "Copy path",
-                      onClick: copyPath,
-                    },
-                  },
-                ],
-                secondaryActionProps: {
-                  ...revealAction,
-                },
-                secondaryActionVariant: "outline",
-              },
-            }),
-          );
-        },
-        (error) => {
-          toastManager.add({
-            type: "error",
-            title: "Unable to capture screenshot",
-            description: error instanceof Error ? error.message : "An error occurred.",
-          });
-        },
-      );
+      capturePreviewArtifact({
+        bridge: localPreviewBridge,
+        record,
+        recordingRuntimeTabId,
+        runtimeTabId,
+        tabId,
+        threadRef,
+      });
     },
     [localPreviewBridge, recordingRuntimeTabId, runtimeTabId, tabId, threadRef],
   );
@@ -839,128 +554,16 @@ export function PreviewView({
     handleCapture(true);
   }, [handleCapture]);
 
-  const handlePickElement = useCallback(() => {
-    if (!localPreviewBridge || !runtimeTabId) return;
-    if (pickActiveRef.current) {
-      void localPreviewBridge.cancelPickElement(runtimeTabId).catch(() => undefined);
-      return;
-    }
-    // Snapshot whatever the user was focused on (typically the chat
-    // composer textarea or the chrome-row pick button) BEFORE main steals
-    // focus into the guest webContents. We restore it when the pick
-    // resolves so the user's typing context isn't lost — otherwise after
-    // every pick they'd have to click back into the textarea.
-    const previouslyFocused =
-      typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
-    pickActiveRef.current = true;
-    setPickActive(true);
-    void (async () => {
-      try {
-        const annotation = await localPreviewBridge.pickElement(runtimeTabId);
-        if (!annotation) return;
-        addPreviewAnnotation(threadRef, annotation);
-        const screenshotFile = await previewAnnotationScreenshotFile(annotation);
-        if (screenshotFile && annotation.screenshot) {
-          addImage(threadRef, {
-            type: "image",
-            id: annotation.id,
-            name: screenshotFile.name,
-            mimeType: screenshotFile.type,
-            sizeBytes: screenshotFile.size,
-            previewUrl: annotation.screenshot.dataUrl,
-            file: screenshotFile,
-          });
-        }
-      } catch {
-        // Picker failed (e.g. webview navigated). Treat as silent cancel.
-      } finally {
-        pickActiveRef.current = false;
-        // Avoid `setState on unmounted component` if the panel/thread closed
-        // while the pick was in flight.
-        if (isMountedRef.current) setPickActive(false);
-        // Best-effort: restore focus to whatever the user had before the
-        // pick stole it into the guest webContents. Skip if the previously-
-        // focused element was unmounted or is no longer focusable.
-        if (
-          previouslyFocused &&
-          previouslyFocused.isConnected &&
-          typeof previouslyFocused.focus === "function"
-        ) {
-          try {
-            previouslyFocused.focus({ preventScroll: true });
-          } catch {
-            // Some elements throw on .focus() (detached iframes, etc.).
-          }
-        }
-      }
-    })();
-  }, [addImage, addPreviewAnnotation, localPreviewBridge, runtimeTabId, threadRef]);
-
-  // If the active tab changes mid-pick (close, thread switch, hot restart),
-  // tell main to tear down the in-flight session AND reset our local toggle
-  // state so the button doesn't get stuck pressed against a stale tab id.
-  useEffect(() => {
-    return () => {
-      if (!pickActiveRef.current) return;
-      pickActiveRef.current = false;
-      if (localPreviewBridge && runtimeTabId) {
-        void localPreviewBridge.cancelPickElement(runtimeTabId).catch(() => undefined);
-      }
-      if (isMountedRef.current) setPickActive(false);
-    };
-  }, [localPreviewBridge, runtimeTabId]);
-
-  useEffect(() => {
-    if (!visible) return;
-    mountedVisiblePreviewRoots.set(instanceId, rootRef.current);
-    return () => {
-      mountedVisiblePreviewRoots.delete(instanceId);
-      if (lastInteractedPreviewInstanceId === instanceId) {
-        lastInteractedPreviewInstanceId = null;
-      }
-    };
-  }, [instanceId, visible]);
+  const { pickActive, handlePickElement } = usePreviewElementPicker({
+    localPreviewBridge,
+    runtimeTabId,
+    threadRef,
+  });
 
   const canUseDiagnostics = Boolean(localPreviewBridge && tabId && !showEmptyState);
 
-  // Subscribe only while visible; `toggle-panel` is owned by ChatView's
-  // URL-aware handler regardless of whether the panel is currently mounted.
-  useEffect(() => {
-    if (!visible) return;
-    return subscribePreviewAction((action) => {
-      let isTarget = true;
-      if (mountedVisiblePreviewRoots.size > 1) {
-        const activeElement = typeof document !== "undefined" ? document.activeElement : null;
-        const focusedWebviewTabId =
-          activeElement instanceof Element
-            ? (activeElement.closest("[data-preview-tab]")?.getAttribute("data-preview-tab") ??
-              null)
-            : null;
-        if (focusedWebviewTabId !== null) {
-          isTarget = runtimeTabId === focusedWebviewTabId;
-        } else {
-          let focusedInstanceId: string | null = null;
-          if (activeElement !== null) {
-            for (const [candidateId, candidateRoot] of mountedVisiblePreviewRoots) {
-              if (candidateRoot?.contains(activeElement)) {
-                focusedInstanceId = candidateId;
-                break;
-              }
-            }
-          }
-          if (focusedInstanceId !== null) {
-            isTarget = focusedInstanceId === instanceId;
-          } else if (
-            lastInteractedPreviewInstanceId !== null &&
-            mountedVisiblePreviewRoots.has(lastInteractedPreviewInstanceId)
-          ) {
-            isTarget = lastInteractedPreviewInstanceId === instanceId;
-          } else {
-            isTarget = isPrimaryActionTarget;
-          }
-        }
-      }
-      if (!isTarget) return;
+  const handlePreviewAction = useCallback(
+    (action: PreviewAction) => {
       switch (action) {
         case "refresh":
           handleRefresh();
@@ -998,27 +601,32 @@ export function PreviewView({
         case "toggle-panel":
           return;
       }
-    });
-  }, [
-    canUseDiagnostics,
-    desktopOverlay?.hasWebContents,
-    diagnosticsOpen,
-    handlePickElement,
-    handleRefresh,
-    handleResetZoom,
-    handleToggleDeviceToolbar,
-    handleToggleDevTools,
-    handleToggleDiagnostics,
-    handleZoomIn,
-    handleZoomOut,
-    instanceId,
-    isPrimaryActionTarget,
-    isUnreachable,
-    localPreviewBridge,
-    runtimeTabId,
-    tabId,
+    },
+    [
+      canUseDiagnostics,
+      desktopOverlay?.hasWebContents,
+      diagnosticsOpen,
+      handlePickElement,
+      handleRefresh,
+      handleResetZoom,
+      handleToggleDeviceToolbar,
+      handleToggleDevTools,
+      handleToggleDiagnostics,
+      handleZoomIn,
+      handleZoomOut,
+      isUnreachable,
+      localPreviewBridge,
+      tabId,
+    ],
+  );
+
+  const { markInteracted } = usePreviewActionTarget({
     visible,
-  ]);
+    rootRef,
+    runtimeTabId,
+    isPrimaryActionTarget,
+    onAction: handlePreviewAction,
+  });
 
   return (
     <div
@@ -1026,14 +634,14 @@ export function PreviewView({
       className="flex min-h-0 flex-1 flex-col bg-background"
       data-thread-key={scopedThreadKey(threadRef)}
       onPointerDownCapture={() => {
-        lastInteractedPreviewInstanceId = instanceId;
+        markInteracted();
         reportChromeActivity();
       }}
       onFocusCapture={() => {
-        lastInteractedPreviewInstanceId = instanceId;
+        markInteracted();
       }}
       onKeyDownCapture={() => {
-        lastInteractedPreviewInstanceId = instanceId;
+        markInteracted();
         reportChromeActivity();
       }}
     >
@@ -1173,61 +781,12 @@ export function PreviewView({
           </>
         ) : null}
         {humanVerification ? (
-          <div className="absolute inset-x-3 top-3 z-50 mx-auto max-w-2xl rounded-xl border border-amber-500/40 bg-background/95 p-3 shadow-xl backdrop-blur">
-            <div className="flex items-start gap-2.5">
-              <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-amber-500/12 text-amber-500">
-                <ShieldAlertIcon className="size-4" aria-hidden />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <p className="text-sm font-semibold">Human verification needed</p>
-                  {humanVerification.code ? (
-                    <span className="rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] text-amber-600 dark:text-amber-400">
-                      {humanVerification.code}
-                    </span>
-                  ) : null}
-                </div>
-                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                  Automation is paused for this tab. Complete the challenge manually here, keeping
-                  this page and network connection in place. Because this is an embedded browser
-                  with automation attached, manual completion is best-effort.
-                </p>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  <Button
-                    size="xs"
-                    type="button"
-                    disabled={checkingVerification}
-                    onClick={() => void handleCheckHumanVerification()}
-                  >
-                    {checkingVerification ? (
-                      <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" />
-                    ) : null}
-                    Check again
-                  </Button>
-                  <Button
-                    size="xs"
-                    type="button"
-                    variant="outline"
-                    onClick={() =>
-                      void handleOpenVerificationResource(humanVerification.compatibilityCheckUrl)
-                    }
-                  >
-                    Compatibility check <ExternalLinkIcon />
-                  </Button>
-                  <Button
-                    size="xs"
-                    type="button"
-                    variant="ghost"
-                    onClick={() =>
-                      void handleOpenVerificationResource(humanVerification.feedbackUrl)
-                    }
-                  >
-                    Report issue <ExternalLinkIcon />
-                  </Button>
-                </div>
-              </div>
-            </div>
-          </div>
+          <PreviewHumanVerificationBanner
+            humanVerification={humanVerification}
+            localPreviewBridge={localPreviewBridge}
+            runtimeTabId={runtimeTabId}
+            onOpenResource={(resourceUrl) => void handleOpenVerificationResource(resourceUrl)}
+          />
         ) : null}
         {navStatus._tag === "LoadFailed" ? (
           <div className="absolute inset-0 z-10 bg-background">

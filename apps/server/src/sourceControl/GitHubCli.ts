@@ -13,6 +13,10 @@ import {
 
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import {
+  sanitizeSourceControlCliOperand,
+  sanitizeSourceControlTitle,
+} from "./SourceControlProvider.ts";
+import {
   decodeGitHubPullRequestJson,
   decodeGitHubPullRequestListJson,
 } from "./gitHubPullRequests.ts";
@@ -319,14 +323,23 @@ export const make = Effect.gen(function* () {
 
   return GitHubCli.of({
     execute,
-    listOpenPullRequests: (input) =>
-      execute({
+    listOpenPullRequests: (input) => {
+      const safeHeadSelector = sanitizeSourceControlCliOperand(input.headSelector);
+      if (safeHeadSelector === null) {
+        return Effect.fail(
+          new GitHubCliCommandError({
+            command: "gh",
+            cwd: input.cwd,
+            cause: new Error("Invalid pull request head selector."),
+          }),
+        );
+      }
+      return execute({
         cwd: input.cwd,
         args: [
           "pr",
           "list",
-          "--head",
-          input.headSelector,
+          `--head=${safeHeadSelector}`,
           "--state",
           "open",
           "--limit",
@@ -357,16 +370,28 @@ export const make = Effect.gen(function* () {
                 }),
               ),
         ),
-      ),
-    getPullRequest: (input) =>
-      execute({
+      );
+    },
+    getPullRequest: (input) => {
+      const safeReference = sanitizeSourceControlCliOperand(input.reference);
+      if (safeReference === null) {
+        return Effect.fail(
+          new GitHubCliCommandError({
+            command: "gh",
+            cwd: input.cwd,
+            cause: new Error("Invalid pull request reference."),
+          }),
+        );
+      }
+      return execute({
         cwd: input.cwd,
         args: [
           "pr",
           "view",
-          input.reference,
           "--json",
           "number,title,url,baseRefName,headRefName,state,mergedAt,isCrossRepository,headRepository,headRepositoryOwner",
+          "--",
+          safeReference,
         ],
       }).pipe(
         Effect.map((result) => result.stdout.trim()),
@@ -389,11 +414,22 @@ export const make = Effect.gen(function* () {
             }),
           ),
         ),
-      ),
-    getRepositoryCloneUrls: (input) =>
-      execute({
+      );
+    },
+    getRepositoryCloneUrls: (input) => {
+      const safeRepository = sanitizeSourceControlCliOperand(input.repository);
+      if (safeRepository === null) {
+        return Effect.fail(
+          new GitHubCliCommandError({
+            command: "gh",
+            cwd: input.cwd,
+            cause: new Error("Invalid repository identifier."),
+          }),
+        );
+      }
+      return execute({
         cwd: input.cwd,
-        args: ["repo", "view", input.repository, "--json", "nameWithOwner,url,sshUrl"],
+        args: ["repo", "view", "--json", "nameWithOwner,url,sshUrl", "--", safeRepository],
       }).pipe(
         Effect.map((result) => result.stdout.trim()),
         Effect.flatMap((raw) =>
@@ -409,32 +445,53 @@ export const make = Effect.gen(function* () {
           ),
         ),
         Effect.map(normalizeRepositoryCloneUrls),
-      ),
-    createRepository: (input) =>
-      execute({
+      );
+    },
+    createRepository: (input) => {
+      const safeRepository = sanitizeSourceControlCliOperand(input.repository);
+      if (safeRepository === null) {
+        return Effect.fail(
+          new GitHubCliCommandError({
+            command: "gh",
+            cwd: input.cwd,
+            cause: new Error("Invalid repository identifier."),
+          }),
+        );
+      }
+      return execute({
         cwd: input.cwd,
-        args: ["repo", "create", input.repository, `--${input.visibility}`],
+        args: ["repo", "create", `--${input.visibility}`, "--", safeRepository],
       }).pipe(
         Effect.map((result) =>
-          deriveRepositoryCloneUrlsFromCreateOutput(result.stdout, input.repository),
+          deriveRepositoryCloneUrlsFromCreateOutput(result.stdout, safeRepository),
         ),
-      ),
-    createPullRequest: (input) =>
-      execute({
+      );
+    },
+    createPullRequest: (input) => {
+      const safeBaseBranch = sanitizeSourceControlCliOperand(input.baseBranch);
+      const safeHeadSelector = sanitizeSourceControlCliOperand(input.headSelector);
+      const safeTitle = sanitizeSourceControlTitle(input.title);
+      if (safeBaseBranch === null || safeHeadSelector === null || safeTitle === null) {
+        return Effect.fail(
+          new GitHubCliCommandError({
+            command: "gh",
+            cwd: input.cwd,
+            cause: new Error("Invalid pull request creation operand."),
+          }),
+        );
+      }
+      return execute({
         cwd: input.cwd,
         args: [
           "pr",
           "create",
-          "--base",
-          input.baseBranch,
-          "--head",
-          input.headSelector,
-          "--title",
-          input.title,
-          "--body-file",
-          input.bodyFile,
+          `--base=${safeBaseBranch}`,
+          `--head=${safeHeadSelector}`,
+          `--title=${safeTitle}`,
+          `--body-file=${input.bodyFile}`,
         ],
-      }).pipe(Effect.asVoid),
+      }).pipe(Effect.asVoid);
+    },
     getDefaultBranch: (input) =>
       execute({
         cwd: input.cwd,
@@ -445,11 +502,22 @@ export const make = Effect.gen(function* () {
           return trimmed.length > 0 ? trimmed : null;
         }),
       ),
-    checkoutPullRequest: (input) =>
-      execute({
+    checkoutPullRequest: (input) => {
+      const safeReference = sanitizeSourceControlCliOperand(input.reference);
+      if (safeReference === null) {
+        return Effect.fail(
+          new GitHubCliCommandError({
+            command: "gh",
+            cwd: input.cwd,
+            cause: new Error("Invalid pull request reference."),
+          }),
+        );
+      }
+      return execute({
         cwd: input.cwd,
-        args: ["pr", "checkout", input.reference, ...(input.force ? ["--force"] : [])],
-      }).pipe(Effect.asVoid),
+        args: ["pr", "checkout", ...(input.force ? ["--force"] : []), "--", safeReference],
+      }).pipe(Effect.asVoid);
+    },
   });
 });
 

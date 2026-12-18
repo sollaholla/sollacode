@@ -373,6 +373,23 @@ export interface ProjectionSnapshotQueryShape {
     terms: ReadonlyArray<string>,
   ) => Effect.Effect<ReadonlyArray<OrchestrationMessage>, ProjectionRepositoryError>;
 
+  /**
+   * Non-deleted threads' newest assistant messages whose text holds any of the
+   * supplied lower-case terms. Used to verify that an outside-project path
+   * requested via `/api/view/*` was explicitly surfaced in a conversation.
+   */
+  readonly listAnyAssistantMessagesMentioning?: (
+    terms: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationMessage>, ProjectionRepositoryError>;
+
+  /**
+   * Non-deleted threads' newest tool activities whose payload holds any of the
+   * supplied lower-case terms.
+   */
+  readonly listAnyFileToolActivitiesMentioning?: (
+    terms: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationThreadActivity>, ProjectionRepositoryError>;
+
   /** Latest explicit client selection, including reselecting the same model. */
   readonly getLatestClientModelSelection?: (
     threadId: ThreadId,
@@ -432,6 +449,19 @@ export interface ProjectionSnapshotQueryShape {
     threadId: ThreadId,
     activityId: EventId,
   ) => Effect.Effect<Option.Option<OrchestrationThreadActivityContent>, ProjectionRepositoryError>;
+
+  /**
+   * Lightweight query returning the active registered project roots and thread
+   * worktree paths along with the current projection sequence, avoiding the
+   * full 6-table shell snapshot and repository-identity resolution.
+   */
+  readonly listAuthorizedWorkspaceRoots?: () => Effect.Effect<
+    {
+      readonly snapshotSequence: number;
+      readonly roots: ReadonlyArray<string>;
+    },
+    ProjectionRepositoryError
+  >;
 }
 
 /**

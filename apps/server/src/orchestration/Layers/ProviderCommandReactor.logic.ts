@@ -5,9 +5,12 @@
  * layer so they can be unit tested without building the Effect runtime.
  */
 import {
+  QUESTION_PREFERENCE_NOTES,
   formatUserInputResponseQuestion,
+  USER_INPUT_RESPONSE_ID_PREFIX,
   USER_INPUT_RESPONSE_PREFIX,
 } from "@t3tools/shared/userMessagePresentation";
+import { getProviderOrchestrationCapabilities } from "../../provider/providerCapabilities.ts";
 import {
   MessageId,
   ModelSelection,
@@ -23,7 +26,10 @@ import {
   type ProviderInteractionMode,
   UserInputQuestion,
 } from "@t3tools/contracts";
-import { actionApprovalAnswerFromUnknown } from "@t3tools/shared/actionApproval";
+import {
+  ACTION_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX,
+  actionApprovalAnswerFromUnknown,
+} from "@t3tools/shared/actionApproval";
 import {
   contactChangeAnswerFromUnknown,
   parseContactChangeRequest,
@@ -34,16 +40,30 @@ import {
   parseCredentialRequest,
 } from "@t3tools/shared/credentialRequest";
 import {
+  isStaleUserInputFailureDetail,
+  isUnknownPendingApprovalDetail,
+  isUnknownPendingUserInputDetail,
+} from "@t3tools/shared/pendingRequests";
+import {
   isResponseApprovalRequestId,
+  isResponseApprovalResponseMessageId,
   parseResponseApprovalPrompt,
+  RESPONSE_APPROVAL_QUESTION_ID,
   responseApprovalAnswerFromUnknown,
   type ResponseApprovalAnswer,
   type ResponseApprovalPrompt,
 } from "@t3tools/shared/responseApprovalPrompt";
+import {
+  isUserQuestionRequestId,
+  USER_QUESTION_RESPONSE_MESSAGE_ID_PREFIX,
+} from "@t3tools/shared/userQuestionPrompt";
 import { WORKTREE_BRANCH_PREFIX } from "@t3tools/shared/git";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
+
+import { isChatReplySupersedeableUserInputRequestId } from "../../agentMode/openUserInputRequests.ts";
+import { isAsyncQuestionRequestId } from "../../provider/asyncQuestions.ts";
 
 import {
   ProviderAdapterRequestError,
@@ -53,9 +73,10 @@ import {
 } from "../../provider/Errors.ts";
 import type { ProviderServiceError } from "../../provider/Errors.ts";
 import {
+  agentLoopSignedOffSinceUserIntent,
   isAgentAutoResumeMessageId,
   isSyntheticAgentLoopUserMessage,
-  isVmAgentTaskPromptMessageId,
+  isUserScheduledPromptMessageId,
   startupResumeSourceTurnId,
 } from "../agentModeContinuation.ts";
 import { isBrowserTabCleanupMessageId } from "@t3tools/shared/browserTabCleanup";
@@ -90,7 +111,7 @@ export const PROVIDER_HISTORY_COMPACTED_SUMMARY =
 export const PROVIDER_SILENCE_RESTART_ACTIVITY_KIND = "provider.silence.restart";
 export function providerSilenceRestartSummary(silentForMs: number): string {
   const minutes = Math.max(1, Math.round(silentForMs / 60_000));
-  return `The provider sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}, so the session was restarted and this turn resumed.`;
+  return `The provider sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}, so Solla is attempting to restart the session.`;
 }
 
 /**
@@ -430,34 +451,15 @@ export function isUnknownPendingApprovalRequestError(
   cause: Cause.Cause<ProviderServiceError>,
 ): boolean {
   if (isProviderSessionGone(cause)) return true;
-  const detail = (
-    findProviderAdapterRequestError(cause)?.detail ?? Cause.pretty(cause)
-  ).toLowerCase();
-  return (
-    detail.includes("unknown pending approval request") ||
-    detail.includes("unknown pending codex approval request") ||
-    detail.includes("unknown pending permission request")
-  );
+  const detail = findProviderAdapterRequestError(cause)?.detail ?? Cause.pretty(cause);
+  return isUnknownPendingApprovalDetail(detail);
 }
 
 export function isUnknownPendingUserInputRequestError(
   cause: Cause.Cause<ProviderServiceError>,
 ): boolean {
-  const error = findProviderAdapterRequestError(cause);
-  if (error) {
-    const detail = error.detail.toLowerCase();
-    return (
-      detail.includes("unknown pending user-input request") ||
-      detail.includes("unknown pending user input request") ||
-      detail.includes("unknown pending codex user input request")
-    );
-  }
-  const message = Cause.pretty(cause).toLowerCase();
-  return (
-    message.includes("unknown pending user-input request") ||
-    message.includes("unknown pending user input request") ||
-    message.includes("unknown pending codex user input request")
-  );
+  const detail = findProviderAdapterRequestError(cause)?.detail ?? Cause.pretty(cause);
+  return isUnknownPendingUserInputDetail(detail);
 }
 
 export function stalePendingRequestDetail(
@@ -734,6 +736,76 @@ export function findOpenResponseApprovalRequestIds(
   return [...open];
 }
 
+export interface OpenChatReplyUserInputRequest {
+  readonly requestId: string;
+  readonly kind: "response-approval" | "durable-question" | "provider-question";
+  readonly questionIds: ReadonlyArray<string>;
+}
+
+/**
+ * Whether `messageId` is a server-generated continuation message carrying an
+ * answer that was already submitted through a structured user-input card.
+ */
+export function isUserInputContinuationMessageId(messageId: string): boolean {
+  return (
+    isResponseApprovalResponseMessageId(messageId) ||
+    messageId.startsWith(USER_QUESTION_RESPONSE_MESSAGE_ID_PREFIX) ||
+    messageId.startsWith(ACTION_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX) ||
+    messageId.startsWith(USER_INPUT_RESPONSE_ID_PREFIX)
+  );
+}
+
+/**
+ * Unresolved question cards on a thread that a direct human chat reply (or
+ * inline Vibe steer) supersedes. Excludes sensitive non-question cards such as
+ * external action approvals, credential prompts, and contact changes.
+ */
+export function findOpenChatReplyUserInputRequests(
+  activities: ReadonlyArray<{ readonly kind: string; readonly payload: unknown }>,
+): ReadonlyArray<OpenChatReplyUserInputRequest> {
+  const open = new Map<string, OpenChatReplyUserInputRequest>();
+  for (const activity of activities) {
+    if (typeof activity.payload !== "object" || activity.payload === null) continue;
+    const payload = activity.payload as Record<string, unknown>;
+    const requestId = payload.requestId;
+    if (typeof requestId !== "string" || !isChatReplySupersedeableUserInputRequestId(requestId)) {
+      continue;
+    }
+    if (activity.kind === "user-input.requested") {
+      const decoded = decodeDurableUserInputQuestions(payload.questions);
+      const questionIds = decoded._tag === "Some" ? decoded.value.map((q) => q.id) : [];
+      const kind: OpenChatReplyUserInputRequest["kind"] = isResponseApprovalRequestId(requestId)
+        ? "response-approval"
+        : isUserQuestionRequestId(requestId) || isAsyncQuestionRequestId(requestId)
+          ? "durable-question"
+          : "provider-question";
+      open.set(requestId, { requestId, kind, questionIds });
+    } else if (activity.kind === "user-input.resolved") {
+      open.delete(requestId);
+    } else if (
+      activity.kind === "provider.user-input.respond.failed" &&
+      isStaleUserInputFailureDetail(typeof payload.detail === "string" ? payload.detail : undefined)
+    ) {
+      open.delete(requestId);
+    }
+  }
+  return [...open.values()];
+}
+
+/** Shapes a free-form chat reply into the answer map expected by question cards and adapters. */
+export function buildChatReplyUserInputAnswers(
+  request: OpenChatReplyUserInputRequest,
+  text: string,
+): Record<string, string> {
+  if (request.kind === "response-approval") {
+    return { [RESPONSE_APPROVAL_QUESTION_ID]: text };
+  }
+  if (request.questionIds.length > 0) {
+    return Object.fromEntries(request.questionIds.map((id) => [id, text]));
+  }
+  return { answer: text };
+}
+
 export function responseApprovalContinuationMessage(input: {
   readonly prompt: ResponseApprovalPrompt | null;
   readonly answer: Exclude<ResponseApprovalAnswer, { readonly status: "dismissed" }>;
@@ -760,14 +832,31 @@ export { responseApprovalAnswerFromUnknown };
 export function unroutableUserInputMessage(input: {
   readonly answers: Readonly<Record<string, unknown>>;
 }): string {
+  let footer = "";
   const rendered = Object.entries(input.answers)
     .map(([question, answer]) => {
+      // A provider receives a multi-select note as the final array element.
+      // The transcript instead needs a standalone footer after all questions.
+      let selection = answer;
+      for (const note of QUESTION_PREFERENCE_NOTES) {
+        const suffix = `\n\n${note}`;
+        if (Array.isArray(answer) && answer.length > 1 && answer.at(-1) === note) {
+          selection = answer.slice(0, -1);
+          footer = suffix;
+          break;
+        }
+        if (typeof answer === "string" && answer.endsWith(suffix)) {
+          selection = answer.slice(0, -suffix.length);
+          footer = suffix;
+          break;
+        }
+      }
       const value =
-        typeof answer === "string"
-          ? answer
-          : answer === null || answer === undefined
+        typeof selection === "string"
+          ? selection
+          : selection === null || selection === undefined
             ? ""
-            : JSON.stringify(answer);
+            : JSON.stringify(selection);
       const trimmedQuestion = question.trim();
       const trimmedValue = value.trim();
       if (trimmedQuestion.length === 0) return trimmedValue;
@@ -778,7 +867,7 @@ export function unroutableUserInputMessage(input: {
     })
     .filter((entry) => entry.length > 0);
   const body = rendered.length > 0 ? rendered.join("\n\n") : "(no answer was recorded)";
-  return USER_INPUT_RESPONSE_PREFIX + body;
+  return USER_INPUT_RESPONSE_PREFIX + body + footer;
 }
 
 export function buildGeneratedWorktreeBranchName(raw: string): string {
@@ -895,7 +984,7 @@ export const countContinuationsSinceUserIntent = (
   const lastUserIntentIndex = messages.findLastIndex(
     (message) =>
       message.role === "user" &&
-      (message.inputOrigin !== "agent-loop" || isVmAgentTaskPromptMessageId(message.id)),
+      (message.inputOrigin !== "agent-loop" || isUserScheduledPromptMessageId(message.id)),
   );
   return messages
     .slice(lastUserIntentIndex + 1)
@@ -938,6 +1027,30 @@ export const providerTurnProducedOutput = (thread: OrchestrationThread, turnId: 
         activity.kind.startsWith("user-input.")),
   );
 
+// A watchdog restart can project an interrupted turn or mark its last
+// progress message complete. Match the receipt to the current turn in both cases.
+const hasUnfinishedSilenceRestart = (thread: OrchestrationThread, turnId: TurnId): boolean =>
+  thread.session?.status === "interrupted" &&
+  thread.latestTurn?.turnId === turnId &&
+  thread.activities.some(
+    (activity) =>
+      activity.turnId === turnId && activity.kind === PROVIDER_SILENCE_RESTART_ACTIVITY_KIND,
+  ) &&
+  !agentLoopSignedOffSinceUserIntent(thread.messages);
+
+export const interruptedBySilenceWatchdog = (
+  thread: OrchestrationThread,
+  turnId: TurnId,
+  manualStopAt: string | undefined,
+): boolean =>
+  thread.latestTurn?.state === "interrupted" &&
+  thread.archivedAt === null &&
+  (manualStopAt === undefined || manualStopAt < thread.latestTurn.requestedAt) &&
+  hasUnfinishedSilenceRestart(thread, turnId);
+
+export const providerTurnFinishedWork = (thread: OrchestrationThread, turnId: TurnId): boolean =>
+  providerTurnProducedOutput(thread, turnId) && !hasUnfinishedSilenceRestart(thread, turnId);
+
 /** Selects idle, recently completed Muse turns whose saved final reply was never ingested. */
 export const needsMuseTranscriptReplay = (
   thread: Pick<
@@ -950,8 +1063,8 @@ export const needsMuseTranscriptReplay = (
   const turn = thread.latestTurn;
   const completedAt = turn?.completedAt ? Date.parse(turn.completedAt) : Number.NaN;
   return (
-    session?.providerName === "muse" &&
-    session.providerInstanceId === thread.modelSelection.instanceId &&
+    getProviderOrchestrationCapabilities(session?.providerName).supportsTranscriptReplayRecovery &&
+    session?.providerInstanceId === thread.modelSelection.instanceId &&
     (session.status === "ready" || session.status === "stopped") &&
     session.activeTurnId === null &&
     session.lastError === null &&

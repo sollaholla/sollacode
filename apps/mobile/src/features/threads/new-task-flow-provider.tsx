@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
-import { noSlopRequestMessage, parseNoSlopSlashCommand } from "@t3tools/shared/noSlop";
+import { sharedProviderDisplay } from "@t3tools/client-runtime/state/provider-capacity";
+import { parsePerfectSlashCommand, perfectRequestMessage } from "@t3tools/shared/perfect";
 import {
   parseSideChatSlashCommand,
   sideChatRequestMessage,
@@ -150,6 +151,7 @@ type NewTaskFlowContextValue = {
   readonly modelOptions: ReadonlyArray<ModelOption>;
   readonly selectedModel: ModelSelection | null;
   readonly selectedModelOption: ModelOption | null;
+  readonly sharedDisplay: ReturnType<typeof sharedProviderDisplay>;
   readonly selectedProviderSkills: ReadonlyArray<ServerProviderSkill>;
   readonly providerGroups: ReadonlyArray<ProviderGroup>;
   readonly filteredBranches: ReadonlyArray<VcsRef>;
@@ -412,12 +414,24 @@ export function NewTaskFlowProvider(props: React.PropsWithChildren) {
         option.selection.instanceId === selectedModel.instanceId &&
         option.selection.model === selectedModel.model,
     ) ?? null;
+  const sharedDisplay = useMemo(
+    () =>
+      selectedEnvironmentServerConfig && selectedModel
+        ? sharedProviderDisplay(
+            selectedEnvironmentServerConfig.settings,
+            selectedEnvironmentServerConfig.providers,
+            selectedModel.instanceId,
+          )
+        : undefined,
+    [selectedEnvironmentServerConfig, selectedModel],
+  );
+  const effectiveInstanceId = sharedDisplay?.selection?.instanceId ?? selectedModel?.instanceId;
   const selectedProviderSkills = useMemo(
     () =>
       selectedEnvironmentServerConfig?.providers.find(
-        (provider) => provider.instanceId === selectedModel?.instanceId,
+        (provider) => provider.instanceId === effectiveInstanceId,
       )?.skills ?? [],
-    [selectedEnvironmentServerConfig, selectedModel?.instanceId],
+    [selectedEnvironmentServerConfig, effectiveInstanceId],
   );
   const setSelectedModelKey = useCallback(
     (key: string | null) => {
@@ -706,16 +720,16 @@ export function NewTaskFlowProvider(props: React.PropsWithChildren) {
         return null;
       }
       const sideChatTask = overrideText ? null : parseSideChatSlashCommand(rawText);
-      const noSlopFields = overrideText ? null : parseNoSlopSlashCommand(rawText);
-      if (sideChatTask === "" || noSlopFields === "") {
+      const perfectRequest = overrideText ? null : parsePerfectSlashCommand(rawText);
+      if (sideChatTask === "") {
         return null;
       }
       const text = overrideText
         ? overrideText
         : sideChatTask !== null
           ? sideChatRequestMessage(sideChatTask)
-          : noSlopFields !== null
-            ? noSlopRequestMessage(noSlopFields)
+          : perfectRequest !== null
+            ? perfectRequestMessage(perfectRequest)
             : rawText;
       const workspaceSelection = draft.workspaceSelection;
       const mode = workspaceSelection?.mode ?? "local";
@@ -883,6 +897,7 @@ export function NewTaskFlowProvider(props: React.PropsWithChildren) {
       modelOptions,
       selectedModel,
       selectedModelOption,
+      sharedDisplay,
       selectedProviderSkills,
       providerGroups,
       filteredBranches,
@@ -937,6 +952,7 @@ export function NewTaskFlowProvider(props: React.PropsWithChildren) {
       selectedModel,
       selectedModelKey,
       selectedModelOption,
+      sharedDisplay,
       selectedProjectDraftKey,
       selectedProviderSkills,
       setSelectedModelOptions,

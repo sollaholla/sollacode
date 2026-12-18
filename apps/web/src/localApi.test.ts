@@ -100,6 +100,32 @@ describe("LocalApi", () => {
     );
   });
 
+  it("rejects non-http(s) and malformed URLs before invoking window.open or desktopBridge", async () => {
+    const { createLocalApi } = await import("./localApi");
+    const api = createLocalApi();
+
+    for (const unsafeUrl of [
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "file:///etc/passwd",
+      "vbscript:msgbox(1)",
+      "not-a-valid-url",
+      "   ",
+    ]) {
+      await expect(api.shell.openExternal(unsafeUrl)).rejects.toThrow("Unable to open link.");
+    }
+    expect(testWindow().open).not.toHaveBeenCalled();
+
+    const openExternalBridge = vi.fn().mockResolvedValue(true);
+    testWindow().desktopBridge = {
+      openExternal: openExternalBridge,
+    } as unknown as DesktopBridge;
+    await expect(api.shell.openExternal("javascript:alert(1)")).rejects.toThrow(
+      "Unable to open link.",
+    );
+    expect(openExternalBridge).not.toHaveBeenCalled();
+  });
+
   it("delegates host capabilities and persistence to the desktop bridge", async () => {
     const showContextMenu = vi.fn().mockResolvedValue("delete");
     const pickFolder = vi.fn().mockResolvedValue("/tmp/project");

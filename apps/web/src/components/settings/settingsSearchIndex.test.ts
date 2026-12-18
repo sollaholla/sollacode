@@ -28,6 +28,7 @@ describe("settingsSearchIndex", () => {
       "Chats",
       "Nearby devices are already connected",
       "Searching this network",
+      "Listening on this network",
       "Spark has taken over note-to-self",
       "Loading…",
       "No phones yet",
@@ -55,6 +56,12 @@ describe("settingsSearchIndex", () => {
       }
     }
     expect(missing).toEqual([]);
+  });
+
+  it("finds project storage from the file browser and dry run controls", () => {
+    for (const search of ["browse files", "dry run", "cache cleanup"]) {
+      expect(searchSettings(search).some((entry) => entry.tab === "/settings/projects")).toBe(true);
+    }
   });
 
   it("keeps anchors unique within a tab", () => {

@@ -1,0 +1,12206 @@
+// @vitest-environment happy-dom
+
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  VIBE_INTAKE_THREAD_ID_PREFIX,
+  VIBE_MAX_ITEM_ATTACHMENTS,
+  VIBE_STEER_THREAD_ID_PREFIX,
+  VibeBoardStreamItem,
+  type EnvironmentId,
+  type HostVitals,
+  type IsoDateTime,
+  type ModelSelection,
+  type ProviderAccountSwitchState,
+  type ProviderApiKeyAccounts,
+  type ProviderInstanceConfig,
+  type ProjectId,
+  type ProjectScript,
+  type ServerProvider,
+  type ServerSettings,
+  type ThreadId,
+  type VcsStatusResult,
+  type VibeBoardSnapshot,
+  type VibeBoardSteeringState,
+  type VibeItem,
+  type VibeItemId,
+  type VibeReleaseHistoryEntry,
+  type VibeReleaseId,
+  type VibeReview,
+  type VibeTag,
+} from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
+import { AsyncResult } from "effect/unstable/reactivity";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it as defineTest, vi } from "vite-plus/test";
+import {
+  expectSafeScrollport,
+  inBrowser,
+  phoneInset,
+  simulateBottomSafeArea,
+} from "../../../test/browserGeometry";
+
+const decodeVibeBoardStreamItem = Schema.decodeUnknownSync(VibeBoardStreamItem);
+
+const fixture = vi.hoisted(() => ({
+  configsAtom: { _tag: "configs" },
+  boardAtom: { _tag: "board" },
+  serverConfigAtom: { _tag: "serverConfig" },
+  vcsActionStateAtom: { _tag: "vcsActionState" },
+  terminalMetadataAtom: { _tag: "terminalMetadata" },
+  boardResult: null as unknown,
+  refreshBoard: vi.fn(),
+  connection: { phase: "connected" } as {
+    readonly phase: "connected" | "connecting" | "reconnecting" | "offline" | "error";
+    readonly lostConnectionAt?: number;
+  },
+  retryNow: vi.fn(async (_environmentId?: unknown) => ({ _tag: "Success" })),
+  configs: new Map<
+    string,
+    {
+      readonly providers: ReadonlyArray<ServerProvider>;
+      readonly environment: { readonly label: string };
+    }
+  >(),
+  providerInstances: {} as Record<string, ProviderInstanceConfig>,
+  keyAccountsByEnvironment: new Map<string, ServerSettings["providerApiKeyAccounts"]>(),
+  updateProviderSettings: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
+  createClaudeAccount: vi.fn(async (_args?: unknown) => ({
+    _tag: "Success",
+    value: { instanceId: ProviderInstanceId.make("claude_added") },
+  })),
+  projects: [] as Array<{
+    readonly environmentId: EnvironmentId;
+    readonly id: ProjectId;
+    readonly title: string;
+    readonly workspaceRoot: string;
+    readonly defaultModelSelection: null;
+    readonly scripts?: ReadonlyArray<ProjectScript>;
+  }>,
+  projectThreads: [] as Array<Record<string, unknown>>,
+  vcsStatusByScope: new Map<string, VcsStatusResult | null>(),
+  defaultVcsStatus: null as VcsStatusResult | null,
+  vcsStatusQueries: [] as Array<{ readonly environmentId: string; readonly cwd: string }>,
+  hostVitalsByEnv: new Map<string, HostVitals | null>(),
+  hostVitalsQueries: [] as Array<string>,
+  primaryEnvironmentId: null as EnvironmentId | null,
+  refreshVcsStatus: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
+  vcsPull: vi.fn(async (_args?: unknown) => ({
+    _tag: "Success",
+    value: { status: "pulled", refName: "main", upstreamRef: "origin/main" },
+  })),
+  updateProject: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
+  terminalOpen: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
+  terminalWrite: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
+  terminalClose: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
+  boardTerminals: [] as Array<{
+    readonly target: {
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly terminalId: string;
+    };
+    readonly state: {
+      readonly hasRunningSubprocess: boolean;
+      readonly working?: boolean;
+    };
+  }>,
+  fileScripts: [] as Array<{
+    readonly name: string;
+    readonly command: string;
+  }>,
+  refreshFileScripts: vi.fn(),
+  updateBoard:
+    vi.fn<
+      (
+        _args?: unknown,
+      ) => Promise<
+        | { _tag: "Success"; value: VibeBoardSnapshot }
+        | { _tag: "Failure"; cause?: Cause.Cause<unknown> }
+      >
+    >(),
+  renameTag: vi.fn(async () => ({ _tag: "Success" })),
+  autoIntake: vi.fn(async (_args?: unknown) => ({
+    _tag: "Success" as const,
+    value: { threadId: "thread-intake-1" as ThreadId },
+  })),
+  interruptTurn: vi.fn(
+    async (
+      _args?: unknown,
+    ): Promise<{ _tag: "Success" } | { _tag: "Failure"; cause?: unknown }> => ({
+      _tag: "Success" as const,
+    }),
+  ),
+  setWorktreeRetention: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  createItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  clearMergeWait: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  steerItem: vi.fn(
+    async (
+      _args?: unknown,
+    ): Promise<
+      | {
+          _tag: "Success";
+          value: {
+            readonly delivery: "thread" | "queued";
+            readonly threadId: ThreadId | null;
+          };
+        }
+      | { _tag: "Failure"; cause?: unknown }
+    > => ({
+      _tag: "Success" as const,
+      value: { delivery: "thread", threadId: "vibe-item:item-1" as ThreadId },
+    }),
+  ),
+  steerBoard: vi.fn(
+    async (
+      _args?: unknown,
+    ): Promise<
+      | {
+          _tag: "Success";
+          value: {
+            readonly threadId: ThreadId;
+            readonly steering: VibeBoardSteeringState;
+          };
+        }
+      | { _tag: "Failure"; cause?: unknown }
+    > => {
+      const threadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:run-1` as ThreadId;
+      return {
+        _tag: "Success" as const,
+        value: {
+          threadId,
+          steering: {
+            active: true,
+            threadId,
+            startedAt: "2026-12-15T10:00:00.000Z" as IsoDateTime,
+            promptSummary: "Clean up outdated tickets",
+          },
+        },
+      };
+    },
+  ),
+  moveItem: vi.fn(
+    async (
+      args?: unknown,
+    ): Promise<
+      | { _tag: "Success"; value: { readonly itemId: VibeItemId; readonly updatedAt: string } }
+      | { _tag: "Failure"; cause?: unknown }
+    > => {
+      const itemId =
+        (args as { readonly input?: { readonly itemId?: VibeItemId } } | undefined)?.input
+          ?.itemId ?? ("item-1" as VibeItemId);
+      return {
+        _tag: "Success" as const,
+        value: { itemId, updatedAt: "2026-12-10T12:05:00.000Z" },
+      };
+    },
+  ),
+  startProviderAccountSwitch: vi.fn(
+    async (_args?: unknown): Promise<{ _tag: "Success"; value: ProviderAccountSwitchState }> => ({
+      _tag: "Success" as const,
+      value: {
+        id: "switch-1",
+        instanceId: ProviderInstanceId.make("codex"),
+        driver: ProviderDriverKind.make("codex"),
+        status: "waiting_for_authentication" as const,
+        message: null,
+        authUrl: "https://example.com/auth",
+        previousAccountLabel: null,
+        currentAccountLabel: null,
+        startedAt: "2026-12-10T12:00:00.000Z",
+        updatedAt: "2026-12-10T12:00:00.000Z",
+      },
+    }),
+  ),
+  getProviderAccountSwitch: vi.fn(async () => ({ _tag: "Success" as const, value: null })),
+  clearInterruptHold: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  deployRelease: vi.fn(
+    async (
+      _args?: unknown,
+    ): Promise<{ _tag: "Success" } | { _tag: "Failure"; cause?: unknown }> => ({
+      _tag: "Success" as const,
+    }),
+  ),
+  clearDone: vi.fn(async (_args?: unknown) => ({
+    _tag: "Success" as const,
+    value: { deletedCount: 2 },
+  })),
+  cleanupStorage: vi.fn(async (_args?: unknown) => ({
+    _tag: "Success" as const,
+    value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+  })),
+  noopCommand: vi.fn(async () => ({ _tag: "Success" })),
+  nowMs: Date.parse("2026-12-10T12:00:00.000Z"),
+}));
+
+vi.mock("@effect/atom-react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@effect/atom-react")>()),
+  useAtomValue: (atom: unknown) => {
+    if (atom === fixture.configsAtom) return fixture.configs;
+    if (atom === fixture.serverConfigAtom) return null;
+    if (atom === fixture.vcsActionStateAtom) {
+      return { isRunning: false, operation: null, error: null };
+    }
+    return fixture.boardResult;
+  },
+  useAtomRefresh: () => fixture.refreshBoard,
+}));
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  Link: ({
+    children,
+    to,
+    params,
+    ...rest
+  }: {
+    readonly children?: ReactNode;
+    readonly to?: string;
+    readonly params?: Record<string, unknown>;
+  }) => (
+    <a
+      {...rest}
+      data-to={typeof to === "string" ? to : undefined}
+      data-params={params ? JSON.stringify(params) : undefined}
+    >
+      {children}
+    </a>
+  ),
+  useNavigate: () => vi.fn(),
+}));
+
+vi.mock("../../hooks/useNowMinute", () => ({
+  useNowMinuteValue: <T,>(select: (nowMinute: string) => T) =>
+    select(new Date(fixture.nowMs).toISOString().slice(0, 16)),
+}));
+
+vi.mock("../../hooks/useSettings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../hooks/useSettings")>()),
+  useEnvironmentSettings: (
+    id: EnvironmentId,
+    select?: (
+      settings: Pick<ServerSettings, "providers" | "providerInstances" | "providerApiKeyAccounts">,
+    ) => unknown,
+  ) => {
+    const settings = {
+      providers: {} as ServerSettings["providers"],
+      providerInstances: fixture.providerInstances,
+      providerApiKeyAccounts: fixture.keyAccountsByEnvironment.get(id) ?? {},
+    };
+    return select ? select(settings) : settings;
+  },
+  useUpdateEnvironmentSettings: () => vi.fn(),
+}));
+
+vi.mock("../../state/entities", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/entities")>()),
+  useProject: () => null,
+  useProjects: () => fixture.projects,
+  useThreadShell: () => null,
+  useThreadShells: () => [],
+  useThreadShellsForProjectRefs: () => fixture.projectThreads,
+}));
+
+vi.mock("../../state/environments", () => ({
+  useEnvironment: (id: EnvironmentId | null) => {
+    if (!id) return null;
+    const label = fixture.configs.get(id)?.environment.label;
+    return label
+      ? {
+          environmentId: id,
+          label,
+          connection: fixture.connection,
+          serverConfig: { storageCleanupThreads: true, storageCleanupAskChats: true },
+        }
+      : null;
+  },
+  useEnvironments: () => [],
+  useEnvironmentsWhen: () => [],
+  usePrimaryEnvironmentId: () => fixture.primaryEnvironmentId,
+  usePrimaryEnvironment: () => null,
+  useEnvironmentLabelsById: () => new Map(),
+  useEnvironmentHttpBaseUrl: () => null,
+  useEnvironmentConnectionState: () => ({ status: "connected" }),
+}));
+
+vi.mock("../../state/session", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/session")>()),
+  usePreparedConnection: () => ({ _tag: "None" }),
+}));
+
+vi.mock("../../state/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/server")>()),
+  environmentServerConfigsAtom: fixture.configsAtom,
+  serverEnvironment: {
+    configValueAtom: () => fixture.serverConfigAtom,
+    hostVitals: (target: { readonly environmentId: string }) => ({
+      _tag: "hostVitals",
+      environmentId: target.environmentId,
+    }),
+    startStorageCleanup: { _tag: "startStorageCleanup" },
+    askChatsToCleanStorage: { _tag: "askChatsToCleanStorage" },
+    upsertKeybinding: { _tag: "upsertKeybinding" },
+    refreshProviders: { _tag: "refreshProviders" },
+    consumeProviderUsageReset: { _tag: "consumeProviderUsageReset" },
+    updateSettings: { _tag: "updateSettings" },
+    createClaudeAccount: { _tag: "createClaudeAccount" },
+    startProviderAccountSwitch: { _tag: "startProviderAccountSwitch" },
+    getProviderAccountSwitch: { _tag: "getProviderAccountSwitch" },
+    openProviderAccountSwitchAuthLink: { _tag: "openProviderAccountSwitchAuthLink" },
+    submitProviderAccountSwitchCode: { _tag: "submitProviderAccountSwitchCode" },
+    cancelProviderAccountSwitch: { _tag: "cancelProviderAccountSwitch" },
+  },
+}));
+
+vi.mock("../../state/projects", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/projects")>()),
+  projectEnvironment: {
+    update: { _tag: "updateProject" },
+  },
+}));
+
+vi.mock("../../state/terminal", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/terminal")>()),
+  terminalEnvironment: {
+    open: { _tag: "terminalOpen" },
+    write: { _tag: "terminalWrite" },
+    close: { _tag: "terminalClose" },
+    metadata: () => fixture.terminalMetadataAtom,
+  },
+}));
+
+vi.mock("../../state/terminalSessions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/terminalSessions")>()),
+  useKnownTerminalSessions: () => fixture.boardTerminals,
+  useTerminalMetadataLoaded: () => true,
+}));
+
+vi.mock("../../state/vcs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/vcs")>()),
+  vcsEnvironment: {
+    status: (target: {
+      readonly environmentId: string;
+      readonly input: { readonly cwd: string };
+    }) => ({
+      _tag: "vcsStatus",
+      environmentId: target.environmentId,
+      cwd: target.input.cwd,
+    }),
+    refreshStatus: { _tag: "refreshVcsStatus" },
+    init: { _tag: "vcsInit" },
+    pull: { _tag: "vcsPull" },
+  },
+  vcsActionManager: {
+    stateAtom: () => fixture.vcsActionStateAtom,
+    runStackedAction: () => ({ _tag: "runStackedAction" }),
+    track: async (
+      _registry: unknown,
+      _scope: unknown,
+      _meta: unknown,
+      execute: () => Promise<unknown>,
+    ) => execute(),
+    resetError: vi.fn(),
+  },
+}));
+
+vi.mock("../../state/query", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/query")>()),
+  useEnvironmentQuery: (
+    atom: {
+      readonly _tag?: string;
+      readonly environmentId?: string;
+      readonly cwd?: string;
+    } | null,
+  ) => {
+    if (atom?._tag === "vcsStatus" && atom.environmentId && atom.cwd) {
+      fixture.vcsStatusQueries.push({ environmentId: atom.environmentId, cwd: atom.cwd });
+      const key = `${atom.environmentId}:${atom.cwd}`;
+      const status = fixture.vcsStatusByScope.has(key)
+        ? (fixture.vcsStatusByScope.get(key) ?? null)
+        : fixture.defaultVcsStatus;
+      return {
+        data: status,
+        error: null,
+        isPending: false,
+        refresh: vi.fn(),
+      };
+    }
+    if (atom?._tag === "hostVitals" && atom.environmentId) {
+      fixture.hostVitalsQueries.push(atom.environmentId);
+      return {
+        data: fixture.hostVitalsByEnv.get(atom.environmentId) ?? null,
+        error: null,
+        isPending: false,
+        refresh: vi.fn(),
+      };
+    }
+    return {
+      data: null,
+      error: null,
+      isPending: false,
+      refresh: vi.fn(),
+    };
+  },
+}));
+
+vi.mock("../../hooks/useT3ProjectFileScripts", () => ({
+  useT3ProjectFileScripts: () => ({
+    scripts: fixture.fileScripts,
+    refresh: fixture.refreshFileScripts,
+  }),
+}));
+
+vi.mock("./VibeBoardTerminalDrawer", () => ({
+  VibeBoardTerminalDrawer: ({
+    environmentId,
+    threadId,
+    cwd,
+    onHide,
+  }: {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly cwd: string;
+    readonly onHide: () => void;
+  }) => (
+    <div
+      data-slot="vibe-board-terminal-drawer"
+      data-environment-id={environmentId}
+      data-thread-id={threadId}
+      data-cwd={cwd}
+    >
+      <button type="button" aria-label="Hide project terminal" onClick={onHide}>
+        Hide terminal
+      </button>
+    </div>
+  ),
+}));
+
+vi.mock("../../state/threads", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/threads")>()),
+  threadEnvironment: {
+    interruptTurn: { _tag: "interruptTurn" },
+  },
+}));
+
+vi.mock("../../state/vibe", () => ({
+  vibeEnvironment: {
+    board: () => fixture.boardAtom,
+    releasePreview: () => fixture.boardAtom,
+    updateBoard: { _tag: "updateBoard" },
+    steerBoard: { _tag: "steerBoard" },
+    setWorktreeRetention: { _tag: "setWorktreeRetention" },
+    createItem: { _tag: "createItem" },
+    autoIntake: { _tag: "autoIntake" },
+    renameTag: { _tag: "renameTag" },
+    shipRelease: { _tag: "shipRelease" },
+    deployRelease: { _tag: "deployRelease" },
+    acceptItem: { _tag: "acceptItem" },
+    startItem: { _tag: "startItem" },
+    clearMergeWait: { _tag: "clearMergeWait" },
+    steerItem: { _tag: "steerItem" },
+    moveItem: { _tag: "moveItem" },
+    clearInterruptHold: { _tag: "clearInterruptHold" },
+    clearDone: { _tag: "clearDone" },
+    cleanupStorage: { _tag: "cleanupStorage" },
+    decideHold: { _tag: "decideHold" },
+  },
+}));
+
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (cmd: { readonly _tag?: string }) => {
+    if (cmd?._tag === "updateSettings") return fixture.updateProviderSettings;
+    if (cmd?._tag === "createClaudeAccount") return fixture.createClaudeAccount;
+    if (cmd?._tag === "updateBoard") return fixture.updateBoard;
+    if (cmd?._tag === "steerBoard") return fixture.steerBoard;
+    if (cmd?._tag === "renameTag") return fixture.renameTag;
+    if (cmd?._tag === "autoIntake") return fixture.autoIntake;
+    if (cmd?._tag === "interruptTurn") return fixture.interruptTurn;
+    if (cmd?._tag === "setWorktreeRetention") return fixture.setWorktreeRetention;
+    if (cmd?._tag === "createItem") return fixture.createItem;
+    if (cmd?._tag === "startItem") return fixture.startItem;
+    if (cmd?._tag === "clearMergeWait") return fixture.clearMergeWait;
+    if (cmd?._tag === "steerItem") return fixture.steerItem;
+    if (cmd?._tag === "moveItem") return fixture.moveItem;
+    if (cmd?._tag === "startProviderAccountSwitch") return fixture.startProviderAccountSwitch;
+    if (cmd?._tag === "getProviderAccountSwitch") return fixture.getProviderAccountSwitch;
+    if (cmd?._tag === "clearInterruptHold") return fixture.clearInterruptHold;
+    if (cmd?._tag === "deployRelease") return fixture.deployRelease;
+    if (cmd?._tag === "clearDone") return fixture.clearDone;
+    if (cmd?._tag === "cleanupStorage") return fixture.cleanupStorage;
+    if (cmd?._tag === "updateProject") return fixture.updateProject;
+    if (cmd?._tag === "terminalOpen") return fixture.terminalOpen;
+    if (cmd?._tag === "terminalWrite") return fixture.terminalWrite;
+    if (cmd?._tag === "terminalClose") return fixture.terminalClose;
+    if (cmd?._tag === "refreshVcsStatus") return fixture.refreshVcsStatus;
+    if (cmd?._tag === "vcsPull") return fixture.vcsPull;
+    if (cmd?._tag === "retryNow") return fixture.retryNow;
+    return fixture.noopCommand;
+  },
+}));
+
+vi.mock("../../connection/catalog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../connection/catalog")>();
+  return {
+    ...actual,
+    environmentCatalog: { ...actual.environmentCatalog, retryNow: { _tag: "retryNow" } },
+  };
+});
+
+vi.mock("../ProjectFavicon", () => ({
+  ProjectFavicon: ({ className }: { className: string }) => (
+    <span className={className} aria-hidden />
+  ),
+}));
+
+vi.mock("./VibeItemDetailPanel", () => ({
+  VibeItemDetailPanel: ({
+    item,
+    activationHold,
+  }: {
+    item: VibeItem;
+    activationHold?: string | null;
+  }) => (
+    <div role="dialog" aria-label="Item details" data-activation-hold={activationHold ?? ""}>
+      {item.title}
+    </div>
+  ),
+  vibeItemCardFocusId: (itemId: string) => `vibe-item-card-${itemId}`,
+}));
+
+vi.mock("./VibeReleaseDialog", () => ({
+  VibeReleaseDialog: ({
+    open,
+    initialTab,
+    onCloseComplete,
+    onOpenChange,
+  }: {
+    open: boolean;
+    initialTab?: string;
+    onCloseComplete?: () => void;
+    onOpenChange: (open: boolean) => void;
+  }) =>
+    open ? (
+      <div role="dialog" aria-label="Release & Deploy">
+        <div data-testid="release-tab">{initialTab}</div>
+        <button
+          type="button"
+          onClick={() => {
+            onOpenChange(false);
+            onCloseComplete?.();
+          }}
+        >
+          Close
+        </button>
+      </div>
+    ) : null,
+}));
+
+import { astraModel, expectedAstra } from "../../../test/vibeCodex";
+import { SidebarProvider } from "../ui/sidebar";
+import { toastManager } from "../ui/toast";
+import { TooltipProvider } from "../ui/tooltip";
+import { isRoleSubtitleTruncated, VibeBoardPage } from "./VibeBoardPage";
+
+const ENV_ID = "env-1" as EnvironmentId;
+const PROJECT_ID = "proj-1" as ProjectId;
+const boardScrollportSelector = '[data-slot="vibe-board-scrollport"]';
+
+function makeItem(id: string, status: VibeItem["status"]): VibeItem {
+  return {
+    itemId: id as VibeItemId,
+    projectId: PROJECT_ID,
+    title: `Item ${id}`,
+    description: "",
+    status,
+    position: 0,
+    workerThreadId: null,
+    advisorThreadId: null,
+    workspaceKind: "folder",
+    branch: null,
+    baseBranch: null,
+    worktreePath: null,
+    reviewRound: 0,
+    reviewRoundLimit: 6,
+    submittedSummary: null,
+    attention: null,
+    mergedCommit: null,
+    releaseApprovedAt: null,
+    releaseThreadId: null,
+    releaseDecision: null,
+    releaseSummary: null,
+    releaseVersion: null,
+    mergePriority: false,
+    itemType: null,
+    priority: null,
+    tags: [],
+    attachments: [],
+    createdAt: "2026-12-10T11:00:00.000Z",
+    updatedAt: "2026-12-10T11:00:00.000Z",
+    startedAt: null,
+    completedAt: null,
+  };
+}
+
+function makeSnapshot(overrides: {
+  readonly status?: "running" | "paused";
+  readonly autoDequeue?: boolean;
+  readonly builder?: ModelSelection;
+  readonly reviewer?: ModelSelection;
+  readonly releaseApproval?: "auto" | "manual";
+  readonly deployMode?: "manual" | "auto";
+  readonly deployWorkflowFiles?: ReadonlyArray<string>;
+  readonly deployPrompt?: string | null;
+  readonly usesWorktrees?: boolean;
+  readonly repositoryRoot?: string;
+  readonly workspaceRoot?: string;
+  readonly deployWorkspaceRoot?: string;
+  readonly reuseChats?: boolean;
+  readonly fastMode?: boolean;
+  readonly updatedAt?: string;
+  readonly items?: ReadonlyArray<VibeItem>;
+  readonly reviews?: ReadonlyArray<VibeReview>;
+  readonly recentReleases?: ReadonlyArray<VibeReleaseHistoryEntry>;
+  readonly activeDeployCount?: number;
+  readonly steering?: VibeBoardSteeringState | null;
+}): VibeBoardSnapshot {
+  return {
+    board: {
+      projectId: PROJECT_ID,
+      status: overrides.status ?? "running",
+      maxConcurrentAgents: 2,
+      targetGrade: "A",
+      maxReviewRounds: 6,
+      modelSelection: overrides.builder ?? null,
+      advisorModelSelection: null,
+      reviewerModelSelection: overrides.reviewer ?? null,
+      releaseModelSelection: null,
+      releaseApproval: overrides.releaseApproval ?? "auto",
+      targetBranch: null,
+      autoReleaseReview: true,
+      deployQueuePolicy: "every" as const,
+      autoDeploySettleMinutes: 0,
+      preInstallDrainMinutes: 0,
+      deployMode: overrides.deployMode ?? "manual",
+      deployWorkflowFiles: [...(overrides.deployWorkflowFiles ?? [])],
+      deployPrompt: overrides.deployPrompt ?? null,
+      deployModelSelection: null,
+      autoDequeue: overrides.autoDequeue ?? true,
+      keepWorktreeDefault: null,
+      reuseChats: overrides.reuseChats ?? true,
+      fastMode: overrides.fastMode ?? false,
+      fastRelease: false,
+      fastDeploy: false,
+      tagStyles: {},
+      createdAt: "2026-12-10T10:00:00.000Z",
+      updatedAt: overrides.updatedAt ?? "2026-12-10T10:00:00.000Z",
+    },
+    items: [...(overrides.items ?? [])],
+    reviews: [...(overrides.reviews ?? [])],
+    notes: [],
+    recentReleases: [...(overrides.recentReleases ?? [])],
+    ...(overrides.activeDeployCount !== undefined
+      ? { activeDeployCount: overrides.activeDeployCount }
+      : {}),
+    ...(overrides.steering !== undefined ? { steering: overrides.steering } : {}),
+    ...(overrides.repositoryRoot !== undefined ? { repositoryRoot: overrides.repositoryRoot } : {}),
+    ...(overrides.workspaceRoot !== undefined ? { workspaceRoot: overrides.workspaceRoot } : {}),
+    ...(overrides.deployWorkspaceRoot !== undefined
+      ? { deployWorkspaceRoot: overrides.deployWorkspaceRoot }
+      : {}),
+    usesWorktrees: overrides.usesWorktrees ?? false,
+    baseBranch: "main",
+    availableBranches: ["main"],
+  };
+}
+
+function renderBoard(container: HTMLDivElement) {
+  const root = createRoot(container);
+  return {
+    root,
+    async render(environmentId = ENV_ID) {
+      await act(async () =>
+        root.render(
+          <TooltipProvider>
+            <SidebarProvider className="h-full">
+              <VibeBoardPage environmentId={environmentId} projectId={PROJECT_ID} />
+            </SidebarProvider>
+          </TooltipProvider>,
+        ),
+      );
+    },
+    async unmount() {
+      await act(async () => root.unmount());
+    },
+  };
+}
+
+describe("VibeBoardPage", () => {
+  const it = defineTest.skipIf(inBrowser);
+  let originalGetAnimationsDescriptor: PropertyDescriptor | undefined;
+  let patchedGetAnimations = false;
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    patchedGetAnimations = false;
+    originalGetAnimationsDescriptor = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "getAnimations",
+    );
+    if (typeof Element.prototype.getAnimations !== "function") {
+      Object.defineProperty(Element.prototype, "getAnimations", {
+        configurable: true,
+        value: () => [],
+      });
+      patchedGetAnimations = true;
+    }
+    vi.spyOn(Date, "now").mockImplementation(() => fixture.nowMs);
+    fixture.providerInstances = {};
+    fixture.keyAccountsByEnvironment.clear();
+    fixture.updateProviderSettings.mockClear();
+    fixture.createClaudeAccount.mockClear();
+    fixture.updateBoard.mockReset();
+    fixture.updateBoard.mockImplementation(async () => ({
+      _tag: "Success",
+      value: makeSnapshot({}),
+    }));
+    fixture.refreshBoard.mockClear();
+    fixture.connection = { phase: "connected" };
+    fixture.retryNow.mockClear();
+    fixture.startItem.mockReset();
+    fixture.startItem.mockResolvedValue({ _tag: "Success" as const });
+    fixture.steerItem.mockReset();
+    fixture.steerItem.mockResolvedValue({
+      _tag: "Success" as const,
+      value: { delivery: "thread", threadId: "vibe-item:item-1" as ThreadId },
+    });
+    fixture.steerBoard.mockReset();
+    fixture.steerBoard.mockImplementation(async (args?: unknown) => {
+      const prompt =
+        (args as { readonly input?: { readonly prompt?: string } } | undefined)?.input?.prompt ??
+        "Clean up outdated tickets";
+      const threadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:run-1` as ThreadId;
+      return {
+        _tag: "Success" as const,
+        value: {
+          threadId,
+          steering: {
+            active: true,
+            threadId,
+            startedAt: "2026-12-15T10:00:00.000Z" as IsoDateTime,
+            promptSummary: prompt,
+          },
+        },
+      };
+    });
+    fixture.moveItem.mockReset();
+    fixture.moveItem.mockImplementation(async (args?: unknown) => {
+      const itemId =
+        (args as { readonly input?: { readonly itemId?: VibeItemId } } | undefined)?.input
+          ?.itemId ?? ("item-1" as VibeItemId);
+      return {
+        _tag: "Success" as const,
+        value: { itemId, updatedAt: "2026-12-10T12:05:00.000Z" },
+      };
+    });
+    fixture.renameTag.mockReset();
+    fixture.renameTag.mockResolvedValue({ _tag: "Success" });
+    fixture.autoIntake.mockReset();
+    fixture.autoIntake.mockImplementation(async () => ({
+      _tag: "Success" as const,
+      value: { threadId: "thread-intake-1" as ThreadId },
+    }));
+    fixture.interruptTurn.mockReset();
+    fixture.interruptTurn.mockResolvedValue({ _tag: "Success" as const });
+    fixture.deployRelease.mockReset();
+    fixture.deployRelease.mockResolvedValue({ _tag: "Success" as const });
+    fixture.createItem.mockReset();
+    fixture.createItem.mockImplementation(async () => ({ _tag: "Success" as const }));
+    fixture.startProviderAccountSwitch.mockClear();
+    fixture.getProviderAccountSwitch.mockClear();
+    fixture.configs = new Map([[ENV_ID, { providers: [], environment: { label: "Studio Mac" } }]]);
+    fixture.projects = [
+      {
+        environmentId: ENV_ID,
+        id: PROJECT_ID,
+        title: "Acme App",
+        workspaceRoot: "/Users/me/acme",
+        defaultModelSelection: null,
+      },
+    ];
+    fixture.projectThreads = [];
+    fixture.vcsStatusByScope.clear();
+    fixture.defaultVcsStatus = null;
+    fixture.vcsStatusQueries.length = 0;
+    fixture.hostVitalsByEnv.clear();
+    fixture.hostVitalsQueries.length = 0;
+    fixture.primaryEnvironmentId = null;
+    fixture.refreshVcsStatus.mockClear();
+    fixture.vcsPull.mockClear();
+    fixture.updateProject.mockReset();
+    fixture.updateProject.mockImplementation(async () => ({ _tag: "Success" }));
+    fixture.terminalOpen.mockReset();
+    fixture.terminalOpen.mockImplementation(async () => ({ _tag: "Success" }));
+    fixture.terminalWrite.mockReset();
+    fixture.terminalWrite.mockImplementation(async () => ({ _tag: "Success" }));
+    fixture.terminalClose.mockClear();
+    fixture.boardTerminals = [];
+    fixture.fileScripts = [];
+    fixture.refreshFileScripts.mockClear();
+    if (typeof window.localStorage?.removeItem === "function") {
+      window.localStorage.removeItem("t3code:last-invoked-script-by-project");
+    }
+    fixture.nowMs = Date.parse("2026-12-10T12:00:00.000Z");
+  });
+
+  afterEach(() => {
+    if (patchedGetAnimations) {
+      if (originalGetAnimationsDescriptor) {
+        Object.defineProperty(Element.prototype, "getAnimations", originalGetAnimationsDescriptor);
+      } else {
+        delete (Element.prototype as { getAnimations?: unknown }).getAnimations;
+      }
+    }
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  defineTest(
+    "keeps active deployments above Done and opens Deploy even with staged work",
+    async () => {
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const banner = () =>
+        [...container.querySelectorAll("button")].find(
+          (button) => button.textContent === "Open deployments",
+        );
+      try {
+        if (inBrowser) {
+          const { page } = await import("vite-plus/test/browser");
+          await import("../../index.css");
+          await page.viewport(320, 760);
+        }
+        const empty = makeSnapshot({ status: "paused" });
+        fixture.boardResult = AsyncResult.success({ ...empty, activeDeployCount: 2 });
+        await render();
+        if (inBrowser) {
+          const { page } = await import("vite-plus/test/browser");
+          await act(async () => page.getByRole("tab", { name: /^Staged/ }).click());
+          const panel = banner()!.parentElement!;
+          expect(panel.offsetWidth).toBeGreaterThan(0);
+          expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
+        }
+        expect(banner()?.parentElement?.textContent).toContain("2 active deployments");
+        expect(banner()?.parentElement?.nextElementSibling?.textContent).toContain(
+          "Nothing staged yet",
+        );
+        const staged = makeSnapshot({
+          status: "paused",
+          usesWorktrees: true,
+          releaseApproval: "manual",
+          items: [{ ...makeItem("staged", "ready-to-release"), workspaceKind: "worktree" }],
+        });
+        fixture.boardResult = AsyncResult.success({ ...staged, activeDeployCount: 1 });
+        await render();
+        expect(banner()?.parentElement?.textContent).toContain("1 active deployment");
+        expect(banner()?.parentElement?.nextElementSibling?.textContent).toContain("Item staged");
+        if (inBrowser) {
+          const { page, userEvent } = await import("vite-plus/test/browser");
+          await act(async () => page.viewport(1280, 800));
+          await render();
+          expect(banner()!.offsetWidth).toBeGreaterThan(0);
+          banner()!.focus();
+          await act(async () => userEvent.keyboard("{Enter}"));
+        } else {
+          await act(async () => banner()!.click());
+        }
+        expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("deploy");
+        fixture.boardResult = AsyncResult.success({ ...staged, activeDeployCount: 0 });
+        await render();
+        expect(banner()).toBeUndefined();
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('[aria-label="Release & Deploy"] button')!
+            .click(),
+        );
+        if (inBrowser) expect(document.activeElement?.textContent).toContain("Release");
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("opens Release from desktop header and mobile board menu on a folder board and exposes the Deploy model", async () => {
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const header = container.querySelector("header")!;
+      const desktopRelease = [...header.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Release",
+      );
+      expect(desktopRelease).toBeDefined();
+      await act(async () => desktopRelease!.click());
+      const desktopDialog = container.querySelector(
+        '[role="dialog"][aria-label="Release & Deploy"]',
+      );
+      expect(desktopDialog).toBeTruthy();
+      await act(async () => desktopDialog?.querySelector("button")?.click());
+
+      // Mobile three-dots menu exposes Release cleanly inside the top-right popover.
+      const mobileMenuToggle = header.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-mobile-menu-toggle"]',
+      )!;
+      await act(async () => mobileMenuToggle.click());
+      const mobileRelease = document.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-mobile-release-button"]',
+      );
+      expect(mobileRelease).not.toBeNull();
+      await act(async () => mobileRelease!.click());
+      const mobileDialog = container.querySelector(
+        '[role="dialog"][aria-label="Release & Deploy"]',
+      );
+      expect(mobileDialog).toBeTruthy();
+      await act(async () => mobileDialog?.querySelector("button")?.click());
+
+      expect(container.querySelector("#vibe-board-model-settings")).toBeNull();
+      const modelsToggle = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-models-toggle"]',
+      )!;
+      await act(async () => modelsToggle.click());
+      expect(container.textContent).toContain("Runs workspace and release deployments");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("names the recovery blocker and disables manual starts for held queue items", async () => {
+    const blocker: VibeItem = {
+      ...makeItem("recovery", "queued"),
+      mergePriority: true,
+      deployRecovery: {
+        releaseId: "release-fixture" as VibeReleaseHistoryEntry["releaseId"],
+        targetBranch: "release/stable",
+        deployThreadId: "deploy-fixture" as ThreadId,
+        failedAt: "2026-12-10T11:00:00.000Z",
+        manual: false,
+      },
+    };
+    const held = makeItem("held", "queued");
+    const snapshot = makeSnapshot({ items: [blocker, held], autoDequeue: false });
+    fixture.boardResult = AsyncResult.success(snapshot);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const board = renderBoard(container);
+    const startButton = (item: VibeItem) =>
+      container.querySelector<HTMLButtonElement>(`button[aria-label="Start ${item.title}"]`);
+    try {
+      await board.render();
+      expect(container.querySelector('[aria-label="Queue hold"]')?.textContent).toContain(
+        "Queue held for Item recovery",
+      );
+      expect(container.textContent).toContain("Start the blocker manually to continue.");
+      expect(startButton(held)?.disabled).toBe(true);
+      expect(startButton(blocker)?.disabled).toBe(false);
+
+      fixture.boardResult = AsyncResult.success({ ...snapshot, pendingInterrupts: true });
+      await board.render();
+      expect(container.textContent).toContain("Waiting for the interrupted chats to stop.");
+      expect(startButton(blocker)?.disabled).toBe(true);
+    } finally {
+      await board.unmount();
+      container.remove();
+    }
+  });
+
+  it("refreshes the board subscription after a failed load and shows balanced update guidance", async () => {
+    fixture.boardResult = AsyncResult.fail(new Error("Connection lost"));
+    const container = document.createElement("div");
+    const board = renderBoard(container);
+    try {
+      await board.render();
+      expect(container.textContent).toContain("Could not load Vibe board");
+      expect(container.textContent).toContain(
+        "Connection lost. Either this app or the host running this project may need an update. Make sure both are updated and connected.",
+      );
+      expect(container.textContent).not.toContain(
+        "make sure Solla Code on that machine is updated",
+      );
+      const retry = [...container.querySelectorAll("button")].find(
+        (button) => button.textContent === "Retry",
+      );
+      expect(retry).toBeDefined();
+      await act(async () => retry?.click());
+      expect(fixture.refreshBoard).toHaveBeenCalledOnce();
+    } finally {
+      await board.unmount();
+    }
+  });
+
+  describe("connection to the board's environment", () => {
+    const unreachableCard = (container: HTMLElement) =>
+      container.querySelector('[data-testid="vibe-board-connection-state"]');
+    const liveDataChip = (container: HTMLElement) =>
+      container.querySelector<HTMLElement>('[data-testid="vibe-live-data-chip"]');
+
+    beforeEach(() => {
+      // A faked Date moves with the faked timers, starting at the file's fixed clock.
+      vi.useFakeTimers({ now: fixture.nowMs, toFake: ["setTimeout", "clearTimeout", "Date"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function connectionScript(board: ReturnType<typeof renderBoard>) {
+      const advance = async (ms: number) => {
+        fixture.nowMs += ms;
+        await act(async () => {
+          vi.advanceTimersByTime(ms);
+        });
+        expect(Date.now()).toBe(fixture.nowMs);
+      };
+      const setConnection = async (connection: typeof fixture.connection) => {
+        fixture.connection = connection;
+        await board.render();
+      };
+      return {
+        advance,
+        setConnection,
+        drop: () => setConnection({ phase: "reconnecting", lostConnectionAt: fixture.nowMs }),
+        restore: () => setConnection({ phase: "connected" }),
+      };
+    }
+
+    it("shows a link that keeps dropping before the first snapshot within 10 s instead of loading forever", async () => {
+      // The subscription restarts on every reconnect and never settles or fails.
+      fixture.boardResult = AsyncResult.initial(true);
+      const container = document.createElement("div");
+      const board = renderBoard(container);
+      const link = connectionScript(board);
+      try {
+        await board.render();
+        expect(container.textContent).toContain("Loading Vibe board…");
+
+        // Every drop is shorter than the 3 s connection-loss delay, so no
+        // single drop is enough to show; the pattern is.
+        for (let flap = 0; flap < 2; flap += 1) {
+          await link.drop();
+          await link.advance(2_000);
+          await link.restore();
+          await link.advance(2_000);
+        }
+        expect(fixture.nowMs - Date.parse("2026-12-10T12:00:00.000Z")).toBe(8_000);
+        expect(unreachableCard(container)).toBeNull();
+        expect(container.textContent).toContain("Loading Vibe board…");
+
+        await link.drop();
+        await link.advance(1_000);
+        await link.restore();
+        await link.advance(1_000);
+        // 10 s after the first drop, while the link happens to be up.
+        expect(unreachableCard(container)).not.toBeNull();
+        expect(container.textContent).not.toContain("Loading Vibe board…");
+        expect(container.textContent).toContain("Reconnecting to Studio Mac…");
+        expect(container.textContent).toContain("The connection to Studio Mac keeps dropping.");
+
+        // Held while the link keeps flapping: no flashing back to "Loading".
+        await link.drop();
+        await link.advance(500);
+        await link.restore();
+        await link.advance(5_000);
+        expect(unreachableCard(container)).not.toBeNull();
+
+        const clickRetry = async () => {
+          const retry = [...container.querySelectorAll("button")].find(
+            (button) => button.textContent === "Retry",
+          );
+          await act(async () => retry?.click());
+        };
+        // While the link is up, Retry only asks for the board again:
+        // reconnecting would drop the live session.
+        await clickRetry();
+        expect(fixture.refreshBoard).toHaveBeenCalledOnce();
+        expect(fixture.retryNow).not.toHaveBeenCalled();
+        await link.drop();
+        await clickRetry();
+        expect(fixture.refreshBoard).toHaveBeenCalledTimes(2);
+        expect(fixture.retryNow).toHaveBeenCalledWith(ENV_ID);
+        await link.restore();
+
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({ items: [makeItem("arrived", "queued")] }),
+        );
+        await board.render();
+        expect(unreachableCard(container)).toBeNull();
+        expect(container.textContent).toContain("Item arrived");
+        expect(liveDataChip(container)).toBeNull();
+      } finally {
+        await board.unmount();
+      }
+    });
+
+    it("says it is still waiting, without blaming the link, when a connected computer is slow", async () => {
+      fixture.boardResult = AsyncResult.initial(true);
+      fixture.connection = { phase: "connecting" };
+      const container = document.createElement("div");
+      const board = renderBoard(container);
+      const link = connectionScript(board);
+      try {
+        await board.render();
+        await link.advance(1_000);
+        await link.restore();
+        await link.advance(8_900);
+        expect(unreachableCard(container)).toBeNull();
+        await link.advance(100);
+        expect(unreachableCard(container)?.getAttribute("data-status")).toBe("waiting");
+        expect(container.textContent).toContain("Still waiting for Studio Mac");
+        expect(container.textContent).toContain("Studio Mac hasn't sent the board yet.");
+        expect(container.textContent).not.toContain("Reconnecting");
+      } finally {
+        await board.unmount();
+      }
+    });
+
+    it("shows an environment that stays down after the shared 3 s delay, and a failed one at once", async () => {
+      fixture.boardResult = AsyncResult.initial(true);
+      const container = document.createElement("div");
+      const board = renderBoard(container);
+      const link = connectionScript(board);
+      try {
+        await board.render();
+        await link.drop();
+        await link.advance(2_900);
+        expect(unreachableCard(container)).toBeNull();
+        await link.advance(100);
+        expect(unreachableCard(container)).not.toBeNull();
+        expect(container.textContent).toContain(
+          "The board loads as soon as Studio Mac is reachable again.",
+        );
+
+        await board.unmount();
+        fixture.connection = { phase: "error" };
+        const failed = renderBoard(container);
+        await failed.render();
+        expect(container.textContent).toContain("Couldn't connect to Studio Mac");
+        await failed.unmount();
+      } finally {
+        await board.unmount();
+      }
+    });
+
+    it("keeps a received board through a reconnect, marked out of date until the next snapshot", async () => {
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ items: [makeItem("first", "queued")] }),
+      );
+      const container = document.createElement("div");
+      const board = renderBoard(container);
+      const link = connectionScript(board);
+      try {
+        await board.render();
+        expect(liveDataChip(container)).toBeNull();
+
+        await link.drop();
+        await link.advance(2_900);
+        expect(liveDataChip(container)).toBeNull();
+        await link.advance(100);
+        expect(liveDataChip(container)?.dataset.status).toBe("stale");
+        expect(liveDataChip(container)?.getAttribute("aria-label")).toBe(
+          "Out of date. Reconnecting to Studio Mac… Show connection details.",
+        );
+        expect(container.textContent).toContain("Item first");
+        expect(unreachableCard(container)).toBeNull();
+
+        // Reconnected, but nothing newer has arrived yet: still out of date.
+        await link.restore();
+        await link.advance(1_000);
+        expect(liveDataChip(container)?.dataset.status).toBe("stale");
+
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({ items: [makeItem("first", "queued"), makeItem("second", "queued")] }),
+        );
+        await board.render();
+        expect(container.textContent).toContain("Item second");
+        expect(liveDataChip(container)?.dataset.status).toBe("updated");
+        expect(liveDataChip(container)?.textContent).toContain("Up to date");
+
+        await link.advance(3_900);
+        expect(liveDataChip(container)?.dataset.status).toBe("updated");
+        await link.advance(100);
+        expect(liveDataChip(container)).toBeNull();
+      } finally {
+        await board.unmount();
+      }
+    });
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps the unreachable card and the out-of-date chip compact in light and dark at phone and desktop widths",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const hadDark = document.documentElement.classList.contains("dark");
+      const board = renderBoard(container);
+      const expectNoHorizontalOverflow = () =>
+        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+      try {
+        for (const dark of [false, true]) {
+          document.documentElement.classList.toggle("dark", dark);
+          for (const [width, height] of [
+            [375, 760],
+            [1280, 800],
+          ] as const) {
+            await page.viewport(width, height);
+
+            // No snapshot, and the computer stopped retrying: shown at once.
+            fixture.boardResult = AsyncResult.initial(true);
+            fixture.connection = { phase: "error" };
+            await board.render();
+            const card = container.querySelector<HTMLElement>(
+              '[data-testid="vibe-board-connection-state"]',
+            );
+            if (!card) throw new Error("Missing unreachable card");
+            expect(card.textContent).toContain("Couldn't connect to Studio Mac");
+            const retry = [...card.querySelectorAll("button")].find(
+              (button) => button.textContent === "Retry",
+            );
+            if (!retry) throw new Error("Missing Retry");
+            const retryRect = retry.getBoundingClientRect();
+            expect(retryRect.height).toBeLessThanOrEqual(36);
+            expect(retryRect.left).toBeGreaterThanOrEqual(0);
+            expect(retryRect.right).toBeLessThanOrEqual(width);
+            expect(getComputedStyle(card.querySelector("svg")!).animationName).toBe("none");
+            expectNoHorizontalOverflow();
+
+            // A snapshot on screen while the link has been down for 5 s.
+            fixture.boardResult = AsyncResult.success(
+              makeSnapshot({ items: [makeItem("kept", "queued")] }),
+            );
+            fixture.connection = { phase: "reconnecting", lostConnectionAt: fixture.nowMs - 5_000 };
+            await board.render();
+            await board.render();
+            const chip = [
+              ...container.querySelectorAll<HTMLElement>('[data-testid="vibe-live-data-chip"]'),
+            ].find((element) => element.getBoundingClientRect().width > 0);
+            if (!chip) throw new Error("Missing visible out-of-date chip");
+            expect(chip.dataset.status).toBe("stale");
+            const chipRect = chip.getBoundingClientRect();
+            const header = container.querySelector<HTMLElement>(
+              '[data-slot="vibe-project-header"]',
+            )!;
+            const headerRect = header.getBoundingClientRect();
+            if (width < 768) {
+              // Phone header controls share one 28px outlined size (index.css).
+              const neighbor = chip.parentElement!.querySelector<HTMLElement>(
+                'button:not([data-testid="vibe-live-data-chip"])',
+              )!;
+              expect(chipRect.height).toBe(neighbor.getBoundingClientRect().height);
+              expect(Math.abs(chipRect.top - neighbor.getBoundingClientRect().top)).toBeLessThan(1);
+            } else {
+              expect(chipRect.height).toBeLessThanOrEqual(24);
+            }
+            expect(chipRect.top).toBeGreaterThanOrEqual(headerRect.top);
+            expect(chipRect.bottom).toBeLessThanOrEqual(headerRect.bottom);
+            expect(chipRect.right).toBeLessThanOrEqual(width);
+            expect(container.textContent).toContain("Item kept");
+            expectNoHorizontalOverflow();
+
+            // The details popover fits the viewport and offers Retry.
+            await act(async () => chip.click());
+            await vi.waitFor(() => {
+              if (!document.querySelector('[data-slot="popover-popup"]')) throw new Error("closed");
+            });
+            const popup = document.querySelector<HTMLElement>('[data-slot="popover-popup"]')!;
+            const popupRect = popup.getBoundingClientRect();
+            expect(popupRect.left).toBeGreaterThanOrEqual(0);
+            expect(popupRect.right).toBeLessThanOrEqual(width);
+            expect(popup.textContent).toContain("Reconnecting to Studio Mac…");
+            expect(
+              [...popup.querySelectorAll("button")].map((button) => button.textContent),
+            ).toEqual(["Retry", "Connections"]);
+            await act(async () => chip.click());
+
+            // Fresh data: "Up to date" keeps the chip's size, then leaves.
+            fixture.connection = { phase: "connected" };
+            fixture.boardResult = AsyncResult.success(
+              makeSnapshot({ items: [makeItem("kept", "queued"), makeItem("fresh", "queued")] }),
+            );
+            await board.render();
+            const updated = [
+              ...container.querySelectorAll<HTMLElement>('[data-testid="vibe-live-data-chip"]'),
+            ].find((element) => element.getBoundingClientRect().width > 0);
+            if (!updated) throw new Error("Missing visible up-to-date chip");
+            expect(updated.dataset.status).toBe("updated");
+            expect(updated.getBoundingClientRect().height).toBe(chipRect.height);
+            expectNoHorizontalOverflow();
+
+            // A connected computer that has not sent the board: neutral, no blame.
+            await board.unmount();
+            Object.assign(board, renderBoard(container));
+            fixture.boardResult = AsyncResult.initial(true);
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            try {
+              await board.render();
+              fixture.nowMs += 10_000;
+              await act(async () => {
+                vi.advanceTimersByTime(10_000);
+              });
+            } finally {
+              vi.useRealTimers();
+            }
+            const waiting = container.querySelector<HTMLElement>(
+              '[data-testid="vibe-board-connection-state"]',
+            );
+            expect(waiting?.dataset.status).toBe("waiting");
+            expectNoHorizontalOverflow();
+            fixture.nowMs -= 10_000;
+            await board.unmount();
+            Object.assign(board, renderBoard(container));
+          }
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDark);
+        await board.unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("keeps the board identity separate from a populated mobile action strip", async () => {
+    const snapshot = makeSnapshot({
+      items: [
+        { ...makeItem("tagged", "needs-you"), tags: ["responsive" as VibeTag] },
+        makeItem("untagged", "queued"),
+      ],
+    });
+    const failedSnapshot = {
+      ...snapshot,
+      usesWorktrees: true,
+      board: {
+        ...snapshot.board,
+        modelSelection: { instanceId: "codex" as ProviderInstanceId, model: "fixture-model" },
+      },
+      recentReleases: [
+        {
+          releaseId: "release-1" as VibeReleaseHistoryEntry["releaseId"],
+          projectId: PROJECT_ID,
+          releaseVersion: "v1.0.0",
+          baseBranch: "main",
+          status: "shipped",
+          autoApproved: false,
+          itemIds: [],
+          itemTitles: [],
+          landedCommits: [],
+          createdAt: snapshot.board.createdAt,
+          shippedAt: snapshot.board.updatedAt,
+          deployStatus: "failed",
+          deployThreadId: null,
+          deploySummary: null,
+          deployError: "Fixture deploy failed",
+          deployStartedAt: null,
+          deployCompletedAt: null,
+          deployFailureAcknowledgedAt: null,
+        } satisfies VibeReleaseHistoryEntry,
+      ],
+    } satisfies VibeBoardSnapshot;
+    const firstFailure = failedSnapshot.recentReleases[0]!;
+    const secondFailure = {
+      ...firstFailure,
+      releaseId: "release-2" as VibeReleaseHistoryEntry["releaseId"],
+    };
+    failedSnapshot.recentReleases.push(secondFailure);
+    fixture.boardResult = AsyncResult.success(failedSnapshot);
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const header = container.querySelector("header")!;
+      const heading = header.querySelector("h1")!;
+      const status = header.querySelector('[data-testid="vibe-board-status-badge"]')!;
+      const statusLight = header.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-status-light"]',
+      )!;
+      expect(heading.textContent).toBe("Acme App");
+      expect(heading.parentElement?.contains(status)).toBe(false);
+      expect(header.querySelectorAll("h1")).toHaveLength(1);
+      expect(header.querySelectorAll('[data-testid="vibe-board-status-badge"]')).toHaveLength(1);
+      expect(statusLight).not.toBeNull();
+
+      // Tapping the mobile status light opens a status details popover with telemetry and contextual deploy alert.
+      await act(async () => statusLight.click());
+      const statusPopover = document.querySelector<HTMLElement>(
+        '[data-testid="vibe-board-status-popover"]',
+      )!;
+      expect(statusPopover).not.toBeNull();
+      expect(statusPopover.textContent).toContain("Running");
+      expect(statusPopover.textContent).toContain("Deploy failed");
+      expect(statusPopover.textContent).toContain("View deploy failure");
+      // Status light popover does not duplicate Pause/Resume controls from the three-dots menu.
+      expect(statusPopover.querySelector('button[aria-label="Pause Vibe board"]')).toBeNull();
+      await act(async () => statusLight.click());
+
+      const findButton = (label: string, root: ParentNode = header) =>
+        Array.from(root.querySelectorAll("button")).find(
+          (button) => button.textContent?.trim() === label,
+        )!;
+      const mobileMenuToggle = header.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-mobile-menu-toggle"]',
+      )!;
+      expect(mobileMenuToggle.getAttribute("aria-expanded")).toBe("false");
+      expect(document.querySelector("#vibe-board-mobile-menu")).toBeNull();
+
+      // Consolidated mobile three-dots menu exposes primary actions, Filter, Settings, and Host status without duplicates or retired Auto-tag controls.
+      await act(async () => mobileMenuToggle.click());
+      expect(mobileMenuToggle.getAttribute("aria-expanded")).toBe("true");
+      const mobileMenu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+      expect(mobileMenu).not.toBeNull();
+      expect(mobileMenu.querySelector('button[aria-label="Auto-tag untagged items"]')).toBeNull();
+      expect(
+        mobileMenu.querySelectorAll('button[role="switch"][aria-label="Toggle automatic dequeue"]'),
+      ).toHaveLength(1);
+
+      await act(async () =>
+        mobileMenu
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-filter-button"]')!
+          .click(),
+      );
+      const sheet = document.querySelector('[data-slot="dialog-popup"]')!;
+      const tag = Array.from(sheet.querySelectorAll("button")).find(
+        (button) => button.textContent?.trim() === "responsive1",
+      )!;
+      await act(async () => tag.click());
+      expect(tag.getAttribute("aria-pressed")).toBe("true");
+      await act(async () =>
+        Array.from(sheet.querySelectorAll("button"))
+          .find((button) => button.textContent?.trim() === "Done")!
+          .click(),
+      );
+
+      await act(async () => mobileMenuToggle.click());
+      const openMobileMenu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+      expect(
+        openMobileMenu.querySelector('[data-testid="vibe-board-mobile-filter-button"]')
+          ?.textContent,
+      ).toMatch(/Filter\s*1/);
+      const models = openMobileMenu.querySelector<HTMLButtonElement>(
+        '[aria-label="Models and board settings"]',
+      )!;
+      expect(models.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => models.click());
+      expect(container.querySelector("#vibe-board-model-settings")).not.toBeNull();
+      // Auto-dequeue, agents, and target grade are not duplicated inside the models drawer.
+      expect(
+        container.querySelector('#vibe-board-model-settings button[role="switch"]'),
+      ).toBeNull();
+      const reset = container.querySelector<HTMLButtonElement>(
+        '[aria-label="Reset Builder to project default model"]',
+      )!;
+      await act(async () => reset.click());
+      await act(async () => mobileMenuToggle.click());
+      const menuWithDirty = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+      expect(
+        menuWithDirty.querySelector('[aria-label="Models and board settings"]')?.textContent,
+      ).toMatch(/Models & settings\s*1/);
+      expect(
+        header.querySelector('[data-testid="vibe-board-mobile-menu-indicator"]'),
+      ).not.toBeNull();
+      const columns = container.querySelector('[aria-label="Board columns"]')!;
+      expect(columns.textContent).toContain("Needs you");
+      expect(columns.classList.contains("flex-nowrap")).toBe(true);
+      expect(columns.classList.contains("overflow-x-auto")).toBe(true);
+
+      await act(async () => findButton("ReleaseDeploy failed").click());
+      expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("deploy");
+      const releaseAlertButtons = () =>
+        [...document.querySelectorAll("button")].filter(
+          (button) =>
+            button.textContent?.includes("Deploy failed") &&
+            button.textContent?.includes("Release"),
+        );
+      // Desktop header Release button shows Deploy failed (and mobile menu when open).
+      expect(releaseAlertButtons().length).toBeGreaterThanOrEqual(1);
+
+      const acknowledge = (entry: VibeReleaseHistoryEntry) => ({
+        ...entry,
+        deployFailureAcknowledgedAt: "2026-12-10T10:08:00.000Z",
+      });
+      fixture.boardResult = AsyncResult.success({
+        ...failedSnapshot,
+        recentReleases: [acknowledge(firstFailure), secondFailure],
+      });
+      await render();
+      expect(releaseAlertButtons().length).toBeGreaterThanOrEqual(1);
+
+      fixture.boardResult = AsyncResult.success({
+        ...failedSnapshot,
+        recentReleases: [acknowledge(firstFailure), acknowledge(secondFailure)],
+      });
+      await render();
+      expect(releaseAlertButtons()).toHaveLength(0);
+
+      const active = { ...firstFailure, deployStatus: "running" as const };
+      for (const deployStatus of ["failed", "succeeded", null] as const) {
+        fixture.boardResult = AsyncResult.success({ ...failedSnapshot, recentReleases: [active] });
+        await render();
+        expect(container.textContent).toContain("Open deployments");
+        fixture.boardResult = AsyncResult.success({
+          ...failedSnapshot,
+          recentReleases: [{ ...active, deployStatus }],
+        });
+        await render();
+        expect(container.textContent).not.toContain("Open deployments");
+      }
+      fixture.boardResult = AsyncResult.success({
+        ...failedSnapshot,
+        activeDeployCount: 0,
+        recentReleases: [active],
+      });
+      await render();
+      expect(container.textContent).not.toContain("Open deployments");
+
+      fixture.boardResult = AsyncResult.success({
+        ...failedSnapshot,
+        failedDeployCount: 0,
+        activeDeployCount: 1,
+        recentReleases: [],
+      });
+      await render();
+      expect(header.textContent?.match(/Deploying/g)).toHaveLength(1);
+      const deployingBadge = header.querySelector<HTMLButtonElement>(
+        'button[data-testid="vibe-board-status-badge"]',
+      );
+      expect(deployingBadge).not.toBeNull();
+      expect(deployingBadge?.textContent?.trim()).toBe("Deploying");
+      const releaseButtonsDuringDeploy = [...header.querySelectorAll("button")].filter((button) =>
+        button.textContent?.includes("Release"),
+      );
+      expect(releaseButtonsDuringDeploy).toHaveLength(1);
+      for (const button of releaseButtonsDuringDeploy) {
+        expect(button.textContent).not.toContain("Deploying");
+      }
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[role="dialog"][aria-label="Release & Deploy"] button')
+          ?.click();
+      });
+      expect(container.querySelector('[role="dialog"][aria-label="Release & Deploy"]')).toBeNull();
+      await act(async () => deployingBadge!.click());
+      expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("deploy");
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[role="dialog"][aria-label="Release & Deploy"] button')
+          ?.click();
+      });
+      // Mobile status light also opens Release & Deploy on the Deploy tab via its contextual popover action.
+      await act(async () => statusLight.click());
+      const deployPopover = document.querySelector<HTMLElement>(
+        '[data-testid="vibe-board-status-popover"]',
+      )!;
+      expect(deployPopover.textContent).toContain("Deploying");
+      const openDeploymentsBtn = findButton("Open deployments", deployPopover);
+      await act(async () => openDeploymentsBtn.click());
+      expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("deploy");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest("stages, reverts, applies and reopens the five Codex roles", async () => {
+    const instanceId = ProviderInstanceId.make("codex");
+    const previous = ["old-builder", "old-advisor", "old-reviewer", "old-release", "old-deploy"];
+    const provider: ServerProvider = {
+      instanceId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-10T12:00:00.000Z",
+      models: [
+        astraModel,
+        ...previous.map((slug) => ({ slug, name: slug, isCustom: false, capabilities: null })),
+      ],
+      slashCommands: [],
+      skills: [],
+    };
+    fixture.configs.set(ENV_ID, { providers: [provider], environment: { label: "Studio Mac" } });
+    const snapshot = makeSnapshot({});
+    const deployWorkspaceRoot = "/workspace/first";
+    fixture.boardResult = AsyncResult.success({
+      ...snapshot,
+      deployWorkspaceRoot,
+      board: {
+        ...snapshot.board,
+        modelSelection: { instanceId, model: "old-builder" },
+        advisorModelSelection: { instanceId, model: "old-advisor" },
+        reviewerModelSelection: { instanceId, model: "old-reviewer" },
+        releaseModelSelection: { instanceId, model: "old-release" },
+        deployModelSelection: { instanceId, model: "old-deploy" },
+      },
+    });
+    const medium = expectedAstra("medium");
+    const roles = {
+      modelSelection: medium,
+      advisorModelSelection: expectedAstra("high"),
+      reviewerModelSelection: medium,
+      releaseModelSelection: medium,
+      deployModelSelection: medium,
+    };
+    const saved = { ...snapshot, deployWorkspaceRoot, board: { ...snapshot.board, ...roles } };
+    fixture.updateBoard.mockResolvedValueOnce({ _tag: "Success", value: saved });
+    const container = document.createElement("div");
+    container.style.height = "100dvh";
+    document.body.append(container);
+    let view = renderBoard(container);
+    const open = async () => {
+      await view.render();
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')!
+          .click(),
+      );
+    };
+    const button = (name: string) =>
+      [...container.querySelectorAll("button")].find((node) => node.textContent?.trim() === name);
+    const click = (name: string) => act(async () => button(name)!.click());
+    const expectPrevious = () => {
+      for (const model of previous) expect(container.textContent).toContain(model);
+    };
+    try {
+      await open();
+      expectPrevious();
+      if (inBrowser) {
+        const { userEvent } = await import("vite-plus/test/browser");
+        await act(async () => {
+          button("Codex")!.focus();
+          await userEvent.keyboard("{Enter}");
+        });
+      } else {
+        await click("Codex");
+      }
+      expect(container.textContent).toContain("5 roles modified");
+      expect(button("Codex")?.getAttribute("aria-pressed")).toBe("true");
+      await click("Revert");
+      expectPrevious();
+      expect(button("Codex")?.getAttribute("aria-pressed")).toBe("false");
+      await click("Codex");
+      expect(fixture.updateBoard).not.toHaveBeenCalled();
+      await click("Apply all");
+      expect(fixture.updateBoard).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, ...roles, expectedWorkspaceRoot: deployWorkspaceRoot },
+      });
+      await view.unmount();
+      fixture.boardResult = AsyncResult.success(saved);
+      view = renderBoard(container);
+      await open();
+      expect(button("Codex")?.getAttribute("aria-pressed")).toBe("true");
+      expect(button("Revert")).toBeUndefined();
+      for (const role of ["builder", "advisor", "reviewer", "release", "deploy"]) {
+        const card = container.querySelector(
+          `[data-slot="vibe-role-model-card"][data-role="${role}"]`,
+        );
+        expect(card?.textContent).toContain("GPT-6.3 Astra");
+        expect(card?.textContent).toContain(role === "advisor" ? "high" : "medium");
+        expect(card?.textContent).toContain("Standard");
+      }
+      const resetDeploy = container.querySelector<HTMLButtonElement>(
+        '[aria-label="Reset Deploy Agent to match Release model"]',
+      )!;
+      await act(async () => resetDeploy.click());
+      expect(button("Codex")?.getAttribute("aria-pressed")).toBe("false");
+      await click("Codex");
+      expect(button("Revert")).toBeUndefined();
+      expect(fixture.updateBoard).toHaveBeenCalledTimes(1);
+    } finally {
+      await view.unmount();
+      container.remove();
+    }
+  });
+
+  it("binds a pending Deploy model reset to the directory where the draft was made", async () => {
+    const snapshot = makeSnapshot({});
+    const selection = { instanceId: ProviderInstanceId.make("codex"), model: "test-model" };
+    const renderDirectory = (path: string) => {
+      fixture.boardResult = AsyncResult.success({
+        ...snapshot,
+        deployWorkspaceRoot: path,
+        board: { ...snapshot.board, deployModelSelection: selection },
+      });
+      return render();
+    };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    const apply = () =>
+      [...container.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Apply",
+      );
+    try {
+      await renderDirectory("/workspace/first");
+      const modelsToggle = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-models-toggle"]',
+      )!;
+      await act(async () => modelsToggle.click());
+      const reset = container.querySelector<HTMLButtonElement>(
+        '[aria-label="Reset Deploy Agent to match Release model"]',
+      );
+      expect(reset).not.toBeNull();
+      await act(async () => reset?.click());
+      expect(apply()).toBeDefined();
+      await renderDirectory("/workspace/second");
+      expect(apply()).toBeUndefined();
+      expect(fixture.updateBoard).not.toHaveBeenCalled();
+      await renderDirectory("/workspace/first");
+      await act(async () => apply()?.click());
+      expect(fixture.updateBoard).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          deployModelSelection: null,
+          expectedWorkspaceRoot: "/workspace/first",
+        },
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("moves focus and selection between linked mobile column panels", async () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+      query === "(max-width: 767px)"
+        ? {
+            ...matchMedia(query),
+            matches: true,
+            addEventListener: () => {},
+            removeEventListener: () => {},
+          }
+        : matchMedia(query),
+    );
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [makeItem("attention", "needs-you")] }),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const tabs = [
+        ...container.querySelectorAll<HTMLButtonElement>(
+          '[aria-label="Board columns"] [role="tab"]',
+        ),
+      ];
+      const queue = tabs[0]!;
+      const needsYou = tabs[1]!;
+      expect(tabs.filter((tab) => tab.tabIndex === 0)).toEqual([queue]);
+      queue.focus();
+      await act(async () =>
+        queue.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })),
+      );
+      expect(document.activeElement).toBe(needsYou);
+      expect(tabs.filter((tab) => tab.tabIndex === 0)).toEqual([needsYou]);
+      expect(needsYou.getAttribute("aria-selected")).toBe("true");
+      const panel = document.getElementById(needsYou.getAttribute("aria-controls")!)!;
+      expect(panel.getAttribute("role")).toBe("tabpanel");
+      expect(panel.getAttribute("aria-labelledby")).toBe(needsYou.id);
+      await act(async () =>
+        needsYou.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })),
+      );
+      expect(document.activeElement).toBe(tabs.at(-1));
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("returns focus to the filter sheet and keeps a renamed custom tag selected", async () => {
+    const tag = "LongCustomTagForNarrowViewports" as VibeTag;
+    const renamed = "Client layouts" as VibeTag;
+    const item = makeItem("tagged", "queued");
+    const initial = makeSnapshot({ items: [{ ...item, tags: [tag] }] });
+    const snapshot: VibeBoardSnapshot = {
+      ...initial,
+      board: { ...initial.board, tagStyles: { [`tag:${tag.toLowerCase()}`]: { color: "sky" } } },
+    };
+    fixture.boardResult = AsyncResult.success(snapshot);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    const buttonWithText = (root: ParentNode, text: string) =>
+      Array.from(root.querySelectorAll("button")).find(
+        (button) => button.textContent?.trim() === text,
+      )!;
+
+    try {
+      await render();
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-menu-toggle"]')!
+          .click(),
+      );
+      const mobileMenu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+      await act(async () =>
+        mobileMenu
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-filter-button"]')!
+          .click(),
+      );
+      const sheet = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]')!;
+      const toggle = buttonWithText(sheet, `${tag}1`);
+      // Inline tag edit buttons are hidden on touch filter pills until Edit styles is toggled.
+      expect(sheet.querySelector(`[aria-label="Edit ${tag} tag"]`)).toBeNull();
+      await act(async () => buttonWithText(sheet, "Edit styles").click());
+      const pencil = sheet.querySelector<HTMLButtonElement>(`[aria-label="Edit ${tag} tag"]`)!;
+      await act(async () => toggle.click());
+      await act(async () => {
+        pencil.focus();
+        pencil.click();
+      });
+      const editor = () =>
+        Array.from(document.querySelectorAll('[data-slot="dialog-popup"]')).find((dialog) =>
+          dialog.querySelector("#vibe-edit-tag-name"),
+        )!;
+      await act(async () => buttonWithText(editor(), "Cancel").click());
+      expect(document.activeElement).toBe(pencil);
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+
+      await act(async () => pencil.click());
+      const input = editor().querySelector<HTMLInputElement>("#vibe-edit-tag-name")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          input,
+          renamed,
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      let completeRename!: () => void;
+      fixture.renameTag.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            completeRename = () => resolve({ _tag: "Success" });
+          }),
+      );
+      await act(async () => buttonWithText(editor(), "Save").click());
+      expect(fixture.renameTag).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, fromTag: tag, toTag: renamed, color: "sky" },
+      });
+
+      fixture.boardResult = AsyncResult.success({
+        ...snapshot,
+        items: [{ ...item, tags: [renamed] }],
+      });
+      await render();
+      expect(pencil.isConnected).toBe(false);
+      const replacement = sheet.querySelector(`[aria-label="Edit ${renamed} tag"]`);
+      expect(replacement).not.toBeNull();
+      await act(async () => completeRename());
+      expect(document.activeElement).toBe(buttonWithText(sheet, "Done"));
+      expect(buttonWithText(sheet, `${renamed}1`).getAttribute("aria-pressed")).toBe("true");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("reserves the bottom safe area outside the scrollport shared by all five mobile columns", async () => {
+    const items = [
+      makeItem("queued", "queued"),
+      makeItem("needs-you", "needs-you"),
+      makeItem("working", "working"),
+      makeItem("reviewing", "reviewing"),
+      { ...makeItem("shipped", "done"), workspaceKind: "worktree" as const },
+    ];
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ items }),
+      usesWorktrees: true,
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const buttons = Array.from(container.querySelectorAll("button"));
+      const columnContent = [
+        "Item queued",
+        "Item needs-you",
+        "Item working",
+        "Item reviewing",
+        "Shipped archive (1)",
+      ];
+      const scrollport = container.querySelector(boardScrollportSelector);
+      expect(scrollport).not.toBeNull();
+      expect(scrollport?.parentElement?.classList.contains("max-md:pb-safe")).toBe(true);
+      for (const label of columnContent) {
+        const button = buttons.find((button) => button.textContent?.startsWith(label));
+        expect(button?.closest(".overflow-y-auto"), label).toBe(scrollport);
+        expect(button?.closest('[class~="md:overflow-y-auto"]'), label).toBeTruthy();
+      }
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser).each([767, 768, 769, 840, 1280])(
+    "keeps board scrolling below the collapsed sidebar controls at %i px",
+    async (width) => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      await page.viewport(width, 720);
+      fixture.boardResult = AsyncResult.success(makeSnapshot({}));
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const root = createRoot(container);
+      try {
+        for (const open of [false, true, false]) {
+          await act(async () =>
+            root.render(
+              <TooltipProvider>
+                <SidebarProvider open={open} className="h-full">
+                  <VibeBoardPage environmentId={ENV_ID} projectId={PROJECT_ID} />
+                </SidebarProvider>
+              </TooltipProvider>,
+            ),
+          );
+          const scrollport = container.querySelector('[data-slot="vibe-board-scrollport"]')!;
+          const top = scrollport.getBoundingClientRect().top;
+          expect(top).toBeCloseTo(width >= 768 && !open ? 52 : 0, 0);
+        }
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry clips cards in every column during scrolling",
+    async () => {
+      const tabs = [
+        ["Queue", "queued"],
+        ["Needs you", "needs-you"],
+        ["In progress", "working"],
+        ["In review", "reviewing"],
+        ["Staged", "done"],
+      ] as const;
+      const items = tabs.flatMap(([, status]) =>
+        Array.from({ length: 28 }, (_, index) => ({
+          ...makeItem(`${status}-${index}`, status),
+          description: "An example request with enough text to show where a card gets clipped.",
+          position: index,
+        })),
+      );
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items }));
+      const { page } = await import("vite-plus/test/browser");
+      await page.viewport(430, 932);
+      const restore = await simulateBottomSafeArea();
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        await render();
+        for (const [label, status] of tabs) {
+          const tab = Array.from(
+            container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+          ).find((button) => button.firstElementChild?.textContent === label);
+          if (!tab) throw new Error(`Missing ${label} tab`);
+          await act(async () => tab.click());
+          const target = Array.from(container.querySelectorAll("button")).find((button) =>
+            button.textContent.startsWith(`Item ${status}-15`),
+          );
+          const scrollport = target?.closest<HTMLElement>(boardScrollportSelector);
+          if (!target || !scrollport) throw new Error(`Missing ${label} scroll fixture`);
+          const panel = document.getElementById(tab.getAttribute("aria-controls") ?? "");
+          expect(panel?.contains(target)).toBe(true);
+          expect(target.closest(".overflow-y-auto")).toBe(scrollport);
+          expect(getComputedStyle(scrollport).overflowY).toBe("auto");
+          expect(getComputedStyle(scrollport.parentElement!).overflowY).toBe("hidden");
+          expectSafeScrollport(scrollport, target);
+        }
+      } finally {
+        await unmount();
+        container.remove();
+        restore();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps the Done archive control above the gesture area",
+    async () => {
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({ items: [{ ...makeItem("shipped", "done"), workspaceKind: "worktree" }] }),
+        usesWorktrees: true,
+      });
+      const { page } = await import("vite-plus/test/browser");
+      await page.viewport(430, 932);
+      const restore = await simulateBottomSafeArea();
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        await render();
+        await act(async () => page.getByRole("tab", { name: /^Staged/ }).click());
+        const view = page.getByRole("button", { name: /^Shipped archive \(1\) View$/ });
+        const archive = view.element();
+        const scrollport = archive.closest<HTMLElement>(boardScrollportSelector);
+        if (!scrollport) throw new Error("Missing Done scrollport");
+        const edge = innerHeight - phoneInset;
+        expect(scrollport.scrollTop).toBe(0);
+        expect(scrollport.scrollHeight).toBe(scrollport.clientHeight);
+        expect(scrollport.getBoundingClientRect().bottom).toBeCloseTo(edge, 0);
+        expect(archive.getBoundingClientRect().bottom).toBeCloseTo(edge - 10, 0);
+
+        await act(async () => view.click());
+        expect(page.getByRole("button", { name: /^Item shipped/ }).element().textContent).toContain(
+          "Item shipped",
+        );
+      } finally {
+        await unmount();
+        container.remove();
+        restore();
+      }
+    },
+  );
+
+  it("renders Idle badge (always visible, accessible, no native title) and enabled empty-state copy on an empty enabled board, and toggles Pause -> Resume", async () => {
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const badge = container.querySelector('[data-testid="vibe-board-status-badge"]');
+      expect(badge).not.toBeNull();
+      expect(badge?.textContent?.trim()).toBe("Idle");
+      expect(badge?.getAttribute("role")).toBe("status");
+      expect(badge?.getAttribute("aria-label")).toBe(
+        "Board is enabled and idle — no active agents",
+      );
+      expect(badge?.hasAttribute("title")).toBe(false);
+      // Must remain visible on mobile (<640px) — never CSS display:none.
+      expect(badge?.className).not.toContain("hidden");
+      expect(badge?.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+
+      expect(container.textContent).toContain(
+        "Queued items start automatically while the board is enabled.",
+      );
+      expect(container.textContent).not.toContain("when the board is running");
+
+      const pauseButtons = [
+        ...container.querySelectorAll<HTMLButtonElement>('button[aria-label="Pause Vibe board"]'),
+      ];
+      expect(pauseButtons.length).toBeGreaterThanOrEqual(1);
+      expect(pauseButtons[0]?.textContent?.trim()).toBe("Pause");
+
+      await act(async () => {
+        pauseButtons[0]?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, status: "paused" },
+      });
+
+      // Switch to paused state and verify Resume verb + paused empty-state copy.
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "paused", items: [] }));
+      await render();
+
+      const pausedBadge = container.querySelector('[data-testid="vibe-board-status-badge"]');
+      expect(pausedBadge?.textContent?.trim()).toBe("Paused");
+      expect(pausedBadge?.getAttribute("aria-label")).toBe(
+        "Board is paused — queued items will not start automatically",
+      );
+      expect(container.textContent).toContain(
+        "Board is paused. Resume the board to start queued items automatically.",
+      );
+
+      const resumeButtons = [
+        ...container.querySelectorAll<HTMLButtonElement>('button[aria-label="Resume Vibe board"]'),
+      ];
+      expect(resumeButtons.length).toBeGreaterThanOrEqual(1);
+      expect(resumeButtons[0]?.textContent?.trim()).toBe("Resume");
+
+      await act(async () => {
+        resumeButtons[0]?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, status: "running" },
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("saves the board's fast mode and badges the items that run fast", async () => {
+    const inherits = makeItem("inherits", "queued");
+    const explicit = { ...makeItem("explicit", "queued"), fastMode: true };
+    const standard = { ...makeItem("standard", "queued"), fastMode: false };
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [inherits, explicit, standard] }),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    const badgeLabels = () =>
+      Array.from(container.querySelectorAll('[data-slot="vibe-fast-mode-badge"]')).map(
+        (badge) => badge.querySelector(".sr-only")?.textContent,
+      );
+    try {
+      await render();
+      expect(badgeLabels()).toEqual(["Fast mode for this item"]);
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+          ?.click();
+      });
+      const setting = container.querySelector('[data-slot="vibe-board-fast-mode-setting"]');
+      const options = Array.from(setting?.querySelectorAll('[role="radio"]') ?? []);
+      expect(options.map((option) => option.textContent)).toEqual(["Standard", "Fast"]);
+      expect(options[0]?.getAttribute("aria-checked")).toBe("true");
+
+      await act(async () => {
+        (options[1] as HTMLButtonElement | undefined)?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, fastMode: true },
+      });
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          fastMode: true,
+          items: [inherits, explicit, standard],
+          updatedAt: "2026-12-10T10:05:00.000Z",
+        }),
+      );
+      await render();
+      expect(options[1]?.getAttribute("aria-checked")).toBe("true");
+      expect(badgeLabels().toSorted()).toEqual([
+        "Fast mode for this item",
+        "Fast mode, from the board default",
+      ]);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  const freshChatTradeoff =
+    "New threads may reduce mistakes and prompt bias carried over from earlier rounds. They get fewer prompt cache hits and use more tokens.";
+
+  function expectNoteInSettings(note: Element, settings: HTMLElement) {
+    const bounds = note.getBoundingClientRect();
+    const top = settings.getBoundingClientRect().top + settings.clientTop;
+    expect(bounds.top).toBeGreaterThanOrEqual(top - 1);
+    expect(bounds.bottom).toBeLessThanOrEqual(top + settings.clientHeight + 1);
+  }
+
+  function getSettingsScrollport() {
+    const panel = document.getElementById("vibe-board-model-settings");
+    if (!panel) throw new Error("Missing board settings scrollport");
+    return panel;
+  }
+
+  it("shows the inline tradeoff only when Fresh per round is selected", async () => {
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ reuseChats: true }));
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+          ?.click();
+      });
+
+      const chatMode = container.querySelector('[aria-label="Ticket chat reuse mode"]');
+      const freshOption = Array.from(chatMode?.querySelectorAll('[role="radio"]') ?? []).find(
+        (option) => option.textContent === "Fresh per round",
+      );
+      expect(freshOption?.getAttribute("aria-checked")).toBe("false");
+      expect(container.querySelector('[role="note"]')).toBeNull();
+
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ reuseChats: false }));
+      await render();
+
+      expect(freshOption?.getAttribute("aria-checked")).toBe("true");
+      expect(container.querySelector('[role="note"]')?.textContent).toBe(freshChatTradeoff);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "keeps each chat mode selected until the subscription catches up and supports keyboard tooltips",
+    async () => {
+      const original = makeSnapshot({ reuseChats: true });
+      const savedFresh = makeSnapshot({ reuseChats: false, updatedAt: "2026-12-10T10:01:00.000Z" });
+      const savedReuse = makeSnapshot({ reuseChats: true, updatedAt: "2026-12-10T10:02:00.000Z" });
+      fixture.boardResult = AsyncResult.success(original);
+      const { page, userEvent } = await import("vite-plus/test/browser");
+      let finishFirstUpdate!: () => void;
+      const firstUpdate = new Promise<{ _tag: "Success"; value: VibeBoardSnapshot }>((resolve) => {
+        finishFirstUpdate = () => resolve({ _tag: "Success", value: savedFresh });
+      });
+      fixture.updateBoard
+        .mockImplementationOnce(() => firstUpdate)
+        .mockResolvedValueOnce({ _tag: "Success", value: savedReuse })
+        .mockResolvedValueOnce({ _tag: "Failure" });
+      await page.viewport(1024, 640);
+      await import("../../index.css");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        await render();
+        await act(async () => page.getByTestId("vibe-board-models-toggle").click());
+
+        const group = page.getByRole("radiogroup", { name: "Ticket chat reuse mode" });
+        const reuse = group.getByRole("radio", { name: "Reuse chats" });
+        const fresh = group.getByRole("radio", { name: "Fresh per round" });
+        const tooltip = page.getByRole("tooltip", { name: freshChatTradeoff });
+        await expect.element(fresh).toHaveAccessibleDescription(freshChatTradeoff);
+        await expect.element(fresh).not.toBeChecked();
+        await expect.element(tooltip).not.toBeInTheDocument();
+
+        const panel = getSettingsScrollport();
+        expect(panel.scrollHeight).toBeGreaterThan(panel.clientHeight);
+        const panelBottom =
+          panel.getBoundingClientRect().top + panel.clientTop + panel.clientHeight;
+        panel.scrollTop += Math.ceil(reuse.element().getBoundingClientRect().bottom - panelBottom);
+        await act(async () => reuse.element().focus({ preventScroll: true }));
+        await act(async () => userEvent.keyboard("{ArrowRight}"));
+        await expect.element(fresh).toHaveFocus();
+        expect(fixture.updateBoard).toHaveBeenLastCalledWith({
+          environmentId: ENV_ID,
+          input: { projectId: PROJECT_ID, reuseChats: false },
+        });
+        await expect.element(fresh).toBeChecked();
+        await expect.element(tooltip).toBeVisible();
+        await expect.element(tooltip).toHaveTextContent(freshChatTradeoff);
+        await expect.element(fresh).toHaveAttribute("aria-describedby", tooltip.element().id);
+
+        const note = page.getByRole("note");
+        await expect.element(note).toHaveTextContent(freshChatTradeoff);
+        expectNoteInSettings(note.element(), panel);
+
+        await act(async () => finishFirstUpdate());
+        fixture.boardResult = AsyncResult.success({ ...original });
+        await render();
+        await expect.element(fresh).toBeChecked();
+        await expect.element(note).toBeVisible();
+
+        fixture.boardResult = AsyncResult.success(savedFresh);
+        await render();
+        await expect.element(fresh).toBeChecked();
+        await expect.element(note).toBeVisible();
+
+        await act(async () => userEvent.keyboard("{Escape}"));
+        await expect.element(tooltip).not.toBeInTheDocument();
+        await expect.element(fresh).toHaveFocus();
+        await expect.element(fresh).toHaveAccessibleDescription(freshChatTradeoff);
+
+        await act(async () => userEvent.keyboard("{ArrowLeft}"));
+        await expect.element(reuse).toHaveFocus();
+        await expect.element(reuse).toBeChecked();
+        expect(fixture.updateBoard).toHaveBeenLastCalledWith({
+          environmentId: ENV_ID,
+          input: { projectId: PROJECT_ID, reuseChats: true },
+        });
+        fixture.boardResult = AsyncResult.success({ ...savedFresh });
+        await render();
+        await expect.element(reuse).toBeChecked();
+        await expect.element(note).not.toBeInTheDocument();
+
+        fixture.boardResult = AsyncResult.success(savedReuse);
+        await render();
+        await expect.element(reuse).toBeChecked();
+        await expect.element(note).not.toBeInTheDocument();
+
+        await act(async () => userEvent.keyboard("{ArrowRight}"));
+        await expect.element(reuse).toBeChecked();
+        await expect.element(note).not.toBeInTheDocument();
+      } finally {
+        await act(async () => finishFirstUpdate());
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)("shows the tradeoff inline at 320px without an overlay", async () => {
+    const { page } = await import("vite-plus/test/browser");
+    const savedFresh = makeSnapshot({ reuseChats: false, updatedAt: "2026-12-10T10:01:00.000Z" });
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ reuseChats: true }));
+    fixture.updateBoard.mockResolvedValueOnce({ _tag: "Success", value: savedFresh });
+    await page.viewport(320, 568);
+    await import("../../index.css");
+    const container = document.createElement("div");
+    container.style.height = "100dvh";
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      await act(async () => page.getByTestId("vibe-board-mobile-menu-toggle").click());
+      await act(async () =>
+        page.getByRole("button", { name: "Models and board settings" }).click(),
+      );
+      const group = page.getByRole("radiogroup", { name: "Ticket chat reuse mode" });
+      const reuse = group.getByRole("radio", { name: "Reuse chats" });
+      const fresh = group.getByRole("radio", { name: "Fresh per round" });
+      const help = page.getByRole("paragraph").filter({ hasText: freshChatTradeoff });
+      const tooltip = page.getByRole("tooltip", { name: freshChatTradeoff });
+      await expect.element(help).toBeVisible();
+      for (const radio of [reuse, fresh]) {
+        const { height, width } = radio.element().getBoundingClientRect();
+        expect(height).toBeGreaterThanOrEqual(20);
+        expect(height).toBeLessThan(40);
+        expect(width).toBeGreaterThan(0);
+      }
+      await expect.element(fresh).toHaveAccessibleDescription(freshChatTradeoff);
+      const panel = getSettingsScrollport();
+      panel.scrollTop = panel.scrollHeight;
+      await act(async () => fresh.click());
+      await expect.element(fresh).toHaveFocus();
+      await expect.element(fresh).toBeChecked();
+      const note = page.getByRole("note");
+      await expect.element(note).toHaveTextContent(freshChatTradeoff);
+      expectNoteInSettings(note.element(), panel);
+      await expect.element(tooltip).not.toBeInTheDocument();
+      await expect.element(fresh).toHaveAccessibleDescription(freshChatTradeoff);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("renders Running when an item is working/merging and Pausing when paused while an agent is finishing", async () => {
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ status: "running", items: [makeItem("item-1", "merging")] }),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const runningBadge = container.querySelector('[data-testid="vibe-board-status-badge"]');
+      expect(runningBadge?.textContent?.trim()).toBe("Running");
+      expect(runningBadge?.getAttribute("aria-label")).toBe("1 active agent running");
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ status: "paused", items: [makeItem("item-1", "working")] }),
+      );
+      await render();
+
+      const drainingBadge = container.querySelector('[data-testid="vibe-board-status-badge"]');
+      expect(drainingBadge?.textContent?.trim()).toBe("Pausing");
+      expect(drainingBadge?.getAttribute("data-draining")).toBe("true");
+      expect(drainingBadge?.getAttribute("aria-label")).toBe(
+        "Board is paused — 1 active agent finishing",
+      );
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("omits retired Auto-tag migration controls across board, mobile drawer, and remount/refresh even when untagged and legacy items exist", async () => {
+    const legacyItem: VibeItem = {
+      ...makeItem("item-legacy", "queued"),
+      tags: ["collision"],
+    };
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        status: "running",
+        items: [makeItem("item-untagged", "queued"), legacyItem],
+      }),
+    );
+
+    const mountAndAssertNoAutoTag = async () => {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        await render();
+        expect(container.querySelector('button[aria-label="Auto-tag untagged items"]')).toBeNull();
+        expect(
+          container.querySelector('button[aria-label="Auto-tag is already running"]'),
+        ).toBeNull();
+        expect(container.textContent).not.toContain("Auto-tag");
+        // Both untagged and legacy-tagged items remain visible and selectable.
+        expect(container.textContent).toContain("item-untagged");
+        expect(container.textContent).toContain("item-legacy");
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    };
+
+    await mountAndAssertNoAutoTag();
+    // Simulate a page refresh/remount and confirm the migration control stays gone.
+    await mountAndAssertNoAutoTag();
+  });
+
+  it("attaches a pasted screenshot once in both Auto and Manual tabs when clipboardData exposes files and items", async () => {
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const openNewRequestDialog = async () => {
+        const addButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+          (button) => button.textContent?.includes("New item"),
+        );
+        expect(addButton).toBeDefined();
+        await act(async () => {
+          addButton?.click();
+        });
+      };
+
+      const dispatchClipboardPaste = (
+        target: Element,
+        clipboardData: {
+          readonly files: ReadonlyArray<File>;
+          readonly items: ReadonlyArray<{
+            readonly kind: string;
+            readonly type: string;
+            readonly getAsFile: () => File | null;
+          }>;
+        },
+        options?: { readonly defaultPrevented?: boolean },
+      ) => {
+        const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+        if (options?.defaultPrevented) {
+          pasteEvent.preventDefault();
+        }
+        Object.defineProperty(pasteEvent, "clipboardData", {
+          value: clipboardData,
+        });
+        target.dispatchEvent(pasteEvent);
+        return pasteEvent;
+      };
+
+      await openNewRequestDialog();
+
+      const autoTextarea = document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
+      expect(autoTextarea).not.toBeNull();
+
+      // Plain text paste does not preventDefault or attach anything.
+      let textPaste!: Event;
+      await act(async () => {
+        textPaste = dispatchClipboardPaste(autoTextarea!, {
+          files: [],
+          items: [{ kind: "string", type: "text/plain", getAsFile: () => null }],
+        });
+      });
+      expect(textPaste.defaultPrevented).toBe(false);
+      expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(0);
+
+      // Single screenshot exposed via both files and items with different lastModified attaches once
+      // and stops propagation so outer paste listeners do not also see it.
+      const outerPasteSpy = vi.fn();
+      document.body.addEventListener("paste", outerPasteSpy);
+      try {
+        const shotFromFiles = new File([new Uint8Array([1, 2, 3, 4])], "screenshot.png", {
+          type: "image/png",
+          lastModified: 1_700_000_000_000,
+        });
+        const shotFromItems = new File([new Uint8Array([1, 2, 3, 4])], "screenshot.png", {
+          type: "image/png",
+          lastModified: 1_700_000_000_015,
+        });
+        let singleImagePaste!: Event;
+        await act(async () => {
+          singleImagePaste = dispatchClipboardPaste(autoTextarea!, {
+            files: [shotFromFiles],
+            items: [{ kind: "file", type: "image/png", getAsFile: () => shotFromItems }],
+          });
+        });
+        expect(singleImagePaste.defaultPrevented).toBe(true);
+        expect(outerPasteSpy).not.toHaveBeenCalled();
+        await vi.waitFor(() => {
+          expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(1);
+        });
+      } finally {
+        document.body.removeEventListener("paste", outerPasteSpy);
+      }
+
+      // Already-defaultPrevented paste event is ignored.
+      const ignoredShot = new File([new Uint8Array([7, 7, 7])], "ignored.png", {
+        type: "image/png",
+      });
+      await act(async () => {
+        dispatchClipboardPaste(
+          autoTextarea!,
+          {
+            files: [ignoredShot],
+            items: [{ kind: "file", type: "image/png", getAsFile: () => ignoredShot }],
+          },
+          { defaultPrevented: true },
+        );
+      });
+      expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(1);
+
+      // Switch to Manual tab and paste two distinct images where items carry distinct lastModified timestamps.
+      const manualTab = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((tab) => tab.textContent?.trim() === "Manual");
+      expect(manualTab).toBeDefined();
+      await act(async () => {
+        manualTab?.click();
+      });
+
+      const manualTitleInput = document.querySelector<HTMLInputElement>("#vibe-new-title");
+      expect(manualTitleInput).not.toBeNull();
+
+      const secondShotFiles = new File([new Uint8Array([5, 6, 7])], "second.png", {
+        type: "image/png",
+        lastModified: 1_700_000_001_000,
+      });
+      const secondShotItems = new File([new Uint8Array([5, 6, 7])], "second.png", {
+        type: "image/png",
+        lastModified: 1_700_000_001_011,
+      });
+      const thirdShotFiles = new File([new Uint8Array([8, 9, 10])], "third.png", {
+        type: "image/png",
+        lastModified: 1_700_000_002_000,
+      });
+      const thirdShotItems = new File([new Uint8Array([8, 9, 10])], "third.png", {
+        type: "image/png",
+        lastModified: 1_700_000_002_019,
+      });
+      let multiPaste!: Event;
+      await act(async () => {
+        multiPaste = dispatchClipboardPaste(manualTitleInput!, {
+          files: [secondShotFiles, thirdShotFiles],
+          items: [
+            { kind: "file", type: "image/png", getAsFile: () => secondShotItems },
+            { kind: "file", type: "image/png", getAsFile: () => thirdShotItems },
+          ],
+        });
+      });
+      expect(multiPaste.defaultPrevented).toBe(true);
+      await vi.waitFor(() => {
+        expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(3);
+      });
+
+      // Pasting the same screenshot again in a separate Cmd+V and removing one removes only that copy.
+      const duplicateCopy = new File([new Uint8Array([1, 2, 3, 4])], "screenshot.png", {
+        type: "image/png",
+        lastModified: 1_700_000_003_000,
+      });
+      await act(async () => {
+        dispatchClipboardPaste(manualTitleInput!, {
+          files: [duplicateCopy],
+          items: [],
+        });
+      });
+      await vi.waitFor(() => {
+        expect(
+          document.querySelectorAll('button[aria-label="Remove screenshot.png"]'),
+        ).toHaveLength(2);
+      });
+      const removeScreenshotButtons = document.querySelectorAll<HTMLButtonElement>(
+        'button[aria-label="Remove screenshot.png"]',
+      );
+      await act(async () => {
+        removeScreenshotButtons[0]?.click();
+      });
+      await vi.waitFor(() => {
+        expect(
+          document.querySelectorAll('button[aria-label="Remove screenshot.png"]'),
+        ).toHaveLength(1);
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("handles non-image drops, concurrent cap overflow, FileReader errors, and creating/submit cancellation in the New Vibe dialog", async () => {
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const addButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.includes("New item"),
+      );
+      await act(async () => {
+        addButton?.click();
+      });
+
+      const autoTextarea = document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
+      expect(autoTextarea).not.toBeNull();
+
+      // Dropping a non-image file calls preventDefault + stopPropagation and surfaces an error.
+      const outerDropSpy = vi.fn();
+      document.body.addEventListener("drop", outerDropSpy);
+      try {
+        const textDrop = new Event("drop", { bubbles: true, cancelable: true });
+        const txtFile = new File(["hello"], "notes.txt", { type: "text/plain" });
+        Object.defineProperty(textDrop, "dataTransfer", {
+          value: { files: [txtFile], items: [] },
+        });
+        await act(async () => {
+          autoTextarea!.dispatchEvent(textDrop);
+        });
+        expect(textDrop.defaultPrevented).toBe(true);
+        expect(outerDropSpy).not.toHaveBeenCalled();
+        await vi.waitFor(() => {
+          expect(document.body.textContent).toContain(
+            "Only image attachments are supported right now.",
+          );
+        });
+      } finally {
+        document.body.removeEventListener("drop", outerDropSpy);
+      }
+
+      // Concurrent pastes racing near VIBE_MAX_ITEM_ATTACHMENTS clamp to the cap and keep the limit error visible.
+      const makeBatch = (prefix: string, count: number) =>
+        Array.from(
+          { length: count },
+          (_, index) =>
+            new File([new Uint8Array([index + 1, 2, 3])], `${prefix}-${index}.png`, {
+              type: "image/png",
+            }),
+        );
+      const batchA = makeBatch("a", VIBE_MAX_ITEM_ATTACHMENTS - 1);
+      const batchB = makeBatch("b", 3);
+      await act(async () => {
+        const pasteA = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(pasteA, "clipboardData", { value: { files: batchA, items: [] } });
+        const pasteB = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(pasteB, "clipboardData", { value: { files: batchB, items: [] } });
+        autoTextarea!.dispatchEvent(pasteA);
+        autoTextarea!.dispatchEvent(pasteB);
+      });
+      await vi.waitFor(() => {
+        expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(
+          VIBE_MAX_ITEM_ATTACHMENTS,
+        );
+        expect(document.body.textContent).toContain(
+          `At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item.`,
+        );
+      });
+
+      // Remove all attachments, then verify FileReader errors are caught and shown cleanly.
+      while (document.querySelector('button[aria-label^="Remove "]')) {
+        await act(async () => {
+          document.querySelector<HTMLButtonElement>('button[aria-label^="Remove "]')?.click();
+        });
+      }
+
+      const originalFileReader = globalThis.FileReader;
+      class FailingFileReader {
+        error = new DOMException("Disk read failed", "NotReadableError");
+        result: string | null = null;
+        private listeners = new Map<string, Array<() => void>>();
+        addEventListener(type: string, listener: () => void) {
+          const list = this.listeners.get(type) ?? [];
+          list.push(listener);
+          this.listeners.set(type, list);
+        }
+        readAsDataURL() {
+          queueMicrotask(() => {
+            for (const listener of this.listeners.get("error") ?? []) listener();
+          });
+        }
+      }
+      vi.stubGlobal("FileReader", FailingFileReader);
+      try {
+        const badPaste = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(badPaste, "clipboardData", {
+          value: {
+            files: [new File([new Uint8Array([1, 2])], "broken.png", { type: "image/png" })],
+            items: [],
+          },
+        });
+        await act(async () => {
+          autoTextarea!.dispatchEvent(badPaste);
+        });
+        await vi.waitFor(() => {
+          expect(document.body.textContent).toContain("Disk read failed");
+        });
+      } finally {
+        vi.stubGlobal("FileReader", originalFileReader);
+      }
+
+      // While submitting (creating === true), paste is ignored and an in-flight read does not leak after reset.
+      let resolveSubmit:
+        | ((value: {
+            readonly _tag: "Success";
+            readonly value: { readonly threadId: ThreadId };
+          }) => void)
+        | null = null;
+      fixture.autoIntake.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveSubmit = resolve;
+          }),
+      );
+
+      let finishDeferredRead: (() => void) | null = null;
+      class DeferredFileReader {
+        error = null;
+        result = "data:image/png;base64,AQID";
+        private listeners = new Map<string, Array<() => void>>();
+        addEventListener(type: string, listener: () => void) {
+          const list = this.listeners.get(type) ?? [];
+          list.push(listener);
+          this.listeners.set(type, list);
+        }
+        readAsDataURL() {
+          finishDeferredRead = () => {
+            for (const listener of this.listeners.get("load") ?? []) listener();
+          };
+        }
+      }
+
+      // Attach one valid image first so Auto submit button is enabled.
+      const readyPaste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(readyPaste, "clipboardData", {
+        value: {
+          files: [new File([new Uint8Array([1, 2, 3])], "ready.png", { type: "image/png" })],
+          items: [],
+        },
+      });
+      await act(async () => {
+        autoTextarea!.dispatchEvent(readyPaste);
+      });
+      await vi.waitFor(() => {
+        expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(1);
+      });
+
+      // Start an in-flight FileReader, then immediately click submit.
+      vi.stubGlobal("FileReader", DeferredFileReader);
+      try {
+        const inflightPaste = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(inflightPaste, "clipboardData", {
+          value: {
+            files: [new File([new Uint8Array([4, 5, 6])], "inflight.png", { type: "image/png" })],
+            items: [],
+          },
+        });
+        await act(async () => {
+          autoTextarea!.dispatchEvent(inflightPaste);
+        });
+        expect(finishDeferredRead).not.toBeNull();
+
+        const submitButton = Array.from(
+          document.querySelectorAll<HTMLButtonElement>("button"),
+        ).find((button) => button.textContent?.includes("Auto-route"));
+        expect(submitButton).toBeDefined();
+        await act(async () => {
+          submitButton?.click();
+        });
+
+        // While creating, Add images button and file input are disabled and new pastes are ignored.
+        const addImagesButton = Array.from(
+          document.querySelectorAll<HTMLButtonElement>("button"),
+        ).find((button) => button.textContent?.includes("Add images"));
+        expect(addImagesButton?.disabled).toBe(true);
+        const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
+        expect(fileInput?.disabled).toBe(true);
+        const blockedPaste = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(blockedPaste, "clipboardData", {
+          value: {
+            files: [
+              new File([new Uint8Array([9, 9, 9])], "during-submit.png", { type: "image/png" }),
+            ],
+            items: [],
+          },
+        });
+        await act(async () => {
+          autoTextarea!.dispatchEvent(blockedPaste);
+        });
+        expect(blockedPaste.defaultPrevented).toBe(true);
+
+        // Complete the submit and then resolve the stale in-flight FileReader.
+        await act(async () => {
+          resolveSubmit?.({
+            _tag: "Success",
+            value: { threadId: "thread-intake-1" as ThreadId },
+          });
+        });
+        await act(async () => {
+          finishDeferredRead?.();
+        });
+
+        // Reopen the dialog and confirm no stale attachment leaked into the fresh draft.
+        await act(async () => {
+          addButton?.click();
+        });
+        expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(0);
+      } finally {
+        vi.stubGlobal("FileReader", originalFileReader);
+      }
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("focuses primary inputs on desktop while avoiding auto-focus on coarse pointers, and sizes textareas with keyboard-open bounds", async () => {
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const addButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.includes("New item"),
+      );
+      expect(addButton).toBeDefined();
+
+      await act(async () => {
+        addButton?.click();
+      });
+
+      const dialogPopup = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]');
+      const autoTextarea = document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
+      expect(dialogPopup?.classList.contains("max-sm:pb-(--dialog-bottom-safe-area)")).toBe(true);
+      expect(autoTextarea).not.toBeNull();
+
+      // Desktop/fine-pointer opens focus the primary text input comfortably.
+      await vi.waitFor(() => {
+        expect(document.activeElement).toBe(autoTextarea);
+      });
+
+      // Description and label avoid desktop-only ⌘V copy.
+      const description = document.querySelector<HTMLElement>('[data-slot="dialog-description"]');
+      expect(description?.textContent).not.toContain("⌘V");
+
+      // Immediate Escape from the textarea dismisses the dialog cleanly.
+      await act(async () => {
+        autoTextarea?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull();
+      });
+
+      // On coarse-pointer/touch devices, opening the dialog focuses the popup container so the soft keyboard does not jump open.
+      const originalMatchMedia = window.matchMedia.bind(window);
+      const matchMediaSpy = vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+        query === "(pointer: coarse)"
+          ? {
+              ...originalMatchMedia(query),
+              matches: true,
+              media: query,
+            }
+          : originalMatchMedia(query),
+      );
+      try {
+        await act(async () => {
+          addButton?.click();
+        });
+        const coarsePopup = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]');
+        const coarseAutoTextarea = document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
+        expect(coarsePopup).not.toBeNull();
+        expect(coarseAutoTextarea).not.toBeNull();
+        await vi.waitFor(() => {
+          expect(document.activeElement).toBe(coarsePopup);
+        });
+        expect(document.activeElement).not.toBe(coarseAutoTextarea);
+        await act(async () => {
+          coarsePopup?.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+          );
+        });
+        await vi.waitFor(() => {
+          expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull();
+        });
+      } finally {
+        matchMediaSpy.mockRestore();
+      }
+
+      // Reopening on desktop focuses the Auto textarea again.
+      await act(async () => {
+        addButton?.click();
+      });
+      const reopenedPopup = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]');
+      const reopenedAutoTextarea = document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
+      expect(reopenedPopup).not.toBeNull();
+      expect(reopenedAutoTextarea).not.toBeNull();
+      await vi.waitFor(() => {
+        expect(document.activeElement).toBe(reopenedAutoTextarea);
+      });
+
+      // Request textarea has responsive min-height, keyboard-open height caps, overscroll-contain, fine-pointer resize, and no inline minHeight.
+      expect(reopenedAutoTextarea?.hasAttribute("autofocus")).toBe(false);
+      expect(reopenedAutoTextarea?.getAttribute("enterkeyhint")).toBe("enter");
+      expect(reopenedAutoTextarea?.className).toContain("min-w-0");
+      expect(reopenedAutoTextarea?.className).toContain("min-h-28");
+      expect(reopenedAutoTextarea?.className).toContain("max-sm:min-h-24");
+      expect(reopenedAutoTextarea?.className).toContain("max-h-72");
+      expect(reopenedAutoTextarea?.className).toContain(
+        "max-md:[[data-keyboard-open=true]_&]:min-h-20",
+      );
+      expect(reopenedAutoTextarea?.className).toContain(
+        "max-md:[[data-keyboard-open=true]_&]:max-h-36",
+      );
+      expect(reopenedAutoTextarea?.className).toContain("overflow-y-auto");
+      expect(reopenedAutoTextarea?.className).toContain("overscroll-contain");
+      expect(reopenedAutoTextarea?.className).toContain("resize-none");
+      expect(reopenedAutoTextarea?.className).toContain("sm:pointer-fine:resize-y");
+      expect(reopenedAutoTextarea?.style.minHeight).toBe("");
+
+      // Auto/Manual tablist supports roving tabIndex, aria-controls/tabpanel, and ArrowRight/ArrowLeft switching
+      // without ever auto-focusing text inputs.
+      const autoTab = document.querySelector<HTMLButtonElement>("#vibe-create-tab-auto");
+      const manualTab = document.querySelector<HTMLButtonElement>("#vibe-create-tab-manual");
+      expect(autoTab?.getAttribute("aria-controls")).toBe("vibe-create-tabpanel-auto");
+      expect(autoTab?.tabIndex).toBe(0);
+      expect(manualTab?.tabIndex).toBe(-1);
+      expect(document.querySelector('[role="tabpanel"]#vibe-create-tabpanel-auto')).not.toBeNull();
+
+      await act(async () => {
+        autoTab?.focus();
+        autoTab?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }),
+        );
+      });
+
+      const titleInput = document.querySelector<HTMLInputElement>("#vibe-new-title");
+      const descriptionTextarea =
+        document.querySelector<HTMLTextAreaElement>("#vibe-new-description");
+      expect(titleInput).not.toBeNull();
+      expect(descriptionTextarea).not.toBeNull();
+      expect(document.activeElement).toBe(manualTab);
+      expect(manualTab?.getAttribute("aria-selected")).toBe("true");
+      expect(manualTab?.tabIndex).toBe(0);
+      expect(autoTab?.tabIndex).toBe(-1);
+      expect(
+        document.querySelector('[role="tabpanel"]#vibe-create-tabpanel-manual'),
+      ).not.toBeNull();
+      expect(titleInput?.hasAttribute("autofocus")).toBe(false);
+      const addTagTrigger = document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Add tag"]',
+      );
+      expect(addTagTrigger).not.toBeNull();
+      expect(addTagTrigger?.classList.contains("rounded-full")).toBe(true);
+      expect(addTagTrigger?.classList.contains("text-[11px]/4")).toBe(true);
+      expect(addTagTrigger?.classList.contains("text-base")).toBe(false);
+      expect(addTagTrigger?.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      expect(document.querySelector('input[aria-label="Add tag"]')).toBeNull();
+
+      await act(async () => {
+        addTagTrigger!.click();
+      });
+      const tagInput = document.querySelector<HTMLInputElement>('input[aria-label="Add tag"]');
+      expect(tagInput).not.toBeNull();
+      expect(document.activeElement).toBe(tagInput);
+      expect(tagInput?.classList.contains("text-base")).toBe(true);
+      expect(tagInput?.classList.contains("h-8")).toBe(true);
+      expect(tagInput?.classList.contains("h-11")).toBe(false);
+
+      // Escape dismisses only the inline tag editor without closing the Create Item dialog.
+      await act(async () => {
+        tagInput?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(document.querySelector('[data-slot="dialog-popup"]')).not.toBeNull();
+      expect(document.querySelector('input[aria-label="Add tag"]')).toBeNull();
+
+      // Re-opening and committing a tag adds the pill and collapses back to the compact trigger.
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('button[aria-label="Add tag"]')!.click();
+      });
+      const activeTagInput = document.querySelector<HTMLInputElement>(
+        'input[aria-label="Add tag"]',
+      )!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          activeTagInput,
+          "frontend",
+        );
+        activeTagInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        activeTagInput.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(document.querySelector('button[aria-label="Remove tag frontend"]')).not.toBeNull();
+      expect(document.querySelector('input[aria-label="Add tag"]')).toBeNull();
+
+      // Return focus to manualTab so the ArrowLeft keyboard test below runs from manualTab.
+      await act(async () => {
+        manualTab?.focus();
+      });
+
+      // Manual description textarea also preserves responsive min-height, keyboard-open bounds, fine-pointer resize, and scrollable expansion.
+      expect(descriptionTextarea?.getAttribute("enterkeyhint")).toBe("enter");
+      expect(descriptionTextarea?.className).toContain("min-w-0");
+      expect(descriptionTextarea?.className).toContain("min-h-26");
+      expect(descriptionTextarea?.className).toContain("max-sm:min-h-22");
+      expect(descriptionTextarea?.className).toContain("max-h-72");
+      expect(descriptionTextarea?.className).toContain(
+        "max-md:[[data-keyboard-open=true]_&]:min-h-18",
+      );
+      expect(descriptionTextarea?.className).toContain(
+        "max-md:[[data-keyboard-open=true]_&]:max-h-32",
+      );
+      expect(descriptionTextarea?.className).toContain("overflow-y-auto");
+      expect(descriptionTextarea?.className).toContain("overscroll-contain");
+      expect(descriptionTextarea?.className).toContain("resize-none");
+      expect(descriptionTextarea?.className).toContain("sm:pointer-fine:resize-y");
+      expect(descriptionTextarea?.style.minHeight).toBe("");
+
+      // ArrowLeft returns to Auto tab with focus on the Auto tab button, not the textarea.
+      await act(async () => {
+        manualTab?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }),
+        );
+      });
+      const autoTextareaAfterSwitch =
+        document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
+      expect(autoTextareaAfterSwitch).not.toBeNull();
+      expect(document.activeElement).toBe(autoTab);
+
+      // Explicit user focus on the textarea still works, and Escape closes the dialog.
+      await act(async () => {
+        autoTextareaAfterSwitch?.focus();
+      });
+      expect(document.activeElement).toBe(autoTextareaAfterSwitch);
+
+      await act(async () => {
+        autoTextareaAfterSwitch?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull();
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("renders inline pasted-attachment feedback inside the composer, supports removal, and handles keyboard ergonomics in both Auto and Manual modes", async () => {
+    const instanceId = ProviderInstanceId.make("codex");
+    const provider: ServerProvider = {
+      instanceId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-10T12:00:00.000Z",
+      models: [astraModel],
+      slashCommands: [],
+      skills: [],
+    };
+    fixture.configs.set(ENV_ID, { providers: [provider], environment: { label: "Studio Mac" } });
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const addButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.includes("New item"),
+      );
+      expect(addButton).toBeDefined();
+      await act(async () => {
+        addButton?.click();
+      });
+
+      const autoComposer = document.querySelector<HTMLElement>(
+        '[data-slot="vibe-request-composer"]',
+      );
+      const autoTextarea = autoComposer?.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
+      expect(autoComposer).not.toBeNull();
+      expect(autoTextarea).not.toBeNull();
+
+      // Desktop-only paste hint is gated behind fine-pointer media query.
+      const desktopHint = autoComposer?.querySelector<HTMLElement>(
+        '[data-slot="vibe-composer-desktop-hint"]',
+      );
+      expect(desktopHint?.className).toContain("hidden");
+      expect(desktopHint?.className).toContain("sm:pointer-fine:inline");
+
+      // Mobile keyboard-open compact toggle for Auto-route model & account exists and toggles expansion cleanly.
+      const modelToggle = document.querySelector<HTMLButtonElement>(
+        '[data-slot="vibe-auto-model-compact-toggle"]',
+      );
+      const modelControls = document.querySelector<HTMLElement>("#vibe-auto-model-controls");
+      expect(modelToggle).not.toBeNull();
+      expect(modelToggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(modelToggle?.getAttribute("aria-controls")).toBe("vibe-auto-model-controls");
+      expect(modelToggle?.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      expect(modelControls?.className).toContain("max-md:[[data-keyboard-open=true]_&]:hidden");
+      await act(async () => {
+        modelToggle?.click();
+      });
+      expect(modelToggle?.getAttribute("aria-expanded")).toBe("true");
+      expect(modelControls?.className).not.toContain("max-md:[[data-keyboard-open=true]_&]:hidden");
+
+      // Paste an image directly while typing in Auto mode -> renders inside the composer with live count, visual pill, and role="status".
+      const autoImage = new File([new Uint8Array([1, 2, 3, 4])], "bridge-glitch.png", {
+        type: "image/png",
+      });
+      const autoPaste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(autoPaste, "clipboardData", {
+        value: { files: [autoImage], items: [] },
+      });
+      await act(async () => {
+        autoTextarea?.dispatchEvent(autoPaste);
+      });
+
+      await vi.waitFor(() => {
+        const strip = autoComposer?.querySelector<HTMLElement>(
+          '[data-slot="vibe-composer-attachments"]',
+        );
+        expect(strip).not.toBeNull();
+        const chip = strip?.querySelector<HTMLElement>(
+          '[data-slot="vibe-composer-attachment-chip"]',
+        );
+        expect(chip).not.toBeNull();
+        expect(chip?.dataset.recent).toBe("true");
+        const previewImg = chip?.querySelector<HTMLImageElement>("img");
+        expect(previewImg?.alt).toBe("bridge-glitch.png");
+        expect(previewImg?.src).toContain("data:image/png");
+        expect(chip?.textContent).toContain("bridge-glitch.png");
+        const removeBtn = chip?.querySelector<HTMLButtonElement>(
+          'button[aria-label="Remove bridge-glitch.png"]',
+        );
+        expect(removeBtn).not.toBeNull();
+        expect(removeBtn?.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      });
+
+      const countPill = autoComposer?.querySelector<HTMLElement>(
+        '[data-slot="vibe-composer-attachment-count"]',
+      );
+      expect(countPill?.textContent).toBe(`1/${VIBE_MAX_ITEM_ATTACHMENTS}`);
+      const feedbackPill = autoComposer?.querySelector<HTMLElement>(
+        '[data-slot="vibe-composer-attachment-feedback"]',
+      );
+      expect(feedbackPill?.textContent).toContain("Pasted bridge-glitch.png");
+      const statusRegion = autoComposer?.querySelector<HTMLElement>('[role="status"]');
+      expect(statusRegion?.textContent).toContain(
+        `Pasted bridge-glitch.png (1 of ${VIBE_MAX_ITEM_ATTACHMENTS} attached)`,
+      );
+
+      // Removing the pasted attachment clears the chip, clears stale feedback pill, and announces removal.
+      const removeAutoBtn = autoComposer?.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove bridge-glitch.png"]',
+      );
+      await act(async () => {
+        removeAutoBtn?.click();
+      });
+      expect(autoComposer?.querySelector('[data-slot="vibe-composer-attachments"]')).toBeNull();
+      expect(
+        autoComposer?.querySelector('[data-slot="vibe-composer-attachment-feedback"]'),
+      ).toBeNull();
+      expect(statusRegion?.textContent).toContain("Removed bridge-glitch.png");
+
+      // Pasting a multi-image batch and removing one immediately updates the feedback pill instead of leaving a stale count.
+      const batchOne = new File([new Uint8Array([1, 2, 3])], "batch-a.png", { type: "image/png" });
+      const batchTwo = new File([new Uint8Array([4, 5, 6])], "batch-b.png", { type: "image/png" });
+      const batchPaste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(batchPaste, "clipboardData", {
+        value: { files: [batchOne, batchTwo], items: [] },
+      });
+      await act(async () => {
+        autoTextarea?.dispatchEvent(batchPaste);
+      });
+      await vi.waitFor(() => {
+        expect(
+          autoComposer?.querySelector('[data-slot="vibe-composer-attachment-feedback"]')
+            ?.textContent,
+        ).toContain("Pasted 2 images");
+      });
+      await act(async () => {
+        autoComposer
+          ?.querySelector<HTMLButtonElement>('button[aria-label="Remove batch-a.png"]')
+          ?.click();
+      });
+      expect(
+        autoComposer?.querySelector('[data-slot="vibe-composer-attachment-feedback"]')?.textContent,
+      ).toContain("Pasted batch-b.png");
+      await act(async () => {
+        autoComposer
+          ?.querySelector<HTMLButtonElement>('button[aria-label="Remove batch-b.png"]')
+          ?.click();
+      });
+      expect(
+        autoComposer?.querySelector('[data-slot="vibe-composer-attachment-feedback"]'),
+      ).toBeNull();
+
+      // Switch to Manual tab and verify Enter navigation, inline attachment paste/removal, and compact Type/Priority toggle.
+      const manualTab = document.querySelector<HTMLButtonElement>("#vibe-create-tab-manual");
+      await act(async () => {
+        manualTab?.click();
+      });
+
+      const manualTitleInput = document.querySelector<HTMLInputElement>("#vibe-new-title");
+      const manualComposer = document.querySelector<HTMLElement>(
+        '[data-slot="vibe-request-composer"]',
+      );
+      const manualDescription =
+        manualComposer?.querySelector<HTMLTextAreaElement>("#vibe-new-description");
+      expect(manualTitleInput).not.toBeNull();
+      expect(manualDescription).not.toBeNull();
+
+      // Plain Enter in Title moves focus cleanly to the Brief textarea without submitting.
+      await act(async () => {
+        manualTitleInput?.focus();
+        manualTitleInput?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(document.activeElement).toBe(manualDescription);
+      expect(fixture.createItem).not.toHaveBeenCalled();
+
+      // Mobile keyboard-open toggle for Type & Priority works and stays compact.
+      const metaToggle = document.querySelector<HTMLButtonElement>(
+        '[data-slot="vibe-manual-meta-compact-toggle"]',
+      );
+      const metaControls = document.querySelector<HTMLElement>("#vibe-manual-meta-controls");
+      expect(metaToggle).not.toBeNull();
+      expect(metaToggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(metaToggle?.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      expect(metaControls?.className).toContain("max-md:[[data-keyboard-open=true]_&]:hidden");
+      await act(async () => {
+        metaToggle?.click();
+      });
+      expect(metaToggle?.getAttribute("aria-expanded")).toBe("true");
+      expect(metaControls?.className).not.toContain("max-md:[[data-keyboard-open=true]_&]:hidden");
+
+      // Paste an image into Manual Brief textarea -> inline strip & status feedback render inside the Manual composer.
+      const manualImage = new File([new Uint8Array([9, 8, 7, 6])], "manual-spec.png", {
+        type: "image/png",
+      });
+      const manualPaste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(manualPaste, "clipboardData", {
+        value: { files: [manualImage], items: [] },
+      });
+      await act(async () => {
+        manualDescription?.dispatchEvent(manualPaste);
+      });
+
+      await vi.waitFor(() => {
+        const chip = manualComposer?.querySelector<HTMLElement>(
+          '[data-slot="vibe-composer-attachment-chip"]',
+        );
+        expect(chip?.textContent).toContain("manual-spec.png");
+      });
+      expect(
+        manualComposer?.querySelector('[data-slot="vibe-composer-attachment-count"]')?.textContent,
+      ).toBe(`1/${VIBE_MAX_ITEM_ATTACHMENTS}`);
+      expect(
+        manualComposer?.querySelector('[data-slot="vibe-composer-attachment-feedback"]')
+          ?.textContent,
+      ).toContain("Pasted manual-spec.png");
+      expect(manualComposer?.querySelector('[role="status"]')?.textContent).toContain(
+        "Pasted manual-spec.png",
+      );
+
+      // Ctrl+Enter submits Manual item with the attached image (and skips during IME composition).
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        setter?.call(manualTitleInput, "Fix composer scroll");
+        manualTitleInput!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        manualDescription?.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            ctrlKey: true,
+            isComposing: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(fixture.createItem).not.toHaveBeenCalled();
+
+      await act(async () => {
+        manualDescription?.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      await vi.waitFor(() => {
+        expect(fixture.createItem).toHaveBeenCalledTimes(1);
+      });
+      const createdPayload = fixture.createItem.mock.calls[0]?.[0] as {
+        readonly input?: {
+          readonly title?: string;
+          readonly attachments?: ReadonlyArray<{ name: string }>;
+        };
+      };
+      expect(createdPayload?.input?.title).toBe("Fix composer scroll");
+      expect(createdPayload?.input?.attachments?.map((a) => a.name)).toEqual(["manual-spec.png"]);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps the New Vibe composer, pasted attachment strip, and submit action visible above the mobile keyboard in Auto and Manual modes across light and dark themes",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      const visualViewport = window.visualViewport;
+      if (!visualViewport) throw new Error("VisualViewport is required for this browser test");
+      const vvHeight = vi.spyOn(visualViewport, "height", "get");
+      const vvOffsetTop = vi.spyOn(visualViewport, "offsetTop", "get");
+      const wasDark = document.documentElement.classList.contains("dark");
+
+      const instanceId = ProviderInstanceId.make("codex");
+      const provider: ServerProvider = {
+        instanceId,
+        driver: ProviderDriverKind.make("codex"),
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-10T12:00:00.000Z",
+        models: [astraModel],
+        slashCommands: [],
+        skills: [],
+      };
+      fixture.configs.set(ENV_ID, { providers: [provider], environment: { label: "Studio Mac" } });
+      const baseSnapshot = makeSnapshot({ items: [], usesWorktrees: true });
+      fixture.boardResult = AsyncResult.success({
+        ...baseSnapshot,
+        board: { ...baseSnapshot.board, keepWorktreeDefault: false },
+      });
+
+      const container = document.createElement("div");
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+
+      const setVisualViewport = async (top: number, heightPx: number) => {
+        vvHeight.mockReturnValue(heightPx);
+        vvOffsetTop.mockReturnValue(top);
+        await act(async () => {
+          visualViewport.dispatchEvent(new Event("resize"));
+          await new Promise(requestAnimationFrame);
+        });
+      };
+
+      try {
+        await import("../../index.css");
+        await page.viewport(375, 812);
+        document.documentElement.classList.toggle("dark", false);
+        await render();
+
+        const openBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+          (button) => button.textContent?.includes("New"),
+        );
+        expect(openBtn).toBeDefined();
+        await act(async () => {
+          openBtn?.click();
+        });
+
+        const dialogViewport = document.querySelector<HTMLElement>('[data-slot="dialog-viewport"]');
+        const popup = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]');
+        expect(dialogViewport).not.toBeNull();
+        expect(popup).not.toBeNull();
+
+        // Simulate mobile soft keyboard reducing visualViewport height to 380px.
+        const keyboardViewportHeight = 380;
+        await setVisualViewport(0, keyboardViewportHeight);
+        await vi.waitFor(() => {
+          expect(dialogViewport?.getAttribute("data-keyboard-open")).toBe("true");
+        });
+
+        // Auto mode: secondary chrome collapses behind compact model toggle; pasting an image keeps chip, textarea, and submit button visible above keyboard.
+        const modelToggle = popup?.querySelector<HTMLButtonElement>(
+          '[data-slot="vibe-auto-model-compact-toggle"]',
+        );
+        const modelControls = popup?.querySelector<HTMLElement>("#vibe-auto-model-controls");
+        expect(modelToggle).not.toBeNull();
+        expect(modelToggle!.getBoundingClientRect().height).toBeGreaterThan(0);
+        expect(modelToggle!.getBoundingClientRect().height).toBeLessThanOrEqual(36);
+        expect(modelControls!.getBoundingClientRect().height).toBe(0);
+
+        const autoTextarea = popup?.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
+        expect(autoTextarea).not.toBeNull();
+
+        const tinyValidPng = Uint8Array.from(
+          atob(
+            "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAADklEQVR4nGNgGAWjAAEAAQQAAR4bV2UAAAAASUVORK5CYII=",
+          ),
+          (char) => char.charCodeAt(0),
+        );
+        const shot = new File([tinyValidPng], "mobile-shot.png", {
+          type: "image/png",
+        });
+        const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(pasteEvent, "clipboardData", {
+          value: { files: [shot], items: [] },
+        });
+        await act(async () => {
+          autoTextarea?.dispatchEvent(pasteEvent);
+        });
+
+        const autoChip = await vi.waitFor(() => {
+          const el = popup?.querySelector<HTMLElement>(
+            '[data-slot="vibe-composer-attachment-chip"]',
+          );
+          expect(el).not.toBeNull();
+          return el!;
+        });
+        const autoChipRect = autoChip.getBoundingClientRect();
+        const autoTextareaRect = autoTextarea!.getBoundingClientRect();
+        const autoSubmitBtn = Array.from(popup!.querySelectorAll<HTMLButtonElement>("button")).find(
+          (button) => button.textContent?.includes("Auto-route"),
+        )!;
+        const autoSubmitRect = autoSubmitBtn.getBoundingClientRect();
+        const addImagesBtn = Array.from(popup!.querySelectorAll<HTMLButtonElement>("button")).find(
+          (button) => button.textContent?.includes("Add images"),
+        )!;
+        const removeBtn = autoChip.querySelector<HTMLButtonElement>(
+          'button[aria-label="Remove mobile-shot.png"]',
+        )!;
+        const desktopHint = popup!.querySelector<HTMLElement>(
+          '[data-slot="vibe-composer-desktop-hint"]',
+        )!;
+
+        // Visible inside the above-keyboard viewport without clipping or horizontal overflow.
+        expect(autoChipRect.top).toBeGreaterThanOrEqual(0);
+        expect(autoChipRect.bottom).toBeLessThanOrEqual(keyboardViewportHeight);
+        expect(autoTextareaRect.height).toBeGreaterThanOrEqual(72);
+        expect(autoTextareaRect.bottom).toBeLessThanOrEqual(keyboardViewportHeight);
+        expect(autoSubmitRect.top).toBeGreaterThanOrEqual(0);
+        expect(autoSubmitRect.bottom).toBeLessThanOrEqual(keyboardViewportHeight);
+        expect(popup!.scrollWidth).toBeLessThanOrEqual(popup!.clientWidth + 1);
+
+        // Compact controls stay proportional (no 44px bloat) and desktop-only hint stays hidden on mobile.
+        expect(autoChipRect.height).toBeLessThanOrEqual(40);
+        expect(addImagesBtn.getBoundingClientRect().height).toBeLessThanOrEqual(36);
+        expect(removeBtn.getBoundingClientRect().height).toBeLessThanOrEqual(28);
+        expect(desktopHint.getBoundingClientRect().width).toBe(0);
+
+        // Model controls remain reachable by tapping the compact toggle.
+        await act(async () => {
+          modelToggle!.click();
+        });
+        expect(modelControls!.getBoundingClientRect().height).toBeGreaterThan(24);
+        await act(async () => {
+          modelToggle!.click();
+        });
+
+        // Switch to Manual mode in dark theme with keyboard still open.
+        document.documentElement.classList.toggle("dark", true);
+        const manualTab = popup?.querySelector<HTMLButtonElement>("#vibe-create-tab-manual");
+        await act(async () => {
+          manualTab?.click();
+        });
+
+        const metaToggle = popup?.querySelector<HTMLButtonElement>(
+          '[data-slot="vibe-manual-meta-compact-toggle"]',
+        );
+        const metaControls = popup?.querySelector<HTMLElement>("#vibe-manual-meta-controls");
+        const manualDescription =
+          popup?.querySelector<HTMLTextAreaElement>("#vibe-new-description");
+        const manualChip = popup?.querySelector<HTMLElement>(
+          '[data-slot="vibe-composer-attachment-chip"]',
+        );
+        const manualSubmitBtn = Array.from(
+          popup!.querySelectorAll<HTMLButtonElement>("button"),
+        ).find((button) => button.textContent?.includes("Add to queue"))!;
+
+        expect(metaToggle!.getBoundingClientRect().height).toBeGreaterThan(0);
+        expect(metaToggle!.getBoundingClientRect().height).toBeLessThanOrEqual(36);
+        expect(metaControls!.getBoundingClientRect().height).toBe(0);
+        expect(manualChip).not.toBeNull();
+        expect(manualChip!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+          keyboardViewportHeight,
+        );
+        expect(manualDescription!.getBoundingClientRect().height).toBeGreaterThanOrEqual(64);
+        expect(manualSubmitBtn.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+          keyboardViewportHeight,
+        );
+        expect(popup!.scrollWidth).toBeLessThanOrEqual(popup!.clientWidth + 1);
+
+        // Desktop viewport (1280x800): keyboard clears, full controls render directly without compact toggles, and desktop hint is visible.
+        await page.viewport(1280, 800);
+        await setVisualViewport(0, 800);
+        await vi.waitFor(() => {
+          expect(dialogViewport?.getAttribute("data-keyboard-open")).toBeNull();
+        });
+        expect(metaToggle!.getBoundingClientRect().height).toBe(0);
+        expect(metaControls!.getBoundingClientRect().height).toBeGreaterThan(24);
+        expect(
+          popup!
+            .querySelector<HTMLElement>('[data-slot="vibe-composer-desktop-hint"]')!
+            .getBoundingClientRect().width,
+        ).toBeGreaterThan(0);
+        expect(popup!.scrollWidth).toBeLessThanOrEqual(popup!.clientWidth + 1);
+
+        // Pasting 6+ images on desktop wraps the attachment strip past 2 rows and auto-scrolls vertically
+        // so the newest pasted chip remains fully visible inside the strip viewport.
+        for (let index = 2; index <= 7; index += 1) {
+          const extraShot = new File([tinyValidPng], `desktop-shot-${index}.png`, {
+            type: "image/png",
+          });
+          const extraPaste = new Event("paste", { bubbles: true, cancelable: true });
+          Object.defineProperty(extraPaste, "clipboardData", {
+            value: { files: [extraShot], items: [] },
+          });
+          await act(async () => {
+            manualDescription?.dispatchEvent(extraPaste);
+          });
+          await vi.waitFor(() => {
+            expect(
+              popup?.querySelectorAll('[data-slot="vibe-composer-attachment-chip"]'),
+            ).toHaveLength(index);
+          });
+        }
+        const desktopStrip = popup?.querySelector<HTMLElement>(
+          '[data-slot="vibe-composer-attachments"]',
+        );
+        const desktopChips = Array.from(
+          popup?.querySelectorAll<HTMLElement>('[data-slot="vibe-composer-attachment-chip"]') ?? [],
+        );
+        const newestChip = desktopChips[desktopChips.length - 1];
+        expect(desktopStrip).not.toBeNull();
+        expect(newestChip).not.toBeNull();
+        expect(desktopStrip!.scrollHeight).toBeGreaterThan(desktopStrip!.clientHeight);
+        expect(desktopStrip!.scrollTop).toBeGreaterThan(0);
+        const desktopStripRect = desktopStrip!.getBoundingClientRect();
+        const newestChipRect = newestChip!.getBoundingClientRect();
+        expect(newestChipRect.top).toBeGreaterThanOrEqual(desktopStripRect.top - 1);
+        expect(newestChipRect.bottom).toBeLessThanOrEqual(desktopStripRect.bottom + 1);
+      } finally {
+        vvHeight.mockRestore();
+        vvOffsetTop.mockRestore();
+        document.documentElement.classList.toggle("dark", wasDark);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("shows Deploying status badge during active deploys and excludes shipped worktree items from Done count", async () => {
+    const items = [
+      { ...makeItem("merging", "merging"), workspaceKind: "worktree" as const },
+      { ...makeItem("ready", "ready-to-release"), workspaceKind: "worktree" as const },
+      { ...makeItem("shipped", "done"), workspaceKind: "worktree" as const },
+    ];
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ items }),
+      usesWorktrees: true,
+      activeDeployCount: 1,
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const header = container.querySelector("header")!;
+      const badge = header.querySelector('[data-testid="vibe-board-status-badge"]');
+      expect(badge?.textContent?.trim()).toBe("Deploying");
+      expect(badge?.getAttribute("aria-label")).toBe(
+        "Deploying — 1 release deployment queued or running, 1 active agent running",
+      );
+      // Deploying label is shown once in the header; desktop Release button does not repeat "Deploying".
+      expect(header.textContent?.match(/Deploying/g)).toHaveLength(1);
+      const releaseButtons = [...header.querySelectorAll("button")].filter((button) =>
+        button.textContent?.includes("Release"),
+      );
+      expect(releaseButtons).toHaveLength(1);
+      for (const button of releaseButtons) {
+        expect(button.textContent).not.toContain("Deploying");
+      }
+
+      // Staged column counts merging + ready-to-release (2), while shipped worktree item moves to Shipped archive (1).
+      const doneHeading = Array.from(container.querySelectorAll("span")).find(
+        (el) => el.textContent === "Staged",
+      );
+      expect(doneHeading?.nextElementSibling?.textContent?.trim()).toBe("2");
+      expect(container.textContent).toContain("Shipped archive (1)");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("opens ClaudeAccountsPanel from ProviderUsageBar for Claude and falls back to environment-scoped confirmation for Codex", async () => {
+    const claudePrimary: ServerProvider = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      displayName: "Claude",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      supportsAccountSwitch: true,
+      auth: { status: "authenticated", email: "work@example.com" },
+      checkedAt: "2026-12-10T12:00:00.000Z",
+      models: [
+        { slug: "claude-sonnet-4-6", name: "Sonnet 4.6", isCustom: false, capabilities: null },
+      ],
+      slashCommands: [],
+      skills: [],
+    };
+    const claudeSecondary: ServerProvider = {
+      ...claudePrimary,
+      instanceId: ProviderInstanceId.make("claude_2"),
+      displayName: "Claude 2",
+      auth: { status: "authenticated", email: "home@example.com" },
+    };
+    const codexProvider: ServerProvider = {
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      supportsAccountSwitch: true,
+      auth: { status: "authenticated", email: "dev@example.com" },
+      checkedAt: "2026-12-10T12:00:00.000Z",
+      models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null }],
+      slashCommands: [],
+      skills: [],
+    };
+
+    const deepCode: ServerProvider = {
+      ...codexProvider,
+      instanceId: ProviderInstanceId.make("deepcode"),
+      driver: ProviderDriverKind.make("deepcode"),
+      displayName: "Deep Code",
+      auth: { status: "unauthenticated" },
+      models: [],
+    };
+    fixture.providerInstances = {
+      [claudeSecondary.instanceId]: {
+        driver: claudeSecondary.driver,
+        displayName: claudeSecondary.displayName,
+        config: {},
+      },
+    };
+
+    const REMOTE_ENV_ID = "env-remote" as EnvironmentId;
+    const savedKey = (name: string, id: string): ProviderApiKeyAccounts => ({
+      activeAccountId: null,
+      accounts: [{ id, name, credentialId: id, baseUrl: "https://example.com", keySuffix: "1234" }],
+    });
+    fixture.keyAccountsByEnvironment.set(ENV_ID, {
+      [deepCode.instanceId]: savedKey("Local key", "local"),
+    });
+    fixture.keyAccountsByEnvironment.set(REMOTE_ENV_ID, {
+      [deepCode.instanceId]: savedKey("Remote key", "remote"),
+    });
+    const remoteClaude: ServerProvider = { ...claudePrimary, auth: { status: "unauthenticated" } };
+    const remoteDeepCode = { ...deepCode, displayName: "Deep Code Work" };
+    fixture.configs = new Map([
+      [
+        ENV_ID,
+        {
+          providers: [codexProvider, claudePrimary, claudeSecondary, deepCode],
+          environment: { label: "Studio Mac" },
+        },
+      ],
+      [
+        REMOTE_ENV_ID,
+        {
+          providers: [codexProvider, remoteClaude, remoteDeepCode],
+          environment: { label: "Remote Workstation" },
+        },
+      ],
+    ]);
+    fixture.projects.push({ ...fixture.projects[0]!, environmentId: REMOTE_ENV_ID });
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+
+    const clickByText = async (text: string) => {
+      const button = [...document.querySelectorAll("button")].find(
+        (el) => el.textContent?.trim() === text,
+      );
+      if (!button) throw new Error(`Missing button: ${text}`);
+      await act(async () => button.click());
+    };
+
+    try {
+      await render();
+
+      // 1. Clicking Claude usage badge -> Switch account opens ClaudeAccountsPanel (not confirmation dialog).
+      const claudeTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="claudeAgent"]',
+      );
+      expect(claudeTrigger).not.toBeNull();
+      await act(async () => claudeTrigger!.click());
+      await clickByText("Switch account");
+
+      expect(document.querySelector("[data-claude-accounts-panel]")).not.toBeNull();
+      expect(document.body.textContent).not.toContain("Sign out and switch provider account?");
+      // Re-auth link is still available for the Claude account even though Builder is on Codex.
+      expect(document.body.textContent).toContain("Sign in to Claude with a different login");
+
+      const secondAccount = document.querySelector<HTMLButtonElement>(
+        '[data-claude-account="claude_2"] button[aria-label="Use account Claude 2"]',
+      );
+      expect(secondAccount).not.toBeNull();
+      await act(async () => secondAccount!.click());
+      // Collapsed summary reflects the updated draft and exposes inline Apply without expanding.
+      expect(
+        container.querySelector('[data-testid="vibe-board-models-toggle"]')?.textContent,
+      ).toContain("Sonnet 4.6");
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+          ?.click();
+      });
+      expect(container.querySelector('[aria-label="Builder model"]')?.textContent).toContain(
+        "Sonnet 4.6",
+      );
+      expect(fixture.updateBoard).not.toHaveBeenCalled();
+      expect(fixture.startProviderAccountSwitch).not.toHaveBeenCalled();
+
+      const deepCodeTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="deepcode"]',
+      );
+      expect(deepCodeTrigger).not.toBeNull();
+      await act(async () => deepCodeTrigger!.click());
+      await clickByText("Switch account");
+      expect(document.body.textContent).toContain("Switch Deep Code account");
+      expect(document.body.textContent).not.toContain("Sign out and switch provider account?");
+      const closeKeys = document.querySelector<HTMLButtonElement>(
+        '[role="dialog"] button[aria-label="Close"]',
+      );
+      expect(closeKeys).not.toBeNull();
+      await act(async () => closeKeys!.click());
+
+      // The Codex fallback stays on the board environment when connected peers exist.
+      const codexTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="codex"]',
+      );
+      expect(codexTrigger).not.toBeNull();
+      await act(async () => codexTrigger!.click());
+      await clickByText("Switch user");
+
+      expect(document.body.textContent).toContain("Sign out and switch provider account?");
+      expect(document.body.textContent).toContain("Studio Mac");
+      expect(document.body.textContent).not.toContain("Remote Workstation");
+
+      await clickByText("Sign out and continue");
+      expect(fixture.startProviderAccountSwitch).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { instanceId: codexProvider.instanceId, intent: "reauthenticate" },
+      });
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          builder: { instanceId: remoteClaude.instanceId, model: "claude-sonnet-4-6" },
+        }),
+      );
+      await render(REMOTE_ENV_ID);
+      expect(document.querySelector("[data-provider-account-switch-overlay]")).toBeNull();
+      const remoteCodexTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="codex"]',
+      );
+      expect(remoteCodexTrigger).not.toBeNull();
+      await act(async () => remoteCodexTrigger!.click());
+      await clickByText("Switch user");
+      expect(document.body.textContent).toContain("Remote Workstation");
+      await clickByText("Sign out and continue");
+      expect(fixture.startProviderAccountSwitch).toHaveBeenLastCalledWith({
+        environmentId: REMOTE_ENV_ID,
+        input: { instanceId: codexProvider.instanceId, intent: "reauthenticate" },
+      });
+
+      fixture.startProviderAccountSwitch.mockResolvedValueOnce({
+        _tag: "Success",
+        value: {
+          id: "claude-first-login",
+          message: "Could not sign in",
+          previousAccountLabel: null,
+          currentAccountLabel: null,
+          startedAt: "2026-12-10T12:00:00.000Z",
+          updatedAt: "2026-12-10T12:00:00.000Z",
+          instanceId: remoteClaude.instanceId,
+          driver: remoteClaude.driver,
+          intent: "sign-in",
+          status: "failed",
+          authUrl: null,
+        },
+      });
+      const remoteClaudeTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="claudeAgent"]',
+      )!;
+      await act(async () => remoteClaudeTrigger.click());
+      await clickByText("Switch account");
+      expect(document.body.textContent).toContain("Builder on Remote Workstation");
+      expect(document.querySelector('[data-claude-account="claudeAgent"]')?.textContent).toContain(
+        "Signed out · Selected",
+      );
+      await clickByText("Sign in");
+      expect(fixture.startProviderAccountSwitch).toHaveBeenLastCalledWith({
+        environmentId: REMOTE_ENV_ID,
+        input: { instanceId: remoteClaude.instanceId, intent: "sign-in" },
+      });
+      await clickByText("Try again");
+      expect(fixture.startProviderAccountSwitch).toHaveBeenLastCalledWith({
+        environmentId: REMOTE_ENV_ID,
+        input: { instanceId: remoteClaude.instanceId, intent: "sign-in" },
+      });
+      expect(document.body.textContent).not.toContain("Sign out and switch provider account?");
+
+      const remoteKeyTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="deepcode"]',
+      )!;
+      await act(async () => remoteKeyTrigger.click());
+      await clickByText("Switch account");
+      expect(document.body.textContent).toContain("Deep Code Work on Remote Workstation");
+      expect(document.body.textContent).toContain("Remote key");
+      expect(document.body.textContent).not.toContain("Local key");
+      await clickByText("Use this key");
+      expect(fixture.updateProviderSettings).toHaveBeenLastCalledWith({
+        environmentId: REMOTE_ENV_ID,
+        input: {
+          patch: {
+            providerApiKeyAccountAction: {
+              action: "select",
+              instanceId: deepCode.instanceId,
+              id: "remote",
+            },
+          },
+        },
+      });
+      // Return to the local board with distinct Builder and Reviewer models.
+      const opus = {
+        slug: "claude-opus-4-6",
+        name: "Opus 4.6",
+        isCustom: false,
+        capabilities: {
+          optionDescriptors: [
+            {
+              type: "select" as const,
+              id: "reasoningEffort",
+              label: "Reasoning",
+              currentValue: "low",
+              options: [
+                { id: "low", label: "Low", isDefault: true },
+                { id: "high", label: "High" },
+              ],
+            },
+          ],
+        },
+      };
+      const claudeWithModels = { ...claudePrimary, models: [...claudePrimary.models, opus] };
+      const localConfig = fixture.configs.get(ENV_ID)!;
+      fixture.configs = new Map(fixture.configs).set(ENV_ID, {
+        ...localConfig,
+        providers: [claudeWithModels],
+      });
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          builder: { instanceId: claudePrimary.instanceId, model: "claude-sonnet-4-6" },
+          reviewer: { instanceId: claudePrimary.instanceId, model: opus.slug },
+        }),
+      );
+      await render(ENV_ID);
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+          ?.click();
+      });
+      expect(
+        container.querySelector('button[aria-label="Builder provider account"]'),
+      ).not.toBeNull();
+      const reviewerTrigger = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Reviewer provider account"]',
+      )!;
+      await act(async () => reviewerTrigger.click());
+      expect(document.body.textContent).toContain("Reviewer on Studio Mac");
+      await clickByText("Add account");
+      expect(fixture.createClaudeAccount).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {},
+      });
+
+      const addedId = ProviderInstanceId.make("claude_added");
+      fixture.providerInstances = {
+        ...fixture.providerInstances,
+        [addedId]: { driver: claudeWithModels.driver, displayName: "Claude 3", config: {} },
+      };
+      fixture.startProviderAccountSwitch.mockResolvedValueOnce({
+        _tag: "Success",
+        value: {
+          id: "added-account-login",
+          instanceId: addedId,
+          driver: claudeWithModels.driver,
+          status: "succeeded",
+          intent: "sign-in",
+          message: null,
+          authUrl: null,
+          previousAccountLabel: null,
+          currentAccountLabel: null,
+          startedAt: "2026-12-10T12:00:00.000Z",
+          updatedAt: "2026-12-10T12:00:00.000Z",
+        },
+      });
+      fixture.configs = new Map(fixture.configs).set(ENV_ID, {
+        ...localConfig,
+        providers: [
+          claudeWithModels,
+          { ...claudeWithModels, instanceId: addedId, displayName: "Claude 3" },
+        ],
+      });
+      await render(ENV_ID);
+      expect(fixture.startProviderAccountSwitch).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { instanceId: addedId, intent: "sign-in" },
+      });
+      expect(container.querySelector('[aria-label="Reviewer model"]')?.textContent).toContain(
+        "Opus 4.6",
+      );
+      expect(container.querySelector('[aria-label="Builder model"]')?.textContent).toContain(
+        "Sonnet 4.6",
+      );
+      await clickByText("Apply");
+      expect(fixture.updateBoard.mock.calls.at(-1)?.[0]).toMatchObject({
+        environmentId: ENV_ID,
+        input: expect.objectContaining({
+          reviewerModelSelection: expect.objectContaining({
+            instanceId: addedId,
+            model: opus.slug,
+            options: [{ id: "reasoningEffort", value: "high" }],
+          }),
+        }),
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("hides unconfirmed paused review grades on board cards while showing confirmed grades", async () => {
+    const pausedItemId = "vibe-item-paused" as VibeItemId;
+    const confirmedItemId = "vibe-item-confirmed" as VibeItemId;
+    const pausedItem: VibeItem = {
+      ...makeItem(pausedItemId, "needs-you"),
+      title: "Paused review card",
+      reviewRound: 1,
+      attention: {
+        kind: "reviewer-edited",
+        message: "Files changed during the review.",
+        at: "2026-12-10T11:05:00.000Z",
+        reviewerEditPause: { id: "pause-1", source: "review", verificationFailed: false },
+      },
+    };
+    const confirmedItem: VibeItem = {
+      ...makeItem(confirmedItemId, "ready-to-release"),
+      title: "Confirmed review card",
+      reviewRound: 1,
+    };
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        items: [pausedItem, confirmedItem],
+        reviews: [
+          {
+            reviewId: "review-paused" as VibeReview["reviewId"],
+            itemId: pausedItemId,
+            round: 1,
+            reviewerThreadId: "thread-r1" as ThreadId,
+            status: "paused",
+            targetGrade: "A",
+            grades: [{ discipline: "Programming", grade: "A+", findings: "" }],
+            summary: "Looks great.",
+            reviewedCommit: null,
+            createdAt: "2026-12-10T11:01:00.000Z",
+            completedAt: null,
+          },
+          {
+            reviewId: "review-confirmed" as VibeReview["reviewId"],
+            itemId: confirmedItemId,
+            round: 1,
+            reviewerThreadId: "thread-r2" as ThreadId,
+            status: "passed",
+            targetGrade: "A",
+            grades: [{ discipline: "Programming", grade: "A", findings: "" }],
+            summary: "Passed.",
+            reviewedCommit: null,
+            createdAt: "2026-12-10T11:02:00.000Z",
+            completedAt: "2026-12-10T11:03:00.000Z",
+          },
+        ],
+      }),
+    );
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const pausedCard = container
+        .querySelector<HTMLElement>(`#vibe-item-card-${pausedItemId}`)
+        ?.closest("div.group");
+      const confirmedCard = container
+        .querySelector<HTMLElement>(`#vibe-item-card-${confirmedItemId}`)
+        ?.closest("div.group");
+      expect(pausedCard?.textContent).toContain("Paused review card");
+      expect(pausedCard?.textContent).not.toContain("Last A+");
+      expect(confirmedCard?.textContent).toContain("Confirmed review card");
+      expect(confirmedCard?.textContent).toContain("Last A");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("warns on every board while the scheduler is stuck, naming this board's item", async () => {
+    const stuckItem: VibeItem = { ...makeItem("item-stuck-1", "working"), title: "Stuck feature" };
+    const baseSnapshot = makeSnapshot({ items: [stuckItem] });
+    fixture.boardResult = AsyncResult.success({
+      ...baseSnapshot,
+      schedulerStall: {
+        since: "2026-12-10T08:03:25.000Z",
+        phase: "item",
+        itemId: stuckItem.itemId,
+        itemStatus: "working",
+      },
+    });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const banner = container.querySelector('[data-testid="vibe-scheduler-stall-banner"]');
+      expect(banner).not.toBeNull();
+      expect(banner?.getAttribute("role")).toBe("alert");
+      expect(banner?.textContent).toContain("“Stuck feature”");
+      expect(banner?.textContent).toContain("restart Solla");
+      const alerts = container.querySelector('[data-testid="vibe-board-alerts"]');
+      expect(alerts?.firstElementChild).toBe(banner);
+
+      fixture.boardResult = AsyncResult.success(baseSnapshot);
+      await render();
+      expect(container.querySelector('[data-testid="vibe-scheduler-stall-banner"]')).toBeNull();
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("links unconfirmed interrupted chats and lets the user confirm stopped to release the hold", async () => {
+    fixture.clearInterruptHold.mockClear();
+    const workerThreadId = "thread-paused-worker-1" as ThreadId;
+    const pausedItem: VibeItem = {
+      ...makeItem("item-paused-1", "queued"),
+      title: "Paused feature",
+      workerThreadId,
+    };
+    const baseSnapshot = makeSnapshot({ items: [pausedItem] });
+    fixture.boardResult = AsyncResult.success({
+      ...baseSnapshot,
+      pendingInterrupts: true,
+      interruptStopUnconfirmed: true,
+      unconfirmedInterruptThreadIds: [workerThreadId],
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const holdBanner = container.querySelector('[data-testid="vibe-queue-hold-banner"]');
+      expect(holdBanner).not.toBeNull();
+      expect(holdBanner?.children).toHaveLength(2);
+      expect(holdBanner?.className).toContain("border-amber-500/35");
+      expect(holdBanner?.className).not.toContain("border-rose-500/35");
+      const holdRegion = container.querySelector('[role="status"][aria-label="Queue hold"]');
+      expect(holdRegion).not.toBeNull();
+      expect(holdRegion?.querySelector("a")).toBeNull();
+      const chatGroup = holdBanner?.querySelector('[role="group"][aria-label="Interrupted chats"]');
+      expect(chatGroup).not.toBeNull();
+      expect(chatGroup?.parentElement).toBe(holdRegion?.parentElement);
+      const chatLink = chatGroup?.querySelector("a");
+      expect(chatLink?.querySelector(".truncate")?.textContent).toBe("Paused feature");
+      expect(chatLink?.textContent).toContain("(Builder)");
+      expect(chatLink?.className).toContain("min-w-0");
+      expect(chatLink?.className).toContain("max-w-full");
+      expect(chatLink?.className).toContain("rounded-full");
+      expect(chatLink?.className).not.toContain("bg-background/80");
+      expect(chatLink?.className).toContain("focus-visible:ring-2");
+      expect(chatLink?.className).toContain("focus-visible:ring-offset-1");
+      expect(chatLink?.className).toContain("pointer-coarse:after:min-h-9");
+
+      const actions = holdBanner?.querySelector('[data-testid="vibe-queue-hold-actions"]');
+      expect(actions).not.toBeNull();
+      expect(actions?.className).toContain("min-w-0");
+      expect(actions?.className).toContain("max-w-full");
+      expect(actions?.className).not.toContain("shrink-0");
+
+      const releaseButton = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.includes("Confirm stopped & release hold"));
+      expect(releaseButton).toBeDefined();
+      await act(async () => {
+        releaseButton!.click();
+      });
+      expect(fixture.clearInterruptHold).toHaveBeenCalledTimes(1);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  const stoppedPriorityMerge = (): VibeItem => ({
+    ...makeItem("merge-blocker", "needs-you"),
+    title: "Fix release conflict",
+    mergePriority: true,
+    attention: {
+      kind: "turn-failed",
+      message: "The provider returned an error before the merge was resolved.",
+      at: "2026-12-16T11:00:00.000Z",
+    },
+    mergeResolution: {
+      source: "release-kickback",
+      targetBranch: "main",
+      conflictFiles: ["src/auth.ts", "src/session.ts"],
+      reviewedCommit: "0123456789abcdef0123456789abcdef01234567",
+      detail: "Merging conflicts with main.",
+      since: "2026-12-16T10:00:00.000Z",
+    },
+  });
+
+  it("says a queued priority merge starts on its own, and Escalate needs no swap while only merges parked behind it fill the slots", async () => {
+    const queuedBlocker: VibeItem = {
+      ...stoppedPriorityMerge(),
+      status: "queued",
+      attention: null,
+    };
+    const parked = (id: string): VibeItem => ({
+      ...makeItem(id, "merging"),
+      workspaceKind: "worktree",
+    });
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        usesWorktrees: true,
+        items: [queuedBlocker, parked("parked-a"), parked("parked-b")],
+      }),
+    );
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const region = container.querySelector('[role="status"][aria-label="Queue hold"]');
+      expect(region?.textContent).toContain(
+        "It starts as soon as an agent slot frees up. Other board work waits until it lands.",
+      );
+      expect(region?.textContent).not.toContain("paused until the blocker is resolved");
+
+      const escalate = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-queue-hold-actions"] [data-testid="vibe-hold-escalate-merge-blocker"]',
+      );
+      expect(escalate).not.toBeNull();
+      await act(async () => escalate!.click());
+      const dialog = document.querySelector('[role="dialog"]');
+      expect(dialog?.textContent).toContain("Escalate this merge?");
+      // The two parked merges do not fill the board's two slots.
+      expect(dialog?.textContent).not.toContain("All agent slots are busy");
+      expect(dialog?.textContent).not.toContain("Every agent slot is busy");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("does not count merges parked behind a running blocker as agents in the status light", async () => {
+    const runningBlocker: VibeItem = {
+      ...stoppedPriorityMerge(),
+      status: "working",
+      attention: null,
+      workspaceKind: "worktree",
+    };
+    const parked = (id: string): VibeItem => ({
+      ...makeItem(id, "merging"),
+      workspaceKind: "worktree",
+    });
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        usesWorktrees: true,
+        items: [runningBlocker, parked("parked-a"), parked("parked-b")],
+      }),
+    );
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const statusLight = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-status-light"]',
+      )!;
+      expect(statusLight.getAttribute("aria-label")).toContain("1 active agent running");
+      await act(async () => statusLight.click());
+      const popover = document.querySelector<HTMLElement>(
+        '[data-testid="vibe-board-status-popover"]',
+      )!;
+      expect(popover.textContent).toContain("Running");
+      expect(popover.textContent).toContain("1/2 agents");
+      expect(popover.textContent).not.toContain("3/2");
+      expect(popover.textContent).not.toContain("3 active agents");
+      await act(async () => statusLight.click());
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("keeps a stopped priority merge holding the board, says why, and offers its hold decisions", async () => {
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [stoppedPriorityMerge(), makeItem("waiting", "queued")] }),
+    );
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const banner = container.querySelector('[data-testid="vibe-queue-hold-banner"]');
+      expect(banner?.className).toContain("border-rose-500/35");
+      const region = container.querySelector('[role="status"][aria-label="Queue hold"]');
+      expect(region?.textContent).toContain("Priority merge blocker · Fix release conflict");
+      expect(region?.textContent).toContain("It stopped before landing and still holds the board.");
+      expect(container.querySelector('[data-testid="vibe-queue-hold-reason"]')?.textContent).toBe(
+        "Stopped: The provider returned an error before the merge was resolved.",
+      );
+      const actions = container.querySelector('[data-testid="vibe-queue-hold-actions"]');
+      expect(
+        [...(actions?.querySelectorAll("button") ?? [])].map((button) =>
+          button.textContent?.trim(),
+        ),
+      ).toEqual(["Open blocker", "Escalate", "Veto hold", "Cancel blocker"]);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps the stopped priority-merge banner within phone and desktop widths in light and dark",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const hadDark = document.documentElement.classList.contains("dark");
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ items: [stoppedPriorityMerge(), makeItem("waiting", "queued")] }),
+      );
+      const board = renderBoard(container);
+      try {
+        for (const dark of [false, true]) {
+          document.documentElement.classList.toggle("dark", dark);
+          for (const [width, height] of [
+            [375, 760],
+            [1280, 800],
+          ] as const) {
+            await page.viewport(width, height);
+            await board.render();
+            const banner = container.querySelector<HTMLElement>(
+              '[data-testid="vibe-queue-hold-banner"]',
+            );
+            expect(banner).not.toBeNull();
+            expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+            const actions = [
+              ...container.querySelectorAll<HTMLButtonElement>(
+                '[data-testid="vibe-queue-hold-actions"] button',
+              ),
+            ];
+            expect(actions.length).toBe(4);
+            for (const button of actions) {
+              const rect = button.getBoundingClientRect();
+              expect(rect.right).toBeLessThanOrEqual(window.innerWidth);
+              // Compact controls stay compact on phones too.
+              expect(rect.height).toBeLessThan(36);
+            }
+          }
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDark);
+        await board.unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("renders a single unified rose hold banner for working and merging priority merge blockers", async () => {
+    const priorityBlocker: VibeItem = {
+      ...makeItem("merge-blocker", "working"),
+      title: "Fix release conflict",
+      mergePriority: true,
+    };
+    const waitingItem = makeItem("waiting", "queued");
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [priorityBlocker, waitingItem] }),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      for (const status of ["working", "merging"] as const) {
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({ items: [{ ...priorityBlocker, status }, waitingItem] }),
+        );
+        await render();
+
+        const holdBanner = container.querySelector('[data-testid="vibe-queue-hold-banner"]');
+        expect(holdBanner).not.toBeNull();
+        expect(holdBanner?.className).toContain("border-rose-500/35");
+        expect(holdBanner?.className).toContain("bg-rose-500/10");
+        expect(holdBanner?.className).not.toContain("border-amber-500/35");
+
+        const holdRegions = container.querySelectorAll('[role="status"][aria-label="Queue hold"]');
+        expect(holdRegions).toHaveLength(1);
+        const holdRegion = holdRegions[0]!;
+        expect(holdRegion.textContent).toContain("Priority merge blocker · Fix release conflict");
+        expect(holdRegion.textContent).toContain(
+          "It is running now. Other board work waits until it lands.",
+        );
+        const heading = holdRegion.querySelector(".font-semibold");
+        expect(heading?.className).toContain("line-clamp-2");
+        expect(heading?.className).toContain("wrap-anywhere");
+        expect(heading?.getAttribute("title")).toBeNull();
+        expect(container.textContent).not.toContain("Queue held for Fix release conflict");
+        expect(container.textContent).not.toContain("Inspect blocker");
+
+        const blockerButtons = Array.from(
+          container.querySelectorAll<HTMLButtonElement>("button"),
+        ).filter((button) => /Open blocker|Inspect blocker/.test(button.textContent ?? ""));
+        expect(blockerButtons).toHaveLength(1);
+        expect(blockerButtons[0]?.textContent?.trim()).toBe("Open blocker");
+      }
+
+      const openBlockerButton = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.trim() === "Open blocker");
+      await act(async () => {
+        openBlockerButton!.click();
+      });
+      const detailDialog = container.querySelector('[role="dialog"][aria-label="Item details"]');
+      expect(detailDialog?.textContent).toContain("Fix release conflict");
+      expect(detailDialog?.getAttribute("data-activation-hold")).toBe("");
+
+      // Opening a held sibling item surfaces the named priority blocker and how to release it.
+      const waitingCard = Array.from(container.querySelectorAll<HTMLElement>("button")).find((el) =>
+        el.textContent?.includes("waiting"),
+      );
+      expect(waitingCard).toBeDefined();
+      await act(async () => {
+        waitingCard!.click();
+      });
+      const heldDialog = container.querySelector('[role="dialog"][aria-label="Item details"]');
+      expect(heldDialog?.getAttribute("data-activation-hold")).toBe(
+        "Fix release conflict (merge-blocker) is a priority merge and holds this board until it lands. Wait for it to finish, or move it back to Queue first to Cancel blocker or Veto hold; it keeps the hold there.",
+      );
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("keeps interrupt-hold controls in the unified banner alongside an active priority merge blocker and in pending-interrupts-only mode", async () => {
+    fixture.clearInterruptHold.mockClear();
+    const workerThreadId = "thread-interrupt-1" as ThreadId;
+    const priorityBlocker: VibeItem = {
+      ...makeItem("merge-blocker-int", "reviewing"),
+      title: "Resolve merge hold",
+      mergePriority: true,
+    };
+    const pausedItem: VibeItem = {
+      ...makeItem("paused-during-merge", "queued"),
+      title: "Interrupted task",
+      workerThreadId,
+    };
+    const baseSnapshot = makeSnapshot({ items: [priorityBlocker, pausedItem] });
+    fixture.boardResult = AsyncResult.success({
+      ...baseSnapshot,
+      pendingInterrupts: true,
+      interruptStopUnconfirmed: true,
+      unconfirmedInterruptThreadIds: [workerThreadId],
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const holdBanner = container.querySelector('[data-testid="vibe-queue-hold-banner"]');
+      expect(holdBanner?.children).toHaveLength(2);
+      expect(holdBanner?.className).toContain("border-rose-500/35");
+      expect(holdBanner?.className).not.toContain("border-amber-500/35");
+
+      const holdRegions = container.querySelectorAll('[role="status"][aria-label="Queue hold"]');
+      expect(holdRegions).toHaveLength(1);
+      expect(holdRegions[0]?.textContent).toContain("Priority merge blocker · Resolve merge hold");
+      expect(holdRegions[0]?.querySelector("a")).toBeNull();
+      const chatGroup = holdBanner?.querySelector('[role="group"][aria-label="Interrupted chats"]');
+      expect(chatGroup).not.toBeNull();
+      expect(chatGroup?.parentElement).toBe(holdRegions[0]?.parentElement);
+      const chatLink = chatGroup?.querySelector("a");
+      expect(chatLink?.querySelector(".truncate")?.textContent).toBe("Interrupted task");
+      expect(chatLink?.textContent).toContain("(Builder)");
+      expect(chatLink?.className).toContain("min-w-0");
+      expect(chatLink?.className).toContain("max-w-full");
+      expect(chatLink?.className).toContain("bg-rose-500/10");
+      expect(chatLink?.className).not.toContain("bg-background/80");
+      expect(chatLink?.className).toContain("focus-visible:ring-2");
+      expect(chatLink?.className).toContain("focus-visible:ring-offset-1");
+
+      const actions = holdBanner?.querySelector('[data-testid="vibe-queue-hold-actions"]');
+      expect(actions).not.toBeNull();
+      expect(actions?.className).toContain("min-w-0");
+      expect(actions?.className).toContain("max-w-full");
+      expect(actions?.className).not.toContain("shrink-0");
+
+      expect(
+        Array.from(container.querySelectorAll("button")).filter(
+          (button) => button.textContent?.trim() === "Open blocker",
+        ),
+      ).toHaveLength(1);
+      const releaseButtons = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button"),
+      ).filter((button) => button.textContent?.trim() === "Confirm stopped & release hold");
+      expect(releaseButtons).toHaveLength(1);
+      await act(async () => {
+        releaseButtons[0]!.click();
+      });
+      expect(fixture.clearInterruptHold).toHaveBeenCalledTimes(1);
+
+      // Pending interrupts without an active blocker item
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({ items: [pausedItem] }),
+        pendingInterrupts: true,
+      });
+      await render();
+
+      const interruptOnlyBanner = container.querySelector('[data-testid="vibe-queue-hold-banner"]');
+      expect(interruptOnlyBanner?.children).toHaveLength(1);
+      expect(
+        interruptOnlyBanner?.querySelector('[data-testid="vibe-queue-hold-actions"]'),
+      ).toBeNull();
+      expect(interruptOnlyBanner?.className).toContain("border-amber-500/35");
+      expect(interruptOnlyBanner?.className).toContain("bg-amber-500/10");
+      expect(interruptOnlyBanner?.className).not.toContain("border-rose-500/35");
+
+      const interruptOnlyRegions = container.querySelectorAll(
+        '[role="status"][aria-label="Queue hold"]',
+      );
+      expect(interruptOnlyRegions).toHaveLength(1);
+      expect(interruptOnlyRegions[0]?.textContent).toContain("Queue held while chats stop");
+      expect(interruptOnlyRegions[0]?.textContent).toContain(
+        "Waiting for the interrupted chats to stop.",
+      );
+      expect(
+        Array.from(container.querySelectorAll("button")).some(
+          (button) => button.textContent?.trim() === "Open blocker",
+        ),
+      ).toBe(false);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("keeps deploy-recovery blockers labeled as amber queue holds rather than priority merge blockers while active", async () => {
+    const recoveryBlocker: VibeItem = {
+      ...makeItem("active-recovery", "working"),
+      title: "Fix staging deploy",
+      mergePriority: true,
+      deployRecovery: {
+        releaseId: "release-fixture" as VibeReleaseHistoryEntry["releaseId"],
+        targetBranch: "release/stable",
+        deployThreadId: "deploy-fixture" as ThreadId,
+        failedAt: "2026-12-10T11:00:00.000Z",
+        manual: false,
+      },
+    };
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [recoveryBlocker] }));
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const holdBanner = container.querySelector('[data-testid="vibe-queue-hold-banner"]');
+      expect(holdBanner?.className).toContain("border-amber-500/35");
+      expect(holdBanner?.className).toContain("bg-amber-500/10");
+      expect(holdBanner?.className).not.toContain("border-rose-500/35");
+
+      const holdRegions = container.querySelectorAll('[role="status"][aria-label="Queue hold"]');
+      expect(holdRegions).toHaveLength(1);
+      expect(holdRegions[0]?.textContent).toContain("Queue held for Fix staging deploy");
+      expect(holdRegions[0]?.textContent).not.toContain("Priority merge blocker");
+      expect(holdRegions[0]?.textContent).toContain(
+        "It is running now. Other board work waits until it finishes.",
+      );
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("offers Escalate, Veto hold and Cancel blocker on a queued deploy-recovery hold, and marks a vetoed card", async () => {
+    const recovery = {
+      releaseId: "release-fixture" as VibeReleaseHistoryEntry["releaseId"],
+      targetBranch: "release/stable",
+      deployThreadId: null,
+      failedAt: "2026-12-10T11:00:00.000Z",
+      manual: false,
+    };
+    const queuedHold: VibeItem = {
+      ...makeItem("queued-recovery", "queued"),
+      title: "Fix staging deploy",
+      mergePriority: true,
+      deployRecovery: recovery,
+    };
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [queuedHold] }));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const actions = container.querySelector(
+        '[data-testid="vibe-queue-hold-banner"] [data-testid="vibe-queue-hold-actions"]',
+      );
+      expect(
+        Array.from(actions?.querySelectorAll("button") ?? []).map((b) => b.textContent?.trim()),
+      ).toEqual(["Open blocker", "Escalate", "Veto hold", "Cancel blocker"]);
+      expect(
+        container.querySelector('[data-testid="vibe-item-hold-vetoed-queued-recovery"]'),
+      ).toBeNull();
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [
+            {
+              ...queuedHold,
+              mergePriority: false,
+              deployRecovery: { ...recovery, holdVetoedAt: "2026-12-10T11:30:00.000Z" },
+            },
+          ],
+        }),
+      );
+      await render();
+      expect(container.querySelector('[data-testid="vibe-queue-hold-banner"]')).toBeNull();
+      expect(
+        container.querySelector('[data-testid="vibe-item-hold-vetoed-queued-recovery"]')
+          ?.textContent,
+      ).toBe("Hold vetoed");
+      const start = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Start Fix staging deploy"]',
+      );
+      expect(start?.disabled).toBe(true);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest(
+    "remembers worktree retention across creation modes and can restore the settings default",
+    async () => {
+      if (inBrowser) {
+        const { page } = await import("vite-plus/test/browser");
+        await page.viewport(1280, 860);
+        await import("../../index.css");
+      }
+      const base = makeSnapshot({ usesWorktrees: true });
+      fixture.boardResult = AsyncResult.success({
+        ...base,
+        board: { ...base.board, keepWorktreeDefault: true },
+      });
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const { render, unmount } = renderBoard(container);
+      const clickButton = async (label: string) => {
+        const button = Array.from(document.querySelectorAll("button")).find(
+          (el) => el.textContent?.trim() === label,
+        );
+        expect(button, label).toBeTruthy();
+        await act(async () => button!.click());
+      };
+      const toggle = () =>
+        document.querySelector<HTMLElement>('[role="switch"][aria-label="Keep worktree"]')!;
+      try {
+        await render();
+        await clickButton("New item");
+        expect(toggle().getAttribute("aria-checked")).toBe("true");
+        await clickButton("Use Settings default");
+        expect(fixture.updateBoard).toHaveBeenCalledWith({
+          environmentId: ENV_ID,
+          input: { projectId: PROJECT_ID, keepWorktreeDefault: null },
+        });
+        fixture.boardResult = AsyncResult.success(base);
+        await render();
+        expect(toggle().getAttribute("aria-checked")).toBe("false");
+        await act(async () => toggle().click());
+        await clickButton("Manual");
+        expect(toggle().getAttribute("aria-checked")).toBe("true");
+        const input = document.querySelector<HTMLInputElement>("#vibe-new-title")!;
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+            input,
+            "Check layout",
+          );
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await clickButton("Add to queue");
+        expect(fixture.createItem).toHaveBeenCalledWith({
+          environmentId: ENV_ID,
+          input: expect.objectContaining({ projectId: PROJECT_ID, keepWorktree: true }),
+        });
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("prefers Builder model over Advisor model for Auto intake and omits Max review rounds controls", async () => {
+    const builderSelection: ModelSelection = {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-builder",
+    };
+    const advisorSelection: ModelSelection = {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-advisor-heavy",
+    };
+    const baseSnapshot = makeSnapshot({ items: [], usesWorktrees: true });
+    fixture.boardResult = AsyncResult.success({
+      ...baseSnapshot,
+      board: {
+        ...baseSnapshot.board,
+        maxReviewRounds: 4,
+        modelSelection: builderSelection,
+        advisorModelSelection: advisorSelection,
+      },
+    });
+    window.localStorage?.clear?.();
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      // Neither the desktop header nor the expanded mobile settings drawer renders Max review rounds controls.
+      expect(container.querySelectorAll('[aria-label="Max review rounds"]').length).toBe(0);
+      expect(container.textContent).not.toContain("Max 4 rounds");
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+          ?.click();
+      });
+      expect(container.querySelectorAll('[aria-label="Max review rounds"]').length).toBe(0);
+      expect(container.textContent).not.toContain("Max 4 rounds");
+
+      // Open the Auto intake dialog and submit a request -> must send Builder model, not Advisor model.
+      const newRequestButton = Array.from(container.querySelectorAll("button")).find((button) =>
+        button.textContent?.includes("New item"),
+      );
+      expect(newRequestButton).toBeTruthy();
+      await act(async () => {
+        newRequestButton!.click();
+      });
+      await act(async () =>
+        document.querySelector<HTMLElement>('[role="switch"][aria-label="Keep worktree"]')!.click(),
+      );
+      const autoTextarea = document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
+      expect(autoTextarea).toBeTruthy();
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+        setter?.call(autoTextarea, "Tighten header padding");
+        autoTextarea!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const submitButton = Array.from(document.querySelectorAll("button")).find((button) =>
+        button.textContent?.includes("Auto-route"),
+      );
+      expect(submitButton).toBeTruthy();
+      await act(async () => {
+        submitButton!.click();
+      });
+      await vi.waitFor(() => {
+        expect(fixture.autoIntake).toHaveBeenCalledTimes(1);
+      });
+      const sentPayload = fixture.autoIntake.mock.calls[0]?.[0] as {
+        readonly input?: { readonly modelSelection?: ModelSelection };
+      };
+      expect(sentPayload?.input).toMatchObject({ keepWorktree: true });
+      expect(sentPayload?.input?.modelSelection?.model).toBe("gpt-builder");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("defaults worktree release approval toggle to Auto-merge and uses consistent Auto-merge / Manual release labels on header and Done column", async () => {
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ usesWorktrees: true }));
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      await render();
+
+      // Desktop board header Release button shows Auto-merge (not bare Auto) when auto-merge is active.
+      const desktopReleaseButton = [
+        ...container.querySelectorAll<HTMLButtonElement>("header button"),
+      ].find((button) => button.textContent?.includes("Release"));
+      expect(desktopReleaseButton?.textContent).toContain("Auto-merge");
+
+      const toggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic merge"]',
+      );
+      expect(toggle).not.toBeNull();
+      expect(toggle?.getAttribute("aria-checked")).toBe("true");
+      expect(toggle?.textContent).toContain("Auto-merge");
+
+      await act(async () => {
+        toggle?.click();
+      });
+
+      expect(fixture.updateBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          releaseApproval: "manual",
+        },
+      });
+
+      // Manual release state uses consistent "Manual release" wording (not bare "Manual").
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ usesWorktrees: true, releaseApproval: "manual" }),
+      );
+      await render();
+      const manualToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic merge"]',
+      );
+      expect(manualToggle?.getAttribute("aria-checked")).toBe("false");
+      expect(manualToggle?.textContent).toContain("Manual release");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("matches Queue lane Auto-dequeue/Manual dequeue and Done lane Auto-deploy/Manual deploy toggles to Auto-merge/Manual release styling and icons across desktop header and mobile controls", async () => {
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        usesWorktrees: true,
+        autoDequeue: true,
+        releaseApproval: "auto",
+        deployMode: "auto",
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+
+    const getQueueHeaderToggle = () =>
+      [
+        ...container.querySelectorAll<HTMLButtonElement>(
+          'button[role="switch"][aria-label="Toggle automatic dequeue"]',
+        ),
+      ].find((button) => button.closest("#vibe-board-mobile-menu") === null);
+
+    try {
+      await render();
+
+      // Auto state: Queue Auto-dequeue and Done Auto-deploy toggles match Done Auto-merge classes and icon.
+      const queueAutoToggle = getQueueHeaderToggle();
+      const doneAutoToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic merge"]',
+      );
+      const deployAutoToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic deploy"]',
+      );
+      expect(queueAutoToggle).not.toBeNull();
+      expect(queueAutoToggle).toBeDefined();
+      expect(doneAutoToggle).not.toBeNull();
+      expect(deployAutoToggle).not.toBeNull();
+      expect(queueAutoToggle?.getAttribute("aria-checked")).toBe("true");
+      expect(queueAutoToggle?.textContent).toBe("Auto-dequeue");
+      expect(queueAutoToggle?.className).toBe(doneAutoToggle?.className);
+      expect(deployAutoToggle?.getAttribute("aria-checked")).toBe("true");
+      expect(deployAutoToggle?.textContent).toBe("Auto-deploy");
+      expect(deployAutoToggle?.className).toBe(doneAutoToggle?.className);
+      expect(queueAutoToggle?.className).toContain("h-5");
+      expect(queueAutoToggle?.className).toContain("gap-1");
+      expect(queueAutoToggle?.className).toContain("rounded-full");
+      expect(queueAutoToggle?.className).toContain("whitespace-nowrap");
+      expect(queueAutoToggle?.className).not.toContain("min-h-11");
+      expect(queueAutoToggle?.className).not.toContain("h-11");
+
+      const queueAutoIcon = queueAutoToggle?.querySelector("svg");
+      const doneAutoIcon = doneAutoToggle?.querySelector("svg");
+      const deployAutoIcon = deployAutoToggle?.querySelector("svg");
+      expect(queueAutoIcon).not.toBeNull();
+      expect(doneAutoIcon).not.toBeNull();
+      expect(deployAutoIcon).not.toBeNull();
+      expect(queueAutoIcon?.getAttribute("aria-hidden")).toBe("true");
+      expect(queueAutoIcon?.getAttribute("class")).toContain("size-2.5");
+      expect(queueAutoIcon?.getAttribute("class")).toContain("shrink-0");
+      expect(queueAutoIcon?.innerHTML).toBe(doneAutoIcon?.innerHTML);
+      expect(deployAutoIcon?.getAttribute("aria-hidden")).toBe("true");
+      expect(deployAutoIcon?.getAttribute("class")).toContain("size-2.5");
+      expect(deployAutoIcon?.getAttribute("class")).toContain("shrink-0");
+      expect(deployAutoIcon?.innerHTML).toBe(doneAutoIcon?.innerHTML);
+
+      await act(async () => {
+        queueAutoToggle?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, autoDequeue: false },
+      });
+
+      // Open mobile three-dots menu and Models settings drawer in Auto state.
+      // Auto-dequeue lives once inside the mobile menu (never duplicated in the models drawer).
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-menu-toggle"]')
+          ?.click();
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+          ?.click();
+      });
+
+      const mobileMenuAutoSwitch = document.querySelector<HTMLButtonElement>(
+        '#vibe-board-mobile-menu button[role="switch"][aria-label="Toggle automatic dequeue"]',
+      );
+      expect(mobileMenuAutoSwitch).not.toBeNull();
+      expect(mobileMenuAutoSwitch?.getAttribute("aria-checked")).toBe("true");
+      expect(mobileMenuAutoSwitch?.className).not.toContain("min-h-11");
+      const mobileMenuAutoPill =
+        mobileMenuAutoSwitch?.querySelector<HTMLSpanElement>("span.rounded-full");
+      expect(mobileMenuAutoPill?.textContent).toBe("Auto-dequeue");
+      expect(mobileMenuAutoPill?.className).toContain("h-5");
+      expect(mobileMenuAutoPill?.className).toContain("gap-1");
+      expect(mobileMenuAutoPill?.className).toContain("border-emerald-500/35");
+      expect(mobileMenuAutoPill?.className).toContain("bg-emerald-500/12");
+      expect(mobileMenuAutoPill?.className).not.toContain("amber-");
+      expect(mobileMenuAutoPill?.querySelector("svg")?.innerHTML).toBe(doneAutoIcon?.innerHTML);
+      expect(
+        container.querySelector('#vibe-board-model-settings button[role="switch"]'),
+      ).toBeNull();
+
+      // Manual state: Queue Manual dequeue and Done Manual deploy match Manual release neutral chrome & PlayIcon.
+      fixture.updateBoard.mockClear();
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          usesWorktrees: true,
+          autoDequeue: false,
+          releaseApproval: "manual",
+          deployMode: "manual",
+        }),
+      );
+      await render();
+
+      const queueManualToggle = getQueueHeaderToggle();
+      const doneManualToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic merge"]',
+      );
+      const deployManualToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic deploy"]',
+      );
+      expect(queueManualToggle).toBeDefined();
+      expect(doneManualToggle).not.toBeNull();
+      expect(deployManualToggle).not.toBeNull();
+      expect(queueManualToggle?.getAttribute("aria-checked")).toBe("false");
+      expect(queueManualToggle?.textContent).toBe("Manual dequeue");
+      expect(queueManualToggle?.className).toBe(doneManualToggle?.className);
+      expect(deployManualToggle?.getAttribute("aria-checked")).toBe("false");
+      expect(deployManualToggle?.textContent).toBe("Manual deploy");
+      expect(deployManualToggle?.className).toBe(doneManualToggle?.className);
+      expect(queueManualToggle?.className).toContain("border-border/80");
+      expect(queueManualToggle?.className).toContain("bg-background/70");
+      expect(queueManualToggle?.className).toContain("text-muted-foreground");
+      expect(queueManualToggle?.className).not.toContain("amber-");
+
+      const queueManualIcon = queueManualToggle?.querySelector("svg");
+      const doneManualIcon = doneManualToggle?.querySelector("svg");
+      const deployManualIcon = deployManualToggle?.querySelector("svg");
+      expect(queueManualIcon).not.toBeNull();
+      expect(doneManualIcon).not.toBeNull();
+      expect(deployManualIcon).not.toBeNull();
+      expect(queueManualIcon?.getAttribute("aria-hidden")).toBe("true");
+      expect(queueManualIcon?.getAttribute("class")).toContain("size-2.5");
+      expect(queueManualIcon?.getAttribute("class")).toContain("shrink-0");
+      expect(queueManualIcon?.innerHTML).toBe(doneManualIcon?.innerHTML);
+      expect(queueManualIcon?.innerHTML).not.toBe(doneAutoIcon?.innerHTML);
+      expect(deployManualIcon?.innerHTML).toBe(doneManualIcon?.innerHTML);
+
+      await act(async () => {
+        queueManualToggle?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, autoDequeue: true },
+      });
+
+      await act(async () => {
+        const menuToggle = container.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-mobile-menu-toggle"]',
+        );
+        if (menuToggle?.getAttribute("aria-expanded") !== "true") {
+          menuToggle?.click();
+        }
+      });
+
+      const mobileMenuManualSwitch = document.querySelector<HTMLButtonElement>(
+        '#vibe-board-mobile-menu button[role="switch"][aria-label="Toggle automatic dequeue"]',
+      );
+      expect(mobileMenuManualSwitch?.getAttribute("aria-checked")).toBe("false");
+      const mobileMenuManualPill =
+        mobileMenuManualSwitch?.querySelector<HTMLSpanElement>("span.rounded-full");
+      expect(mobileMenuManualPill?.textContent).toBe("Manual dequeue");
+      expect(mobileMenuManualPill?.className).toContain("border-border/80");
+      expect(mobileMenuManualPill?.className).toContain("bg-background/70");
+      expect(mobileMenuManualPill?.className).toContain("text-muted-foreground");
+      expect(mobileMenuManualPill?.className).not.toContain("amber-");
+      expect(mobileMenuManualPill?.querySelector("svg")?.innerHTML).toBe(doneManualIcon?.innerHTML);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("toggles Done column Auto-deploy chip via updateBoard, handles workspace mismatch, failure toast, and non-worktree hiding", async () => {
+    const repoRoot = "/Users/me/acme";
+    const otherDeployRoot = "/Users/me/acme-deploy";
+    fixture.updateBoard.mockClear();
+    const toastSpy = vi.spyOn(toastManager, "add");
+
+    let resolveToggle!: (value: { _tag: "Success"; value: VibeBoardSnapshot }) => void;
+    const manualSnapshot = makeSnapshot({
+      usesWorktrees: true,
+      deployMode: "manual",
+      deployWorkflowFiles: ["scripts/deploy.sh"],
+      repositoryRoot: repoRoot,
+      workspaceRoot: repoRoot,
+      deployWorkspaceRoot: repoRoot,
+    });
+    const autoSnapshot = makeSnapshot({
+      usesWorktrees: true,
+      deployMode: "auto",
+      deployWorkflowFiles: ["scripts/deploy.sh"],
+      repositoryRoot: repoRoot,
+      workspaceRoot: repoRoot,
+      deployWorkspaceRoot: repoRoot,
+    });
+    fixture.boardResult = AsyncResult.success(manualSnapshot);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      await render();
+      const deployToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic deploy"]',
+      );
+      expect(deployToggle).not.toBeNull();
+      expect(deployToggle?.getAttribute("aria-checked")).toBe("false");
+      expect(deployToggle?.textContent).toBe("Manual deploy");
+      expect(deployToggle?.disabled).toBe(false);
+
+      // Clicking while in flight guards against double submits and forwards expectedWorkspaceRoot.
+      fixture.updateBoard.mockImplementationOnce(
+        () =>
+          new Promise<{ _tag: "Success"; value: VibeBoardSnapshot }>((resolve) => {
+            resolveToggle = resolve;
+          }),
+      );
+      await act(async () => {
+        deployToggle?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledTimes(1);
+      expect(fixture.updateBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          deployMode: "auto",
+          expectedWorkspaceRoot: repoRoot,
+        },
+      });
+      expect(deployToggle?.disabled).toBe(true);
+      await act(async () => {
+        deployToggle?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveToggle({ _tag: "Success", value: autoSnapshot });
+      });
+
+      // Switch to auto snapshot and toggle back to manual.
+      fixture.updateBoard.mockClear();
+      fixture.updateBoard.mockResolvedValueOnce({ _tag: "Success", value: manualSnapshot });
+      fixture.boardResult = AsyncResult.success(autoSnapshot);
+      await render();
+
+      const autoToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic deploy"]',
+      );
+      expect(autoToggle?.getAttribute("aria-checked")).toBe("true");
+      expect(autoToggle?.textContent).toBe("Auto-deploy");
+      await act(async () => {
+        autoToggle?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          deployMode: "manual",
+          expectedWorkspaceRoot: repoRoot,
+        },
+      });
+
+      // Failed update surfaces an error toast instead of failing silently.
+      fixture.updateBoard.mockResolvedValueOnce({
+        _tag: "Failure",
+        cause: Cause.fail(new Error("Deploy directory changed")),
+      });
+      await act(async () => {
+        autoToggle?.click();
+      });
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "error",
+          title: "Could not update deploy mode",
+          description: "Deploy directory changed",
+        }),
+      );
+
+      // Deploy directory mismatch: Manual deploy is disabled with explanatory title; Auto-deploy shows inactive amber state and can still be turned off.
+      fixture.updateBoard.mockClear();
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          usesWorktrees: true,
+          deployMode: "manual",
+          repositoryRoot: repoRoot,
+          workspaceRoot: repoRoot,
+          deployWorkspaceRoot: otherDeployRoot,
+        }),
+      );
+      await render();
+      const mismatchManualToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic deploy"]',
+      );
+      expect(mismatchManualToggle?.disabled).toBe(true);
+      expect(mismatchManualToggle?.getAttribute("title")).toContain(
+        "deployment directory matches the Release repository",
+      );
+      await act(async () => {
+        mismatchManualToggle?.click();
+      });
+      expect(fixture.updateBoard).not.toHaveBeenCalled();
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          usesWorktrees: true,
+          deployMode: "auto",
+          repositoryRoot: repoRoot,
+          workspaceRoot: repoRoot,
+          deployWorkspaceRoot: otherDeployRoot,
+        }),
+      );
+      await render();
+      const mismatchAutoToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic deploy"]',
+      );
+      expect(mismatchAutoToggle?.disabled).toBe(false);
+      expect(mismatchAutoToggle?.className).toContain("amber-");
+      fixture.updateBoard.mockResolvedValueOnce({ _tag: "Success", value: manualSnapshot });
+      await act(async () => {
+        mismatchAutoToggle?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          deployMode: "manual",
+          expectedWorkspaceRoot: otherDeployRoot,
+        },
+      });
+
+      // Non-worktree board hides Done merge/deploy controls cleanly.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ usesWorktrees: false, deployMode: "manual" }),
+      );
+      await render();
+      expect(
+        container.querySelector('button[role="switch"][aria-label="Toggle automatic deploy"]'),
+      ).toBeNull();
+    } finally {
+      toastSpy.mockRestore();
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("places the Deploy role tile inside the responsive role grid alongside the other four roles", async () => {
+    for (const usesWorktrees of [true, false]) {
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ usesWorktrees }));
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const { render, unmount } = renderBoard(container);
+
+      try {
+        await render();
+        await act(async () => {
+          container
+            .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+            ?.click();
+        });
+
+        const grid = container.querySelector<HTMLElement>('[data-slot="vibe-role-model-grid"]');
+        expect(grid).not.toBeNull();
+        expect(grid?.className).toContain("grid-cols-1");
+        expect(grid?.className).toContain("md:grid-cols-2");
+        expect(grid?.className).toContain("xl:grid-cols-4");
+
+        const cards = [
+          ...container.querySelectorAll<HTMLElement>('[data-slot="vibe-role-model-card"]'),
+        ];
+        expect(cards.map((card) => card.getAttribute("data-role"))).toEqual([
+          "builder",
+          "advisor",
+          "reviewer",
+          "release",
+          "deploy",
+        ]);
+        for (const card of cards) {
+          expect(card.parentElement).toBe(grid);
+        }
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    }
+  });
+
+  it("shows a role subtitle tooltip on focus only when the subtitle is truncated and closes it when it fits", async () => {
+    expect(isRoleSubtitleTruncated({ scrollWidth: 260, clientWidth: 140 })).toBe(true);
+    expect(isRoleSubtitleTruncated({ scrollWidth: 140, clientWidth: 140 })).toBe(false);
+    expect(isRoleSubtitleTruncated({ scrollWidth: 120, clientWidth: 180 })).toBe(false);
+    expect(isRoleSubtitleTruncated(null)).toBe(false);
+
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ usesWorktrees: true }));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      await render();
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+          ?.click();
+      });
+
+      const advisorSubtitle = container.querySelector<HTMLParagraphElement>(
+        '[data-role="advisor"] [data-slot="vibe-role-model-subtitle"]',
+      )!;
+      const builderSubtitle = container.querySelector<HTMLParagraphElement>(
+        '[data-role="builder"] [data-slot="vibe-role-model-subtitle"]',
+      )!;
+      expect(advisorSubtitle).not.toBeNull();
+      expect(builderSubtitle).not.toBeNull();
+      expect(advisorSubtitle.className).toContain("md:truncate");
+      expect(advisorSubtitle.className).toContain("max-md:wrap-anywhere");
+
+      // Fits without truncation: no tab stop and no tooltip when hovered/focused.
+      Object.defineProperty(builderSubtitle, "scrollWidth", { configurable: true, value: 120 });
+      Object.defineProperty(builderSubtitle, "clientWidth", { configurable: true, value: 180 });
+      await act(async () => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      expect(builderSubtitle.hasAttribute("tabindex")).toBe(false);
+      await act(async () => {
+        builderSubtitle.dispatchEvent(new PointerEvent("pointerenter", { bubbles: true }));
+        builderSubtitle.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+      });
+      expect(document.querySelector('[role="tooltip"]:not([data-closed])')).toBeNull();
+
+      // Truncated subtitle: becomes keyboard focusable and displays full description in tooltip.
+      Object.defineProperty(advisorSubtitle, "scrollWidth", { configurable: true, value: 260 });
+      Object.defineProperty(advisorSubtitle, "clientWidth", { configurable: true, value: 140 });
+      await act(async () => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      expect(advisorSubtitle.getAttribute("tabindex")).toBe("0");
+
+      const originalMatches = advisorSubtitle.matches.bind(advisorSubtitle);
+      vi.spyOn(advisorSubtitle, "matches").mockImplementation(
+        (selector) => selector === ":focus-visible" || originalMatches(selector),
+      );
+      await act(async () => {
+        advisorSubtitle.focus();
+      });
+      expect(document.querySelector('[role="tooltip"]:not([data-closed])')?.textContent).toBe(
+        "Guides Builder on start & when grades stall",
+      );
+
+      // Once layout widens so the subtitle fits again, tooltip closes and tabIndex clears.
+      Object.defineProperty(advisorSubtitle, "scrollWidth", { configurable: true, value: 140 });
+      Object.defineProperty(advisorSubtitle, "clientWidth", { configurable: true, value: 140 });
+      await act(async () => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      expect(document.querySelector('[role="tooltip"]:not([data-closed])')).toBeNull();
+      expect(advisorSubtitle.hasAttribute("tabindex")).toBe(false);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "keeps the Deploy tile column-sized across desktop and tablet viewports and shows hover tooltips only for truncated subtitles",
+    async () => {
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ usesWorktrees: true }));
+      const { page, userEvent } = await import("vite-plus/test/browser");
+      await page.viewport(1280, 800);
+      await import("../../index.css");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+
+      try {
+        await render();
+        await act(async () => page.getByTestId("vibe-board-models-toggle").click());
+
+        const grid = container.querySelector<HTMLElement>('[data-slot="vibe-role-model-grid"]')!;
+        const cardByRole = (role: string) =>
+          container.querySelector<HTMLElement>(
+            `[data-slot="vibe-role-model-card"][data-role="${role}"]`,
+          )!;
+
+        const builderRect = cardByRole("builder").getBoundingClientRect();
+        const deployRect = cardByRole("deploy").getBoundingClientRect();
+        const gridRect = grid.getBoundingClientRect();
+        expect(Math.abs(deployRect.width - builderRect.width)).toBeLessThanOrEqual(1);
+        expect(deployRect.width).toBeLessThan(gridRect.width / 2);
+
+        // Constrain the board width (as when the app sidebar is open) so 4-column tiles
+        // truncate long subtitles with ellipsis while wide viewports let them fit.
+        const releaseSubtitle = container.querySelector<HTMLParagraphElement>(
+          '[data-role="release"] [data-slot="vibe-role-model-subtitle"]',
+        )!;
+        const deploySubtitle = container.querySelector<HTMLParagraphElement>(
+          '[data-role="deploy"] [data-slot="vibe-role-model-subtitle"]',
+        )!;
+        container.style.width = "920px";
+        await vi.waitFor(() => {
+          expect(releaseSubtitle.scrollWidth).toBeGreaterThan(releaseSubtitle.clientWidth);
+          expect(releaseSubtitle.getAttribute("tabindex")).toBe("0");
+        });
+
+        const releaseTooltip = page.getByRole("tooltip", {
+          name: "Audits final merges, conflicts & version tags",
+        });
+
+        // Hovering a truncated subtitle displays the full description in a tooltip.
+        await act(async () => userEvent.hover(releaseSubtitle));
+        await expect.element(releaseTooltip).toBeVisible();
+        await act(async () => userEvent.unhover(releaseSubtitle));
+        await expect.element(releaseTooltip).not.toBeInTheDocument();
+
+        // Focusing a truncated subtitle via keyboard navigation also displays the tooltip.
+        const reviewerButtons = [
+          ...cardByRole("reviewer").querySelectorAll<HTMLElement>("button, [tabindex='0']"),
+        ];
+        const lastReviewerFocusable = reviewerButtons.at(-1)!;
+        await act(async () => {
+          lastReviewerFocusable.focus();
+        });
+        await act(async () => userEvent.tab());
+        await expect.element(releaseSubtitle).toHaveFocus();
+        await expect.element(releaseTooltip).toBeVisible();
+        await act(async () => userEvent.keyboard("{Escape}"));
+        await expect.element(releaseTooltip).not.toBeInTheDocument();
+
+        // At wide desktop width where subtitles fit without truncation, hovering opens no tooltip.
+        container.style.width = "1600px";
+        await page.viewport(1600, 800);
+        await vi.waitFor(() => {
+          expect(deploySubtitle.scrollWidth).toBeLessThanOrEqual(deploySubtitle.clientWidth);
+          expect(deploySubtitle.hasAttribute("tabindex")).toBe(false);
+        });
+        await act(async () => userEvent.hover(deploySubtitle));
+        expect(document.querySelector('[role="tooltip"]:not([data-closed])')).toBeNull();
+
+        // Tablet 2-column grid keeps Deploy matching the other tiles' column width.
+        container.style.width = "";
+        await page.viewport(900, 800);
+        await vi.waitFor(() => {
+          const tabletBuilder = cardByRole("builder").getBoundingClientRect();
+          const tabletDeploy = cardByRole("deploy").getBoundingClientRect();
+          const tabletGrid = grid.getBoundingClientRect();
+          expect(Math.abs(tabletDeploy.width - tabletBuilder.width)).toBeLessThanOrEqual(1);
+          expect(tabletDeploy.width).toBeLessThan(tabletGrid.width * 0.6);
+        });
+
+        // Mobile 1-column layout stacks cleanly and wraps subtitles without clipping.
+        await page.viewport(375, 812);
+        await vi.waitFor(() => {
+          const mobileBuilder = cardByRole("builder").getBoundingClientRect();
+          const mobileDeploy = cardByRole("deploy").getBoundingClientRect();
+          expect(mobileDeploy.width).toBeGreaterThan(250);
+          expect(Math.abs(mobileDeploy.width - mobileBuilder.width)).toBeLessThanOrEqual(1);
+          expect(releaseSubtitle.scrollWidth).toBeLessThanOrEqual(releaseSubtitle.clientWidth);
+        });
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("manages curated board tags, preserves legacy tag filtering/editing, and consolidates legacy tags", async () => {
+    const legacyItem = {
+      ...makeItem("item-legacy", "queued"),
+      title: "Fix terrain collision seam",
+      itemType: "bug" as const,
+      priority: "high" as const,
+      tags: ["collision", "ui"] as ReadonlyArray<VibeTag>,
+    };
+    const curatedItem = {
+      ...makeItem("item-curated", "queued"),
+      title: "Tighten auth token refresh",
+      itemType: "feature" as const,
+      priority: "medium" as const,
+      tags: ["auth"] as ReadonlyArray<VibeTag>,
+    };
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [legacyItem, curatedItem] }));
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      await render();
+
+      // Desktop filter drawer is collapsed by default; expand it via the desktop Filter toggle.
+      expect(container.querySelector('[role="group"][aria-label="Tag filters"]')).toBeNull();
+      const filterToggle = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-filter-toggle"]',
+      )!;
+      await act(async () => {
+        filterToggle.click();
+      });
+
+      // Legacy tag renders with dashed border in the filter bar and still filters board items.
+      const filterBar = container.querySelector('[role="group"][aria-label="Tag filters"]')!;
+      const collisionBtn = Array.from(filterBar.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes("collision") && btn.hasAttribute("aria-pressed"),
+      );
+      expect(collisionBtn).toBeDefined();
+      expect(collisionBtn?.parentElement?.classList.contains("border-dashed")).toBe(true);
+
+      await act(async () => {
+        collisionBtn!.click();
+      });
+      expect(container.textContent).toContain("Fix terrain collision seam");
+      expect(container.textContent).not.toContain("Tighten auth token refresh");
+
+      // Clear filter so both items are visible again.
+      const clearBtn = Array.from(filterBar.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes("Clear"),
+      );
+      await act(async () => {
+        clearBtn!.click();
+      });
+
+      // Open Edit tag dialog on legacy "collision" tag and verify 1-click curated merge chip.
+      const editCollisionBtn = filterBar.querySelector<HTMLButtonElement>(
+        'button[aria-label="Edit collision tag"]',
+      )!;
+      await act(async () => {
+        editCollisionBtn.click();
+      });
+      const editDialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Merge into curated tag"),
+      );
+      expect(editDialog).toBeDefined();
+      const backendMergeChip = Array.from(
+        editDialog!.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "backend");
+      expect(backendMergeChip).toBeDefined();
+      await act(async () => {
+        backendMergeChip!.click();
+      });
+      const editNameInput = editDialog!.querySelector<HTMLInputElement>("#vibe-edit-tag-name")!;
+      expect(editNameInput.value).toBe("backend");
+      const cancelEditBtn = Array.from(
+        editDialog!.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "Cancel")!;
+      await act(async () => {
+        cancelEditBtn.click();
+      });
+
+      // Open Curated agent tags dialog from the filter bar Manage button.
+      const manageBtn = filterBar.querySelector<HTMLButtonElement>(
+        'button[aria-label="Manage curated tags"]',
+      )!;
+      expect(manageBtn.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      await act(async () => {
+        manageBtn.click();
+      });
+
+      const manageDialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Curated agent tags"),
+      )!;
+      expect(manageDialog).toBeDefined();
+      expect(manageDialog.textContent).toContain("Legacy tags on existing items (1)");
+
+      // Rejects reserved itemType/priority tags inline.
+      const addCuratedInput = manageDialog.querySelector<HTMLInputElement>(
+        'input[aria-label="Add curated tag"]',
+      )!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          addCuratedInput,
+          "perf",
+        );
+        addCuratedInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        addCuratedInput.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+        );
+      });
+      expect(manageDialog.querySelector('[role="alert"]')?.textContent).toContain(
+        "itemType or priority",
+      );
+
+      // Retired AI consolidation migration button is no longer shown in Manage Tags.
+      const consolidateBtn = Array.from(
+        manageDialog.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.includes("Consolidate"));
+      expect(consolidateBtn).toBeUndefined();
+
+      // Promote legacy tag "collision", and save custom board allowedTags.
+      const allowLegacyBtn = manageDialog.querySelector<HTMLButtonElement>(
+        'button[aria-label="Allow legacy tag collision"]',
+      )!;
+      await act(async () => {
+        allowLegacyBtn.click();
+      });
+      const saveBtn = Array.from(manageDialog.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Save",
+      )!;
+      await act(async () => {
+        saveBtn.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          allowedTags: [
+            "ui",
+            "ux",
+            "mobile",
+            "backend",
+            "api",
+            "auth",
+            "data",
+            "infra",
+            "testing",
+            "security",
+            "collision",
+          ],
+        },
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("preserves target curated tag color when merging via chip and preserves unsaved Manage tags drafts across live snapshots", async () => {
+    const legacyItem = {
+      ...makeItem("item-merge", "queued"),
+      title: "Consolidate collision seam",
+      itemType: "bug" as const,
+      priority: "high" as const,
+      tags: ["collision"] as ReadonlyArray<VibeTag>,
+    };
+    const baseSnapshot = makeSnapshot({ items: [legacyItem] });
+    const initialSnapshot: VibeBoardSnapshot = {
+      ...baseSnapshot,
+      board: {
+        ...baseSnapshot.board,
+        allowedTags: ["rendering", "shaders", "testing"] as ReadonlyArray<VibeTag>,
+        tagStyles: {
+          "tag:collision": { color: "teal" },
+          "tag:shaders": { color: "amber" },
+        },
+      },
+    };
+    fixture.boardResult = AsyncResult.success(initialSnapshot);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      await render();
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-filter-toggle"]')
+          ?.click();
+      });
+
+      // 1. Merging legacy "collision" (teal) into default-colored "testing" (violet) syncs swatch and sends color: null.
+      const filterBar = container.querySelector('[role="group"][aria-label="Tag filters"]')!;
+      const editCollisionBtn = filterBar.querySelector<HTMLButtonElement>(
+        'button[aria-label="Edit collision tag"]',
+      )!;
+      await act(async () => {
+        editCollisionBtn.click();
+      });
+      const editDialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Merge into curated tag"),
+      )!;
+      const testingChip = Array.from(editDialog.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "testing",
+      )!;
+      await act(async () => {
+        testingChip.click();
+      });
+      expect(
+        editDialog.querySelector('button[aria-label="Violet"]')?.getAttribute("aria-pressed"),
+      ).toBe("true");
+      const saveEditBtn = Array.from(editDialog.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Save",
+      )!;
+      await act(async () => {
+        saveEditBtn.click();
+      });
+      expect(fixture.renameTag).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, fromTag: "collision", toTag: "testing", color: null },
+      });
+
+      // 2. Merging into a custom-colored curated tag ("shaders", amber) preserves its customized amber color.
+      fixture.renameTag.mockClear();
+      await act(async () => {
+        editCollisionBtn.click();
+      });
+      const editDialog2 = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Merge into curated tag"),
+      )!;
+      const shadersChip = Array.from(
+        editDialog2.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "shaders")!;
+      await act(async () => {
+        shadersChip.click();
+      });
+      expect(
+        editDialog2.querySelector('button[aria-label="Amber"]')?.getAttribute("aria-pressed"),
+      ).toBe("true");
+      const saveEditBtn2 = Array.from(
+        editDialog2.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "Save")!;
+      await act(async () => {
+        saveEditBtn2.click();
+      });
+      expect(fixture.renameTag).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, fromTag: "collision", toTag: "shaders", color: "amber" },
+      });
+
+      // 3. Open Manage curated tags, edit draft + unsaved input, then push a fresh snapshot with a new allowedTags array ref.
+      const manageBtn = filterBar.querySelector<HTMLButtonElement>(
+        'button[aria-label="Manage curated tags"]',
+      )!;
+      await act(async () => {
+        manageBtn.click();
+      });
+      const manageDialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Curated agent tags"),
+      )!;
+      const addInput = manageDialog.querySelector<HTMLInputElement>(
+        'input[aria-label="Add curated tag"]',
+      )!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          addInput,
+          "terrain",
+        );
+        addInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        addInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          addInput,
+          "clouds",
+        );
+        addInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(manageDialog.textContent).toContain("terrain");
+      expect(addInput.value).toBe("clouds");
+
+      // Simulate a live WebSocket snapshot with a freshly decoded allowedTags array reference.
+      fixture.boardResult = AsyncResult.success({
+        ...initialSnapshot,
+        items: [{ ...legacyItem, updatedAt: "2026-12-11T12:00:00.000Z" }],
+        board: {
+          ...initialSnapshot.board,
+          allowedTags: ["rendering", "shaders", "testing"] as ReadonlyArray<VibeTag>,
+          updatedAt: "2026-12-11T12:00:00.000Z",
+        },
+      });
+      await render();
+
+      // Unsaved draft tag and in-progress input must survive the live snapshot update.
+      expect(manageDialog.textContent).toContain("terrain");
+      expect(addInput.value).toBe("clouds");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("consolidates Done cleanup and archive into one compact control without competing Clear buttons or 44px bloat", async () => {
+    fixture.clearDone.mockClear();
+    fixture.cleanupStorage.mockClear();
+    fixture.cleanupStorage.mockImplementation(async (args?: unknown) => {
+      const input = (args as { readonly input?: { readonly dryRun?: boolean } })?.input;
+      if (input?.dryRun) {
+        return {
+          _tag: "Success" as const,
+          value: {
+            removedWorktrees: 0,
+            removedBranches: 0,
+            keptWorktrees: 0,
+            cleanRemovableCount: 2,
+            usage: [
+              {
+                worktreePath: "/work/empty",
+                title: "Empty checkout",
+                bytes: 0,
+                state: "protected",
+              },
+              {
+                worktreePath: "/work/tree",
+                title: "Current work",
+                bytes: 3 * 1024 ** 3,
+                state: "protected",
+              },
+              {
+                worktreePath: "/Users/me/worktrees/acme/vibe-shipped-1",
+                title: "Landed storage feature",
+                bytes: 1024 ** 3,
+                state: "clean",
+              },
+            ],
+            freeBytes: 12 * 1024 ** 3,
+            notes: [],
+            keptDetails: [
+              {
+                itemId: "item-shipped-1",
+                title: "Landed storage feature",
+                worktreePath: "/Users/me/worktrees/acme/vibe-shipped-1",
+                branch: "vibe/shipped-1",
+                mergedCommit: "abcdef123456",
+                reason: null,
+                detail: "Clean and safe to remove.",
+                removableCleanly: true,
+              },
+              {
+                itemId: "item-shipped-2",
+                title: "Second landed feature",
+                worktreePath: "/Users/me/worktrees/acme/vibe-shipped-2",
+                branch: "vibe/shipped-2",
+                mergedCommit: "fedcba654321",
+                reason: null,
+                detail: "Clean and safe to remove.",
+                removableCleanly: true,
+              },
+            ],
+          },
+        };
+      }
+      return {
+        _tag: "Success" as const,
+        value: {
+          removedWorktrees: 2,
+          removedBranches: 2,
+          keptWorktrees: 0,
+          cleanRemovableCount: 0,
+          notes: [],
+          keptDetails: [],
+        },
+      };
+    });
+    const shippedItem: VibeItem = {
+      ...makeItem("item-shipped-1", "done"),
+      title: "Landed storage feature",
+      workspaceKind: "worktree",
+      worktreePath: "/Users/me/worktrees/acme/vibe-shipped-1",
+      mergedCommit: "abcdef123456",
+      completedAt: "2026-12-10T11:00:00.000Z",
+    };
+    const snapshot: VibeBoardSnapshot = {
+      ...makeSnapshot({ items: [shippedItem] }),
+      usesWorktrees: true,
+      keptWorktreeCount: 2,
+    };
+    fixture.boardResult = AsyncResult.success(snapshot);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      // Only one compact cleanup button exists in the Done column — no competing "Clear" button alongside it.
+      const cleanupButtons = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button"),
+      ).filter((btn) => btn.textContent?.trim() === "Clean up");
+      expect(cleanupButtons).toHaveLength(1);
+      expect(cleanupButtons[0]!.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      const legacyClearBtn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "Clear");
+      expect(legacyClearBtn).toBeUndefined();
+      expect(container.textContent).toContain("2 kept worktrees on disk");
+
+      await act(async () => {
+        cleanupButtons[0]!.click();
+      });
+      // Opening the dialog runs a read-only dryRun inspection first.
+      expect(fixture.cleanupStorage).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, dryRun: true, measureUsage: true },
+      });
+
+      const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Storage & archive"),
+      );
+      expect(dialog).toBeDefined();
+      const cleanupPanel = dialog!.querySelector<HTMLElement>('[data-slot="dialog-panel"]');
+      expect(cleanupPanel).not.toBeNull();
+      expect(Array.from(cleanupPanel!.querySelectorAll("dl dd"), (el) => el.textContent)).toEqual([
+        "4.00 GB",
+        "",
+        "12.0 GB",
+      ]);
+      const summaries = Array.from(
+        cleanupPanel!.querySelectorAll('[aria-label="Worktree disk usage"] summary'),
+        (el) => el.textContent,
+      );
+      expect(summaries).toContain("Empty checkoutProtected0 B");
+      expect(summaries).toContain("Current workProtected3.00 GB");
+      expect(dialog!.textContent).toContain(
+        "Active work, deployments and Release History stay protected.",
+      );
+      expect(
+        cleanupPanel!.querySelector('section[aria-label="Kept worktrees on disk"]'),
+      ).not.toBeNull();
+      expect(
+        cleanupPanel!.querySelector('section[aria-label="Finished Staged archive"]'),
+      ).not.toBeNull();
+
+      const perWorktree = cleanupPanel!.querySelectorAll<HTMLButtonElement>(
+        '[aria-label="Worktree disk usage"] summary button',
+      );
+      expect(perWorktree).toHaveLength(2);
+      await act(async () => {
+        perWorktree[0]!.click();
+      });
+      expect(fixture.cleanupStorage).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, onlyCleanPath: shippedItem.worktreePath },
+      });
+
+      const removeCleanBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes("Remove 2 clean worktrees"),
+      );
+      expect(removeCleanBtn).toBeDefined();
+      await act(async () => {
+        removeCleanBtn!.click();
+      });
+      expect(fixture.cleanupStorage).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID },
+      });
+
+      const clearDoneBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes("Clear 1 finished"),
+      );
+      expect(clearDoneBtn).toBeDefined();
+      await act(async () => {
+        clearDoneBtn!.click();
+      });
+      expect(fixture.clearDone).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID },
+      });
+    } finally {
+      fixture.cleanupStorage.mockReset();
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+      }));
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("wraps the sibling Accept as Done dialog body inside DialogPanel for consistent horizontal padding", async () => {
+    const needsYouItem: VibeItem = {
+      ...makeItem("item-accept-panel", "needs-you"),
+      title: "Verify accept dialog inset",
+      workspaceKind: "worktree",
+      branch: "vibe/accept-inset",
+      baseBranch: "main",
+      worktreePath: "/Users/me/worktrees/acme/vibe-accept-inset",
+      reviewRound: 2,
+      attention: {
+        kind: "review-cap",
+        message: "Reached max review rounds.",
+        at: "2026-12-10T11:30:00.000Z",
+      },
+    };
+    const review: VibeReview = {
+      reviewId: "review-accept-panel-2" as VibeReview["reviewId"],
+      itemId: needsYouItem.itemId,
+      round: 2,
+      reviewerThreadId: "vibe-review:accept-panel:2" as ThreadId,
+      status: "failed",
+      targetGrade: "A",
+      grades: [{ discipline: "UX", grade: "B+", findings: "Looks clean." }],
+      summary: "Solid implementation.",
+      reviewedCommit: "1234567890abcdef1234567890abcdef12345678",
+      createdAt: "2026-12-10T11:20:00.000Z",
+      completedAt: "2026-12-10T11:25:00.000Z",
+    };
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ items: [needsYouItem], reviews: [review] }),
+      usesWorktrees: true,
+      activeDeployCount: 1,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const actionsMenuBtn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find(
+        (btn) => btn.getAttribute("aria-label") === "Reorder or move Verify accept dialog inset",
+      );
+      expect(actionsMenuBtn).toBeDefined();
+      await act(async () => actionsMenuBtn!.click());
+
+      const acceptMenuItem = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).find((el) => el.textContent?.includes("Accept as Staged"));
+      expect(acceptMenuItem).toBeDefined();
+      await act(async () => acceptMenuItem!.click());
+
+      const acceptDialog = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="dialog"]'),
+      ).find((el) => el.textContent?.includes("Accept Round 2"));
+      expect(acceptDialog).toBeDefined();
+      expect(acceptDialog!.querySelector('[data-slot="dialog-header"]')).not.toBeNull();
+      expect(acceptDialog!.querySelector('[data-slot="dialog-footer"]')).not.toBeNull();
+      const acceptPanel = acceptDialog!.querySelector<HTMLElement>('[data-slot="dialog-panel"]');
+      expect(acceptPanel).not.toBeNull();
+      expect(acceptPanel!.textContent).toContain("active deployment");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("avoids dead-end Clean up when 0 clean worktrees are removable, explains kept dirty worktrees, supports discard, and communicates active merge/deploy protection", async () => {
+    fixture.clearDone.mockClear();
+    fixture.cleanupStorage.mockClear();
+    fixture.cleanupStorage.mockImplementation(async (args?: unknown) => {
+      const input = (
+        args as {
+          readonly input?: { readonly dryRun?: boolean; readonly forceRemoveItemIds?: string[] };
+        }
+      )?.input;
+      if (input?.forceRemoveItemIds && input.forceRemoveItemIds.length > 0) {
+        return {
+          _tag: "Success" as const,
+          value: {
+            removedWorktrees: input.forceRemoveItemIds.length,
+            removedBranches: input.forceRemoveItemIds.length,
+            keptWorktrees: 0,
+            cleanRemovableCount: 0,
+            notes: [],
+            keptDetails: [],
+          },
+        };
+      }
+      return {
+        _tag: "Success" as const,
+        value: {
+          removedWorktrees: 0,
+          removedBranches: 0,
+          keptWorktrees: 2,
+          cleanRemovableCount: 0,
+          notes: [],
+          keptDetails: [
+            {
+              itemId: "item-dirty-1",
+              title: "Shipped feature A",
+              worktreePath: "/Users/me/worktrees/acme/vibe-dirty-1",
+              branch: "vibe/dirty-1",
+              discardToken: "token-dirty-1",
+              discardable: true,
+              mergedCommit: "aaaa1111bbbb",
+              reason: "uncommitted-changes",
+              detail: "2 uncommitted or untracked changes in worktree.",
+              removableCleanly: false,
+              dirtyFiles: ["dist/app.js", "scratch.log"],
+            },
+            {
+              itemId: "item-dirty-2",
+              title: "Shipped feature B",
+              worktreePath: "/Users/me/worktrees/acme/vibe-dirty-2",
+              branch: "vibe/dirty-2",
+              discardToken: "token-dirty-2",
+              discardable: true,
+              mergedCommit: "cccc2222dddd",
+              reason: "uncommitted-changes",
+              detail: "1 uncommitted or untracked change in worktree.",
+              removableCleanly: false,
+              dirtyFiles: ["build/cache.json"],
+            },
+          ],
+        },
+      };
+    });
+
+    const dirtyDone1: VibeItem = {
+      ...makeItem("item-dirty-1", "done"),
+      title: "Shipped feature A",
+      workspaceKind: "worktree",
+      worktreePath: "/Users/me/worktrees/acme/vibe-dirty-1",
+      mergedCommit: "aaaa1111bbbb",
+      completedAt: "2026-12-10T11:00:00.000Z",
+    };
+    const dirtyDone2: VibeItem = {
+      ...makeItem("item-dirty-2", "done"),
+      title: "Shipped feature B",
+      workspaceKind: "worktree",
+      worktreePath: "/Users/me/worktrees/acme/vibe-dirty-2",
+      mergedCommit: "cccc2222dddd",
+      completedAt: "2026-12-10T11:05:00.000Z",
+    };
+    const heldDone: VibeItem = {
+      ...makeItem("item-held-done", "done"),
+      title: "Deploy-held done item",
+      workspaceKind: "worktree",
+      mergedCommit: "eeee3333ffff",
+      completedAt: "2026-12-10T11:10:00.000Z",
+    };
+    const mergingItem: VibeItem = {
+      ...makeItem("item-merging", "merging"),
+      title: "Currently merging item",
+      workspaceKind: "worktree",
+    };
+    const snapshot: VibeBoardSnapshot = {
+      ...makeSnapshot({ items: [dirtyDone1, dirtyDone2, heldDone, mergingItem] }),
+      usesWorktrees: true,
+      keptWorktreeCount: 2,
+      activeDeployCount: 1,
+      deployHolds: [
+        {
+          releaseId: "release-hold-1" as VibeReleaseHistoryEntry["releaseId"],
+          itemId: heldDone.itemId,
+        },
+      ],
+    };
+    fixture.boardResult = AsyncResult.success(snapshot);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const cleanupBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Clean up",
+      );
+      expect(cleanupBtn).toBeDefined();
+      await act(async () => {
+        cleanupBtn!.click();
+      });
+
+      const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Storage & archive"),
+      );
+      expect(dialog).toBeDefined();
+      // Active merge, active deploy, and deploy-held item are explicitly called out as protected.
+      expect(dialog!.textContent).toContain("1 active merge");
+      expect(dialog!.textContent).toContain("1 active deploy");
+      expect(dialog!.textContent).toContain("1 deploy-held item");
+      // Clearable done count excludes the deploy-held done item (2 clearable, not 3).
+      expect(dialog!.textContent).toContain("Clear 2 finished");
+      expect(dialog!.textContent).toContain(
+        "1 finished item linked to an active deploy hold will be kept.",
+      );
+
+      // No dead-end "Remove ... clean worktrees" button when 0 clean worktrees are removable.
+      expect(
+        Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).some((btn) =>
+          btn.textContent?.includes("clean worktree"),
+        ),
+      ).toBe(false);
+      expect(dialog!.textContent).toContain("Expand a row to see why it’s kept.");
+      expect(dialog!.textContent).toContain("Shipped feature A");
+      expect(dialog!.textContent).toContain("dist/app.js");
+      expect(dialog!.textContent).toContain("scratch.log");
+
+      // Batch discard requires explicit confirmation and passes forceRemoveItemIds.
+      const batchBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes("Discard all 2 shipped worktrees"),
+      );
+      expect(batchBtn).toBeDefined();
+      await act(async () => {
+        batchBtn!.click();
+      });
+      const confirmBatchBtn = Array.from(
+        dialog!.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.includes("Discard 2 shipped"));
+      expect(confirmBatchBtn).toBeDefined();
+      await act(async () => {
+        confirmBatchBtn!.click();
+      });
+      expect(fixture.cleanupStorage).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          forceRemoveItemIds: ["item-dirty-1", "item-dirty-2"],
+          discardTokens: ["token-dirty-1", "token-dirty-2"],
+        },
+      });
+    } finally {
+      fixture.cleanupStorage.mockReset();
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+      }));
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("keeps the Done cleanup dialog stable across live board snapshot updates, supports discarding orphaned worktrees and tailored unmerged-commit copy, and hides 0-item cleanup footer on deploy-held-only folder boards", async () => {
+    fixture.clearDone.mockClear();
+    fixture.cleanupStorage.mockClear();
+    fixture.cleanupStorage.mockImplementation(async (args?: unknown) => {
+      const input = (
+        args as {
+          readonly input?: { readonly dryRun?: boolean; readonly forceRemovePaths?: string[] };
+        }
+      )?.input;
+      if (input?.forceRemovePaths && input.forceRemovePaths.length > 0) {
+        return {
+          _tag: "Success" as const,
+          value: {
+            removedWorktrees: input.forceRemovePaths.length,
+            removedBranches: input.forceRemovePaths.length,
+            keptWorktrees: 0,
+            cleanRemovableCount: 0,
+            notes: [],
+            keptDetails: [],
+          },
+        };
+      }
+      return {
+        _tag: "Success" as const,
+        value: {
+          removedWorktrees: 0,
+          removedBranches: 0,
+          keptWorktrees: 1,
+          cleanRemovableCount: 0,
+          notes: [],
+          keptDetails: [
+            {
+              itemId: null,
+              title: null,
+              worktreePath: "/Users/me/worktrees/acme/vibe-orphan-unmerged",
+              deletedItemId: "deleted-card",
+              discardable: true,
+              branch: "vibe/orphan-unmerged",
+              discardToken: "token-orphan-unmerged",
+              mergedCommit: null,
+              reason: "unmerged-commits",
+              detail:
+                "Branch has commits not yet merged into main. Local files or directories (1 tracked edit, 1 ignored).",
+              dirtyFileCount: 2,
+              ignoredFileCount: 1,
+              dirtyFiles: ["app.ts", "Ignored · .env"],
+              removableCleanly: false,
+            },
+          ],
+        },
+      };
+    });
+
+    const workingItem = makeItem("item-live-1", "working");
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ items: [workingItem] }),
+      usesWorktrees: true,
+      keptWorktreeCount: 1,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const cleanupBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Clean up",
+      );
+      expect(cleanupBtn).toBeDefined();
+      await act(async () => {
+        cleanupBtn!.click();
+      });
+      expect(fixture.cleanupStorage).toHaveBeenCalledTimes(1);
+
+      const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Storage & archive"),
+      );
+      expect(dialog).toBeDefined();
+      expect(dialog!.textContent).toContain("Orphaned");
+      expect(dialog!.textContent).toContain("Unmerged commits");
+      expect(dialog!.textContent).toContain(
+        "The owning item was deleted. Its worktree remains on disk.",
+      );
+
+      const discardBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Discard worktree",
+      );
+      expect(discardBtn).toBeDefined();
+      await act(async () => {
+        discardBtn!.click();
+      });
+      expect(dialog!.textContent).toContain(
+        "You will lose its unmerged commits and local files, including ignored files and directories.",
+      );
+      expect(dialog!.textContent).toContain("1 tracked edit, 1 ignored");
+      expect(dialog!.textContent).toContain("Ignored · .env");
+
+      // Simulate live WebSocket board updates arriving while the inline confirmation is open.
+      for (let tick = 1; tick <= 3; tick += 1) {
+        fixture.boardResult = AsyncResult.success({
+          ...makeSnapshot({
+            items: [{ ...workingItem, updatedAt: `2026-12-10T12:0${tick}:00.000Z` }],
+          }),
+          usesWorktrees: true,
+          keptWorktreeCount: 1,
+        });
+        await render();
+      }
+
+      // Live updates must NOT re-trigger dryRun inspection or unmount the open confirmation prompt.
+      expect(fixture.cleanupStorage).toHaveBeenCalledTimes(1);
+      const confirmDiscardBtn = Array.from(
+        dialog!.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "Confirm discard");
+      expect(confirmDiscardBtn).toBeDefined();
+      await act(async () => {
+        confirmDiscardBtn!.click();
+      });
+      expect(fixture.cleanupStorage).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          forceRemovePaths: ["/Users/me/worktrees/acme/vibe-orphan-unmerged"],
+          discardTokens: ["token-orphan-unmerged"],
+        },
+      });
+
+      const closeBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Close",
+      );
+      await act(async () => {
+        closeBtn!.click();
+      });
+
+      // Folder-mode board with only a deploy-held Done item (0 clearable, 0 kept worktrees) hides the "0 finished items" / Clean up footer.
+      const heldFolderDone: VibeItem = {
+        ...makeItem("item-folder-held", "done"),
+        workspaceKind: "folder",
+        mergedCommit: null,
+      };
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({ items: [heldFolderDone] }),
+        usesWorktrees: false,
+        keptWorktreeCount: 0,
+        deployHolds: [
+          {
+            releaseId: "release-folder-hold" as VibeReleaseHistoryEntry["releaseId"],
+            itemId: heldFolderDone.itemId,
+          },
+        ],
+      });
+      await render();
+      expect(container.textContent).not.toContain("0 finished items");
+      expect(
+        Array.from(container.querySelectorAll<HTMLButtonElement>("button")).some(
+          (btn) => btn.textContent?.trim() === "Clean up",
+        ),
+      ).toBe(false);
+    } finally {
+      fixture.cleanupStorage.mockReset();
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+      }));
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "renders unified Done cleanup dialog and pipeline-safe Accept dialog cleanly across mobile (375px), desktop (1280px), and light/dark themes without overflow or 44px button bloat",
+    async () => {
+      const { page, userEvent } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: {
+          removedWorktrees: 0,
+          removedBranches: 0,
+          keptWorktrees: 2,
+          cleanRemovableCount: 0,
+          notes: [],
+          freeBytes: 28600000000,
+          usage: [
+            {
+              worktreePath: "/work/pending",
+              title: "Pending scan",
+              bytes: null,
+              state: "protected",
+            },
+            {
+              worktreePath:
+                "/Users/me/worktrees/acme/vibe-fix-animation-timing-in-the-navigation-preview-12345678",
+              title: null,
+              state: "unverified",
+              bytes: 19200000000,
+            },
+            {
+              worktreePath: "/work/current",
+              title:
+                "Improve navigation performance on smaller screens without changing the desktop layout",
+              state: "protected",
+              bytes: 14100000000,
+            },
+            {
+              worktreePath: "/work/second",
+              title: "Speed up image loading",
+              state: "protected",
+              bytes: 3890000000,
+            },
+            {
+              worktreePath: "/Users/me/worktrees/acme/vibe-done-vis",
+              title: "Shipped feature with dirty build output",
+              state: "review",
+              bytes: 502000000,
+            },
+          ],
+          keptDetails: [
+            {
+              itemId: "item-done-vis",
+              keepWorktree: false,
+              title: "Shipped feature with dirty build output",
+              worktreePath: "/Users/me/worktrees/acme/vibe-done-vis",
+              branch: "vibe/done-vis",
+              discardToken: "token-done-vis",
+              discardable: true,
+              mergedCommit: "abcdef123456",
+              reason: "unmerged-commits",
+              detail:
+                "Branch has commits not yet merged into main. Local files or directories (1 tracked edit, 1 ignored).",
+              removableCleanly: false,
+              ignoredFileCount: 1,
+              dirtyFiles: ["app.ts", "Ignored · .env"],
+              dirtyFileCount: 2,
+            },
+            {
+              itemId: null,
+              title: null,
+              worktreePath:
+                "/Users/me/worktrees/acme/vibe-fix-animation-timing-in-the-navigation-preview-12345678",
+              branch: "vibe/fix-animation-timing-in-the-navigation-preview-12345678",
+              mergedCommit: null,
+              reason: "uncommitted-changes",
+              ignoredFileCount: 17032,
+              detail:
+                "Local files or directories (17032 ignored). Ignored paths may include build output or private settings.",
+              removableCleanly: false,
+              dirtyFiles: ["build/a.js", "build/b.js", "build/c.js", "build/d.js", "build/e.js"],
+              dirtyFileCount: 17032,
+            },
+          ],
+        },
+      }));
+
+      const shippedItem: VibeItem = {
+        ...makeItem("item-done-vis", "done"),
+        title: "Shipped feature with dirty build output",
+        workspaceKind: "worktree",
+        worktreePath: "/Users/me/worktrees/acme/vibe-done-vis",
+        mergedCommit: "abcdef123456",
+        completedAt: "2026-12-10T11:00:00.000Z",
+      };
+      const needsYouItem: VibeItem = {
+        ...makeItem("item-review-cap", "needs-you"),
+        title: "Polish archive controls",
+        workspaceKind: "worktree",
+        branch: "vibe/polish-archive",
+        baseBranch: "main",
+        worktreePath: "/Users/me/worktrees/acme/vibe-polish",
+        reviewRound: 2,
+        attention: {
+          kind: "review-cap",
+          message: "Reached max review rounds.",
+          at: "2026-12-10T11:30:00.000Z",
+        },
+      };
+      const mergingItem: VibeItem = {
+        ...makeItem("item-merging-vis", "merging"),
+        title: "Active merge item",
+        workspaceKind: "worktree",
+      };
+      const review: VibeReview = {
+        reviewId: "review-vis-2" as VibeReview["reviewId"],
+        itemId: needsYouItem.itemId,
+        round: 2,
+        reviewerThreadId: "vibe-review:vis:2" as ThreadId,
+        status: "failed",
+        targetGrade: "A",
+        grades: [{ discipline: "UX", grade: "B+", findings: "Looks good." }],
+        summary: "Solid implementation.",
+        reviewedCommit: "1234567890abcdef1234567890abcdef12345678",
+        createdAt: "2026-12-10T11:20:00.000Z",
+        completedAt: "2026-12-10T11:25:00.000Z",
+      };
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({
+          items: [shippedItem, needsYouItem, mergingItem],
+          reviews: [review],
+        }),
+        usesWorktrees: true,
+        keptWorktreeCount: 1,
+        activeDeployCount: 1,
+      });
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.appendChild(container);
+      const { render, unmount } = renderBoard(container);
+      const hadDark = document.documentElement.classList.contains("dark");
+      try {
+        const assertPaddedDialogAlignment = (
+          dialog: HTMLElement,
+          viewportWidth: number,
+          expectedChildSelectors: readonly string[],
+        ) => {
+          const dialogRect = dialog.getBoundingClientRect();
+          expect(dialogRect.right).toBeLessThanOrEqual(viewportWidth + 1);
+          expect(dialogRect.left).toBeGreaterThanOrEqual(-1);
+          expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth + 1);
+
+          const header = dialog.querySelector<HTMLElement>('[data-slot="dialog-header"]');
+          const panel = dialog.querySelector<HTMLElement>('[data-slot="dialog-panel"]');
+          const footer = dialog.querySelector<HTMLElement>('[data-slot="dialog-footer"]');
+          expect(header).not.toBeNull();
+          expect(panel).not.toBeNull();
+          expect(footer).not.toBeNull();
+
+          const headerStyle = getComputedStyle(header!);
+          const panelStyle = getComputedStyle(panel!);
+          const footerStyle = getComputedStyle(footer!);
+          const headerPadLeft = Number.parseFloat(headerStyle.paddingLeft);
+          const headerPadRight = Number.parseFloat(headerStyle.paddingRight);
+          const panelPadLeft = Number.parseFloat(panelStyle.paddingLeft);
+          const panelPadRight = Number.parseFloat(panelStyle.paddingRight);
+          const footerPadLeft = Number.parseFloat(footerStyle.paddingLeft);
+          const footerPadRight = Number.parseFloat(footerStyle.paddingRight);
+
+          expect(panelPadLeft).toBeGreaterThanOrEqual(20);
+          expect(panelPadRight).toBeGreaterThanOrEqual(20);
+          expect(Math.abs(panelPadLeft - headerPadLeft)).toBeLessThanOrEqual(1);
+          expect(Math.abs(panelPadRight - headerPadRight)).toBeLessThanOrEqual(1);
+          expect(Math.abs(panelPadLeft - footerPadLeft)).toBeLessThanOrEqual(1);
+          expect(Math.abs(panelPadRight - footerPadRight)).toBeLessThanOrEqual(1);
+          expect(panel!.scrollWidth).toBeLessThanOrEqual(panel!.clientWidth + 1);
+
+          const headerTitle = header!.querySelector<HTMLElement>('[data-slot="dialog-title"]');
+          expect(headerTitle).not.toBeNull();
+          const headerInsetLeft = headerTitle!.getBoundingClientRect().left - dialogRect.left;
+
+          for (const selector of expectedChildSelectors) {
+            const child = panel!.querySelector<HTMLElement>(selector);
+            expect(child, `missing ${selector} inside dialog-panel`).not.toBeNull();
+            const childRect = child!.getBoundingClientRect();
+            const leftInset = childRect.left - dialogRect.left;
+            const rightInset = dialogRect.right - childRect.right;
+            expect(leftInset).toBeGreaterThanOrEqual(20);
+            expect(rightInset).toBeGreaterThanOrEqual(20);
+            expect(Math.abs(leftInset - headerInsetLeft)).toBeLessThanOrEqual(2);
+          }
+        };
+
+        for (const [width, height, dark] of [
+          [1280, 800, false],
+          [1280, 800, true],
+          [375, 812, false],
+          [375, 812, true],
+        ] as const) {
+          document.documentElement.classList.toggle("dark", dark);
+          await page.viewport(width, height);
+          await render();
+
+          if (width < 768) {
+            const doneTab = Array.from(
+              container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+            ).find((btn) => btn.firstElementChild?.textContent === "Staged");
+            expect(doneTab).toBeDefined();
+            await act(async () => doneTab!.click());
+          }
+
+          const cleanupBtn = Array.from(
+            container.querySelectorAll<HTMLButtonElement>("button"),
+          ).find((btn) => btn.textContent?.trim() === "Clean up");
+          expect(cleanupBtn).toBeDefined();
+          const btnRect = cleanupBtn!.getBoundingClientRect();
+          expect(btnRect.height).toBeGreaterThan(0);
+          expect(btnRect.height).toBeLessThan(36);
+
+          await act(async () => cleanupBtn!.click());
+          const cleanupDialog = Array.from(
+            document.querySelectorAll<HTMLElement>('[role="dialog"]'),
+          ).find((el) => el.textContent?.includes("Storage & archive"));
+          expect(cleanupDialog).toBeDefined();
+          assertPaddedDialogAlignment(cleanupDialog!, width, [
+            ":scope > div",
+            'section[aria-label="Kept worktrees on disk"]',
+            'section[aria-label="Finished Staged archive"]',
+          ]);
+          expect(cleanupDialog!.textContent).toContain("Owner unknown");
+          const rows = cleanupDialog!.querySelectorAll("details");
+          expect(rows).toHaveLength(5);
+          const pending = rows[4]!;
+          const summary = pending.querySelector("summary")!;
+          expect(summary.textContent).toBe("Pending scanProtected");
+          summary.focus();
+          await act(async () => userEvent.keyboard("{Enter}"));
+          expect(pending.open).toBe(true);
+          expect(document.activeElement).toBe(summary);
+          const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+          try {
+            await act(async () => userEvent.tab());
+            expect(document.activeElement?.textContent).toBe("Copy path");
+            await act(async () => userEvent.keyboard("{Enter}"));
+            expect(writeText).toHaveBeenCalledWith("/work/pending");
+            await act(async () => userEvent.tab({ shift: true }));
+          } finally {
+            writeText.mockRestore();
+          }
+          expect(document.activeElement).toBe(summary);
+          await act(async () => userEvent.keyboard("{Enter}"));
+          expect(pending.open).toBe(false);
+          expect(document.activeElement).toBe(summary);
+          expect(rows[0]!.textContent).toContain("Owner unknown");
+          expect(rows[0]!.textContent).toContain("17,032 ignored files");
+          expect(rows[0]!.open).toBe(false);
+          expect(rows[0]!.querySelector("summary")!.textContent).not.toContain("build/a.js");
+          await act(async () => rows[0]!.querySelector("summary")!.click());
+          expect(rows[0]!.open).toBe(true);
+          expect(rows[0]!.textContent).toContain("build/a.js");
+          expect(rows[0]!.textContent).not.toContain("Discard worktree");
+          await act(async () => rows[0]!.querySelector("summary")!.click());
+          expect(rows[1]!.textContent).toContain("Protected");
+          expect(rows[1]!.textContent).not.toContain("Discard");
+          await act(async () => rows[3]!.querySelector("summary")!.click());
+          expect(rows[3]!.open).toBe(true);
+          const keep = rows[3]!.querySelector<HTMLElement>(
+            '[role="switch"][aria-label="Keep worktree"]',
+          )!;
+          await act(async () => keep.click());
+          expect(fixture.setWorktreeRetention).toHaveBeenCalledWith({
+            environmentId: ENV_ID,
+            input: { projectId: PROJECT_ID, itemId: "item-done-vis", keep: true },
+          });
+          expect(cleanupDialog!.textContent).not.toContain("Orphaned");
+          expect(cleanupDialog!.textContent).toContain("+17,028 more");
+          const discardBtn = Array.from(
+            cleanupDialog!.querySelectorAll<HTMLButtonElement>("button"),
+          ).find((btn) => btn.textContent?.trim() === "Discard worktree");
+          expect(discardBtn).toBeDefined();
+          expect(discardBtn!.getBoundingClientRect().height).toBeLessThan(36);
+          await act(async () => discardBtn!.click());
+          expect(cleanupDialog!.textContent).toContain("Confirm discard");
+          expect(cleanupDialog!.textContent).toContain(
+            "unmerged commits and local files, including ignored files",
+          );
+          cleanupDialog!
+            .querySelector<HTMLElement>('[role="alert"]')!
+            .scrollIntoView({ block: "center" });
+          const alert = cleanupDialog!.querySelector<HTMLElement>('[role="alert"]')!;
+          expect(alert.scrollWidth).toBeLessThanOrEqual(alert.clientWidth + 1);
+          const confirmDiscardRect = cleanupDialog!.getBoundingClientRect();
+          expect(confirmDiscardRect.right).toBeLessThanOrEqual(width + 1);
+
+          const closeBtn = Array.from(
+            cleanupDialog!.querySelectorAll<HTMLButtonElement>("button"),
+          ).find((btn) => btn.textContent?.trim() === "Close");
+          expect(closeBtn).toBeDefined();
+          await act(async () => closeBtn!.click());
+
+          if (width < 768) {
+            const needsTab = Array.from(
+              container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+            ).find((btn) => btn.firstElementChild?.textContent === "Needs you");
+            expect(needsTab).toBeDefined();
+            await act(async () => needsTab!.click());
+          }
+
+          const actionsMenuBtn = Array.from(
+            container.querySelectorAll<HTMLButtonElement>("button"),
+          ).find(
+            (btn) => btn.getAttribute("aria-label") === "Reorder or move Polish archive controls",
+          );
+          expect(actionsMenuBtn).toBeDefined();
+          await act(async () => actionsMenuBtn!.click());
+
+          const acceptMenuItem = Array.from(
+            document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+          ).find((el) => el.textContent?.includes("Accept as Staged"));
+          expect(acceptMenuItem).toBeDefined();
+          await act(async () => acceptMenuItem!.click());
+
+          const acceptDialog = Array.from(
+            document.querySelectorAll<HTMLElement>('[role="dialog"]'),
+          ).find((el) => el.textContent?.includes("Accept Round 2"));
+          expect(acceptDialog).toBeDefined();
+          expect(acceptDialog!.textContent).toContain("Safely queues behind the active merge");
+          expect(acceptDialog!.textContent).toContain("active deployment");
+          assertPaddedDialogAlignment(acceptDialog!, width, [":scope > div"]);
+
+          const cancelAccept = Array.from(
+            acceptDialog!.querySelectorAll<HTMLButtonElement>("button"),
+          ).find((btn) => btn.textContent?.trim() === "Cancel");
+          expect(cancelAccept).toBeDefined();
+          await act(async () => cancelAccept!.click());
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDark);
+        fixture.cleanupStorage.mockReset();
+        fixture.cleanupStorage.mockImplementation(async () => ({
+          _tag: "Success" as const,
+          value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+        }));
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("explains truly orphaned worktrees, displays full dirtyFileCount overflow, and suppresses stale orphan rows owned by active/held items", async () => {
+    fixture.cleanupStorage.mockClear();
+    fixture.cleanupStorage.mockImplementation(async () => ({
+      _tag: "Success" as const,
+      value: {
+        removedWorktrees: 0,
+        removedBranches: 0,
+        keptWorktrees: 3,
+        cleanRemovableCount: 0,
+        notes: [],
+        keptDetails: [
+          {
+            // Stale inspection row matching an active item's path with Windows slash/case variation -> must be suppressed.
+            itemId: null,
+            title: null,
+            worktreePath: "c:/users/me/worktrees/acme/vibe-active-work-11112222",
+            branch: "vibe/active-work-11112222",
+            mergedCommit: null,
+            reason: "uncommitted-changes",
+            detail: "33138 uncommitted or untracked changes in worktree.",
+            removableCleanly: false,
+            dirtyFiles: ["a.txt"],
+            dirtyFileCount: 33138,
+          },
+          {
+            // Stale inspection row matching a needs-you item whose worktreePath is null via its 8-char itemId suffix -> must be suppressed.
+            itemId: null,
+            title: null,
+            worktreePath: "/Users/me/worktrees/acme/vibe-setup-failed-abcd1234",
+            branch: "vibe/setup-failed-abcd1234",
+            mergedCommit: null,
+            reason: "uncommitted-changes",
+            detail: "50 uncommitted or untracked changes in worktree.",
+            removableCleanly: false,
+          },
+          {
+            itemId: null,
+            title: null,
+            worktreePath: "/worktrees/acme/vibe-unknown",
+            branch: null,
+            mergedCommit: null,
+            reason: "remove-failed",
+            detail: "Missing deletion evidence.",
+            removableCleanly: false,
+          },
+          {
+            // Truly orphaned worktree with large dirtyFileCount -> rendered with clear explanation and accurate +N more count.
+            itemId: null,
+            title: null,
+            worktreePath: "/Users/me/worktrees/acme/vibe-true-orphan-99990000",
+            deletedItemId: "deleted-card",
+            discardable: true,
+            branch: "vibe/true-orphan-99990000",
+            discardToken: "token-true-orphan-99990000",
+            mergedCommit: null,
+            reason: "uncommitted-changes",
+            detail: "120 uncommitted or untracked changes in worktree.",
+            removableCleanly: false,
+            dirtyFiles: [
+              "src/a.ts",
+              "src/b.ts",
+              "src/c.ts",
+              "src/d.ts",
+              "src/e.ts",
+              "src/f.ts",
+              "src/g.ts",
+              "src/h.ts",
+            ],
+            dirtyFileCount: 120,
+          },
+        ],
+      },
+    }));
+
+    const activeItem: VibeItem = {
+      ...makeItem("11112222-aaaa-bbbb-cccc-000000000001", "working"),
+      workspaceKind: "worktree",
+      worktreePath: "C:\\Users\\Me\\worktrees\\acme\\vibe-active-work-11112222",
+      branch: "vibe/active-work-11112222",
+    };
+    const setupFailedItem: VibeItem = {
+      ...makeItem("abcd1234-aaaa-bbbb-cccc-000000000002", "needs-you"),
+      workspaceKind: null,
+      worktreePath: null,
+      branch: null,
+    };
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ items: [activeItem, setupFailedItem] }),
+      usesWorktrees: true,
+      keptWorktreeCount: 1,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const cleanupBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Clean up",
+      );
+      expect(cleanupBtn).toBeDefined();
+      await act(async () => {
+        cleanupBtn!.click();
+      });
+
+      const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Storage & archive"),
+      );
+      expect(dialog).toBeDefined();
+      // Active and setup-failed items must NEVER appear as Orphaned or offer Discard worktree.
+      expect(dialog!.textContent).not.toContain("vibe-active-work-11112222");
+      expect(dialog!.textContent).not.toContain("vibe-setup-failed-abcd1234");
+      // Truly orphaned worktree IS shown with explicit explanation and accurate +116 more count (120 - 4 shown).
+      expect(dialog!.textContent).toContain("vibe-true-orphan-99990000");
+      expect(dialog!.textContent).toContain("Orphaned");
+      expect(dialog!.textContent).toContain(
+        "The owning item was deleted. Its worktree remains on disk.",
+      );
+      expect(dialog!.textContent).toContain("Owner unknown");
+      const unknown = Array.from(dialog!.querySelectorAll("details")).find((row) =>
+        row.textContent?.includes("/worktrees/acme/vibe-unknown"),
+      );
+      expect(unknown?.textContent).toContain("Copy path");
+      expect(unknown?.textContent).not.toContain("Discard");
+      expect(dialog!.textContent).not.toContain("Discard all");
+      expect(dialog!.textContent).toContain("+116 more");
+      expect(dialog!.textContent).not.toContain("+4 more");
+
+      const discardBtns = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).filter(
+        (btn) => btn.textContent?.trim() === "Discard worktree",
+      );
+      expect(discardBtns).toHaveLength(1);
+    } finally {
+      fixture.cleanupStorage.mockReset();
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+      }));
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("lets the user inspect and discard an orphaned worktree with Git index flags instead of showing a dead end", async () => {
+    fixture.cleanupStorage.mockClear();
+    fixture.cleanupStorage.mockImplementation(async (args?: unknown) => {
+      const payload = args as
+        | {
+            readonly input?: {
+              readonly dryRun?: boolean;
+              readonly forceRemovePaths?: string[];
+              readonly discardTokens?: string[];
+            };
+          }
+        | undefined;
+      if (payload?.input?.forceRemovePaths?.length) {
+        return {
+          _tag: "Success" as const,
+          value: {
+            removedWorktrees: 1,
+            removedBranches: 1,
+            keptWorktrees: 0,
+            cleanRemovableCount: 0,
+            notes: [],
+            keptDetails: [],
+            usage: [],
+          },
+        };
+      }
+      return {
+        _tag: "Success" as const,
+        value: {
+          removedWorktrees: 0,
+          removedBranches: 0,
+          keptWorktrees: 1,
+          cleanRemovableCount: 0,
+          notes: [],
+          freeBytes: 80 * 1024 ** 3,
+          usage: [
+            {
+              worktreePath: "/Users/me/worktrees/acme/vibe-flagged-orphan-1234abcd",
+              title: null,
+              bytes: 5 * 1024 ** 3,
+              state: "review" as const,
+            },
+          ],
+          keptDetails: [
+            {
+              itemId: null,
+              deletedItemId: "deleted-flagged",
+              deletedCheckoutId: "chk-flagged",
+              keepWorktree: false,
+              discardable: true,
+              discardToken: "token-flagged-1234",
+              title: null,
+              worktreePath: "/Users/me/worktrees/acme/vibe-flagged-orphan-1234abcd",
+              branch: "vibe/flagged-orphan-1234abcd",
+              mergedCommit: null,
+              reason: "remove-failed" as const,
+              detail:
+                "Git index flags (assume-unchanged on 1 file) hide working-tree edits from automatic cleanup.",
+              removableCleanly: false,
+              dirtyFiles: ["Assume-unchanged · app.txt"],
+              dirtyFileCount: 1,
+            },
+          ],
+        },
+      };
+    });
+
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ items: [] }),
+      usesWorktrees: true,
+      keptWorktreeCount: 1,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const cleanupBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Clean up",
+      );
+      expect(cleanupBtn).toBeDefined();
+      await act(async () => {
+        cleanupBtn!.click();
+      });
+
+      const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Storage & archive"),
+      );
+      expect(dialog).toBeDefined();
+      expect(dialog!.textContent).toContain("Orphaned");
+      expect(dialog!.textContent).toContain("1 flagged file");
+      expect(dialog!.textContent).toContain("assume-unchanged on 1 file");
+      expect(dialog!.textContent).toContain("Assume-unchanged · app.txt");
+      expect(dialog!.textContent).toContain("Review");
+
+      const discardBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Discard worktree",
+      );
+      expect(discardBtn).toBeDefined();
+      await act(async () => {
+        discardBtn!.click();
+      });
+
+      expect(dialog!.textContent).toContain(
+        "Git index flags, submodules, or unfinished Git metadata may hide local changes",
+      );
+
+      const confirmBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Confirm discard",
+      );
+      expect(confirmBtn).toBeDefined();
+      await act(async () => {
+        confirmBtn!.click();
+      });
+
+      expect(fixture.cleanupStorage).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          discardTokens: ["token-flagged-1234"],
+          forceRemovePaths: ["/Users/me/worktrees/acme/vibe-flagged-orphan-1234abcd"],
+        },
+      });
+    } finally {
+      fixture.cleanupStorage.mockReset();
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+      }));
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser).each([false, true])(
+    "keeps mobile board controls grouped with long titles and active badges (host vitals and terminal: %s)",
+    async (withVitals) => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      const workingItem: VibeItem = {
+        ...makeItem("active-1", "working"),
+        itemType: "feature",
+        priority: "medium",
+        tags: ["ui" as VibeTag],
+      };
+      const untaggedItem = makeItem("untagged-1", "queued");
+      const baseSnapshot = makeSnapshot({
+        status: "running",
+        usesWorktrees: true,
+        items: [workingItem, untaggedItem],
+      });
+      const snapshotWithAMinus: VibeBoardSnapshot = {
+        ...baseSnapshot,
+        board: {
+          ...baseSnapshot.board,
+          targetGrade: "A-",
+        },
+      };
+      const failedRelease: VibeReleaseHistoryEntry = {
+        releaseId: "release-fail-1" as VibeReleaseHistoryEntry["releaseId"],
+        projectId: PROJECT_ID,
+        releaseVersion: "v1.2.0",
+        baseBranch: "main",
+        status: "shipped",
+        autoApproved: false,
+        itemIds: [],
+        itemTitles: [],
+        landedCommits: [],
+        createdAt: snapshotWithAMinus.board.createdAt,
+        shippedAt: snapshotWithAMinus.board.updatedAt,
+        deployStatus: "failed",
+        deployThreadId: null,
+        deploySummary: null,
+        deployError: "Fixture deploy failed",
+        deployStartedAt: null,
+        deployCompletedAt: null,
+        deployFailureAcknowledgedAt: null,
+      };
+      fixture.projects = [
+        {
+          environmentId: ENV_ID,
+          id: PROJECT_ID,
+          title: "Acme Monorepo Workspace With Long Name",
+          workspaceRoot: "/Users/me/acme",
+          defaultModelSelection: null,
+        },
+      ];
+      fixture.boardResult = AsyncResult.success({
+        ...snapshotWithAMinus,
+        recentReleases: [failedRelease],
+      });
+
+      if (withVitals) {
+        // With both vitals present, wrap the actions as a unit even with every badge active.
+        fixture.primaryEnvironmentId = ENV_ID;
+        fixture.hostVitalsByEnv.set(ENV_ID, {
+          readAt: DateTime.makeUnsafe(0),
+          battery: { percent: 100, pluggedIn: true },
+          storage: { freeBytes: 8_800_000_000, totalBytes: 500_000_000_000 },
+        });
+        fixture.boardTerminals = [
+          {
+            target: {
+              environmentId: ENV_ID,
+              threadId: `vibe-board-${PROJECT_ID}` as ThreadId,
+              terminalId: "term-1",
+            },
+            state: { hasRunningSubprocess: true },
+          },
+        ];
+      }
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+
+      const visibleButtons = (root: Element) =>
+        [...root.querySelectorAll<HTMLButtonElement>("button")].filter((button) => {
+          const rect = button.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        });
+
+      const distinctRowCenters = (elements: ReadonlyArray<Element>) => {
+        const centers: number[] = [];
+        for (const element of elements) {
+          const rect = element.getBoundingClientRect();
+          const centerY = rect.top + rect.height / 2;
+          if (!centers.some((existing) => Math.abs(existing - centerY) <= 4)) {
+            centers.push(centerY);
+          }
+        }
+        return centers.toSorted((a, b) => a - b);
+      };
+
+      try {
+        // 1. Narrow phone (375px) with combined long states: single-row header with tappable status light + top-right three-dots menu.
+        await page.viewport(375, 812);
+        await render();
+
+        const header = container.querySelector<HTMLElement>("header")!;
+        const openMobileMenu = async () => {
+          const toggle = header.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-mobile-menu-toggle"]',
+          )!;
+          if (toggle.getAttribute("aria-expanded") !== "true") {
+            await act(async () => toggle.click());
+          }
+          return document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+        };
+        const openFilterFromMenu = async () => {
+          const menu = await openMobileMenu();
+          await act(async () => {
+            menu
+              .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-filter-button"]')!
+              .click();
+          });
+        };
+        await openFilterFromMenu();
+        const filterSheet = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]')!;
+        await act(async () => {
+          Array.from(filterSheet.querySelectorAll<HTMLButtonElement>("button"))
+            .find((b) => b.textContent?.trim() === "ui1")!
+            .click();
+        });
+        await act(async () => {
+          Array.from(filterSheet.querySelectorAll<HTMLButtonElement>("button"))
+            .find((b) => b.textContent?.trim() === "Done")!
+            .click();
+        });
+
+        const headerRect = header.getBoundingClientRect();
+        expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
+        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+
+        const heading = header.querySelector<HTMLElement>("h1")!;
+        const statusLight = header.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-status-light"]',
+        )!;
+        const menuBtn = header.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-mobile-menu-toggle"]',
+        )!;
+        const statusDot = statusLight.querySelector<HTMLElement>("span")!;
+        // Status indicator light uses static visual feedback with no continuously repainting animations.
+        expect(getComputedStyle(statusDot).animationName).toBe("none");
+
+        if (withVitals) {
+          fixture.boardResult = AsyncResult.success({
+            ...snapshotWithAMinus,
+            repositoryRoot: "/Users/me/acme",
+            board: {
+              ...snapshotWithAMinus.board,
+              status: "paused",
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test-model" },
+            },
+            items: [{ ...workingItem, status: "queued" }, untaggedItem],
+            recentReleases: [failedRelease],
+          });
+          await render();
+
+          // Open mobile menu -> Models & settings -> modify Builder -> close drawer via Hide button.
+          const menu1 = await openMobileMenu();
+          await act(async () =>
+            menu1
+              .querySelector<HTMLButtonElement>('[aria-label="Models and board settings"]')!
+              .click(),
+          );
+          expect(container.querySelector("#vibe-board-model-settings")).not.toBeNull();
+          await act(async () =>
+            container
+              .querySelector<HTMLButtonElement>(
+                '[aria-label="Reset Builder to project default model"]',
+              )!
+              .click(),
+          );
+          await act(async () =>
+            container
+              .querySelector<HTMLButtonElement>(
+                '[aria-label="Collapse models and board settings"]',
+              )!
+              .click(),
+          );
+          expect(container.querySelector("#vibe-board-model-settings")).toBeNull();
+
+          // Reopen consolidated mobile menu and verify all grouped controls (Resume, Release, Settings badge, Project tools, Host vitals) and absence of retired Auto-tag.
+          const menu2 = await openMobileMenu();
+          expect(menu2.innerText).toContain("100%");
+          expect(menu2.innerText).toContain("8.8 GB");
+          expect(
+            menu2.querySelector('[aria-label="Models and board settings"]')?.textContent,
+          ).toMatch(/Models & settings\s*1/);
+          expect(
+            menu2.querySelector<HTMLButtonElement>('button[aria-label="Auto-tag untagged items"]'),
+          ).toBeNull();
+          expect(menu2.querySelector('button[aria-label="Show project terminal"]')).not.toBeNull();
+          expect(menu2.querySelector('button[aria-label="Actions"]')).not.toBeNull();
+          expect(menu2.querySelector('button[aria-label="Git actions"]')).not.toBeNull();
+          const resumeBtn = menu2.querySelector<HTMLButtonElement>(
+            'button[aria-label="Resume Vibe board"]',
+          )!;
+          await act(async () => resumeBtn.click());
+          expect(fixture.updateBoard).toHaveBeenCalledWith({
+            environmentId: ENV_ID,
+            input: { projectId: PROJECT_ID, status: "running" },
+          });
+          await act(async () => menuBtn.click());
+
+          for (const width of [320, 360, 375, 390, 402, 430, 680, 767]) {
+            await page.viewport(width, 812);
+            await render();
+            expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
+            expect(heading.offsetWidth).toBeGreaterThan(24);
+            if (width <= 375) expect(heading.scrollWidth).toBeGreaterThan(heading.clientWidth);
+            expect(header.offsetHeight).toBeLessThanOrEqual(48);
+            expect(heading.title).toBe("Acme Monorepo Workspace With Long Name");
+            expect(distinctRowCenters([heading, statusLight, menuBtn])).toHaveLength(1);
+            for (const button of visibleButtons(header)) {
+              const rect = button.getBoundingClientRect();
+              expect(rect.height, button.getAttribute("aria-label") ?? button.innerText).toBe(28);
+              expect(rect.right).toBeLessThanOrEqual(width);
+              expect(
+                document
+                  .elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+                  ?.closest("button"),
+              ).toBe(button);
+            }
+          }
+
+          // While the board reloads, vitals must leave room for navigation and project actions.
+          fixture.boardResult = AsyncResult.initial();
+          await page.viewport(320, 812);
+          await render();
+          expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
+          expect(header.querySelectorAll('[data-slot="host-vitals-chip"]')).toHaveLength(1);
+          expect(heading.offsetWidth).toBeGreaterThan(24);
+          return;
+        }
+
+        // Every mobile header control stays compact (28px, never bloated to 44px), single-row, and inside header bounds.
+        for (const el of [statusLight, menuBtn]) {
+          const rect = el.getBoundingClientRect();
+          expect(rect.height).toBeLessThanOrEqual(30);
+          expect(rect.height).toBeGreaterThanOrEqual(24);
+          expect(rect.right).toBeLessThanOrEqual(headerRect.right + 0.5);
+          expect(rect.left).toBeGreaterThanOrEqual(headerRect.left - 0.5);
+        }
+        expect(distinctRowCenters([heading, statusLight, menuBtn])).toHaveLength(1);
+        expect(heading.getBoundingClientRect().height).toBeLessThanOrEqual(24);
+        expect(headerRect.height).toBeLessThanOrEqual(48);
+
+        // 2. Narrow phone (375px) in active Deploying state: compact sky status light on single row; tapping opens status popover with Open deployments.
+        fixture.boardResult = AsyncResult.success({
+          ...snapshotWithAMinus,
+          activeDeployCount: 1,
+          recentReleases: [],
+        });
+        await render();
+        const header375Deploy = container.querySelector<HTMLElement>("header")!;
+        expect(header375Deploy.scrollWidth).toBeLessThanOrEqual(header375Deploy.clientWidth);
+        expect(header375Deploy.getBoundingClientRect().height).toBeLessThanOrEqual(48);
+        const statusLight375 = header375Deploy.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-status-light"]',
+        )!;
+        expect(statusLight375.getAttribute("data-status-kind")).toBe("deploying");
+        await act(async () => statusLight375.click());
+        const statusPopover375 = document.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-status-popover"]',
+        )!;
+        expect(statusPopover375).not.toBeNull();
+        expect(statusPopover375.textContent).toContain("Deploying");
+        const openDeployments375 = Array.from(
+          statusPopover375.querySelectorAll<HTMLButtonElement>("button"),
+        ).find((b) => b.textContent?.includes("Open deployments"))!;
+        await act(async () => openDeployments375.click());
+        expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("deploy");
+        await act(async () => {
+          container
+            .querySelector<HTMLButtonElement>(
+              '[role="dialog"][aria-label="Release & Deploy"] button',
+            )
+            ?.click();
+        });
+        expect(
+          container.querySelector('[role="dialog"][aria-label="Release & Deploy"]'),
+        ).toBeNull();
+
+        // 3. Standard phone (390px) in Paused state + Deploy failed stays single-row (<= 48px) with amber status light and indicator dot.
+        await page.viewport(390, 844);
+        fixture.boardResult = AsyncResult.success({
+          ...snapshotWithAMinus,
+          board: { ...snapshotWithAMinus.board, status: "paused" },
+          items: [{ ...workingItem, status: "queued" }, untaggedItem],
+          recentReleases: [failedRelease],
+        });
+        await render();
+        const header390 = container.querySelector<HTMLElement>("header")!;
+        expect(header390.scrollWidth).toBeLessThanOrEqual(header390.clientWidth);
+        expect(header390.getBoundingClientRect().height).toBeLessThanOrEqual(48);
+        expect(
+          header390
+            .querySelector('[data-testid="vibe-board-status-light"]')
+            ?.getAttribute("data-status-kind"),
+        ).toBe("paused");
+        expect(
+          header390.querySelector('[data-testid="vibe-board-mobile-menu-indicator"]'),
+        ).not.toBeNull();
+
+        // 4. Large phone (430px) & very narrow phone (320px) stay single-row without horizontal overflow.
+        fixture.boardResult = AsyncResult.success({
+          ...snapshotWithAMinus,
+          activeDeployCount: 1,
+          recentReleases: [],
+        });
+        for (const [vw, vh] of [
+          [430, 932],
+          [320, 568],
+        ] as const) {
+          await page.viewport(vw, vh);
+          await render();
+          const h = container.querySelector<HTMLElement>("header")!;
+          expect(h.scrollWidth).toBeLessThanOrEqual(h.clientWidth);
+          expect(h.getBoundingClientRect().height).toBeLessThanOrEqual(48);
+          const light = h.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-status-light"]',
+          )!;
+          const toggle = h.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-mobile-menu-toggle"]',
+          )!;
+          expect(distinctRowCenters([h.querySelector("h1")!, light, toggle])).toHaveLength(1);
+          for (const el of [light, toggle]) {
+            const rect = el.getBoundingClientRect();
+            expect(rect.height).toBeLessThanOrEqual(30);
+            expect(rect.height).toBeGreaterThanOrEqual(24);
+            expect(rect.right).toBeLessThanOrEqual(h.getBoundingClientRect().right + 0.5);
+          }
+        }
+
+        // 5. Desktop (1280px with normal project title): consolidated single-row primary header + summary bar without retired Auto-tag.
+        fixture.projects = [
+          {
+            environmentId: ENV_ID,
+            id: PROJECT_ID,
+            title: "Acme App",
+            workspaceRoot: "/Users/me/acme",
+            defaultModelSelection: null,
+          },
+        ];
+        await page.viewport(1280, 800);
+        await render();
+        await vi.waitFor(() => {
+          const desktopHeader = container.querySelector<HTMLElement>("header")!;
+          const summaryBar = container.querySelector<HTMLElement>(
+            '[data-slot="vibe-board-summary-bar"]',
+          )!;
+          const desktopStatus = desktopHeader.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-status-badge"]',
+          )!;
+          const desktopButtons = visibleButtons(desktopHeader);
+          const desktopNew = desktopButtons.find((b) => b.textContent?.trim() === "New item");
+          const desktopPause = desktopButtons.find(
+            (b) => b.getAttribute("aria-label") === "Pause Vibe board",
+          );
+          const desktopRelease = desktopHeader.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-desktop-release-button"]',
+          );
+          expect(
+            desktopHeader.querySelectorAll('[data-testid="vibe-board-desktop-release-button"]'),
+          ).toHaveLength(1);
+          expect(
+            desktopHeader.querySelector('button[aria-label="Auto-tag untagged items"]'),
+          ).toBeNull();
+          expect(
+            summaryBar.querySelector('button[aria-label="Auto-tag untagged items"]'),
+          ).toBeNull();
+          expect(desktopNew).toBeDefined();
+          expect(desktopPause).toBeDefined();
+          expect(desktopRelease).not.toBeNull();
+          expect(desktopRelease!.textContent).not.toContain("Deploying");
+          expect(desktopHeader.textContent?.match(/Deploying/g)).toHaveLength(1);
+          expect(
+            distinctRowCenters([
+              heading,
+              desktopStatus,
+              desktopRelease!,
+              desktopPause!,
+              desktopNew!,
+            ]),
+          ).toHaveLength(1);
+          const headingRect = heading.getBoundingClientRect();
+          const statusRect = desktopStatus.getBoundingClientRect();
+          expect(
+            Math.abs(
+              statusRect.top + statusRect.height / 2 - (headingRect.top + headingRect.height / 2),
+            ),
+          ).toBeLessThanOrEqual(1.5);
+          expect(statusRect.left).toBeGreaterThan(headingRect.right - 1);
+          expect(desktopNew!.getBoundingClientRect().left).toBeGreaterThan(statusRect.right + 40);
+        });
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("collapses desktop model settings by default with at-a-glance summary, grouped secondary controls, and collapsed draft apply", async () => {
+    const claudeUnauth: ServerProvider = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      displayName: "Claude",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      supportsAccountSwitch: true,
+      auth: { status: "unauthenticated" },
+      checkedAt: "2026-12-10T12:00:00.000Z",
+      models: [
+        {
+          slug: "claude-opus-4-6",
+          name: "Opus 4.6",
+          shortName: "Opus 4.6",
+          isCustom: false,
+          capabilities: null,
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    };
+    const codexReady: ServerProvider = {
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      supportsAccountSwitch: true,
+      auth: { status: "authenticated", email: "dev@example.com" },
+      checkedAt: "2026-12-10T12:00:00.000Z",
+      models: [
+        {
+          slug: "gpt-5.4",
+          name: "GPT-5.4",
+          shortName: "GPT-5.4",
+          isCustom: false,
+          capabilities: null,
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    };
+    fixture.configs = new Map([
+      [
+        ENV_ID,
+        {
+          providers: [codexReady, claudeUnauth],
+          environment: { label: "Studio Mac" },
+        },
+      ],
+    ]);
+    const base = makeSnapshot({
+      reuseChats: false,
+      builder: {
+        instanceId: codexReady.instanceId,
+        model: "gpt-5.4",
+        options: [{ id: "effort", value: "medium" }],
+      },
+      reviewer: {
+        instanceId: claudeUnauth.instanceId,
+        model: "claude-opus-4-6",
+      },
+    });
+    fixture.boardResult = AsyncResult.success({
+      ...base,
+      board: {
+        ...base.board,
+        advisorModelSelection: {
+          instanceId: codexReady.instanceId,
+          model: "gpt-5.4",
+          options: [{ id: "effort", value: "xhigh" }],
+        },
+      },
+    });
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      await render();
+
+      // Model settings drawer is collapsed by default on desktop.
+      expect(container.querySelector("#vibe-board-model-settings")).toBeNull();
+      const summaryBar = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-board-summary-bar"]',
+      )!;
+      expect(summaryBar).not.toBeNull();
+      const toggle = summaryBar.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-models-toggle"]',
+      )!;
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(toggle.getAttribute("aria-controls")).toBe("vibe-board-model-settings");
+      expect(toggle.textContent).toContain("Models");
+      expect(toggle.textContent).toContain("GPT-5.4 (Med)");
+      expect(toggle.textContent).toContain("Rev Opus 4.6");
+      expect(toggle.textContent).toContain("+Advisor");
+      expect(toggle.textContent).toContain("Fresh chats");
+      expect(toggle.textContent).toContain("1 issue");
+
+      // Expand settings drawer and inspect grouped secondary controls.
+      await act(async () => toggle.click());
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      const panel = container.querySelector("#vibe-board-model-settings")!;
+      expect(panel).not.toBeNull();
+      const secondary = panel.querySelector('[data-slot="vibe-board-secondary-settings"]')!;
+      expect(secondary).not.toBeNull();
+      expect(secondary.querySelector('[aria-label="Ticket chat reuse mode"]')).not.toBeNull();
+      expect(secondary.querySelector('button[aria-label="Manage curated tags"]')).not.toBeNull();
+
+      // Create an unsaved role draft, then collapse via Hide -> focus returns and inline Apply appears.
+      const resetBuilder = panel.querySelector<HTMLButtonElement>(
+        '[aria-label="Reset Builder to project default model"]',
+      )!;
+      await act(async () => resetBuilder.click());
+      const hideBtn = panel.querySelector<HTMLButtonElement>(
+        'button[aria-label="Collapse models and board settings"]',
+      )!;
+      await act(async () => hideBtn.click());
+      await Promise.resolve();
+      expect(container.querySelector("#vibe-board-model-settings")).toBeNull();
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(toggle);
+      expect(toggle.textContent).toContain("1 unsaved");
+
+      const inlineApply = Array.from(summaryBar.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.trim() === "Apply",
+      )!;
+      expect(inlineApply).toBeDefined();
+      await act(async () => inlineApply.click());
+      expect(fixture.updateBoard).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, modelSelection: null },
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("collapses desktop tag filters by default, surfaces removable active filter chips and Clear, and handles Escape focus return", async () => {
+    const highItem = {
+      ...makeItem("item-high", "queued"),
+      title: "High priority collision item",
+      priority: "high" as const,
+      itemType: "bug" as const,
+      tags: ["collision", "ui"] as ReadonlyArray<VibeTag>,
+    };
+    const lowItem = {
+      ...makeItem("item-low", "queued"),
+      title: "Low priority docs item",
+      priority: "low" as const,
+      itemType: "chore" as const,
+      tags: ["auth"] as ReadonlyArray<VibeTag>,
+    };
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      // Transitioning from an untagged board (VibeTagFilterBar early-returns null) to tagged items must not violate Rules of Hooks.
+      await render();
+      expect(container.querySelector('[data-testid="vibe-board-filter-toggle"]')).toBeNull();
+
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [highItem, lowItem] }));
+      await render();
+
+      // Idle collapsed state: zero filter rows below the summary bar.
+      const filterToggle = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-filter-toggle"]',
+      )!;
+      expect(filterToggle).not.toBeNull();
+      expect(filterToggle.getAttribute("aria-expanded")).toBe("false");
+      expect(filterToggle.getAttribute("aria-controls")).toBe("vibe-board-tag-filters");
+      expect(container.querySelector('[data-slot="vibe-tag-filter-drawer"]')).toBeNull();
+      expect(container.querySelector('[data-slot="vibe-active-tag-filters"]')).toBeNull();
+
+      // Expand desktop filter drawer and activate two filters (priority + custom tag).
+      await act(async () => filterToggle.click());
+      expect(filterToggle.getAttribute("aria-expanded")).toBe("true");
+      const drawer = container.querySelector<HTMLElement>('[data-slot="vibe-tag-filter-drawer"]')!;
+      expect(drawer).not.toBeNull();
+
+      const highBtn = Array.from(drawer.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes("High") && btn.hasAttribute("aria-pressed"),
+      )!;
+      const collisionBtn = Array.from(drawer.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes("collision") && btn.hasAttribute("aria-pressed"),
+      )!;
+      await act(async () => {
+        highBtn.click();
+      });
+      await act(async () => {
+        collisionBtn.click();
+      });
+      expect(filterToggle.textContent).toContain("2");
+      expect(container.textContent).toContain("High priority collision item");
+      expect(container.textContent).not.toContain("Low priority docs item");
+
+      // Press Escape inside the expanded filter drawer -> collapses drawer, restores focus, shows active chips strip.
+      await act(async () => {
+        drawer.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      await Promise.resolve();
+      expect(filterToggle.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(filterToggle);
+      expect(container.querySelector('[data-slot="vibe-tag-filter-drawer"]')).toBeNull();
+
+      const activeStrip = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-active-tag-filters"]',
+      )!;
+      expect(activeStrip).not.toBeNull();
+      expect(activeStrip.textContent).toContain("Showing 1 of 2");
+      const removeHigh = activeStrip.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove High filter"]',
+      )!;
+      const removeCollision = activeStrip.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove collision filter"]',
+      )!;
+      expect(removeHigh).not.toBeNull();
+      expect(removeCollision).not.toBeNull();
+
+      // Remove a single filter chip -> badge count updates to 1.
+      await act(async () => removeHigh.click());
+      expect(filterToggle.textContent).toContain("1");
+      expect(activeStrip.querySelector('button[aria-label="Remove High filter"]')).toBeNull();
+
+      // Even if the active tag disappears from all board items, the active chip remains removable/clearable.
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [lowItem] }));
+      await render();
+      const staleStrip = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-active-tag-filters"]',
+      )!;
+      expect(staleStrip).not.toBeNull();
+      expect(
+        staleStrip.querySelector('button[aria-label="Remove collision filter"]'),
+      ).not.toBeNull();
+      expect(staleStrip.textContent).toContain("Showing 0 of 1");
+
+      // One-click Clear removes active filters, hides the strip, and restores focus to the Filter toggle.
+      const clearBtn = Array.from(staleStrip.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes("Clear"),
+      )!;
+      await act(async () => clearBtn.click());
+      await Promise.resolve();
+      expect(container.querySelector('[data-slot="vibe-active-tag-filters"]')).toBeNull();
+      expect(container.textContent).toContain("Low priority docs item");
+      expect(document.activeElement).toBe(filterToggle);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "keeps desktop header and summary bar vertically compact when collapsed and expands settings and filters cleanly without 44px bloat",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const tags = [
+        "ui",
+        "ux",
+        "mobile",
+        "backend",
+        "api",
+        "auth",
+        "data",
+        "infra",
+        "testing",
+        "security",
+        "release",
+        "deploy",
+      ] as ReadonlyArray<VibeTag>;
+      const items = [
+        {
+          ...makeItem("dense-1", "queued"),
+          priority: "blocker" as const,
+          itemType: "bug" as const,
+          tags: tags.slice(0, 6),
+        },
+        {
+          ...makeItem("dense-2", "working"),
+          priority: "high" as const,
+          itemType: "feature" as const,
+          tags: tags.slice(6),
+        },
+      ];
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items, reuseChats: false }));
+
+      await page.viewport(1280, 800);
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+
+      try {
+        await render();
+
+        const header = container.querySelector<HTMLElement>("header")!;
+        const summaryBar = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-board-summary-bar"]',
+        )!;
+        const modelsToggle = container.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-models-toggle"]',
+        )!;
+        const filterToggle = container.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-filter-toggle"]',
+        )!;
+
+        // Collapsed desktop chrome stays very compact so the Kanban board gets almost the entire viewport.
+        const combinedHeight =
+          header.getBoundingClientRect().height + summaryBar.getBoundingClientRect().height;
+        expect(combinedHeight).toBeLessThanOrEqual(116);
+        expect(summaryBar.scrollWidth).toBeLessThanOrEqual(summaryBar.clientWidth);
+
+        // Compact controls stay visually proportional (never bloated to 44px).
+        for (const control of [modelsToggle, filterToggle]) {
+          const rect = control.getBoundingClientRect();
+          expect(rect.height).toBeGreaterThanOrEqual(24);
+          expect(rect.height).toBeLessThanOrEqual(32);
+        }
+
+        // Expand filter drawer, activate a filter, collapse -> slim active strip stays compact.
+        await act(async () => filterToggle.click());
+        const drawer = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-tag-filter-drawer"]',
+        )!;
+        const uiPill = Array.from(drawer.querySelectorAll<HTMLButtonElement>("button")).find(
+          (btn) => btn.textContent?.includes("ui") && btn.hasAttribute("aria-pressed"),
+        )!;
+        await act(async () => uiPill.click());
+        await act(async () => filterToggle.click());
+
+        const activeStrip = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-active-tag-filters"]',
+        )!;
+        expect(activeStrip.getBoundingClientRect().height).toBeLessThanOrEqual(42);
+        const removeUiChip = activeStrip.querySelector<HTMLButtonElement>(
+          'button[aria-label="Remove ui filter"]',
+        )!;
+        expect(removeUiChip.getBoundingClientRect().height).toBeLessThanOrEqual(28);
+
+        // Expand models settings drawer and confirm compact grouped secondary settings and clean collapse.
+        await act(async () => modelsToggle.click());
+        const panel = container.querySelector<HTMLElement>("#vibe-board-model-settings")!;
+        const secondary = panel.querySelector<HTMLElement>(
+          '[data-slot="vibe-board-secondary-settings"]',
+        )!;
+        expect(secondary.getBoundingClientRect().height).toBeLessThanOrEqual(96);
+        await act(async () => modelsToggle.click());
+        expect(container.querySelector("#vibe-board-model-settings")).toBeNull();
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)("clears both reviewer warnings when Round 2 resumes", async () => {
+    const { page } = await import("vite-plus/test/browser");
+    await import("../../index.css");
+    const container = document.createElement("div");
+    container.style.height = "100dvh";
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    const originalDark = document.documentElement.classList.contains("dark");
+    try {
+      for (const width of [390, 1280]) {
+        await page.viewport(width, 820);
+        document.documentElement.classList.toggle("dark", width === 390);
+        for (const message of [
+          "The reviewer hit a usage or credit limit. Check the account limits or switch accounts. Then choose Retry now.",
+          "The reviewer is waiting for authentication. Sign in to the selected provider account. Then choose Retry now.",
+          "Reviewer startup retries were exhausted. Check provider availability or change the reviewer model. Then choose Retry now.",
+        ] as const) {
+          for (const paused of [true, false]) {
+            const item: VibeItem = {
+              ...makeItem("round-two", paused ? "needs-you" : "reviewing"),
+              title: "Verify saved preferences",
+              reviewRound: 2,
+              attention: paused
+                ? { kind: "dispatch-failed", message, at: "2026-12-13T12:00:00.000Z" }
+                : null,
+            };
+            fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [item] }));
+            await render();
+            if (width < 768) {
+              const tab = Array.from(
+                container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+              ).find(
+                (btn) =>
+                  btn.firstElementChild?.textContent === (paused ? "Needs you" : "In review"),
+              );
+              expect(tab).toBeDefined();
+              await act(async () => tab!.click());
+            }
+            const banner = container.querySelector('[role="status"][aria-label="Board attention"]');
+            const card = container.querySelector<HTMLButtonElement>("#vibe-item-card-round-two");
+            expect(card?.textContent).toContain(item.title);
+            expect(card?.getBoundingClientRect().width).toBeGreaterThan(0);
+            if (paused) {
+              expect(banner?.textContent).toContain(message);
+              expect(card?.textContent).toContain(message);
+            } else {
+              expect(banner).toBeNull();
+              expect(container.textContent).not.toContain(message);
+            }
+          }
+        }
+      }
+    } finally {
+      document.documentElement.classList.toggle("dark", originalDark);
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("consolidates queue-hold, attention, and ready-to-release banners in one severity-ordered region below model settings", async () => {
+    const priorityBlocker: VibeItem = {
+      ...makeItem("blocker-1", "working"),
+      title: "Fix priority merge conflict",
+      mergePriority: true,
+    };
+    const attentionItem: VibeItem = {
+      ...makeItem("attention-1", "needs-you"),
+      title: "Handle reviewer edit decision",
+      attention: {
+        kind: "reviewer-edited",
+        message:
+          "The reviewer changed files it was only meant to read, so its grades were thrown away.",
+        at: "2026-12-10T11:05:00.000Z",
+      },
+    };
+    const readyItem: VibeItem = {
+      ...makeItem("ready-1", "ready-to-release"),
+      title: "Ship consolidated status bar",
+      workspaceKind: "worktree",
+      repositoryRoot: "/Users/me/acme",
+    };
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      // No active banners -> no empty alerts landmark rendered.
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+      await render();
+      expect(container.querySelector('[data-testid="vibe-board-alerts"]')).toBeNull();
+
+      // Queue hold + attention + ready-to-release all active simultaneously.
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({
+          usesWorktrees: true,
+          releaseApproval: "manual",
+          items: [priorityBlocker, attentionItem, readyItem],
+        }),
+        repositoryRoot: "/Users/me/acme",
+      });
+      await render();
+
+      const assertConsolidatedStack = (anchorBeforeAlerts: Element) => {
+        const alertsRegion = container.querySelector<HTMLElement>(
+          'section[aria-label="Board alerts"][data-slot="vibe-board-alerts"][data-testid="vibe-board-alerts"]',
+        );
+        expect(alertsRegion).not.toBeNull();
+
+        // All board alerts sit below the summary bar / model settings drawer, never split above it.
+        expect(
+          anchorBeforeAlerts.compareDocumentPosition(alertsRegion!) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+
+        const holdBanner = alertsRegion!.querySelector<HTMLElement>(
+          '[data-testid="vibe-queue-hold-banner"]',
+        );
+        const attentionBanner = alertsRegion!.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-attention-banner"]',
+        );
+        const releaseBanner = alertsRegion!.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-release-banner"]',
+        );
+        expect(holdBanner).not.toBeNull();
+        expect(attentionBanner).not.toBeNull();
+        expect(releaseBanner).not.toBeNull();
+
+        // Direct contiguous children in severity order: queue-hold -> attention -> ready-to-release.
+        expect(Array.from(alertsRegion!.children)).toEqual([
+          holdBanner,
+          attentionBanner,
+          releaseBanner,
+        ]);
+
+        // Preserved ARIA roles, labels, and copy.
+        const holdStatus = holdBanner!.querySelector('[role="status"][aria-label="Queue hold"]');
+        expect(holdStatus?.textContent).toContain(
+          "Priority merge blocker · Fix priority merge conflict",
+        );
+        const attentionStatus = attentionBanner!.querySelector(
+          '[role="status"][aria-label="Board attention"]',
+        );
+        expect(attentionStatus?.textContent).toContain(
+          "The reviewer changed files it was only meant to read",
+        );
+        expect(attentionStatus?.textContent).toContain("Handle reviewer edit decision");
+        const releaseStatus = releaseBanner!.querySelector(
+          '[role="status"][aria-label="Ready to release"]',
+        );
+        expect(releaseStatus?.textContent).toContain("Passed review and ready to ship.");
+        expect(releaseStatus?.textContent).toContain("Ship consolidated status bar");
+      };
+
+      const summaryBar = container.querySelector('[data-slot="vibe-board-summary-bar"]')!;
+      expect(container.querySelector("#vibe-board-model-settings")).toBeNull();
+      assertConsolidatedStack(summaryBar);
+
+      // Expanding #vibe-board-model-settings keeps every alert banner together directly below it.
+      const modelsToggle = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-models-toggle"]',
+      )!;
+      await act(async () => modelsToggle.click());
+      const modelSettings = container.querySelector("#vibe-board-model-settings")!;
+      expect(modelSettings).not.toBeNull();
+      assertConsolidatedStack(modelSettings);
+
+      // Verify interactive actions inside the consolidated banners.
+      const openBlockerButton = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="vibe-queue-hold-banner"] button',
+        ),
+      ).find((button) => button.textContent?.trim() === "Open blocker");
+      expect(openBlockerButton).toBeDefined();
+      await act(async () => openBlockerButton!.click());
+      expect(
+        container.querySelector('[role="dialog"][aria-label="Item details"]')?.textContent,
+      ).toContain("Fix priority merge conflict");
+
+      const inspectItemButton = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="vibe-board-attention-banner"] button',
+        ),
+      ).find((button) => button.textContent?.trim() === "Inspect item");
+      expect(inspectItemButton).toBeDefined();
+      await act(async () => inspectItemButton!.click());
+      expect(
+        container.querySelector('[role="dialog"][aria-label="Item details"]')?.textContent,
+      ).toContain("Handle reviewer edit decision");
+
+      const reviewChangesButton = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="vibe-board-release-banner"] button',
+        ),
+      ).find((button) => button.textContent?.trim() === "Review changes");
+      expect(reviewChangesButton).toBeDefined();
+      await act(async () => reviewChangesButton!.click());
+      expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("current");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "stacks consolidated board alert banners contiguously without double borders or overflow on desktop and mobile",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const priorityBlocker: VibeItem = {
+        ...makeItem("geo-blocker", "working"),
+        title: "Resolve release blocker in shared pipeline",
+        mergePriority: true,
+      };
+      const attentionItem: VibeItem = {
+        ...makeItem("geo-attention", "needs-you"),
+        title: "Verify reviewer file edits",
+        attention: {
+          kind: "reviewer-edited",
+          message:
+            "The reviewer changed files it was only meant to read, so its grades were thrown away.",
+          at: "2026-12-10T11:05:00.000Z",
+        },
+      };
+      const readyItem: VibeItem = {
+        ...makeItem("geo-ready", "ready-to-release"),
+        title: "Release consolidated banners",
+        workspaceKind: "worktree",
+        repositoryRoot: "/Users/me/acme",
+      };
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({
+          usesWorktrees: true,
+          releaseApproval: "manual",
+          items: [priorityBlocker, attentionItem, readyItem],
+        }),
+        repositoryRoot: "/Users/me/acme",
+      });
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+
+      const assertStackGeometry = (aboveElement: Element) => {
+        const alertsRegion = container.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-alerts"]',
+        )!;
+        const holdBanner = alertsRegion.querySelector<HTMLElement>(
+          '[data-testid="vibe-queue-hold-banner"]',
+        )!;
+        const attentionBanner = alertsRegion.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-attention-banner"]',
+        )!;
+        const releaseBanner = alertsRegion.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-release-banner"]',
+        )!;
+
+        const aboveRect = aboveElement.getBoundingClientRect();
+        const alertsRect = alertsRegion.getBoundingClientRect();
+        const holdRect = holdBanner.getBoundingClientRect();
+        const attentionRect = attentionBanner.getBoundingClientRect();
+        const releaseRect = releaseBanner.getBoundingClientRect();
+
+        // Unified stack sits directly below the header/settings anchor and banners touch cleanly.
+        expect(Math.abs(alertsRect.top - aboveRect.bottom)).toBeLessThanOrEqual(1);
+        expect(Math.abs(holdRect.top - alertsRect.top)).toBeLessThanOrEqual(1);
+        expect(Math.abs(attentionRect.top - holdRect.bottom)).toBeLessThanOrEqual(1);
+        expect(Math.abs(releaseRect.top - attentionRect.bottom)).toBeLessThanOrEqual(1);
+
+        // No double borders: outer region has no borders; each banner only renders a bottom divider.
+        const regionStyle = getComputedStyle(alertsRegion);
+        expect(regionStyle.borderTopWidth).toBe("0px");
+        expect(regionStyle.borderBottomWidth).toBe("0px");
+        for (const banner of [holdBanner, attentionBanner, releaseBanner]) {
+          const style = getComputedStyle(banner);
+          expect(style.borderTopWidth).toBe("0px");
+          expect(style.borderBottomWidth).toBe("1px");
+          expect(banner.scrollWidth).toBeLessThanOrEqual(banner.clientWidth + 1);
+        }
+
+        // Action buttons stay compact and proportional (never bloated to 44px).
+        const actionButtons = Array.from(
+          alertsRegion.querySelectorAll<HTMLButtonElement>("button"),
+        );
+        expect(actionButtons.length).toBeGreaterThanOrEqual(4);
+        for (const button of actionButtons) {
+          const rect = button.getBoundingClientRect();
+          expect(rect.height).toBeGreaterThanOrEqual(20);
+          expect(rect.height).toBeLessThanOrEqual(36);
+        }
+      };
+
+      try {
+        // Desktop viewport: collapsed and expanded model settings drawer.
+        await page.viewport(1280, 800);
+        await render();
+        const summaryBar = container.querySelector('[data-slot="vibe-board-summary-bar"]')!;
+        assertStackGeometry(summaryBar);
+
+        const desktopModelsToggle = container.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-models-toggle"]',
+        )!;
+        await act(async () => desktopModelsToggle.click());
+        const desktopSettings = container.querySelector("#vibe-board-model-settings")!;
+        assertStackGeometry(desktopSettings);
+        await act(async () => desktopModelsToggle.click());
+
+        // Narrow mobile viewport: collapsed single-row header and expanded model settings drawer via three-dots menu.
+        await page.viewport(375, 812);
+        await render();
+        const header = container.querySelector("header")!;
+        assertStackGeometry(header);
+
+        const mobileMenuToggle = header.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-mobile-menu-toggle"]',
+        )!;
+        await act(async () => mobileMenuToggle.click());
+        const mobileModelsToggle = document.querySelector<HTMLButtonElement>(
+          '#vibe-board-mobile-menu button[aria-label="Models and board settings"]',
+        )!;
+        await act(async () => mobileModelsToggle.click());
+        // On phones the open settings panel replaces everything below it, alerts included.
+        expect(container.querySelector("#vibe-board-model-settings")).not.toBeNull();
+        expect(
+          container
+            .querySelector<HTMLElement>('[data-testid="vibe-board-alerts"]')!
+            .checkVisibility(),
+        ).toBe(false);
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>(
+              'button[aria-label="Collapse models and board settings"]',
+            )!
+            .click(),
+        );
+        assertStackGeometry(header);
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
+    "opens phone models & settings full height below the header with a pinned Hide bar and restores the board",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const queued = Array.from({ length: 12 }, (_, index) => ({
+        ...makeItem(`full-${index}`, "queued"),
+        position: index,
+      }));
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items: queued }));
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const settingsPanel = () =>
+        container.querySelector<HTMLElement>("#vibe-board-model-settings");
+      const columnTabs = () =>
+        container.querySelector<HTMLElement>('[role="tablist"][aria-label="Board columns"]')!;
+      const firstCard = () =>
+        Array.from(container.querySelectorAll<HTMLElement>("button")).find((button) =>
+          button.textContent?.startsWith("Item full-0"),
+        )!;
+
+      try {
+        await page.viewport(375, 812);
+        await render();
+        const scrollport = container.querySelector<HTMLElement>(boardScrollportSelector)!;
+        const header = container.querySelector<HTMLElement>("header")!;
+        expect(scrollport.scrollHeight).toBeGreaterThan(scrollport.clientHeight);
+        scrollport.scrollTop = 240;
+        const savedTop = scrollport.scrollTop;
+        expect(savedTop).toBeGreaterThan(0);
+
+        const menuToggle = header.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-mobile-menu-toggle"]',
+        )!;
+        await act(async () => menuToggle.click());
+        await act(async () =>
+          document
+            .querySelector<HTMLButtonElement>(
+              '#vibe-board-mobile-menu button[aria-label="Models and board settings"]',
+            )!
+            .click(),
+        );
+
+        // The panel fills from the header to the bottom of the scrollport, and is the only scroller.
+        const panel = settingsPanel()!;
+        expect(panel.getAttribute("role")).toBe("region");
+        expect(panel.getAttribute("aria-labelledby")).toBeTruthy();
+        const panelRect = panel.getBoundingClientRect();
+        expect(Math.abs(panelRect.top - header.getBoundingClientRect().bottom)).toBeLessThanOrEqual(
+          1,
+        );
+        expect(
+          Math.abs(panelRect.bottom - scrollport.getBoundingClientRect().bottom),
+        ).toBeLessThanOrEqual(1);
+        expect(scrollport.scrollHeight).toBeLessThanOrEqual(scrollport.clientHeight + 1);
+        expect(columnTabs().checkVisibility()).toBe(false);
+        expect(firstCard().checkVisibility()).toBe(false);
+        expect(panel.scrollHeight).toBeGreaterThan(panel.clientHeight);
+
+        // Hide stays pinned and tappable at the top, middle and bottom of the panel's scroll range.
+        const bar = panel.querySelector<HTMLElement>('[data-slot="vibe-board-settings-bar"]')!;
+        expect(bar.parentElement).toBe(panel);
+        const hideButton = bar.querySelector<HTMLButtonElement>(
+          'button[aria-label="Collapse models and board settings"]',
+        )!;
+        // The board menu anchors over the same corner; let its exit finish before hit-testing.
+        await expect
+          .poll(
+            () =>
+              document
+                .querySelector<HTMLElement>('[data-slot="vibe-board-mobile-menu"]')
+                ?.checkVisibility() ?? false,
+          )
+          .toBe(false);
+        const maxScroll = panel.scrollHeight - panel.clientHeight;
+        for (const top of [0, maxScroll / 2, maxScroll]) {
+          panel.scrollTop = top;
+          const visible = panel.getBoundingClientRect();
+          const rect = hideButton.getBoundingClientRect();
+          expect(rect.top, `scrollTop ${top}`).toBeGreaterThanOrEqual(visible.top - 1);
+          expect(rect.bottom, `scrollTop ${top}`).toBeLessThanOrEqual(visible.bottom + 1);
+          const hit = document.elementFromPoint(
+            rect.left + rect.width / 2,
+            rect.top + rect.height / 2,
+          );
+          expect(hideButton.contains(hit), `scrollTop ${top}`).toBe(true);
+        }
+
+        // It reads as a compact real button: label, chevron, no 44px inflation.
+        const hideRect = hideButton.getBoundingClientRect();
+        expect(hideRect.height).toBeGreaterThanOrEqual(20);
+        expect(hideRect.height).toBeLessThanOrEqual(36);
+        expect(hideButton.textContent?.trim()).toBe("Hide");
+        expect(hideButton.querySelector("svg")).not.toBeNull();
+
+        // Hiding brings the lanes back where they were and returns focus to the menu toggle.
+        await act(async () => hideButton.click());
+        await Promise.resolve();
+        expect(settingsPanel()).toBeNull();
+        expect(columnTabs().checkVisibility()).toBe(true);
+        expect(Math.abs(scrollport.scrollTop - savedTop)).toBeLessThanOrEqual(1);
+        expect(document.activeElement).toBe(menuToggle);
+
+        // Desktop keeps the capped drawer beside the lanes, without the phone bar.
+        await page.viewport(1280, 800);
+        await render();
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')!
+            .click(),
+        );
+        const desktopPanel = settingsPanel()!;
+        expect(desktopPanel.querySelector('[data-slot="vibe-board-settings-bar"]')).toBeNull();
+        expect(getComputedStyle(desktopPanel).maxHeight).not.toBe("none");
+        expect(firstCard().checkVisibility()).toBe(true);
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("shows compact quick Start and Stop buttons even with Auto enabled, supports swap when slots are full, and pauses Auto on Stop", async () => {
+    const active = makeItem("active-1", "working");
+    const reviewing = makeItem("review-1", "reviewing");
+    const q1 = { ...makeItem("queued-1", "queued"), position: 1 };
+    const q2 = { ...makeItem("queued-2", "queued"), position: 2 };
+
+    // Case 1: Auto ON with an open slot (2 slots, 1 active) -> direct Start on queued card + Stop on active card.
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        items: [active, q1, q2],
+        autoDequeue: true,
+        usesWorktrees: true,
+      }),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const board = renderBoard(container);
+    try {
+      await board.render();
+
+      const startQ2 = container.querySelector<HTMLButtonElement>(
+        `button[aria-label="Start ${q2.title}"]`,
+      );
+      expect(startQ2).not.toBeNull();
+      expect(startQ2!.disabled).toBe(false);
+      // Keeps compact inline chrome (never bloated to 44px).
+      expect(startQ2!.className).toContain("h-6");
+      expect(startQ2!.className).not.toContain("min-h-11");
+      expect(startQ2!.className).not.toContain("h-11");
+
+      await act(async () => startQ2!.click());
+      expect(fixture.startItem).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: q2.itemId },
+      });
+
+      const stopActive = container.querySelector<HTMLButtonElement>(
+        `button[aria-label="Stop ${active.title}"]`,
+      );
+      expect(stopActive).not.toBeNull();
+      expect(stopActive!.className).toContain("h-6");
+      expect(stopActive!.className).not.toContain("min-h-11");
+
+      await act(async () => stopActive!.click());
+      expect(fixture.moveItem).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: active.itemId, beforeItemId: null, pauseAutoDequeue: true },
+      });
+
+      // Case 2: Auto ON with all slots full (2/2 busy: working + reviewing) -> Start opens swap menu.
+      fixture.startItem.mockClear();
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [active, reviewing, q1, q2],
+          autoDequeue: true,
+          usesWorktrees: true,
+        }),
+      );
+      await board.render();
+
+      const swapTrigger = container.querySelector<HTMLButtonElement>(
+        `button[aria-label="Start ${q2.title}"]`,
+      );
+      expect(swapTrigger).not.toBeNull();
+      await act(async () => swapTrigger!.click());
+
+      const menuItems = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      );
+      const swapReviewOption = menuItems.find((el) => el.textContent?.includes(reviewing.title));
+      expect(swapReviewOption).toBeDefined();
+
+      await act(async () => swapReviewOption!.click());
+      expect(fixture.startItem).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: q2.itemId, replaceItemId: reviewing.itemId },
+      });
+    } finally {
+      await board.unmount();
+      container.remove();
+    }
+  });
+
+  it("applies optimistic queue order immediately on reorder without snapping back before stream catchup", async () => {
+    const q1 = { ...makeItem("q-1", "queued"), title: "First queued", position: 1 };
+    const q2 = { ...makeItem("q-2", "queued"), title: "Second queued", position: 2 };
+    let resolveMove!: (value: {
+      readonly _tag: "Success";
+      readonly value: { readonly itemId: VibeItemId; readonly updatedAt: string };
+    }) => void;
+    fixture.moveItem.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveMove = resolve;
+        }),
+    );
+
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [q1, q2], autoDequeue: false }),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const board = renderBoard(container);
+    try {
+      await board.render();
+      const cardOrder = () =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>('button[id^="vibe-item-card-"]'),
+        ).map((el) => el.id);
+      expect(cardOrder()).toEqual(["vibe-item-card-q-1", "vibe-item-card-q-2"]);
+
+      // Open mobile reorder menu on Second queued -> Move to top.
+      const menuTrigger = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Reorder or move Second queued"]',
+      );
+      expect(menuTrigger).not.toBeNull();
+      await act(async () => menuTrigger!.click());
+      const moveTop = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).find((el) => el.textContent?.includes("Move to top"));
+      expect(moveTop).toBeDefined();
+
+      await act(async () => moveTop!.click());
+      // Order updates immediately while RPC is still pending!
+      expect(cardOrder()).toEqual(["vibe-item-card-q-2", "vibe-item-card-q-1"]);
+
+      // Even right after RPC resolves (before stream emits updated snapshot), order stays [q-2, q-1].
+      await act(async () => {
+        resolveMove({
+          _tag: "Success",
+          value: { itemId: q2.itemId, updatedAt: "2026-12-10T12:05:00.000Z" },
+        });
+      });
+      expect(cardOrder()).toEqual(["vibe-item-card-q-2", "vibe-item-card-q-1"]);
+
+      // Once stream snapshot arrives with the updated positions, order remains seamlessly [q-2, q-1].
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [
+            { ...q2, position: 0, updatedAt: "2026-12-10T12:05:00.000Z" },
+            { ...q1, position: 1 },
+          ],
+          autoDequeue: false,
+        }),
+      );
+      await board.render();
+      expect(cardOrder()).toEqual(["vibe-item-card-q-2", "vibe-item-card-q-1"]);
+    } finally {
+      await board.unmount();
+      container.remove();
+    }
+  });
+
+  it("renders project actions and Git info/actions chips in the Vibe header, runs scripts without leaving the board, and respects board repositoryRoot across remote environments", async () => {
+    const remoteEnvId = "env-remote" as EnvironmentId;
+    const devScript: ProjectScript = {
+      id: "dev",
+      name: "Dev",
+      command: "pnpm dev",
+      icon: "play",
+      runOnWorktreeCreate: false,
+    };
+    const testScript: ProjectScript = {
+      id: "test",
+      name: "Test",
+      command: "pnpm test",
+      icon: "test",
+      runOnWorktreeCreate: false,
+    };
+    fixture.configs = new Map([
+      [remoteEnvId, { providers: [], environment: { label: "Remote Linux" } }],
+    ]);
+    fixture.projects = [
+      {
+        environmentId: remoteEnvId,
+        id: PROJECT_ID,
+        title: "Acme App",
+        workspaceRoot: "/srv/acme",
+        defaultModelSelection: null,
+        scripts: [devScript, testScript],
+      },
+    ];
+    fixture.vcsStatusByScope.set(`${remoteEnvId}:/srv/acme/packages/app`, {
+      isRepo: true,
+      refName: "main",
+      isDefaultRef: true,
+      hasUpstream: true,
+      hasPrimaryRemote: true,
+      aheadCount: 2,
+      behindCount: 1,
+      aheadOfDefaultCount: 0,
+      hasWorkingTreeChanges: true,
+      workingTree: {
+        files: [
+          { path: "src/index.ts", insertions: 12, deletions: 4 },
+          { path: "src/app.ts", insertions: 3, deletions: 1 },
+        ],
+        insertions: 15,
+        deletions: 5,
+      },
+      pr: null,
+    });
+    const baseSnapshot = makeSnapshot({ status: "running", usesWorktrees: true, items: [] });
+    fixture.boardResult = AsyncResult.success({
+      ...baseSnapshot,
+      gitRepoPath: "./packages/app",
+      repositoryRoot: "/srv/acme/packages/app",
+      board: {
+        ...baseSnapshot.board,
+        gitRepoPath: "./packages/app",
+      },
+    });
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render(remoteEnvId);
+
+      const header = container.querySelector("header")!;
+      expect(header.querySelector('[data-slot="vibe-board-project-controls"]')).not.toBeNull();
+
+      // Git info chip & Git actions use the remote environment and board repositoryRoot
+      const gitInfoChip = header.querySelector('[data-slot="vibe-git-info-chip"]');
+      expect(gitInfoChip).not.toBeNull();
+      expect(gitInfoChip?.textContent).toContain("main");
+      expect(gitInfoChip?.textContent).toContain("↑2");
+      expect(gitInfoChip?.textContent).toContain("↓1");
+      expect(gitInfoChip?.textContent).toContain("2");
+      expect(header.querySelector('[aria-label="Git actions"]')).not.toBeNull();
+      expect(fixture.vcsStatusQueries).toContainEqual({
+        environmentId: remoteEnvId,
+        cwd: "/srv/acme/packages/app",
+      });
+
+      // Running a configured project action opens the in-board terminal drawer and writes the command
+      const runDevButton = header.querySelector<HTMLButtonElement>('button[aria-label="Run Dev"]');
+      expect(runDevButton).not.toBeNull();
+      await act(async () => runDevButton!.click());
+
+      expect(fixture.terminalOpen).toHaveBeenCalledWith(
+        expect.objectContaining({
+          environmentId: remoteEnvId,
+          input: expect.objectContaining({
+            threadId: `vibe-board-${PROJECT_ID}`,
+            cwd: "/srv/acme",
+          }),
+        }),
+      );
+      expect(fixture.terminalWrite).toHaveBeenCalledWith(
+        expect.objectContaining({
+          environmentId: remoteEnvId,
+          input: expect.objectContaining({
+            threadId: `vibe-board-${PROJECT_ID}`,
+            data: "pnpm dev\r",
+          }),
+        }),
+      );
+
+      const drawer = container.querySelector('[data-slot="vibe-board-terminal-drawer"]');
+      expect(drawer).not.toBeNull();
+      expect(drawer?.getAttribute("data-environment-id")).toBe(remoteEnvId);
+      expect(drawer?.getAttribute("data-cwd")).toBe("/srv/acme");
+
+      // Hiding the drawer removes it while keeping a header toggle when sessions exist
+      fixture.boardTerminals = [
+        {
+          target: {
+            environmentId: remoteEnvId,
+            threadId: `vibe-board-${PROJECT_ID}` as ThreadId,
+            terminalId: "term-1",
+          },
+          state: { hasRunningSubprocess: true },
+        },
+      ];
+      const hideBtn = drawer!.querySelector<HTMLButtonElement>(
+        'button[aria-label="Hide project terminal"]',
+      )!;
+      await act(async () => hideBtn.click());
+      expect(container.querySelector('[data-slot="vibe-board-terminal-drawer"]')).toBeNull();
+
+      const reopenBtn = header.querySelector<HTMLButtonElement>(
+        'button[aria-label="Show project terminal"]',
+      );
+      expect(reopenBtn).not.toBeNull();
+      await act(async () => reopenBtn!.click());
+      expect(container.querySelector('[data-slot="vibe-board-terminal-drawer"]')).not.toBeNull();
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("degrades cleanly when a project has no scripts and is not a Git repo, and lets users add an action", async () => {
+    fixture.projects = [
+      {
+        environmentId: ENV_ID,
+        id: PROJECT_ID,
+        title: "Plain Folder",
+        workspaceRoot: "/Users/me/plain",
+        defaultModelSelection: null,
+        scripts: [],
+      },
+    ];
+    fixture.vcsStatusByScope.set(`${ENV_ID}:/Users/me/plain`, {
+      isRepo: false,
+      refName: null,
+      isDefaultRef: false,
+      hasUpstream: false,
+      hasPrimaryRemote: false,
+      aheadCount: 0,
+      behindCount: 0,
+      aheadOfDefaultCount: 0,
+      hasWorkingTreeChanges: false,
+      workingTree: { files: [], insertions: 0, deletions: 0 },
+      pr: null,
+    });
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ status: "running", usesWorktrees: false, items: [] }),
+    );
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const header = container.querySelector("header")!;
+      // Git info chip and Git actions stay cleanly hidden on non-Git projects
+      expect(header.querySelector('[data-slot="vibe-git-info-chip"]')).toBeNull();
+      expect(header.querySelector('[aria-label="Git actions"]')).toBeNull();
+      expect(header.textContent).not.toContain("Initialize Git");
+
+      // Project actions button is still available and can open the Add Action dialog
+      const actionsBtn = header.querySelector<HTMLButtonElement>('button[aria-label="Actions"]');
+      expect(actionsBtn).not.toBeNull();
+      await act(async () => actionsBtn!.click());
+
+      const addActionMenuItem = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).find((item) => item.textContent?.includes("Add action"));
+      expect(addActionMenuItem).toBeDefined();
+      await act(async () => addActionMenuItem!.click());
+
+      const nameInput = document.querySelector<HTMLInputElement>("#script-name");
+      const commandInput = document.querySelector<HTMLTextAreaElement>("#script-command");
+      expect(nameInput).not.toBeNull();
+      expect(commandInput).not.toBeNull();
+
+      const inputSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      const textareaSetter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )?.set;
+      await act(async () => {
+        inputSetter?.call(nameInput, "Lint");
+        nameInput!.dispatchEvent(new Event("input", { bubbles: true }));
+        textareaSetter?.call(commandInput, "pnpm lint");
+        commandInput!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+
+      const saveBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.trim() === "Save action",
+      );
+      expect(saveBtn).toBeDefined();
+      await act(async () => saveBtn!.click());
+
+      expect(fixture.updateProject).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          scripts: [
+            expect.objectContaining({
+              id: "lint",
+              name: "Lint",
+              command: "pnpm lint",
+            }),
+          ],
+        },
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "keeps project actions, host vitals and board settings aligned on phones and preserves desktop Git controls",
+    async () => {
+      const { page, userEvent } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      const devScript: ProjectScript = {
+        id: "dev",
+        name: "Dev",
+        command: "pnpm dev",
+        icon: "play",
+        runOnWorktreeCreate: false,
+      };
+      fixture.projects = [
+        {
+          environmentId: ENV_ID,
+          id: PROJECT_ID,
+          title: "Acme App",
+          workspaceRoot: "/Users/me/acme",
+          defaultModelSelection: null,
+          scripts: [devScript],
+        },
+      ];
+      fixture.vcsStatusByScope.set(`${ENV_ID}:/Users/me/acme`, {
+        isRepo: true,
+        refName: "main",
+        isDefaultRef: true,
+        hasUpstream: true,
+        hasPrimaryRemote: true,
+        aheadCount: 2,
+        behindCount: 0,
+        aheadOfDefaultCount: 0,
+        hasWorkingTreeChanges: true,
+        workingTree: {
+          files: [{ path: "src/index.ts", insertions: 10, deletions: 2 }],
+          insertions: 10,
+          deletions: 2,
+        },
+        pr: null,
+      });
+      const baseSnapshot = makeSnapshot({
+        status: "running",
+        usesWorktrees: true,
+        items: [
+          {
+            ...makeItem("active", "working"),
+            itemType: "feature",
+            priority: "medium",
+            tags: ["ui" as VibeTag],
+          },
+        ],
+      });
+      fixture.primaryEnvironmentId = ENV_ID;
+      fixture.hostVitalsByEnv.set(ENV_ID, {
+        readAt: DateTime.makeUnsafe(0),
+        battery: { percent: 100, pluggedIn: true },
+        storage: { freeBytes: 8_800_000_000, totalBytes: 500_000_000_000 },
+      });
+      fixture.boardResult = AsyncResult.success({
+        ...baseSnapshot,
+        board: { ...baseSnapshot.board, targetGrade: "A+" },
+        repositoryRoot: "/Users/me/acme",
+      });
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+
+      const distinctRowCenters = (elements: ReadonlyArray<Element>) => {
+        const centers: number[] = [];
+        for (const element of elements) {
+          const rect = element.getBoundingClientRect();
+          const centerY = rect.top + rect.height / 2;
+          if (!centers.some((existing) => Math.abs(existing - centerY) <= 4)) {
+            centers.push(centerY);
+          }
+        }
+        return centers;
+      };
+
+      try {
+        for (const width of [402, 430, 680]) {
+          await page.viewport(width, 812);
+          await render();
+          const header = container.querySelector<HTMLElement>("header")!;
+          const heading = header.querySelector("h1")!;
+          const statusLight = header.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-status-light"]',
+          )!;
+          const menuToggle = header.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-mobile-menu-toggle"]',
+          )!;
+          const buttons = [...header.querySelectorAll("button")].filter(
+            (button) => button.offsetWidth,
+          );
+          const byLabel = (label: string, list = buttons) =>
+            list.find((button) => button.getAttribute("aria-label") === label)!;
+
+          expect(heading.previousElementSibling!.getBoundingClientRect().width).toBe(16);
+          expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
+          expect(header.offsetHeight).toBeLessThanOrEqual(48);
+          expect(distinctRowCenters([heading, statusLight, menuToggle])).toHaveLength(1);
+          for (const el of [statusLight, menuToggle]) {
+            const rect = el.getBoundingClientRect();
+            expect(rect.height).toBe(28);
+            for (const x of [rect.left + 1, rect.right - 1]) {
+              expect(
+                document.elementFromPoint(x, rect.top + rect.height / 2)?.closest("button"),
+              ).toBe(el);
+            }
+          }
+          if (width === 402) {
+            // Consolidated mobile three-dots menu opens cleanly and exposes nested project/Git menus, Release, New item, and Pause.
+            await act(async () => menuToggle.click());
+            const mobileMenu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+            const menuButtons = [...mobileMenu.querySelectorAll("button")].filter(
+              (button) => button.offsetWidth,
+            );
+            for (const label of ["Actions", "Git actions"]) {
+              const trigger = byLabel(label, menuButtons);
+              await act(async () => userEvent.click(trigger));
+              await vi.waitFor(() =>
+                expect(document.querySelector('[role="menu"]'), label).not.toBeNull(),
+              );
+              await act(async () => userEvent.keyboard("{Escape}"));
+              await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+            }
+            await act(async () =>
+              mobileMenu
+                .querySelector<HTMLButtonElement>(
+                  '[data-testid="vibe-board-mobile-release-button"]',
+                )!
+                .click(),
+            );
+            const close = container.querySelector<HTMLButtonElement>(
+              '[aria-label="Release & Deploy"] button',
+            )!;
+            await act(async () => close.click());
+            expect(container.querySelector('[aria-label="Release & Deploy"]')).toBeNull();
+            await act(async () => menuToggle.click());
+            const menuForNew = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+            await act(async () =>
+              [...menuForNew.querySelectorAll("button")]
+                .find((button) => button.innerText.trim() === "New item")!
+                .click(),
+            );
+            expect(document.querySelector("#vibe-auto-prompt")).not.toBeNull();
+            await act(async () => userEvent.keyboard("{Escape}"));
+            await vi.waitFor(() => expect(document.querySelector("#vibe-auto-prompt")).toBeNull());
+            await act(async () => menuToggle.click());
+            const menuForPause = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+            await act(async () =>
+              menuForPause
+                .querySelector<HTMLButtonElement>('button[aria-label="Pause Vibe board"]')!
+                .click(),
+            );
+            expect(fixture.updateBoard).toHaveBeenCalledWith({
+              environmentId: ENV_ID,
+              input: { projectId: PROJECT_ID, status: "paused" },
+            });
+          }
+        }
+
+        // Desktop (1280px): single-row header with project actions, Git info chip, and Git actions
+        await page.viewport(1280, 800);
+        await render();
+        const desktopHeader = container.querySelector<HTMLElement>("header")!;
+        const summaryBar = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-board-summary-bar"]',
+        )!;
+        expect(desktopHeader.scrollWidth).toBeLessThanOrEqual(desktopHeader.clientWidth);
+        expect(
+          desktopHeader.getBoundingClientRect().height + summaryBar.getBoundingClientRect().height,
+        ).toBeLessThanOrEqual(116);
+
+        const runDevBtn = desktopHeader.querySelector<HTMLButtonElement>(
+          'button[aria-label="Run Dev"]',
+        )!;
+        const gitInfoChip = desktopHeader.querySelector<HTMLElement>(
+          '[data-slot="vibe-git-info-chip"]',
+        )!;
+        const gitOptionsBtn = desktopHeader.querySelector<HTMLButtonElement>(
+          'button[aria-label="Git action options"]',
+        )!;
+        const desktopHeading = desktopHeader.querySelector<HTMLElement>("h1")!;
+        expect(runDevBtn).not.toBeNull();
+        expect(gitInfoChip).not.toBeNull();
+        expect(gitOptionsBtn).not.toBeNull();
+
+        for (const control of [runDevBtn, gitInfoChip, gitOptionsBtn]) {
+          const rect = control.getBoundingClientRect();
+          expect(rect.height).toBeGreaterThanOrEqual(24);
+          expect(rect.height).toBeLessThanOrEqual(32);
+        }
+        expect(
+          distinctRowCenters([desktopHeading, runDevBtn, gitInfoChip, gitOptionsBtn]),
+        ).toHaveLength(1);
+
+        // 3. 768px md boundary (desktop inline) and 767px (mobile progressive disclosure via More): projectControls stay accessible with clean geometry.
+        await page.viewport(768, 900);
+        await render();
+        const desktopBoundaryHeader = container.querySelector<HTMLElement>("header")!;
+        const desktopBoundaryControls = desktopBoundaryHeader.querySelector<HTMLElement>(
+          '[data-slot="vibe-board-project-controls"]',
+        );
+        expect(desktopBoundaryControls).not.toBeNull();
+        expect(getComputedStyle(desktopBoundaryControls!).display).not.toBe("none");
+        expect(desktopBoundaryControls!.getBoundingClientRect().width).toBeGreaterThan(20);
+        expect(desktopBoundaryHeader.scrollWidth).toBeLessThanOrEqual(
+          desktopBoundaryHeader.clientWidth,
+        );
+
+        await page.viewport(767, 900);
+        await render();
+        const mobileBoundaryHeader = container.querySelector<HTMLElement>("header")!;
+        await act(async () =>
+          mobileBoundaryHeader
+            .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-menu-toggle"]')!
+            .click(),
+        );
+        const mobileBoundaryControls = document.querySelector<HTMLElement>(
+          '#vibe-board-mobile-menu [data-slot="vibe-board-project-controls"]',
+        );
+        expect(mobileBoundaryControls).not.toBeNull();
+        expect(mobileBoundaryControls!.getBoundingClientRect().width).toBeGreaterThan(20);
+        expect(mobileBoundaryHeader.scrollWidth).toBeLessThanOrEqual(
+          mobileBoundaryHeader.clientWidth,
+        );
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("renders HostVitalsChip scoped to the board's environmentId (including remote environments) and opens the interactive storage cleanup popover", async () => {
+    const remoteEnvId = "remote-build-host" as EnvironmentId;
+    fixture.primaryEnvironmentId = ENV_ID;
+    fixture.configs = new Map([
+      [ENV_ID, { providers: [], environment: { label: "Studio Mac" } }],
+      [remoteEnvId, { providers: [], environment: { label: "Build Server" } }],
+    ]);
+    fixture.projects = [
+      {
+        environmentId: remoteEnvId,
+        id: PROJECT_ID,
+        title: "Remote Acme",
+        workspaceRoot: "/Users/me/remote-acme",
+        defaultModelSelection: null,
+      },
+    ];
+    fixture.boardResult = AsyncResult.success(makeSnapshot({}));
+    fixture.hostVitalsByEnv.set(remoteEnvId, {
+      readAt: DateTime.makeUnsafe(0),
+      battery: { percent: 76, pluggedIn: false },
+      storage: { freeBytes: 18_000_000_000, totalBytes: 500_000_000_000 },
+    });
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render(remoteEnvId);
+      const header = container.querySelector<HTMLElement>("header")!;
+      const chips = header.querySelectorAll<HTMLElement>('[data-slot="host-vitals-chip"]');
+      expect(chips).toHaveLength(1);
+      expect(chips[0]?.getAttribute("data-environment-id")).toBe(remoteEnvId);
+      expect(chips[0]?.textContent).toContain("18 GB");
+      expect(fixture.hostVitalsQueries).toContain(remoteEnvId);
+      expect(fixture.hostVitalsQueries).not.toContain(ENV_ID);
+
+      const trigger = chips[0]?.querySelector<HTMLButtonElement>("button");
+      expect(trigger).not.toBeNull();
+      await act(async () => trigger?.click());
+      expect(document.body.textContent).toContain("Free up storage space");
+      expect(document.body.textContent).toContain("Dedicated workspace on Build Server");
+
+      // Also renders cleanly while board snapshot has not loaded yet.
+      fixture.boardResult = AsyncResult.initial();
+      await render(remoteEnvId);
+      const loadingChips = container
+        .querySelector<HTMLElement>("header")!
+        .querySelectorAll<HTMLElement>('[data-slot="host-vitals-chip"]');
+      expect(loadingChips).toHaveLength(1);
+      expect(loadingChips[0]?.getAttribute("data-environment-id")).toBe(remoteEnvId);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps the board header storage chip compact, aligned on Row 1 on sidebar-open desktop (<= 2 rows, popover inside pane), and mount-stable across mobile/desktop resizes",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      const distinctRowCenters = (elements: ReadonlyArray<Element>) => {
+        const centers: number[] = [];
+        for (const element of elements) {
+          const rect = element.getBoundingClientRect();
+          if (rect.width === 0 || rect.height === 0) continue;
+          const centerY = rect.top + rect.height / 2;
+          if (!centers.some((existing) => Math.abs(existing - centerY) <= 4)) {
+            centers.push(centerY);
+          }
+        }
+        return centers.toSorted((a, b) => a - b);
+      };
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          status: "running",
+          usesWorktrees: true,
+          releaseApproval: "auto",
+        }),
+      );
+      fixture.defaultVcsStatus = {
+        isRepo: true,
+        refName: "main",
+        isDefaultRef: true,
+        hasUpstream: true,
+        hasPrimaryRemote: true,
+        aheadCount: 0,
+        behindCount: 0,
+        hasWorkingTreeChanges: false,
+        workingTree: {
+          files: [],
+          insertions: 0,
+          deletions: 0,
+        },
+        pr: null,
+      };
+      fixture.primaryEnvironmentId = ENV_ID;
+      fixture.hostVitalsByEnv.set(ENV_ID, {
+        readAt: DateTime.makeUnsafe(0),
+        battery: { percent: 100, pluggedIn: true },
+        storage: { freeBytes: 48_000_000_000, totalBytes: 500_000_000_000 },
+      });
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        // 1. Mobile (375px and 430px) + tablet sm:max-md (680px): single-row header (<= 48px), HostVitalsChip lives inside the mobile three-dots menu, compact height (<= 30px), font-size parity with battery, no overflow.
+        for (const [width, height] of [
+          [375, 812],
+          [430, 932],
+          [680, 800],
+        ] as const) {
+          await page.viewport(width, height);
+          await render();
+          const header = container.querySelector<HTMLElement>("header")!;
+          expect(header.scrollWidth, `overflow at ${width}px`).toBeLessThanOrEqual(
+            header.clientWidth,
+          );
+          expect(
+            header.getBoundingClientRect().height,
+            `header height at ${width}px`,
+          ).toBeLessThanOrEqual(48);
+          const menuToggle = header.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-mobile-menu-toggle"]',
+          )!;
+          if (menuToggle.getAttribute("aria-expanded") !== "true") {
+            await act(async () => menuToggle.click());
+          }
+          const mobileMenu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+          const chips = mobileMenu.querySelectorAll<HTMLElement>('[data-slot="host-vitals-chip"]');
+          expect(chips, `chip count at ${width}px`).toHaveLength(1);
+          const btn = chips[0]!.querySelector<HTMLButtonElement>("button")!;
+          const batterySpan = chips[0]!.querySelector<HTMLSpanElement>("span")!;
+          const btnRect = btn.getBoundingClientRect();
+          const menuRect = mobileMenu.getBoundingClientRect();
+          expect(btnRect.height, `chip height at ${width}px`).toBeLessThanOrEqual(30);
+          expect(btnRect.height, `chip min height at ${width}px`).toBeGreaterThanOrEqual(24);
+          expect(btnRect.right, `chip right bound at ${width}px`).toBeLessThanOrEqual(
+            menuRect.right + 0.5,
+          );
+          // Battery and storage pills stay typographically matched (11px below md, including 640-767px).
+          expect(getComputedStyle(btn).fontSize, `font size parity at ${width}px`).toBe(
+            getComputedStyle(batterySpan).fontSize,
+          );
+          await act(async () => menuToggle.click());
+        }
+
+        // Open the cleanup popover on desktop (768px) and verify it stays open when resizing to sidebar-open desktop (1280px).
+        await page.viewport(768, 800);
+        await render();
+        const desktopHeader768 = container.querySelector<HTMLElement>("header")!;
+        const storageBtnDesktop = desktopHeader768.querySelector<HTMLButtonElement>(
+          '[data-slot="host-vitals-chip"] button',
+        )!;
+        await act(async () => storageBtnDesktop.click());
+        expect(document.body.textContent).toContain("Free up storage space");
+
+        // 2. Sidebar-open desktop (1280x800 viewport with 288px sidebar -> 992px main pane offset by 288px):
+        //    HostVitalsChip stays on Row 1 beside status, total header stays <= 2 rows (<= 96px),
+        //    and the cleanup popover stays strictly inside the board pane (never crosses the left sidebar divider).
+        await page.viewport(1280, 800);
+        container.style.marginLeft = "288px";
+        container.style.width = "992px";
+        await render();
+        expect(document.body.textContent).toContain("Free up storage space");
+
+        const popoverEl = document.querySelector<HTMLElement>('[data-slot="popover-popup"]')!;
+        const paneRect = container.getBoundingClientRect();
+        const popoverRect = popoverEl.getBoundingClientRect();
+        expect(popoverRect.left).toBeGreaterThanOrEqual(paneRect.left - 1);
+        expect(popoverRect.right).toBeLessThanOrEqual(paneRect.right + 1);
+
+        // Close popover before measuring header layout.
+        const desktopStorageBtn = container.querySelector<HTMLButtonElement>(
+          '[data-slot="host-vitals-chip"] button',
+        )!;
+        await act(async () => desktopStorageBtn.click());
+
+        const desktopHeader = container.querySelector<HTMLElement>("header")!;
+        const desktopSummaryBar = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-board-summary-bar"]',
+        )!;
+        const desktopChips = desktopHeader.querySelectorAll<HTMLElement>(
+          '[data-slot="host-vitals-chip"]',
+        );
+        expect(desktopChips).toHaveLength(1);
+        const desktopHeading = desktopHeader.querySelector<HTMLElement>("h1")!;
+        const desktopStatus = desktopHeader.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-status-badge"]',
+        )!;
+
+        const desktopReleaseBtn = desktopHeader.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-desktop-release-button"]',
+        )!;
+        const desktopPauseBtn = [
+          ...desktopHeader.querySelectorAll<HTMLButtonElement>("button"),
+        ].find((b) => b.getAttribute("aria-label") === "Pause Vibe board")!;
+        const desktopNewBtn = [...desktopHeader.querySelectorAll<HTMLButtonElement>("button")].find(
+          (b) => b.textContent?.trim() === "New item",
+        )!;
+        const desktopAgentsSelect = desktopSummaryBar.querySelector<HTMLElement>(
+          '[aria-label="Concurrent agents"]',
+        )!;
+        const desktopHeaderRect = desktopHeader.getBoundingClientRect();
+        const desktopBtnRect = desktopStorageBtn.getBoundingClientRect();
+        expect(desktopHeader.scrollWidth).toBeLessThanOrEqual(desktopHeader.clientWidth);
+        expect(desktopBtnRect.height).toBeGreaterThanOrEqual(24);
+        expect(desktopBtnRect.height).toBeLessThanOrEqual(32);
+        // Consolidated desktop primary header stays strictly single-row even in a 992px sidebar-open pane.
+        expect(
+          distinctRowCenters([
+            desktopHeading,
+            desktopStatus,
+            desktopStorageBtn,
+            desktopReleaseBtn,
+            desktopPauseBtn,
+            desktopNewBtn,
+          ]),
+        ).toHaveLength(1);
+        expect(desktopHeaderRect.height).toBeLessThanOrEqual(56);
+
+        // 3. Wide desktop (1520px viewport with 288px sidebar -> 1232px main pane): single-row header and summary bar.
+        await page.viewport(1520, 900);
+        container.style.width = "1232px";
+        await render();
+        expect(
+          distinctRowCenters([
+            desktopHeading,
+            desktopStatus,
+            desktopStorageBtn,
+            desktopReleaseBtn,
+            desktopPauseBtn,
+            desktopNewBtn,
+          ]),
+        ).toHaveLength(1);
+        expect(
+          distinctRowCenters([
+            desktopSummaryBar.querySelector<HTMLElement>(
+              '[data-testid="vibe-board-models-toggle"]',
+            )!,
+            desktopAgentsSelect,
+            desktopSummaryBar.querySelector<HTMLElement>('[aria-label="Target grade"]')!,
+            desktopSummaryBar.querySelector<HTMLElement>(
+              '[data-testid="vibe-board-steer-button"]',
+            )!,
+          ]),
+        ).toHaveLength(1);
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("renders active Auto-route intake chats in Queue with open-chat link, cancel action, and automatic clearing", async () => {
+    const intakeThreadId = `${VIBE_INTAKE_THREAD_ID_PREFIX}${PROJECT_ID}:abc123` as ThreadId;
+    const finishedIntakeId = `${VIBE_INTAKE_THREAD_ID_PREFIX}${PROJECT_ID}:done99` as ThreadId;
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
+    fixture.projectThreads = [
+      {
+        id: intakeThreadId,
+        title: "Auto: Fix mobile keyboard overlap",
+        createdAt: "2026-12-10T11:59:30.000Z",
+        archivedAt: null,
+        session: { status: "running", activeTurnId: "turn-intake-1" },
+        latestTurn: {
+          state: "running",
+          startedAt: "2026-12-10T11:59:30.000Z",
+          completedAt: null,
+        },
+        pendingWork: null,
+        backgroundTasks: null,
+        latestToolSummary: "Inspecting existing Vibe items",
+      },
+      {
+        id: finishedIntakeId,
+        title: "Auto: Already routed request",
+        createdAt: "2026-12-10T11:50:00.000Z",
+        archivedAt: null,
+        session: { status: "ready", activeTurnId: null },
+        latestTurn: {
+          state: "completed",
+          startedAt: "2026-12-10T11:50:00.000Z",
+          completedAt: "2026-12-10T11:51:00.000Z",
+        },
+        pendingWork: null,
+        backgroundTasks: null,
+        latestToolSummary: null,
+      },
+    ];
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      // Only the active Auto-route intake chat renders; the finished one does not.
+      const cards = container.querySelectorAll<HTMLElement>('[data-slot="vibe-auto-intake-card"]');
+      expect(cards).toHaveLength(1);
+      const card = cards[0]!;
+      expect(card.getAttribute("data-thread-id")).toBe(intakeThreadId);
+      expect(card.textContent).toContain("Auto-route");
+      expect(card.textContent).toContain("Routing…");
+      expect(card.textContent).toContain("Fix mobile keyboard overlap");
+      expect(card.textContent).toContain("Inspecting existing Vibe items");
+
+      // Empty state is suppressed while an active Auto-route card occupies Queue,
+      // while the Queue count badge still reflects 0 regular queued items.
+      expect(container.textContent).not.toContain("Queue is empty");
+      const queueTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (tab) => tab.textContent?.includes("Queue"),
+      );
+      expect(queueTab?.textContent).toContain("0");
+
+      // Open-chat link targets the exact environment + vibe-intake thread.
+      const openLink = card.querySelector<HTMLAnchorElement>("a");
+      expect(openLink).not.toBeNull();
+      expect(openLink?.getAttribute("data-to")).toBe("/$environmentId/$threadId");
+      expect(JSON.parse(openLink?.getAttribute("data-params") ?? "{}")).toEqual({
+        environmentId: ENV_ID,
+        threadId: intakeThreadId,
+      });
+
+      // Clicking Cancel interrupts the intake thread and switches the button into Cancelling…
+      let resolveInterrupt: ((value: { _tag: "Success" }) => void) | null = null;
+      fixture.interruptTurn.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveInterrupt = resolve;
+          }),
+      );
+      const cancelBtn = card.querySelector<HTMLButtonElement>("button");
+      expect(cancelBtn?.textContent).toContain("Cancel");
+
+      await act(async () => {
+        cancelBtn?.click();
+      });
+      // Double-click while in flight does not dispatch twice.
+      await act(async () => {
+        cancelBtn?.click();
+      });
+      expect(fixture.interruptTurn).toHaveBeenCalledTimes(1);
+      expect(fixture.interruptTurn).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { threadId: intakeThreadId, turnId: "turn-intake-1" },
+      });
+      expect(cancelBtn?.disabled).toBe(true);
+      expect(card.textContent).toContain("Cancelling…");
+
+      await act(async () => {
+        resolveInterrupt?.({ _tag: "Success" });
+      });
+
+      // Once the intake chat stops/interrupts, the card clears and the empty state returns.
+      fixture.projectThreads = [
+        {
+          id: intakeThreadId,
+          title: "Auto: Fix mobile keyboard overlap",
+          createdAt: "2026-12-10T11:59:30.000Z",
+          archivedAt: null,
+          session: { status: "stopped", activeTurnId: null },
+          latestTurn: {
+            state: "interrupted",
+            startedAt: "2026-12-10T11:59:30.000Z",
+            completedAt: "2026-12-10T11:59:45.000Z",
+          },
+          pendingWork: null,
+          backgroundTasks: null,
+          latestToolSummary: null,
+        },
+      ];
+      await render();
+
+      expect(container.querySelectorAll('[data-slot="vibe-auto-intake-card"]')).toHaveLength(0);
+      expect(container.textContent).toContain("Queue is empty");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("re-enables Cancel on interrupt failure and supports remote environment boards without interfering with regular queue ordering", async () => {
+    const remoteEnvId = "env-remote-2" as EnvironmentId;
+    const intakeThreadId = `${VIBE_INTAKE_THREAD_ID_PREFIX}${PROJECT_ID}:rem789` as ThreadId;
+    fixture.configs = new Map([
+      [remoteEnvId, { providers: [], environment: { label: "Remote Studio" } }],
+    ]);
+    fixture.projects = [
+      {
+        environmentId: remoteEnvId,
+        id: PROJECT_ID,
+        title: "Acme Remote",
+        workspaceRoot: "/Users/me/acme-remote",
+        defaultModelSelection: null,
+      },
+    ];
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        status: "running",
+        items: [
+          { ...makeItem("item-q1", "queued"), title: "First queued task", position: 1 },
+          { ...makeItem("item-q2", "queued"), title: "Second queued task", position: 2 },
+        ],
+      }),
+    );
+    fixture.projectThreads = [
+      {
+        id: intakeThreadId,
+        title: "Auto: Triage remote crash",
+        createdAt: "2026-12-10T11:59:50.000Z",
+        archivedAt: null,
+        session: null,
+        latestTurn: null,
+        pendingWork: { state: "pending" },
+        backgroundTasks: null,
+        latestToolSummary: null,
+      },
+    ];
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render(remoteEnvId);
+
+      // Open-chat link encodes the remote environmentId.
+      const card = container.querySelector<HTMLElement>('[data-slot="vibe-auto-intake-card"]')!;
+      expect(card).not.toBeNull();
+      expect(card.textContent).toContain("Starting…");
+      expect(card.textContent).toContain("Triage remote crash");
+      const openLink = card.querySelector<HTMLAnchorElement>("a")!;
+      expect(JSON.parse(openLink.getAttribute("data-params") ?? "{}")).toEqual({
+        environmentId: remoteEnvId,
+        threadId: intakeThreadId,
+      });
+
+      // Regular Queue count stays at 2 (unaffected by the active Auto-route card).
+      const queueTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (tab) => tab.textContent?.includes("Queue"),
+      );
+      expect(queueTab?.textContent).toContain("2");
+
+      // Reordering regular queued items works cleanly with optimistic order alongside active Auto-route cards.
+      const queuedCardOrder = () =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>('button[id^="vibe-item-card-"]'),
+        ).map((el) => el.id);
+      expect(queuedCardOrder()).toEqual(["vibe-item-card-item-q1", "vibe-item-card-item-q2"]);
+      const reorderTrigger = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Reorder or move Second queued task"]',
+      );
+      expect(reorderTrigger).not.toBeNull();
+      await act(async () => reorderTrigger!.click());
+      const moveTop = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).find((el) => el.textContent?.includes("Move to top"));
+      expect(moveTop).toBeDefined();
+      await act(async () => moveTop!.click());
+      expect(fixture.moveItem).toHaveBeenCalledWith({
+        environmentId: remoteEnvId,
+        input: { itemId: "item-q2", beforeItemId: "item-q1" },
+      });
+      expect(queuedCardOrder()).toEqual(["vibe-item-card-item-q2", "vibe-item-card-item-q1"]);
+      expect(container.querySelectorAll('[data-slot="vibe-auto-intake-card"]')).toHaveLength(1);
+
+      // A failed Cancel dispatches against the remote environment without turnId (pending launch)
+      // and restores the Cancel button so the user can retry.
+      fixture.interruptTurn.mockResolvedValueOnce({
+        _tag: "Failure",
+        cause: Cause.fail(new Error("Remote unreachable")),
+      });
+      const cancelBtn = card.querySelector<HTMLButtonElement>("button")!;
+      await act(async () => {
+        cancelBtn.click();
+      });
+
+      expect(fixture.interruptTurn).toHaveBeenCalledWith({
+        environmentId: remoteEnvId,
+        input: { threadId: intakeThreadId },
+      });
+      expect(cancelBtn.disabled).toBe(false);
+      expect(cancelBtn.textContent).toContain("Cancel");
+
+      // Stale backgroundTasks expiration clears the card on minute ticks.
+      fixture.projectThreads = [
+        {
+          id: intakeThreadId,
+          title: "Auto: Triage remote crash",
+          createdAt: "2026-12-10T11:59:50.000Z",
+          archivedAt: null,
+          session: { status: "ready", activeTurnId: null },
+          latestTurn: {
+            state: "completed",
+            startedAt: "2026-12-10T11:59:50.000Z",
+            completedAt: "2026-12-10T11:59:55.000Z",
+          },
+          pendingWork: null,
+          backgroundTasks: {
+            count: 1,
+            startedAt: "2026-12-10T11:59:55.000Z",
+            lastActivityAt: "2026-12-10T11:59:55.000Z",
+          },
+          latestToolSummary: null,
+        },
+      ];
+      await render(remoteEnvId);
+      expect(container.querySelectorAll('[data-slot="vibe-auto-intake-card"]')).toHaveLength(1);
+
+      fixture.nowMs += 60 * 60_000;
+      await render(remoteEnvId);
+      expect(container.querySelectorAll('[data-slot="vibe-auto-intake-card"]')).toHaveLength(0);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("applies unified toolbar sizing, radius, and border classes across desktop and mobile Vibe board header controls", async () => {
+    const buildScript = {
+      id: "build",
+      name: "Build & Relaunch Release",
+      command: "pnpm build",
+      icon: "play" as const,
+      runOnWorktreeCreate: false,
+    };
+    fixture.projects = [
+      {
+        environmentId: ENV_ID,
+        id: PROJECT_ID,
+        title: "Acme",
+        workspaceRoot: "/Users/me/acme",
+        defaultModelSelection: null,
+        scripts: [buildScript],
+      },
+    ];
+    fixture.vcsStatusByScope.set(`${ENV_ID}:/Users/me/acme`, {
+      isRepo: true,
+      refName: "main",
+      isDefaultRef: true,
+      hasUpstream: true,
+      hasPrimaryRemote: true,
+      aheadCount: 4,
+      behindCount: 0,
+      aheadOfDefaultCount: 0,
+      hasWorkingTreeChanges: false,
+      workingTree: { files: [], insertions: 0, deletions: 0 },
+      pr: null,
+    });
+    const untaggedItem = makeItem("untagged-1", "queued");
+    const taggedItem: VibeItem = {
+      ...makeItem("tagged-1", "queued"),
+      itemType: "feature",
+      priority: "medium",
+      tags: ["ui"],
+    };
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({
+        status: "running",
+        usesWorktrees: true,
+        releaseApproval: "auto",
+        items: [untaggedItem, taggedItem],
+      }),
+      repositoryRoot: "/Users/me/acme",
+      steering: {
+        active: false,
+        threadId: `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:done-1` as ThreadId,
+        startedAt: "2026-12-10T12:00:00.000Z" as IsoDateTime,
+        promptSummary: "Prioritize urgent fixes",
+      },
+    });
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const header = container.querySelector<HTMLElement>("header")!;
+      const summaryBar = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-board-summary-bar"]',
+      )!;
+      const summaryConfig = summaryBar.querySelector<HTMLElement>(
+        '[data-slot="vibe-board-summary-config"]',
+      )!;
+      const summaryTools = summaryBar.querySelector<HTMLElement>(
+        '[data-slot="vibe-board-summary-tools"]',
+      )!;
+
+      // Configuration and utility tools live once in the summary bar, not in the desktop header.
+      expect(header.querySelector('[aria-label="Concurrent agents"]')).toBeNull();
+      expect(header.querySelector('[aria-label="Target grade"]')).toBeNull();
+      expect(header.querySelector('button[aria-label="Auto-tag untagged items"]')).toBeNull();
+      expect(header.querySelector('[data-slot="vibe-workspace-mode-badge"]')).toBeNull();
+
+      const modelsToggle = summaryConfig.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-models-toggle"]',
+      )!;
+      const agentsSelect = summaryConfig.querySelector<HTMLElement>(
+        '[aria-label="Concurrent agents"]',
+      )!;
+      const gradeSelect = summaryConfig.querySelector<HTMLElement>('[aria-label="Target grade"]')!;
+      const steerBtn = summaryTools.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-steer-button"]',
+      )!;
+      const steeringChatLink = summaryTools.querySelector<HTMLAnchorElement>(
+        '[data-testid="vibe-board-steering-chat-link"]',
+      )!;
+      expect(summaryTools.querySelector('button[aria-label="Auto-tag untagged items"]')).toBeNull();
+      const filterToggle = summaryTools.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-filter-toggle"]',
+      )!;
+      const gitInfoChip = header.querySelector<HTMLElement>('[data-slot="vibe-git-info-chip"]')!;
+      const releaseBtn = header.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-desktop-release-button"]',
+      )!;
+      expect(
+        header.querySelectorAll('[data-testid="vibe-board-desktop-release-button"]'),
+      ).toHaveLength(1);
+      const pauseBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
+        (b) => b.getAttribute("aria-label") === "Pause Vibe board",
+      )!;
+      const newItemBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
+        (b) => b.textContent?.trim() === "New item",
+      )!;
+
+      for (const control of [
+        modelsToggle,
+        agentsSelect,
+        gradeSelect,
+        steerBtn,
+        steeringChatLink,
+        filterToggle,
+      ]) {
+        expect(control.className).toContain("h-7");
+        expect(control.className).toContain("rounded-[10px]");
+        expect(control.className).toContain("border-[var(--line-strong)]");
+        expect(control.className).not.toContain("h-8");
+        expect(control.className).not.toContain("border-zinc-500");
+      }
+
+      expect(gitInfoChip.className).toContain("h-7");
+      expect(gitInfoChip.className).toContain("rounded-[10px]");
+      expect(gitInfoChip.className).toContain("border-[var(--line-strong)]");
+
+      for (const btn of [releaseBtn, pauseBtn]) {
+        expect(btn.className).toContain("h-7");
+        expect(btn.className).toContain("rounded-[10px]");
+        expect(btn.className).toContain("border-[var(--line-strong)]");
+      }
+
+      expect(newItemBtn.className).toContain("h-7");
+      expect(newItemBtn.className).toContain("rounded-[10px]");
+      expect(newItemBtn.className).toContain("bg-primary");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry verifies unified heights, 1px borders, border colors, split dividers, and corner radii across desktop (light & dark), Release states, and mobile controls",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      const buildScript = {
+        id: "build",
+        name: "Build & Relaunch Release",
+        command: "pnpm build",
+        icon: "play" as const,
+        runOnWorktreeCreate: false,
+      };
+      fixture.projects = [
+        {
+          environmentId: ENV_ID,
+          id: PROJECT_ID,
+          title: "Acme",
+          workspaceRoot: "/Users/me/acme",
+          defaultModelSelection: null,
+          scripts: [buildScript],
+        },
+      ];
+      fixture.vcsStatusByScope.set(`${ENV_ID}:/Users/me/acme`, {
+        isRepo: true,
+        refName: "main",
+        isDefaultRef: true,
+        hasUpstream: true,
+        hasPrimaryRemote: true,
+        aheadCount: 487,
+        behindCount: 0,
+        aheadOfDefaultCount: 0,
+        hasWorkingTreeChanges: false,
+        workingTree: { files: [], insertions: 0, deletions: 0 },
+        pr: null,
+      });
+
+      const untaggedItem = makeItem("untagged-1", "queued");
+      const taggedItem: VibeItem = {
+        ...makeItem("tagged-1", "queued"),
+        itemType: "feature",
+        priority: "medium",
+        tags: ["ui"],
+      };
+      const baseSnapshot = {
+        ...makeSnapshot({
+          status: "running",
+          usesWorktrees: true,
+          releaseApproval: "auto",
+          items: [untaggedItem, taggedItem],
+        }),
+        repositoryRoot: "/Users/me/acme",
+        steering: {
+          active: false,
+          threadId: `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:done-1` as ThreadId,
+          startedAt: "2026-12-10T12:00:00.000Z" as IsoDateTime,
+          promptSummary: "Prioritize urgent fixes",
+        },
+      };
+      fixture.boardResult = AsyncResult.success(baseSnapshot);
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const wasDark = document.documentElement.classList.contains("dark");
+      document.documentElement.classList.add("no-transitions");
+      try {
+        // Wide desktop viewport (1600x900) so all labels, Git chip, split-button dividers, and utility bar controls render on one row each.
+        await page.viewport(1600, 900);
+
+        for (const isDark of [false, true]) {
+          document.documentElement.classList.toggle("dark", isDark);
+          const themeLabel = isDark ? "dark" : "light";
+          fixture.boardResult = AsyncResult.success(baseSnapshot);
+          await render();
+
+          const header = container.querySelector<HTMLElement>("header")!;
+          const summaryBar = container.querySelector<HTMLElement>(
+            '[data-slot="vibe-board-summary-bar"]',
+          )!;
+          const summaryConfig = summaryBar.querySelector<HTMLElement>(
+            '[data-slot="vibe-board-summary-config"]',
+          )!;
+          const summaryTools = summaryBar.querySelector<HTMLElement>(
+            '[data-slot="vibe-board-summary-tools"]',
+          )!;
+          const modelsToggle = summaryConfig.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-models-toggle"]',
+          )!;
+          const agentsSelect = summaryConfig.querySelector<HTMLElement>(
+            '[aria-label="Concurrent agents"]',
+          )!;
+          const gradeSelect = summaryConfig.querySelector<HTMLElement>(
+            '[aria-label="Target grade"]',
+          )!;
+          const steerBtn = summaryTools.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-steer-button"]',
+          )!;
+          const steeringChatLink = summaryTools.querySelector<HTMLAnchorElement>(
+            '[data-testid="vibe-board-steering-chat-link"]',
+          )!;
+          expect(
+            summaryTools.querySelector('button[aria-label="Auto-tag untagged items"]'),
+          ).toBeNull();
+          const filterToggle = summaryTools.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-filter-toggle"]',
+          )!;
+          const runScriptBtn = header.querySelector<HTMLButtonElement>(
+            'button[aria-label="Run Build & Relaunch Release"]',
+          )!;
+          const scriptActionsBtn = header.querySelector<HTMLButtonElement>(
+            'button[aria-label="Script actions"]',
+          )!;
+          const scriptDivider = header.querySelector<HTMLElement>(
+            '[aria-label="Project scripts"] [data-slot="separator"]',
+          )!;
+          const gitInfoChip = header.querySelector<HTMLElement>(
+            '[data-slot="vibe-git-info-chip"]',
+          )!;
+          const pushBtn = [
+            ...header.querySelectorAll<HTMLButtonElement>('[aria-label="Git actions"] button'),
+          ].find((b) => b.textContent?.includes("Push"))!;
+          const gitOptionsBtn = header.querySelector<HTMLButtonElement>(
+            'button[aria-label="Git action options"]',
+          )!;
+          const gitDivider = header.querySelector<HTMLElement>(
+            '[aria-label="Git actions"] [data-slot="separator"]',
+          )!;
+          const releaseBtn = header.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-desktop-release-button"]',
+          )!;
+          expect(
+            header.querySelectorAll('[data-testid="vibe-board-desktop-release-button"]'),
+          ).toHaveLength(1);
+          const pauseBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
+            (b) => b.getAttribute("aria-label") === "Pause Vibe board",
+          )!;
+          const newItemBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
+            (b) => b.textContent?.trim() === "New item",
+          )!;
+
+          const headerDesktopControls = [
+            runScriptBtn,
+            scriptActionsBtn,
+            gitInfoChip,
+            pushBtn,
+            gitOptionsBtn,
+            releaseBtn,
+            pauseBtn,
+            newItemBtn,
+          ];
+          const summaryBarControls = [
+            modelsToggle,
+            agentsSelect,
+            gradeSelect,
+            steerBtn,
+            steeringChatLink,
+            filterToggle,
+          ];
+          const allDesktopControls = [...headerDesktopControls, ...summaryBarControls];
+          const outlinedControls = [
+            modelsToggle,
+            agentsSelect,
+            gradeSelect,
+            steerBtn,
+            steeringChatLink,
+            filterToggle,
+            runScriptBtn,
+            scriptActionsBtn,
+            gitInfoChip,
+            pushBtn,
+            gitOptionsBtn,
+            releaseBtn,
+            pauseBtn,
+          ];
+
+          const expectedHeight = 28;
+          const headerCenterY =
+            runScriptBtn.getBoundingClientRect().top +
+            runScriptBtn.getBoundingClientRect().height / 2;
+          const summaryCenterY =
+            modelsToggle.getBoundingClientRect().top +
+            modelsToggle.getBoundingClientRect().height / 2;
+          const expectedBorderColor = isDark ? "rgba(255, 255, 255, 0.38)" : "rgba(0, 0, 0, 0.46)";
+          expect(getComputedStyle(runScriptBtn).borderTopColor, `${themeLabel} baseline`).toBe(
+            expectedBorderColor,
+          );
+
+          // Left config group sits strictly left of right board tools group on the summary bar.
+          expect(gradeSelect.getBoundingClientRect().right).toBeLessThan(
+            steerBtn.getBoundingClientRect().left,
+          );
+
+          // Every desktop control shares the exact 28px height and clean single-row alignment within its bar.
+          for (const control of allDesktopControls) {
+            const rect = control.getBoundingClientRect();
+            expect(
+              Math.abs(rect.height - expectedHeight),
+              `${themeLabel} height for ${control.getAttribute("aria-label") ?? control.textContent}`,
+            ).toBeLessThanOrEqual(0.5);
+          }
+          for (const control of headerDesktopControls) {
+            const rect = control.getBoundingClientRect();
+            const centerY = rect.top + rect.height / 2;
+            expect(
+              Math.abs(centerY - headerCenterY),
+              `${themeLabel} header vertical alignment for ${control.getAttribute("aria-label") ?? control.textContent}`,
+            ).toBeLessThanOrEqual(1);
+          }
+          for (const control of summaryBarControls) {
+            const rect = control.getBoundingClientRect();
+            const centerY = rect.top + rect.height / 2;
+            expect(
+              Math.abs(centerY - summaryCenterY),
+              `${themeLabel} summary bar vertical alignment for ${control.getAttribute("aria-label") ?? control.textContent}`,
+            ).toBeLessThanOrEqual(1);
+          }
+
+          // Every outlined control across both bars shares 1px border width and the exact same border color.
+          for (const control of outlinedControls) {
+            const style = getComputedStyle(control);
+            expect(style.borderTopWidth, `${themeLabel} borderTopWidth`).toBe("1px");
+            expect(style.borderBottomWidth, `${themeLabel} borderBottomWidth`).toBe("1px");
+            expect(style.borderTopColor, `${themeLabel} borderTopColor`).toBe(expectedBorderColor);
+          }
+
+          // Split-button vertical dividers are 1px wide and match the shared outer border color.
+          for (const divider of [scriptDivider, gitDivider]) {
+            const style = getComputedStyle(divider);
+            expect(divider.getBoundingClientRect().width, `${themeLabel} divider width`).toBe(1);
+            expect(style.backgroundColor, `${themeLabel} divider color`).toBe(expectedBorderColor);
+          }
+
+          // Standalone controls across header and summary bar all share the same 10px radius.
+          for (const control of [
+            modelsToggle,
+            agentsSelect,
+            gradeSelect,
+            steerBtn,
+            steeringChatLink,
+            filterToggle,
+            gitInfoChip,
+            releaseBtn,
+            pauseBtn,
+            newItemBtn,
+          ]) {
+            expect(getComputedStyle(control).borderTopLeftRadius, `${themeLabel} radius`).toBe(
+              "10px",
+            );
+          }
+          expect(getComputedStyle(runScriptBtn).borderTopLeftRadius).toBe("10px");
+          expect(getComputedStyle(scriptActionsBtn).borderTopRightRadius).toBe("10px");
+          expect(getComputedStyle(pushBtn).borderTopLeftRadius).toBe("10px");
+          expect(getComputedStyle(gitOptionsBtn).borderTopRightRadius).toBe("10px");
+
+          // Semantic accent on + New item is preserved (non-transparent primary fill).
+          expect(getComputedStyle(newItemBtn).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+
+          // Active Release states (deploy failed, ready count, active deploy) and Resume (paused)
+          // preserve semantic accents while keeping the exact 28px height and 10px radius.
+          const readyItem: VibeItem = {
+            ...makeItem("ready-1", "ready-to-release"),
+            workspaceKind: "worktree",
+            branch: "vibe/ready-1",
+            baseBranch: "main",
+            repositoryRoot: "/Users/me/acme",
+            mergedCommit: null,
+          };
+          for (const [stateName, stateSnapshot] of [
+            ["deploy-failed", { ...baseSnapshot, failedDeployCount: 1, activeDeployCount: 0 }],
+            ["ready-count", { ...baseSnapshot, items: [untaggedItem, readyItem] }],
+            ["deploying", { ...baseSnapshot, activeDeployCount: 1, failedDeployCount: 0 }],
+            [
+              "paused",
+              {
+                ...baseSnapshot,
+                board: { ...baseSnapshot.board, status: "paused" as const },
+              },
+            ],
+          ] as const) {
+            fixture.boardResult = AsyncResult.success(stateSnapshot);
+            await render();
+            const currentHeader = container.querySelector<HTMLElement>("header")!;
+            const currentRelease = currentHeader.querySelector<HTMLButtonElement>(
+              '[data-testid="vibe-board-desktop-release-button"]',
+            )!;
+            const currentPauseOrResume = [
+              ...currentHeader.querySelectorAll<HTMLButtonElement>("button"),
+            ].find(
+              (b) =>
+                b.getAttribute("aria-label") === "Pause Vibe board" ||
+                b.getAttribute("aria-label") === "Resume Vibe board",
+            )!;
+            expect(
+              Math.abs(currentRelease.getBoundingClientRect().height - 28),
+              `${themeLabel} ${stateName} Release height`,
+            ).toBeLessThanOrEqual(0.5);
+            expect(getComputedStyle(currentRelease).borderTopLeftRadius).toBe("10px");
+            expect(
+              Math.abs(currentPauseOrResume.getBoundingClientRect().height - 28),
+              `${themeLabel} ${stateName} Pause/Resume height`,
+            ).toBeLessThanOrEqual(0.5);
+            expect(getComputedStyle(currentPauseOrResume).borderTopLeftRadius).toBe("10px");
+
+            if (stateName === "deploy-failed") {
+              expect(currentRelease.textContent).toContain("Deploy failed");
+              expect(getComputedStyle(currentRelease).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+            } else if (stateName === "ready-count") {
+              expect(currentRelease.textContent).toContain("1");
+              expect(getComputedStyle(currentRelease).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+            } else if (stateName === "deploying") {
+              expect(getComputedStyle(currentRelease).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+            } else if (stateName === "paused") {
+              expect(currentPauseOrResume.textContent).toContain("Resume");
+              expect(getComputedStyle(currentPauseOrResume).backgroundColor).not.toBe(
+                "rgba(0, 0, 0, 0)",
+              );
+            }
+          }
+        }
+
+        // Standard sidebar-open desktop pane (1280px viewport with 288px sidebar -> 992px pane):
+        // primary header stays single-row even with project scripts, Git chip, Git actions, Release, Pause, and New item.
+        document.documentElement.classList.remove("dark");
+        fixture.boardResult = AsyncResult.success(baseSnapshot);
+        await page.viewport(1280, 800);
+        container.style.width = "992px";
+        await render();
+        {
+          const paneHeader = container.querySelector<HTMLElement>("header")!;
+          const paneSummaryBar = container.querySelector<HTMLElement>(
+            '[data-slot="vibe-board-summary-bar"]',
+          )!;
+          expect(paneHeader.scrollWidth).toBeLessThanOrEqual(paneHeader.clientWidth);
+          expect(paneSummaryBar.scrollWidth).toBeLessThanOrEqual(paneSummaryBar.clientWidth);
+          expect(paneHeader.getBoundingClientRect().height).toBeLessThanOrEqual(56);
+          const paneHeading = paneHeader.querySelector<HTMLElement>("h1")!;
+          const paneStatus = paneHeader.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-status-badge"]',
+          )!;
+          const paneGitChip = paneHeader.querySelector<HTMLElement>(
+            '[data-slot="vibe-git-info-chip"]',
+          )!;
+          const paneRelease = paneHeader.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-desktop-release-button"]',
+          )!;
+          const panePause = [...paneHeader.querySelectorAll<HTMLButtonElement>("button")].find(
+            (b) => b.getAttribute("aria-label") === "Pause Vibe board",
+          )!;
+          const paneNew = [...paneHeader.querySelectorAll<HTMLButtonElement>("button")].find(
+            (b) => b.textContent?.trim() === "New item",
+          )!;
+          const paneRowCenterY =
+            paneHeading.getBoundingClientRect().top +
+            paneHeading.getBoundingClientRect().height / 2;
+          for (const el of [paneStatus, paneGitChip, paneRelease, panePause, paneNew]) {
+            const rect = el.getBoundingClientRect();
+            expect(
+              Math.abs(rect.top + rect.height / 2 - paneRowCenterY),
+              `992px header single-row alignment for ${el.getAttribute("aria-label") ?? el.textContent}`,
+            ).toBeLessThanOrEqual(2);
+          }
+        }
+        container.style.width = "";
+
+        // Narrow desktop widths (md=768px and 1024px): summary bar stays free of horizontal overflow and retired Auto-tag stays absent.
+        document.documentElement.classList.remove("dark");
+        fixture.boardResult = AsyncResult.success(baseSnapshot);
+        for (const desktopWidth of [768, 1024]) {
+          await page.viewport(desktopWidth, 800);
+          await render();
+          const narrowDesktopHeader = container.querySelector<HTMLElement>("header")!;
+          const narrowSummaryBar = container.querySelector<HTMLElement>(
+            '[data-slot="vibe-board-summary-bar"]',
+          )!;
+          expect(narrowDesktopHeader.scrollWidth).toBeLessThanOrEqual(
+            narrowDesktopHeader.clientWidth,
+          );
+          expect(narrowSummaryBar.scrollWidth).toBeLessThanOrEqual(narrowSummaryBar.clientWidth);
+          expect(
+            narrowSummaryBar.querySelector('button[aria-label="Auto-tag untagged items"]'),
+          ).toBeNull();
+        }
+
+        // Mobile viewport (375x812): single-row header controls stay proportional (28px, never 44px)
+        // and consolidated mobile three-dots menu controls share unified height and border color.
+        await page.viewport(375, 812);
+        await render();
+
+        const mobileHeader = container.querySelector<HTMLElement>("header")!;
+        const mobileStatusLight = mobileHeader.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-status-light"]',
+        )!;
+        const mobileMenuBtn = mobileHeader.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-mobile-menu-toggle"]',
+        )!;
+        for (const control of [mobileStatusLight, mobileMenuBtn]) {
+          expect(Math.abs(control.getBoundingClientRect().height - 28)).toBeLessThanOrEqual(0.5);
+        }
+
+        // Open mobile three-dots menu and confirm board settings + project controls stay compact (28px, never inflated to 44px).
+        await act(async () => mobileMenuBtn.click());
+        const mobileMenu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+        const mobileActionsBtn = mobileMenu.querySelector<HTMLButtonElement>(
+          'button[aria-label="Actions"]',
+        )!;
+        const mobileGitBtn = mobileMenu.querySelector<HTMLButtonElement>(
+          'button[aria-label="Git actions"]',
+        )!;
+        const mobileAgentsSelect = mobileMenu.querySelector<HTMLElement>(
+          '[aria-label="Concurrent agents"]',
+        )!;
+        const mobileGradeSelect = mobileMenu.querySelector<HTMLElement>(
+          '[aria-label="Target grade"]',
+        )!;
+        const mobileAutoDequeueSwitch = mobileMenu.querySelector<HTMLElement>(
+          'button[role="switch"][aria-label="Toggle automatic dequeue"]',
+        )!;
+        const { userEvent } = await import("vite-plus/test/browser");
+        await userEvent.unhover(mobileAutoDequeueSwitch);
+        const menuBorderColor = getComputedStyle(mobileAgentsSelect).borderTopColor;
+        for (const control of [
+          mobileActionsBtn,
+          mobileGitBtn,
+          mobileAgentsSelect,
+          mobileGradeSelect,
+          mobileAutoDequeueSwitch,
+        ]) {
+          expect(Math.abs(control.getBoundingClientRect().height - 28)).toBeLessThanOrEqual(0.5);
+          expect(getComputedStyle(control).borderTopWidth).toBe("1px");
+          expect(getComputedStyle(control).borderTopColor).toBe(menuBorderColor);
+        }
+      } finally {
+        document.documentElement.classList.remove("no-transitions");
+        document.documentElement.classList.toggle("dark", wasDark);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry verifies mobile card workflow chat links, Chats menu, More tools drawer, and desktop layout without overflow",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const reviewingItem: VibeItem = {
+        ...makeItem("review-item", "reviewing"),
+        title: "Polish mobile navigation and declutter workflow chrome",
+        description: "Improve phone readability and add direct links to review and release chats.",
+        priority: "high",
+        itemType: "feature",
+        tags: ["mobile", "ui", "ux"],
+        workerThreadId: "vibe-item:builder-review" as ThreadId,
+        advisorThreadId: "vibe-advisor:advisor-review" as ThreadId,
+        releaseThreadId: "vibe-release:release-review" as ThreadId,
+        reviewRound: 2,
+        branch: "vibe/polish-mobile-nav-1234",
+      };
+      const mergingItem: VibeItem = {
+        ...makeItem("merge-item", "merging"),
+        title: "Ship decluttered mobile headers",
+        workerThreadId: "vibe-item:builder-merge" as ThreadId,
+        releaseThreadId: "vibe-release:release-merge" as ThreadId,
+        reviewRound: 1,
+      };
+      const review: VibeReview = {
+        reviewId: "rev-2" as VibeReview["reviewId"],
+        itemId: reviewingItem.itemId,
+        round: 2,
+        reviewerThreadId: "vibe-review:round-2" as ThreadId,
+        status: "running",
+        targetGrade: "A",
+        grades: [],
+        summary: null,
+        reviewedCommit: null,
+        createdAt: "2026-12-10T10:00:00.000Z",
+        completedAt: null,
+      };
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [reviewingItem, mergingItem],
+          reviews: [review],
+        }),
+      );
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const wasDark = document.documentElement.classList.contains("dark");
+      document.documentElement.classList.add("no-transitions");
+      try {
+        document.documentElement.classList.remove("dark");
+        await page.viewport(375, 812);
+        await render();
+        const inReviewTab = Array.from(
+          container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+        ).find((tab) => tab.textContent?.includes("In review"))!;
+        await act(async () => inReviewTab.click());
+
+        const chatStrip = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-card-workflow-chats"]',
+        )!;
+        const card = chatStrip.closest<HTMLElement>("div.group")!;
+        const cardRect = card.getBoundingClientRect();
+        const primaryLink = chatStrip.querySelector<HTMLAnchorElement>("a")!;
+        const menuTrigger = chatStrip.querySelector<HTMLButtonElement>(
+          'button[aria-label="All workflow chats for Polish mobile navigation and declutter workflow chrome"]',
+        )!;
+        const steerButton = card.querySelector<HTMLButtonElement>(
+          'button[aria-label="Steer Polish mobile navigation and declutter workflow chrome"]',
+        )!;
+        const stopButton = card.querySelector<HTMLButtonElement>(
+          'button[aria-label="Stop Polish mobile navigation and declutter workflow chrome"]',
+        )!;
+        for (const control of [primaryLink, menuTrigger, steerButton, stopButton]) {
+          const rect = control.getBoundingClientRect();
+          expect(Math.abs(rect.height - 24)).toBeLessThanOrEqual(1);
+          expect(rect.left).toBeGreaterThanOrEqual(cardRect.left - 0.5);
+          expect(rect.right).toBeLessThanOrEqual(cardRect.right + 0.5);
+        }
+        expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth + 1);
+        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+
+        await act(async () => menuTrigger.click());
+        const menuItems = Array.from(
+          document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ).map((el) => el.textContent?.trim());
+        expect(menuItems.some((text) => text?.includes("Builder chat"))).toBe(true);
+        expect(menuItems.some((text) => text?.includes("Advisor chat"))).toBe(true);
+        expect(menuItems.some((text) => text?.includes("Review chat (R2)"))).toBe(true);
+        expect(menuItems.some((text) => text?.includes("Release chat"))).toBe(true);
+
+        await act(async () => menuTrigger.click());
+        document.documentElement.classList.add("dark");
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-menu-toggle"]')!
+            .click(),
+        );
+        expect(document.querySelector("#vibe-board-mobile-menu")).not.toBeNull();
+        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+
+        await page.viewport(1280, 800);
+        await render();
+        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+      } finally {
+        document.documentElement.classList.remove("no-transitions");
+        document.documentElement.classList.toggle("dark", wasDark);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("surfaces direct 1-tap active workflow chat links and a Chats menu on Vibe item cards", async () => {
+    const reviewingItem: VibeItem = {
+      ...makeItem("review-item", "reviewing"),
+      title: "Polish mobile navigation and declutter workflow chrome",
+      description: "Improve phone readability and add direct links to review and release chats.",
+      priority: "high",
+      itemType: "feature",
+      tags: ["mobile", "ui", "ux"],
+      workerThreadId: "vibe-item:builder-review" as ThreadId,
+      advisorThreadId: "vibe-advisor:advisor-review" as ThreadId,
+      releaseThreadId: "vibe-release:release-review" as ThreadId,
+      reviewRound: 2,
+      branch: "vibe/polish-mobile-nav-1234",
+    };
+    const review: VibeReview = {
+      reviewId: "rev-2" as VibeReview["reviewId"],
+      itemId: reviewingItem.itemId,
+      round: 2,
+      reviewerThreadId: "vibe-review:round-2" as ThreadId,
+      status: "running",
+      targetGrade: "A",
+      grades: [],
+      summary: null,
+      reviewedCommit: null,
+      createdAt: "2026-12-10T10:00:00.000Z",
+      completedAt: null,
+    };
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        items: [reviewingItem],
+        reviews: [review],
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const chatStrip = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-card-workflow-chats"]',
+      );
+      expect(chatStrip).not.toBeNull();
+      const primaryLink = chatStrip!.querySelector<HTMLAnchorElement>("a");
+      expect(primaryLink?.textContent?.trim()).toContain("Review chat");
+      const menuTrigger = chatStrip!.querySelector<HTMLButtonElement>(
+        'button[aria-label="All workflow chats for Polish mobile navigation and declutter workflow chrome"]',
+      )!;
+      await act(async () => menuTrigger.click());
+      const menuItems = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).map((el) => el.textContent?.trim());
+      expect(menuItems.some((text) => text?.includes("Builder chat"))).toBe(true);
+      expect(menuItems.some((text) => text?.includes("Advisor chat"))).toBe(true);
+      expect(menuItems.some((text) => text?.includes("Review chat (R2)"))).toBe(true);
+      expect(menuItems.some((text) => text?.includes("Release chat"))).toBe(true);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("never renders a Review chat button on an In review card while reviewerThreadExists is false, then shows it once created", async () => {
+    const reviewingItem: VibeItem = {
+      ...makeItem("item-pending-review", "reviewing"),
+      title: "Polish Acme settings header",
+      workerThreadId: "vibe-item:item-pending-review" as ThreadId,
+      reviewRound: 1,
+    };
+    const pendingReview: VibeReview = {
+      reviewId: "rev-pending-1" as VibeReview["reviewId"],
+      itemId: reviewingItem.itemId,
+      round: 1,
+      reviewerThreadId: "vibe-review:item-pending-review" as ThreadId,
+      reviewerThreadExists: false,
+      status: "running",
+      targetGrade: "A+",
+      grades: [],
+      summary: null,
+      reviewedCommit: null,
+      createdAt: "2026-12-15T10:00:00.000Z",
+      completedAt: null,
+    };
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        items: [reviewingItem],
+        reviews: [pendingReview],
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const chatStrip = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-card-workflow-chats"]',
+      );
+      expect(chatStrip).not.toBeNull();
+      const linksBefore = Array.from(chatStrip!.querySelectorAll<HTMLAnchorElement>("a")).map(
+        (el) => el.textContent?.trim() ?? "",
+      );
+      expect(linksBefore.some((text) => text.includes("Review chat"))).toBe(false);
+      expect(linksBefore.some((text) => text.includes("Builder chat"))).toBe(true);
+      expect(chatStrip!.querySelector('button[aria-label^="All workflow chats"]')).toBeNull();
+
+      // Once the reviewer thread is created, Review chat R1 appears cleanly.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [reviewingItem],
+          reviews: [{ ...pendingReview, reviewerThreadExists: true }],
+        }),
+      );
+      await render();
+      const primaryLinkAfter = chatStrip!.querySelector<HTMLAnchorElement>("a");
+      expect(primaryLinkAfter?.textContent?.trim()).toContain("Review chat");
+      expect(primaryLinkAfter?.textContent?.trim()).toContain("R1");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("shows inline Steer on queued and active ticket cards without opening detail panel and hides it on done cards", async () => {
+    const queuedItem: VibeItem = {
+      ...makeItem("item-queued", "queued"),
+      title: "Queued ticket",
+      workerThreadId: null,
+    };
+    const workingItem: VibeItem = {
+      ...makeItem("item-working", "working"),
+      title: "Working ticket",
+      workerThreadId: "vibe-item:item-working" as ThreadId,
+    };
+    const doneItem: VibeItem = {
+      ...makeItem("item-done", "done"),
+      title: "Done ticket",
+      completedAt: "2026-12-14T11:00:00.000Z",
+    };
+    const stagedItem: VibeItem = {
+      ...makeItem("item-staged", "ready-to-release"),
+      title: "Staged release ticket",
+      workerThreadId: "vibe-item:item-staged" as ThreadId,
+    };
+    const mergingItem: VibeItem = {
+      ...makeItem("item-merging", "merging"),
+      title: "Merging ticket",
+      workerThreadId: "vibe-item:item-merging" as ThreadId,
+    };
+
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        items: [queuedItem, workingItem, doneItem, stagedItem, mergingItem],
+      }),
+    );
+    fixture.steerItem
+      .mockResolvedValueOnce({
+        _tag: "Success" as const,
+        value: { delivery: "thread", threadId: workingItem.workerThreadId },
+      })
+      .mockResolvedValueOnce({
+        _tag: "Success" as const,
+        value: { delivery: "queued", threadId: null },
+      });
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    await render();
+    try {
+      // Completed, ready-to-release, and merging items must not show a Steer button.
+      for (const hiddenTitle of ["Done ticket", "Staged release ticket", "Merging ticket"]) {
+        expect(
+          container.querySelector<HTMLButtonElement>(`button[aria-label="Steer ${hiddenTitle}"]`),
+        ).toBeNull();
+      }
+
+      // Steer an active working card inline without selecting/opening the detail panel.
+      const workingSteerBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Steer Working ticket"]',
+      )!;
+      expect(workingSteerBtn).not.toBeNull();
+      await act(async () => workingSteerBtn.click());
+
+      expect(container.querySelector("[data-vibe-detail-panel]")).toBeNull();
+      const workingInput = container.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Steering instruction for Working ticket"]',
+      )!;
+      expect(workingInput).not.toBeNull();
+
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+          workingInput,
+          "Add unit tests for Escape handling.",
+        );
+        workingInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        workingInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+
+      expect(fixture.steerItem).toHaveBeenNthCalledWith(1, {
+        environmentId: ENV_ID,
+        input: { itemId: workingItem.itemId, message: "Add unit tests for Escape handling." },
+      });
+      expect(container.querySelector("[data-vibe-detail-panel]")).toBeNull();
+
+      // Steer a queued card inline and verify queued confirmation.
+      const queuedSteerBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Steer Queued ticket"]',
+      )!;
+      expect(queuedSteerBtn).not.toBeNull();
+      await act(async () => queuedSteerBtn.click());
+
+      const queuedInput = container.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Steering instruction for Queued ticket"]',
+      )!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+          queuedInput,
+          "Keep mobile spacing tight.",
+        );
+        queuedInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        queuedInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+
+      expect(fixture.steerItem).toHaveBeenNthCalledWith(2, {
+        environmentId: ENV_ID,
+        input: { itemId: queuedItem.itemId, message: "Keep mobile spacing tight." },
+      });
+      const statuses = Array.from(container.querySelectorAll<HTMLElement>('[role="status"]')).map(
+        (el) => el.textContent,
+      );
+      expect(statuses.some((text) => text?.includes("Steering note saved for start"))).toBe(true);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("blocks drag-to-Done, mobile Accept actions, and closes open Done-drop confirmation for merging and mergePriority items", async () => {
+    fixture.noopCommand.mockClear();
+
+    const priorityWorking: VibeItem = {
+      ...makeItem("item-priority-working", "working"),
+      title: "Priority working blocker",
+      mergePriority: true,
+    };
+    const priorityReviewing: VibeItem = {
+      ...makeItem("item-priority-reviewing", "reviewing"),
+      title: "Priority reviewing blocker",
+      mergePriority: true,
+    };
+    const priorityNeedsYou: VibeItem = {
+      ...makeItem("item-priority-needs-you", "needs-you"),
+      title: "Priority needs-you blocker",
+      mergePriority: true,
+      attention: {
+        kind: "review-cap",
+        message: "Reached limit.",
+        at: "2026-12-10T11:30:00.000Z",
+      },
+    };
+    const mergingItem: VibeItem = {
+      ...makeItem("item-merging", "merging"),
+      title: "Currently merging ticket",
+      mergePriority: false,
+    };
+    const eligibleNeedsYou: VibeItem = {
+      ...makeItem("item-eligible-needs-you", "needs-you"),
+      title: "Eligible needs-you ticket",
+      mergePriority: false,
+      reviewRound: 2,
+      attention: {
+        kind: "review-cap",
+        message: "Reached limit.",
+        at: "2026-12-10T11:30:00.000Z",
+      },
+    };
+    const reviewForEligible: VibeReview = {
+      reviewId: "review-eligible-2" as VibeReview["reviewId"],
+      itemId: eligibleNeedsYou.itemId,
+      round: 2,
+      reviewerThreadId: "vibe-review:eligible:2" as ThreadId,
+      status: "failed",
+      targetGrade: "A",
+      grades: [{ discipline: "Code", grade: "B+", findings: "Close." }],
+      summary: "Minor polish left.",
+      reviewedCommit: "1234567890abcdef1234567890abcdef12345678",
+      createdAt: "2026-12-10T11:20:00.000Z",
+      completedAt: "2026-12-10T11:25:00.000Z",
+    };
+
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({
+        items: [
+          priorityWorking,
+          priorityReviewing,
+          priorityNeedsYou,
+          mergingItem,
+          eligibleNeedsYou,
+        ],
+        reviews: [reviewForEligible],
+      }),
+      usesWorktrees: true,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      // Active mergePriority items can only drag to Queue (not Done).
+      const workingHandle = container.querySelector(
+        'button[aria-label="Drag Priority working blocker to Queue"]',
+      );
+      expect(workingHandle).not.toBeNull();
+      expect(
+        container.querySelector(
+          'button[aria-label="Drag Priority working blocker to Queue or Staged"]',
+        ),
+      ).toBeNull();
+
+      const reviewingHandle = container.querySelector(
+        'button[aria-label="Drag Priority reviewing blocker to Queue"]',
+      );
+      expect(reviewingHandle).not.toBeNull();
+      expect(
+        container.querySelector(
+          'button[aria-label="Drag Priority reviewing blocker to Queue or Staged"]',
+        ),
+      ).toBeNull();
+
+      // Needs-you mergePriority item has no drag-to-Staged handle and no mobile Accept action menu.
+      expect(
+        container.querySelector('button[aria-label="Drag Priority needs-you blocker to Staged"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('button[aria-label="Reorder or move Priority needs-you blocker"]'),
+      ).toBeNull();
+
+      // Merging item has no drag handle or move/accept menu.
+      expect(
+        container.querySelector('button[aria-label="Drag Currently merging ticket to Staged"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('button[aria-label="Reorder or move Currently merging ticket"]'),
+      ).toBeNull();
+
+      // Mobile actions menu on priorityWorking omits "Accept as Staged…".
+      const priorityWorkingMenuBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Reorder or move Priority working blocker"]',
+      );
+      expect(priorityWorkingMenuBtn).not.toBeNull();
+      await act(async () => priorityWorkingMenuBtn!.click());
+      const menuLabels = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).map((el) => el.textContent ?? "");
+      expect(menuLabels.some((label) => label.includes("Stop & return to queue"))).toBe(true);
+      expect(menuLabels.some((label) => label.includes("Accept as Staged"))).toBe(false);
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+
+      // Open the Accept confirmation dialog for the eligible item, then transition it into
+      // mergePriority=true (and later status="merging") -> confirmation closes automatically.
+      for (const transition of [
+        { mergePriority: true },
+        { status: "merging" as const, mergePriority: false },
+      ]) {
+        fixture.boardResult = AsyncResult.success({
+          ...makeSnapshot({
+            items: [eligibleNeedsYou],
+            reviews: [reviewForEligible],
+          }),
+          usesWorktrees: true,
+        });
+        await render();
+
+        const eligibleMenuBtn = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Reorder or move Eligible needs-you ticket"]',
+        );
+        expect(eligibleMenuBtn).not.toBeNull();
+        await act(async () => eligibleMenuBtn!.click());
+        const acceptMenuItem = Array.from(
+          document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ).find((el) => el.textContent?.includes("Accept as Staged"));
+        expect(acceptMenuItem).toBeDefined();
+        await act(async () => acceptMenuItem!.click());
+
+        expect(
+          Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).some((el) =>
+            el.textContent?.includes("Accept Round 2"),
+          ),
+        ).toBe(true);
+
+        fixture.boardResult = AsyncResult.success({
+          ...makeSnapshot({
+            items: [{ ...eligibleNeedsYou, ...transition }],
+            reviews: [reviewForEligible],
+          }),
+          usesWorktrees: true,
+        });
+        await render();
+
+        expect(
+          Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).some((el) =>
+            el.textContent?.includes("Accept Round 2"),
+          ),
+        ).toBe(false);
+      }
+
+      expect(fixture.noopCommand).not.toHaveBeenCalled();
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("shows a compact Deploy button under the Done lane in manual deploy mode and deploys the newest release", async () => {
+    const makeRelease = (
+      overrides: Omit<Partial<VibeReleaseHistoryEntry>, "releaseId"> & {
+        readonly releaseId: string;
+      },
+    ): VibeReleaseHistoryEntry => {
+      const { releaseId, ...rest } = overrides;
+      return {
+        releaseId: releaseId as VibeReleaseId,
+        projectId: PROJECT_ID,
+        baseBranch: "main",
+        releaseVersion: "v0.1.1200",
+        status: "shipped",
+        autoApproved: true,
+        itemIds: ["item-1" as VibeItemId],
+        itemTitles: ["Shipped work"],
+        landedCommits: ["abc1234567890"],
+        createdAt: "2026-12-14T10:00:00.000Z",
+        shippedAt: "2026-12-14T10:05:00.000Z",
+        deployStatus: null,
+        deployThreadId: null,
+        deploySummary: null,
+        deployError: null,
+        deployStartedAt: null,
+        deployCompletedAt: null,
+        deployFailureAcknowledgedAt: null,
+        deployConfigured: true,
+        ...rest,
+      };
+    };
+
+    const olderPending = makeRelease({
+      releaseId: "rel-older",
+      releaseVersion: "v0.1.1199",
+      createdAt: "2026-12-14T09:00:00.000Z",
+      shippedAt: "2026-12-14T09:05:00.000Z",
+    });
+    const newestPending = makeRelease({
+      releaseId: "rel-newest",
+      releaseVersion: "v0.1.1200",
+      createdAt: "2026-12-14T10:00:00.000Z",
+      shippedAt: "2026-12-14T10:05:00.000Z",
+    });
+    const deployedEarlier = makeRelease({
+      releaseId: "rel-deployed",
+      releaseVersion: "v0.1.1198",
+      createdAt: "2026-12-14T08:00:00.000Z",
+      shippedAt: "2026-12-14T08:05:00.000Z",
+      deployStatus: "succeeded",
+    });
+
+    let resolveDeploy!: (value: { _tag: "Success" }) => void;
+    fixture.deployRelease.mockImplementationOnce(
+      () =>
+        new Promise<{ _tag: "Success" }>((resolve) => {
+          resolveDeploy = resolve;
+        }),
+    );
+
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        deployMode: "manual",
+        deployWorkflowFiles: ["scripts/deploy.sh"],
+        recentReleases: [newestPending, olderPending, deployedEarlier],
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    await render();
+    try {
+      const banner = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-manual-deploy-banner"]',
+      );
+      expect(banner).not.toBeNull();
+      expect(banner?.textContent).toContain("Ready to deploy");
+      expect(banner?.textContent).toContain("v0.1.1200");
+      expect(banner?.textContent).toContain("(+1 earlier)");
+
+      const deployBtn = banner?.querySelector<HTMLButtonElement>("button");
+      expect(deployBtn).not.toBeNull();
+      expect(deployBtn?.textContent).toContain("Deploy");
+      expect(deployBtn?.getAttribute("aria-label")).toBe("Deploy v0.1.1200");
+      // Compact control rule: never inflate visible button surfaces to 44px.
+      expect(deployBtn?.className).not.toMatch(/\b(?:min-h-11|h-11|min-w-11|size-11)\b/);
+
+      // Clicking triggers deployRelease for the newest deployable release and shows in-flight state.
+      await act(async () => {
+        deployBtn!.click();
+      });
+      expect(fixture.deployRelease).toHaveBeenCalledTimes(1);
+      expect(fixture.deployRelease).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { releaseId: "rel-newest" },
+      });
+      expect(deployBtn?.disabled).toBe(true);
+      expect(deployBtn?.getAttribute("aria-busy")).toBe("true");
+      expect(deployBtn?.textContent).toContain("Deploying…");
+
+      // Second click while in flight is ignored.
+      await act(async () => {
+        deployBtn!.click();
+      });
+      expect(fixture.deployRelease).toHaveBeenCalledTimes(1);
+
+      // Resolve deploy and simulate live snapshot transition to active deployment.
+      await act(async () => {
+        resolveDeploy({ _tag: "Success" });
+      });
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 1,
+          recentReleases: [
+            { ...newestPending, deployStatus: "queued" },
+            { ...olderPending, blockedByNewerDeploy: true },
+            deployedEarlier,
+          ],
+        }),
+      );
+      await render();
+
+      expect(container.querySelector('[data-slot="vibe-manual-deploy-banner"]')).toBeNull();
+      expect(container.textContent).toContain("1 active deployment");
+      expect(container.textContent).toContain("Open deployments");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("shows approval copy when deployApprovalRequired is set and handles deploy errors gracefully", async () => {
+    const heldRelease: VibeReleaseHistoryEntry = {
+      releaseId: "rel-approval" as VibeReleaseId,
+      projectId: PROJECT_ID,
+      baseBranch: "main",
+      releaseVersion: "v0.1.1201",
+      status: "shipped",
+      autoApproved: true,
+      itemIds: ["item-1" as VibeItemId],
+      itemTitles: ["Held release"],
+      landedCommits: ["def9876543210"],
+      createdAt: "2026-12-14T11:00:00.000Z",
+      shippedAt: "2026-12-14T11:05:00.000Z",
+      deployStatus: null,
+      deployApprovalRequired: true,
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+      deployFailureAcknowledgedAt: null,
+      deployConfigured: true,
+    };
+
+    fixture.deployRelease.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(new Error("Deploy runner offline")),
+    });
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        deployMode: "manual",
+        deployPrompt: "Deploy to production",
+        recentReleases: [heldRelease],
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    await render();
+    try {
+      const banner = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-manual-deploy-banner"]',
+      );
+      expect(banner?.textContent).toContain("Deploy approval");
+      expect(banner?.textContent).toContain("v0.1.1201");
+      const deployBtn = banner?.querySelector<HTMLButtonElement>("button");
+      expect(deployBtn?.textContent).toContain("Approve deploy");
+      expect(deployBtn?.getAttribute("aria-label")).toBe("Approve deploy v0.1.1201");
+
+      await act(async () => {
+        deployBtn!.click();
+      });
+      expect(fixture.deployRelease).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { releaseId: "rel-approval" },
+      });
+      // Re-enabled after failure so the user can retry.
+      expect(deployBtn?.disabled).toBe(false);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("hides the Done lane manual Deploy button in auto mode, when unconfigured, when already deployed, or when no newer undeployed release exists", async () => {
+    const baseRelease = (
+      overrides: Partial<VibeReleaseHistoryEntry> = {},
+    ): VibeReleaseHistoryEntry => ({
+      releaseId: "rel-1" as VibeReleaseId,
+      projectId: PROJECT_ID,
+      baseBranch: "main",
+      releaseVersion: "v0.1.1202",
+      status: "shipped",
+      autoApproved: true,
+      itemIds: ["item-1" as VibeItemId],
+      itemTitles: ["Feature"],
+      landedCommits: ["1122334455667"],
+      createdAt: "2026-12-14T10:00:00.000Z",
+      shippedAt: "2026-12-14T10:05:00.000Z",
+      deployStatus: null,
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+      deployFailureAcknowledgedAt: null,
+      deployConfigured: true,
+      ...overrides,
+    });
+
+    const hiddenCases: ReadonlyArray<{
+      readonly label: string;
+      readonly snapshot: VibeBoardSnapshot;
+    }> = [
+      {
+        label: "auto deploy mode",
+        snapshot: makeSnapshot({
+          deployMode: "auto",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [baseRelease()],
+        }),
+      },
+      {
+        label: "deploy unconfigured",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: [],
+          deployPrompt: null,
+          recentReleases: [baseRelease({ deployConfigured: false })],
+        }),
+      },
+      {
+        label: "latest release already succeeded",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [
+            baseRelease({ releaseId: "rel-2" as VibeReleaseId, deployStatus: "succeeded" }),
+            baseRelease({
+              releaseId: "rel-1" as VibeReleaseId,
+              createdAt: "2026-12-14T09:00:00.000Z",
+              shippedAt: "2026-12-14T09:05:00.000Z",
+              deployStatus: null,
+            }),
+          ],
+        }),
+      },
+      {
+        label: "latest release superseded by deploy",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [baseRelease({ supersededByDeploy: true })],
+        }),
+      },
+      {
+        label: "latest release already actively deploying",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 1,
+          recentReleases: [baseRelease({ deployStatus: "running" })],
+        }),
+      },
+      {
+        label: "no releases yet",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [],
+        }),
+      },
+      {
+        label: "only shipping release (not yet shipped)",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [baseRelease({ status: "shipping", shippedAt: null })],
+        }),
+      },
+      {
+        label: "shipped release without commits or version",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [baseRelease({ releaseVersion: null, landedCommits: [] })],
+        }),
+      },
+    ];
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      for (const testCase of hiddenCases) {
+        fixture.boardResult = AsyncResult.success(testCase.snapshot);
+        await render();
+        expect(
+          container.querySelector('[data-slot="vibe-manual-deploy-banner"]'),
+          `expected banner to be hidden for: ${testCase.label}`,
+        ).toBeNull();
+      }
+
+      // When an older release is active AND a strictly newer undeployed release lands, show both banners.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 1,
+          recentReleases: [
+            baseRelease({
+              releaseId: "rel-newer" as VibeReleaseId,
+              releaseVersion: "v0.1.1203",
+              createdAt: "2026-12-14T11:00:00.000Z",
+              shippedAt: "2026-12-14T11:05:00.000Z",
+              deployStatus: null,
+            }),
+            baseRelease({
+              releaseId: "rel-active" as VibeReleaseId,
+              releaseVersion: "v0.1.1202",
+              createdAt: "2026-12-14T10:00:00.000Z",
+              shippedAt: "2026-12-14T10:05:00.000Z",
+              deployStatus: "running",
+            }),
+          ],
+        }),
+      );
+      await render();
+      expect(container.textContent).toContain("1 active deployment");
+      const banner = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-manual-deploy-banner"]',
+      );
+      expect(banner).not.toBeNull();
+      expect(banner?.textContent).toContain("v0.1.1203");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry renders the Done lane manual Deploy banner compactly without overflow across desktop/mobile and light/dark themes",
+    async () => {
+      const { page, userEvent } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      const pendingRelease: VibeReleaseHistoryEntry = {
+        releaseId: "rel-browser-1" as VibeReleaseId,
+        projectId: PROJECT_ID,
+        baseBranch: "main",
+        releaseVersion: "v0.1.1250",
+        status: "shipped",
+        autoApproved: true,
+        itemIds: ["item-1" as VibeItemId],
+        itemTitles: ["Shipped feature"],
+        landedCommits: ["abcdef1234567"],
+        createdAt: "2026-12-14T11:00:00.000Z",
+        shippedAt: "2026-12-14T11:05:00.000Z",
+        deployStatus: null,
+        deployThreadId: null,
+        deploySummary: null,
+        deployError: null,
+        deployStartedAt: null,
+        deployCompletedAt: null,
+        deployFailureAcknowledgedAt: null,
+        deployConfigured: true,
+      };
+      const olderPending: VibeReleaseHistoryEntry = {
+        ...pendingRelease,
+        releaseId: "rel-browser-0" as VibeReleaseId,
+        releaseVersion: "v0.1.1249",
+        createdAt: "2026-12-14T10:00:00.000Z",
+        shippedAt: "2026-12-14T10:05:00.000Z",
+      };
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [pendingRelease, olderPending],
+        }),
+      );
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const hadDarkClass = document.documentElement.classList.contains("dark");
+      try {
+        for (const theme of ["light", "dark"] as const) {
+          document.documentElement.classList.toggle("dark", theme === "dark");
+
+          // Desktop width
+          await act(async () => page.viewport(1280, 800));
+          await render();
+          const desktopBanner = container.querySelector<HTMLElement>(
+            '[data-slot="vibe-manual-deploy-banner"]',
+          )!;
+          expect(desktopBanner).not.toBeNull();
+          const desktopBannerRect = desktopBanner.getBoundingClientRect();
+          const desktopParentRect = desktopBanner.parentElement!.getBoundingClientRect();
+          expect(desktopBannerRect.width).toBeGreaterThan(100);
+          expect(desktopBannerRect.height).toBeGreaterThan(24);
+          expect(desktopBannerRect.right).toBeLessThanOrEqual(desktopParentRect.right + 1);
+          expect(desktopBanner.scrollWidth).toBeLessThanOrEqual(desktopBanner.clientWidth + 1);
+
+          const desktopBtn = desktopBanner.querySelector<HTMLButtonElement>("button")!;
+          const desktopBtnRect = desktopBtn.getBoundingClientRect();
+          expect(desktopBtnRect.height).toBeGreaterThanOrEqual(22);
+          expect(desktopBtnRect.height).toBeLessThanOrEqual(32);
+          expect(desktopBtnRect.right).toBeLessThanOrEqual(desktopBannerRect.right + 1);
+
+          // Narrow mobile width
+          await act(async () => page.viewport(375, 760));
+          await render();
+          await act(async () => page.getByRole("tab", { name: /^Staged/ }).click());
+          const mobileBanner = container.querySelector<HTMLElement>(
+            '[data-slot="vibe-manual-deploy-banner"]',
+          )!;
+          expect(mobileBanner).not.toBeNull();
+          const mobileBannerRect = mobileBanner.getBoundingClientRect();
+          const mobileParentRect = mobileBanner.parentElement!.getBoundingClientRect();
+          expect(mobileBannerRect.width).toBeGreaterThan(200);
+          expect(mobileBannerRect.right).toBeLessThanOrEqual(mobileParentRect.right + 1);
+          expect(mobileBanner.scrollWidth).toBeLessThanOrEqual(mobileBanner.clientWidth + 1);
+
+          const mobileBtn = mobileBanner.querySelector<HTMLButtonElement>("button")!;
+          const mobileBtnRect = mobileBtn.getBoundingClientRect();
+          expect(mobileBtnRect.height).toBeGreaterThanOrEqual(24);
+          expect(mobileBtnRect.height).toBeLessThanOrEqual(32);
+          expect(mobileBtnRect.right).toBeLessThanOrEqual(mobileBannerRect.right + 1);
+        }
+
+        // Keyboard activation on the Deploy button invokes deployRelease.
+        const deployBtn = container.querySelector<HTMLButtonElement>(
+          '[data-slot="vibe-manual-deploy-banner"] button',
+        )!;
+        deployBtn.focus();
+        await act(async () => userEvent.keyboard("{Enter}"));
+        expect(fixture.deployRelease).toHaveBeenCalledTimes(1);
+        expect(fixture.deployRelease).toHaveBeenCalledWith({
+          environmentId: ENV_ID,
+          input: { releaseId: "rel-browser-1" },
+        });
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDarkClass);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("shows waiting-merge badge referencing the target item and lets the owner clear/resume the wait from the card", async () => {
+    fixture.clearMergeWait.mockClear();
+    const waitingItem: VibeItem = {
+      ...makeItem("item-wait-1", "waiting-merge"),
+      title: "Build dashboard card",
+      mergeWait: {
+        targetItemId: "item-dep-2" as VibeItemId,
+        targetItemTitle: "Add shared API schema",
+        reason: "Needs API schema merged first",
+        state: "waiting",
+        resolution: null,
+        requestedAt: "2026-12-10T10:00:00.000Z",
+        readyAt: null,
+      },
+    };
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        items: [waitingItem],
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const badge = container.querySelector<HTMLElement>(
+        '[data-testid="vibe-item-merge-wait-item-wait-1"]',
+      );
+      expect(badge).not.toBeNull();
+      expect(badge?.textContent).toContain("Waiting on Add shared API schema to merge");
+
+      const resumeBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-item-clear-merge-wait-item-wait-1"]',
+      );
+      expect(resumeBtn).not.toBeNull();
+      await act(async () => resumeBtn!.click());
+
+      expect(fixture.clearMergeWait).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: "item-wait-1" },
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("decodes and renders a board snapshot with an unrecognized future item status in In progress without crashing", async () => {
+    const decoded = decodeVibeBoardStreamItem({
+      kind: "snapshot",
+      snapshot: {
+        ...makeSnapshot({
+          items: [makeItem("item-queued-1", "queued")],
+        }),
+        items: [
+          makeItem("item-queued-1", "queued"),
+          {
+            ...makeItem("item-future-1", "working"),
+            title: "Canary rollout check",
+            status: "waiting-deploy",
+          },
+        ],
+      },
+    });
+    fixture.boardResult = AsyncResult.success(decoded.snapshot);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      expect(container.textContent).not.toContain("Could not load Vibe board");
+      expect(container.textContent).toContain("Canary rollout check");
+
+      const badge = container.querySelector<HTMLElement>(
+        '[data-testid="vibe-item-unknown-status-item-future-1"]',
+      );
+      expect(badge).not.toBeNull();
+      expect(badge?.textContent).toBe("Waiting deploy");
+      expect(badge?.dataset.vibeStatus).toBe("waiting-deploy");
+      expect(badge?.title).toContain("waiting-deploy");
+
+      // Placed in the In progress column and excludes unsafe Stop/Steer controls
+      const inProgressHeading = [...container.querySelectorAll("span")].find(
+        (span) => span.textContent?.trim() === "In progress",
+      );
+      expect(inProgressHeading).toBeDefined();
+      const inProgressColumn = inProgressHeading?.closest("div.flex.flex-col");
+      expect(inProgressColumn).not.toBeNull();
+      expect(inProgressColumn?.textContent).toContain("Canary rollout check");
+      expect(container.querySelector('[aria-label="Steer Canary rollout check"]')).toBeNull();
+      expect(container.querySelector('[aria-label*="Stop Canary rollout check"]')).toBeNull();
+
+      // Opening the card opens the item details dialog for the unrecognized-status item
+      const cardButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.textContent?.includes("Canary rollout check"),
+      );
+      expect(cardButton).toBeDefined();
+      await act(async () => cardButton?.click());
+      const detailDialog = container.querySelector<HTMLElement>(
+        '[role="dialog"][aria-label="Item details"]',
+      );
+      expect(detailDialog).not.toBeNull();
+      expect(detailDialog?.textContent).toContain("Canary rollout check");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps unknown-status fallback badges compact and load error copy within bounds across desktop/mobile and light/dark themes",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const decoded = decodeVibeBoardStreamItem({
+        kind: "snapshot",
+        snapshot: {
+          ...makeSnapshot({ items: [] }),
+          items: [
+            {
+              ...makeItem("item-future-geo", "working"),
+              title: "Canary rollout verification",
+              status: "waiting-external-compliance-verification",
+            },
+          ],
+        },
+      });
+      fixture.boardResult = AsyncResult.success(decoded.snapshot);
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const hadDarkClass = document.documentElement.classList.contains("dark");
+      try {
+        for (const theme of ["light", "dark"] as const) {
+          document.documentElement.classList.toggle("dark", theme === "dark");
+
+          // Desktop width
+          await act(async () => page.viewport(1280, 800));
+          await render();
+          const desktopBadge = container.querySelector<HTMLElement>(
+            '[data-testid="vibe-item-unknown-status-item-future-geo"]',
+          )!;
+          expect(desktopBadge).not.toBeNull();
+          const desktopBadgeRect = desktopBadge.getBoundingClientRect();
+          const desktopCardRect = desktopBadge.closest("button")!.getBoundingClientRect();
+          expect(desktopBadgeRect.height).toBeGreaterThanOrEqual(14);
+          expect(desktopBadgeRect.height).toBeLessThanOrEqual(24);
+          expect(desktopBadgeRect.right).toBeLessThanOrEqual(desktopCardRect.right + 1);
+
+          // Narrow mobile width
+          await act(async () => page.viewport(375, 760));
+          await render();
+          await act(async () => page.getByRole("tab", { name: /^In progress/ }).click());
+          const mobileBadge = container.querySelector<HTMLElement>(
+            '[data-testid="vibe-item-unknown-status-item-future-geo"]',
+          )!;
+          expect(mobileBadge).not.toBeNull();
+          const mobileBadgeRect = mobileBadge.getBoundingClientRect();
+          const mobileCardRect = mobileBadge.closest("button")!.getBoundingClientRect();
+          expect(mobileBadgeRect.height).toBeGreaterThanOrEqual(14);
+          expect(mobileBadgeRect.height).toBeLessThanOrEqual(24);
+          expect(mobileBadgeRect.right).toBeLessThanOrEqual(mobileCardRect.right + 1);
+          expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(376);
+        }
+
+        // Verify load error copy fits cleanly without overflow on narrow mobile
+        fixture.boardResult = AsyncResult.fail(new Error("Connection lost"));
+        await act(async () => page.viewport(375, 760));
+        await render();
+        expect(container.textContent).toContain("Could not load Vibe board");
+        expect(container.textContent).toContain(
+          "Either this app or the host running this project may need an update.",
+        );
+        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(376);
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDarkClass);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry verifies Queue Auto-dequeue and Done Auto-merge / Auto-deploy toggles match in light/dark themes and stay compact without overflow or overlap across desktop and mobile",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const hadDarkClass = document.documentElement.classList.contains("dark");
+      document.documentElement.classList.add("no-transitions");
+
+      const assertHeaderControlsClean = (header: HTMLElement, contextLabel: string) => {
+        const headerRect = header.getBoundingClientRect();
+        expect(headerRect.width, `${contextLabel}: header visible`).toBeGreaterThan(0);
+        expect(
+          header.scrollWidth,
+          `${contextLabel}: header must not overflow horizontally`,
+        ).toBeLessThanOrEqual(header.clientWidth + 1);
+
+        const buttons = [...header.querySelectorAll<HTMLButtonElement>("button")].filter((btn) => {
+          const rect = btn.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        });
+        expect(buttons.length, `${contextLabel}: visible buttons`).toBeGreaterThan(0);
+        for (let i = 0; i < buttons.length; i += 1) {
+          const btn = buttons[i]!;
+          const rect = btn.getBoundingClientRect();
+          expect(rect.left, `${contextLabel}: button inside header left`).toBeGreaterThanOrEqual(
+            headerRect.left - 0.5,
+          );
+          expect(rect.right, `${contextLabel}: button inside header right`).toBeLessThanOrEqual(
+            headerRect.right + 0.5,
+          );
+          expect(
+            rect.height,
+            `${contextLabel}: button stays compact (not bloated)`,
+          ).toBeLessThanOrEqual(26);
+          for (let j = i + 1; j < buttons.length; j += 1) {
+            const otherRect = buttons[j]!.getBoundingClientRect();
+            const overlapX =
+              Math.min(rect.right, otherRect.right) - Math.max(rect.left, otherRect.left);
+            const overlapY =
+              Math.min(rect.bottom, otherRect.bottom) - Math.max(rect.top, otherRect.top);
+            expect(
+              Math.min(overlapX, overlapY),
+              `${contextLabel}: buttons must not overlap`,
+            ).toBeLessThanOrEqual(0);
+          }
+        }
+      };
+
+      try {
+        for (const theme of ["light", "dark"] as const) {
+          document.documentElement.classList.toggle("dark", theme === "dark");
+
+          for (const isAuto of [true, false] as const) {
+            fixture.boardResult = AsyncResult.success(
+              makeSnapshot({
+                usesWorktrees: true,
+                autoDequeue: isAuto,
+                releaseApproval: isAuto ? "auto" : "manual",
+                deployMode: isAuto ? "auto" : "manual",
+              }),
+            );
+
+            for (const width of [768, 1280, 1600] as const) {
+              await act(async () => page.viewport(width, 800));
+              await render();
+
+              const queueHeader = container.querySelector<HTMLElement>(
+                '[data-slot="vibe-queue-column-header"]',
+              )!;
+              const doneHeader = container.querySelector<HTMLElement>(
+                '[data-slot="vibe-done-column-header"]',
+              )!;
+              assertHeaderControlsClean(queueHeader, `${theme} desktop ${width}px queue ${isAuto}`);
+              assertHeaderControlsClean(doneHeader, `${theme} desktop ${width}px done ${isAuto}`);
+
+              const queueToggle = queueHeader.querySelector<HTMLButtonElement>(
+                'button[role="switch"][aria-label="Toggle automatic dequeue"]',
+              )!;
+              const mergeToggle = doneHeader.querySelector<HTMLButtonElement>(
+                'button[role="switch"][aria-label="Toggle automatic merge"]',
+              )!;
+              const deployToggle = doneHeader.querySelector<HTMLButtonElement>(
+                'button[role="switch"][aria-label="Toggle automatic deploy"]',
+              )!;
+              expect(queueToggle).not.toBeNull();
+              expect(mergeToggle).not.toBeNull();
+              expect(deployToggle).not.toBeNull();
+
+              const queueRect = queueToggle.getBoundingClientRect();
+              const mergeRect = mergeToggle.getBoundingClientRect();
+              const deployRect = deployToggle.getBoundingClientRect();
+              expect(Math.abs(queueRect.height - 20)).toBeLessThanOrEqual(0.5);
+              expect(Math.abs(queueRect.height - mergeRect.height)).toBeLessThanOrEqual(0.5);
+              expect(Math.abs(deployRect.height - mergeRect.height)).toBeLessThanOrEqual(0.5);
+
+              const queueStyle = getComputedStyle(queueToggle);
+              const mergeStyle = getComputedStyle(mergeToggle);
+              const deployStyle = getComputedStyle(deployToggle);
+              for (const style of [queueStyle, deployStyle]) {
+                expect(style.backgroundColor).toBe(mergeStyle.backgroundColor);
+                expect(style.borderTopColor).toBe(mergeStyle.borderTopColor);
+                expect(style.color).toBe(mergeStyle.color);
+                expect(style.borderRadius).toBe(mergeStyle.borderRadius);
+                expect(style.columnGap).toBe(mergeStyle.columnGap);
+              }
+
+              const mergeIconRect = mergeToggle.querySelector("svg")!.getBoundingClientRect();
+              for (const toggle of [queueToggle, deployToggle]) {
+                const iconRect = toggle.querySelector("svg")!.getBoundingClientRect();
+                expect(Math.abs(iconRect.width - 10)).toBeLessThanOrEqual(0.5);
+                expect(Math.abs(iconRect.width - mergeIconRect.width)).toBeLessThanOrEqual(0.5);
+                expect(Math.abs(iconRect.height - mergeIconRect.height)).toBeLessThanOrEqual(0.5);
+              }
+            }
+          }
+
+          // Keyboard activation (Enter / Space) on the Done Auto-deploy switch triggers updateBoard.
+          if (theme === "dark") {
+            fixture.updateBoard.mockClear();
+            const deploySwitch = container.querySelector<HTMLButtonElement>(
+              'button[role="switch"][aria-label="Toggle automatic deploy"]',
+            )!;
+            await act(async () => {
+              deploySwitch.focus();
+            });
+            expect(document.activeElement).toBe(deploySwitch);
+            const { userEvent } = await import("vite-plus/test/browser");
+            await act(async () => {
+              await userEvent.keyboard("{Space}");
+            });
+            expect(fixture.updateBoard).toHaveBeenCalledWith({
+              environmentId: ENV_ID,
+              input: { projectId: PROJECT_ID, deployMode: "auto" },
+            });
+          }
+
+          // Narrow mobile viewports: verify Queue & Done tab headers plus consolidated three-dots menu Auto-dequeue switch & pill stay compact and non-overlapping (no duplicate in models drawer).
+          fixture.boardResult = AsyncResult.success(
+            makeSnapshot({
+              usesWorktrees: true,
+              autoDequeue: false,
+              releaseApproval: "manual",
+              deployMode: "manual",
+            }),
+          );
+          for (const width of [320, 390] as const) {
+            await act(async () => page.viewport(width, 844));
+            await render();
+
+            await act(async () => page.getByRole("tab", { name: /^Queue/ }).click());
+            const mobileQueueHeader = container.querySelector<HTMLElement>(
+              '[data-slot="vibe-queue-column-header"]',
+            )!;
+            assertHeaderControlsClean(mobileQueueHeader, `${theme} mobile ${width}px queue`);
+            const mobileQueueSwitch = mobileQueueHeader.querySelector<HTMLButtonElement>(
+              'button[role="switch"][aria-label="Toggle automatic dequeue"]',
+            )!;
+            expect(
+              Math.abs(mobileQueueSwitch.getBoundingClientRect().height - 20),
+            ).toBeLessThanOrEqual(0.5);
+
+            await act(async () => page.getByRole("tab", { name: /^Staged/ }).click());
+            const mobileDoneHeader = container.querySelector<HTMLElement>(
+              '[data-slot="vibe-done-column-header"]',
+            )!;
+            assertHeaderControlsClean(mobileDoneHeader, `${theme} mobile ${width}px done`);
+            const mobileDeploySwitch = mobileDoneHeader.querySelector<HTMLButtonElement>(
+              'button[role="switch"][aria-label="Toggle automatic deploy"]',
+            )!;
+            expect(
+              Math.abs(mobileDeploySwitch.getBoundingClientRect().height - 20),
+            ).toBeLessThanOrEqual(0.5);
+
+            expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width + 1);
+          }
+
+          const mobileMenuToggle = container.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-mobile-menu-toggle"]',
+          )!;
+          if (mobileMenuToggle.getAttribute("aria-expanded") !== "true") {
+            await act(async () => {
+              mobileMenuToggle.click();
+            });
+          }
+
+          const mobileMenuAutoSwitch = document.querySelector<HTMLButtonElement>(
+            '#vibe-board-mobile-menu button[role="switch"][aria-label="Toggle automatic dequeue"]',
+          )!;
+          expect(
+            Math.abs(mobileMenuAutoSwitch.getBoundingClientRect().height - 28),
+          ).toBeLessThanOrEqual(0.5);
+          const mobileMenuAutoPill =
+            mobileMenuAutoSwitch.querySelector<HTMLSpanElement>("span.rounded-full")!;
+          expect(
+            Math.abs(mobileMenuAutoPill.getBoundingClientRect().height - 20),
+          ).toBeLessThanOrEqual(0.5);
+          expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(391);
+          await act(async () => {
+            mobileMenuToggle.click();
+          });
+        }
+      } finally {
+        document.documentElement.classList.remove("no-transitions");
+        document.documentElement.classList.toggle("dark", hadDarkClass);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps card footer pills, branch badges, and action buttons non-overlapping and clickable across narrow/wide desktop, mobile, and light/dark themes",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      const queuedItem: VibeItem = {
+        ...makeItem("footer-queued", "queued"),
+        title: "Tighten shader warmup queue",
+        workerThreadId: "vibe-item:footer-queued" as ThreadId,
+        branch: "vibe/tighten-shader-warmup-queue-1001",
+      };
+      const workingItem: VibeItem = {
+        ...makeItem("footer-working", "working"),
+        title: "Cut terrain shader fragment compile time",
+        priority: "high",
+        tags: ["Perf", "testing"],
+        workerThreadId: "vibe-item:footer-working" as ThreadId,
+        branch: "vibe/cut-terrain-shader-fragment-compile-2002",
+      };
+      const workingCompactItem: VibeItem = {
+        ...makeItem("footer-working-compact", "working"),
+        title: "Keep wide footer on one compact row",
+        workerThreadId: "vibe-item:footer-working-compact" as ThreadId,
+        branch: null,
+      };
+      const waitingMergeItem: VibeItem = {
+        ...makeItem("footer-waiting-merge", "waiting-merge"),
+        title: "Sync streaming LOD cache after merge",
+        workerThreadId: "vibe-item:footer-waiting-merge" as ThreadId,
+        advisorThreadId: "vibe-advisor:footer-waiting-merge" as ThreadId,
+        branch: "vibe/sync-streaming-lod-cache-3003",
+        mergeWait: {
+          targetItemId: "footer-working" as VibeItemId,
+          targetItemTitle: "Cut terrain shader fragment compile time",
+          reason: "Needs shader refactor merged first",
+          state: "waiting",
+          resolution: null,
+          requestedAt: "2026-12-10T10:00:00.000Z",
+          readyAt: null,
+        },
+      };
+      const reviewingItem: VibeItem = {
+        ...makeItem("footer-reviewing", "reviewing"),
+        title: "Verify narrow Kanban footer wrapping",
+        workerThreadId: "vibe-item:footer-reviewing" as ThreadId,
+        advisorThreadId: "vibe-advisor:footer-reviewing" as ThreadId,
+        reviewRound: 3,
+        branch: "vibe/verify-narrow-kanban-footer-4004",
+        attachments: [
+          {
+            type: "image",
+            id: "att-review-1",
+            name: "footer.png",
+            mimeType: "image/png",
+            sizeBytes: 980,
+          },
+        ],
+      };
+      const needsYouItem: VibeItem = {
+        ...makeItem("footer-needs-you", "needs-you"),
+        title: "Confirm telemetry retention default",
+        workerThreadId: "vibe-item:footer-needs-you" as ThreadId,
+        advisorThreadId: "vibe-advisor:footer-needs-you" as ThreadId,
+        reviewRound: 1,
+        branch: "vibe/confirm-telemetry-retention-5005",
+        attention: {
+          kind: "owner-question",
+          message: "Choose default retention window before continuing.",
+          at: "2026-12-10T10:05:00.000Z",
+        },
+      };
+      const doneItem: VibeItem = {
+        ...makeItem("footer-done", "done"),
+        title: "Compact workflow chat pills on cards",
+        workerThreadId: "vibe-item:footer-done" as ThreadId,
+        releaseThreadId: "vibe-release:footer-done" as ThreadId,
+        reviewRound: 2,
+        branch: "vibe/compact-workflow-chat-pills-6006",
+        attachments: [
+          {
+            type: "image",
+            id: "att-1",
+            name: "before.png",
+            mimeType: "image/png",
+            sizeBytes: 1200,
+          },
+        ],
+      };
+
+      const reviewingReview: VibeReview = {
+        reviewId: "rev-footer-reviewing" as VibeReview["reviewId"],
+        itemId: reviewingItem.itemId,
+        round: 2,
+        reviewerThreadId: "vibe-review:footer-reviewing" as ThreadId,
+        status: "running",
+        targetGrade: "A",
+        grades: [{ discipline: "UI", grade: "B+", findings: "Check narrow wrapping." }],
+        summary: null,
+        reviewedCommit: null,
+        createdAt: "2026-12-10T10:00:00.000Z",
+        completedAt: null,
+      };
+      const needsYouReview: VibeReview = {
+        reviewId: "rev-footer-needs-you" as VibeReview["reviewId"],
+        itemId: needsYouItem.itemId,
+        round: 1,
+        reviewerThreadId: "vibe-review:footer-needs-you" as ThreadId,
+        status: "failed",
+        targetGrade: "A",
+        grades: [{ discipline: "UX", grade: "C+", findings: "Needs owner answer." }],
+        summary: null,
+        reviewedCommit: null,
+        createdAt: "2026-12-10T10:00:00.000Z",
+        completedAt: "2026-12-10T10:02:00.000Z",
+      };
+      const doneReview: VibeReview = {
+        reviewId: "rev-footer-done" as VibeReview["reviewId"],
+        itemId: doneItem.itemId,
+        round: 2,
+        reviewerThreadId: "vibe-review:footer-done" as ThreadId,
+        status: "passed",
+        targetGrade: "A",
+        grades: [{ discipline: "UI", grade: "A+", findings: "Clean layout." }],
+        summary: null,
+        reviewedCommit: null,
+        createdAt: "2026-12-10T10:00:00.000Z",
+        completedAt: "2026-12-10T10:04:00.000Z",
+      };
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [
+            queuedItem,
+            workingItem,
+            workingCompactItem,
+            waitingMergeItem,
+            reviewingItem,
+            needsYouItem,
+            doneItem,
+          ],
+          reviews: [reviewingReview, needsYouReview, doneReview],
+        }),
+      );
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const hadDarkClass = document.documentElement.classList.contains("dark");
+      document.documentElement.classList.add("no-transitions");
+
+      const assertCardFooterGeometry = (itemId: string, contextLabel: string) => {
+        const focusButton = container.querySelector<HTMLButtonElement>(`#vibe-item-card-${itemId}`);
+        expect(focusButton, `${contextLabel}: missing card ${itemId}`).not.toBeNull();
+        const card = focusButton!.closest<HTMLElement>("div.group")!;
+        card.scrollIntoView({ block: "center", inline: "center" });
+        const cardRect = card.getBoundingClientRect();
+        expect(cardRect.width, `${contextLabel}: card ${itemId} visible`).toBeGreaterThan(0);
+        expect(
+          card.scrollWidth,
+          `${contextLabel}: card ${itemId} must not overflow horizontally`,
+        ).toBeLessThanOrEqual(card.clientWidth + 1);
+
+        const footer = card.querySelector<HTMLElement>('[data-slot="vibe-card-footer"]');
+        expect(footer, `${contextLabel}: missing footer for ${itemId}`).not.toBeNull();
+
+        // Collect every visible leaf pill/control inside the footer.
+        const items: Array<{ readonly el: HTMLElement; readonly label: string }> = [];
+        for (const el of footer!.querySelectorAll<HTMLElement>("a, button, span")) {
+          // Skip inner spans nested inside an anchor, button, or pill span.
+          if (el.tagName === "SPAN" && el.parentElement?.closest("a, button, span")) continue;
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          const label =
+            el.getAttribute("aria-label") ??
+            el.getAttribute("title") ??
+            el.textContent?.trim() ??
+            el.tagName;
+          items.push({ el, label });
+        }
+        expect(items.length, `${contextLabel}: footer items for ${itemId}`).toBeGreaterThan(0);
+
+        for (let i = 0; i < items.length; i += 1) {
+          const current = items[i]!;
+          const rect = current.el.getBoundingClientRect();
+          const style = getComputedStyle(current.el);
+          const fontSize = Number.parseFloat(style.fontSize);
+          const lineHeight = Number.parseFloat(style.lineHeight);
+          const fontWeight = Number.parseInt(style.fontWeight, 10);
+          const isInteractive = current.el.matches("a, button");
+          const isMonoPill = !isInteractive && current.el.classList.contains("font-mono");
+
+          expect(
+            rect.left,
+            `${contextLabel} ${itemId}: "${current.label}" inside card left`,
+          ).toBeGreaterThanOrEqual(cardRect.left - 0.5);
+          expect(
+            rect.right,
+            `${contextLabel} ${itemId}: "${current.label}" inside card right`,
+          ).toBeLessThanOrEqual(cardRect.right + 0.5);
+          expect(
+            rect.bottom,
+            `${contextLabel} ${itemId}: "${current.label}" inside card bottom`,
+          ).toBeLessThanOrEqual(cardRect.bottom + 0.5);
+
+          // Every footer pill/chip/button shares the unified 24px compact row height.
+          expect(
+            rect.height,
+            `${contextLabel} ${itemId}: "${current.label}" matches unified 24px height (not 44px bloated or undersized)`,
+          ).toBeGreaterThanOrEqual(23);
+          expect(
+            rect.height,
+            `${contextLabel} ${itemId}: "${current.label}" matches unified 24px height`,
+          ).toBeLessThanOrEqual(25);
+
+          // Standardized compact typography scale (never leaks Button's 14px sm:text-sm).
+          const expectedFontSize = isMonoPill ? 10.5 : 11;
+          expect(
+            Math.abs(fontSize - expectedFontSize),
+            `${contextLabel} ${itemId}: "${current.label}" font-size ${style.fontSize} matches ${expectedFontSize}px`,
+          ).toBeLessThanOrEqual(0.1);
+          expect(
+            Math.abs(lineHeight - expectedFontSize),
+            `${contextLabel} ${itemId}: "${current.label}" line-height ${style.lineHeight} matches leading-none`,
+          ).toBeLessThanOrEqual(0.25);
+          expect(
+            fontWeight,
+            `${contextLabel} ${itemId}: "${current.label}" follows interactive(500) vs metadata(400) weight hierarchy`,
+          ).toBe(isInteractive ? 500 : 400);
+
+          if (isInteractive) {
+            // Verify every SVG icon inside the link/button fits inside its box.
+            for (const icon of current.el.querySelectorAll<SVGElement>("svg")) {
+              const iconRect = icon.getBoundingClientRect();
+              expect(
+                iconRect.right,
+                `${contextLabel} ${itemId}: icon inside "${current.label}"`,
+              ).toBeLessThanOrEqual(rect.right + 0.5);
+            }
+
+            // Verify center point is unobstructed and clickable.
+            const cx = rect.left + rect.width / 2;
+            const cy = rect.top + rect.height / 2;
+            if (cx >= 0 && cx <= window.innerWidth && cy >= 0 && cy <= window.innerHeight) {
+              const hit = document.elementFromPoint(cx, cy);
+              expect(
+                hit !== null && current.el.contains(hit),
+                `${contextLabel} ${itemId}: "${current.label}" unobstructed at center (hit ${hit?.outerHTML.slice(0, 80)})`,
+              ).toBe(true);
+            }
+          }
+
+          for (let j = i + 1; j < items.length; j += 1) {
+            const other = items[j]!;
+            const otherRect = other.el.getBoundingClientRect();
+            const overlapX =
+              Math.min(rect.right, otherRect.right) - Math.max(rect.left, otherRect.left);
+            const overlapY =
+              Math.min(rect.bottom, otherRect.bottom) - Math.max(rect.top, otherRect.top);
+            expect(
+              Math.min(overlapX, overlapY),
+              `${contextLabel} ${itemId}: "${current.label}" overlaps "${other.label}"`,
+            ).toBeLessThanOrEqual(0);
+            // Enforce positive spacing on whichever axis separates the two controls (no crowding).
+            const gapX = Math.max(
+              0,
+              Math.max(rect.left, otherRect.left) - Math.min(rect.right, otherRect.right),
+            );
+            const gapY = Math.max(
+              0,
+              Math.max(rect.top, otherRect.top) - Math.min(rect.bottom, otherRect.bottom),
+            );
+            expect(
+              Math.max(gapX, gapY),
+              `${contextLabel} ${itemId}: "${current.label}" crowds "${other.label}"`,
+            ).toBeGreaterThanOrEqual(3);
+
+            // Siblings on the same wrapped row share exact top/bottom vertical alignment.
+            if (Math.abs(rect.top - otherRect.top) < 12) {
+              expect(
+                Math.abs(rect.top - otherRect.top),
+                `${contextLabel} ${itemId}: "${current.label}" top-aligns with "${other.label}"`,
+              ).toBeLessThanOrEqual(1);
+              expect(
+                Math.abs(rect.bottom - otherRect.bottom),
+                `${contextLabel} ${itemId}: "${current.label}" bottom-aligns with "${other.label}"`,
+              ).toBeLessThanOrEqual(1);
+            }
+          }
+        }
+      };
+
+      try {
+        const allItemIds = [
+          queuedItem.itemId,
+          workingItem.itemId,
+          workingCompactItem.itemId,
+          waitingMergeItem.itemId,
+          reviewingItem.itemId,
+          needsYouItem.itemId,
+          doneItem.itemId,
+        ];
+
+        for (const theme of ["light", "dark"] as const) {
+          document.documentElement.classList.toggle("dark", theme === "dark");
+
+          // Narrow and wide desktop widths (columns hit min-w-[15rem] at 768/1024/1160 and expand at 1600)
+          for (const width of [768, 1024, 1160, 1600] as const) {
+            await act(async () => page.viewport(width, 900));
+            await render();
+            for (const itemId of allItemIds) {
+              assertCardFooterGeometry(itemId, `${theme} desktop ${width}px`);
+            }
+          }
+
+          // At wide desktop width (1600px across 5 lanes), a compact footer wraps to at most 2 cleanly aligned rows.
+          const compactFooter = container
+            .querySelector<HTMLButtonElement>(`#vibe-item-card-${workingCompactItem.itemId}`)!
+            .closest<HTMLElement>("div.group")!
+            .querySelector<HTMLElement>('[data-slot="vibe-card-footer"]')!;
+          const compactSteerRect = compactFooter
+            .querySelector<HTMLButtonElement>('button[aria-label^="Steer "]')!
+            .getBoundingClientRect();
+          const compactStopRect = compactFooter
+            .querySelector<HTMLButtonElement>('button[aria-label^="Stop "]')!
+            .getBoundingClientRect();
+          expect(
+            Math.abs(compactSteerRect.top - compactStopRect.top),
+            `${theme} desktop 1600px compact footer actions share one aligned row`,
+          ).toBeLessThanOrEqual(1);
+          expect(
+            compactFooter.getBoundingClientRect().height,
+            `${theme} desktop 1600px compact footer stays within 2 compact rows`,
+          ).toBeLessThanOrEqual(70);
+
+          // Narrow mobile widths across every lane tab
+          const mobileLaneMap = [
+            { tab: /^Queue/, ids: [queuedItem.itemId] },
+            { tab: /^Needs you/, ids: [needsYouItem.itemId] },
+            {
+              tab: /^In progress/,
+              ids: [workingItem.itemId, workingCompactItem.itemId, waitingMergeItem.itemId],
+            },
+            { tab: /^In review/, ids: [reviewingItem.itemId] },
+            { tab: /^Staged/, ids: [doneItem.itemId] },
+          ] as const;
+
+          for (const width of [320, 375] as const) {
+            await act(async () => page.viewport(width, 812));
+            await render();
+            for (const lane of mobileLaneMap) {
+              await act(async () => page.getByRole("tab", { name: lane.tab }).click());
+              for (const itemId of lane.ids) {
+                assertCardFooterGeometry(itemId, `${theme} mobile ${width}px`);
+              }
+            }
+            expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width + 1);
+          }
+        }
+      } finally {
+        document.documentElement.classList.remove("no-transitions");
+        document.documentElement.classList.toggle("dark", hadDarkClass);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("supports board-level Steer action, active Steering status, clickable steering chat link, Stop, and clean reset across desktop and mobile", async () => {
+    const steerThreadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:steer-42` as ThreadId;
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      await render();
+      // Desktop: click Steer button, submit prompt
+      const steerBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-steer-button"]',
+      );
+      expect(steerBtn).not.toBeNull();
+      expect(steerBtn!.textContent).toContain("Steer");
+      await act(async () => steerBtn!.click());
+
+      const textarea = document.querySelector<HTMLTextAreaElement>(
+        '[data-slot="dialog-popup"] textarea',
+      )!;
+      expect(textarea).not.toBeNull();
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+          textarea,
+          "Clean up unneeded / outdated tickets",
+        );
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const submitBtn = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[data-slot="dialog-popup"] button'),
+      ).find((btn) => btn.type === "submit")!;
+      await act(async () => submitBtn.click());
+
+      expect(fixture.steerBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          prompt: "Clean up unneeded / outdated tickets",
+        },
+      });
+
+      // Server snapshot pushes active Steering state -> Steering status & clickable chat link appear
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [],
+          steering: {
+            active: true,
+            threadId: steerThreadId,
+            startedAt: "2026-12-15T10:00:00.000Z" as IsoDateTime,
+            promptSummary: "Clean up unneeded / outdated tickets",
+          },
+        }),
+      );
+      await render();
+
+      const statusBadge = container.querySelector<HTMLElement>(
+        '[data-testid="vibe-board-steering-status"]',
+      );
+      expect(statusBadge?.textContent).toBe("Steering");
+      expect(statusBadge?.getAttribute("role")).toBe("status");
+      const activeChatLink = container.querySelector<HTMLAnchorElement>(
+        '[data-testid="vibe-board-steering-chat-link"]',
+      );
+      expect(activeChatLink).not.toBeNull();
+      expect(activeChatLink!.getAttribute("data-to")).toBe("/$environmentId/$threadId");
+      expect(JSON.parse(activeChatLink!.getAttribute("data-params")!)).toMatchObject({
+        environmentId: ENV_ID,
+        threadId: steerThreadId,
+      });
+
+      // Clicking Stop interrupts the steering thread
+      const stopBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Stop board steering"]',
+      )!;
+      await act(async () => stopBtn.click());
+      expect(fixture.interruptTurn).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { threadId: steerThreadId },
+      });
+
+      // Once steering finishes/stops, Steering status clears cleanly while Steering chat link remains reachable for follow-ups
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [],
+          steering: {
+            active: false,
+            threadId: steerThreadId,
+            startedAt: "2026-12-15T10:00:00.000Z" as IsoDateTime,
+            promptSummary: "Clean up unneeded / outdated tickets",
+          },
+        }),
+      );
+      await render();
+
+      expect(container.querySelector('[data-testid="vibe-board-steering-status"]')).toBeNull();
+      expect(container.querySelector('[data-testid="vibe-board-steering-strip"]')).toBeNull();
+      const followUpLink = container.querySelector<HTMLAnchorElement>(
+        '[data-testid="vibe-board-steering-chat-link"]',
+      );
+      expect(followUpLink).not.toBeNull();
+      expect(followUpLink!.getAttribute("data-to")).toBe("/$environmentId/$threadId");
+      expect(JSON.parse(followUpLink!.getAttribute("data-params")!)).toMatchObject({
+        environmentId: ENV_ID,
+        threadId: steerThreadId,
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "renders board-level Steer controls and active Steering strip cleanly across desktop and narrow 375px mobile in light and dark themes",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      const steerThreadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:steer-geo` as ThreadId;
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [],
+          steering: {
+            active: true,
+            threadId: steerThreadId,
+            startedAt: "2026-12-15T10:00:00.000Z" as IsoDateTime,
+            promptSummary: "Clean up unneeded / outdated tickets",
+          },
+        }),
+      );
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const { render, unmount } = renderBoard(container);
+      const hadDarkClass = document.documentElement.classList.contains("dark");
+      try {
+        for (const theme of ["light", "dark"] as const) {
+          document.documentElement.classList.toggle("dark", theme === "dark");
+
+          // Desktop (1280px)
+          await act(async () => page.viewport(1280, 800));
+          await render();
+          const desktopSteerBtn = container.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-steer-button"]',
+          )!;
+          const desktopStrip = container.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-steering-strip"]',
+          )!;
+          const desktopLink = container.querySelector<HTMLAnchorElement>(
+            '[data-testid="vibe-board-steering-chat-link"]',
+          )!;
+          expect(desktopSteerBtn.getBoundingClientRect().height).toBeLessThanOrEqual(32);
+          expect(desktopLink.getBoundingClientRect().height).toBeLessThanOrEqual(28);
+          expect(desktopStrip.scrollWidth).toBeLessThanOrEqual(desktopStrip.clientWidth + 1);
+
+          // Narrow mobile (375px)
+          await act(async () => page.viewport(375, 812));
+          await render();
+          const mobileStrip = container.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-steering-strip"]',
+          )!;
+          const mobileStatus = container.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-steering-status"]',
+          )!;
+          const mobileLink = container.querySelector<HTMLAnchorElement>(
+            '[data-testid="vibe-board-steering-chat-link"]',
+          )!;
+          expect(mobileStatus.textContent).toBe("Steering");
+          expect(mobileStatus.getBoundingClientRect().height).toBeLessThanOrEqual(26);
+          expect(mobileLink.getBoundingClientRect().height).toBeLessThanOrEqual(28);
+          expect(mobileStrip.scrollWidth).toBeLessThanOrEqual(mobileStrip.clientWidth + 1);
+          expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(376);
+
+          // Open consolidated three-dots menu on mobile -> Steer row stays compact (<= 34px tall)
+          const menuBtn = container.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-mobile-menu-toggle"]',
+          )!;
+          if (menuBtn.getAttribute("aria-expanded") !== "true") {
+            await act(async () => menuBtn.click());
+          }
+          const mobileSteerBtn = document.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-mobile-steer-button"]',
+          )!;
+          expect(mobileSteerBtn).not.toBeNull();
+          expect(mobileSteerBtn.getBoundingClientRect().height).toBeLessThanOrEqual(34);
+          await act(async () => menuBtn.click());
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDarkClass);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("renders status light popover across Idle, Running, Pausing, Paused, and Deploying states without duplicating controls across mobile menu, settings drawer, and desktop bars", async () => {
+    const workingItem = makeItem("work-status", "working");
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      const states = [
+        {
+          snapshot: makeSnapshot({ status: "running", items: [] }),
+          kind: "idle",
+          draining: null,
+          label: "Idle",
+          hasDeployAction: false,
+        },
+        {
+          snapshot: makeSnapshot({ status: "running", items: [workingItem] }),
+          kind: "running",
+          draining: null,
+          label: "Running",
+          hasDeployAction: false,
+        },
+        {
+          snapshot: makeSnapshot({ status: "paused", items: [workingItem] }),
+          kind: "paused",
+          draining: "true",
+          label: "Pausing",
+          hasDeployAction: false,
+        },
+        {
+          snapshot: makeSnapshot({ status: "paused", items: [] }),
+          kind: "paused",
+          draining: null,
+          label: "Paused",
+          hasDeployAction: false,
+        },
+        {
+          snapshot: { ...makeSnapshot({ status: "running", items: [] }), activeDeployCount: 1 },
+          kind: "deploying",
+          draining: null,
+          label: "Deploying",
+          hasDeployAction: true,
+        },
+      ] as const;
+
+      for (const entry of states) {
+        fixture.boardResult = AsyncResult.success(entry.snapshot);
+        await render();
+        const light = container.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-status-light"]',
+        )!;
+        expect(light.getAttribute("data-status-kind")).toBe(entry.kind);
+        expect(light.getAttribute("data-draining")).toBe(entry.draining);
+
+        await act(async () => light.click());
+        const popover = document.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-status-popover"]',
+        )!;
+        expect(popover).not.toBeNull();
+        expect(popover.textContent).toContain(entry.label);
+        expect(popover.textContent).toContain("Target A");
+        expect(popover.textContent).toContain("Queue: Auto");
+        // No duplicate Pause/Resume controls inside the status popover.
+        expect(popover.querySelector('button[aria-label="Pause Vibe board"]')).toBeNull();
+        expect(popover.querySelector('button[aria-label="Resume Vibe board"]')).toBeNull();
+        expect(popover.textContent?.includes("Open deployments")).toBe(entry.hasDeployAction);
+        await act(async () => light.click());
+      }
+
+      // Desktop consolidation: Concurrent agents and Target grade live once in summary bar (not duplicated in header or models drawer), retired Auto-tag stays absent, and workspace mode badge lives once in the models drawer.
+      const header = container.querySelector<HTMLElement>("header")!;
+      const summaryBar = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-board-summary-bar"]',
+      )!;
+      expect(header.querySelector('[aria-label="Concurrent agents"]')).toBeNull();
+      expect(header.querySelector('[aria-label="Target grade"]')).toBeNull();
+      expect(header.querySelector('button[aria-label="Auto-tag untagged items"]')).toBeNull();
+      expect(header.querySelector('[data-slot="vibe-workspace-mode-badge"]')).toBeNull();
+      expect(summaryBar.querySelector('[data-slot="vibe-workspace-mode-badge"]')).toBeNull();
+      expect(summaryBar.querySelectorAll('[aria-label="Concurrent agents"]')).toHaveLength(1);
+      expect(summaryBar.querySelectorAll('[aria-label="Target grade"]')).toHaveLength(1);
+      expect(
+        header.querySelectorAll('[data-testid="vibe-board-desktop-release-button"]'),
+      ).toHaveLength(1);
+      expect(
+        header
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-menu-toggle"]')
+          ?.getAttribute("aria-label"),
+      ).toContain("deploying");
+
+      await act(async () =>
+        summaryBar
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')!
+          .click(),
+      );
+      const settingsDrawer = container.querySelector<HTMLElement>("#vibe-board-model-settings")!;
+      expect(settingsDrawer.querySelector('[aria-label="Concurrent agents"]')).toBeNull();
+      expect(settingsDrawer.querySelector('[aria-label="Target grade"]')).toBeNull();
+      expect(
+        settingsDrawer.querySelector('button[aria-label="Auto-tag untagged items"]'),
+      ).toBeNull();
+      expect(settingsDrawer.querySelector('button[role="switch"]')).toBeNull();
+      expect(
+        settingsDrawer.querySelectorAll('[data-slot="vibe-workspace-mode-badge"]'),
+      ).toHaveLength(1);
+      expect(
+        settingsDrawer.querySelector('[data-slot="vibe-workspace-mode-badge"]')?.textContent,
+      ).toContain("Shared folder");
+
+      // Switching to a Worktrees board renders Worktrees once in the models drawer and never in header/summary bar.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ status: "running", usesWorktrees: true, items: [] }),
+      );
+      await render();
+      expect(header.querySelector('[data-slot="vibe-workspace-mode-badge"]')).toBeNull();
+      expect(summaryBar.querySelector('[data-slot="vibe-workspace-mode-badge"]')).toBeNull();
+      expect(
+        settingsDrawer.querySelectorAll('[data-slot="vibe-workspace-mode-badge"]'),
+      ).toHaveLength(1);
+      expect(
+        settingsDrawer.querySelector('[data-slot="vibe-workspace-mode-badge"]')?.textContent,
+      ).toContain("Worktrees");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "keeps mobile status popover and nested three-dots menu host vitals interactive within viewport bounds and closes mobile popovers cleanly on resize to desktop",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({ status: "running", usesWorktrees: true, items: [] }),
+        activeDeployCount: 1,
+      });
+      fixture.boardTerminals = [
+        {
+          target: {
+            environmentId: ENV_ID,
+            threadId: `vibe-board-${PROJECT_ID}` as ThreadId,
+            terminalId: "term-1",
+          },
+          state: { hasRunningSubprocess: true },
+        },
+      ];
+      fixture.primaryEnvironmentId = ENV_ID;
+      fixture.hostVitalsByEnv.set(ENV_ID, {
+        readAt: DateTime.makeUnsafe(0),
+        battery: null,
+        storage: { freeBytes: 24_000_000_000, totalBytes: 500_000_000_000 },
+      });
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const hadDark = document.documentElement.classList.contains("dark");
+      try {
+        for (const isDark of [false, true]) {
+          await page.viewport(375, 812);
+          document.documentElement.classList.toggle("dark", isDark);
+          await render();
+
+          // Status light popover stays strictly inside the 375px viewport and returns focus to status light after closing Release dialog.
+          const light = container.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-status-light"]',
+          )!;
+          await act(async () => light.click());
+          const statusPopover = document.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-status-popover"]',
+          )!;
+          const statusRect = statusPopover.getBoundingClientRect();
+          expect(statusRect.left).toBeGreaterThanOrEqual(0);
+          expect(statusRect.right).toBeLessThanOrEqual(375.5);
+          const openDeploymentsBtn = Array.from(
+            statusPopover.querySelectorAll<HTMLButtonElement>("button"),
+          ).find((button) => button.textContent?.includes("Open deployments"))!;
+          await act(async () => openDeploymentsBtn.click());
+          const releaseCloseBtn = container.querySelector<HTMLButtonElement>(
+            '[role="dialog"][aria-label="Release & Deploy"] button',
+          )!;
+          await act(async () => releaseCloseBtn.click());
+          expect(document.activeElement).toBe(light);
+
+          // Resizing from mobile to desktop while the status popover is open closes it so it is never orphaned over the desktop header.
+          await act(async () => light.click());
+          expect(
+            document.querySelector('[data-testid="vibe-board-status-popover"]'),
+          ).not.toBeNull();
+          await page.viewport(1280, 800);
+          await render();
+          expect(document.querySelector('[data-testid="vibe-board-status-popover"]')).toBeNull();
+
+          // Back to 375px: nested StorageCleanupPopover inside three-dots menu opens cleanly and remains mounted.
+          await page.viewport(375, 812);
+          await render();
+          const menuToggle = container.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-mobile-menu-toggle"]',
+          )!;
+          expect(menuToggle.getAttribute("aria-label")).toContain("deploying");
+          await act(async () => menuToggle.click());
+          const menu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+          const menuRect = menu.getBoundingClientRect();
+          expect(menuRect.left).toBeGreaterThanOrEqual(0);
+          expect(menuRect.right).toBeLessThanOrEqual(375.5);
+
+          const storageTrigger = menu.querySelector<HTMLButtonElement>(
+            '[data-slot="host-vitals-chip"] button',
+          )!;
+          await act(async () => storageTrigger.click());
+          expect(document.body.textContent).toContain("Free up storage space");
+          await act(async () => storageTrigger.click());
+
+          // Toggling the project terminal from inside the mobile menu closes the menu cleanly.
+          const terminalToggle = menu.querySelector<HTMLButtonElement>(
+            'button[aria-label="Show project terminal"]',
+          )!;
+          await act(async () => terminalToggle.click());
+          expect(menuToggle.getAttribute("aria-expanded")).toBe("false");
+          const drawerHideBtn = container.querySelector<HTMLButtonElement>(
+            '[data-slot="vibe-board-terminal-drawer"] button[aria-label="Hide project terminal"]',
+          )!;
+          await act(async () => drawerHideBtn.click());
+
+          // Opening Models & settings from the three-dots menu and clicking Hide restores focus to the menu button.
+          await act(async () => menuToggle.click());
+          const modelsBtn = menu.querySelector<HTMLButtonElement>(
+            'button[aria-label="Models and board settings"]',
+          )!;
+          await act(async () => modelsBtn.click());
+          expect(container.querySelector("#vibe-board-model-settings")).not.toBeNull();
+          const hideBtn = container.querySelector<HTMLButtonElement>(
+            'button[aria-label="Collapse models and board settings"]',
+          )!;
+          await act(async () => hideBtn.click());
+          expect(container.querySelector("#vibe-board-model-settings")).toBeNull();
+          expect(document.activeElement).toBe(menuToggle);
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDark);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("clears the Needs you column and stale Builder question banner once answered via Steer", async () => {
+    const pausedItem: VibeItem = {
+      ...makeItem("builder-q-item", "needs-you"),
+      title: "Fix build-and-launch timing",
+      workerThreadId: "vibe-item:builder-q-item" as ThreadId,
+      attention: {
+        kind: "owner-question",
+        message: 'The Builder asked: "Keep the existing timeout?" Answer it in the Builder chat.',
+        at: "2026-12-10T10:05:00.000Z",
+      },
+    };
+    const resumedItem: VibeItem = {
+      ...pausedItem,
+      status: "working",
+      attention: null,
+      updatedAt: "2026-12-10T10:06:00.000Z",
+    };
+
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [pausedItem] }));
+    fixture.steerItem.mockImplementationOnce(async () => {
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [resumedItem] }));
+      return {
+        _tag: "Success" as const,
+        value: {
+          delivery: "thread" as const,
+          threadId: pausedItem.workerThreadId,
+          item: resumedItem,
+        },
+      };
+    });
+
+    const container = document.createElement("div");
+    container.style.height = "100dvh";
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      expect(container.textContent).toContain("Needs you");
+      expect(container.textContent).toContain('The Builder asked: "Keep the existing timeout?"');
+
+      const steerBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Steer Fix build-and-launch timing"]',
+      )!;
+      await act(async () => steerBtn.click());
+      const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+        setter?.call(textarea, "Yes, keep the existing timeout.");
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const form = textarea.closest("form")!;
+      await act(async () => {
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+      await render();
+
+      expect(fixture.steerItem).toHaveBeenCalledTimes(1);
+      expect(container.textContent).not.toContain(
+        'The Builder asked: "Keep the existing timeout?"',
+      );
+      expect(container.textContent).toContain("Fix build-and-launch timing");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+});

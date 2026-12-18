@@ -58,6 +58,7 @@ describe("ssh config", () => {
         [
           "Host devbox",
           "  HostName devbox.example.com",
+          "Host -oProxyCommand=id",
           "Host=equalsbox",
           "Include=config.d/*.conf",
           "",

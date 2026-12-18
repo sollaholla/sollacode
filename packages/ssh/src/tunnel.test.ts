@@ -1,3 +1,9 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@t3tools/shared/Net";
@@ -14,6 +20,7 @@ import { HttpClient, HttpClientResponse } from "effect/unstable/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import { SshPasswordPrompt } from "./auth.ts";
+import { remoteStateKey } from "./command.ts";
 import { SshCommandError } from "./errors.ts";
 import {
   buildRemoteLaunchScript,
@@ -107,7 +114,10 @@ describe("ssh tunnel scripts", () => {
     assert.include(script, "T3_NODE_SCRIPT_PATH=''");
     assert.include(script, 'exec t3 "$@"');
     assert.include(script, 'exec "$T3_CLI_PATH" "$@"');
-    assert.include(script, "could not install 't3@latest'");
+    assert.include(
+      script,
+      "could not install %s because node/npm/npx are unavailable on PATH. Install Node or configure a supported version manager for non-interactive shells.\\n' 't3@latest' >&2",
+    );
     assert.include(script, "require_installed_t3_cli npx --yes --package 't3@latest'");
     assert.include(script, "require_installed_t3_cli npm exec --yes --package 't3@latest'");
     assert.include(script, "npm produced no t3 executable");
@@ -137,16 +147,45 @@ describe("ssh tunnel scripts", () => {
     assert.notInclude(script, TEST_NODE_ENGINE_RANGE);
   });
 
-  it("shell-quotes package specs in the remote t3 runner", () => {
-    const script = buildRemoteT3RunnerScript({
-      packageSpec: "t3@nightly; touch /tmp/t3-owned",
-    });
+  it("shell-quotes package specs safely across all runner lines without command injection", () => {
+    const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-ssh-quote-"));
+    const canaryPath = NodePath.join(tempDir, "t3-owned");
+    const adversarialSpec = `t3@nightly; touch ${canaryPath}; $(touch ${canaryPath}); \`touch ${canaryPath}\`; 'quoted'`;
+    try {
+      const script = buildRemoteT3RunnerScript({
+        packageSpec: adversarialSpec,
+      });
 
-    assert.include(
-      script,
-      "require_installed_t3_cli npx --yes --package 't3@nightly; touch /tmp/t3-owned'",
-    );
-    assert.notInclude(script, "exec npx --yes t3@nightly; touch /tmp/t3-owned");
+      const syntaxCheck = NodeChildProcess.spawnSync("/bin/sh", ["-n"], {
+        input: script,
+        encoding: "utf8",
+      });
+      assert.equal(
+        syntaxCheck.status,
+        0,
+        `generated runner has syntax error: ${syntaxCheck.stderr}`,
+      );
+
+      // Execute the generated runner with an empty PATH and empty HOME so it
+      // traverses the final "missing t3 CLI and could not install %s" printf
+      // fallback — verifying zero command execution and literal stderr output.
+      const runResult = NodeChildProcess.spawnSync("/bin/sh", ["-s"], {
+        input: script,
+        encoding: "utf8",
+        env: {
+          HOME: tempDir,
+          PATH: "",
+        },
+      });
+      assert.equal(runResult.status, 1);
+      assert.isFalse(
+        NodeFS.existsSync(canaryPath),
+        "adversarial packageSpec must never execute shell commands",
+      );
+      assert.include(runResult.stderr, adversarialSpec);
+    } finally {
+      NodeFS.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   it("builds the remote t3 runner with a node script override", () => {
@@ -220,7 +259,10 @@ describe("ssh tunnel scripts", () => {
       buildRemoteLaunchScript(),
       "if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(port))",
     );
-    assert.include(buildRemoteLaunchScript(), 'PID_TO_STOP="${REMOTE_PID:-$DEFAULT_RUNTIME_PID}"');
+    assert.notInclude(
+      buildRemoteLaunchScript(),
+      'PID_TO_STOP="${REMOTE_PID:-$DEFAULT_RUNTIME_PID}"',
+    );
     assert.include(buildRemoteLaunchScript(), 'REMOTE_PORT="$DEFAULT_REMOTE_PORT"');
     assert.include(buildRemoteLaunchScript(), 'rm -f "$PID_FILE"');
     assert.include(buildRemoteLaunchScript(), "printf 'external\\n' >\"$MANAGED_FILE\"");
@@ -386,6 +428,75 @@ describe("ssh tunnel scripts", () => {
     }).pipe(Effect.provide(processLayer));
   });
 
+  it.effect("rejects out-of-range remote ports returned by SSH launch", () => {
+    const target = {
+      alias: "devbox",
+      hostname: "devbox.example.com",
+      username: "acme",
+      port: 2222,
+    } as const;
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.succeed(makeSuccessfulProcess('{"remotePort":70000}\n')),
+    );
+    const processLayer = Layer.merge(
+      NodeServices.layer,
+      Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+    return Effect.gen(function* () {
+      const outcome = yield* Effect.result(launchOrReuseRemoteServer(target));
+      assert.isTrue(Result.isFailure(outcome));
+      if (Result.isFailure(outcome)) {
+        assert.include(outcome.failure.message, "invalid remote port");
+      }
+    }).pipe(Effect.provide(processLayer));
+  });
+
+  it.effect("redacts raw stdout in SshPairingError when pairing output is malformed", () => {
+    const target = {
+      alias: "devbox",
+      hostname: "devbox.example.com",
+      username: "acme",
+      port: 2222,
+    } as const;
+    const leakedToken = "SECRET_PAIR_TOKEN_999";
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.succeed(makeSuccessfulProcess(`not valid json {"credential":"${leakedToken}"`)),
+    );
+    const processLayer = Layer.merge(
+      NodeServices.layer,
+      Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+    return Effect.gen(function* () {
+      const outcome = yield* Effect.result(issueRemotePairingToken(target));
+      assert.isTrue(Result.isFailure(outcome));
+      if (Result.isFailure(outcome)) {
+        assert.equal(outcome.failure._tag, "SshPairingError");
+        if (outcome.failure._tag === "SshPairingError") {
+          assert.equal(outcome.failure.stdout, "");
+          assert.notInclude(outcome.failure.stdout, leakedToken);
+        }
+      }
+    }).pipe(Effect.provide(processLayer));
+  });
+
+  it("hardens remote launch and pairing scripts with umask 077, mode 700, and atomic runner writes", () => {
+    const target = {
+      alias: "devbox",
+      hostname: "devbox.example.com",
+      username: "acme",
+      port: 2222,
+    } as const;
+    const launchScript = buildRemoteLaunchScript();
+    const pairingScript = buildRemotePairingScript(target);
+
+    assert.include(launchScript, "umask 077");
+    assert.include(launchScript, 'chmod 700 "$STATE_DIR"');
+    assert.include(pairingScript, "umask 077");
+    assert.include(pairingScript, 'chmod 700 "$STATE_DIR"');
+    assert.include(pairingScript, 'RUNNER_NEXT="$STATE_DIR/run-t3.next.$$"');
+    assert.include(pairingScript, 'mv "$RUNNER_NEXT" "$RUNNER_FILE"');
+  });
+
   it.effect.each(["successful stop", "failed stop"] as const)(
     "closes the tunnel scope and starts fresh after a %s",
     (mode) => {
@@ -401,7 +512,8 @@ describe("ssh tunnel scripts", () => {
               tunnelKillCount += 1;
             });
           }
-          if (args.includes("sh") && args.includes("--")) {
+          const shIndex = args.indexOf("sh");
+          if (shIndex !== -1 && args.slice(shIndex + 1).includes("--")) {
             return makeSuccessfulProcess('{"remotePort":3773}\n');
           }
           if (args.includes("sh")) {
@@ -445,6 +557,9 @@ describe("ssh tunnel scripts", () => {
         assert.include(firstTunnelArgs, "ControlMaster=no");
         assert.include(firstTunnelArgs, "ControlPath=none");
         assert.include(firstTunnelArgs, "ControlPersist=no");
+        const tunnelHostIdx = firstTunnelArgs.indexOf("julius@devbox");
+        assert.isAbove(tunnelHostIdx, 0);
+        assert.equal(firstTunnelArgs[tunnelHostIdx - 1], "--");
 
         const disconnected = yield* Effect.result(manager.disconnectEnvironment(target));
         if (mode === "failed stop") {
@@ -522,7 +637,8 @@ describe("ssh tunnel scripts", () => {
               }
               return tunnel;
             }
-            if (args.includes("--")) {
+            const shIndex = args.indexOf("sh");
+            if (shIndex !== -1 && args.slice(shIndex + 1).includes("--")) {
               if (isTarget) {
                 launches += 1;
                 remoteRunning = true;
@@ -587,4 +703,249 @@ describe("ssh tunnel scripts", () => {
         );
       }),
   );
+
+  describe("remote launch script reconnect behavior", () => {
+    const startReadyHttpChild = (): Promise<{
+      readonly child: NodeChildProcess.ChildProcess;
+      readonly pid: number;
+      readonly port: number;
+    }> =>
+      new Promise((resolve, reject) => {
+        const script = [
+          'const http = require("node:http");',
+          'const srv = http.createServer((_req, res) => { res.statusCode = 200; res.end("ok"); });',
+          'srv.listen(0, "127.0.0.1", () => {',
+          '  process.stdout.write(String(srv.address().port) + "\\n");',
+          "});",
+        ].join("\n");
+        const child = NodeChildProcess.spawn(process.execPath, ["-e", script], {
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let output = "";
+        child.once("error", reject);
+        child.stdout.setEncoding("utf8");
+        child.stdout.on("data", (chunk: string) => {
+          output += chunk;
+          const newline = output.indexOf("\n");
+          if (newline >= 0) {
+            const port = Number.parseInt(output.slice(0, newline).trim(), 10);
+            if (!child.pid || !Number.isInteger(port)) {
+              reject(new Error(`Unexpected child port output: ${output}`));
+              return;
+            }
+            resolve({ child, pid: child.pid, port });
+          }
+        });
+      });
+
+    const isProcessAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const runLaunchScriptInTempHome = async (input: {
+      readonly homeDir: string;
+      readonly target: {
+        readonly alias: string;
+        readonly hostname: string;
+        readonly username: string | null;
+        readonly port: number | null;
+      };
+      readonly runnerScript: string;
+      readonly statePid?: number;
+      readonly statePort?: number;
+      readonly stateManaged?: string;
+      readonly runtimeJson?: {
+        readonly pid: number;
+        readonly port: number;
+        readonly origin: string;
+      };
+    }) => {
+      const stateDir = NodePath.join(
+        input.homeDir,
+        ".t3",
+        "ssh-launch",
+        remoteStateKey(input.target),
+      );
+      NodeFS.mkdirSync(stateDir, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(stateDir, "run-t3.sh"), `${input.runnerScript}\n`, {
+        mode: 0o700,
+      });
+      if (input.statePid !== undefined) {
+        NodeFS.writeFileSync(NodePath.join(stateDir, "pid"), `${input.statePid}\n`);
+      }
+      if (input.statePort !== undefined) {
+        NodeFS.writeFileSync(NodePath.join(stateDir, "port"), `${input.statePort}\n`);
+      }
+      if (input.stateManaged !== undefined) {
+        NodeFS.writeFileSync(NodePath.join(stateDir, "managed"), `${input.stateManaged}\n`);
+      }
+      if (input.runtimeJson !== undefined) {
+        const userdataDir = NodePath.join(input.homeDir, ".t3", "userdata");
+        NodeFS.mkdirSync(userdataDir, { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(userdataDir, "server-runtime.json"),
+          JSON.stringify(input.runtimeJson),
+        );
+      }
+
+      const stateKey = remoteStateKey(input.target);
+      const launchScript = buildRemoteLaunchScript({
+        nodeEngineRange: "",
+      });
+      const result = await new Promise<{
+        readonly status: number | null;
+        readonly stdout: string;
+        readonly stderr: string;
+      }>((resolve, reject) => {
+        const shell = NodeChildProcess.spawn("/bin/sh", ["-s", "--", stateKey], {
+          stdio: ["pipe", "pipe", "pipe"],
+          env: {
+            ...process.env,
+            HOME: input.homeDir,
+            PATH: `${NodePath.dirname(process.execPath)}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+          },
+        });
+        let stdout = "";
+        let stderr = "";
+        shell.stdout.setEncoding("utf8");
+        shell.stderr.setEncoding("utf8");
+        shell.stdout.on("data", (chunk: string) => {
+          stdout += chunk;
+        });
+        shell.stderr.on("data", (chunk: string) => {
+          stderr += chunk;
+        });
+        shell.once("error", reject);
+        shell.once("close", (status) => resolve({ status, stdout, stderr }));
+        shell.stdin.end(launchScript);
+      });
+      assert.equal(result.status, 0, `launch script failed: ${result.stderr}`);
+      const jsonLine = result.stdout
+        .trim()
+        .split("\n")
+        .findLast((line) => line.startsWith("{"));
+      assert.isDefined(jsonLine, `expected JSON output, got: ${result.stdout}`);
+      return {
+        parsed: JSON.parse(jsonLine) as { remotePort: number; serverKind: string },
+        stateDir,
+      };
+    };
+
+    it("reuses its own live managed server without killing it when server-runtime.json matches", async () => {
+      const homeDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-ssh-reconnect-"));
+      const managed = await startReadyHttpChild();
+      try {
+        const target = {
+          alias: "studio-a",
+          hostname: "studio-a.example",
+          username: "dev",
+          port: 22,
+        };
+        const runnerScript = buildRemoteT3RunnerScript({ nodeEngineRange: "" });
+        const { parsed, stateDir } = await runLaunchScriptInTempHome({
+          homeDir,
+          target,
+          runnerScript,
+          statePid: managed.pid,
+          statePort: managed.port,
+          stateManaged: "managed",
+          runtimeJson: {
+            pid: managed.pid,
+            port: managed.port,
+            origin: `http://127.0.0.1:${managed.port}`,
+          },
+        });
+        assert.deepEqual(parsed, { remotePort: managed.port, serverKind: "managed" });
+        assert.isTrue(isProcessAlive(managed.pid), "managed server should stay alive on reconnect");
+        assert.equal(
+          NodeFS.readFileSync(NodePath.join(stateDir, "managed"), "utf8").trim(),
+          "managed",
+        );
+      } finally {
+        managed.child.kill("SIGKILL");
+        NodeFS.rmSync(homeDir, { recursive: true, force: true });
+      }
+    });
+
+    it("stops only a distinct stale managed process when an external server owns server-runtime.json", async () => {
+      const homeDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-ssh-external-"));
+      const oldManaged = await startReadyHttpChild();
+      const external = await startReadyHttpChild();
+      try {
+        const target = {
+          alias: "studio-b",
+          hostname: "studio-b.example",
+          username: "dev",
+          port: 22,
+        };
+        const runnerScript = buildRemoteT3RunnerScript({ nodeEngineRange: "" });
+        const { parsed, stateDir } = await runLaunchScriptInTempHome({
+          homeDir,
+          target,
+          runnerScript,
+          statePid: oldManaged.pid,
+          statePort: oldManaged.port,
+          stateManaged: "managed",
+          runtimeJson: {
+            pid: external.pid,
+            port: external.port,
+            origin: `http://127.0.0.1:${external.port}`,
+          },
+        });
+        assert.deepEqual(parsed, { remotePort: external.port, serverKind: "external" });
+        assert.isTrue(isProcessAlive(external.pid), "external server must not be killed");
+        assert.isFalse(isProcessAlive(oldManaged.pid), "stale managed server should be stopped");
+        assert.equal(
+          NodeFS.readFileSync(NodePath.join(stateDir, "managed"), "utf8").trim(),
+          "external",
+        );
+      } finally {
+        oldManaged.child.kill("SIGKILL");
+        external.child.kill("SIGKILL");
+        NodeFS.rmSync(homeDir, { recursive: true, force: true });
+      }
+    });
+
+    it("never kills an external server when PID_FILE is empty while MANAGED_FILE still says managed", async () => {
+      const homeDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-ssh-empty-pid-"));
+      const external = await startReadyHttpChild();
+      try {
+        const target = {
+          alias: "studio-c",
+          hostname: "studio-c.example",
+          username: "dev",
+          port: 22,
+        };
+        const runnerScript = buildRemoteT3RunnerScript({ nodeEngineRange: "" });
+        const { parsed, stateDir } = await runLaunchScriptInTempHome({
+          homeDir,
+          target,
+          runnerScript,
+          stateManaged: "managed",
+          runtimeJson: {
+            pid: external.pid,
+            port: external.port,
+            origin: `http://127.0.0.1:${external.port}`,
+          },
+        });
+        assert.deepEqual(parsed, { remotePort: external.port, serverKind: "external" });
+        assert.isTrue(
+          isProcessAlive(external.pid),
+          "independent external server must remain alive when PID_FILE is missing",
+        );
+        assert.equal(
+          NodeFS.readFileSync(NodePath.join(stateDir, "managed"), "utf8").trim(),
+          "external",
+        );
+      } finally {
+        external.child.kill("SIGKILL");
+        NodeFS.rmSync(homeDir, { recursive: true, force: true });
+      }
+    });
+  });
 });

@@ -1,0 +1,2473 @@
+import {
+  NonNegativeInt,
+  VIBE_DEFAULT_TAGS,
+  VIBE_DEPLOY_WORKFLOW_FILE_MAX_LENGTH,
+  VIBE_GRADES,
+  VIBE_HOST_RESOURCE_NAME_MAX_LENGTH,
+  VIBE_ITEM_PRIORITIES,
+  VIBE_ITEM_TYPES,
+  VIBE_KNOWN_ITEM_STATUSES,
+  VIBE_MAX_ALLOWED_TAGS,
+  VIBE_MAX_DEPLOY_WORKFLOW_FILES,
+  VIBE_MAX_HOST_RESOURCES,
+  VIBE_MAX_HOST_RESOURCE_CAPACITY,
+  VIBE_MAX_TAGS_PER_ITEM,
+  VIBE_PROMPT_MESSAGE_ID_PREFIX,
+  VIBE_TAG_MAX_LENGTH,
+  VibeItemId,
+  isVibeAdvisorThreadId,
+  isVibeDeployThreadId,
+  isVibeIntakeThreadId,
+  isVibeReleaseThreadId,
+  isVibeReviewThreadId,
+  isVibeSteerThreadId,
+  isVibeTagThreadId,
+  isVibeWorkerThreadId,
+  type ThreadId,
+  type VibeBoard,
+  type VibeDefaultTag,
+  type VibeDeployWorkflowFile,
+  type VibeDisciplineGrade,
+  type VibeGrade,
+  type VibeHostResourceConfig,
+  type VibeHoldDecision,
+  type VibeHostResourceName,
+  type VibeItem,
+  type VibeItemMergeWait,
+  type VibeItemPriority,
+  type VibeItemResourceWait,
+  type VibeItemStatus,
+  type VibeItemType,
+  type VibeKnownItemStatus,
+  type VibeReleaseApprovalMode,
+  type VibeReleaseHistoryEntry,
+  type VibeReview,
+  type VibeTag,
+  type VibeWorkspaceKind,
+} from "@t3tools/contracts";
+import { Option, Schema } from "effect";
+
+/**
+ * Use only canonical IDs and schema labels in public review notes. Clients cannot
+ * verify runner receipts, so a runner check only says that it cites one; the
+ * server gate decides whether that receipt passed at the reviewed commit.
+ */
+export function vibeCheckLabel(
+  check: NonNullable<VibeReview["reportedChecks"]>[number],
+  receipts?: VibeReview["ciReceipts"],
+) {
+  const id = /^C[1-9]\d{0,2}$/u.test(check.criterion) ? check.criterion : "Unknown check";
+  if (check.status === "waived") {
+    return `${id} · Waived · ${check.source} · waived`;
+  }
+  const kind =
+    check.kind === "execution"
+      ? check.source === "attested-ci" &&
+        receipts?.some((receipt) => receipt.criterion === check.criterion)
+        ? "Execution (attested)"
+        : check.source === "runner"
+          ? "Execution (runner receipt cited)"
+          : check.source === "reviewer"
+            ? "Execution (reviewer)"
+            : "Execution (unverified)"
+      : check.kind === "inspection"
+        ? "Inspection"
+        : "Unspecified (legacy)";
+  return `${id} · ${kind} · ${check.source} · ${check.status}`;
+}
+
+/**
+ * What a person can do after a Vibe workflow chat refuses a turn because the
+ * board has no work for it: `retry` the item, `wait` for the board's next
+ * prompt, or nothing because the chat's work has `ended`.
+ */
+export type VibeChatInactiveRemedy = "retry" | "wait" | "ended";
+
+// The leading sentence is the stable marker. Server retry supervision and the
+// chat's Not sent row both read the remedy from it, so never reword one
+// without updating both readers' tests.
+const VIBE_CHAT_INACTIVE_LEADS = {
+  retry: "This Vibe item needs you before this chat can continue.",
+  wait: "This Vibe chat has nothing to do right now.",
+  ended: "This Vibe chat's work has ended.",
+} as const satisfies Record<VibeChatInactiveRemedy, string>;
+
+const VIBE_CHAT_INACTIVE_MAX_CHARS = 2000;
+
+/** Builds the refusal for a turn a Vibe workflow chat cannot start. */
+export function formatVibeChatInactiveDetail(
+  remedy: VibeChatInactiveRemedy,
+  explanation: string,
+): string {
+  return `${VIBE_CHAT_INACTIVE_LEADS[remedy]} ${explanation}`;
+}
+
+/**
+ * Reads a refusal built by `formatVibeChatInactiveDetail`, even when a
+ * provider wrapper prefixed it. `message` starts at the marker so the chat can
+ * drop the wrapper's internal operation name.
+ */
+export function parseVibeChatInactiveDetail(
+  text: string,
+): { readonly remedy: VibeChatInactiveRemedy; readonly message: string } | null {
+  if (text.length > VIBE_CHAT_INACTIVE_MAX_CHARS) return null;
+  for (const remedy of ["retry", "wait", "ended"] as const) {
+    const index = text.indexOf(VIBE_CHAT_INACTIVE_LEADS[remedy]);
+    if (index >= 0) return { remedy, message: text.slice(index).trim() };
+  }
+  return null;
+}
+
+const decodeVibeItemId = Schema.decodeUnknownOption(VibeItemId);
+
+/** The board item a Builder, Reviewer or Advisor chat works on. */
+export function vibeItemIdForThread(threadId: string): VibeItemId | null {
+  if (
+    !isVibeWorkerThreadId(threadId) &&
+    !isVibeReviewThreadId(threadId) &&
+    !isVibeAdvisorThreadId(threadId)
+  ) {
+    return null;
+  }
+  return Option.getOrNull(decodeVibeItemId(threadId.split(":")[1]));
+}
+
+/** Only the board can retry numbered builder prompts and restart pickups. */
+export function isVibeBuilderPickup(messageId: string): boolean {
+  return (
+    messageId.startsWith(VIBE_PROMPT_MESSAGE_ID_PREFIX) &&
+    /^(?:[^:]+:\d+|resume:[^:]+:[^:]+)$/u.test(
+      messageId.slice(VIBE_PROMPT_MESSAGE_ID_PREFIX.length),
+    )
+  );
+}
+
+export function isActiveDeploy(entry: {
+  readonly deployStatus: string | null;
+}): entry is { deployStatus: "queued" | "running" } {
+  return entry.deployStatus === "queued" || entry.deployStatus === "running";
+}
+
+/**
+ * Whether Vibe deploys a release on its own or offers it for deploy. Vibe versions every
+ * landing that changes the build, so a release of landed items without a version has
+ * nothing to deploy (or predates versioning, and the next versioned deploy carries it).
+ * A workspace deploy has no items and no version and is always the owner's own request.
+ */
+export function isVibeReleaseDeployable(entry: {
+  readonly releaseVersion: string | null;
+  readonly itemIds: { readonly length: number };
+}): boolean {
+  return (entry.releaseVersion?.trim() ?? "").length > 0 || entry.itemIds.length === 0;
+}
+
+/**
+ * Whether a release snapshot entry omits item titles and landed commits (as overflow
+ * entries past the recent-release detail window do). Compacted releases of items keep
+ * one `itemIds` entry so clients can distinguish them from workspace deploys, so callers
+ * must not treat `itemIds.length === 0` as the compacted-overflow sentinel.
+ */
+export function isVibeReleaseContentCompacted(entry: {
+  readonly itemTitles: { readonly length: number };
+  readonly landedCommits: { readonly length: number };
+}): boolean {
+  return entry.itemTitles.length === 0 && entry.landedCommits.length === 0;
+}
+
+export function hasUnacknowledgedDeployFailure(
+  entry: Pick<
+    VibeReleaseHistoryEntry,
+    | "deployStatus"
+    | "deployFailureAcknowledgedAt"
+    | "deployFailureSuperseded"
+    | "blockedByNewerDeploy"
+    | "supersededByDeploy"
+  >,
+): boolean {
+  return (
+    entry.deployStatus === "failed" &&
+    entry.deployFailureAcknowledgedAt == null &&
+    !entry.deployFailureSuperseded &&
+    !entry.blockedByNewerDeploy &&
+    !entry.supersededByDeploy
+  );
+}
+
+export type VibeReleaseDeployOrderEntry = Pick<
+  VibeReleaseHistoryEntry,
+  "releaseId" | "baseBranch" | "status" | "createdAt" | "shippedAt" | "deployStatus"
+> & {
+  readonly workspaceRoot?: string | null | undefined;
+  readonly hasSucceededDeploy?: boolean | undefined;
+};
+
+export interface VibeReleaseDeployScopeOptions {
+  readonly fallbackBranch?: string | null | undefined;
+  readonly fallbackWorkspaceRoot?: string | null | undefined;
+}
+
+export interface VibeReleaseLegacyFallbackScopeInput {
+  readonly usesWorktrees: boolean;
+  readonly deployWorkspaceRoot: string | null | undefined;
+  readonly repositoryRoot?: string | null | undefined;
+  readonly targetBranch?: string | null | undefined;
+}
+
+function normalizeOptionalTrimmed(
+  value: string | null | undefined,
+  fallback?: string | null,
+): string | null {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  if (trimmed.length > 0) return trimmed;
+  const fallbackTrimmed = typeof fallback === "string" ? fallback.trim() : "";
+  return fallbackTrimmed.length > 0 ? fallbackTrimmed : null;
+}
+
+/** Normalizes a release's target branch, falling back to the board/repo branch when unset. */
+export function normalizeVibeReleaseBranch(
+  baseBranch: string | null | undefined,
+  fallbackBranch?: string | null,
+): string | null {
+  return normalizeOptionalTrimmed(baseBranch, fallbackBranch);
+}
+
+/**
+ * Canonicalizes Windows drive/UNC path separator and drive-letter casing differences
+ * (such as `D:/Repo` from Git vs `D:\Repo` from Node `realpath`) for equality and
+ * scope keys without altering POSIX paths.
+ */
+export function normalizeVibePathForCompare(value: string | null | undefined): string | null {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  if (trimmed.length === 0) return null;
+  if (/^[a-zA-Z]:[\\/]/u.test(trimmed)) {
+    const drive = trimmed.charAt(0).toLowerCase();
+    const rest = trimmed.slice(2).replace(/\\+/gu, "/").replace(/\/+/gu, "/");
+    const cleaned = rest.length > 1 ? rest.replace(/\/+$/u, "") : rest;
+    return `${drive}:${cleaned}`;
+  }
+  if (/^\\\\[^\\]/u.test(trimmed)) {
+    return `//${trimmed.slice(2).replace(/\\+/gu, "/").replace(/\/+/gu, "/").replace(/\/+$/u, "")}`.toLowerCase();
+  }
+  return trimmed.length > 1 ? trimmed.replace(/\/+$/u, "") : trimmed;
+}
+
+/** True when two Vibe workspace/repository paths refer to the same directory across Windows/POSIX forms. */
+export function sameVibeWorkspacePath(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  const normalizedLeft = normalizeVibePathForCompare(left);
+  const normalizedRight = normalizeVibePathForCompare(right);
+  return normalizedLeft !== null && normalizedRight !== null && normalizedLeft === normalizedRight;
+}
+
+/**
+ * Opens a release-gate pause: the release lacks review evidence for what would
+ * ship. Fresh review evidence clears it, and so does the owner's Accept as-is.
+ */
+export const VIBE_RELEASE_RETEST_PREFIX = "Retest before release.";
+
+/** True for a release-gate pause the owner may override with Accept as-is. */
+export function isVibeReleaseRetestPause(
+  attention: Pick<NonNullable<VibeItem["attention"]>, "kind" | "message"> | null | undefined,
+): boolean {
+  return (
+    attention?.kind === "merge-blocked" && attention.message.startsWith(VIBE_RELEASE_RETEST_PREFIX)
+  );
+}
+
+/** Opens the `merge-blocked` pause the owner gets by cancelling a merge. */
+export const VIBE_MERGE_CANCELLED_PREFIX = "You cancelled the merge";
+
+/** True for an item whose merge the owner cancelled; Retry merge resumes the same merge. */
+export function isVibeMergeCancelled(
+  item: Pick<VibeItem, "status" | "attention"> | null | undefined,
+): boolean {
+  return (
+    item?.status === "needs-you" &&
+    item.attention?.kind === "merge-blocked" &&
+    item.attention.message.startsWith(VIBE_MERGE_CANCELLED_PREFIX)
+  );
+}
+
+/**
+ * True when a `merge-blocked` attention message indicates the checked-out target
+ * workspace has overlapping uncommitted local changes or untracked files that
+ * can be safely stashed via `git stash push --include-untracked`.
+ */
+export function isVibeMergeBlockedByLocalChanges(message: string | null | undefined): boolean {
+  const text = typeof message === "string" ? message : "";
+  if (text.length === 0) return false;
+  return (
+    /checked-out workspace has (?:uncommitted )?local changes/iu.test(text) ||
+    /untracked files in the checked-out workspace would be overwritten/iu.test(text) ||
+    /Entry '[^']+' not uptodate\.\s+Cannot merge\./iu.test(text) ||
+    /(?:Entry|Untracked working tree file) '[^']+' would be overwritten by merge\./iu.test(text) ||
+    /Updating '[^']+' would lose untracked files in it/iu.test(text)
+  );
+}
+
+/** Normalizes a release's workspace root, falling back to the board's deploy workspace when unset. */
+export function normalizeVibeReleaseWorkspaceRoot(
+  workspaceRoot: string | null | undefined,
+  fallbackWorkspaceRoot?: string | null,
+): string | null {
+  return normalizeVibePathForCompare(
+    normalizeOptionalTrimmed(workspaceRoot, fallbackWorkspaceRoot),
+  );
+}
+
+/**
+ * Resolves the fallback `(workspaceRoot, baseBranch)` scope for legacy releases whose
+ * `workspaceRoot` was not persisted. When `repositoryRoot` is omitted (pre-multi-repo servers),
+ * worktree boards are assumed to deploy from their repository root.
+ */
+export function resolveVibeReleaseLegacyFallbackScope(
+  input: VibeReleaseLegacyFallbackScopeInput,
+): VibeReleaseDeployScopeOptions {
+  const fallbackWorkspaceRoot = normalizeVibeReleaseWorkspaceRoot(input.deployWorkspaceRoot);
+  const normalizedRepositoryRoot = normalizeVibeReleaseWorkspaceRoot(input.repositoryRoot);
+  const deployMatchesRepository =
+    input.repositoryRoot === undefined
+      ? true
+      : fallbackWorkspaceRoot !== null && fallbackWorkspaceRoot === normalizedRepositoryRoot;
+  const fallbackBranch =
+    input.usesWorktrees && deployMatchesRepository
+      ? normalizeVibeReleaseBranch(input.targetBranch)
+      : null;
+  return {
+    fallbackWorkspaceRoot,
+    fallbackBranch,
+  };
+}
+
+/**
+ * Computes the canonical `(workspaceRoot, baseBranch)` scope key for deploy superseding.
+ * Applies `fallbackWorkspaceRoot` and `fallbackBranch` only when `entry.workspaceRoot` is unset
+ * (pre-multi-repo legacy rows), so explicit-workspace standalone deploys with `baseBranch: null`
+ * never inherit a Git branch.
+ */
+export function vibeReleaseDeployScopeKey(
+  entry: Pick<VibeReleaseHistoryEntry, "baseBranch"> & {
+    readonly workspaceRoot?: string | null | undefined;
+  },
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): string {
+  const fallbackBranch = typeof scope === "string" || scope == null ? scope : scope.fallbackBranch;
+  const fallbackWorkspaceRoot =
+    typeof scope === "object" && scope !== null ? scope.fallbackWorkspaceRoot : undefined;
+  const explicitWorkspace = normalizeVibeReleaseWorkspaceRoot(entry.workspaceRoot);
+  if (explicitWorkspace !== null) {
+    const branch = normalizeVibeReleaseBranch(entry.baseBranch);
+    return `${explicitWorkspace}\0${branch ?? ""}`;
+  }
+  const workspace = normalizeVibeReleaseWorkspaceRoot(fallbackWorkspaceRoot);
+  const branch = normalizeVibeReleaseBranch(entry.baseBranch, fallbackBranch);
+  return `${workspace ?? ""}\0${branch ?? ""}`;
+}
+
+/** True when a shipped release is currently deployed or has a prior succeeded deploy attempt. */
+export function hasVibeReleaseEverDeployed(
+  entry: Pick<VibeReleaseDeployOrderEntry, "status" | "deployStatus" | "hasSucceededDeploy">,
+): boolean {
+  return (
+    entry.status === "shipped" &&
+    (entry.deployStatus === "succeeded" || entry.hasSucceededDeploy === true)
+  );
+}
+
+function compareIsoTimestamps(a: string, b: string): number {
+  const aMs = Date.parse(a);
+  const bMs = Date.parse(b);
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    if (aMs !== bMs) return aMs < bMs ? -1 : 1;
+    return 0;
+  }
+  return a === b ? 0 : a < b ? -1 : 1;
+}
+
+/**
+ * Orders two releases chronologically by effective ship time (`shippedAt ?? createdAt`),
+ * breaking ties by `createdAt` and then `releaseId`.
+ * Returns `< 0` when `a` is older than `b`, `0` when equal, and `> 0` when `a` is newer.
+ */
+export function compareVibeReleaseOrder(
+  a: Pick<VibeReleaseHistoryEntry, "releaseId" | "createdAt" | "shippedAt">,
+  b: Pick<VibeReleaseHistoryEntry, "releaseId" | "createdAt" | "shippedAt">,
+): number {
+  const effectiveCompare = compareIsoTimestamps(
+    a.shippedAt ?? a.createdAt,
+    b.shippedAt ?? b.createdAt,
+  );
+  if (effectiveCompare !== 0) return effectiveCompare;
+  const createdCompare = compareIsoTimestamps(a.createdAt, b.createdAt);
+  if (createdCompare !== 0) return createdCompare;
+  return a.releaseId === b.releaseId ? 0 : a.releaseId < b.releaseId ? -1 : 1;
+}
+
+/** Precomputes the newest ever-deployed release per `(workspaceRoot, baseBranch)` scope in O(N). */
+export function buildLatestDeployedByScope<T extends VibeReleaseDeployOrderEntry>(
+  releases: ReadonlyArray<T>,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): ReadonlyMap<string, T> {
+  const latestByScope = new Map<string, T>();
+  for (const candidate of releases) {
+    if (!hasVibeReleaseEverDeployed(candidate)) continue;
+    const key = vibeReleaseDeployScopeKey(candidate, scope);
+    const existing = latestByScope.get(key);
+    if (existing === undefined || compareVibeReleaseOrder(candidate, existing) > 0) {
+      latestByScope.set(key, candidate);
+    }
+  }
+  return latestByScope;
+}
+
+/** O(1) lookup against a precomputed per-scope latest-deployed map. */
+export function findSupersedingDeployedReleaseFromMap<T extends VibeReleaseDeployOrderEntry>(
+  target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt"> & {
+    readonly workspaceRoot?: string | null | undefined;
+    readonly status?: VibeReleaseHistoryEntry["status"] | undefined;
+  },
+  latestByScope: ReadonlyMap<string, T>,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): T | null {
+  if (target.status !== undefined && target.status !== "shipped") return null;
+  const key = vibeReleaseDeployScopeKey(target, scope);
+  const latest = latestByScope.get(key);
+  if (latest === undefined || latest.releaseId === target.releaseId) return null;
+  return compareVibeReleaseOrder(target, latest) < 0 ? latest : null;
+}
+
+/**
+ * Returns the newest successfully deployed release in the same `(workspaceRoot, baseBranch)` scope
+ * that is strictly newer than `target`, or `null` when `target` is the latest deployed release,
+ * newer than it, or no release has deployed in that scope yet.
+ */
+export function findSupersedingDeployedRelease<T extends VibeReleaseDeployOrderEntry>(
+  target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt"> & {
+    readonly workspaceRoot?: string | null | undefined;
+    readonly status?: VibeReleaseHistoryEntry["status"] | undefined;
+  },
+  releases: ReadonlyArray<T>,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): T | null {
+  return findSupersedingDeployedReleaseFromMap(
+    target,
+    buildLatestDeployedByScope(releases, scope),
+    scope,
+  );
+}
+
+/** True when a strictly newer release in the same `(workspaceRoot, baseBranch)` scope has deployed. */
+export function isVibeReleaseSupersededByDeploy(
+  target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt"> & {
+    readonly workspaceRoot?: string | null | undefined;
+    readonly status?: VibeReleaseHistoryEntry["status"] | undefined;
+  },
+  releases: ReadonlyArray<VibeReleaseDeployOrderEntry>,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): boolean {
+  return findSupersedingDeployedRelease(target, releases, scope) !== null;
+}
+
+/** Precomputes the newest queued or running shipped release per `(workspaceRoot, baseBranch)` scope in O(N). */
+export function buildLatestActiveDeployByScope<T extends VibeReleaseDeployOrderEntry>(
+  releases: ReadonlyArray<T>,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): ReadonlyMap<string, T> {
+  const latestByScope = new Map<string, T>();
+  for (const candidate of releases) {
+    if (candidate.status !== "shipped") continue;
+    if (!isActiveDeploy(candidate)) continue;
+    const key = vibeReleaseDeployScopeKey(candidate, scope);
+    const existing = latestByScope.get(key);
+    if (existing === undefined || compareVibeReleaseOrder(candidate, existing) > 0) {
+      latestByScope.set(key, candidate);
+    }
+  }
+  return latestByScope;
+}
+
+/** O(1) lookup against a precomputed per-scope latest-active-deploy map. */
+export function findNewerActiveDeployFromMap<T extends VibeReleaseDeployOrderEntry>(
+  target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt"> & {
+    readonly workspaceRoot?: string | null | undefined;
+    readonly status?: VibeReleaseHistoryEntry["status"] | undefined;
+  },
+  latestActiveByScope: ReadonlyMap<string, T>,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): T | null {
+  if (target.status !== undefined && target.status !== "shipped") return null;
+  const key = vibeReleaseDeployScopeKey(target, scope);
+  const latest = latestActiveByScope.get(key);
+  if (latest === undefined || latest.releaseId === target.releaseId) return null;
+  return compareVibeReleaseOrder(target, latest) < 0 ? latest : null;
+}
+
+/**
+ * Returns the newest queued or running release in the same `(workspaceRoot, baseBranch)` scope
+ * that is strictly newer than `target`, or `null` when no strictly newer deploy is currently active.
+ */
+export function findNewerActiveDeploy<T extends VibeReleaseDeployOrderEntry>(
+  target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt"> & {
+    readonly workspaceRoot?: string | null | undefined;
+    readonly status?: VibeReleaseHistoryEntry["status"] | undefined;
+  },
+  releases: ReadonlyArray<T>,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): T | null {
+  return findNewerActiveDeployFromMap(
+    target,
+    buildLatestActiveDeployByScope(releases, scope),
+    scope,
+  );
+}
+
+export interface VibePendingManualDeploy {
+  /** The newest shipped release awaiting manual deploy (target of the Deploy action). */
+  readonly latestRelease: VibeReleaseHistoryEntry;
+  /** Number of shipped undeployed releases awaiting manual deploy in that scope (at least 1). */
+  readonly pendingCount: number;
+}
+
+/** Short user-facing label for a release (version badge, short commit SHA, or release ID prefix). */
+export function formatVibeReleaseDeployLabel(
+  entry: Pick<VibeReleaseHistoryEntry, "releaseId" | "releaseVersion" | "landedCommits">,
+): string {
+  const version = entry.releaseVersion?.trim();
+  if (version) return version;
+  const commit = entry.landedCommits[0]?.trim();
+  if (commit) return commit.slice(0, 7);
+  return entry.releaseId.slice(0, 8);
+}
+
+/**
+ * Resolves the latest shipped release awaiting manual deploy on a board in manual deploy mode,
+ * along with how many undeployed shipped releases have landed in that scope.
+ * Returns `null` when the board is not in manual mode, deploy is unconfigured, or no newer
+ * undeployed versioned shipped release is waiting.
+ */
+export function resolveVibePendingManualDeploy(input: {
+  readonly board:
+    | Pick<VibeBoard, "deployMode" | "deployWorkflowFiles" | "deployPrompt" | "targetBranch">
+    | null
+    | undefined;
+  readonly recentReleases: ReadonlyArray<VibeReleaseHistoryEntry>;
+  readonly usesWorktrees?: boolean | undefined;
+  readonly deployWorkspaceRoot?: string | null | undefined;
+  readonly workspaceRoot?: string | null | undefined;
+  readonly repositoryRoot?: string | null | undefined;
+  readonly baseBranch?: string | null | undefined;
+}): VibePendingManualDeploy | null {
+  const board = input.board;
+  if (!board || board.deployMode !== "manual") return null;
+  if (
+    !hasVibeDeployConfig({
+      deployWorkflowFiles: board.deployWorkflowFiles,
+      deployPrompt: board.deployPrompt,
+    })
+  ) {
+    return null;
+  }
+  if (input.recentReleases.length === 0) return null;
+
+  const legacyFallbackScope = resolveVibeReleaseLegacyFallbackScope({
+    usesWorktrees: input.usesWorktrees === true,
+    deployWorkspaceRoot: input.deployWorkspaceRoot ?? input.workspaceRoot ?? null,
+    repositoryRoot: input.repositoryRoot,
+    targetBranch: board.targetBranch ?? input.baseBranch ?? null,
+  });
+  const latestDeployedByScope = input.recentReleases.some(
+    (entry) => entry.supersededByDeploy === undefined,
+  )
+    ? buildLatestDeployedByScope(input.recentReleases, legacyFallbackScope)
+    : undefined;
+  const latestActiveByScope = input.recentReleases.some(
+    (entry) => entry.blockedByNewerDeploy === undefined,
+  )
+    ? buildLatestActiveDeployByScope(input.recentReleases, legacyFallbackScope)
+    : undefined;
+
+  const isSuperseded = (entry: VibeReleaseHistoryEntry): boolean =>
+    entry.supersededByDeploy === true ||
+    Boolean(entry.deploySupersededBy) ||
+    (entry.supersededByDeploy === undefined &&
+      latestDeployedByScope !== undefined &&
+      findSupersedingDeployedReleaseFromMap(entry, latestDeployedByScope, legacyFallbackScope) !==
+        null);
+
+  const isBlockedByActive = (entry: VibeReleaseHistoryEntry): boolean =>
+    entry.blockedByNewerDeploy === true ||
+    (entry.blockedByNewerDeploy === undefined &&
+      latestActiveByScope !== undefined &&
+      findNewerActiveDeployFromMap(entry, latestActiveByScope, legacyFallbackScope) !== null);
+
+  const shippedByScope = new Map<string, Array<VibeReleaseHistoryEntry>>();
+  for (const entry of input.recentReleases) {
+    if (entry.status !== "shipped") continue;
+    if (entry.deployConfigured === false) continue;
+    // Only versioned releases wait for a manual deploy: a versionless release of items
+    // is not deployable, and a workspace deploy is never "pending".
+    if (!entry.releaseVersion?.trim()) continue;
+    const key = vibeReleaseDeployScopeKey(entry, legacyFallbackScope);
+    const list = shippedByScope.get(key);
+    if (list) list.push(entry);
+    else shippedByScope.set(key, [entry]);
+  }
+
+  let best: VibePendingManualDeploy | null = null;
+  for (const entries of shippedByScope.values()) {
+    entries.sort((left, right) => compareVibeReleaseOrder(right, left));
+    let latestRelease: VibeReleaseHistoryEntry | null = null;
+    let pendingCount = 0;
+    for (const entry of entries) {
+      if (entry.deployStatus !== null) break;
+      if (isSuperseded(entry) || isBlockedByActive(entry)) continue;
+      if (latestRelease === null) latestRelease = entry;
+      pendingCount += 1;
+    }
+    if (latestRelease === null) continue;
+    if (best === null || compareVibeReleaseOrder(latestRelease, best.latestRelease) > 0) {
+      best = { latestRelease, pendingCount };
+    }
+  }
+  return best;
+}
+
+/** Rank of a grade: 0 is the best (`A+`). */
+export function vibeGradeRank(grade: VibeGrade): number {
+  return VIBE_GRADES.indexOf(grade);
+}
+
+/** True when `grade` is `target` or better. */
+export function vibeGradeMeetsTarget(grade: VibeGrade, target: VibeGrade): boolean {
+  return vibeGradeRank(grade) <= vibeGradeRank(target);
+}
+
+/** The worst grade of a review, or `null` for a review with no grades. */
+export function lowestVibeGrade(grades: ReadonlyArray<VibeDisciplineGrade>): VibeGrade | null {
+  let lowest: VibeGrade | null = null;
+  for (const entry of grades) {
+    if (lowest === null || vibeGradeRank(entry.grade) > vibeGradeRank(lowest)) {
+      lowest = entry.grade;
+    }
+  }
+  return lowest;
+}
+
+/**
+ * Whether a review passes: at least one discipline was graded and every one
+ * of them is at or above the target. An empty review never passes.
+ */
+export function vibeReviewPasses(
+  grades: ReadonlyArray<VibeDisciplineGrade>,
+  target: VibeGrade,
+): boolean {
+  return grades.length > 0 && grades.every((entry) => vibeGradeMeetsTarget(entry.grade, target));
+}
+
+export type VibeReviewAcceptabilityItem = Pick<
+  VibeItem,
+  "reviewInvalidatedThroughRound" | "deployRecovery"
+> & {
+  readonly status?: VibeItemStatus | undefined;
+  readonly mergePriority?: boolean | undefined;
+};
+
+export type VibeReviewAcceptabilityReview = Pick<
+  VibeReview,
+  "round" | "status" | "grades" | "createdAt" | "completedAt"
+>;
+
+/**
+ * True when a review round occurred before or at a merge conflict, deployment
+ * error or failed release check and must not be accepted (rolling back to it
+ * would discard the conflict resolution or deploy fix, or ship a stale review).
+ */
+export function isVibeReviewInvalidatedForAccept(
+  item: VibeReviewAcceptabilityItem,
+  review: Pick<VibeReview, "round" | "createdAt" | "completedAt">,
+): boolean {
+  const cutoffRound = item.reviewInvalidatedThroughRound ?? null;
+  if (cutoffRound !== null && cutoffRound > 0 && review.round <= cutoffRound) {
+    return true;
+  }
+  const deployFailedAt = item.deployRecovery?.failedAt ?? null;
+  if (deployFailedAt !== null && compareIsoTimestamps(review.createdAt, deployFailedAt) < 0) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * True when a review round is a completed, graded review that can be accepted
+ * as the item's snapshot (not running/paused/invalid, not on a merging or
+ * merge-priority item, and not invalidated by a subsequent merge conflict,
+ * release rejection, or deployment error).
+ */
+export function isVibeReviewAcceptable(
+  item: VibeReviewAcceptabilityItem,
+  review: VibeReviewAcceptabilityReview,
+): boolean {
+  if (item.status !== undefined && !isKnownVibeItemStatus(item.status)) {
+    return false;
+  }
+  if (item.status === "merging" || item.mergePriority === true) {
+    return false;
+  }
+  return (
+    review.grades.length > 0 &&
+    review.status !== "running" &&
+    review.status !== "paused" &&
+    review.status !== "invalid" &&
+    !isVibeReviewInvalidatedForAccept(item, review)
+  );
+}
+
+/**
+ * Returns the highest-round acceptable graded review for an item, or `null` when
+ * none are eligible (for example, when all completed reviews occurred before or at
+ * a merge conflict, deployment error or failed release check).
+ */
+export function latestAcceptableVibeReview<T extends VibeReviewAcceptabilityReview>(
+  item: VibeReviewAcceptabilityItem,
+  reviews: ReadonlyArray<T>,
+): T | null {
+  let latest: T | null = null;
+  for (const review of reviews) {
+    if (!isVibeReviewAcceptable(item, review)) continue;
+    if (latest === null || review.round > latest.round) {
+      latest = review;
+    }
+  }
+  return latest;
+}
+
+const VIBE_KNOWN_ITEM_STATUS_SET: ReadonlySet<string> = new Set<string>(VIBE_KNOWN_ITEM_STATUSES);
+
+/** True when `status` is one of the item statuses natively recognized by this build. */
+export function isKnownVibeItemStatus(status: string): status is VibeKnownItemStatus {
+  return VIBE_KNOWN_ITEM_STATUS_SET.has(status);
+}
+
+/** Human-readable fallback label for any known or unrecognized future item status. */
+export function formatVibeItemStatusLabel(status: VibeItemStatus): string {
+  switch (status) {
+    case "queued":
+      return "Queued";
+    case "working":
+      return "In progress";
+    case "waiting-resource":
+      return "Waiting on host resource";
+    case "waiting-merge":
+      return "Waiting on merge";
+    case "reviewing":
+      return "In review";
+    case "ready-to-release":
+      return "Ready to release";
+    case "merging":
+      return "Merging";
+    case "done":
+      return "Staged";
+    case "needs-you":
+      return "Needs you";
+    default: {
+      const words = status
+        .replace(/[-_:/]+/gu, " ")
+        .replace(/\s+/gu, " ")
+        .trim();
+      if (words.length === 0) return "Unknown status";
+      return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
+    }
+  }
+}
+
+/** Board column an item shows in. Passed/merging items sit in `done`; `needs-you` has its own; unrecognized future statuses fall back to `in-progress`. */
+export type VibeColumn = "queue" | "in-progress" | "in-review" | "done" | "needs-you";
+
+export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
+  switch (status) {
+    case "queued":
+      return "queue";
+    case "working":
+    case "waiting-resource":
+    case "waiting-merge":
+      return "in-progress";
+    case "reviewing":
+      return "in-review";
+    case "ready-to-release":
+    case "merging":
+    case "done":
+      return "done";
+    case "needs-you":
+      return "needs-you";
+    default:
+      return "in-progress";
+  }
+}
+
+/** Canonical case-insensitive lookup key for a host resource name. */
+export function vibeHostResourceKey(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+/** Human-readable badge label for an item waiting on a host resource lease. */
+export function formatVibeResourceWaitLabel(
+  wait: Pick<VibeItemResourceWait, "resource" | "position" | "state"> | null | undefined,
+): string {
+  if (!wait) return "Waiting on host resource";
+  if (wait.state === "granted") {
+    return `${wait.resource} granted · next slot`;
+  }
+  return `Waiting on ${wait.resource} (position ${Math.max(1, wait.position)})`;
+}
+
+/** Human-readable badge label for an item waiting on another board item to merge. */
+export function formatVibeMergeWaitLabel(
+  wait: Pick<VibeItemMergeWait, "targetItemTitle" | "state" | "resolution"> | null | undefined,
+): string {
+  if (!wait) return "Waiting on merge";
+  if (wait.state === "ready") {
+    switch (wait.resolution) {
+      case "merged":
+      case "done":
+        return `${wait.targetItemTitle} merged · next slot`;
+      case "deleted":
+        return `${wait.targetItemTitle} deleted · next slot`;
+      case "cancelled":
+        return `${wait.targetItemTitle} cancelled · next slot`;
+      case "cleared":
+        return "Merge wait cleared · next slot";
+      default:
+        return "Ready to resume · next slot";
+    }
+  }
+  return `Waiting on ${wait.targetItemTitle} to merge`;
+}
+
+/** Validates and deduplicates owner-configured host resource definitions for a board. */
+export function normalizeVibeHostResources(
+  resources: ReadonlyArray<{ readonly name: string; readonly capacity?: number | undefined }>,
+):
+  | { readonly ok: true; readonly resources: ReadonlyArray<VibeHostResourceConfig> }
+  | { readonly ok: false; readonly detail: string } {
+  const seen = new Set<string>();
+  const normalized: Array<VibeHostResourceConfig> = [];
+  for (const entry of resources) {
+    const trimmed = entry.name.trim();
+    if (trimmed.length === 0) {
+      return { ok: false, detail: "Host resource names cannot be empty." };
+    }
+    if (containsControlChar(trimmed)) {
+      return {
+        ok: false,
+        detail: `Host resource "${trimmed}" cannot contain control characters.`,
+      };
+    }
+    if (trimmed.length > VIBE_HOST_RESOURCE_NAME_MAX_LENGTH) {
+      return {
+        ok: false,
+        detail: `Host resource "${trimmed.slice(0, 32)}…" exceeds the ${VIBE_HOST_RESOURCE_NAME_MAX_LENGTH}-character limit.`,
+      };
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$/u.test(trimmed)) {
+      return {
+        ok: false,
+        detail: `Host resource "${trimmed}" must start with a letter or digit and use only letters, digits, spaces, ".", "_" or "-".`,
+      };
+    }
+    const key = vibeHostResourceKey(trimmed);
+    if (seen.has(key)) {
+      return { ok: false, detail: `Duplicate host resource "${trimmed}".` };
+    }
+    seen.add(key);
+    const rawCapacity = entry.capacity ?? 1;
+    if (
+      !Number.isInteger(rawCapacity) ||
+      rawCapacity < 1 ||
+      rawCapacity > VIBE_MAX_HOST_RESOURCE_CAPACITY
+    ) {
+      return {
+        ok: false,
+        detail: `Host resource "${trimmed}" capacity must be an integer between 1 and ${VIBE_MAX_HOST_RESOURCE_CAPACITY}.`,
+      };
+    }
+    normalized.push({
+      name: trimmed as VibeHostResourceName,
+      capacity: NonNegativeInt.make(rawCapacity),
+    });
+    if (normalized.length > VIBE_MAX_HOST_RESOURCES) {
+      return {
+        ok: false,
+        detail: `At most ${VIBE_MAX_HOST_RESOURCES} host resources can be configured per board.`,
+      };
+    }
+  }
+  return { ok: true, resources: normalized };
+}
+
+/** Worktree items or items with a landed merge commit move to the shipped archive after landing. */
+export function isVibeItemInShippedArchive(item: {
+  readonly status: VibeItemStatus;
+  readonly workspaceKind: VibeWorkspaceKind | null;
+  readonly mergedCommit?: string | null | undefined;
+}): boolean {
+  return (
+    item.status === "done" && (item.workspaceKind === "worktree" || Boolean(item.mergedCommit))
+  );
+}
+
+export function vibeItemAwaitsReviewerEditDecision(item: Pick<VibeItem, "status" | "attention">) {
+  return item.status === "needs-you" && item.attention?.kind === "reviewer-edited";
+}
+
+/** The user can retry an acknowledged commit in the current attempt. */
+export function vibeItemHasBlockedCheckoutCommit(item: Pick<VibeItem, "status" | "attention">) {
+  return (
+    item.status === "needs-you" &&
+    (item.attention?.kind === "review-commit-blocked" ||
+      item.attention?.kind === "release-commit-blocked")
+  );
+}
+
+export type VibeItemAcceptEligibilityInput = Pick<
+  VibeItem,
+  | "status"
+  | "attention"
+  | "deployRecovery"
+  | "reviewRound"
+  | "submittedSummary"
+  | "worktreePath"
+  | "mergePriority"
+>;
+
+/**
+ * Returns a plain-language reason why an item cannot currently be accepted as-is,
+ * or `null` when the item itself is eligible for the Accept action.
+ */
+export function getVibeItemAcceptIneligibilityReason(
+  item: VibeItemAcceptEligibilityInput,
+): string | null {
+  if (!isKnownVibeItemStatus(item.status)) {
+    return `This item has status "${item.status}", which this version of Solla Code does not recognize yet. Update Solla Code to manage it.`;
+  }
+  if (vibeItemAwaitsReviewerEditDecision(item)) {
+    return "Choose Resume anyway or Cancel on the paused item first.";
+  }
+  if (item.attention?.kind === "reviewer-edit-cancelled") {
+    return "Use Retry now to continue from this state.";
+  }
+  if (vibeItemHasBlockedCheckoutCommit(item)) {
+    return item.attention?.kind === "release-commit-blocked"
+      ? "Use Retry merge to continue from this state."
+      : "Use Retry now to continue from this state.";
+  }
+  if (item.deployRecovery?.manual || item.deployRecovery?.capacityHold) {
+    return "Retry the recovery item, retry the deploy from Release History, or use Abandon deploy & delete to release the hold.";
+  }
+  if (item.status === "done") {
+    return "This item is already staged.";
+  }
+  if (item.status === "merging") {
+    return "This item is already merging into its base branch.";
+  }
+  if (item.status === "ready-to-release") {
+    return "This item is already staged in Release. Approve & Ship it from Release instead.";
+  }
+  if (item.mergePriority) {
+    return "This item is fixing a merge-priority blocker and cannot be accepted until it passes review and finishes merging.";
+  }
+  if (item.status === "queued") {
+    return "Queued items have not started yet. Start the item first.";
+  }
+  if (item.status === "needs-you") {
+    if (item.attention?.kind === "merge-blocked" && !isVibeReleaseRetestPause(item.attention)) {
+      return "This item already finished review and is blocked on merging. Use Retry merge instead.";
+    }
+    if (item.attention?.kind === "setup-failed" || item.attention?.kind === "low-disk") {
+      return "This item does not have a completed workspace yet. Resolve the error and retry instead.";
+    }
+    if (
+      item.attention?.kind === "dispatch-failed" &&
+      item.reviewRound === 0 &&
+      !item.submittedSummary &&
+      !item.worktreePath
+    ) {
+      return "This item has not started work yet. Use Retry now instead.";
+    }
+  }
+  return null;
+}
+
+/** True when the item itself is in a state where Accept as-is is meaningful and allowed. */
+export function canAcceptVibeItem(item: VibeItemAcceptEligibilityInput): boolean {
+  return getVibeItemAcceptIneligibilityReason(item) === null;
+}
+
+/** True when a board-level blocker or pending interrupt hold temporarily blocks accepting this item. */
+export function isVibeItemAcceptHeld(
+  item: Pick<VibeItem, "status" | "workspaceKind">,
+  activationHold: string | null | undefined,
+): boolean {
+  return (
+    Boolean(activationHold) && (item.status === "needs-you" || item.workspaceKind === "worktree")
+  );
+}
+
+export interface VibeAcceptOutcomeDescription {
+  readonly willStopActiveTurn: boolean;
+  readonly willResetWorktree: boolean;
+  readonly willAutoMerge: boolean;
+  readonly effectiveTargetBranch: string;
+  readonly snapshotSummary: string;
+  readonly destinationSummary: string;
+  readonly pipelineSafetySummary: string;
+  readonly buttonTooltip: string;
+}
+
+/**
+ * Summarizes the concrete, isolated effect of accepting an item or a specific graded
+ * review snapshot so every Accept entry point communicates identical, accurate behavior.
+ */
+export function describeVibeAcceptOutcome(input: {
+  readonly item: Pick<
+    VibeItem,
+    "status" | "workspaceKind" | "branch" | "baseBranch" | "deployRecovery"
+  >;
+  readonly targetReview?:
+    | Pick<VibeReview, "round" | "reviewedCommit" | "grades">
+    | null
+    | undefined;
+  readonly releaseApproval?: VibeReleaseApprovalMode | undefined;
+  readonly targetBranch?: string | null | undefined;
+  readonly activeMergeCount?: number | undefined;
+  readonly activeDeployCount?: number | undefined;
+}): VibeAcceptOutcomeDescription {
+  const { item } = input;
+  const targetReview = input.targetReview ?? null;
+  const releaseApproval = input.releaseApproval ?? "auto";
+  const activeMergeCount = Math.max(0, input.activeMergeCount ?? 0);
+  const activeDeployCount = Math.max(0, input.activeDeployCount ?? 0);
+  const isWorktree = item.workspaceKind === "worktree";
+  const willStopActiveTurn = item.status === "working" || item.status === "reviewing";
+  const willResetWorktree = isWorktree && Boolean(targetReview?.reviewedCommit);
+  const willAutoMerge =
+    isWorktree && (releaseApproval === "auto" || item.deployRecovery !== undefined);
+  const effectiveTargetBranch =
+    normalizeOptionalTrimmed(input.targetBranch, item.baseBranch) ?? "base branch";
+  const branchLabel = item.branch ?? "this item's branch";
+  const activeRoleLabel = item.status === "reviewing" ? "Reviewer" : "Builder";
+
+  let snapshotSummary: string;
+  if (willResetWorktree && targetReview?.reviewedCommit) {
+    const shortSha = targetReview.reviewedCommit.slice(0, 8);
+    snapshotSummary = willStopActiveTurn
+      ? `Stops this item's active ${activeRoleLabel} turn and resets only ${branchLabel} to Round ${targetReview.round}'s reviewed commit (${shortSha}). Unreviewed edits on this item after Round ${targetReview.round} will be discarded.`
+      : `Resets only ${branchLabel} to Round ${targetReview.round}'s reviewed commit (${shortSha}). Any unreviewed edits on this item after Round ${targetReview.round} will be discarded.`;
+  } else if (isWorktree) {
+    snapshotSummary = willStopActiveTurn
+      ? `Stops this item's active ${activeRoleLabel} turn and keeps all current worktree changes on ${branchLabel}.`
+      : `Accepts the current worktree state on ${branchLabel} as-is.`;
+  } else {
+    snapshotSummary = willStopActiveTurn
+      ? `Stops this item's active ${activeRoleLabel} turn and marks the current workspace state Staged.`
+      : "Accepts this item's current work and marks it Staged.";
+  }
+
+  let destinationSummary: string;
+  if (!isWorktree) {
+    destinationSummary = "Moves this item straight to Staged.";
+  } else if (willAutoMerge) {
+    destinationSummary =
+      activeMergeCount > 0
+        ? `Safely queues behind ${activeMergeCount === 1 ? "the active merge" : `${activeMergeCount} active merges`} to auto-merge into ${effectiveTargetBranch}.`
+        : `Queues for Auto-merge into ${effectiveTargetBranch}.`;
+  } else {
+    destinationSummary = `Stages on ${branchLabel} in the Staged lane (Ready to release) until you ship into ${effectiveTargetBranch} from Release.`;
+  }
+
+  let pipelineSafetySummary: string;
+  if (activeMergeCount > 0 && activeDeployCount > 0) {
+    pipelineSafetySummary = `Safe for the board: ${activeMergeCount === 1 ? "the active merge" : `${activeMergeCount} active merges`}, ${activeDeployCount === 1 ? "the active deployment" : `${activeDeployCount} active deployments`}, and other queued items will not be interrupted.`;
+  } else if (activeMergeCount > 0) {
+    pipelineSafetySummary = `Safe for the board: ${activeMergeCount === 1 ? "the in-flight merge" : `${activeMergeCount} in-flight merges`} and other queued items will not be interrupted.`;
+  } else if (activeDeployCount > 0) {
+    pipelineSafetySummary = `Safe for the board: ${activeDeployCount === 1 ? "the active deployment" : `${activeDeployCount} active deployments`} and other queued items will not be interrupted.`;
+  } else {
+    pipelineSafetySummary =
+      "Isolated to this item — active merges, deployments, and other queued items are unaffected.";
+  }
+
+  const lowest = targetReview ? lowestVibeGrade(targetReview.grades) : null;
+  const targetLabel = targetReview
+    ? `Round ${targetReview.round}${lowest ? ` (${lowest})` : ""}`
+    : "current work";
+  const nextStepShort = !isWorktree
+    ? "move to Staged"
+    : willAutoMerge
+      ? `queue for Auto-merge into ${effectiveTargetBranch}`
+      : "stage in Release";
+  const buttonTooltip = `Review confirmation to accept ${targetLabel} and ${nextStepShort} without interrupting other merges or deploys.`;
+
+  return {
+    willStopActiveTurn,
+    willResetWorktree,
+    willAutoMerge,
+    effectiveTargetBranch,
+    snapshotSummary,
+    destinationSummary,
+    pipelineSafetySummary,
+    buttonTooltip,
+  };
+}
+
+/** Paused work keeps its slot until it is resolved or returned to the queue.
+ * Keep this separate from live turns so a paused item stays editable and retryable. */
+export function vibeItemReservesAgentCapacity(
+  item: Pick<VibeItem, "status"> & Partial<Pick<VibeItem, "attention">>,
+) {
+  return (
+    vibeItemHoldsAgentSlot(item.status) ||
+    (item.status === "needs-you" && item.attention?.kind !== "reviewer-edit-cancelled")
+  );
+}
+
+/**
+ * True when a merging worktree item waits behind another item's board hold.
+ * Its merge step stops at the hold before any Git or Release Agent work, so it
+ * gives its agent slot back: counted, parked merges could fill the board and
+ * the queued blocker they wait on could never start. An audit already running
+ * when the hold began may briefly overlap the blocker; it ends on its own.
+ * `blockerId` is the board gate's current blocker.
+ */
+export function vibeMergeParkedBehindHold(
+  item: Pick<VibeItem, "itemId" | "status" | "workspaceKind">,
+  blockerId: VibeItemId | null,
+): boolean {
+  return (
+    item.status === "merging" &&
+    item.workspaceKind === "worktree" &&
+    blockerId !== null &&
+    blockerId !== item.itemId
+  );
+}
+
+/**
+ * Items that take one of the board's agent slots: running work and Needs you
+ * items, but not merges parked behind the hold (`vibeMergeParkedBehindHold`).
+ */
+export function vibeItemTakesAgentSlot(
+  item: Pick<VibeItem, "itemId" | "status" | "workspaceKind"> &
+    Partial<Pick<VibeItem, "attention">>,
+  blockerId: VibeItemId | null,
+): boolean {
+  return vibeItemReservesAgentCapacity(item) && !vibeMergeParkedBehindHold(item, blockerId);
+}
+
+/**
+ * Statuses in which a merge priority holds the board. Needs you is one of them
+ * whatever stopped the item (a provider failure, a usage or sign-in pause, a
+ * crash or a failed merge step): the merge has not landed, so nothing else
+ * starts until it lands, the owner cancels or vetoes the hold, or deletes it.
+ * `waiting-merge` is not: a merge priority cannot wait on work the hold stops.
+ *
+ * `VibeStore.activationBlocker` filters on this same list in SQL.
+ */
+export const VIBE_BOARD_HOLDING_STATUSES = [
+  "working",
+  "reviewing",
+  "merging",
+  "waiting-resource",
+  "queued",
+  "needs-you",
+] as const satisfies ReadonlyArray<VibeItemStatus>;
+
+/** True when this item holds the board's activation gate. */
+export function vibeItemHoldsBoard(item: Pick<VibeItem, "status" | "mergePriority">): boolean {
+  return (
+    item.mergePriority === true &&
+    (VIBE_BOARD_HOLDING_STATUSES as ReadonlyArray<VibeItemStatus>).includes(item.status)
+  );
+}
+
+/**
+ * Selects the item that owns the board's activation gate. Items arrive in queue
+ * order. Running holders come first, then queued ones, then the rest; the SQL
+ * in `VibeStore.activationBlocker` uses the same order.
+ */
+export function vibeActivationBlocker(items: ReadonlyArray<VibeItem>): VibeItem | undefined {
+  const holders = items.filter(vibeItemHoldsBoard);
+  return (
+    holders.find(
+      (item) =>
+        item.status === "waiting-resource" ||
+        vibeItemHoldsAgentSlot(item.status) ||
+        vibeItemAwaitsReviewerEditDecision(item) ||
+        vibeItemHasBlockedCheckoutCommit(item),
+    ) ??
+    holders.find((item) => item.status === "queued") ??
+    holders[0]
+  );
+}
+
+/**
+ * A Builder or Advisor paused on a provider usage limit. While one sits in
+ * Needs you, the scheduler starts nothing new on that board, the blocker
+ * included, so queued work does not run into the same limit.
+ */
+export function isVibeUsageLimitedAttention(attention: VibeItem["attention"]): boolean {
+  return (
+    attention?.kind === "usage-limit" &&
+    /^(?:Builder|Advisor) paused on a usage limit/u.test(attention.message)
+  );
+}
+
+/**
+ * The queue-hold banner's second line: what the board's blocker is doing and,
+ * when it cannot move by itself, the one thing the owner must do. `items` is
+ * the board's item list, used to spot a usage-limit pause: pickup skips such a
+ * board and the paused item cannot resume behind the hold, so only Escalate
+ * starts the blocker.
+ */
+export function describeVibeBoardHold(input: {
+  readonly blocker: Pick<VibeItem, "status" | "deployRecovery" | "mergeResolution">;
+  readonly boardStatus: "running" | "paused" | null | undefined;
+  readonly autoDequeue: boolean;
+  readonly items: ReadonlyArray<Pick<VibeItem, "status" | "attention">>;
+}): string {
+  const { blocker } = input;
+  const until = blocker.deployRecovery ? "it finishes" : "it lands";
+  // Neither of these can be retried or escalated, whatever their lane.
+  if (!vibeItemHoldsAgentSlot(blocker.status) && blocker.deployRecovery?.capacityHold) {
+    return "It has no recovery to run. Investigate the failures in Release History, then Cancel blocker to leave them open, or Abandon deploy & delete.";
+  }
+  if (!vibeItemHoldsAgentSlot(blocker.status) && blocker.deployRecovery?.targetBranch === null) {
+    return "Release History has no Git target for this deploy, so Vibe cannot run the recovery. Resolve the deploy directly, then Cancel blocker or Veto hold.";
+  }
+  switch (blocker.status) {
+    case "needs-you":
+      return blocker.mergeResolution && !blocker.deployRecovery
+        ? "It stopped before landing and still holds the board. Open it to retry, or decide on the hold."
+        : "It stopped and needs you. Open it to see why and retry, or decide on the hold.";
+    case "queued":
+      if (input.boardStatus === "paused")
+        return "The board is paused. Resume it to start the blocker.";
+      if (!input.autoDequeue) return "Start the blocker manually to continue.";
+      if (
+        input.items.some(
+          (item) => item.status === "needs-you" && isVibeUsageLimitedAttention(item.attention),
+        )
+      ) {
+        return "It does not start on its own while another item is paused on a usage limit. Escalate it to start it now.";
+      }
+      return `It starts as soon as an agent slot frees up. Other board work waits until ${until}.`;
+    case "waiting-resource":
+      return `It is waiting for a host resource. Other board work waits until ${until}.`;
+    default:
+      return `It is running now. Other board work waits until ${until}.`;
+  }
+}
+
+/**
+ * Why a merging item is parked behind the board's blocker, for its "Still
+ * merging" activity note. Matches `describeVibeBoardHold` when the blocker
+ * stopped and needs the owner.
+ */
+export function formatVibeHeldMergeWait(blocker: {
+  readonly title: string;
+  readonly status: VibeItemStatus | null;
+}): string {
+  return blocker.status === "needs-you"
+    ? `waiting for priority item "${blocker.title}", which stopped and needs you. Open it to retry, or decide on its hold`
+    : `waiting for priority item "${blocker.title}" to finish first`;
+}
+
+/** Starting work is exclusive to the current blocker, after pending interrupts clear. */
+export function vibeCanActivate(
+  gate: { readonly blockerId: VibeItemId | null; readonly pendingInterrupts: boolean },
+  itemId?: VibeItemId,
+): boolean {
+  return !gate.pendingInterrupts && (gate.blockerId === null || gate.blockerId === itemId);
+}
+
+export interface VibeActivationBlockerInfo {
+  readonly itemId: VibeItemId;
+  readonly title: string;
+  readonly isDeployRecovery?: boolean | undefined;
+  readonly isCapacityHold?: boolean | undefined;
+  /** The blocker is running (in progress, in review or merging), so it must return to Queue before the owner can decide on its hold. */
+  readonly isActive?: boolean | undefined;
+}
+
+/**
+ * Names the owner's ways out of a board hold, matching the controls on the
+ * queue-hold banner, the item panel and `vibe_board decide_hold`.
+ */
+function vibeHoldOptions(blocker: VibeActivationBlockerInfo): string {
+  if (blocker.isActive) {
+    return "Wait for it to finish, or move it back to Queue first to Cancel blocker or Veto hold; it keeps the hold there.";
+  }
+  if (!blocker.isDeployRecovery) {
+    return "Escalate it to resume the merge now, Cancel blocker to turn it into an ordinary item, Veto hold to let other work continue while it stays visible, or delete it.";
+  }
+  if (blocker.isCapacityHold) {
+    return "Investigate the failures in Release History, then Cancel blocker to remove it and leave them open, Abandon deploy & delete to remove it and record them as abandoned, or Veto hold to let other work continue while it stays visible.";
+  }
+  return "Escalate it to start the recovery now, Cancel blocker to turn it into an ordinary item, Abandon deploy & delete to remove it and record the deploy as abandoned, or Veto hold to let other work continue while it stays visible.";
+}
+
+/**
+ * Formats the refusal message when a board's activation gate is held by a
+ * priority merge or deploy-recovery blocker, naming the holding item and how
+ * to release the hold.
+ */
+export function formatVibePriorityBlockerRefusal(
+  blocker: VibeActivationBlockerInfo | null | undefined,
+): string {
+  if (!blocker) {
+    return "Resolve the priority blocker before starting other work on this board.";
+  }
+  const label = `${blocker.title} (${blocker.itemId})`;
+  if (blocker.isCapacityHold) {
+    return `${label} is a deploy recovery capacity hold and holds this board. ${vibeHoldOptions(blocker)}`;
+  }
+  if (blocker.isDeployRecovery) {
+    return `${label} is a priority deploy recovery and holds this board. ${vibeHoldOptions(blocker)}`;
+  }
+  return `${label} is a priority merge and holds this board until it lands. ${vibeHoldOptions(blocker)}`;
+}
+
+/**
+ * Formats the note/detail explaining why an accepted item's merge is queued
+ * behind an active priority blocker, naming the holding item and how to
+ * release the hold.
+ */
+export function formatVibeQueuedBehindBlocker(
+  blocker: VibeActivationBlockerInfo | null | undefined,
+  targetBranch: string,
+): string {
+  if (!blocker) {
+    return `Queued to merge into ${targetBranch} automatically once the priority blocker finishes.`;
+  }
+  const label = `${blocker.title} (${blocker.itemId})`;
+  if (blocker.isCapacityHold) {
+    return `Queued to merge into ${targetBranch} automatically once deploy recovery capacity hold ${label} is cleared. ${vibeHoldOptions(blocker)}`;
+  }
+  if (blocker.isDeployRecovery) {
+    return `Queued to merge into ${targetBranch} automatically once priority deploy recovery ${label} finishes. ${vibeHoldOptions(blocker)}`;
+  }
+  return `Queued to merge into ${targetBranch} automatically once priority merge ${label} lands. ${vibeHoldOptions(blocker)}`;
+}
+
+/** True when the owner vetoed this deploy recovery's or merge resolution's board hold. */
+export function vibeItemHoldVetoed(
+  item: Pick<VibeItem, "deployRecovery" | "mergeResolution">,
+): boolean {
+  return (
+    item.deployRecovery?.holdVetoedAt !== undefined ||
+    item.mergeResolution?.holdVetoedAt !== undefined
+  );
+}
+
+/** When the owner vetoed this item's board hold, or `undefined` while it is in force. */
+export function vibeItemHoldVetoedAt(
+  item: Pick<VibeItem, "deployRecovery" | "mergeResolution">,
+): string | undefined {
+  return item.deployRecovery?.holdVetoedAt ?? item.mergeResolution?.holdVetoedAt ?? undefined;
+}
+
+/**
+ * The token a hold decision names so a newer failure is reviewed first:
+ * `deployRecovery.failedAt` or `mergeResolution.since`. `null` for items that
+ * never hold the board this way.
+ */
+export function vibeHoldStaleToken(
+  item: Pick<VibeItem, "deployRecovery" | "mergeResolution">,
+): string | null {
+  return item.deployRecovery?.failedAt ?? item.mergeResolution?.since ?? null;
+}
+
+/**
+ * Why the owner cannot take `decision` on this item's deploy-recovery hold right
+ * now, or `null` when the item itself allows it. The server adds board-level
+ * checks (paused board, another blocker, agent capacity) on top. Vetoing a
+ * vetoed hold or reinstating one in force is allowed and changes nothing.
+ */
+export function vibeHoldDecisionRefusal(
+  item: Pick<
+    VibeItem,
+    "status" | "attention" | "mergePriority" | "deployRecovery" | "mergeResolution"
+  >,
+  decision: VibeHoldDecision,
+): string | null {
+  const recovery = item.deployRecovery;
+  if (!recovery && !item.mergeResolution) {
+    return "Only deploy-recovery and merge-priority items hold the board this way.";
+  }
+  const vetoed = vibeItemHoldVetoed(item);
+  // A merge resolution that never held the board can still be cancelled back to
+  // an ordinary item, so the narrow merge brief is never a one-way door.
+  const cancellingResolution = !recovery && decision === "cancel";
+  if (!item.mergePriority && !vetoed && !cancellingResolution) {
+    return "This item does not hold the board.";
+  }
+  if (item.status === "merging") return "It is landing now. Wait for the merge to finish.";
+  if (item.status !== "queued" && item.status !== "needs-you") {
+    return "Move it back to Queue first.";
+  }
+  if (item.attention?.kind === "owner-question") {
+    return "Answer the question in the agent's chat first.";
+  }
+  if (vibeItemAwaitsReviewerEditDecision(item) || vibeItemHasBlockedCheckoutCommit(item)) {
+    return "Resolve the paused checkout first.";
+  }
+  if (decision === "escalate" && recovery) {
+    if (recovery.capacityHold) {
+      return "A capacity hold has no recovery to run. Investigate the failures in Release History, then cancel it.";
+    }
+    if (recovery.targetBranch === null) {
+      return "Release History has no Git target for this deploy, so Vibe cannot run the recovery. Cancel or veto the hold instead.";
+    }
+  }
+  return null;
+}
+
+/** True when a release has not yet reached a terminal state (`shipped` or `cancelled`). */
+export function isVibeReleaseOpen(status: VibeReleaseHistoryEntry["status"]): boolean {
+  return status === "shipping" || status === "changes-requested";
+}
+
+/** Whether the workflow is running. Capacity also includes paused Needs you items. */
+export function vibeItemHoldsAgentSlot(status: VibeItemStatus): boolean {
+  return status === "working" || status === "reviewing" || status === "merging";
+}
+
+/** True when a board has at least one workflow file or a non-empty custom deploy prompt. */
+export function hasVibeDeployConfig(board: {
+  readonly deployWorkflowFiles?: ReadonlyArray<string> | null | undefined;
+  readonly deployPrompt?: string | null | undefined;
+}): boolean {
+  const hasFiles = (board.deployWorkflowFiles ?? []).some((file) => file.trim().length > 0);
+  const hasPrompt = typeof board.deployPrompt === "string" && board.deployPrompt.trim().length > 0;
+  return hasFiles || hasPrompt;
+}
+
+function containsControlChar(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Validates and normalizes a single repo-relative deploy workflow file path.
+ * Rejects empty strings, control characters, backticks, absolute paths, drive letters, and `..` traversal segments.
+ */
+export function validateVibeDeployWorkflowPath(
+  raw: string,
+):
+  | { readonly ok: true; readonly normalized: VibeDeployWorkflowFile }
+  | { readonly ok: false; readonly detail: string } {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, detail: "Workflow file path cannot be empty." };
+  }
+  if (containsControlChar(trimmed)) {
+    return {
+      ok: false,
+      detail: "Workflow file path cannot contain control characters or newlines.",
+    };
+  }
+  if (trimmed.includes("`")) {
+    return {
+      ok: false,
+      detail: "Workflow file path cannot contain backticks.",
+    };
+  }
+  const slashed = trimmed.replaceAll("\\", "/");
+  if (slashed.startsWith("/") || /^[a-zA-Z]:/u.test(slashed)) {
+    return {
+      ok: false,
+      detail: `Workflow file path "${trimmed}" must be relative to the repository root.`,
+    };
+  }
+  const stripped = slashed.replace(/^(?:\.\/)+/u, "").replace(/\/+$/u, "");
+  if (stripped.length === 0) {
+    return { ok: false, detail: `Workflow file path "${trimmed}" must point to a file.` };
+  }
+  const segments = stripped.split("/").filter((segment) => segment.length > 0 && segment !== ".");
+  if (segments.length === 0 || segments.some((segment) => segment === "..")) {
+    return {
+      ok: false,
+      detail: `Workflow file path "${trimmed}" cannot escape the repository root with "..".`,
+    };
+  }
+  const normalized = segments.join("/");
+  if (normalized.length > VIBE_DEPLOY_WORKFLOW_FILE_MAX_LENGTH) {
+    return {
+      ok: false,
+      detail: `Workflow file path "${normalized.slice(0, 64)}…" exceeds the ${VIBE_DEPLOY_WORKFLOW_FILE_MAX_LENGTH}-character limit.`,
+    };
+  }
+  return { ok: true, normalized: normalized as VibeDeployWorkflowFile };
+}
+
+/** Validates, normalizes, deduplicates, and bounds a list of deploy workflow file paths. */
+export function normalizeVibeDeployWorkflowFiles(
+  files: ReadonlyArray<string>,
+):
+  | { readonly ok: true; readonly files: ReadonlyArray<VibeDeployWorkflowFile> }
+  | { readonly ok: false; readonly detail: string } {
+  const seen = new Set<string>();
+  const normalized: Array<VibeDeployWorkflowFile> = [];
+  for (const raw of files) {
+    const checked = validateVibeDeployWorkflowPath(raw);
+    if (!checked.ok) return checked;
+    if (seen.has(checked.normalized)) continue;
+    seen.add(checked.normalized);
+    normalized.push(checked.normalized);
+    if (normalized.length > VIBE_MAX_DEPLOY_WORKFLOW_FILES) {
+      return {
+        ok: false,
+        detail: `At most ${VIBE_MAX_DEPLOY_WORKFLOW_FILES} deploy workflow files are allowed.`,
+      };
+    }
+  }
+  return { ok: true, files: normalized };
+}
+
+/** Structured itemType and priority labels that must not be duplicated as board tags. */
+export const VIBE_RESERVED_TAG_NAMES: ReadonlySet<string> = new Set<string>([
+  ...VIBE_ITEM_TYPES,
+  ...VIBE_ITEM_PRIORITIES,
+]);
+
+/** Labels that duplicate structured `itemType` or `priority` fields when agents pass them as tags. */
+const VIBE_REDUNDANT_METADATA_TAG_NAMES: ReadonlySet<string> = new Set<string>([
+  ...VIBE_RESERVED_TAG_NAMES,
+  "performance",
+  "documentation",
+  "refactoring",
+  "bugfix",
+  "defect",
+  "enhancement",
+  "critical",
+  "urgent",
+  "p0",
+  "p1",
+  "p2",
+  "p3",
+]);
+
+/** Unambiguous aliases mapped onto default canonical tags when the target tag is enabled on the board. */
+export const VIBE_DEFAULT_TAG_ALIASES: Readonly<Record<string, VibeDefaultTag>> = {
+  frontend: "ui",
+  "front-end": "ui",
+  css: "ui",
+  layout: "ui",
+  a11y: "ux",
+  accessibility: "ux",
+  design: "ux",
+  usability: "ux",
+  ios: "mobile",
+  android: "mobile",
+  "react-native": "mobile",
+  server: "backend",
+  "back-end": "backend",
+  rpc: "api",
+  rest: "api",
+  graphql: "api",
+  mcp: "api",
+  websocket: "api",
+  ws: "api",
+  authentication: "auth",
+  authorization: "auth",
+  oauth: "auth",
+  login: "auth",
+  sso: "auth",
+  db: "data",
+  database: "data",
+  sql: "data",
+  sqlite: "data",
+  persistence: "data",
+  storage: "data",
+  devops: "infra",
+  infrastructure: "infra",
+  ci: "infra",
+  cd: "infra",
+  deploy: "infra",
+  deployment: "infra",
+  build: "infra",
+  packaging: "infra",
+  qa: "testing",
+  test: "testing",
+  tests: "testing",
+  e2e: "testing",
+  unit: "testing",
+  sec: "security",
+  privacy: "security",
+  permissions: "security",
+};
+
+/** Returns the board's effective curated tag list, falling back to `VIBE_DEFAULT_TAGS`. */
+export function resolveVibeAllowedTags(
+  allowedTags: ReadonlyArray<string> | null | undefined,
+): ReadonlyArray<VibeTag> {
+  if (!allowedTags || allowedTags.length === 0) {
+    return VIBE_DEFAULT_TAGS;
+  }
+  const seen = new Set<string>();
+  const resolved: Array<VibeTag> = [];
+  for (const raw of allowedTags) {
+    const cleaned = raw.trim().toLowerCase();
+    if (!cleaned || cleaned.length > VIBE_TAG_MAX_LENGTH || containsControlChar(cleaned)) continue;
+    if (seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    resolved.push(cleaned as VibeTag);
+    if (resolved.length >= VIBE_MAX_ALLOWED_TAGS) break;
+  }
+  return resolved.length > 0 ? resolved : VIBE_DEFAULT_TAGS;
+}
+
+/**
+ * Resolves the board's usable curated tags for creation-time derivation without
+ * falling back to `VIBE_DEFAULT_TAGS` when an explicit `allowedTags` list has
+ * zero usable entries (so boards with empty or unusable tag configurations never
+ * invent tags or block item/blocker creation).
+ */
+export function resolveUsableVibeAllowedTags(
+  allowedTags: ReadonlyArray<string> | null | undefined,
+): ReadonlyArray<VibeTag> {
+  if (allowedTags == null) {
+    return VIBE_DEFAULT_TAGS;
+  }
+  const seen = new Set<string>();
+  const resolved: Array<VibeTag> = [];
+  for (const raw of allowedTags) {
+    const cleaned = raw.trim().toLowerCase();
+    if (
+      !cleaned ||
+      cleaned.length > VIBE_TAG_MAX_LENGTH ||
+      containsControlChar(cleaned) ||
+      VIBE_RESERVED_TAG_NAMES.has(cleaned)
+    ) {
+      continue;
+    }
+    if (seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    resolved.push(cleaned as VibeTag);
+    if (resolved.length >= VIBE_MAX_ALLOWED_TAGS) break;
+  }
+  return resolved;
+}
+
+const VIBE_TAG_DERIVATION_KEYWORDS: Readonly<Record<VibeDefaultTag, ReadonlyArray<string>>> = {
+  ui: [
+    "ui",
+    "frontend",
+    "front-end",
+    "css",
+    "layout",
+    "button",
+    "dialog",
+    "modal",
+    "panel",
+    "card",
+    "header",
+    "topbar",
+    "toolbar",
+    "drawer",
+    "sidebar",
+    "chip",
+    "pill",
+    "badge",
+    "theme",
+    "dark",
+    "light",
+    "icon",
+    "style",
+    "render",
+    "component",
+    "visual",
+    "board",
+    "filter",
+  ],
+  ux: [
+    "ux",
+    "a11y",
+    "accessibility",
+    "design",
+    "usability",
+    "keyboard",
+    "focus",
+    "aria",
+    "screen-reader",
+    "prompt",
+    "copy",
+    "tooltip",
+    "banner",
+    "toast",
+    "onboarding",
+    "recovery",
+    "dismiss",
+    "empty",
+    "error",
+    "announce",
+  ],
+  mobile: [
+    "mobile",
+    "ios",
+    "android",
+    "react-native",
+    "responsive",
+    "narrow",
+    "touch",
+    "viewport",
+    "phone",
+    "tablet",
+  ],
+  backend: [
+    "backend",
+    "back-end",
+    "server",
+    "worker",
+    "scheduler",
+    "queue",
+    "daemon",
+    "process",
+    "service",
+    "orchestration",
+    "handler",
+    "runtime",
+    "sync",
+    "engine",
+  ],
+  api: [
+    "api",
+    "rpc",
+    "rest",
+    "graphql",
+    "mcp",
+    "websocket",
+    "ws",
+    "http",
+    "endpoint",
+    "webhook",
+    "contract",
+    "payload",
+    "schema",
+    "tool",
+  ],
+  auth: [
+    "auth",
+    "authentication",
+    "authorization",
+    "oauth",
+    "login",
+    "signin",
+    "sign-in",
+    "sso",
+    "token",
+    "credential",
+    "credentials",
+    "session",
+    "account",
+  ],
+  data: [
+    "data",
+    "db",
+    "database",
+    "sql",
+    "sqlite",
+    "persistence",
+    "storage",
+    "store",
+    "migration",
+    "migrations",
+    "cache",
+    "query",
+    "snapshot",
+    "record",
+  ],
+  infra: [
+    "infra",
+    "devops",
+    "infrastructure",
+    "ci",
+    "cd",
+    "deploy",
+    "deployment",
+    "deployments",
+    "release",
+    "build",
+    "packaging",
+    "docker",
+    "worktree",
+    "host",
+    "disk",
+    "pipeline",
+    "merge",
+    "git",
+    "ops",
+    "env",
+  ],
+  testing: [
+    "testing",
+    "test",
+    "tests",
+    "qa",
+    "e2e",
+    "unit",
+    "vitest",
+    "playwright",
+    "spec",
+    "fixture",
+    "regression",
+    "harness",
+    "verify",
+    "verification",
+  ],
+  security: [
+    "security",
+    "sec",
+    "privacy",
+    "permissions",
+    "permission",
+    "secret",
+    "secrets",
+    "xss",
+    "csrf",
+    "injection",
+    "sanitize",
+    "encrypt",
+    "vulnerability",
+    "audit",
+  ],
+};
+
+function tokenizeTagText(text: string): ReadonlySet<string> {
+  const tokens = new Set<string>();
+  const lower = text.toLowerCase();
+  const matches = lower.match(/[a-z0-9]+(?:[-_][a-z0-9]+)*/gu);
+  if (!matches) return tokens;
+  for (const token of matches) {
+    tokens.add(token);
+    if (token.includes("-") || token.includes("_")) {
+      for (const part of token.split(/[-_]+/u)) {
+        if (part.length >= 2) tokens.add(part);
+      }
+    }
+    if (token.length >= 4 && token.endsWith("s") && !token.endsWith("ss")) {
+      tokens.add(token.slice(0, -1));
+    }
+    if (token.length >= 5 && token.endsWith("ing")) {
+      tokens.add(token.slice(0, -3));
+    }
+  }
+  return tokens;
+}
+
+function tagStemVariants(tag: string): ReadonlyArray<string> {
+  const lower = tag.toLowerCase();
+  const variants = new Set<string>([lower]);
+  if (lower.includes("-") || lower.includes("_")) {
+    for (const part of lower.split(/[-_]+/u)) {
+      if (part.length >= 2) variants.add(part);
+    }
+  }
+  if (lower.length >= 4 && lower.endsWith("s") && !lower.endsWith("ss")) {
+    variants.add(lower.slice(0, -1));
+  }
+  if (lower.length >= 5 && lower.endsWith("ing")) {
+    variants.add(lower.slice(0, -3));
+  }
+  return [...variants];
+}
+
+export interface DeriveVibeItemTagsInput {
+  readonly title: string;
+  readonly description?: string | null | undefined;
+  readonly itemType?: VibeItemType | null | undefined;
+  readonly priority?: VibeItemPriority | null | undefined;
+  readonly kind?: "default" | "deploy-recovery" | "merge-blocker" | undefined;
+  readonly failureCategory?: string | null | undefined;
+  readonly allowedTags: ReadonlyArray<string> | null | undefined;
+  readonly maxTags?: number | undefined;
+}
+
+/**
+ * Deterministically derives 1–3 appropriate tags strictly from the board's usable
+ * allowed tags for agent-created items and automatic system blockers when caller
+ * tags are absent or empty. Returns `[]` gracefully when the board has no usable
+ * allowed tags, without inventing tags or throwing.
+ */
+export function deriveVibeItemTags(input: DeriveVibeItemTagsInput): ReadonlyArray<VibeTag> {
+  const usable = resolveUsableVibeAllowedTags(input.allowedTags);
+  if (usable.length === 0) return [];
+  const cap = Math.max(1, Math.min(input.maxTags ?? 3, VIBE_MAX_TAGS_PER_ITEM));
+
+  const titleTokens = tokenizeTagText(input.title);
+  const descTokens = tokenizeTagText(input.description ?? "");
+  const scored: Array<{ readonly tag: VibeTag; readonly index: number; readonly score: number }> =
+    [];
+
+  for (let index = 0; index < usable.length; index += 1) {
+    const tag = usable[index]!;
+    const lower = tag.toLowerCase();
+    let score = 0;
+
+    // 1. Direct tag / sub-token / simple stem matches (works for both custom and default tags).
+    // Take the strongest direct match per surface so an exact token match does not double-count
+    // its own stem variant (e.g. `rendering` matching both `rendering` and `render`).
+    let titleDirectScore = 0;
+    let descDirectScore = 0;
+    for (const variant of tagStemVariants(lower)) {
+      if (titleTokens.has(variant)) {
+        titleDirectScore = Math.max(titleDirectScore, variant === lower ? 10 : 6);
+      }
+      if (descTokens.has(variant)) {
+        descDirectScore = Math.max(descDirectScore, variant === lower ? 4 : 2);
+      }
+    }
+    score += titleDirectScore + descDirectScore;
+
+    // 2. Canonical domain lexicon matches (including reverse-aliased custom tags like `frontend`/`ops`/`qa`).
+    const canonicalTarget: VibeDefaultTag | undefined = Object.hasOwn(
+      VIBE_TAG_DERIVATION_KEYWORDS,
+      lower,
+    )
+      ? (lower as VibeDefaultTag)
+      : Object.hasOwn(VIBE_DEFAULT_TAG_ALIASES, lower)
+        ? VIBE_DEFAULT_TAG_ALIASES[lower]
+        : undefined;
+    if (canonicalTarget) {
+      const keywords = VIBE_TAG_DERIVATION_KEYWORDS[canonicalTarget];
+      let titleHits = 0;
+      let descHits = 0;
+      for (const keyword of keywords) {
+        if (titleTokens.has(keyword)) titleHits += 1;
+        else if (descTokens.has(keyword)) descHits += 1;
+      }
+      score += Math.min(titleHits, 3) * 5 + Math.min(descHits, 4) * 2;
+    }
+
+    // 3. System-blocker domain priors (only when that tag exists in the board's usable set).
+    if (input.kind === "deploy-recovery") {
+      const isAuthFailure = input.failureCategory === "authentication";
+      if (isAuthFailure) {
+        if (canonicalTarget === "auth") score += 12;
+        if (canonicalTarget === "security") score += 6;
+        if (canonicalTarget === "infra") score += 5;
+      } else {
+        if (canonicalTarget === "infra") score += 12;
+        if (canonicalTarget === "backend") score += 3;
+      }
+      if (lower === "ops" || lower === "deploy" || lower === "deployment" || lower === "release") {
+        score += 12;
+      }
+    } else if (input.kind === "merge-blocker") {
+      if (canonicalTarget === "infra") score += 8;
+      if (canonicalTarget === "backend") score += 4;
+    }
+
+    if (score > 0) {
+      scored.push({ tag, index, score });
+    }
+  }
+
+  if (scored.length > 0) {
+    scored.sort((left, right) => right.score - left.score || left.index - right.index);
+    const topScore = scored[0]!.score;
+    const minScore = Math.max(4, Math.ceil(topScore * 0.4));
+    const chosen: Array<VibeTag> = [scored[0]!.tag];
+    for (const candidate of scored.slice(1)) {
+      if (chosen.length >= cap) break;
+      if (candidate.score >= minScore) {
+        chosen.push(candidate.tag);
+      }
+    }
+    return chosen;
+  }
+
+  // 4. Deterministic fallback when board has usable allowed tags but text had zero keyword hits.
+  const usableByLower = new Map<string, VibeTag>(usable.map((tag) => [tag.toLowerCase(), tag]));
+  const fallbackOrder: ReadonlyArray<string> =
+    input.kind === "deploy-recovery"
+      ? input.failureCategory === "authentication"
+        ? ["auth", "security", "infra", "backend"]
+        : ["infra", "backend", "api"]
+      : input.itemType === "chore"
+        ? ["infra", "backend", "ui"]
+        : input.itemType === "docs"
+          ? ["ux", "api", "backend"]
+          : ["backend", "ui", "infra"];
+  for (const preferred of fallbackOrder) {
+    const found = usableByLower.get(preferred);
+    if (found) return [found];
+  }
+  return [usable[0]!];
+}
+
+/** True when `tag` matches one of the board's effective curated tags (case-insensitive). */
+export function isVibeTagAllowed(
+  tag: string,
+  allowedTags: ReadonlyArray<string> | null | undefined,
+): boolean {
+  const key = tag.trim().toLowerCase();
+  if (!key) return false;
+  return resolveVibeAllowedTags(allowedTags).some((entry) => entry.toLowerCase() === key);
+}
+
+/** True when any tag in `tags` is outside the board's effective curated tag list. */
+export function vibeItemHasLegacyTags(
+  tags: ReadonlyArray<string> | null | undefined,
+  allowedTags: ReadonlyArray<string> | null | undefined,
+): boolean {
+  if (!tags || tags.length === 0) return false;
+  const allowedSet = new Set(
+    resolveVibeAllowedTags(allowedTags).map((entry) => entry.toLowerCase()),
+  );
+  return tags.some((tag) => {
+    const key = tag.trim().toLowerCase();
+    return key.length > 0 && !allowedSet.has(key);
+  });
+}
+
+/** Validates, lowercases, deduplicates, and bounds a board-level curated `allowedTags` list. */
+export function normalizeVibeAllowedTags(
+  tags: ReadonlyArray<string>,
+):
+  | { readonly ok: true; readonly tags: ReadonlyArray<VibeTag> }
+  | { readonly ok: false; readonly detail: string } {
+  const seen = new Set<string>();
+  const normalized: Array<VibeTag> = [];
+  for (const raw of tags) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      return { ok: false, detail: "Allowed tags cannot contain empty values." };
+    }
+    if (containsControlChar(trimmed)) {
+      return { ok: false, detail: `Tag "${trimmed}" cannot contain control characters.` };
+    }
+    if (trimmed.length > VIBE_TAG_MAX_LENGTH) {
+      return {
+        ok: false,
+        detail: `Tag "${trimmed.slice(0, 32)}…" exceeds the ${VIBE_TAG_MAX_LENGTH}-character limit.`,
+      };
+    }
+    const lower = trimmed.toLowerCase();
+    if (VIBE_RESERVED_TAG_NAMES.has(lower)) {
+      return {
+        ok: false,
+        detail: `Tag "${lower}" duplicates an itemType or priority label and cannot be added as a tag.`,
+      };
+    }
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    normalized.push(lower as VibeTag);
+    if (normalized.length > VIBE_MAX_ALLOWED_TAGS) {
+      return {
+        ok: false,
+        detail: `At most ${VIBE_MAX_ALLOWED_TAGS} allowed tags can be configured per board.`,
+      };
+    }
+  }
+  if (normalized.length === 0) {
+    return {
+      ok: false,
+      detail: "At least one allowed tag is required (or pass null to reset to defaults).",
+    };
+  }
+  return { ok: true, tags: normalized };
+}
+
+/**
+ * Validates and normalizes agent-supplied tags against the board's effective allowed tag list.
+ * Case-insensitive matches and safe aliases (when their canonical target is allowed) map cleanly;
+ * unknown tags or itemType/priority duplicates are rejected with an actionable error listing the allowed tags.
+ */
+export function validateVibeAgentTags(
+  tags: ReadonlyArray<string> | undefined,
+  boardAllowedTags: ReadonlyArray<string> | null | undefined,
+):
+  | { readonly ok: true; readonly tags: ReadonlyArray<VibeTag> }
+  | {
+      readonly ok: false;
+      readonly invalidTags: ReadonlyArray<string>;
+      readonly redundantTags: ReadonlyArray<string>;
+      readonly allowedTags: ReadonlyArray<VibeTag>;
+      readonly detail: string;
+    } {
+  const effectiveAllowed = resolveVibeAllowedTags(boardAllowedTags);
+  if (!tags || tags.length === 0) {
+    return { ok: true, tags: [] };
+  }
+  const allowedByLower = new Map<string, VibeTag>(
+    effectiveAllowed.map((entry) => [entry.toLowerCase(), entry]),
+  );
+  const seenAccepted = new Set<string>();
+  const accepted: Array<VibeTag> = [];
+  const seenInvalid = new Set<string>();
+  const invalidTags: Array<string> = [];
+  const redundantTags: Array<string> = [];
+
+  for (const raw of tags) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    const direct = allowedByLower.get(key);
+    const aliasTarget =
+      direct === undefined && Object.hasOwn(VIBE_DEFAULT_TAG_ALIASES, key)
+        ? VIBE_DEFAULT_TAG_ALIASES[key]
+        : undefined;
+    const resolved = direct ?? (aliasTarget ? allowedByLower.get(aliasTarget) : undefined);
+
+    if (resolved) {
+      const resolvedKey = resolved.toLowerCase();
+      if (!seenAccepted.has(resolvedKey) && accepted.length < VIBE_MAX_TAGS_PER_ITEM) {
+        seenAccepted.add(resolvedKey);
+        accepted.push(resolved);
+      }
+      continue;
+    }
+
+    if (!seenInvalid.has(key)) {
+      seenInvalid.add(key);
+      invalidTags.push(trimmed);
+      if (VIBE_REDUNDANT_METADATA_TAG_NAMES.has(key)) {
+        redundantTags.push(trimmed);
+      }
+    }
+  }
+
+  if (invalidTags.length > 0) {
+    const invalidList = invalidTags.map((tag) => `"${tag}"`).join(", ");
+    const allowedList = effectiveAllowed.join(", ");
+    const redundantHint =
+      redundantTags.length > 0
+        ? ` Use the structured itemType or priority fields instead of duplicating them as tags (${redundantTags.map((tag) => `"${tag}"`).join(", ")}).`
+        : "";
+    return {
+      ok: false,
+      invalidTags,
+      redundantTags,
+      allowedTags: effectiveAllowed,
+      detail: `Disallowed tag(s): ${invalidList}. Allowed tags for this board: ${allowedList}.${redundantHint}`,
+    };
+  }
+
+  return { ok: true, tags: accepted };
+}
+
+/**
+ * Normalizes human-edited item tags: trims, deduplicates case-insensitively, canonicalizes
+ * casing when a tag matches the board's curated list, and preserves legacy tags without error.
+ */
+export function normalizeVibeHumanTags(
+  tags: ReadonlyArray<string> | undefined,
+  boardAllowedTags?: ReadonlyArray<string> | null | undefined,
+): ReadonlyArray<VibeTag> {
+  if (!tags || tags.length === 0) return [];
+  const allowedByLower = new Map<string, VibeTag>(
+    resolveVibeAllowedTags(boardAllowedTags).map((entry) => [entry.toLowerCase(), entry]),
+  );
+  const seen = new Set<string>();
+  const result: Array<VibeTag> = [];
+  for (const raw of tags) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push((allowedByLower.get(key) ?? trimmed) as VibeTag);
+    if (result.length >= VIBE_MAX_TAGS_PER_ITEM) break;
+  }
+  return result;
+}
+
+export type VibeThreadRole =
+  | "builder"
+  | "advisor"
+  | "reviewer"
+  | "release"
+  | "deploy"
+  | "intake"
+  | "tag"
+  | "steer";
+
+export type VibeWorkflowChatRole = "builder" | "advisor" | "reviewer" | "release" | "deploy";
+
+export interface VibeThreadRoleInfo {
+  readonly role: VibeThreadRole;
+  readonly label: string;
+  readonly shortLabel: string;
+}
+
+/** Identifies a Vibe workflow chat's role and plain-language labels from its thread ID prefix. */
+export function resolveVibeThreadRole(
+  threadId: string | null | undefined,
+): VibeThreadRoleInfo | null {
+  if (!threadId) return null;
+  if (isVibeWorkerThreadId(threadId)) {
+    return { role: "builder", label: "Builder chat", shortLabel: "Builder" };
+  }
+  if (isVibeAdvisorThreadId(threadId)) {
+    return { role: "advisor", label: "Advisor chat", shortLabel: "Advisor" };
+  }
+  if (isVibeReviewThreadId(threadId)) {
+    return { role: "reviewer", label: "Review chat", shortLabel: "Review" };
+  }
+  if (isVibeReleaseThreadId(threadId)) {
+    return { role: "release", label: "Release chat", shortLabel: "Release" };
+  }
+  if (isVibeDeployThreadId(threadId)) {
+    return { role: "deploy", label: "Deploy chat", shortLabel: "Deploy" };
+  }
+  if (isVibeIntakeThreadId(threadId)) {
+    return { role: "intake", label: "Auto-route chat", shortLabel: "Auto-route" };
+  }
+  if (isVibeTagThreadId(threadId)) {
+    return { role: "tag", label: "Auto-tag chat", shortLabel: "Auto-tag" };
+  }
+  if (isVibeSteerThreadId(threadId)) {
+    return { role: "steer", label: "Steering chat", shortLabel: "Steer" };
+  }
+  return null;
+}
+
+export interface VibeWorkflowChatEntry {
+  readonly role: VibeWorkflowChatRole;
+  readonly threadId: ThreadId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly detail?: string | undefined;
+  readonly active: boolean;
+}
+
+export interface VibeItemWorkflowChats {
+  readonly chats: ReadonlyArray<VibeWorkflowChatEntry>;
+  readonly primaryChat: VibeWorkflowChatEntry | null;
+}
+
+type VibeWorkflowChatItemInput = Pick<
+  VibeItem,
+  "itemId" | "status" | "workerThreadId" | "advisorThreadId" | "releaseThreadId" | "attention"
+> & {
+  readonly deployRecovery?: VibeItem["deployRecovery"] | undefined;
+};
+
+type VibeWorkflowChatReviewInput = Pick<
+  VibeReview,
+  "round" | "reviewerThreadId" | "reviewerThreadExists" | "status"
+>;
+
+type VibeWorkflowChatReleaseInput = Pick<
+  VibeReleaseHistoryEntry,
+  "releaseId" | "itemIds" | "deployThreadId" | "deployStatus" | "createdAt" | "shippedAt"
+>;
+
+/**
+ * Resolves all directly navigable workflow chats for a Vibe item (Builder, Advisor,
+ * latest Reviewer, Release/Merge, and Deploy when available) along with the primary
+ * chat matching the item's current stage.
+ */
+export function resolveVibeItemWorkflowChats(input: {
+  readonly item: VibeWorkflowChatItemInput;
+  readonly reviews?: ReadonlyArray<VibeWorkflowChatReviewInput> | undefined;
+  readonly recentReleases?: ReadonlyArray<VibeWorkflowChatReleaseInput> | undefined;
+}): VibeItemWorkflowChats {
+  const { item, reviews, recentReleases } = input;
+  const chats: VibeWorkflowChatEntry[] = [];
+  const seenThreadIds = new Set<string>();
+
+  const pushChat = (entry: VibeWorkflowChatEntry) => {
+    if (seenThreadIds.has(entry.threadId)) return;
+    seenThreadIds.add(entry.threadId);
+    chats.push(entry);
+  };
+
+  if (item.workerThreadId) {
+    pushChat({
+      role: "builder",
+      threadId: item.workerThreadId,
+      label: "Builder chat",
+      shortLabel: "Builder",
+      active: item.status === "working" && item.advisorThreadId == null,
+    });
+  }
+
+  if (item.advisorThreadId) {
+    pushChat({
+      role: "advisor",
+      threadId: item.advisorThreadId,
+      label: "Advisor chat",
+      shortLabel: "Advisor",
+      active: item.status === "working",
+    });
+  }
+
+  let latestReview: VibeWorkflowChatReviewInput | undefined;
+  let latestExistingReview: VibeWorkflowChatReviewInput | undefined;
+  if (reviews && reviews.length > 0) {
+    for (const candidate of reviews) {
+      if (latestReview === undefined || candidate.round >= latestReview.round) {
+        latestReview = candidate;
+      }
+      if (
+        candidate.reviewerThreadExists !== false &&
+        (latestExistingReview === undefined || candidate.round >= latestExistingReview.round)
+      ) {
+        latestExistingReview = candidate;
+      }
+    }
+  }
+  const latestReviewIsPending =
+    item.status === "reviewing" &&
+    latestReview !== undefined &&
+    latestReview.reviewerThreadExists === false;
+  if (latestExistingReview?.reviewerThreadId) {
+    pushChat({
+      role: "reviewer",
+      threadId: latestExistingReview.reviewerThreadId,
+      label: "Review chat",
+      shortLabel: "Review",
+      detail: latestExistingReview.round > 0 ? `R${latestExistingReview.round}` : undefined,
+      active: item.status === "reviewing" && !latestReviewIsPending,
+    });
+  }
+
+  if (item.releaseThreadId) {
+    pushChat({
+      role: "release",
+      threadId: item.releaseThreadId,
+      label: "Release chat",
+      shortLabel: "Release",
+      active: item.status === "merging",
+    });
+  }
+
+  let matchedRelease: VibeWorkflowChatReleaseInput | undefined;
+  if (recentReleases && recentReleases.length > 0) {
+    for (const candidate of recentReleases) {
+      if (!candidate.deployThreadId || !candidate.itemIds.includes(item.itemId)) continue;
+      if (matchedRelease === undefined || compareVibeReleaseOrder(candidate, matchedRelease) > 0) {
+        matchedRelease = candidate;
+      }
+    }
+  }
+
+  const recoveryDeployThreadId =
+    item.deployRecovery && !item.deployRecovery.capacityHold
+      ? item.deployRecovery.deployThreadId
+      : null;
+  const deployThreadId = recoveryDeployThreadId ?? matchedRelease?.deployThreadId ?? null;
+  const deployActive = matchedRelease !== undefined && isActiveDeploy(matchedRelease);
+  const deployFailed = recoveryDeployThreadId !== null || matchedRelease?.deployStatus === "failed";
+
+  if (deployThreadId) {
+    pushChat({
+      role: "deploy",
+      threadId: deployThreadId,
+      label: "Deploy chat",
+      shortLabel: "Deploy",
+      active: deployActive,
+    });
+  }
+
+  const byRole = (role: VibeWorkflowChatRole) => chats.find((entry) => entry.role === role) ?? null;
+
+  let primaryChat: VibeWorkflowChatEntry | null = null;
+  switch (item.status) {
+    case "reviewing":
+      primaryChat = (!latestReviewIsPending ? byRole("reviewer") : null) ?? byRole("builder");
+      break;
+    case "working":
+      primaryChat = byRole("advisor") ?? byRole("builder");
+      break;
+    case "merging":
+    case "ready-to-release":
+      primaryChat = byRole("release") ?? byRole("reviewer") ?? byRole("builder");
+      break;
+    case "needs-you": {
+      const kind = item.attention?.kind;
+      const pauseSource = item.attention?.reviewerEditPause?.source;
+      if (
+        kind === "merge-blocked" ||
+        kind === "release-commit-blocked" ||
+        pauseSource === "release"
+      ) {
+        primaryChat = byRole("release") ?? byRole("builder");
+      } else if (pauseSource === "review") {
+        primaryChat = byRole("reviewer") ?? byRole("builder");
+      } else if (recoveryDeployThreadId) {
+        primaryChat = byRole("deploy") ?? byRole("builder");
+      } else if (latestReview?.status === "running" || latestReview?.status === "paused") {
+        primaryChat = byRole("reviewer") ?? byRole("builder");
+      } else {
+        primaryChat = byRole("builder") ?? byRole("reviewer") ?? byRole("release");
+      }
+      break;
+    }
+    case "done":
+      primaryChat =
+        (deployActive || deployFailed ? byRole("deploy") : null) ??
+        byRole("release") ??
+        byRole("reviewer") ??
+        byRole("builder") ??
+        byRole("deploy");
+      break;
+    default:
+      primaryChat = byRole("builder");
+      break;
+  }
+
+  return {
+    chats,
+    primaryChat: primaryChat ?? chats[0] ?? null,
+  };
+}
+
+/**
+ * Resolves unique Release Agent thread IDs linked to a release history entry's member items.
+ */
+export function resolveVibeReleaseItemChats(input: {
+  readonly itemIds: ReadonlyArray<VibeItemId>;
+  readonly itemsById: ReadonlyMap<
+    VibeItemId,
+    Pick<VibeItem, "itemId" | "title" | "releaseThreadId">
+  >;
+}): ReadonlyArray<{
+  readonly itemId: VibeItemId;
+  readonly itemTitle: string;
+  readonly releaseThreadId: ThreadId;
+}> {
+  const seen = new Set<string>();
+  const result: Array<{
+    readonly itemId: VibeItemId;
+    readonly itemTitle: string;
+    readonly releaseThreadId: ThreadId;
+  }> = [];
+  for (const itemId of input.itemIds) {
+    const item = input.itemsById.get(itemId);
+    if (!item?.releaseThreadId || seen.has(item.releaseThreadId)) continue;
+    seen.add(item.releaseThreadId);
+    result.push({
+      itemId: item.itemId,
+      itemTitle: item.title,
+      releaseThreadId: item.releaseThreadId,
+    });
+  }
+  return result;
+}
+
+/**
+ * Effective fast (expedited) build-and-review mode for an item: its own
+ * override when set, otherwise the board default, otherwise standard.
+ */
+export function resolveVibeFastMode(
+  item: { readonly fastMode?: boolean | null | undefined },
+  board: { readonly fastMode?: boolean | null | undefined } | null | undefined,
+): boolean {
+  return item.fastMode ?? board?.fastMode ?? false;
+}

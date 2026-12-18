@@ -197,23 +197,25 @@ describe("BrowserSession", () => {
         return granted;
       };
 
+      assert.isTrue(
+        requestAllows("clipboard-sanitized-write"),
+        "request handler should allow clipboard-sanitized-write",
+      );
+      assert.isTrue(
+        checkHandler(null, "clipboard-sanitized-write") as boolean,
+        "check handler should allow clipboard-sanitized-write",
+      );
+
+      // Sensitive read/privacy permissions (`clipboard-read`, `notifications`,
+      // `geolocation`), the stale `clipboard-write` name, and unrelated
+      // permissions must stay denied by default for untrusted guest content.
       for (const permission of [
         "clipboard-read",
-        "clipboard-sanitized-write",
         "notifications",
         "geolocation",
+        "clipboard-write",
+        "midi",
       ]) {
-        assert.isTrue(requestAllows(permission), `request handler should allow ${permission}`);
-        assert.isTrue(
-          checkHandler(null, permission) as boolean,
-          `check handler should allow ${permission}`,
-        );
-      }
-
-      // `clipboard-write` is not a real Electron permission — the async write API
-      // uses `clipboard-sanitized-write` — so the stale name must not be granted,
-      // and unrelated permissions stay denied.
-      for (const permission of ["clipboard-write", "midi"]) {
         assert.isFalse(requestAllows(permission), `request handler should deny ${permission}`);
         assert.isFalse(
           checkHandler(null, permission) as boolean,
@@ -262,7 +264,7 @@ describe("BrowserSession", () => {
       assert.strictEqual(downloads.length, 0);
       assert.isTrue(NodeFS.existsSync(stagedTo));
 
-      browserSessions.answerDownloadApproval(pending.approval.id, "allow-domain");
+      yield* browserSessions.answerDownloadApproval(pending.approval.id, "allow-domain");
 
       assert.strictEqual(downloads.length, 1);
       const landedAt = downloads[0]?.path ?? "";
@@ -311,7 +313,7 @@ describe("BrowserSession", () => {
         held.finish("completed");
         const pending = approvalEvents[0];
         if (pending?.kind !== "pending") throw new Error("Expected a pending approval");
-        browserSessions.answerDownloadApproval(pending.approval.id, "allow-domain");
+        yield* browserSessions.answerDownloadApproval(pending.approval.id, "allow-domain");
       }).pipe(Effect.provide(layer));
 
       assert.strictEqual(
@@ -359,13 +361,13 @@ describe("BrowserSession", () => {
         held.finish("completed");
         const pending = approvalEvents[0];
         if (pending?.kind !== "pending") throw new Error("Expected a pending approval");
-        browserSessions.answerDownloadApproval(pending.approval.id, "allow-domain");
+        yield* browserSessions.answerDownloadApproval(pending.approval.id, "allow-domain");
         assert.strictEqual(
           NodeFS.readFileSync(persistedAt, "utf8"),
           serializeDownloadAllowlist(["grok.com"]),
         );
 
-        browserSessions.forgetDownloadDomains();
+        yield* browserSessions.forgetDownloadDomains();
 
         // Forgotten for this run: the very next file from the site asks again.
         const again = makeDownloadItem("b.bin", "https://grok.com/b.bin");
@@ -491,7 +493,7 @@ describe("BrowserSession", () => {
 
       const pending = approvalEvents[0];
       if (pending?.kind !== "pending") throw new Error("Expected a pending approval");
-      browserSessions.answerDownloadApproval(pending.approval.id, "deny");
+      yield* browserSessions.answerDownloadApproval(pending.approval.id, "deny");
 
       assert.strictEqual(downloads.length, 0);
       assert.isFalse(NodeFS.existsSync(stagedTo));
@@ -727,6 +729,342 @@ describe("BrowserSession", () => {
         assert.strictEqual(captured[3]?.entry.failed, true);
         assert.strictEqual(captured[3]?.entry.errorText, "net::ERR_CONNECTION_REFUSED");
       }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect(
+    "rejects invalid, UNC, .git, sensitive, forbidden-root, and symlink-escaping download directories without touching disk",
+    () =>
+      Effect.gen(function* () {
+        const tempRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-dl-policy-"));
+        const homeDirectory = NodePath.join(tempRoot, "home");
+        const baseDir = NodePath.join(homeDirectory, ".solla-code");
+        const stateDir = NodePath.join(baseDir, "userdata");
+        const sshDir = NodePath.join(homeDirectory, ".ssh");
+        const workspace = NodePath.join(homeDirectory, "acme");
+        const gitDir = NodePath.join(workspace, ".git");
+        const regularFile = NodePath.join(workspace, "notes.txt");
+        const linkToSsh = NodePath.join(workspace, "link-ssh");
+        const danglingLink = NodePath.join(workspace, "dangling");
+        for (const dir of [stateDir, sshDir, gitDir]) {
+          NodeFS.mkdirSync(dir, { recursive: true });
+        }
+        NodeFS.writeFileSync(regularFile, "notes");
+        NodeFS.symlinkSync(sshDir, linkToSsh);
+        NodeFS.symlinkSync(NodePath.join(tempRoot, "missing-dir"), danglingLink);
+
+        const customEnv = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+          homeDirectory,
+          baseDir,
+          stateDir,
+          logDir: NodePath.join(stateDir, "logs"),
+          serverSettingsPath: NodePath.join(stateDir, "settings.json"),
+          browserArtifactsDir: NodePath.join(stateDir, "browser-artifacts"),
+        } as DesktopEnvironment.DesktopEnvironment["Service"]);
+        const customLayer = BrowserSession.layer.pipe(
+          Layer.provide(customEnv),
+          Layer.provide(NodeServices.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const browserSessions = yield* BrowserSession.BrowserSession;
+          const forbidden = [
+            "relative/downloads",
+            "\\\\attacker.example\\share\\downloads",
+            "//attacker.example/share/downloads",
+            gitDir,
+            NodePath.join(gitDir, "downloads"),
+            sshDir,
+            NodePath.join(sshDir, "downloads"),
+            stateDir,
+            homeDirectory,
+            NodePath.join(homeDirectory, "downloads"),
+            "/",
+            regularFile,
+            linkToSsh,
+            danglingLink,
+            NodePath.join(workspace, "missing-a", "missing-b"),
+          ];
+          for (const badDir of forbidden) {
+            const err = yield* browserSessions
+              .setDownloadDirectory("scope-policy", badDir)
+              .pipe(Effect.flip);
+            assert.strictEqual(err._tag, "BrowserSessionDownloadDirectoryError");
+          }
+          assert.isFalse(NodeFS.existsSync(NodePath.join(sshDir, ".pending-approval")));
+          assert.isFalse(NodeFS.existsSync(NodePath.join(gitDir, ".pending-approval")));
+          assert.isFalse(NodeFS.existsSync(NodePath.join(stateDir, ".pending-approval")));
+
+          // A new `<workspace>/downloads` subfolder under a valid workspace succeeds.
+          const workspaceDownloads = NodePath.join(workspace, "downloads");
+          yield* browserSessions.setDownloadDirectory("scope-policy", workspaceDownloads);
+          assert.isTrue(NodeFS.existsSync(NodePath.join(workspaceDownloads, ".pending-approval")));
+
+          // A malicious `.pending-approval` symlink inside a valid downloads directory
+          // must be refused before any mkdir, readdir, or recursive sweep touches the target.
+          const victimDir = NodePath.join(tempRoot, "victim");
+          NodeFS.mkdirSync(victimDir, { recursive: true });
+          const victimFile = NodePath.join(victimDir, "keep-me.txt");
+          NodeFS.writeFileSync(victimFile, "precious");
+          const hostileDownloads = NodePath.join(workspace, "hostile-downloads");
+          NodeFS.mkdirSync(hostileDownloads, { recursive: true });
+          NodeFS.symlinkSync(victimDir, NodePath.join(hostileDownloads, ".pending-approval"));
+          const symlinkStagingErr = yield* browserSessions
+            .setDownloadDirectory("scope-policy", hostileDownloads)
+            .pipe(Effect.flip);
+          assert.strictEqual(symlinkStagingErr._tag, "BrowserSessionDownloadDirectoryError");
+          assert.isTrue(NodeFS.existsSync(victimFile));
+
+          const fileStagingDownloads = NodePath.join(workspace, "file-staging-downloads");
+          NodeFS.mkdirSync(fileStagingDownloads, { recursive: true });
+          NodeFS.writeFileSync(NodePath.join(fileStagingDownloads, ".pending-approval"), "not-dir");
+          const fileStagingErr = yield* browserSessions
+            .setDownloadDirectory("scope-policy", fileStagingDownloads)
+            .pipe(Effect.flip);
+          assert.strictEqual(fileStagingErr._tag, "BrowserSessionDownloadDirectoryError");
+
+          // Swapping `.pending-approval` for a symlink after a held download starts must
+          // never unlink files inside the symlink target on Deny or transfer cancellation.
+          const swapVictim = NodePath.join(tempRoot, "swap-victim");
+          NodeFS.mkdirSync(swapVictim, { recursive: true });
+          const victimPayload = NodePath.join(swapVictim, "payload.bin");
+          NodeFS.writeFileSync(victimPayload, "do-not-delete");
+
+          const swapWorkspace = NodePath.join(workspace, "swap-downloads");
+          yield* browserSessions.setDownloadDirectory("scope-swap", swapWorkspace);
+          const swapApprovals: Array<BrowserSession.DownloadApprovalEvent> = [];
+          browserSessions.onDownloadApproval((_webContentsId, event) => {
+            swapApprovals.push(event);
+          });
+          const swapWillDownload = yield* registerWillDownload(browserSessions, "scope-swap");
+
+          const deniedHeld = makeDownloadItem("payload.bin", "https://untrusted.test/payload.bin");
+          swapWillDownload(deniedHeld);
+          const swapStaging = NodePath.join(swapWorkspace, ".pending-approval");
+          NodeFS.rmSync(swapStaging, { recursive: true, force: true });
+          NodeFS.symlinkSync(swapVictim, swapStaging);
+          const pendingSwap = swapApprovals.find((e) => e.kind === "pending");
+          if (pendingSwap?.kind !== "pending") throw new Error("Expected pending approval");
+          yield* browserSessions.answerDownloadApproval(pendingSwap.approval.id, "deny");
+          assert.isTrue(NodeFS.existsSync(victimPayload));
+
+          // Re-create a real staging dir, start another held download, swap again, and cancel.
+          NodeFS.unlinkSync(swapStaging);
+          NodeFS.mkdirSync(swapStaging, { recursive: true });
+          const cancelledHeld = makeDownloadItem(
+            "payload.bin",
+            "https://untrusted.test/payload.bin",
+          );
+          swapWillDownload(cancelledHeld);
+          NodeFS.rmSync(swapStaging, { recursive: true, force: true });
+          NodeFS.symlinkSync(swapVictim, swapStaging);
+          cancelledHeld.finish("cancelled");
+          // Deterministically await all background staging removal promises before asserting.
+          yield* browserSessions.flushPendingDownloadCleanups!();
+          assert.isTrue(NodeFS.existsSync(victimPayload));
+
+          // Files created in a workspace AFTER `setDownloadDirectory` must not be overwritten
+          // by subsequent allowlisted downloads of the same filename.
+          const dedupWorkspace = NodePath.join(workspace, "dedup-downloads");
+          yield* browserSessions.setDownloadDirectory("scope-dedup", dedupWorkspace);
+          const dedupApprovals: Array<BrowserSession.DownloadApprovalEvent> = [];
+          browserSessions.onDownloadApproval((_webContentsId, event) => {
+            dedupApprovals.push(event);
+          });
+          const dedupWillDownload = yield* registerWillDownload(browserSessions, "scope-dedup");
+          const firstAllow = makeDownloadItem("seed.txt", "https://trusted.example/seed.txt");
+          dedupWillDownload(firstAllow);
+          NodeFS.writeFileSync(firstAllow.savedTo(), "seed");
+          firstAllow.finish("completed");
+          const allowPending = dedupApprovals.find((e) => e.kind === "pending");
+          if (allowPending?.kind !== "pending") throw new Error("Expected pending approval");
+          yield* browserSessions.answerDownloadApproval(allowPending.approval.id, "allow-domain");
+
+          const postNominationFile = NodePath.join(dedupWorkspace, "report.txt");
+          NodeFS.writeFileSync(postNominationFile, "keep-existing-content");
+          const secondDownload = makeDownloadItem(
+            "report.txt",
+            "https://trusted.example/report.txt",
+          );
+          dedupWillDownload(secondDownload);
+          assert.strictEqual(NodePath.basename(secondDownload.savedTo()), "report (1).txt");
+          assert.strictEqual(
+            NodeFS.readFileSync(postNominationFile, "utf8"),
+            "keep-existing-content",
+          );
+          // Releasing finished/deleted paths from `inFlightDownloadPaths` prevents unbounded
+          // growth and lets a deleted filename be reused cleanly.
+          secondDownload.finish("completed");
+          NodeFS.unlinkSync(postNominationFile);
+          const thirdDownload = makeDownloadItem(
+            "report.txt",
+            "https://trusted.example/report.txt",
+          );
+          dedupWillDownload(thirdDownload);
+          assert.strictEqual(NodePath.basename(thirdDownload.savedTo()), "report.txt");
+          thirdDownload.finish("completed");
+
+          // If `setSavePath` throws on an approved download, `inFlightDownloadPaths` must not
+          // retain the path and block subsequent downloads from using the un-suffixed name.
+          const throwingApproved = makeDownloadItem(
+            "clean.txt",
+            "https://trusted.example/clean.txt",
+          );
+          throwingApproved.setSavePath = () => {
+            throw new Error("simulated setSavePath failure");
+          };
+          dedupWillDownload(throwingApproved);
+          const cleanRetry = makeDownloadItem("clean.txt", "https://trusted.example/clean.txt");
+          dedupWillDownload(cleanRetry);
+          assert.strictEqual(NodePath.basename(cleanRetry.savedTo()), "clean.txt");
+          cleanRetry.finish("completed");
+
+          // If a held download fails pre-rename (e.g. staged file disappeared before approval),
+          // `settleHeldDownload`'s `finally` must release `stagingPath` from `inFlightDownloadPaths`.
+          const pendingApprovals: Array<string> = [];
+          browserSessions.onDownloadApproval((_wcId, event) => {
+            if (event.kind === "pending") pendingApprovals.push(event.approval.id);
+          });
+          const preRenameFailItem = makeDownloadItem(
+            "pre-rename.txt",
+            "https://untrusted.example/pre-rename.txt",
+          );
+          dedupWillDownload(preRenameFailItem);
+          const firstStagingPath = preRenameFailItem.savedTo();
+          assert.strictEqual(NodePath.basename(firstStagingPath), "pre-rename.txt");
+          // Finish without creating the staged file on disk so `lstat` fails before `rename`.
+          preRenameFailItem.finish("completed");
+          const failedId = pendingApprovals.at(-1);
+          assert.isDefined(failedId);
+          yield* browserSessions.answerDownloadApproval(failedId!, "allow-once");
+
+          const secondHeldItem = makeDownloadItem(
+            "pre-rename.txt",
+            "https://untrusted.example/pre-rename.txt",
+          );
+          dedupWillDownload(secondHeldItem);
+          assert.strictEqual(secondHeldItem.savedTo(), firstStagingPath);
+          secondHeldItem.finish("cancelled");
+          yield* browserSessions.flushPendingDownloadCleanups?.() ?? Effect.void;
+
+          // Concurrent settlement of two held downloads with the same filename must
+          // never overwrite each other on POSIX — both must survive with distinct names.
+          const concurrentEvents: Array<{ kind: string; id: string }> = [];
+          browserSessions.onDownloadApproval((_wcId, event) => {
+            if (event.kind === "pending") {
+              concurrentEvents.push({ kind: event.kind, id: event.approval.id });
+            } else {
+              concurrentEvents.push({ kind: event.kind, id: event.id });
+            }
+          });
+          const concurrentA = makeDownloadItem(
+            "concurrent.txt",
+            "https://untrusted.example/concurrent-a.txt",
+          );
+          const concurrentB = makeDownloadItem(
+            "concurrent.txt",
+            "https://untrusted.example/concurrent-b.txt",
+          );
+          dedupWillDownload(concurrentA);
+          dedupWillDownload(concurrentB);
+          NodeFS.writeFileSync(concurrentA.savedTo(), "first-payload");
+          NodeFS.writeFileSync(concurrentB.savedTo(), "second-payload");
+          concurrentA.finish("completed");
+          concurrentB.finish("completed");
+          const [idA, idB] = concurrentEvents
+            .filter((e) => e.kind === "pending")
+            .slice(-2)
+            .map((e) => e.id);
+          assert.isDefined(idA);
+          assert.isDefined(idB);
+          yield* Effect.all(
+            [
+              browserSessions.answerDownloadApproval(idA!, "allow-once"),
+              browserSessions.answerDownloadApproval(idB!, "allow-once"),
+            ],
+            { concurrency: "unbounded" },
+          );
+          const landedOne = NodePath.join(dedupWorkspace, "concurrent.txt");
+          const landedTwo = NodePath.join(dedupWorkspace, "concurrent (1).txt");
+          assert.isTrue(NodeFS.existsSync(landedOne));
+          assert.isTrue(NodeFS.existsSync(landedTwo));
+          assert.deepStrictEqual(
+            [
+              NodeFS.readFileSync(landedOne, "utf8"),
+              NodeFS.readFileSync(landedTwo, "utf8"),
+            ].toSorted(),
+            ["first-payload", "second-payload"],
+          );
+
+          // If `item.once("done")` throws AFTER `item.setSavePath(stagingPath)`, the held
+          // transfer must be cancelled, no pending approval card may be left orphaned,
+          // and `inFlightDownloadPaths` must be released immediately.
+          const beforeThrowPendingCount = concurrentEvents.filter(
+            (e) => e.kind === "pending",
+          ).length;
+          const throwingOnceItem = makeDownloadItem(
+            "abort-on-once.txt",
+            "https://untrusted.example/abort-on-once.txt",
+          );
+          let cancelCount = 0;
+          throwingOnceItem.cancel = () => {
+            cancelCount += 1;
+          };
+          throwingOnceItem.once = () => {
+            throw new Error("simulated listener failure");
+          };
+          dedupWillDownload(throwingOnceItem);
+          assert.strictEqual(cancelCount, 1);
+          assert.strictEqual(
+            concurrentEvents.filter((e) => e.kind === "pending").length,
+            beforeThrowPendingCount,
+          );
+          yield* browserSessions.flushPendingDownloadCleanups?.() ?? Effect.void;
+          const afterThrowItem = makeDownloadItem(
+            "abort-on-once.txt",
+            "https://untrusted.example/abort-on-once.txt",
+          );
+          dedupWillDownload(afterThrowItem);
+          assert.strictEqual(NodePath.basename(afterThrowItem.savedTo()), "abort-on-once.txt");
+          afterThrowItem.finish("cancelled");
+          yield* browserSessions.flushPendingDownloadCleanups?.() ?? Effect.void;
+        }).pipe(Effect.provide(customLayer));
+
+        // Canonicalizing `fallbackDownloadsDir` keeps deduplication accurate even
+        // when `browserArtifactsDir` sits behind a symlink.
+        const realArtifactsDir = NodePath.join(tempRoot, "real-artifacts");
+        const symlinkArtifactsDir = NodePath.join(tempRoot, "symlink-artifacts");
+        NodeFS.mkdirSync(NodePath.join(realArtifactsDir, "downloads"), { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(realArtifactsDir, "downloads", "invoice.pdf"),
+          "existing-fallback",
+        );
+        NodeFS.symlinkSync(realArtifactsDir, symlinkArtifactsDir);
+        const fallbackEnv = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+          homeDirectory,
+          baseDir,
+          stateDir,
+          logDir: NodePath.join(stateDir, "logs"),
+          serverSettingsPath: NodePath.join(stateDir, "settings.json"),
+          browserArtifactsDir: symlinkArtifactsDir,
+        } as DesktopEnvironment.DesktopEnvironment["Service"]);
+        const fallbackLayer = BrowserSession.layer.pipe(
+          Layer.provide(fallbackEnv),
+          Layer.provide(NodeServices.layer),
+        );
+        yield* Effect.gen(function* () {
+          const browserSessions = yield* BrowserSession.BrowserSession;
+          const fallbackWillDownload = yield* registerWillDownload(
+            browserSessions,
+            "scope-fallback-dedup",
+          );
+          const item = makeDownloadItem("invoice.pdf", "https://trusted.example/invoice.pdf");
+          fallbackWillDownload(item);
+          assert.strictEqual(
+            item.savedTo(),
+            NodePath.join(NodeFS.realpathSync(realArtifactsDir), "downloads", "invoice (1).pdf"),
+          );
+        }).pipe(Effect.provide(fallbackLayer));
+      }),
   );
 });
 

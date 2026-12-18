@@ -169,6 +169,7 @@ type ServerAuthGateState =
     };
 
 let bootstrapPromise: Promise<ServerAuthGateState> | null = null;
+let bootstrapPromiseStartedAtMs: number | null = null;
 let resolvedAuthenticatedGateState: ServerAuthGateState | null = null;
 const AUTH_SESSION_ESTABLISH_TIMEOUT_MS = 2_000;
 const AUTH_SESSION_ESTABLISH_STEP_MS = 100;
@@ -195,11 +196,15 @@ export function takePairingTokenFromUrl(): string | null {
   return token;
 }
 
-function getDesktopBootstrapCredential(): string | null {
+async function getDesktopBootstrapCredential(): Promise<string | null> {
   // Both backends share the same bootstrap token (DesktopBackendConfiguration
   // mints one tokenRef and feeds it to both resolvers), so picking the
   // primary entry is fine even when the WSL backend is also registered.
-  const bootstraps = window.desktopBridge?.getLocalEnvironmentBootstraps() ?? [];
+  const bridge = window.desktopBridge;
+  const bootstraps =
+    typeof bridge?.getLocalEnvironmentBootstrapsAsync === "function"
+      ? await bridge.getLocalEnvironmentBootstrapsAsync()
+      : (bridge?.getLocalEnvironmentBootstraps() ?? []);
   const primary = bootstraps.find((entry) => entry.id === PRIMARY_LOCAL_ENVIRONMENT_ID);
   return typeof primary?.bootstrapToken === "string" && primary.bootstrapToken.length > 0
     ? primary.bootstrapToken
@@ -247,6 +252,8 @@ function readEnvironmentHttpErrorStatus(error: EnvironmentHttpCommonErrorType): 
       return 403;
     case "EnvironmentResourceNotFoundError":
       return 404;
+    case "EnvironmentRateLimitedError":
+      return 429;
     case "EnvironmentInternalError":
       return 500;
   }
@@ -349,7 +356,7 @@ export function isTransientBootstrapError(error: unknown): boolean {
 }
 
 async function bootstrapServerAuth(): Promise<ServerAuthGateState> {
-  const bootstrapCredential = getDesktopBootstrapCredential();
+  const bootstrapCredential = await getDesktopBootstrapCredential();
   const currentSession = await fetchSessionState();
   if (currentSession.authenticated) {
     return { status: "authenticated" };
@@ -543,12 +550,17 @@ export async function resolveInitialServerAuthGateState(): Promise<ServerAuthGat
     return resolvedAuthenticatedGateState;
   }
 
-  if (bootstrapPromise) {
+  if (
+    bootstrapPromise &&
+    bootstrapPromiseStartedAtMs !== null &&
+    Date.now() - bootstrapPromiseStartedAtMs < BOOTSTRAP_RETRY_TIMEOUT_MS + 2_000
+  ) {
     return bootstrapPromise;
   }
 
   const nextPromise = bootstrapServerAuth();
   bootstrapPromise = nextPromise;
+  bootstrapPromiseStartedAtMs = Date.now();
   return nextPromise
     .then((result) => {
       if (result.status === "authenticated") {
@@ -559,8 +571,19 @@ export async function resolveInitialServerAuthGateState(): Promise<ServerAuthGat
     .finally(() => {
       if (bootstrapPromise === nextPromise) {
         bootstrapPromise = null;
+        bootstrapPromiseStartedAtMs = null;
       }
     });
+}
+
+/**
+ * Supersedes a stalled in-flight startup bootstrap attempt (for example a fetch
+ * frozen across iOS/macOS installed-app suspension) so an explicit or post-wake
+ * retry starts a fresh probe instead of awaiting the pre-sleep request.
+ */
+export function resetInFlightServerAuthBootstrap(): void {
+  bootstrapPromise = null;
+  bootstrapPromiseStartedAtMs = null;
 }
 
 // Used by the WSL backend swap: invalidate the cached authenticated state
@@ -570,10 +593,12 @@ export async function resolveInitialServerAuthGateState(): Promise<ServerAuthGat
 export async function reauthenticatePrimaryEnvironment(): Promise<ServerAuthGateState> {
   resolvedAuthenticatedGateState = null;
   bootstrapPromise = null;
+  bootstrapPromiseStartedAtMs = null;
   return resolveInitialServerAuthGateState();
 }
 
 export function __resetServerAuthBootstrapForTests() {
   bootstrapPromise = null;
+  bootstrapPromiseStartedAtMs = null;
   resolvedAuthenticatedGateState = null;
 }

@@ -8,6 +8,7 @@ export function SettingsRestoreDefaultsButton({ onRestored }: { onRestored: () =
     <Button
       size="xs"
       variant="ghost"
+      className="max-md:h-11 max-md:px-3"
       disabled={changedSettingLabels.length === 0}
       onClick={() => void restoreDefaults()}
     >

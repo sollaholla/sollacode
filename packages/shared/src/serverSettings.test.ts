@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 import { describe, expect, it } from "vite-plus/test";
+import { deepMerge } from "./Struct.ts";
 import { resolveServerBackgroundActivitySettings } from "./backgroundActivitySettings.ts";
 import { createModelSelection } from "./model.ts";
 import {
@@ -16,9 +17,59 @@ import {
   parsePersistedServerObservabilitySettings,
   resolveSourceControlWriterModelSelection,
   resolveUtilityAiModelSelection,
+  sharedProviderSelection,
 } from "./serverSettings.ts";
 
 describe("serverSettings helpers", () => {
+  it("keeps shared account choices within a provider and resets them independently from limits", () => {
+    const codex = ProviderDriverKind.make("codex");
+    const claude = ProviderDriverKind.make("claudeAgent");
+    const primary = ProviderInstanceId.make("codex");
+    const secondary = ProviderInstanceId.make("studio");
+    const first = createModelSelection(secondary, "example", [
+      { id: "reasoningEffort", value: "high" },
+    ]);
+    const second = createModelSelection(ProviderInstanceId.make("claudeAgent"), "alternate");
+    const configured = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      providerInstanceChanges: { [secondary]: { driver: codex } },
+      chatMode: "shared-backend",
+      sharedBackend: {
+        providerSelections: { [codex]: first, [claude]: second },
+        instances: { [primary]: { maxActiveThreads: 2 } },
+      },
+    });
+    expect(sharedProviderSelection(configured, primary)).toEqual(first);
+    expect(sharedProviderSelection(configured, secondary)).toEqual(first);
+    expect(sharedProviderSelection(configured, second.instanceId)).toEqual(second);
+    expect(
+      sharedProviderSelection({ ...configured, chatMode: "standard" }, primary),
+    ).toBeUndefined();
+    const invalid = applyServerSettingsPatch(configured, {
+      sharedBackend: { providerSelections: { [codex]: second } },
+    });
+    expect(sharedProviderSelection(invalid, primary)).toBeUndefined();
+    const cleared = applyServerSettingsPatch(configured, {
+      sharedBackend: { providerSelections: { [codex]: null } },
+    });
+    expect(sharedProviderSelection(cleared, primary)).toBeUndefined();
+    expect(sharedProviderSelection(cleared, second.instanceId)).toEqual(second);
+    expect(cleared.sharedBackend.instances[primary]?.maxActiveThreads).toBe(2);
+    const changedLimit = applyServerSettingsPatch(configured, {
+      sharedBackend: { instances: { [primary]: null } },
+    });
+    expect(sharedProviderSelection(changedLimit, primary)).toEqual(first);
+  });
+  it("migrates a legacy question opt-in once and preserves later explicit choices", () => {
+    const migration = { initializeAskFewerQuestions: true } as const;
+    expect(DEFAULT_SERVER_SETTINGS.askFewerQuestionsEnabled).toBeUndefined();
+    const enabled = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, migration);
+    expect(enabled.askFewerQuestionsEnabled).toBe(true);
+    expect(enabled).not.toHaveProperty("initializeAskFewerQuestions");
+    const disabled = applyServerSettingsPatch(enabled, { askFewerQuestionsEnabled: false });
+    expect(applyServerSettingsPatch(disabled, migration).askFewerQuestionsEnabled).toBe(false);
+    expect(disabled.agentModeAnswers).toBe(DEFAULT_SERVER_SETTINGS.agentModeAnswers);
+  });
+
   it("resolves app-owned AI work from the configured utility model", () => {
     const configured = createModelSelection(
       ProviderInstanceId.make("claudeAgent"),
@@ -98,6 +149,43 @@ describe("serverSettings helpers", () => {
     expect("openAiApiKey" in next.orchestrator).toBe(false);
     expect("xaiApiKey" in next.orchestrator).toBe(false);
     expect(next.orchestrator.enabled).toBe(true);
+  });
+
+  it("applies providerInstanceChanges without leaking the write-only field onto ServerSettings", () => {
+    const sibling = ProviderInstanceId.make("codex");
+    const claude2 = ProviderInstanceId.make("claudeAgent_2");
+    const base = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [sibling]: {
+          driver: ProviderDriverKind.make("codex"),
+          displayName: "Codex",
+          enabled: true,
+          config: { enabled: true, customModels: [] },
+        },
+      },
+    };
+    const added = applyServerSettingsPatch(base, {
+      providerInstanceChanges: {
+        [claude2]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          displayName: "Claude 2",
+          enabled: true,
+          config: { enabled: true, customModels: [], apiKey: "secret-should-not-leak-in-changes" },
+        },
+      },
+    });
+
+    expect(added.providerInstances[claude2]?.displayName).toBe("Claude 2");
+    expect(added.providerInstances[sibling]).toEqual(base.providerInstances[sibling]);
+    expect("providerInstanceChanges" in added).toBe(false);
+
+    const removed = applyServerSettingsPatch(added, {
+      providerInstanceChanges: { [claude2]: null },
+    });
+    expect(removed.providerInstances[claude2]).toBeUndefined();
+    expect(removed.providerInstances[sibling]).toEqual(base.providerInstances[sibling]);
+    expect("providerInstanceChanges" in removed).toBe(false);
   });
 
   it("merges orchestrator settings without dropping untouched fields", () => {
@@ -620,5 +708,56 @@ describe("serverSettings helpers", () => {
     });
 
     expect(resolved.pauseWhenOnBattery).toBe(false);
+  });
+
+  it("guards deepMerge against prototype-pollution keys", () => {
+    const patch = JSON.parse(
+      '{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},"safe":"ok"}',
+    ) as Record<string, unknown>;
+    const merged = deepMerge({ safe: "initial" } as Record<string, unknown>, patch);
+    expect(merged["safe"]).toBe("ok");
+    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+    expect(Object.hasOwn(merged, "__proto__")).toBe(false);
+    expect(Object.hasOwn(merged, "constructor")).toBe(false);
+    expect(Object.hasOwn(merged, "prototype")).toBe(false);
+  });
+
+  it("updates the provider limit without changing other instances", () => {
+    const instance = ProviderInstanceId.make("codex");
+    const other = ProviderInstanceId.make("claudeAgent");
+    const configured = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      chatMode: "shared-backend",
+      sharedBackend: {
+        maxActiveThreads: 6,
+        instances: {
+          [instance]: { maxActiveThreads: 2 },
+          [other]: { maxActiveThreads: 8 },
+        },
+      },
+    });
+    const cleared = applyServerSettingsPatch(configured, {
+      sharedBackend: { instances: { [instance]: null } },
+    });
+    expect(cleared.chatMode).toBe("shared-backend");
+    expect(cleared.sharedBackend).toEqual({
+      maxActiveThreads: 6,
+      instances: { [other]: { maxActiveThreads: 8 } },
+    });
+    expect(configured.sharedBackend.instances[instance]?.maxActiveThreads).toBe(2);
+
+    // Prototype-pollution keys in sharedBackend.instances are ignored defensively.
+    const hostileInstances = JSON.parse(
+      '{"__proto__":{"maxActiveThreads":8},"constructor":{"maxActiveThreads":8},"prototype":{"maxActiveThreads":8}}',
+    ) as NonNullable<
+      NonNullable<Parameters<typeof applyServerSettingsPatch>[1]["sharedBackend"]>["instances"]
+    >;
+    const sanitized = applyServerSettingsPatch(cleared, {
+      sharedBackend: {
+        instances: hostileInstances,
+      },
+    });
+    expect(Object.hasOwn(sanitized.sharedBackend.instances, "__proto__")).toBe(false);
+    expect(Object.hasOwn(sanitized.sharedBackend.instances, "constructor")).toBe(false);
+    expect(Object.hasOwn(sanitized.sharedBackend.instances, "prototype")).toBe(false);
   });
 });

@@ -11,7 +11,7 @@ import {
   type NativeStackNavigationOptions,
 } from "@react-navigation/native-stack";
 import { type ComponentType, useEffect, useRef } from "react";
-import { DynamicColorIOS, Platform, Pressable, ScrollView, StyleSheet } from "react-native";
+import { DynamicColorIOS, Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { useResolveClassNames } from "uniwind";
 
 import { AppText as Text } from "./components/AppText";
@@ -21,6 +21,7 @@ import { HardwareKeyboardCommandProvider } from "./features/keyboard/HardwareKey
 import { HomeRouteScreen } from "./features/home/HomeRouteScreen";
 import { useAppShortcuts } from "./features/shortcuts/useAppShortcuts";
 import { useIncomingShare } from "./features/sharing/IncomingShareProvider";
+import { AppUpdatePromptBanner } from "./features/updates/AppUpdatePromptBanner";
 import {
   EMPTY_INCOMING_SHARE_PRESENTATION_STATE,
   transitionIncomingSharePresentation,
@@ -552,9 +553,12 @@ function RootStackLayout(props: {
     <HardwareKeyboardCommandProvider pathname={pathname}>
       <ShowcaseCaptureCoordinator pathname={pathname} />
       <IncomingAgentCallObserver voiceScreenOpen={voiceScreenOpen} />
-      <AdaptiveWorkspaceLayout pathname={workspacePathname}>
-        {props.children}
-      </AdaptiveWorkspaceLayout>
+      <View className="flex-1" collapsable={false}>
+        <AdaptiveWorkspaceLayout pathname={workspacePathname}>
+          {props.children}
+        </AdaptiveWorkspaceLayout>
+        <AppUpdatePromptBanner suppressed={SHOWCASE_ENABLED || voiceScreenOpen} />
+      </View>
     </HardwareKeyboardCommandProvider>
   );
 }
@@ -589,6 +593,8 @@ function NotFoundScreen() {
         Route not found
       </Text>
       <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Return home"
         style={returnHomeButtonStyle}
         onPress={() => navigation.dispatch(StackActions.replace("Home"))}
       >

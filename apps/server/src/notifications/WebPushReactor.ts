@@ -1,6 +1,7 @@
 import { DateTime, Effect, Layer, Option, Schema, Stream } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 import {
+  isVibeThreadId,
   PROJECT_ACTION_SAVED_ACTIVITY_KIND,
   type EnvironmentId,
   type OrchestrationEvent,
@@ -9,6 +10,7 @@ import { parseResponseApprovalPrompt } from "@t3tools/shared/responseApprovalPro
 import { isUsageLockedError } from "@t3tools/shared/threadPause";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
+import { VibeBoards } from "../vibe/VibeBoards.ts";
 import { MISSED_CALL_NOTIFICATION_PREFIX } from "../vm/AgentCalls.ts";
 import { VmAgentWorkspace } from "../vm/VmAgentWorkspace.ts";
 import { WebPush, type PushAttention } from "./WebPush.ts";
@@ -76,6 +78,7 @@ export function pushActionForEvent(
   if (event.type === "thread.session-set") {
     const { threadId, session } = event.payload;
     if (
+      !isVibeThreadId(threadId) &&
       session.status === "error" &&
       session.activeTurnId === null &&
       isUsageLockedError(session.lastError)
@@ -205,6 +208,14 @@ export const WebPushReactorLive = Layer.effectDiscard(
           function* (event) {
             const action = pushActionForEvent(event, environmentId);
             if (!action) return;
+            if (event.type === "thread.session-set" && "publish" in action) {
+              const settledRows = yield* sql<{ readonly settledOverride: string | null }>`
+                SELECT settled_override AS "settledOverride"
+                FROM projection_threads
+                WHERE thread_id = ${event.payload.threadId}
+                LIMIT 1`;
+              if (settledRows[0]?.settledOverride === "settled") return;
+            }
             // Questions Agent mode will answer still notify: its countdown is
             // the person's chance to answer, and the alert clears when it lands.
             yield* "publish" in action ? push.publish(action.publish) : push.cancel(action.cancel);
@@ -214,6 +225,47 @@ export const WebPushReactorLive = Layer.effectDiscard(
       ),
       Effect.forkScoped,
     );
+
+    const vibeBoards = yield* Effect.serviceOption(VibeBoards);
+    if (Option.isSome(vibeBoards)) {
+      const activeVibeAlertTags = new Set<string>();
+      yield* vibeBoards.value.overviewStream.pipe(
+        Stream.runForEach(
+          Effect.fn("WebPush.onVibeOverview")(
+            function* (event) {
+              const currentTags = new Set<string>();
+              for (const board of event.overview.boards) {
+                for (const item of board.attentionItems ?? []) {
+                  const tag = `vibe-item:${item.itemId}`;
+                  currentTags.add(tag);
+                  yield* push.publish({
+                    key: `vibe:${item.itemId}:${item.at}`,
+                    tag,
+                    kind: "request",
+                    title:
+                      item.kind === "usage-limit"
+                        ? "Vibe board paused on usage limit"
+                        : "Vibe board needs attention",
+                    body: `${item.title}: ${item.message}`,
+                    path: `/vibe/${encodeURIComponent(environmentId)}/${encodeURIComponent(board.projectId)}`,
+                    createdAt: item.at,
+                  });
+                }
+              }
+              for (const tag of activeVibeAlertTags) {
+                if (!currentTags.has(tag)) {
+                  yield* push.cancel(tag);
+                }
+              }
+              activeVibeAlertTags.clear();
+              for (const tag of currentTags) activeVibeAlertTags.add(tag);
+            },
+            Effect.ignoreCause({ log: true }),
+          ),
+        ),
+        Effect.forkScoped,
+      );
+    }
 
     // Catch requests that were persisted just before a restart. Older alerts are
     // excluded by each device's subscription time and the delivery dedupe key.
@@ -272,12 +324,14 @@ export const WebPushReactorLive = Layer.effectDiscard(
     JOIN projection_threads t ON t.thread_id = s.thread_id
     WHERE t.archived_at IS NULL
       AND t.deleted_at IS NULL
+      AND (t.settled_override IS NULL OR t.settled_override != 'settled')
       AND t.pending_work_kind IS NULL
       AND s.status IN ('error', 'stopped', 'interrupted')
       AND s.active_turn_id IS NULL
       AND s.last_error IS NOT NULL
       AND s.updated_at >= ${cutoff}`;
     for (const row of usageLockedSessions) {
+      if (isVibeThreadId(row.threadId)) continue;
       if (!isUsageLockedError(row.lastError)) continue;
       yield* push.publish(
         usageLimitPushAttention({

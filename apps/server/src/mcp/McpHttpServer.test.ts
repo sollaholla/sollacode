@@ -29,6 +29,7 @@ import {
   SOLLA_TERMINAL_MCP_SERVER_INSTRUCTIONS,
   TERMINAL_AGENT_PROVIDER_INSTANCE_ID,
 } from "./McpServerInstructions.ts";
+import { REVIEWER_POLICY } from "../vibe/reviewerPolicy.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 
@@ -125,6 +126,50 @@ it("removes non-object structured tool output from MCP responses", () => {
   expect(payload.result.structuredContent).toEqual({ ok: true });
 });
 
+it("preserves the full tools/list response on Vibe review and advisor threads", () => {
+  const listResponse = HttpServerResponse.jsonUnsafe({
+    jsonrpc: "2.0",
+    id: 3,
+    result: {
+      tools: [
+        { name: "vibe_submit_review" },
+        { name: "vibe_verification" },
+        { name: "vibe_board" },
+        { name: "workspace_consult" },
+        { name: "preview_open" },
+        { name: "thread_artifact" },
+      ],
+    },
+  });
+
+  for (const vibeThreadId of [
+    ThreadId.make("vibe-review:item-123"),
+    ThreadId.make("vibe-advisor:item-123:start"),
+  ]) {
+    const response = McpHttpServer.normalizeMcpHttpResponse(listResponse, {
+      ...invocation,
+      threadId: vibeThreadId,
+    });
+    expect(response.body._tag).toBe("Uint8Array");
+    if (response.body._tag !== "Uint8Array") continue;
+    const payload = JSON.parse(new TextDecoder().decode(response.body.body));
+    expect(payload.result.tools).toEqual([
+      { name: "vibe_submit_review" },
+      { name: "vibe_verification" },
+      { name: "vibe_board" },
+      { name: "workspace_consult" },
+      { name: "preview_open" },
+      { name: "thread_artifact" },
+    ]);
+  }
+
+  const regularResponse = McpHttpServer.normalizeMcpHttpResponse(listResponse, invocation);
+  expect(regularResponse.body._tag).toBe("Uint8Array");
+  if (regularResponse.body._tag !== "Uint8Array") return;
+  const regularPayload = JSON.parse(new TextDecoder().decode(regularResponse.body.body));
+  expect(regularPayload.result.tools).toHaveLength(6);
+});
+
 it("adds scope-aware host instructions only to MCP initialize responses", () => {
   const initialize = HttpServerResponse.jsonUnsafe({
     jsonrpc: "2.0",
@@ -169,6 +214,18 @@ it("adds scope-aware host instructions only to MCP initialize responses", () => 
   const orchestratorPayload = JSON.parse(new TextDecoder().decode(orchestratorResponse.body.body));
   expect(orchestratorPayload.result.instructions).toContain(SOLLA_MCP_SERVER_INSTRUCTIONS);
   expect(orchestratorPayload.result.instructions).toContain("this computer's orchestrator");
+
+  const reviewerInitializeResponse = McpHttpServer.normalizeMcpHttpResponse(initialize, {
+    ...invocation,
+    threadId: ThreadId.make("vibe-review:item-123"),
+  });
+  expect(reviewerInitializeResponse.body._tag).toBe("Uint8Array");
+  if (reviewerInitializeResponse.body._tag !== "Uint8Array") return;
+  const reviewerInitializePayload = JSON.parse(
+    new TextDecoder().decode(reviewerInitializeResponse.body.body),
+  );
+  expect(reviewerInitializePayload.result.instructions).toContain(SOLLA_MCP_SERVER_INSTRUCTIONS);
+  expect(reviewerInitializePayload.result.instructions).toContain(REVIEWER_POLICY);
 
   const toolResponse = HttpServerResponse.jsonUnsafe({
     jsonrpc: "2.0",

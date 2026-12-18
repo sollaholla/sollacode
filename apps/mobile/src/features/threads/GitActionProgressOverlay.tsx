@@ -55,7 +55,11 @@ export function GitActionProgressOverlay(props: {
       style={{ top: insets.top + 48 }}
       pointerEvents="box-none"
     >
-      <Pressable onPress={handlePress}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={progress.label ?? "Git action in progress"}
+        onPress={handlePress}
+      >
         <OverlayContent progress={progress} />
       </Pressable>
     </Animated.View>
@@ -150,13 +154,13 @@ function OverlayIcon(props: {
       return <ActivityIndicator size="small" />;
     case "success":
       return (
-        <View className="h-6 w-6 items-center justify-center rounded-full bg-green-500">
+        <View className="h-6 w-6 items-center justify-center rounded-full bg-green-700">
           <SymbolView name="checkmark" size={12} tintColor="white" type="monochrome" />
         </View>
       );
     case "error":
       return (
-        <View className="h-6 w-6 items-center justify-center rounded-full bg-red-500">
+        <View className="h-6 w-6 items-center justify-center rounded-full bg-red-600">
           <SymbolView
             name="exclamationmark.triangle"
             size={12}

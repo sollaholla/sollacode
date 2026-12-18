@@ -461,7 +461,7 @@ describe("composer push-to-talk action", () => {
     });
     expect(markup).not.toContain("<span>Apply changes</span>");
     expect(markup).toContain('class="sr-only">Apply changes</span>');
-    expect(markup).toContain("w-9 px-0 sm:w-8");
+    expect(markup).toContain("w-8 px-0");
     expect(markup).toContain(
       'aria-label="Apply conversation changes: gpt-6-astra with high effort"',
     );
@@ -494,5 +494,24 @@ describe("composer push-to-talk action", () => {
     expect(formatPushToTalkActionLabel("transcribing", "Win32")).toBe(
       "Transcribing voice message (Ctrl+D)",
     );
+  });
+
+  it("renders truthful muted state and aria-label when no provider or project is available", () => {
+    const noProviderMarkup = renderActions({
+      isEnvironmentUnavailable: true,
+      unavailableReason: "no-provider",
+    });
+    expect(noProviderMarkup).toContain('aria-label="No provider available"');
+    expect(noProviderMarkup).toContain('aria-disabled="true"');
+    expect(noProviderMarkup).toContain("bg-muted");
+    expect(noProviderMarkup).not.toContain("bg-gold-500");
+
+    const projectRequiredMarkup = renderActions({
+      isEnvironmentUnavailable: true,
+      unavailableReason: "project-required",
+    });
+    expect(projectRequiredMarkup).toContain('aria-label="Select a project"');
+    expect(projectRequiredMarkup).toContain('aria-disabled="true"');
+    expect(projectRequiredMarkup).not.toContain("bg-gold-500");
   });
 });

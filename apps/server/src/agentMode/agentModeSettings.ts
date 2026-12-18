@@ -8,8 +8,16 @@
  * - `startChatsInAgentMode` (default off): chats Solla starts on its own begin
  *   in Agent mode. Off, they begin in Default mode.
  * A settings read that fails fails closed (`false`).
+ * Agent mode never approves actions for {@link isVibeOwnerQuestionThread}, and
+ * answers their questions only inside the Vibe safety boundary
+ * (`vibe/questionPolicy.ts`).
  */
-import type { ProviderInteractionMode } from "@t3tools/contracts";
+import {
+  isVibeAdvisorThreadId,
+  isVibeReviewThreadId,
+  isVibeWorkerThreadId,
+  type ProviderInteractionMode,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -48,3 +56,18 @@ export const agentModeAutoShipEnabled = ServerSettingsService.pipe(
 export const startedChatInteractionMode = ServerSettingsService.pipe(
   Effect.flatMap(startedChatInteractionModeFrom),
 );
+
+/**
+ * Vibe Builder, Reviewer and Advisor chats run in Agent mode, but what they
+ * ask the person is often the owner's decision (accept, pause, grant access).
+ * Agent mode never approves actions for them, and answers a question only when
+ * `vibeQuestionDecision` allows it; anything else waits for the owner, with the
+ * item kept in its lane and a Question tag on the board.
+ */
+export function isVibeOwnerQuestionThread(threadId: string): boolean {
+  return (
+    isVibeWorkerThreadId(threadId) ||
+    isVibeReviewThreadId(threadId) ||
+    isVibeAdvisorThreadId(threadId)
+  );
+}

@@ -4,36 +4,22 @@ import { storageCleanupThreads } from "@t3tools/client-runtime/state/project-sta
 import { useProjects, useServerConfigs, useThreadShells } from "../../state/entities";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import Constants from "expo-constants";
-import * as Updates from "expo-updates";
 import { useNavigation } from "@react-navigation/native";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { SymbolView } from "../../components/AppSymbol";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import {
-  ActivityIndicator,
-  Alert,
-  Platform,
-  Pressable,
-  ScrollView,
-  TextInput,
-  View,
-} from "react-native";
+import { useCallback, useState, type ReactNode } from "react";
+import { ActivityIndicator, Platform, Pressable, ScrollView, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import {
-  type AtomCommandResult,
-  isAtomCommandInterrupted,
-  reportAtomCommandResult,
-  settlePromise,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import { AndroidScreenHeader } from "../../components/AndroidScreenHeader";
 import { AppText as Text } from "../../components/AppText";
 import { withNativeGlassHeaderItem } from "../layout/native-glass-header-items";
 import { WorkspaceSidebarToolbar } from "../layout/workspace-sidebar-toolbar";
 import { useThemeColor } from "../../lib/useThemeColor";
-import { settingsBlockMatches } from "./settingsBlockMatches";
+import { getUpdateSettingsRowPresentation } from "../updates/appUpdateModel";
+import { useAppUpdate } from "../updates/AppUpdateProvider";
+import { CHAT_MODE_SETTINGS_SEARCH_TERMS, settingsBlockMatches } from "./settingsBlockMatches";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import { useThreadListV2Enabled } from "../threads/use-thread-list-v2-enabled";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
@@ -44,8 +30,13 @@ import { grantMobileAccountsAccess, promptMobileAccountsConfirmation } from "./a
 import { AgentModeAutoShipRow } from "./AgentModeAutoShipRow";
 import { PasskeyApprovalRow, RemoteElevationApprovalRow } from "./HostApprovalSettingsRows";
 import { IdleCompactionRow } from "./IdleCompactionRow";
+import { SharedBackendSettingsSection } from "./SharedBackendSettingsSection";
 import { SollaSkillsRow } from "./SollaSkillsRow";
-import { AskProjectChatsToCleanUp, StorageCleanupRow } from "./StorageCleanupRow";
+import {
+  AskProjectChatsToCleanUp,
+  BackupWorktreesDirRow,
+  StorageCleanupRow,
+} from "./StorageCleanupRow";
 import { DatabaseStorageRow } from "./DatabaseStorageRow";
 import { ChatHistoryCleanupRow } from "./ChatHistoryCleanupRow";
 
@@ -138,6 +129,19 @@ function LocalSettingsRouteScreen() {
         <SettingsSection title="Agents">
           <SettingsRow icon="person.2" label="Agents" fullScreenTarget="Agents" />
         </SettingsSection>
+      ),
+    },
+    {
+      id: "chat-mode",
+      category: "AI",
+      terms: CHAT_MODE_SETTINGS_SEARCH_TERMS,
+      content: (
+        <SharedBackendSettingsSection
+          configs={configs}
+          labelFor={(environmentId) =>
+            savedConnectionsById[environmentId]?.environmentLabel ?? "Connected computer"
+          }
+        />
       ),
     },
     {
@@ -301,7 +305,16 @@ function LocalSettingsRouteScreen() {
     {
       id: "storage-cleanup",
       category: "System",
-      terms: ["automatic storage cleanup", "disk", "space", "cache"],
+      terms: [
+        "automatic storage cleanup",
+        "disk",
+        "space",
+        "cache",
+        "backup",
+        "worktrees",
+        "external",
+        "overflow",
+      ],
       content: (
         <SettingsSection title="Automatic storage cleanup">
           {[...configs.keys()].map((environmentId) => (
@@ -315,6 +328,13 @@ function LocalSettingsRouteScreen() {
             Clears inactive desktop browser caches and obsolete update files on each computer.
             Cookies, logins, site data, chats, and projects are kept.
           </Text>
+          {[...configs.keys()].map((environmentId) => (
+            <BackupWorktreesDirRow
+              key={`backup-${environmentId}`}
+              environmentId={environmentId}
+              label={savedConnectionsById[environmentId]?.environmentLabel ?? "Connected computer"}
+            />
+          ))}
           {[...configs].map(([environmentId, config]) =>
             config.storageCleanupAskChats ? (
               <AskProjectChatsToCleanUp
@@ -513,12 +533,11 @@ function BetaSettingsSection() {
   );
 }
 
-type UpdateCheckState = "idle" | "checking" | "downloading" | "restarting" | "current";
-
 function AppSettingsSection() {
   const icon = useThemeColor("--color-icon");
-  const [updateState, setUpdateState] = useState<UpdateCheckState>("idle");
-  const updateInFlight = useRef(false);
+  const primaryColor = useThemeColor("--color-primary");
+  const { snapshot, checkAndApplyManualUpdate, applyPendingUpdate } = useAppUpdate();
+  const presentation = getUpdateSettingsRowPresentation(snapshot);
 
   const version = Constants.expoConfig?.version ?? "0.0.0";
   // Fall back to "production" to match resolveAppVariant in app.config.ts, so a
@@ -526,50 +545,14 @@ function AppSettingsSection() {
   const variant = (Constants.expoConfig?.extra?.appVariant as string | undefined) ?? "production";
   const variantLabel = variant === "production" ? "" : capitalize(variant);
   const versionLabel = variantLabel ? `${version} · ${variantLabel}` : version;
-  // Which JS is actually running: the bundle shipped in the binary, or an OTA
-  // update downloaded on top of it. Surfacing this makes "am I even on the
-  // right build?" answerable at a glance.
-  const bundleLabel = Updates.isEnabled
-    ? Updates.isEmbeddedLaunch
-      ? "Embedded"
-      : Updates.updateId
-        ? `OTA ${Updates.updateId.slice(0, 7)}`
-        : null
-    : null;
 
-  const busy =
-    updateState === "checking" || updateState === "downloading" || updateState === "restarting";
-
-  // "Up to date" is a transient acknowledgement, not a state worth persisting —
-  // drop back to the bundle label so the row keeps answering "what am I running?".
-  useEffect(() => {
-    if (updateState !== "current") return;
-    const timer = setTimeout(() => setUpdateState("idle"), 3000);
-    return () => clearTimeout(timer);
-  }, [updateState]);
-
-  const checkForUpdate = useCallback(async () => {
-    // `disabled={busy}` only takes effect on the next render, so two taps in the
-    // same frame would both get through. The ref closes that window.
-    if (updateInFlight.current) return;
-    updateInFlight.current = true;
-    try {
-      await runUpdateCheck(setUpdateState);
-    } finally {
-      updateInFlight.current = false;
+  const handleVersionPress = useCallback(() => {
+    if (presentation.action === "apply") {
+      void applyPendingUpdate();
+      return;
     }
-  }, []);
-
-  const statusLabel =
-    updateState === "checking"
-      ? "Checking…"
-      : updateState === "downloading"
-        ? "Downloading…"
-        : updateState === "restarting"
-          ? "Restarting…"
-          : updateState === "current"
-            ? "Up to date"
-            : bundleLabel;
+    void checkAndApplyManualUpdate();
+  }, [applyPendingUpdate, checkAndApplyManualUpdate, presentation.action]);
 
   const versionRow = (
     <View className="flex-row items-center gap-4 p-4">
@@ -583,14 +566,30 @@ function AppSettingsSection() {
       <Text className="flex-1 text-lg text-foreground">Version</Text>
       <View className="items-end">
         <Text className="text-lg text-foreground-muted">{versionLabel}</Text>
-        {statusLabel ? (
-          <Text className="text-xs text-foreground-muted/70">{statusLabel}</Text>
+        {presentation.statusLabel ? (
+          <Text
+            className={
+              presentation.emphasizeStatus
+                ? "text-xs font-t3-medium text-primary"
+                : "text-xs text-foreground-muted/70"
+            }
+          >
+            {presentation.statusLabel}
+          </Text>
         ) : null}
       </View>
-      {Updates.isEnabled ? (
+      {snapshot.isEnabled ? (
         <View className="w-[22px] items-center">
-          {busy ? (
+          {presentation.icon === "spinner" ? (
             <ActivityIndicator color={icon} size="small" />
+          ) : presentation.icon === "ready" ? (
+            <SymbolView
+              name="arrow.down.circle"
+              size={20}
+              tintColor={primaryColor}
+              type="monochrome"
+              weight="semibold"
+            />
           ) : (
             <SymbolView
               name="arrow.clockwise"
@@ -609,12 +608,12 @@ function AppSettingsSection() {
     <SettingsSection title="App">
       <SettingsRow icon="internaldrive" label="Client Storage" target="SettingsClientStorage" />
       <SettingsRow icon="doc.text" label="Legal" fullScreenTarget="SettingsLegal" />
-      {Updates.isEnabled ? (
+      {snapshot.isEnabled ? (
         <Pressable
-          accessibilityLabel="Check for updates"
+          accessibilityLabel={presentation.accessibilityLabel}
           accessibilityRole="button"
-          disabled={busy}
-          onPress={() => void checkForUpdate()}
+          disabled={presentation.disabled}
+          onPress={handleVersionPress}
         >
           {versionRow}
         </Pressable>
@@ -623,52 +622,6 @@ function AppSettingsSection() {
       )}
     </SettingsSection>
   );
-}
-
-async function runUpdateCheck(setUpdateState: (state: UpdateCheckState) => void): Promise<void> {
-  setUpdateState("checking");
-  const check = await settlePromise(() => Updates.checkForUpdateAsync());
-  if (check._tag === "Failure") {
-    reportUpdateFailure(check, "Could not check for updates.");
-    setUpdateState("idle");
-    return;
-  }
-  // A rollback directive (`eas update:rollback`) arrives as isAvailable: false
-  // with isRollBackToEmbedded: true — there is nothing newer to install, but the
-  // running OTA still has to be dropped for the embedded bundle.
-  if (!check.value.isAvailable && !check.value.isRollBackToEmbedded) {
-    setUpdateState("current");
-    return;
-  }
-
-  setUpdateState("downloading");
-  const fetched = await settlePromise(() => Updates.fetchUpdateAsync());
-  if (fetched._tag === "Failure") {
-    reportUpdateFailure(fetched, "Could not download the update.");
-    setUpdateState("idle");
-    return;
-  }
-  // isNew is always false for a rollback, so it can't be the sole gate here either.
-  if (!fetched.value.isNew && !fetched.value.isRollBackToEmbedded) {
-    setUpdateState("current");
-    return;
-  }
-
-  setUpdateState("restarting");
-  // reloadAsync never resolves on success — the JS context is torn down — so
-  // reaching the failure branch below is the only way this returns.
-  const reloaded = await settlePromise(() => Updates.reloadAsync());
-  if (reloaded._tag === "Failure") {
-    reportUpdateFailure(reloaded, "Downloaded, but could not restart the app.");
-    setUpdateState("idle");
-  }
-}
-
-function reportUpdateFailure(result: AtomCommandResult<unknown, unknown>, fallback: string): void {
-  reportAtomCommandResult(result, { label: "app update check" });
-  if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-  const error = squashAtomCommandFailure(result);
-  Alert.alert("Update failed", error instanceof Error ? error.message : fallback);
 }
 
 function capitalize(value: string): string {

@@ -1,7 +1,10 @@
 import {
-  isThreadUsageLocked,
-  isThreadWorking,
-} from "@t3tools/client-runtime/state/thread-activity";
+  firstValidTimestampMs,
+  parseTimestampMs,
+  resolveThreadListV2Status,
+  sortThreadsForListV2,
+  type ThreadListV2Status,
+} from "@t3tools/client-runtime/state/thread-list-v2";
 import { effectiveSettled, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
@@ -9,15 +12,7 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 
-/**
- * Thread List v2 model, ported from the web sidebar v2
- * (apps/web/src/components/Sidebar.logic.ts + SidebarV2.tsx).
- *
- * Four visual states, three colors: color is reserved for "act now"
- * (approval), "in motion" (working), and "broken" (failed). Ready is the
- * unlabeled resting state.
- */
-export type ThreadListV2Status = "approval" | "input" | "working" | "failed" | "ready";
+export { resolveThreadListV2Status, sortThreadsForListV2, type ThreadListV2Status };
 
 // Settled-tail paging: recent history is the common lookup; the deep tail
 // stays behind an explicit Show more. Shared by the compact Home list and
@@ -45,64 +40,6 @@ export function resolveThreadListV2Enabled(input: {
   return input.preference ?? true;
 }
 
-export function resolveThreadListV2Status(
-  thread: Pick<EnvironmentThreadShell, "hasPendingApprovals" | "hasPendingUserInput" | "session"> &
-    Partial<
-      Pick<EnvironmentThreadShell, "isSideChat" | "latestTurn" | "pendingWork" | "backgroundTasks">
-    >,
-  nowMs: number = Date.now(),
-): ThreadListV2Status {
-  if (thread.hasPendingApprovals) {
-    return "approval";
-  }
-  if (thread.hasPendingUserInput) {
-    return "input";
-  }
-  if (isThreadWorking(thread, nowMs)) {
-    return "working";
-  }
-  if (thread.session?.status === "error" || isThreadUsageLocked(thread)) {
-    return "failed";
-  }
-  return "ready";
-}
-
-/** NaN-safe Date.parse for sort comparators: a malformed timestamp must not
-    poison the whole ordering, so it sinks to the epoch instead. */
-function parseTimestampMs(isoDate: string): number {
-  const parsed = Date.parse(isoDate);
-  return Number.isNaN(parsed) ? 0 : parsed;
-}
-
-/** First VALID timestamp wins: a present-yet-malformed string falls through
-    to the next candidate rather than sinking the row to the epoch. */
-function firstValidTimestampMs(...candidates: ReadonlyArray<string | null | undefined>): number {
-  for (const candidate of candidates) {
-    if (candidate == null) continue;
-    const parsed = Date.parse(candidate);
-    if (!Number.isNaN(parsed)) return parsed;
-  }
-  return 0;
-}
-
-/**
- * v2 sort: static creation order, newest thread on top. Activity NEVER
- * reorders the list — a row holds its position from open until settled, so
- * the screen only moves at lifecycle transitions. Mirrors web's
- * sortThreadsForSidebarV2.
- */
-export function sortThreadsForListV2<T extends { readonly id: string; readonly createdAt: string }>(
-  threads: readonly T[],
-): T[] {
-  // .sort() on a copy, not .toSorted(): Hermes doesn't ship the ES2023
-  // change-by-copy array methods.
-  return [...threads].sort(
-    (left, right) =>
-      parseTimestampMs(right.createdAt) - parseTimestampMs(left.createdAt) ||
-      left.id.localeCompare(right.id),
-  );
-}
-
 export interface ThreadListV2Item {
   readonly thread: EnvironmentThreadShell;
   readonly variant: "card" | "slim";
@@ -115,8 +52,11 @@ export interface ThreadListV2Layout {
   readonly items: ThreadListV2Item[];
   /** Settled threads beyond the render limit (behind "Show more"). */
   readonly hiddenSettledCount: number;
-  /** Snoozed threads hidden from the list (visibility parity with web's
-      collapsed Snoozed shelf; mobile has no shelf UI yet). */
+  /** Snoozed threads ordered by soonest wake time first, rendered in a
+      collapsible Snoozed shelf so snoozed threads are always inspectable and
+      can be woken early on mobile. */
+  readonly snoozedThreads: EnvironmentThreadShell[];
+  /** Number of snoozed threads matching the current scope/search. */
   readonly snoozedCount: number;
   /** Soonest wake time among hidden snoozed threads, or null. Callers arm
       a timeout at this boundary so the list re-partitions the moment a
@@ -223,7 +163,7 @@ export function buildThreadListV2Items(input: {
 
   const active: EnvironmentThreadShell[] = [];
   const settled: EnvironmentThreadShell[] = [];
-  let snoozedCount = 0;
+  const snoozed: EnvironmentThreadShell[] = [];
   let nextSnoozeWakeAt: string | null = null;
   for (const thread of input.threads) {
     // Callers pass live (unarchived) shells; settled threads are among them
@@ -255,7 +195,7 @@ export function buildThreadListV2Items(input: {
     // wakes (or raises its hand — effectiveSnoozed refuses blocked/failed
     // work). Snooze outranks settled classification, same as web.
     if (supportsSnooze && effectiveSnoozed(thread, { now: snoozeNow })) {
-      snoozedCount += 1;
+      snoozed.push(thread);
       if (
         thread.snoozedUntil != null &&
         (nextSnoozeWakeAt === null ||
@@ -301,10 +241,17 @@ export function buildThreadListV2Items(input: {
   if (last) {
     items[items.length - 1] = { ...last, isLast: true };
   }
+  const orderedSnoozed = [...snoozed].sort(
+    (left, right) =>
+      firstValidTimestampMs(left.snoozedUntil, left.updatedAt) -
+        firstValidTimestampMs(right.snoozedUntil, right.updatedAt) ||
+      left.id.localeCompare(right.id),
+  );
   return {
     items,
     hiddenSettledCount: orderedSettled.length - visibleSettled.length,
-    snoozedCount,
+    snoozedThreads: orderedSnoozed,
+    snoozedCount: orderedSnoozed.length,
     nextSnoozeWakeAt,
   };
 }

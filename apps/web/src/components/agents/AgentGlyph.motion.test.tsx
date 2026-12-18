@@ -43,7 +43,7 @@ it("moves only by transform: no reduced motion, offline or hidden gestures, no i
   const container = document.createElement("div");
   const root = createRoot(container);
   document.body.append(container);
-  const render = async (online: boolean, mood?: "idle" | "happy") => {
+  const render = async (online: boolean, mood?: "idle" | "waiting" | "happy") => {
     await act(async () => {
       root.render(<AgentGlyph agentId="agent-0" online={online} mood={mood} />);
     });
@@ -63,10 +63,19 @@ it("moves only by transform: no reduced motion, offline or hidden gestures, no i
     });
     expect(animate).not.toHaveBeenCalled();
 
+    // Even with reduced motion off, an idle orb stays still with zero timers.
     reduced = false;
     await act(async () => {
       preference.dispatchEvent(new Event("change"));
     });
+    await act(async () => {
+      vi.advanceTimersByTime(20_000);
+    });
+    expect(animate).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // An active mood (waiting) schedules periodic gestures while visible.
+    await render(true, "waiting");
     await act(async () => {
       vi.advanceTimersByTime(20_000);
     });
@@ -93,7 +102,7 @@ it("moves only by transform: no reduced motion, offline or hidden gestures, no i
     expect(animate.mock.calls.length).toBeGreaterThan(beforeMood);
 
     const beforeOffline = animate.mock.calls.length;
-    await render(false);
+    await render(false, "waiting");
     await act(async () => {
       vi.advanceTimersByTime(20_000);
     });
@@ -212,6 +221,40 @@ it("plays the moving galaxy clip for working and speaking moods while visible an
     Object.defineProperty(HTMLElement.prototype, "animate", {
       configurable: true,
       value: previousAnimate,
+    });
+    container.remove();
+  }
+});
+
+it("avoids mounting <video> decoders on iOS WebKit so tiny avatars stay on WebP stills", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const originalUa = navigator.userAgent;
+  Object.defineProperty(navigator, "userAgent", {
+    configurable: true,
+    value: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15",
+  });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  document.body.append(container);
+  try {
+    await act(async () => {
+      root.render(<AgentGlyph agentId="agent-0" online live mood="working" />);
+    });
+    expect(container.querySelector("video")).toBeNull();
+    expect(container.querySelectorAll("img")).toHaveLength(3);
+  } finally {
+    await act(async () => root.unmount());
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: originalUa,
     });
     container.remove();
   }

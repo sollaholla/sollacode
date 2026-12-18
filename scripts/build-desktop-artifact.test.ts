@@ -1,15 +1,32 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import { ChildProcessSpawner } from "effect/unstable/process";
+import * as TestClock from "effect/testing/TestClock";
+import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import {
+  parseWindowsPayloadManifest,
+  WINDOWS_PAYLOAD_FILES,
+} from "./lib/windows-payload-manifest.ts";
+
+import {
+  assertNsisTemplatePathsFit,
   BuildCommandFailedError,
+  BuildCommandTimedOutError,
+  DEFAULT_BUILDER_TIMEOUT_MINUTES,
+  NSIS_TEMPLATE_PATH_LIMIT,
+  NsisTemplatePathTooLongError,
+  runCommand,
   createStageWorkspaceConfig,
   createStagePatchedDependencies,
   createBuildConfig,
@@ -23,6 +40,9 @@ import {
   MACOS_SPEECH_TRANSCRIBER_EXTRA_RESOURCE,
   WINDOWS_ELEVATION_SERVICE_EXTRA_RESOURCE,
   UnsupportedDesktopBuildArchitectureError,
+  PayloadManifestUnsupportedPlatformError,
+  WindowsPayloadFileMissingError,
+  writeWindowsPayloadManifest,
   LinuxIconResizeError,
   localVpCommand,
   resolveDesktopRuntimeDependencies,
@@ -31,6 +51,7 @@ import {
   resolveDesktopBuildIconAssets,
   resolveDesktopProductName,
   resolveDesktopExtraResources,
+  resolveDirTargetOutputSpec,
   resolveMacSpeechTranscriberTargets,
   resolveDesktopReleaseChannel,
   resolveDesktopWebAssetBrand,
@@ -59,6 +80,38 @@ function mockProcess(exitCode: number) {
     getInputFd: () => Sink.drain,
     getOutputFd: () => Stream.empty,
   });
+}
+
+// A process that never exits on its own. With `cleanupHangs`, stopping it never
+// finishes either: what a makensis wedged in the kernel looks like to the build.
+function stuckSpawnerLayer(events: Array<string>, options: { readonly cleanupHangs: boolean }) {
+  return Layer.succeed(
+    ChildProcessSpawner.ChildProcessSpawner,
+    ChildProcessSpawner.make(() =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          events.push("spawned");
+          return ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(1),
+            exitCode: Effect.never,
+            isRunning: Effect.succeed(true),
+            kill: () => Effect.void,
+            unref: Effect.succeed(Effect.void),
+            stdin: Sink.drain,
+            stdout: Stream.never,
+            stderr: Stream.never,
+            all: Stream.never,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.never,
+          });
+        }),
+        () =>
+          Effect.sync(() => events.push("cleanup started")).pipe(
+            Effect.andThen(options.cleanupHangs ? Effect.never : Effect.void),
+          ),
+      ),
+    ),
+  );
 }
 
 function iconResizeSpawnerLayer(
@@ -424,7 +477,10 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       const config = yield* createBuildConfig("win", "x64", "nsis", "1.2.3", false, undefined);
 
       const win = config.win as Record<string, unknown>;
-      assert.deepStrictEqual(config.nsis, { differentialPackage: false });
+      assert.deepStrictEqual(config.nsis, {
+        differentialPackage: false,
+        include: "installer.nsh",
+      });
       assert.equal(win.icon, "icon.ico");
       assert.equal(win.signAndEditExecutable, true);
       assert.notProperty(win, "azureSignOptions");
@@ -499,6 +555,123 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     assert.equal(resolvePackageManagerUserAgent("pnpm"), "pnpm");
   });
 
+  it.effect("fails a command that outlives its timeout even when it cannot be stopped", () => {
+    const events: Array<string> = [];
+    return Effect.gen(function* () {
+      const fiber = yield* runCommand(ChildProcess.make("electron-builder", []), {
+        label: "electron-builder",
+        verbose: false,
+        timeoutMinutes: 5,
+      }).pipe(Effect.provide(stuckSpawnerLayer(events, { cleanupHangs: true })), Effect.forkChild);
+
+      yield* TestClock.adjust(Duration.minutes(4));
+      assert.isUndefined(fiber.pollUnsafe());
+      assert.deepStrictEqual(events, ["spawned"]);
+
+      // The timeout starts the stop; the stop's own bound then gives up on it.
+      yield* TestClock.adjust(Duration.minutes(1));
+      yield* TestClock.adjust(Duration.seconds(30));
+      const error = yield* Effect.flip(Fiber.join(fiber));
+
+      assert.deepStrictEqual(events, ["spawned", "cleanup started"]);
+      assert.instanceOf(error, BuildCommandTimedOutError);
+      assert.equal(error.command, "electron-builder");
+      assert.include(error.message, "5 minutes");
+      assert.include(error.message, "T3CODE_DESKTOP_BUILDER_TIMEOUT_MINUTES");
+    });
+  });
+
+  it.effect("reports a timeout, not an interruption, when the stopped command exits", () => {
+    const events: Array<string> = [];
+    return Effect.gen(function* () {
+      const fiber = yield* runCommand(ChildProcess.make("electron-builder", []), {
+        label: "electron-builder",
+        verbose: false,
+        timeoutMinutes: 5,
+      }).pipe(Effect.provide(stuckSpawnerLayer(events, { cleanupHangs: false })), Effect.forkChild);
+
+      yield* TestClock.adjust(Duration.minutes(5));
+      const error = yield* Effect.flip(Fiber.join(fiber));
+
+      assert.deepStrictEqual(events, ["spawned", "cleanup started"]);
+      assert.instanceOf(error, BuildCommandTimedOutError);
+    });
+  });
+
+  it.effect("lets a command that finishes in time succeed", () => {
+    const commands: Array<{ readonly command: string; readonly args: ReadonlyArray<string> }> = [];
+    return runCommand(ChildProcess.make("electron-builder", []), {
+      label: "electron-builder",
+      verbose: false,
+      timeoutMinutes: 5,
+    }).pipe(
+      Effect.provide(iconResizeSpawnerLayer(commands, [0])),
+      Effect.tap(() => Effect.sync(() => assert.lengthOf(commands, 1))),
+    );
+  });
+
+  it.effect("reads the electron-builder timeout from the environment", () => {
+    const resolveWithEnv = (value: string) =>
+      resolveBuildOptions({
+        platform: Option.some("mac"),
+        target: Option.none(),
+        arch: Option.some("arm64"),
+        buildVersion: Option.none(),
+        outputDir: Option.none(),
+        skipBuild: Option.none(),
+        keepStage: Option.none(),
+        signed: Option.none(),
+        verbose: Option.none(),
+        wslPrebuild: Option.none(),
+        resourceMonitorPrebuild: Option.none(),
+        payloadManifestOut: Option.none(),
+        builderTimeoutMinutes: Option.none(),
+      }).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({ env: { T3CODE_DESKTOP_BUILDER_TIMEOUT_MINUTES: value } }),
+          ),
+        ),
+      );
+    return Effect.gen(function* () {
+      const resolved = yield* resolveWithEnv("12.5");
+      assert.equal(resolved.builderTimeoutMinutes, 12.5);
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(resolveWithEnv("0"))));
+    });
+  });
+
+  it.effect("refuses NSIS templates whose paths exceed MAX_PATH before building", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "nsis-path-" });
+
+      const shortTemplates = path.join(root, "short", "templates", "nsis");
+      yield* fs.makeDirectory(path.join(shortTemplates, "include"), { recursive: true });
+      yield* fs.writeFileString(path.join(shortTemplates, "include", "StdUtils.nsh"), "");
+      yield* assertNsisTemplatePathsFit(shortTemplates);
+
+      // Size the folder name so the deepest template is one character over.
+      const deepFile = "allowOnlyOneInstallerInstance.nsh";
+      const fixedLength = path.join(root, "x", "templates", "nsis", "include", deepFile).length - 1;
+      const longTemplates = path.join(
+        root,
+        "p".repeat(NSIS_TEMPLATE_PATH_LIMIT + 1 - fixedLength),
+        "templates",
+        "nsis",
+      );
+      yield* fs.makeDirectory(path.join(longTemplates, "include"), { recursive: true });
+      yield* fs.writeFileString(path.join(longTemplates, "include", "StdUtils.nsh"), "");
+      yield* fs.writeFileString(path.join(longTemplates, "include", deepFile), "");
+
+      const error = yield* Effect.flip(assertNsisTemplatePathsFit(longTemplates));
+      assert.instanceOf(error, NsisTemplatePathTooLongError);
+      assert.equal(error.length, NSIS_TEMPLATE_PATH_LIMIT + 1);
+      assert.equal(error.path, path.join(longTemplates, "include", deepFile));
+      assert.include(error.message, "--config.virtual-store-dir-max-length=40");
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("resolves default platform and architecture from host references", () =>
     Effect.gen(function* () {
       const resolved = yield* resolveBuildOptions({
@@ -513,6 +686,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         verbose: Option.none(),
         wslPrebuild: Option.none(),
         resourceMonitorPrebuild: Option.none(),
+        payloadManifestOut: Option.none(),
+        builderTimeoutMinutes: Option.none(),
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -533,6 +708,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.equal(resolved.platform, "win");
       assert.equal(resolved.target, "nsis");
       assert.equal(resolved.arch, "arm64");
+      assert.equal(resolved.builderTimeoutMinutes, DEFAULT_BUILDER_TIMEOUT_MINUTES);
     }),
   );
 
@@ -552,6 +728,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
             verbose: Option.none(),
             wslPrebuild: Option.none(),
             resourceMonitorPrebuild: Option.none(),
+            payloadManifestOut: Option.none(),
+            builderTimeoutMinutes: Option.none(),
           }),
         );
 
@@ -575,6 +753,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         verbose: Option.some(false),
         wslPrebuild: Option.none(),
         resourceMonitorPrebuild: Option.none(),
+        payloadManifestOut: Option.none(),
+        builderTimeoutMinutes: Option.none(),
       }).pipe(
         Effect.provide(
           ConfigProvider.layer(
@@ -596,4 +776,182 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.equal(resolved.verbose, false);
     }),
   );
+  it.effect("accepts a payload manifest only for Windows builds", () =>
+    Effect.gen(function* () {
+      const input = (platform: "mac" | "linux" | "win") => ({
+        platform: Option.some(platform),
+        target: Option.none(),
+        arch: Option.some("x64" as const),
+        buildVersion: Option.none(),
+        outputDir: Option.none(),
+        skipBuild: Option.none(),
+        keepStage: Option.none(),
+        signed: Option.none(),
+        verbose: Option.none(),
+        wslPrebuild: Option.none(),
+        resourceMonitorPrebuild: Option.none(),
+        payloadManifestOut: Option.some("release/windows-payload.json"),
+        builderTimeoutMinutes: Option.none(),
+      });
+
+      const resolved = yield* resolveBuildOptions(input("win"));
+      assert.isTrue(resolved.payloadManifestOut?.endsWith("release/windows-payload.json"));
+      // Resolved against the repo root, so the build's cwd never matters.
+      assert.notEqual(resolved.payloadManifestOut, "release/windows-payload.json");
+
+      for (const platform of ["mac", "linux"] as const) {
+        const error = yield* Effect.flip(resolveBuildOptions(input(platform)));
+        assert.instanceOf(error, PayloadManifestUnsupportedPlatformError);
+        assert.equal(error.platform, platform);
+      }
+    }),
+  );
+  it.effect("fingerprints every Windows payload file and names a missing one", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "windows-payload-" });
+      const unpackedDir = path.join(root, "win-unpacked");
+      const outputPath = path.join(root, "out", "windows-payload.json");
+      const write = (payloadPath: string, content: string) =>
+        Effect.gen(function* () {
+          const filePath = path.join(unpackedDir, ...payloadPath.split("/"));
+          yield* fs.makeDirectory(path.dirname(filePath), { recursive: true });
+          yield* fs.writeFileString(filePath, content);
+        });
+
+      const [asar, ...rest] = WINDOWS_PAYLOAD_FILES;
+      yield* write(asar, "abc");
+      const missing = yield* Effect.flip(writeWindowsPayloadManifest({ unpackedDir, outputPath }));
+      assert.instanceOf(missing, WindowsPayloadFileMissingError);
+      assert.equal(missing.payloadPath, rest[0]);
+      assert.isFalse(yield* fs.exists(outputPath));
+
+      for (const payloadPath of rest) yield* write(payloadPath, "");
+      yield* writeWindowsPayloadManifest({ unpackedDir, outputPath });
+      const manifest = parseWindowsPayloadManifest(yield* fs.readFileString(outputPath));
+      assert.deepStrictEqual(
+        manifest.files.map((file) => file.path),
+        [...WINDOWS_PAYLOAD_FILES],
+      );
+      // Known SHA-256 vectors for "abc" and the empty string.
+      assert.equal(
+        manifest.files[0]?.sha256,
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+      );
+      assert.equal(
+        manifest.files[1]?.sha256,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "disables remote signing timestamps only on local unsigned macOS builds and supports compression override",
+    () =>
+      Effect.gen(function* () {
+        const localMac = yield* createBuildConfig(
+          "mac",
+          "arm64",
+          "dir",
+          "1.2.3",
+          false,
+          undefined,
+          {
+            skipNpmRebuild: true,
+          },
+        );
+        const signedMac = yield* createBuildConfig("mac", "arm64", "dmg", "1.2.3", true, {
+          entitlementsPath: "/tmp/entitlements.mac.plist",
+        });
+        const fastWin = yield* createBuildConfig("win", "x64", "nsis", "1.2.3", false, undefined, {
+          compression: "store",
+        });
+        const defaultWin = yield* createBuildConfig(
+          "win",
+          "x64",
+          "nsis",
+          "1.2.3",
+          false,
+          undefined,
+        );
+
+        assert.equal((localMac.mac as Record<string, unknown>).timestamp, "none");
+        assert.equal(localMac.npmRebuild, false);
+        assert.notProperty(signedMac.mac as Record<string, unknown>, "timestamp");
+        assert.notProperty(signedMac, "npmRebuild");
+        assert.equal(fastWin.compression, "store");
+        assert.notProperty(defaultWin, "compression");
+      }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
+  );
+
+  it.effect("resolves cache directory, no-cache, and compression flags from CLI and env", () =>
+    Effect.gen(function* () {
+      const fromEnv = yield* resolveBuildOptions({
+        platform: Option.some("win"),
+        target: Option.none(),
+        arch: Option.some("x64"),
+        buildVersion: Option.none(),
+        outputDir: Option.none(),
+        skipBuild: Option.none(),
+        keepStage: Option.none(),
+        signed: Option.none(),
+        verbose: Option.none(),
+        wslPrebuild: Option.none(),
+        resourceMonitorPrebuild: Option.none(),
+        payloadManifestOut: Option.none(),
+        builderTimeoutMinutes: Option.none(),
+      }).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: {
+                T3CODE_DESKTOP_COMPRESSION: "store",
+                T3CODE_DESKTOP_CACHE_DIR: ".solla-cache/custom-desktop",
+              },
+            }),
+          ),
+        ),
+      );
+      assert.equal(fromEnv.compression, "store");
+      assert.isTrue(fromEnv.cacheDir?.endsWith(".solla-cache/custom-desktop"));
+
+      const disabled = yield* resolveBuildOptions({
+        platform: Option.some("mac"),
+        target: Option.none(),
+        arch: Option.some("arm64"),
+        buildVersion: Option.none(),
+        outputDir: Option.none(),
+        skipBuild: Option.none(),
+        keepStage: Option.none(),
+        signed: Option.none(),
+        verbose: Option.none(),
+        wslPrebuild: Option.none(),
+        resourceMonitorPrebuild: Option.none(),
+        payloadManifestOut: Option.none(),
+        builderTimeoutMinutes: Option.none(),
+        noCache: Option.some(true),
+      }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))));
+      assert.isUndefined(disabled.cacheDir);
+    }),
+  );
+
+  it("resolves unpacked output locations for --target dir across platforms", () => {
+    assert.deepStrictEqual(resolveDirTargetOutputSpec("mac", "arm64", "1.2.3"), {
+      candidateSourcePaths: ["mac-arm64/Solla Code.app", "mac/Solla Code.app"],
+      outputName: "Solla-Code-1.2.3-arm64.app",
+    });
+    assert.deepStrictEqual(resolveDirTargetOutputSpec("mac", "x64", "1.2.3"), {
+      candidateSourcePaths: ["mac/Solla Code.app", "mac-x64/Solla Code.app"],
+      outputName: "Solla-Code-1.2.3-x64.app",
+    });
+    assert.deepStrictEqual(resolveDirTargetOutputSpec("win", "x64", "1.2.3"), {
+      candidateSourcePaths: ["win-unpacked"],
+      outputName: "Solla-Code-1.2.3-x64-unpacked",
+    });
+    assert.deepStrictEqual(resolveDirTargetOutputSpec("linux", "x64", "1.2.3"), {
+      candidateSourcePaths: ["linux-unpacked", "linux-x64-unpacked"],
+      outputName: "Solla-Code-1.2.3-x64-unpacked",
+    });
+  });
 });

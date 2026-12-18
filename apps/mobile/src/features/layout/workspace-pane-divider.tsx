@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   Platform,
   PlatformColor,
@@ -9,6 +9,7 @@ import {
 } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { runOnJS } from "react-native-reanimated";
+import { useLatestRef } from "../../hooks/useLatestRef";
 
 const ACCESSIBILITY_RESIZE_STEP = 24;
 
@@ -24,8 +25,7 @@ interface WorkspacePaneDividerProps {
 
 /** A forgiving divider target for touch, pointer, and VoiceOver users. */
 export function WorkspacePaneDivider(props: WorkspacePaneDividerProps) {
-  const latestProps = useRef(props);
-  latestProps.current = props;
+  const latestProps = useLatestRef(props);
   const [hovered, setHovered] = useState(false);
   const [dragging, setDragging] = useState(false);
   const handleResizeStart = useCallback(() => {

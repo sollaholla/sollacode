@@ -10,6 +10,8 @@ import type {
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 
+import { redactProcessCommandLine } from "../preview/localServerDetails.ts";
+
 const MAX_DELTA_INTERVAL_MS = 30_000;
 const ELECTRON_IDENTITY_TOLERANCE_MS = 2_000;
 
@@ -537,7 +539,7 @@ export function mergeProcesses(input: MergeProcessesInput): MergeProcessesResult
       ),
       depth: depths.get(process.pid) ?? 0,
       name: process.name,
-      command: process.command,
+      command: redactProcessCommandLine(process.command),
       status: process.status,
       category,
       ...(electronMetric ? { electronType: electronMetric.type } : {}),

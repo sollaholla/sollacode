@@ -1,12 +1,14 @@
+import { makeRemoteThreadId, parseRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import { assert, it } from "@effect/vitest";
 import {
+  ApprovalRequestId,
   EnvironmentId,
   MessageId,
   ORCHESTRATOR_THREAD_ID,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
-  makeRemoteThreadId,
-  parseRemoteThreadId,
+  type ServerProvider,
   ThreadId,
   TurnId,
   type RelayedEnvironmentSource,
@@ -36,6 +38,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
+import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import {
   type ThreadHistoryQueryRequest,
   ThreadHistoryQuery,
@@ -53,6 +56,7 @@ import {
   type RemoteConsultCaller,
   RemoteConsultRequest,
   RemoteConsultResponse,
+  WorkspaceConsultRefusedError,
   type WorkspaceConsultInput,
   type WorkspaceConsultResult,
 } from "./types.ts";
@@ -172,6 +176,7 @@ const makeHarness = (options: {
   /** What the asked thread looks like while `ask` waits for its reply. */
   readonly shellById?: unknown;
   readonly messages?: ReadonlyArray<unknown>;
+  readonly activities?: ReadonlyArray<unknown>;
   /** The chats whose messages reached each thread's current work, oldest first. */
   readonly senders?: Readonly<Record<string, ThreadId | ReadonlyArray<ThreadId>>>;
   /** Threads whose current work a delegation reached. */
@@ -181,6 +186,8 @@ const makeHarness = (options: {
   readonly onReplyCheck?: Effect.Effect<void>;
   /** Computers this host's desktop app connected to. */
   readonly computers?: ReadonlyArray<RelayedEnvironmentSource>;
+  /** Provider snapshots visible to usage-limit checks. */
+  readonly providers?: ReadonlyArray<ServerProvider>;
   /** How those computers answer; defaults to failing the test's network. */
   readonly remote?: (request: HttpClientRequest.HttpClientRequest) => Response;
   /** Each conversation's messages as history pages see them, and the cursor they end on. */
@@ -254,6 +261,9 @@ const makeHarness = (options: {
     getByThreadId: (threadId) =>
       Effect.succeed(Option.fromNullishOr(agents.find((entry) => entry.threadId === threadId))),
   });
+  const providerRegistryLayer = Layer.mock(ProviderRegistry)({
+    getProviders: Effect.sync(() => options.providers ?? []),
+  });
   const projectionLayer = Layer.mock(ProjectionSnapshotQuery)({
     getShellSnapshot: () =>
       Effect.succeed({
@@ -277,6 +287,7 @@ const makeHarness = (options: {
         detailReads.push(readOptions);
         return Option.some({
           messages: state.messages,
+          activities: options.activities ?? [],
           proposedPlans: [],
           taskTitle: null,
         } as never);
@@ -328,6 +339,7 @@ const makeHarness = (options: {
     state,
     layer: Layer.mergeAll(
       storeLayer,
+      providerRegistryLayer,
       projectionLayer,
       engineLayer,
       cryptoLayer,
@@ -341,6 +353,7 @@ const makeHarness = (options: {
 
 type ConsultServices =
   | VmAgentStore
+  | ProviderRegistry
   | ProjectionSnapshotQuery
   | OrchestrationEngineService
   | Crypto.Crypto
@@ -1597,7 +1610,7 @@ it.effect("a conversation another computer opens has no browser of its own and r
     const { commands, layer } = makeHarness({});
     yield* fromRemote(
       { action: "ask", projectId: medicalProjectId, question: "Hello?", waitMs: 0 },
-      remoteCaller(),
+      remoteCaller({ runtimeMode: "full-access" }),
       layer,
     );
     const created = commands.find((command) => command.type === "thread.create");
@@ -1609,6 +1622,34 @@ it.effect("a conversation another computer opens has no browser of its own and r
     );
     assert.strictEqual(created.runtimeMode, "auto");
   }),
+);
+
+it.effect(
+  "remote consult fails closed when runtimeMode is omitted and propagates caller ceilings",
+  () =>
+    Effect.gen(function* () {
+      const legacy = makeHarness({});
+      yield* fromRemote(
+        { action: "ask", projectId: medicalProjectId, question: "Legacy peer?", waitMs: 0 },
+        remoteCaller(),
+        legacy.layer,
+      );
+      const legacyCreated = legacy.commands.find((c) => c.type === "thread.create");
+      if (legacyCreated?.type !== "thread.create") return assert.fail("expected thread.create");
+      assert.strictEqual(legacyCreated.runtimeMode, "approval-required");
+      assert.strictEqual(legacyCreated.interactionMode, "default");
+
+      const planner = makeHarness({});
+      yield* fromRemote(
+        { action: "ask", projectId: medicalProjectId, question: "Plan peer?", waitMs: 0 },
+        remoteCaller({ runtimeMode: "auto-accept-edits", interactionMode: "plan" }),
+        planner.layer,
+      );
+      const planCreated = planner.commands.find((c) => c.type === "thread.create");
+      if (planCreated?.type !== "thread.create") return assert.fail("expected thread.create");
+      assert.strictEqual(planCreated.runtimeMode, "auto-accept-edits");
+      assert.strictEqual(planCreated.interactionMode, "plan");
+    }),
 );
 
 it.effect("asks from another computer share one budget, however deep each one is", () =>
@@ -1910,5 +1951,620 @@ it.effect(
       assert.strictEqual(pagedEntry?.textChars, fullReply.length);
       assert.isDefined(pagedEntry?.messageId);
       assert.include(pagedEntry?.text ?? "", "charOffset 1000");
+    }),
+);
+
+it.effect(
+  "asking a higher-privilege thread clamps dispatched modes and refuses steering while it is running",
+  () =>
+    Effect.gen(function* () {
+      const restrictedCaller = threadShell({
+        id: agentThreadId,
+        projectId: agentsProjectId,
+        title: "Scout",
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+      });
+      const idleFullAccessTarget = threadShell({
+        id: medicalThreadId,
+        title: "Full Access Worker",
+        runtimeMode: "full-access",
+        interactionMode: "agent",
+      });
+      const idleHarness = makeHarness({
+        threads: [restrictedCaller, idleFullAccessTarget],
+      });
+      yield* consult(ask(medicalThreadId), idleHarness.layer);
+      const started = idleHarness.commands.find((c) => c.type === "thread.turn.start");
+      if (started?.type !== "thread.turn.start") return assert.fail("expected thread.turn.start");
+      assert.strictEqual(started.runtimeMode, "approval-required");
+      assert.strictEqual(started.interactionMode, "plan");
+
+      const runningFullAccessTarget = threadShell({
+        id: medicalThreadId,
+        title: "Full Access Worker",
+        runtimeMode: "full-access",
+        interactionMode: "agent",
+        latestTurn: turn("turn-running", "running"),
+      });
+      const runningHarness = makeHarness({
+        threads: [restrictedCaller, runningFullAccessTarget],
+      });
+      const refused = yield* Effect.flip(consult(ask(medicalThreadId), runningHarness.layer));
+      assert.strictEqual(refused._tag, "WorkspaceConsultRefusedError");
+      assert.match(refused.message, /ceiling/);
+      assert.lengthOf(runningHarness.commands, 0);
+    }),
+);
+
+it.effect(
+  "refuses messaging an already-paused usage-limited chat immediately with provider, reset time, and do-not-retry guidance",
+  () =>
+    Effect.gen(function* () {
+      const resetAt = "2099-08-20T12:00:00.000Z";
+      const pausedTarget = threadShell({
+        id: medicalThreadId,
+        title: "Export review",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus",
+        },
+        latestTurn: turn("turn-1", "error"),
+        session: {
+          threadId: medicalThreadId,
+          status: "error",
+          providerName: "Claude",
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          runtimeMode: "approval-required",
+          activeTurnId: null,
+          lastError: "You've hit your usage limit. Try again later.",
+          updatedAt: iso,
+        },
+      });
+      const providers: ReadonlyArray<ServerProvider> = [
+        {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          driver: ProviderDriverKind.make("claudeAgent"),
+          displayName: "Claude",
+          enabled: true,
+          installed: true,
+          version: "1.0.0",
+          status: "ready",
+          auth: { status: "authenticated", label: "Work" },
+          checkedAt: iso,
+          availability: "available",
+          accountUsageReportedAt: iso,
+          accountUsage: { rate_limits: { seven_day: { utilization: 100, resets_at: resetAt } } },
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+        {
+          instanceId: ProviderInstanceId.make("codex"),
+          driver: ProviderDriverKind.make("codex"),
+          displayName: "Codex",
+          enabled: true,
+          installed: true,
+          version: "1.0.0",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: iso,
+          availability: "available",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+      ];
+      const harness = makeHarness({ threads: [pausedTarget, agentThreadShell], providers });
+      const refused = yield* Effect.flip(consult(ask(medicalThreadId), harness.layer));
+      assert.strictEqual(refused._tag, "WorkspaceConsultRefusedError");
+      if (refused._tag !== "WorkspaceConsultRefusedError") return;
+      assert.strictEqual(refused.code, "usage_limit");
+      assert.strictEqual(refused.usageLimit?.providerInstanceId, "claudeAgent");
+      assert.strictEqual(refused.usageLimit?.resetsAt, resetAt);
+      assert.strictEqual(refused.usageLimit?.source, "session-paused");
+      assert.include(refused.message, "paused on a usage limit");
+      assert.include(refused.message, "Claude (claudeAgent)");
+      assert.include(refused.message, resetAt);
+      assert.include(refused.message, "Do not keep retrying");
+      assert.include(refused.message, "Codex (codex)");
+      assert.lengthOf(harness.commands, 0);
+    }),
+);
+
+it.effect(
+  "refuses starting a new conversation in a project whose default provider/account is out of usage",
+  () =>
+    Effect.gen(function* () {
+      const resetAt = "2099-08-20T12:00:00.000Z";
+      const resetSeconds = Date.parse(resetAt) / 1000;
+      const providers: ReadonlyArray<ServerProvider> = [
+        {
+          instanceId: ProviderInstanceId.make("codex"),
+          driver: ProviderDriverKind.make("codex"),
+          displayName: "Codex",
+          enabled: true,
+          installed: true,
+          version: "1.0.0",
+          status: "ready",
+          auth: { status: "authenticated", label: "Team" },
+          checkedAt: iso,
+          availability: "available",
+          accountUsageReportedAt: iso,
+          accountUsage: {
+            rateLimits: {
+              limitId: "codex",
+              primary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: resetSeconds },
+              credits: { balance: "0", hasCredits: false, unlimited: false },
+            },
+          },
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+      ];
+      const harness = makeHarness({ providers });
+      const refused = yield* Effect.flip(
+        consult(
+          { action: "ask", projectId: medicalProjectId, question: "Run checks", waitMs: 0 },
+          harness.layer,
+        ),
+      );
+      assert.strictEqual(refused._tag, "WorkspaceConsultRefusedError");
+      if (refused._tag !== "WorkspaceConsultRefusedError") return;
+      assert.strictEqual(refused.code, "usage_limit");
+      assert.strictEqual(refused.usageLimit?.providerInstanceId, "codex");
+      assert.strictEqual(refused.usageLimit?.source, "provider-exhausted");
+      assert.include(refused.message, "Codex (codex)");
+      assert.include(refused.message, "Do not keep retrying");
+      assert.lengthOf(harness.commands, 0);
+    }),
+);
+
+it.effect("wakes a waiting ask immediately when the target chat hits a usage limit mid-wait", () =>
+  Effect.gen(function* () {
+    const events = yield* PubSub.unbounded<OrchestrationEvent>();
+    const firstCheck = yield* Deferred.make<void>();
+    const harness = makeHarness({
+      events,
+      onReplyCheck: Deferred.succeed(firstCheck, undefined).pipe(Effect.asVoid),
+      shellById: threadShell({
+        id: medicalThreadId,
+        latestTurn: turn("turn-1", "running"),
+        session: {
+          threadId: medicalThreadId,
+          status: "running",
+          providerName: "Codex",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          runtimeMode: "approval-required",
+          activeTurnId: TurnId.make("turn-1"),
+          lastError: null,
+          updatedAt: iso,
+        },
+      }),
+    });
+    const asking = yield* Effect.forkChild(consultAsk(ask(medicalThreadId, 60_000), harness.layer));
+    yield* Deferred.await(firstCheck);
+
+    // Target hits a usage limit mid-wait before producing any reply.
+    harness.state.shellById = threadShell({
+      id: medicalThreadId,
+      latestTurn: turn("turn-1", "error"),
+      session: {
+        threadId: medicalThreadId,
+        status: "error",
+        providerName: "Codex",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        runtimeMode: "approval-required",
+        activeTurnId: null,
+        lastError: "Rate limit reached: weekly usage limit exceeded",
+        updatedAt: iso,
+      },
+    });
+    yield* PubSub.publish(events, {
+      type: "thread.session-set",
+      aggregateKind: "thread",
+      aggregateId: medicalThreadId,
+    } as unknown as OrchestrationEvent);
+
+    const result = yield* Fiber.join(asking);
+    assert.strictEqual(result.answered, false);
+    assert.strictEqual(result.pausedOnUsageLimit, true);
+    assert.strictEqual(result.usageLimit?.reason, "usage-limit");
+    assert.strictEqual(result.usageLimit?.providerInstanceId, "codex");
+    assert.include(result.status, "Stopped waiting immediately");
+    assert.include(result.status, "Do not keep retrying");
+  }),
+);
+
+it.effect(
+  "wakes a waiting ask immediately when session fails on usage limit before latestTurn is projected",
+  () =>
+    Effect.gen(function* () {
+      const events = yield* PubSub.unbounded<OrchestrationEvent>();
+      const firstCheck = yield* Deferred.make<void>();
+      const claudeSelection = {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-opus",
+      };
+      const harness = makeHarness({
+        events,
+        onReplyCheck: Deferred.succeed(firstCheck, undefined).pipe(Effect.asVoid),
+        threads: [
+          threadShell({ id: medicalThreadId, modelSelection: claudeSelection }),
+          agentThreadShell,
+        ],
+        shellById: threadShell({
+          id: medicalThreadId,
+          modelSelection: claudeSelection,
+          latestTurn: null,
+          session: {
+            threadId: medicalThreadId,
+            status: "starting",
+            providerName: "Claude",
+            providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+            runtimeMode: "approval-required",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: iso,
+          },
+        }),
+      });
+      const asking = yield* Effect.forkChild(
+        consultAsk(ask(medicalThreadId, 60_000), harness.layer),
+      );
+      yield* Deferred.await(firstCheck);
+
+      harness.state.shellById = threadShell({
+        id: medicalThreadId,
+        modelSelection: claudeSelection,
+        latestTurn: null,
+        session: {
+          threadId: medicalThreadId,
+          status: "error",
+          providerName: "Claude",
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          runtimeMode: "approval-required",
+          activeTurnId: null,
+          lastError: "429 Too Many Requests: usage limit reached",
+          updatedAt: iso,
+        },
+      });
+      yield* PubSub.publish(events, {
+        type: "thread.session-set",
+        aggregateKind: "thread",
+        aggregateId: medicalThreadId,
+      } as unknown as OrchestrationEvent);
+
+      const result = yield* Fiber.join(asking);
+      assert.strictEqual(result.answered, false);
+      assert.strictEqual(result.pausedOnUsageLimit, true);
+      assert.strictEqual(result.usageLimit?.reason, "usage-limit");
+      assert.strictEqual(result.usageLimit?.providerInstanceId, "claudeAgent");
+      assert.include(result.status, "Stopped waiting immediately");
+    }),
+);
+
+it.effect("exposes pausedOnUsageLimit and usageLimit in list_threads and read_thread", () =>
+  Effect.gen(function* () {
+    const pausedTarget = threadShell({
+      id: medicalThreadId,
+      title: "Export review",
+      latestTurn: turn("turn-1", "error"),
+      session: {
+        threadId: medicalThreadId,
+        status: "error",
+        providerName: "Codex",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        runtimeMode: "approval-required",
+        activeTurnId: null,
+        lastError: "You've hit your usage limit",
+        updatedAt: iso,
+      },
+    });
+    const harness = makeHarness({
+      threads: [pausedTarget, agentThreadShell],
+      messages: [
+        {
+          id: MessageId.make("m-1"),
+          role: "user",
+          text: "Please check the export",
+          createdAt: iso,
+        },
+      ],
+    });
+    const listed = yield* consult({ action: "list_threads" }, harness.layer);
+    const row = listed.threads?.find((entry) => entry.threadId === medicalThreadId);
+    assert.strictEqual(row?.pausedOnUsageLimit, true);
+    assert.strictEqual(row?.usageLimit?.reason, "usage-limit");
+    assert.include(listed.status, "1 paused on a usage limit");
+
+    const read = yield* consult(
+      { action: "read_thread", threadId: medicalThreadId },
+      harness.layer,
+    );
+    assert.strictEqual(read.pausedOnUsageLimit, true);
+    assert.strictEqual(read.usageLimit?.reason, "usage-limit");
+    assert.include(read.status, "paused on a usage limit");
+    assert.include(read.status, "Do not keep retrying");
+  }),
+);
+
+const encodeRemoteConsultResponse = Schema.encodeSync(RemoteConsultResponse);
+
+it.effect(
+  "propagates usage-limit refusals and inspection fields across remote environments (environmentId)",
+  () =>
+    Effect.gen(function* () {
+      const resetAt = "2099-08-20T12:00:00.000Z";
+      const harness = makeHarness({
+        computers: [windows],
+        remote: (request) => {
+          const body = JSON.parse(
+            new TextDecoder().decode((request.body as { body: Uint8Array }).body),
+          ) as { input: WorkspaceConsultInput };
+          if (body.input.action === "list_threads") {
+            return Response.json(
+              encodeRemoteConsultResponse({
+                ok: true,
+                result: {
+                  action: "list_threads",
+                  status: "Found 1 conversation(s) (1 paused on a usage limit).",
+                  threads: [
+                    {
+                      threadId: ThreadId.make("thread-win-paused"),
+                      title: "Win task",
+                      projectId: ProjectId.make("project-win"),
+                      isWorking: false,
+                      isAgent: false,
+                      pausedOnUsageLimit: true,
+                      usageLimit: {
+                        reason: "usage-limit",
+                        providerInstanceId: "claudeAgent",
+                        providerName: "Claude",
+                        resetsAt: resetAt,
+                        source: "session-paused",
+                      },
+                    },
+                  ],
+                },
+              }),
+            );
+          }
+          return Response.json(
+            encodeRemoteConsultResponse({
+              ok: false,
+              error: new WorkspaceConsultRefusedError({
+                reason:
+                  'Cannot message "Win task": it is paused on a usage limit on Claude (claudeAgent). Do not keep retrying this chat or provider while it is out of usage.',
+                code: "usage_limit",
+                usageLimit: {
+                  reason: "usage-limit",
+                  providerInstanceId: "claudeAgent",
+                  providerName: "Claude",
+                  resetsAt: resetAt,
+                  source: "session-paused",
+                },
+              }),
+            }),
+          );
+        },
+      });
+
+      const listed = yield* consult(
+        { action: "list_threads", environmentId: windowsEnvironmentId },
+        harness.layer,
+      );
+      assert.strictEqual(listed.threads?.[0]?.pausedOnUsageLimit, true);
+      assert.strictEqual(listed.threads?.[0]?.usageLimit?.resetsAt, resetAt);
+      assert.strictEqual(listed.threads?.[0]?.environmentId, windowsEnvironmentId);
+
+      // Multi-computer list_threads (without environmentId) also includes remote paused counts in status.
+      const listedAll = yield* consult({ action: "list_threads" }, harness.layer);
+      assert.include(listedAll.status, "1 on Windows PC (1 paused on a usage limit)");
+
+      const refused = yield* Effect.flip(
+        consult(
+          {
+            action: "ask",
+            environmentId: windowsEnvironmentId,
+            threadId: ThreadId.make("thread-win-paused"),
+            question: "Status?",
+            waitMs: 0,
+          },
+          harness.layer,
+        ),
+      );
+      assert.strictEqual(refused._tag, "WorkspaceConsultRefusedError");
+      if (refused._tag !== "WorkspaceConsultRefusedError") return;
+      assert.strictEqual(refused.code, "usage_limit");
+      assert.strictEqual(refused.usageLimit?.resetsAt, resetAt);
+      assert.include(refused.message, "Do not keep retrying");
+    }),
+);
+
+it.effect(
+  "Full Access owner chats can switch another thread's runtimeMode, approve pending requests, and answer question cards",
+  () =>
+    Effect.gen(function* () {
+      const reviewerId = ThreadId.make("vibe-review:item-42");
+      const workerId = ThreadId.make("vibe-item:item-42:abc");
+      const ownerThread = threadShell({
+        id: agentThreadId,
+        projectId: agentsProjectId,
+        title: "Owner chat",
+        runtimeMode: "full-access",
+      });
+      const restrictedCaller = threadShell({
+        id: notesThreadId,
+        title: "Supervised chat",
+        runtimeMode: "approval-required",
+      });
+      const reviewerThread = threadShell({
+        id: reviewerId,
+        title: "Reviewer: Fix widget",
+        runtimeMode: "approval-required",
+        hasPendingApprovals: true,
+      });
+      const workerThread = threadShell({
+        id: workerId,
+        title: "Fix widget",
+        runtimeMode: "full-access",
+        hasPendingUserInput: true,
+      });
+      const harness = makeHarness({
+        threads: [ownerThread, restrictedCaller, reviewerThread, workerThread],
+        activities: [
+          {
+            id: "act-1",
+            tone: "approval",
+            kind: "approval.requested",
+            summary: "Command approval requested",
+            payload: { requestId: "req-approve-1", requestKind: "command", detail: "git status" },
+            turnId: null,
+            createdAt: iso,
+          },
+          {
+            id: "act-2",
+            tone: "approval",
+            kind: "user-input.requested",
+            summary: "Question",
+            payload: {
+              requestId: "req-input-1",
+              questions: [
+                {
+                  id: "q-next",
+                  question: "How should I proceed?",
+                  options: [
+                    { label: "Wait for config" },
+                    { label: "The fix is applied — resubmit now" },
+                  ],
+                },
+              ],
+            },
+            turnId: null,
+            createdAt: iso,
+          },
+        ],
+      });
+
+      // read_thread exposes runtimeMode + open approvals/questions.
+      const read = yield* consult({ action: "read_thread", threadId: workerId }, harness.layer);
+      assert.strictEqual(read.runtimeMode, "full-access");
+      assert.strictEqual(read.pendingUserInputs?.[0]?.requestId, "req-input-1");
+      assert.deepStrictEqual(read.pendingUserInputs?.[0]?.questions[0]?.options, [
+        "Wait for config",
+        "The fix is applied — resubmit now",
+      ]);
+
+      // Non-full-access callers and Vibe background callers are refused.
+      const supervisedErr = yield* Effect.flip(
+        consult(
+          { action: "set_runtime_mode", threadId: reviewerId, runtimeMode: "full-access" },
+          harness.layer,
+          { caller: notesThreadId },
+        ),
+      );
+      assert.strictEqual(supervisedErr._tag, "WorkspaceConsultRefusedError");
+      const vibeWorkerErr = yield* Effect.flip(
+        consult(
+          { action: "set_runtime_mode", threadId: reviewerId, runtimeMode: "full-access" },
+          harness.layer,
+          { caller: workerId },
+        ),
+      );
+      assert.strictEqual(vibeWorkerErr._tag, "WorkspaceConsultRefusedError");
+
+      // Full Access owner chat switches reviewer to full-access and auto-approves its pending request.
+      const upgraded = yield* consult(
+        { action: "set_runtime_mode", threadId: reviewerId, runtimeMode: "full-access" },
+        harness.layer,
+      );
+      assert.strictEqual(upgraded.runtimeMode, "full-access");
+      assert.deepStrictEqual(upgraded.resolvedRequestIds, [
+        ApprovalRequestId.make("req-approve-1"),
+      ]);
+      assert.isTrue(
+        harness.commands.some(
+          (cmd) =>
+            cmd.type === "thread.approval.respond" &&
+            cmd.threadId === reviewerId &&
+            cmd.requestId === "req-approve-1" &&
+            cmd.decision === "acceptForSession",
+        ),
+      );
+      assert.isTrue(
+        harness.commands.some(
+          (cmd) =>
+            cmd.type === "thread.runtime-mode.set" &&
+            cmd.threadId === reviewerId &&
+            cmd.runtimeMode === "full-access",
+        ),
+      );
+
+      // Full Access owner chat answers the worker's open question card by 1-based optionIndex.
+      const answered = yield* consult(
+        { action: "respond_user_input", threadId: workerId, optionIndex: 2 },
+        harness.layer,
+      );
+      assert.deepStrictEqual(answered.resolvedRequestIds, [ApprovalRequestId.make("req-input-1")]);
+      assert.isTrue(
+        harness.commands.some(
+          (cmd) =>
+            cmd.type === "thread.user-input.respond" &&
+            cmd.threadId === workerId &&
+            cmd.requestId === "req-input-1" &&
+            cmd.answers["q-next"] === "The fix is applied — resubmit now",
+        ),
+      );
+
+      // Remote caller without full-access is refused; with full-access succeeds.
+      const remoteRefused = yield* Effect.flip(
+        fromRemote(
+          { action: "set_runtime_mode", threadId: reviewerId, runtimeMode: "full-access" },
+          remoteCaller({ runtimeMode: "approval-required" }),
+          harness.layer,
+        ),
+      );
+      assert.strictEqual(remoteRefused._tag, "WorkspaceConsultRefusedError");
+      const remoteOk = yield* fromRemote(
+        { action: "respond_approval", threadId: reviewerId, decision: "accept" },
+        remoteCaller({ runtimeMode: "full-access" }),
+        harness.layer,
+      );
+      assert.deepStrictEqual(remoteOk.resolvedRequestIds, [
+        ApprovalRequestId.make("req-approve-1"),
+      ]);
+
+      // Credential requests remain strictly refused for agents.
+      const credHarness = makeHarness({
+        threads: [ownerThread, workerThread],
+        activities: [
+          {
+            id: "act-cred",
+            tone: "approval",
+            kind: "user-input.requested",
+            summary: "Credential request",
+            payload: {
+              requestId: "req-cred-1",
+              credentialRequest: {
+                origin: "https://example.com",
+                mode: "password",
+                reason: "Sign in to Example",
+              },
+              questions: [{ id: "token", question: "Enter token" }],
+            },
+            turnId: null,
+            createdAt: iso,
+          },
+        ],
+      });
+      const credRefused = yield* Effect.flip(
+        consult(
+          { action: "respond_user_input", threadId: workerId, answerText: "secret" },
+          credHarness.layer,
+        ),
+      );
+      assert.strictEqual(credRefused._tag, "WorkspaceConsultRefusedError");
     }),
 );

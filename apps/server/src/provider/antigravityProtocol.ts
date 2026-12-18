@@ -275,23 +275,90 @@ export function parseAntigravityEventLine(line: string): AntigravityEvent | null
   return { kind: "unknown", event, raw: parsed };
 }
 
+export const ANTIGRAVITY_LINE_FRAMER_MAX_CHARS = 16 * 1024 * 1024;
+
+export interface AntigravityLineFramerOptions {
+  readonly maxLineChars?: number;
+  readonly onLineOverflow?: (info: {
+    readonly maxLineChars: number;
+    readonly droppedChars: number;
+  }) => void;
+}
+
 /**
  * Splits a byte stream into NDJSON lines across chunk boundaries.
  *
  * stdout arrives in arbitrary chunks, so a line can be cut in half. Parsing
  * per-chunk would classify the halves as `malformed` and drop a real event.
+ * Single lines are capped at `maxLineChars` so an unterminated or runaway
+ * subprocess stream can never grow the heap without bound.
  */
 export class AntigravityLineFramer {
   private buffer = "";
+  private discardingOversizedLine = false;
+  private droppedCurrentLineChars = 0;
+  private overflowCount = 0;
+  private readonly maxLineChars: number;
+  private readonly onLineOverflow:
+    | ((info: { readonly maxLineChars: number; readonly droppedChars: number }) => void)
+    | undefined;
+
+  constructor(options?: AntigravityLineFramerOptions) {
+    this.maxLineChars = Math.max(1, options?.maxLineChars ?? ANTIGRAVITY_LINE_FRAMER_MAX_CHARS);
+    this.onLineOverflow = options?.onLineOverflow;
+  }
+
+  get droppedOversizedLines(): number {
+    return this.overflowCount;
+  }
 
   /** Complete lines contained in this chunk; the remainder is retained. */
   push(chunk: string): ReadonlyArray<string> {
-    this.buffer += chunk;
-    const parts = this.buffer.split("\n");
-    // The last element is either "" (chunk ended on a newline) or a partial
-    // line that must wait for more bytes.
-    this.buffer = parts.pop() ?? "";
-    return parts;
+    if (chunk.length === 0) return [];
+    const lines: string[] = [];
+    let offset = 0;
+
+    while (offset < chunk.length) {
+      const newlineIndex = chunk.indexOf("\n", offset);
+      if (newlineIndex === -1) {
+        const tail = chunk.slice(offset);
+        if (this.discardingOversizedLine) {
+          this.droppedCurrentLineChars += tail.length;
+        } else if (this.buffer.length + tail.length > this.maxLineChars) {
+          this.discardingOversizedLine = true;
+          this.droppedCurrentLineChars = this.buffer.length + tail.length;
+          this.buffer = "";
+        } else {
+          this.buffer += tail;
+        }
+        break;
+      }
+
+      const segment = chunk.slice(offset, newlineIndex);
+      offset = newlineIndex + 1;
+
+      if (this.discardingOversizedLine) {
+        const droppedChars = this.droppedCurrentLineChars + segment.length;
+        this.discardingOversizedLine = false;
+        this.droppedCurrentLineChars = 0;
+        this.overflowCount += 1;
+        this.onLineOverflow?.({ maxLineChars: this.maxLineChars, droppedChars });
+        continue;
+      }
+
+      if (this.buffer.length + segment.length > this.maxLineChars) {
+        const droppedChars = this.buffer.length + segment.length;
+        this.buffer = "";
+        this.overflowCount += 1;
+        this.onLineOverflow?.({ maxLineChars: this.maxLineChars, droppedChars });
+        continue;
+      }
+
+      lines.push(this.buffer.length > 0 ? this.buffer + segment : segment);
+      this.buffer = "";
+    }
+
+    return lines;
   }
 
   /**
@@ -301,6 +368,14 @@ export class AntigravityLineFramer {
    * and that trailing line is often the `result` carrying the failure reason.
    */
   flush(): ReadonlyArray<string> {
+    if (this.discardingOversizedLine) {
+      const droppedChars = this.droppedCurrentLineChars;
+      this.discardingOversizedLine = false;
+      this.droppedCurrentLineChars = 0;
+      this.overflowCount += 1;
+      this.onLineOverflow?.({ maxLineChars: this.maxLineChars, droppedChars });
+      return [];
+    }
     const remainder = this.buffer;
     this.buffer = "";
     return remainder.trim().length === 0 ? [] : [remainder];

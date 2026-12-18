@@ -282,6 +282,72 @@ describe("environment RPC", () => {
     }),
   );
 
+  // A flaky link (2026-12-15): every board subscription was cut before or just
+  // after its first snapshot. The stream must neither fail nor end, so the
+  // client keeps any snapshot it already has; the board page reads the
+  // environment's connection to explain the wait.
+  it.effect(
+    "keeps a Vibe board subscription open across repeated drops before and after its first value",
+    () =>
+      Effect.gen(function* () {
+        const lostTransport = () =>
+          Stream.fail(
+            new RpcClientError.RpcClientError({
+              reason: new RpcClientError.RpcClientDefect({
+                message: "socket closed",
+                cause: new Error("socket closed"),
+              }),
+            }),
+          );
+        const subscriptions = yield* Ref.make(0);
+        const clientEmitting = (snapshots: ReadonlyArray<string>, thenLose: boolean) =>
+          ({
+            [WS_METHODS.vibeBoardSubscribe]: () =>
+              Stream.fromEffect(Ref.update(subscriptions, (count) => count + 1)).pipe(
+                Stream.drain,
+                Stream.concat(Stream.fromIterable(snapshots.map((snapshot) => ({ snapshot })))),
+                Stream.concat(thenLose ? lostTransport() : Stream.never),
+              ),
+          }) as unknown as WsRpcProtocolClient;
+        const received = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        const { activeSession, supervisor } = yield* makeHarness();
+        const subscriptionFiber = yield* subscribe(WS_METHODS.vibeBoardSubscribe, {
+          projectId: "project-1" as never,
+        }).pipe(
+          Stream.runForEach((item) => Ref.update(received, (items) => [...items, item.snapshot])),
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.forkChild,
+        );
+        const settle = Effect.fn(function* (subscribed: number) {
+          for (let attempt = 0; attempt < 200; attempt += 1) {
+            if ((yield* Ref.get(subscriptions)) >= subscribed) break;
+            yield* Effect.yieldNow;
+          }
+          for (let attempt = 0; attempt < 50; attempt += 1) yield* Effect.yieldNow;
+        });
+        const swapTo = Effect.fn(function* (client: WsRpcProtocolClient, subscribed: number) {
+          yield* SubscriptionRef.set(activeSession, Option.none());
+          yield* SubscriptionRef.set(activeSession, Option.some(session(client)));
+          yield* settle(subscribed);
+        });
+
+        for (let drop = 1; drop <= 3; drop += 1) {
+          yield* swapTo(clientEmitting([], true), drop);
+          expect(subscriptionFiber.pollUnsafe()).toBeUndefined();
+        }
+        expect(yield* Ref.get(received)).toEqual([]);
+
+        yield* swapTo(clientEmitting(["first"], true), 4);
+        expect(yield* Ref.get(received)).toEqual(["first"]);
+        expect(subscriptionFiber.pollUnsafe()).toBeUndefined();
+
+        yield* swapTo(clientEmitting(["second"], false), 5);
+        expect(yield* Ref.get(received)).toEqual(["first", "second"]);
+        expect(subscriptionFiber.pollUnsafe()).toBeUndefined();
+        yield* Fiber.interrupt(subscriptionFiber);
+      }),
+  );
+
   // Closing a session's scope (the supervisor dropping a lease it judged dead,
   // e.g. the phone went offline) ends every in-flight RPC stream with an
   // interrupt, not an RpcClientError. That is still a lost transport.

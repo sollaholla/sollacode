@@ -42,6 +42,12 @@ export function mapRemoteEnvironmentError(
         detail: "This connection expired. Retry to renew it. If that fails, pair the device again.",
         traceId: error.traceId,
       });
+    case "EnvironmentRateLimitedError":
+      return new ConnectionTransientError({
+        reason: "remote-unavailable",
+        detail: `Too many failed sign-in attempts. Wait ${error.retryAfterSeconds}s and try again.`,
+        traceId: error.traceId,
+      });
     case "EnvironmentScopeRequiredError":
     case "EnvironmentOperationForbiddenError":
       return new ConnectionBlockedError({

@@ -236,7 +236,7 @@ const PlanSidebar = memo(function PlanSidebar({
             <Button
               size="icon-xs"
               variant="ghost"
-              className="text-muted-foreground/50 hover:text-foreground/70"
+              className="text-muted-foreground hover:text-foreground"
               onClick={handleRefreshPlan}
               disabled={isRefreshingPlan}
               aria-label="Refresh tasks from the conversation"
@@ -252,7 +252,7 @@ const PlanSidebar = memo(function PlanSidebar({
                   <Button
                     size="icon-xs"
                     variant="ghost"
-                    className="text-muted-foreground/50 hover:text-foreground/70"
+                    className="text-muted-foreground hover:text-foreground"
                     aria-label="Plan actions"
                   />
                 }
@@ -307,7 +307,7 @@ const PlanSidebar = memo(function PlanSidebar({
                   {planStatus.label}
                 </Badge>
               </div>
-              <p className="pl-[18px] text-[11px] text-muted-foreground/60 tabular-nums">
+              <p className="pl-[18px] text-[11px] text-muted-foreground tabular-nums">
                 Proposed {formatTimestamp(proposedPlan.plan.createdAt, timestampFormat)}
               </p>
               {proposedPlanExpanded ? (
@@ -327,15 +327,15 @@ const PlanSidebar = memo(function PlanSidebar({
           {taskList && taskList.steps.length > 0 ? (
             <section className="space-y-1" aria-label="Tasks">
               <div className="mb-2 flex items-center justify-between gap-2">
-                <p className="text-[10px] font-semibold tracking-widest text-muted-foreground/40 uppercase">
+                <p className="text-[10px] font-semibold tracking-widest text-muted-foreground uppercase">
                   Tasks
                 </p>
-                <span className="text-[11px] text-muted-foreground/60 tabular-nums">
+                <span className="text-[11px] text-muted-foreground tabular-nums">
                   {formatTimestamp(taskList.createdAt, timestampFormat)}
                 </span>
               </div>
               {taskList.explanation ? (
-                <p className="pb-1 text-[13px] leading-relaxed text-muted-foreground/80">
+                <p className="pb-1 text-[13px] leading-relaxed text-muted-foreground">
                   {taskList.explanation}
                 </p>
               ) : null}
@@ -353,10 +353,10 @@ const PlanSidebar = memo(function PlanSidebar({
                     className={cn(
                       "text-[13px] leading-snug",
                       step.status === "completed"
-                        ? "text-muted-foreground/50 line-through decoration-muted-foreground/20"
+                        ? "text-muted-foreground line-through decoration-muted-foreground/40"
                         : step.status === "inProgress"
-                          ? "text-foreground/90"
-                          : "text-muted-foreground/70",
+                          ? "text-foreground"
+                          : "text-muted-foreground",
                     )}
                   >
                     {step.step}
@@ -369,8 +369,8 @@ const PlanSidebar = memo(function PlanSidebar({
           {/* Empty state */}
           {!taskList && !planMarkdown ? (
             <div className="flex flex-col items-center justify-center py-12 text-center">
-              <p className="text-[13px] text-muted-foreground/40">No plan or tasks yet.</p>
-              <p className="mt-1 text-[11px] text-muted-foreground/30">
+              <p className="text-[13px] text-muted-foreground">No plan or tasks yet.</p>
+              <p className="mt-1 text-[11px] text-muted-foreground">
                 Proposed plans and the agent's task list appear here.
               </p>
             </div>

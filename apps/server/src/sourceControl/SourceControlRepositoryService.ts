@@ -20,6 +20,8 @@ import {
 } from "@t3tools/contracts";
 
 import { ServerConfig } from "../config.ts";
+import { isForbiddenWorkspaceRootPath } from "../fileView.ts";
+import { canonicalizePathBestEffort, expandHomePath } from "../pathSecurity.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 const isSourceControlRepositoryError = Schema.is(SourceControlRepositoryError);
@@ -77,14 +79,52 @@ function selectRemoteUrl(
   }
 }
 
-function expandHomePath(input: string, path: Path.Path): string {
-  if (input === "~") {
-    return NodeOS.homedir();
+const ALLOWED_CLONE_URL_PROTOCOLS = new Set(["https:", "http:", "ssh:", "git:"]);
+const SCP_LIKE_REMOTE_RE = /^[A-Za-z0-9._][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.-]*:[^\s]+$/u;
+
+function hasControlOrWhitespace(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x20 || code === 0x7f) {
+      return true;
+    }
   }
-  if (input.startsWith("~/") || input.startsWith("~\\")) {
-    return path.join(NodeOS.homedir(), input.slice(2));
+  return /\s/u.test(value);
+}
+
+/**
+ * Validates a Git clone remote URL against option injection (`-`-prefixed flags)
+ * and dangerous remote helpers (`ext::`, `fd::`, `file://`, arbitrary local paths).
+ */
+export function validateCloneRemoteUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (trimmed.length === 0 || trimmed.startsWith("-")) return null;
+  if (hasControlOrWhitespace(trimmed)) return null;
+  if (trimmed.toLowerCase().startsWith("ext::") || trimmed.toLowerCase().startsWith("fd::")) {
+    return null;
   }
-  return input;
+  if (SCP_LIKE_REMOTE_RE.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (!ALLOWED_CLONE_URL_PROTOCOLS.has(parsed.protocol.toLowerCase())) {
+      return null;
+    }
+    const decodedUsername = decodeURIComponent(parsed.username);
+    if (
+      !parsed.hostname ||
+      parsed.hostname.startsWith("-") ||
+      parsed.username.startsWith("-") ||
+      decodedUsername.startsWith("-") ||
+      hasControlOrWhitespace(decodedUsername)
+    ) {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
 }
 
 export const make = Effect.gen(function* () {
@@ -126,6 +166,13 @@ export const make = Effect.gen(function* () {
     return toRepositoryInfo(providerKind, urls);
   });
 
+  const canonicalizeBestEffort = (target: string) =>
+    canonicalizePathBestEffort(fileSystem, path, target);
+
+  const canonicalHomeDir = yield* canonicalizeBestEffort(NodeOS.homedir());
+  const canonicalStateDir = yield* canonicalizeBestEffort(config.stateDir);
+  const canonicalBaseDir = yield* canonicalizeBestEffort(config.baseDir);
+
   const normalizeDestinationPath = Effect.fn("SourceControlRepositoryService.normalizeDestination")(
     function* (destinationPath: string) {
       const trimmed = destinationPath.trim();
@@ -137,14 +184,41 @@ export const make = Effect.gen(function* () {
         });
       }
 
-      return path.resolve(expandHomePath(trimmed, path));
+      const resolved = path.resolve(expandHomePath(trimmed, path));
+      const directoryName = path.basename(resolved);
+      if (directoryName.length === 0 || directoryName.startsWith("-")) {
+        return yield* new SourceControlRepositoryError({
+          operation: "cloneRepository",
+          provider: "unknown",
+          detail: "Destination folder name cannot start with '-'.",
+        });
+      }
+
+      const canonicalDestination = yield* canonicalizeBestEffort(resolved);
+      if (
+        isForbiddenWorkspaceRootPath(canonicalDestination, {
+          homeDir: canonicalHomeDir,
+          stateDir: canonicalStateDir,
+          baseDir: canonicalBaseDir,
+        })
+      ) {
+        return yield* new SourceControlRepositoryError({
+          operation: "cloneRepository",
+          provider: "unknown",
+          detail:
+            "Cannot clone into the home directory, a filesystem root, or a protected host directory.",
+        });
+      }
+
+      return resolved;
     },
   );
 
   const prepareDestination = Effect.fn("SourceControlRepositoryService.prepareDestination")(
     function* (destinationPath: string) {
       const normalizedDestination = yield* normalizeDestinationPath(destinationPath);
-      if (yield* fileSystem.exists(normalizedDestination)) {
+      const destinationExists = yield* fileSystem.exists(normalizedDestination);
+      if (destinationExists) {
         const entries = yield* fileSystem
           .readDirectory(normalizedDestination, { recursive: false })
           .pipe(
@@ -165,15 +239,31 @@ export const make = Effect.gen(function* () {
             detail: "Destination path already exists and is not empty.",
           });
         }
-      } else {
-        yield* fileSystem.makeDirectory(path.dirname(normalizedDestination), { recursive: true });
       }
 
       return {
         destinationPath: normalizedDestination,
         parentPath: path.dirname(normalizedDestination),
         directoryName: path.basename(normalizedDestination),
+        destinationExists,
       };
+    },
+  );
+
+  const resolveExistingLookupCwd = Effect.fn("SourceControlRepositoryService.resolveLookupCwd")(
+    function* (candidateDir: string) {
+      let current = candidateDir;
+      while (true) {
+        const exists = yield* fileSystem.exists(current).pipe(Effect.orElseSucceed(() => false));
+        if (exists) {
+          return current;
+        }
+        const parent = path.dirname(current);
+        if (parent === current) {
+          return config.cwd;
+        }
+        current = parent;
+      }
     },
   );
 
@@ -186,10 +276,11 @@ export const make = Effect.gen(function* () {
     let provider: SourceControlProviderKind = input.provider ?? "unknown";
 
     if (input.provider && input.repository) {
+      const lookupCwd = yield* resolveExistingLookupCwd(preparedDestination.parentPath);
       repository = yield* lookupRepository({
         provider: input.provider,
         repository: input.repository,
-        cwd: preparedDestination.parentPath,
+        cwd: lookupCwd,
       });
       remoteUrl = selectRemoteUrl(repository, input.protocol);
       provider = input.provider;
@@ -203,17 +294,31 @@ export const make = Effect.gen(function* () {
       });
     }
 
+    const validatedRemoteUrl = validateCloneRemoteUrl(remoteUrl);
+    if (validatedRemoteUrl === null) {
+      return yield* new SourceControlRepositoryError({
+        operation: "cloneRepository",
+        provider,
+        detail: "Enter a valid HTTPS, SSH, or Git repository URL.",
+      });
+    }
+
+    // Create parent directories only after destination and remote URL validation succeed.
+    if (!preparedDestination.destinationExists) {
+      yield* fileSystem.makeDirectory(preparedDestination.parentPath, { recursive: true });
+    }
+
     yield* git.execute({
       operation: "SourceControlRepositoryService.cloneRepository",
       cwd: preparedDestination.parentPath,
-      args: ["clone", remoteUrl, preparedDestination.directoryName],
+      args: ["clone", "--", validatedRemoteUrl, preparedDestination.directoryName],
       timeoutMs: 120_000,
       maxOutputBytes: 256 * 1024,
     });
 
     return {
       cwd: preparedDestination.destinationPath,
-      remoteUrl,
+      remoteUrl: validatedRemoteUrl,
       repository,
     };
   });

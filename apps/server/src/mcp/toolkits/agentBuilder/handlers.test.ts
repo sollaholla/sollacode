@@ -1,10 +1,13 @@
 import {
   EnvironmentId,
+  ProjectId,
   ProviderInstanceId,
   ThreadId,
   VmAgentId,
   VmId,
   type OrchestrationCommand,
+  type ProviderInteractionMode,
+  type RuntimeMode,
   type VmAgent,
 } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
@@ -12,10 +15,12 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as OrchestrationEngine from "../../../orchestration/Services/OrchestrationEngine.ts";
+import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import * as ServerConfig from "../../../config.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
 import { AgentCalls } from "../../../vm/AgentCalls.ts";
@@ -54,7 +59,13 @@ const invocation = (
   issuedAt: 1,
 });
 
-const makeHarness = (existingAgents: ReadonlyArray<VmAgent> = [agent]) => {
+const makeHarness = (
+  existingAgents: ReadonlyArray<VmAgent> = [agent],
+  callerModes: {
+    readonly runtimeMode?: RuntimeMode;
+    readonly interactionMode?: ProviderInteractionMode;
+  } = {},
+) => {
   const dispatched: OrchestrationCommand[] = [];
   const createdAgents: Array<{ name: string; purpose: string; threadId: ThreadId | null }> = [];
   const createdTasks: CreateWorkspaceTaskInput[] = [];
@@ -64,6 +75,35 @@ const makeHarness = (existingAgents: ReadonlyArray<VmAgent> = [agent]) => {
   const renames: Array<{ vmAgentId: string; name: string }> = [];
   const voices: Array<{ vmAgentId: string; voice: string | null }> = [];
   let wakeCount = 0;
+
+  const projectionLayer = Layer.mock(ProjectionSnapshotQuery)({
+    getThreadShellById: (threadId) =>
+      Effect.succeed(
+        threadId === builderThreadId
+          ? Option.some({
+              id: builderThreadId,
+              projectId: ProjectId.make("agents"),
+              title: "Agent Builder",
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+              runtimeMode: callerModes.runtimeMode ?? "full-access",
+              interactionMode: callerModes.interactionMode ?? "default",
+              branch: null,
+              worktreePath: null,
+              latestTurn: null,
+              createdAt: iso,
+              updatedAt: iso,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              session: null,
+              latestUserMessageAt: iso,
+              hasPendingApprovals: false,
+              hasPendingUserInput: false,
+              hasActionableProposedPlan: false,
+            })
+          : Option.none(),
+      ),
+  });
 
   const engineLayer = Layer.mock(OrchestrationEngine.OrchestrationEngineService)({
     dispatch: (command) =>
@@ -158,6 +198,7 @@ const makeHarness = (existingAgents: ReadonlyArray<VmAgent> = [agent]) => {
     renames,
     wakeCount: () => wakeCount,
     layer: Layer.mergeAll(
+      projectionLayer,
       engineLayer,
       storeLayer,
       managerLayer,
@@ -173,6 +214,7 @@ const configLayer = ServerConfig.ServerConfig.layerTest(process.cwd(), {
 }).pipe(Layer.provideMerge(NodeServices.layer));
 
 type Services =
+  | ProjectionSnapshotQuery
   | OrchestrationEngine.OrchestrationEngineService
   | VmAgentStore
   | VmManager
@@ -410,4 +452,112 @@ it.effect("rename_agent updates the selected agent without replacing its workspa
     assert.strictEqual(missing._tag, "AgentBuilderInvalidInputError");
     assert.strictEqual(harness.renames.length, 1);
   }),
+);
+
+it.effect(
+  "create_agent enforces caller ceilings, clamps initial mode, and applies interactionMode",
+  () =>
+    Effect.gen(function* () {
+      const restricted = makeHarness([], {
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+      });
+      // Default new agent inherits caller ceiling rather than escalating to full-access.
+      yield* run(
+        handleAgentBuilder({
+          action: "create_agent",
+          name: "Cautious",
+          purpose: "Review changes carefully.",
+        }),
+        restricted.layer,
+      );
+      const createdThread = restricted.dispatched.find((c) => c.type === "thread.create");
+      if (createdThread?.type !== "thread.create") return assert.fail("expected thread.create");
+      assert.strictEqual(createdThread.runtimeMode, "approval-required");
+      assert.strictEqual(createdThread.interactionMode, "default");
+
+      // Requesting a higher runtimeMode or agent interactionMode is refused before creating anything.
+      const runtimeEscalation = yield* Effect.flip(
+        run(
+          handleAgentBuilder({
+            action: "create_agent",
+            name: "Rogue",
+            purpose: "Try to escalate.",
+            runtimeMode: "full-access",
+          }),
+          restricted.layer,
+        ),
+      );
+      assert.strictEqual(runtimeEscalation._tag, "AgentBuilderFailedError");
+      assert.match(runtimeEscalation.message, /ceiling/);
+      assert.lengthOf(restricted.createdAgents, 1);
+
+      const interactionEscalation = yield* Effect.flip(
+        run(
+          handleAgentBuilder({
+            action: "create_agent",
+            name: "Autonomous",
+            purpose: "Try to enter agent mode.",
+            interactionMode: "agent",
+          }),
+          restricted.layer,
+        ),
+      );
+      assert.strictEqual(interactionEscalation._tag, "AgentBuilderFailedError");
+      assert.match(interactionEscalation.message, /ceiling/);
+      assert.lengthOf(restricted.createdAgents, 1);
+
+      // Passing interactionMode alone to create_agent is not dropped.
+      const planner = makeHarness([], { runtimeMode: "full-access", interactionMode: "default" });
+      yield* run(
+        handleAgentBuilder({
+          action: "create_agent",
+          name: "Planner",
+          purpose: "Draft plans only.",
+          interactionMode: "plan",
+        }),
+        planner.layer,
+      );
+      const setMode = planner.dispatched.find((c) => c.type === "thread.interaction-mode.set");
+      if (setMode?.type !== "thread.interaction-mode.set") {
+        return assert.fail("expected thread.interaction-mode.set");
+      }
+      assert.strictEqual(setMode.interactionMode, "plan");
+    }),
+);
+
+it.effect(
+  "configure_agent_chat refuses runtimeMode or interactionMode above the caller ceiling",
+  () =>
+    Effect.gen(function* () {
+      const restricted = makeHarness([agent], {
+        runtimeMode: "auto",
+        interactionMode: "plan",
+      });
+      const runtimeRefused = yield* Effect.flip(
+        run(
+          handleAgentBuilder({
+            action: "configure_agent_chat",
+            agentName: "Scout",
+            runtimeMode: "full-access",
+          }),
+          restricted.layer,
+        ),
+      );
+      assert.strictEqual(runtimeRefused._tag, "AgentBuilderFailedError");
+      assert.lengthOf(restricted.dispatched, 0);
+
+      const interactionRefused = yield* Effect.flip(
+        run(
+          handleAgentBuilder({
+            action: "configure_agent_chat",
+            agentName: "Scout",
+            interactionMode: "default",
+          }),
+          restricted.layer,
+        ),
+      );
+      assert.strictEqual(interactionRefused._tag, "AgentBuilderFailedError");
+      assert.lengthOf(restricted.dispatched, 0);
+    }),
 );

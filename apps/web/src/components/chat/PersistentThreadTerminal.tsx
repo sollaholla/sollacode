@@ -73,19 +73,65 @@ export interface PersistentTerminalLaunchContext {
   readonly worktreePath: string | null;
 }
 
-function ThreadTerminalDrawerMount(props: ComponentProps<typeof ThreadTerminalDrawer>) {
+export function ThreadTerminalDrawerMount(props: ComponentProps<typeof ThreadTerminalDrawer>) {
   return (
-    <Suspense fallback={null}>
-      <RenderErrorBoundary
+    <RenderErrorBoundary
+      resetKey={`${props.threadRef.environmentId}:${props.threadId}:${props.activeTerminalGroupId ?? ""}`}
+      fallback={
+        <div className="flex h-full min-h-0 items-center justify-center px-4 text-center text-sm text-muted-foreground">
+          Couldn’t load the terminal. Close it and open it again.
+        </div>
+      }
+    >
+      <Suspense
         fallback={
-          <div className="flex h-full min-h-0 items-center justify-center px-4 text-center text-sm text-muted-foreground">
-            Couldn’t load the terminal. Close it and open it again.
+          <div
+            role="status"
+            aria-label="Loading terminal"
+            className="flex h-full min-h-0 items-center justify-center px-4 text-center text-xs text-muted-foreground"
+          >
+            Loading terminal…
           </div>
         }
       >
         <ThreadTerminalDrawer {...props} />
-      </RenderErrorBoundary>
-    </Suspense>
+      </Suspense>
+    </RenderErrorBoundary>
+  );
+}
+
+export function EmbeddedPreviewPaneMount(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly visible: boolean;
+}) {
+  return (
+    <RenderErrorBoundary
+      resetKey={`${props.threadRef.environmentId}:${props.threadRef.threadId}`}
+      fallback={
+        <div className="flex h-full min-h-0 items-center justify-center px-4 text-center text-sm text-muted-foreground">
+          Couldn’t load the preview pane. Close it and open it again.
+        </div>
+      }
+    >
+      <Suspense
+        fallback={
+          <div
+            role="status"
+            aria-label="Loading preview"
+            className="flex h-full min-h-0 items-center justify-center px-4 text-center text-xs text-muted-foreground"
+          >
+            Loading preview…
+          </div>
+        }
+      >
+        <PreviewPanel
+          mode="embedded"
+          threadRef={props.threadRef}
+          tabId={null}
+          visible={props.visible}
+        />
+      </Suspense>
+    </RenderErrorBoundary>
   );
 }
 
@@ -600,11 +646,7 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
     return [...byDriver.values()];
   }, [serverProviders]);
   const renderBrowserPane = useCallback(
-    () => (
-      <Suspense fallback={null}>
-        <PreviewPanel mode="embedded" threadRef={threadRef} tabId={null} visible={visible} />
-      </Suspense>
-    ),
+    () => <EmbeddedPreviewPaneMount threadRef={threadRef} visible={visible} />,
     [threadRef, visible],
   );
 

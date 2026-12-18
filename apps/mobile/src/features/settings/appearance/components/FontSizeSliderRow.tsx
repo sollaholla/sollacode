@@ -1,9 +1,10 @@
 import * as Haptics from "expo-haptics";
 import { SymbolView } from "../../../../components/AppSymbol";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { View, type AccessibilityActionEvent } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
+  ReduceMotion,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
@@ -13,12 +14,13 @@ import type { ComponentProps } from "react";
 
 import { AppText as Text } from "../../../../components/AppText";
 import { useThemeColor } from "../../../../lib/useThemeColor";
+import { useLatestRef } from "../../../../hooks/useLatestRef";
 
 type SymbolName = ComponentProps<typeof SymbolView>["name"];
 
 const THUMB_SIZE = 26;
 const TRACK_HEIGHT = 4;
-const SNAP_ANIMATION = { duration: 120 } as const;
+const SNAP_ANIMATION = { duration: 120, reduceMotion: ReduceMotion.System } as const;
 
 function clampFraction(value: number): number {
   "worklet";
@@ -38,11 +40,10 @@ export function FontSizeSliderRow(props: {
 }) {
   const icon = useThemeColor("--color-icon");
   const iconMuted = String(useThemeColor("--color-icon-muted"));
-  const trackColor = String(useThemeColor("--color-secondary-border"));
+  const trackColor = String(useThemeColor("--color-switch-track"));
   const fillColor = String(useThemeColor("--color-primary"));
 
-  const latest = useRef(props);
-  latest.current = props;
+  const latest = useLatestRef(props);
 
   const { min, max, step, value, disabled } = props;
   const fraction = (value - min) / (max - min);

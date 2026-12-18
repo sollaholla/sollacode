@@ -1,13 +1,17 @@
 import {
   type CSSProperties,
   type PointerEvent,
+  type RefObject,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useRef,
   useState,
 } from "react";
 
 import { wasImageDisplayed } from "~/assets/assetUrls";
+import { useLatestRef } from "~/hooks/useLatestRef";
+import { useReleaseImageOnUnmount } from "~/lib/useReleaseImageOnUnmount";
 import { cn } from "~/lib/utils";
 import {
   IMAGE_ZOOM_RESET,
@@ -30,11 +34,20 @@ const TAP_SLOP_PX = 10;
 /** Trackpad pinches arrive as ctrl+wheel; this turns their delta into a scale factor. */
 const WHEEL_ZOOM_SENSITIVITY = 0.01;
 const SNAP_TRANSITION = "transform 180ms ease-out";
+const KEYBOARD_ZOOM_STEP = 1.5;
+const WHEEL_PLAIN_ZOOM_SENSITIVITY = 0.0025;
 /**
  * A screen copy whose longest side reaches this was made smaller than its
  * picture, so zooming past it has detail to fetch. Matches the `screen` size.
  */
 const SCREEN_COPY_LONGEST_SIDE = 2048;
+
+export interface ZoomableImageHandle {
+  readonly zoomIn: () => void;
+  readonly zoomOut: () => void;
+  readonly resetZoom: () => void;
+  readonly panBy: (dx: number, dy: number) => void;
+}
 
 /**
  * A copy the page has already drawn, so the browser holds it and it can be
@@ -79,6 +92,7 @@ function useProgressiveSrc(props: {
     loader.src = src;
     return () => {
       current = false;
+      loader.src = "";
     };
   }, [originalSrc, showingPlaceholder, src]);
   const [originalFailed, setOriginalFailed] = useState(false);
@@ -97,6 +111,7 @@ function useProgressiveSrc(props: {
     loader.src = originalSrc;
     return () => {
       current = false;
+      loader.src = "";
     };
   }, [originalSrc, originalWanted, src]);
   return { shown, originalFailed };
@@ -124,6 +139,12 @@ export function ZoomableImage(props: {
   /** What the viewer shows: a screen-sized copy, or the image itself. */
   readonly src: string;
   /**
+   * Longest side of the screen-sized copy passed in `src`, used to detect
+   * whether the image was downscaled and should offer / auto-fetch `originalSrc`.
+   * Defaults to 2048px (`screen` thumbnail); mobile viewers pass 1024px (`wide`).
+   */
+  readonly screenCopyLongestSide?: number;
+  /**
    * The full image, fetched only when someone zooms past what `src` covers or
    * asks for it. Omitted when `src` is the full image.
    */
@@ -135,17 +156,27 @@ export function ZoomableImage(props: {
   readonly className?: string;
   /** Classes for the surface that receives gestures and clips the zoomed image. */
   readonly surfaceClassName?: string;
+  /** Imperative zoom/pan controls for keyboard shortcuts and toolbar buttons. */
+  readonly controlsRef?: RefObject<ZoomableImageHandle | null> | undefined;
+  /** Called when the integer zoom percentage changes (100..600). */
+  readonly onZoomChange?: ((zoomPercent: number) => void) | undefined;
+  /** When true, plain mouse wheel also zooms smoothly at the cursor (for modal lightboxes). */
+  readonly wheelZoom?: boolean | undefined;
   readonly onError?: () => void;
 }) {
   const surfaceRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
   const zoomRef = useRef<ImageZoom>(IMAGE_ZOOM_RESET);
+  const lastReportedPercentRef = useRef(100);
+  const onZoomChangeRef = useLatestRef(props.onZoomChange);
+  const wheelZoomRef = useLatestRef(props.wheelZoom === true);
   const pointersRef = useRef(new Map<number, ImageZoomPoint>());
   const gestureRef = useRef<Gesture | null>(null);
   const pressRef = useRef<{ readonly at: number; readonly origin: ImageZoomPoint } | null>(null);
   const lastTapRef = useRef<{ readonly at: number; readonly point: ImageZoomPoint } | null>(null);
   const [zoomed, setZoomed] = useState(false);
   const originalSrc = props.originalSrc ?? props.src;
+  const screenCopyLongestSide = props.screenCopyLongestSide ?? SCREEN_COPY_LONGEST_SIDE;
   const [originalWanted, setOriginalWanted] = useState(false);
   const { shown, originalFailed } = useProgressiveSrc({
     src: props.src,
@@ -185,9 +216,16 @@ export function ZoomableImage(props: {
   }, []);
 
   const hasOriginalRef = useRef(hasOriginal);
+  const screenCopyLongestSideRef = useRef(screenCopyLongestSide);
   useEffect(() => {
     hasOriginalRef.current = hasOriginal;
-  }, [hasOriginal]);
+    screenCopyLongestSideRef.current = screenCopyLongestSide;
+  }, [hasOriginal, screenCopyLongestSide]);
+
+  // Release the decoded backing bitmap immediately on true unmount (never while
+  // connected during `<StrictMode>` simulated cleanups) so consecutive lightbox
+  // opens on iOS WebKit do not accumulate multi-megabyte GPU surfaces.
+  useReleaseImageOnUnmount(imageRef, shown);
 
   const apply = useCallback((next: ImageZoom, animate = false) => {
     zoomRef.current = next;
@@ -204,7 +242,7 @@ export function ZoomableImage(props: {
         image.offsetWidth *
         (typeof window === "undefined" ? 1 : window.devicePixelRatio);
       const copyWasReduced =
-        Math.max(image.naturalWidth, image.naturalHeight) >= SCREEN_COPY_LONGEST_SIDE;
+        Math.max(image.naturalWidth, image.naturalHeight) >= screenCopyLongestSideRef.current;
       if (
         hasOriginalRef.current &&
         image.naturalWidth > 0 &&
@@ -215,7 +253,47 @@ export function ZoomableImage(props: {
       }
     }
     setZoomed(isImageZoomed(next));
+    const percent = Math.round(next.scale * 100);
+    if (percent !== lastReportedPercentRef.current) {
+      lastReportedPercentRef.current = percent;
+      onZoomChangeRef.current?.(percent);
+    }
   }, []);
+
+  useImperativeHandle(
+    props.controlsRef,
+    () => ({
+      zoomIn: () => {
+        const current = zoomRef.current;
+        apply(
+          zoomImageAt(current, { x: 0, y: 0 }, current.scale * KEYBOARD_ZOOM_STEP, bounds()),
+          true,
+        );
+      },
+      zoomOut: () => {
+        const current = zoomRef.current;
+        const targetScale = current.scale / KEYBOARD_ZOOM_STEP;
+        apply(
+          targetScale <= 1.08
+            ? IMAGE_ZOOM_RESET
+            : zoomImageAt(current, { x: 0, y: 0 }, targetScale, bounds()),
+          true,
+        );
+      },
+      resetZoom: () => {
+        apply(IMAGE_ZOOM_RESET, true);
+      },
+      panBy: (dx: number, dy: number) => {
+        const current = zoomRef.current;
+        if (!isImageZoomed(current)) return;
+        apply(
+          clampImageZoom({ scale: current.scale, x: current.x + dx, y: current.y + dy }, bounds()),
+          true,
+        );
+      },
+    }),
+    [apply, bounds],
+  );
 
   /** A client point, measured from the surface's centre like the zoom itself. */
   const pointFrom = useCallback((clientX: number, clientY: number): ImageZoomPoint => {
@@ -337,6 +415,17 @@ export function ZoomableImage(props: {
         );
         return;
       }
+      if (wheelZoomRef.current && event.deltaY !== 0 && !event.shiftKey) {
+        event.preventDefault();
+        const factor = Math.exp(-event.deltaY * WHEEL_PLAIN_ZOOM_SENSITIVITY);
+        const nextScale = zoom.scale * factor;
+        apply(
+          nextScale <= 1.02
+            ? IMAGE_ZOOM_RESET
+            : zoomImageAt(zoom, pointFrom(event.clientX, event.clientY), nextScale, bounds()),
+        );
+        return;
+      }
       if (!isImageZoomed(zoom)) return;
       event.preventDefault();
       apply(
@@ -396,7 +485,7 @@ export function ZoomableImage(props: {
           if (shown !== props.src) return;
           const image = event.currentTarget;
           setCopyReduced(
-            Math.max(image.naturalWidth, image.naturalHeight) >= SCREEN_COPY_LONGEST_SIDE,
+            Math.max(image.naturalWidth, image.naturalHeight) >= screenCopyLongestSide,
           );
         }}
         onError={() => {

@@ -1,0 +1,1113 @@
+import type { makeProcessRegistry } from "../../vibe/processRegistry.ts";
+import type * as PubSub from "effect/PubSub";
+import {
+  type ChatImageAttachment,
+  IsoDateTime,
+  type CommandId,
+  ModelSelection,
+  MessageId,
+  NonNegativeInt,
+  type ProjectId,
+  type ThreadId,
+  type TurnId,
+  VibeAttention,
+  VibeAutoIntakeFailureKind,
+  VibeAutoIntakeRoutedOutcome,
+  VibeAutoIntakeRunId,
+  VibeAutoIntakeStatus,
+  VibeBoard,
+  VibeDeployWorkflowFile,
+  VibeItem,
+  VibeNote,
+  type VibeDeployAttempt,
+  type VibeDeployDrain,
+  type VibeRestartImpactEntry,
+  type VibeDeployAttemptsInput,
+  VibeReleaseDeployStatus,
+  type VibeReleaseHistoryInput,
+  VibeReleaseHistoryEntry,
+  type VibeResourceLeaseId,
+  type VibeResourceLeaseState,
+  type VibeHostResourceName,
+  VibeReview,
+  type VibeItemId,
+  type VibeItemMergeWaitResolution,
+  type VibeItemMergeWaitState,
+  type VibeWorktreeRetentionInput,
+  type VibeItemStatus,
+  VibeReleaseId,
+  type VibeWorkspaceKind,
+  type VibeReviewId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import type * as Effect from "effect/Effect";
+import type * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import type { OpenUserInputRequest } from "../../agentMode/openUserInputRequests.ts";
+import type { ProjectionRepositoryError } from "../Errors.ts";
+
+/**
+ * An item as stored: the client-facing fields plus the loop's own bookkeeping.
+ *
+ * `promptText` is the next or current prompt for the worker chat and
+ * `promptMessageId` the id it was sent under, `null` until it is sent; the
+ * scheduler watches the turn that message started, and re-sends the same text
+ * under the same id if the turn never starts. `resumeNote` rides along
+ * on the next prompt after the person retries a needs-you item.
+ */
+export const VibeAdvisorReason = Schema.Literals(["start", "stuck"]);
+export type VibeAdvisorReason = typeof VibeAdvisorReason.Type;
+
+export const VibeCheckoutSnapshot = Schema.Struct({
+  head: Schema.String,
+  indexTree: Schema.String,
+  worktreeTree: Schema.String,
+});
+export type VibeCheckoutSnapshot = typeof VibeCheckoutSnapshot.Type;
+
+export const VibeReleaseAudit = Schema.Struct({
+  targetBranch: Schema.String,
+  targetCommit: Schema.NullOr(Schema.String),
+  acknowledgedCheckout: Schema.optionalKey(VibeCheckoutSnapshot),
+});
+
+export const VibeItemRecord = Schema.Struct({
+  ...VibeItem.fields,
+  acceptedReleaseId: Schema.optionalKey(Schema.NullOr(VibeReleaseId)),
+  /**
+   * Checkout fingerprint the owner shipped with Accept as Staged. The release
+   * gate treats exactly this checkout (plus Vibe's own release-prep merges) as
+   * approved even when it differs from the last passing review.
+   */
+  ownerAcceptedFingerprint: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  releaseTargetBranch: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  activeReviewId: Schema.NullOr(Schema.String),
+  reviewAcknowledgment: Schema.optionalKey(Schema.NullOr(VibeCheckoutSnapshot)),
+  promptSeq: NonNegativeInt,
+  promptText: Schema.NullOr(Schema.String),
+  promptMessageId: Schema.NullOr(MessageId),
+  promptDispatchedAt: Schema.NullOr(IsoDateTime),
+  promptAttempts: NonNegativeInt,
+  resumeNote: Schema.NullOr(Schema.String),
+  submittedAt: Schema.NullOr(IsoDateTime),
+  advisorPromptMessageId: Schema.NullOr(MessageId),
+  advisorPromptDispatchedAt: Schema.NullOr(IsoDateTime),
+  advisorPromptAttempts: NonNegativeInt,
+  advisorReason: Schema.NullOr(VibeAdvisorReason),
+  releasePromptMessageId: Schema.NullOr(MessageId),
+  releasePromptDispatchedAt: Schema.NullOr(IsoDateTime),
+  releasePromptAttempts: NonNegativeInt,
+  releaseAudit: Schema.optionalKey(Schema.NullOr(VibeReleaseAudit)),
+  releaseWorkspaceFingerprint: Schema.NullOr(Schema.String),
+  releaseNudgedAt: Schema.NullOr(IsoDateTime),
+  releaseConflictFiles: Schema.Array(Schema.String),
+});
+export type VibeItemRecord = typeof VibeItemRecord.Type;
+
+export interface DeletedWorktree {
+  readonly keepWorktree?: boolean;
+  readonly projectId: ProjectId;
+  readonly itemId: VibeItemId;
+  readonly repositoryRoot: string;
+  readonly worktreePath: string;
+  readonly branch: string;
+  readonly baseBranch: string;
+  readonly checkoutId: string;
+}
+
+/**
+ * A review as stored. `workspaceFingerprint` is the item checkout's state when
+ * the review started; a different one when it ends means the reviewer edited
+ * files it was only meant to read.
+ */
+export const VibeReviewRecord = Schema.Struct({
+  ...VibeReview.fields,
+  workspaceFingerprint: Schema.NullOr(Schema.String),
+  promptMessageId: MessageId,
+  promptDispatchedAt: Schema.NullOr(IsoDateTime),
+  promptAttempts: NonNegativeInt,
+  nudgedAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeReviewRecord = typeof VibeReviewRecord.Type;
+
+export const VibeWorkspaceSettings = Schema.Struct({
+  deployIdentity: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  targetBranch: VibeBoard.fields.targetBranch,
+  deployQueuePolicy: VibeBoard.fields.deployQueuePolicy,
+  autoDeploySettleMinutes: VibeBoard.fields.autoDeploySettleMinutes,
+  preInstallDrainMinutes: VibeBoard.fields.preInstallDrainMinutes,
+  deployMode: VibeBoard.fields.deployMode,
+  deployWorkflowFiles: VibeBoard.fields.deployWorkflowFiles,
+  deployPrompt: VibeBoard.fields.deployPrompt,
+  deployModelSelection: VibeBoard.fields.deployModelSelection,
+  fastDeploy: VibeBoard.fields.fastDeploy,
+});
+export type VibeWorkspaceSettings = typeof VibeWorkspaceSettings.Type;
+export type VibeStoredBoard = VibeBoard & {
+  readonly scopedSettings?: boolean;
+  readonly steeringThreadId?: ThreadId | null;
+  readonly steeringStartedAt?: IsoDateTime | null;
+  readonly steeringPromptSummary?: string | null;
+  readonly steeringActive?: boolean;
+};
+
+export interface VibeBoardSteeringUpdate {
+  readonly projectId: ProjectId;
+  readonly steeringThreadId: ThreadId | null;
+  readonly steeringStartedAt: IsoDateTime | null;
+  readonly steeringPromptSummary: string | null;
+  readonly steeringActive: boolean;
+  readonly updatedAt: IsoDateTime;
+}
+
+export const VibeDeployExecution = Schema.Struct({
+  carriedReleases: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        releaseId: VibeReleaseId,
+        label: Schema.String.check(Schema.isMaxLength(160)),
+      }),
+    ).check(Schema.isMaxLength(20)),
+  ),
+  deployQueuePolicy: VibeBoard.fields.deployQueuePolicy,
+  autoDeploySettleMinutes: VibeBoard.fields.autoDeploySettleMinutes,
+  identity: Schema.String,
+  workflowFiles: Schema.Array(VibeDeployWorkflowFile),
+  customPrompt: Schema.NullOr(Schema.String),
+  modelSelection: ModelSelection,
+  /** Snapshot of the directory's fast-deploy setting when the deploy was approved. */
+  fastDeploy: Schema.optionalKey(Schema.Boolean),
+});
+export type VibeDeployExecution = typeof VibeDeployExecution.Type;
+
+export const VibeStoredDeployStatus = Schema.Union([
+  VibeReleaseDeployStatus,
+  Schema.Literal("approval-required"),
+]);
+
+/** A release history entry as stored, including Deploy Agent scheduler bookkeeping. */
+export const VibeReleaseRecord = Schema.Struct({
+  ...VibeReleaseHistoryEntry.fields,
+  duplicateOf: Schema.optionalKey(Schema.NullOr(VibeReleaseId)),
+  deployStatus: Schema.NullOr(VibeStoredDeployStatus),
+  workspaceIdentity: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  deployExecution: Schema.optionalKey(Schema.NullOr(VibeDeployExecution)),
+  deployPromptMessageId: Schema.NullOr(MessageId),
+  deployPromptDispatchedAt: Schema.NullOr(IsoDateTime),
+  deployPromptAttempts: NonNegativeInt,
+  deployNudgedAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeReleaseRecord = typeof VibeReleaseRecord.Type;
+
+/** A provider turn, or its durable delivery state while there is no turn ID. */
+export interface VibePromptTurn {
+  readonly blockedReason: string | null;
+  readonly deliveryUpdatedAt: string | null;
+  readonly turnId: TurnId | null;
+  readonly state: string;
+  readonly requestedAt: string;
+}
+
+export interface VibeAssistantMessage {
+  readonly text: string;
+  readonly createdAt: string;
+}
+
+/** Lifecycle status of a thread ID in the projection/event store. */
+export type VibeThreadState = "absent" | "active" | "archived" | "deleted";
+
+export interface VibeStatusCount {
+  readonly projectId: ProjectId;
+  readonly status: VibeItemStatus;
+  readonly workspaceKind: VibeWorkspaceKind | null;
+  readonly mergedCommit: string | null;
+  readonly count: number;
+}
+
+export interface VibeReviewCount {
+  readonly projectId: ProjectId;
+  readonly status: string;
+  readonly count: number;
+}
+
+export interface VibeActiveTitle {
+  readonly projectId: ProjectId;
+  readonly title: string;
+}
+
+export interface VibeAttentionItemRow {
+  readonly projectId: ProjectId;
+  readonly itemId: VibeItemId;
+  readonly title: string;
+  readonly attention: VibeAttention;
+}
+
+export interface VibeDeployAlertCandidate {
+  readonly attemptOrder: number;
+  readonly workspaceRoot: string | null;
+  readonly baseBranch: string | null;
+  readonly createdAt: IsoDateTime;
+  readonly shippedAt: IsoDateTime | null;
+  readonly unacknowledged: boolean;
+  readonly projectId: ProjectId;
+  readonly releaseId: VibeReleaseId;
+  readonly releaseVersion: string | null;
+  readonly error: string;
+  readonly at: IsoDateTime;
+}
+
+export interface VibeImageRow {
+  readonly threadId: ThreadId;
+  readonly attachmentId: string;
+  readonly title: string | null;
+  readonly createdAt: string;
+}
+
+export const VIBE_PAUSE_COMMAND_PREFIX = "vibe-pause:";
+
+export interface VibePendingInterrupt {
+  readonly projectId: ProjectId;
+  readonly threadId: ThreadId;
+  readonly commandId: CommandId;
+  readonly requestedAt: string | null;
+  readonly nextAttemptAt?: string | null;
+  readonly attempts?: number;
+  readonly failed?: boolean;
+}
+
+export interface VibeLatestDeployedRelease {
+  readonly releaseId: VibeReleaseId;
+  readonly workspaceRoot: string | null;
+  readonly baseBranch: string | null;
+  readonly releaseVersion: string | null;
+  readonly status: "shipped";
+  readonly createdAt: string;
+  readonly shippedAt: string | null;
+  readonly deployStatus: VibeReleaseHistoryEntry["deployStatus"];
+  readonly hasSucceededDeploy: true;
+}
+
+export type VibeCarryCandidate = Pick<
+  VibeReleaseRecord,
+  "releaseId" | "workspaceRoot" | "baseBranch" | "createdAt" | "shippedAt" | "landedCommits"
+> & {
+  readonly releaseVersion: string | null;
+};
+
+export interface VibeActiveDeploySummary {
+  readonly releaseId: VibeReleaseId;
+  readonly workspaceRoot: string | null;
+  readonly baseBranch: string | null;
+  readonly releaseVersion: string | null;
+  readonly status: VibeReleaseHistoryEntry["status"];
+  readonly createdAt: string;
+  readonly shippedAt: string | null;
+  readonly deployStatus: "queued" | "running";
+  /** False for a versionless release of items, which Vibe never deploys on its own. */
+  readonly deployable: boolean;
+}
+
+export interface VibeReleaseVersionRow {
+  readonly releaseId: VibeReleaseId;
+  readonly workspaceRoot: string | null;
+  readonly baseBranch: string | null;
+  readonly releaseVersion: string;
+  readonly status: "shipping" | "changes-requested" | "shipped";
+  readonly createdAt: string;
+  readonly shippedAt: string | null;
+}
+
+export interface VibeResourceLeaseRow {
+  readonly seq: number;
+  readonly leaseId: VibeResourceLeaseId;
+  readonly resourceKey: string;
+  readonly resourceName: VibeHostResourceName;
+  readonly projectId: ProjectId;
+  readonly itemId: VibeItemId;
+  readonly threadId: ThreadId;
+  readonly state: VibeResourceLeaseState;
+  readonly processToken: string | null;
+  readonly holderEpoch: string | null;
+  readonly processObserved: boolean;
+  readonly requestedAt: IsoDateTime;
+  readonly grantedAt: IsoDateTime | null;
+}
+
+export interface VibeMergeWaitRow {
+  readonly seq: number;
+  readonly projectId: ProjectId;
+  readonly itemId: VibeItemId;
+  readonly targetItemId: VibeItemId;
+  readonly targetItemTitle: string;
+  readonly reason: string | null;
+  readonly state: VibeItemMergeWaitState;
+  readonly resolution: VibeItemMergeWaitResolution | null;
+  readonly mergedCommit: string | null;
+  readonly mergedBranch: string | null;
+  readonly requestedAt: IsoDateTime;
+  readonly readyAt: IsoDateTime | null;
+}
+
+export interface VibeProcessSessionInfo {
+  readonly token: string;
+  readonly epoch: string;
+  readonly threadId: ThreadId;
+  readonly itemId: VibeItemId | null;
+  readonly snapshot: string;
+  readonly stopping: boolean;
+  readonly settled: boolean;
+  readonly notice: string | null;
+  readonly launcher: string | null;
+}
+
+export interface VibeStoreShape {
+  readonly runtimeEpoch: string;
+  readonly processes?: ReturnType<typeof makeProcessRegistry>;
+  readonly listRecentProjectRoots: (
+    excludingProjectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<string>, ProjectionRepositoryError>;
+  readonly withTransaction: <A, E = ProjectionRepositoryError, R = never>(
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | ProjectionRepositoryError, R>;
+  readonly listShippingReleases: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
+  readonly nextQueuedItem: (
+    projectId: ProjectId,
+    nowIso: string,
+  ) => Effect.Effect<Option.Option<VibeItemRecord>, ProjectionRepositoryError>;
+  readonly listCapacityItems: () => Effect.Effect<
+    ReadonlyArray<VibeItemRecord>,
+    ProjectionRepositoryError
+  >;
+  readonly getBoard: (
+    projectId: ProjectId,
+  ) => Effect.Effect<Option.Option<VibeStoredBoard>, ProjectionRepositoryError>;
+  readonly listBoards: () => Effect.Effect<
+    ReadonlyArray<VibeStoredBoard>,
+    ProjectionRepositoryError
+  >;
+  /** Inserts the board, or leaves an existing one untouched. */
+  readonly insertBoardIfMissing: (
+    board: VibeBoard,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly saveBoard: (board: VibeStoredBoard) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly updateBoardSteering: (
+    input: VibeBoardSteeringUpdate,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly saveScopedBoard: (
+    board: VibeStoredBoard,
+    settings: ReadonlyMap<string, VibeWorkspaceSettings>,
+    disarmDeployRoot?: string,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly getWorkspaceSettings: (
+    projectId: ProjectId,
+    root: string,
+  ) => Effect.Effect<Option.Option<VibeWorkspaceSettings>, ProjectionRepositoryError>;
+  readonly listWorkspaceSettings: (
+    projectId: ProjectId,
+    roots: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyMap<string, VibeWorkspaceSettings>, ProjectionRepositoryError>;
+  readonly invalidateDeployExecution: (
+    threadId: ThreadId,
+    detail: string,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly saveWorkspaceSettings: (
+    projectId: ProjectId,
+    root: string,
+    settings: VibeWorkspaceSettings,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+
+  readonly getItem: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<Option.Option<VibeItemRecord>, ProjectionRepositoryError>;
+  readonly getItemByWorkerThread: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Option.Option<VibeItemRecord>, ProjectionRepositoryError>;
+  readonly getItemByReleaseThread: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Option.Option<VibeItemRecord>, ProjectionRepositoryError>;
+  readonly listItems: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
+  /** Items holding an agent slot (working, reviewing or merging) on any board. */
+  readonly listActiveItems: () => Effect.Effect<
+    ReadonlyArray<VibeItemRecord>,
+    ProjectionRepositoryError
+  >;
+  readonly countActiveItems: (
+    projectId: ProjectId,
+  ) => Effect.Effect<number, ProjectionRepositoryError>;
+  readonly activationBlocker: (projectId: ProjectId) => Effect.Effect<
+    {
+      readonly itemId: VibeItemId;
+      readonly title: string;
+      readonly status: VibeItemStatus;
+      readonly isDeployRecovery: boolean;
+      readonly isCapacityHold: boolean;
+    } | null,
+    ProjectionRepositoryError
+  >;
+  readonly listProjectItemsByStatus: (
+    projectId: ProjectId,
+    statuses: ReadonlyArray<VibeItemStatus>,
+  ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
+  readonly nextQueuedItemId: (
+    projectId: ProjectId,
+    nowIso: string,
+  ) => Effect.Effect<VibeItemId | null, ProjectionRepositoryError>;
+  /** Items with an enabled schedule whose `next_run_at <= nowIso`. */
+  readonly listDueScheduledItems: (
+    nowIso: string,
+  ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
+  /** Count of fresh queued items held for a future or paused schedule per project. */
+  readonly scheduledCounts: (
+    nowIso: string,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly projectId: ProjectId; readonly count: number }>,
+    ProjectionRepositoryError
+  >;
+  readonly hasPendingInterrupts: (
+    projectId: ProjectId,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly listPendingInterrupts: (
+    projectId?: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibePendingInterrupt>, ProjectionRepositoryError>;
+  readonly savePendingInterrupt: (
+    entry: VibePendingInterrupt,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly listDueInterrupts: (
+    now: string,
+  ) => Effect.Effect<ReadonlyArray<VibePendingInterrupt>, ProjectionRepositoryError>;
+  readonly claimInterruptAttempt: (input: {
+    readonly previous: VibePendingInterrupt;
+    readonly commandId: CommandId;
+    readonly now: string;
+    readonly nextAttemptAt: string;
+  }) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly interruptChanges: PubSub.PubSub<ProjectId>;
+  readonly interruptPreviouslyFailed: (
+    commandId: CommandId,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly recordInterruptOutcome: (input: {
+    readonly threadId: ThreadId;
+    readonly commandId: CommandId;
+    readonly stopped: boolean;
+    readonly dispatchFailed?: boolean;
+  }) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly hasFailedInterrupts: (
+    projectId: ProjectId,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly listUnconfirmedInterruptThreads: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionRepositoryError>;
+  readonly clearPendingInterrupts: (
+    projectId: ProjectId,
+  ) => Effect.Effect<number, ProjectionRepositoryError>;
+  readonly getDeployHold: (
+    releaseId: VibeReleaseId,
+  ) => Effect.Effect<VibeItemId | null, ProjectionRepositoryError>;
+  readonly saveDeployHold: (
+    releaseId: VibeReleaseId,
+    itemId: VibeItemId,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly deleteDeployHold: (
+    releaseId: VibeReleaseId,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly deleteDeployHoldsForItem: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly listDeployHolds: (
+    projectId: ProjectId,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly releaseId: VibeReleaseId; readonly itemId: VibeItemId }>,
+    ProjectionRepositoryError
+  >;
+  readonly listHeldReleases: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
+  /** Items that reached done on any board, used to ensure their chats are settled. */
+  readonly listDoneItems: () => Effect.Effect<
+    ReadonlyArray<VibeItemRecord>,
+    ProjectionRepositoryError
+  >;
+  /**
+   * Done or ready-to-release items that still have at least one active,
+   * non-archived, non-settled top-level thread in `projection_threads`.
+   */
+  readonly listDoneItemsNeedingThreadSettle: () => Effect.Effect<
+    ReadonlyArray<VibeItemRecord>,
+    ProjectionRepositoryError
+  >;
+  /** Done items that still have a `worktree_path` recorded, optionally scoped to one project. */
+  readonly listDoneItemsWithWorktrees: (
+    projectOrPage: ProjectId | { readonly after: string; readonly limit: number },
+  ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
+  readonly setWorktreeRetention: (
+    input: VibeWorktreeRetentionInput,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly rememberDeletedWorktree: (
+    record: DeletedWorktree,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly listDeletedWorktrees: (
+    projectId?: ProjectId,
+    page?: { readonly after: number; readonly limit: number },
+  ) => Effect.Effect<
+    ReadonlyArray<DeletedWorktree & { readonly rowId: number }>,
+    ProjectionRepositoryError
+  >;
+  readonly isCurrentDeletion: (
+    record: DeletedWorktree,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly forgetDeletedWorktree: (
+    record: DeletedWorktree,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly listDoneBranchOwners: (
+    projectId: ProjectId,
+  ) => Effect.Effect<
+    ReadonlyArray<Pick<VibeItemRecord, "itemId" | "title" | "repositoryRoot" | "branch">>,
+    ProjectionRepositoryError
+  >;
+  /** Number of Done items on the board that still have a `worktree_path` recorded. */
+  readonly countDoneItemsWithWorktrees: (
+    projectId: ProjectId,
+  ) => Effect.Effect<typeof NonNegativeInt.Type, ProjectionRepositoryError>;
+  /** All worktree paths currently held by non-done or deploy-held items across every board. */
+  readonly listAllActiveWorktreePaths: () => Effect.Effect<
+    ReadonlySet<string>,
+    ProjectionRepositoryError
+  >;
+  /** All non-null worktree paths referenced by any Vibe item (any status, any board). */
+  readonly listAllTrackedWorktreePaths: () => Effect.Effect<
+    ReadonlySet<string>,
+    ProjectionRepositoryError
+  >;
+  /**
+   * Minimal ownership metadata for every non-done or deploy-held Vibe item across all boards,
+   * used to protect in-flight, paused, queued, needs-you, in-review, ready-to-release, and
+   * deploy-held worktrees (including ones whose `worktreePath` has not yet been persisted).
+   */
+  readonly listAllProtectedItemWorktreeRefs: () => Effect.Effect<
+    ReadonlyArray<{
+      readonly itemId: VibeItemId;
+      readonly branch: string | null;
+      readonly worktreePath: string | null;
+    }>,
+    ProjectionRepositoryError
+  >;
+  /** Paths held by live sessions or open threads, excluding idle finished Vibe helpers. */
+  readonly listActiveThreadWorktreePaths: () => Effect.Effect<
+    ReadonlySet<string>,
+    ProjectionRepositoryError
+  >;
+  /** Done items eligible to clear on a board (never includes items holding active deploy holds). */
+  readonly listDoneItemsForClear: (
+    projectId: ProjectId,
+    completedBeforeIso?: string,
+  ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
+  /** Attachment IDs referenced by each project's live Vibe items (for Project Statistics). */
+  readonly listAllProjectAttachmentIds: () => Effect.Effect<
+    ReadonlyArray<{ readonly projectId: ProjectId; readonly attachmentIds: ReadonlyArray<string> }>,
+    ProjectionRepositoryError
+  >;
+  /** Attachment IDs still referenced by remaining Vibe items or live intake/steer threads. */
+  readonly listReferencedAttachmentIds: (
+    excludeItemIds?: ReadonlyArray<VibeItemId>,
+  ) => Effect.Effect<ReadonlySet<string>, ProjectionRepositoryError>;
+  /** Attachment IDs already dispatched on user messages in a specific thread. */
+  readonly listThreadUserAttachmentIds: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlySet<string>, ProjectionRepositoryError>;
+  /** Restart-safe fallback resolving attachment metadata from persisted intake/steer messages or items. */
+  readonly findIntakeAttachmentsByIds: (
+    projectId: ProjectId,
+    ids: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<ChatImageAttachment>, ProjectionRepositoryError>;
+  readonly countItems: (projectId: ProjectId) => Effect.Effect<number, ProjectionRepositoryError>;
+  /** Lowest and highest queue positions of the board's queued items. */
+  readonly queuePositionBounds: (
+    projectId: ProjectId,
+  ) => Effect.Effect<
+    { readonly min: number | null; readonly max: number | null },
+    ProjectionRepositoryError
+  >;
+  readonly insertItem: (item: VibeItemRecord) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly saveItem: (item: VibeItemRecord) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly deleteItem: (itemId: VibeItemId) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly deleteItems: (
+    itemIds: ReadonlyArray<VibeItemId>,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+
+  readonly insertNote: (
+    note: VibeNote,
+    options?: { readonly detailOnly: boolean },
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Keeps the item's newest `keep` notes and deletes the rest. */
+  readonly pruneNotes: (
+    itemId: VibeItemId,
+    keep: number,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** The newest `perItem` notes of every item on the board, oldest first. */
+  readonly listRecentNotes: (
+    projectId: ProjectId,
+    perItem: number,
+  ) => Effect.Effect<ReadonlyArray<VibeNote>, ProjectionRepositoryError>;
+  /**
+   * Snapshot notes: up to `perActiveItem` newest notes for active items and up to
+   * `perDoneItem` newest notes for done items, oldest first per item.
+   */
+  readonly listSnapshotNotes: (
+    projectId: ProjectId,
+    perActiveItem: number,
+    perDoneItem: number,
+  ) => Effect.Effect<ReadonlyArray<VibeNote>, ProjectionRepositoryError>;
+  /** Newest `limit` notes for a single item, oldest first. */
+  readonly listItemNotes: (
+    itemId: VibeItemId,
+    limit: number,
+  ) => Effect.Effect<ReadonlyArray<VibeNote>, ProjectionRepositoryError>;
+
+  readonly getReview: (
+    reviewId: VibeReviewId,
+  ) => Effect.Effect<Option.Option<VibeReviewRecord>, ProjectionRepositoryError>;
+  readonly getReviewByThread: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Option.Option<VibeReviewRecord>, ProjectionRepositoryError>;
+  readonly listReviews: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeReviewRecord>, ProjectionRepositoryError>;
+  readonly listItemReviews: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<ReadonlyArray<VibeReviewRecord>, ProjectionRepositoryError>;
+  /** Closed reviews on fresh-chat boards whose reviewer thread is still unsettled. */
+  readonly listClosedReviewsNeedingSettle: () => Effect.Effect<
+    ReadonlyArray<{
+      readonly projectId: ProjectId;
+      readonly reuseChats: boolean;
+      readonly review: VibeReviewRecord;
+    }>,
+    ProjectionRepositoryError
+  >;
+  readonly latestReview: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<Option.Option<VibeReviewRecord>, ProjectionRepositoryError>;
+  readonly insertReview: (
+    review: VibeReviewRecord,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly saveReview: (review: VibeReviewRecord) => Effect.Effect<void, ProjectionRepositoryError>;
+
+  readonly statusCounts: () => Effect.Effect<
+    ReadonlyArray<VibeStatusCount>,
+    ProjectionRepositoryError
+  >;
+  readonly reviewCounts: () => Effect.Effect<
+    ReadonlyArray<VibeReviewCount>,
+    ProjectionRepositoryError
+  >;
+  readonly activeTitles: () => Effect.Effect<
+    ReadonlyArray<VibeActiveTitle>,
+    ProjectionRepositoryError
+  >;
+  readonly attentionItems: () => Effect.Effect<
+    ReadonlyArray<VibeAttentionItemRow>,
+    ProjectionRepositoryError
+  >;
+  readonly activeDeployCounts: (
+    projectId?: ProjectId,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly projectId: ProjectId; readonly count: number }>,
+    ProjectionRepositoryError
+  >;
+  readonly deployAlertCandidates: (
+    projectId?: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeDeployAlertCandidate>, ProjectionRepositoryError>;
+
+  /** Reports whether a thread ID is absent, active, archived, or deleted. */
+  readonly getThreadState: (
+    threadId: ThreadId,
+  ) => Effect.Effect<VibeThreadState, ProjectionRepositoryError>;
+  /** Prefer a bound provider turn over a later retry placeholder for the same prompt. */
+  readonly getPromptTurn: (input: {
+    readonly threadId: ThreadId;
+    readonly messageId: MessageId;
+  }) => Effect.Effect<Option.Option<VibePromptTurn>, ProjectionRepositoryError>;
+  /** Explicit stop target or the watchdog's measured silence in milliseconds. */
+  readonly turnInterruption: (
+    threadId: ThreadId,
+    turnId: TurnId,
+  ) => Effect.Effect<"turn" | "session" | number | null, ProjectionRepositoryError>;
+  /** Check durable stop intent relative to this prompt, even in a reused chat. */
+  readonly reviewInterruption: (input: {
+    /** Startup recovery checks the exact unbound cancellation separately. */
+    readonly beforeStart?: boolean;
+    /** Accept only the shared provider's missing-reply cancellation on this path. */
+    readonly sharedReplyDropped?: boolean;
+    readonly threadId: ThreadId;
+    readonly messageId: MessageId;
+  }) => Effect.Effect<
+    "stop-requested" | "unknown" | "recoverable" | "unrecorded",
+    ProjectionRepositoryError
+  >;
+  /** A numbered builder prompt was accepted in this chat, including a steer. */
+  readonly hasDeliveredBuilderPrompt: (
+    threadId: ThreadId,
+    itemId: VibeItemId,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  /**
+   * Follow Agent continuations, owner-question responses, and inline steers
+   * rooted at this builder turn.
+   */
+  readonly getBuilderContinuation: (input: {
+    readonly threadId: ThreadId;
+    readonly turnId: TurnId;
+    readonly since: string;
+    readonly itemId?: VibeItemId;
+  }) => Effect.Effect<
+    Option.Option<{ readonly turnId: TurnId; readonly state: string }>,
+    ProjectionRepositoryError
+  >;
+  /** Only an automatic startup resume or the current numbered builder prompt may continue. */
+  readonly failedAutomaticBuilderTurn: (
+    threadId: ThreadId,
+    turnId: TurnId,
+    builderMessageId: MessageId,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  /** Open `user-input.requested` cards for one Vibe thread, oldest first. */
+  readonly listOpenUserInputRequests: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<OpenUserInputRequest>, ProjectionRepositoryError>;
+  /** Whether a direct human reply (not an automated Vibe/agent-loop prompt) arrived strictly after `since`. */
+  readonly hasHumanReplyAfter: (input: {
+    readonly threadId: ThreadId;
+    readonly since: string;
+  }) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  /** The newest finished assistant message in the thread at or after `since`. */
+  readonly latestAssistantMessage: (input: {
+    readonly turnId?: TurnId;
+    readonly threadId: ThreadId;
+    readonly since: string;
+  }) => Effect.Effect<Option.Option<VibeAssistantMessage>, ProjectionRepositoryError>;
+  /** The model of the project's newest live chat, if any chat recorded one. */
+  readonly latestProjectModelSelection: (
+    projectId: ProjectId,
+  ) => Effect.Effect<Option.Option<ModelSelection>, ProjectionRepositoryError>;
+  /** Newest stored tool-result images in the threads, newest first. */
+  readonly listThreadImages: (input: {
+    readonly threadIds: ReadonlyArray<ThreadId>;
+    readonly limit: number;
+  }) => Effect.Effect<ReadonlyArray<VibeImageRow>, ProjectionRepositoryError>;
+  /** All non-archived, non-settled Vibe advisor threads in the projection. */
+  readonly listUnsettledAdvisorThreads: () => Effect.Effect<
+    ReadonlyArray<ThreadId>,
+    ProjectionRepositoryError
+  >;
+  /** All non-archived, non-settled Vibe release threads in the projection. */
+  readonly listUnsettledReleaseThreads: () => Effect.Effect<
+    ReadonlyArray<ThreadId>,
+    ProjectionRepositoryError
+  >;
+  /** All non-archived, non-settled Vibe deploy threads in the projection. */
+  readonly listUnsettledDeployThreads: () => Effect.Effect<
+    ReadonlyArray<ThreadId>,
+    ProjectionRepositoryError
+  >;
+  /** All non-archived, non-settled Vibe Auto-intake and Auto-tag helper threads. */
+  readonly listUnsettledHelperThreads: () => Effect.Effect<
+    ReadonlyArray<ThreadId>,
+    ProjectionRepositoryError
+  >;
+  /** Counts user prompt turns recorded on a thread (used to bound canonical Release thread length). */
+  readonly countThreadUserTurns: (
+    threadId: ThreadId,
+  ) => Effect.Effect<number, ProjectionRepositoryError>;
+  /**
+   * Settled top-level Vibe threads eligible for automatic archival once their
+   * grace window expires (`helperBeforeIso` for intake/tag helpers, `doneBeforeIso`
+   * for finished item/review/advisor/retired-release threads).
+   */
+  readonly listArchiveEligibleVibeThreads: (input: {
+    readonly helperSettledBeforeIso: string;
+    readonly doneSettledBeforeIso: string;
+    readonly limit: number;
+  }) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionRepositoryError>;
+  /**
+   * Non-archived Vibe item, review, advisor, and per-item release threads
+   * scoped to `itemId` in `projectId` (parents before side chats).
+   */
+  readonly listItemThreads: (
+    itemId: VibeItemId,
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionRepositoryError>;
+  /**
+   * Non-archived, non-running per-item Vibe threads (worker, review, advisor,
+   * and per-item release — excluding shared project release threads) whose
+   * owning item no longer exists on any board (parents before side chats).
+   */
+  readonly listOrphanedVibeItemThreads: (input: {
+    readonly projectId?: ProjectId;
+    readonly limit: number;
+  }) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionRepositoryError>;
+
+  readonly getRelease: (
+    releaseId: VibeReleaseId,
+  ) => Effect.Effect<Option.Option<VibeReleaseRecord>, ProjectionRepositoryError>;
+  readonly getReleaseByDeployThread: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Option.Option<VibeReleaseRecord>, ProjectionRepositoryError>;
+  /**
+   * Most recently shipped release per normalized `(workspaceRoot, baseBranch)` scope that is
+   * currently deployed (`deployStatus === "succeeded"`) or has an archived succeeded deploy attempt.
+   */
+  readonly listLatestDeployedReleases: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeLatestDeployedRelease>, ProjectionRepositoryError>;
+  readonly listCarryCandidates: (
+    projectId: ProjectId,
+    baseBranch: string | null,
+  ) => Effect.Effect<ReadonlyArray<VibeCarryCandidate>, ProjectionRepositoryError>;
+  readonly holdQueuedDeploy: (
+    releaseId: VibeReleaseId,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /**
+   * Retires a still-queued deploy whose commits a newer started or successful deploy already
+   * contains. Keeps an existing Deploy Agent thread link. Returns false when the row was no
+   * longer queued, so a deploy that started meanwhile is never touched.
+   */
+  readonly supersedeQueuedDeploy: (
+    releaseId: VibeReleaseId,
+    label: string,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly recordCarrier: (
+    projectId: ProjectId,
+    releaseId: VibeReleaseId,
+    label: string,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Releases for one project whose deploy is currently queued or running (narrow projection). */
+  readonly listProjectActiveDeploys: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeActiveDeploySummary>, ProjectionRepositoryError>;
+  /** Releases whose deploy is currently queued or running, oldest first. */
+  readonly listActiveDeploys: () => Effect.Effect<
+    ReadonlyArray<VibeReleaseRecord>,
+    ProjectionRepositoryError
+  >;
+  readonly listRecentAndActiveReleases: (
+    projectId: ProjectId,
+    limit: number,
+  ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
+  /** All shipped or shipping releases for a project that carry a non-empty `releaseVersion`, newest first. */
+  readonly listReleaseVersions: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeReleaseVersionRow>, ProjectionRepositoryError>;
+  readonly listReleaseHistory: (
+    input: VibeReleaseHistoryInput,
+    failureIds: ReadonlyArray<VibeReleaseId>,
+    limit: typeof NonNegativeInt.Type,
+  ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
+  readonly listDeployAttempts: (
+    input: VibeDeployAttemptsInput,
+    limit: typeof NonNegativeInt.Type,
+  ) => Effect.Effect<ReadonlyArray<VibeDeployAttempt>, ProjectionRepositoryError>;
+  /** Archive the current completed attempt and queue a new one in the same transaction. */
+  readonly queueDeploy: (
+    release: VibeReleaseRecord,
+  ) => Effect.Effect<VibeReleaseRecord, ProjectionRepositoryError>;
+  readonly insertRelease: (
+    release: VibeReleaseRecord,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly saveRelease: (
+    release: VibeReleaseRecord,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Prunes oldest shipped releases beyond `keepCount`, preserving active/held/failed/latest-deployed releases. */
+  readonly pruneOldReleases: (
+    projectId: ProjectId,
+    keepCount: number,
+  ) => Effect.Effect<number, ProjectionRepositoryError>;
+  /**
+   * Opens the project's pre-install drain at `startedAt` unless one is open,
+   * and returns the open drain. An open drain keeps its original start.
+   */
+  readonly openDeployDrain: (
+    projectId: ProjectId,
+    startedAt: string,
+  ) => Effect.Effect<VibeOpenDeployDrain, ProjectionRepositoryError>;
+  /** The project's open pre-install drain, if a deploy is being held. */
+  readonly getDeployDrain: (
+    projectId: ProjectId,
+  ) => Effect.Effect<Option.Option<VibeOpenDeployDrain>, ProjectionRepositoryError>;
+  /** Records which release the open drain holds and what it waits on. */
+  readonly updateDeployDrain: (
+    projectId: ProjectId,
+    releaseId: VibeReleaseId,
+    drain: VibeDeployDrain,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Running Vibe work on this host that a restart would end. See `collectRestartImpact`. */
+  readonly restartImpact: (
+    nowMs: number,
+    liveTaskThreadIds?: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<VibeRestartImpactEntry>, ProjectionRepositoryError>;
+  /**
+   * The waiting drain of another project on this host whose bound is still
+   * ahead, latest bound first. A restart for any deploy ends its work too.
+   */
+  readonly otherWaitingDeployDrain: (
+    projectId: ProjectId,
+    now: string,
+  ) => Effect.Effect<Option.Option<VibeDeployDrain>, ProjectionRepositoryError>;
+  readonly clearDeployDrain: (
+    projectId: ProjectId,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Closes drains whose project no longer has a queued deploy (failed, cancelled or rejected). */
+  readonly pruneDeployDrains: () => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Prunes oldest archived deploy attempts for a release beyond `keepCount`, preserving latest succeeded. */
+  readonly pruneDeployAttempts: (
+    releaseId: VibeReleaseId,
+    keepCount: number,
+  ) => Effect.Effect<number, ProjectionRepositoryError>;
+
+  // Host-wide FIFO resource leases
+  readonly listResourceLeases: (
+    resourceKey?: string,
+  ) => Effect.Effect<ReadonlyArray<VibeResourceLeaseRow>, ProjectionRepositoryError>;
+  readonly listItemResourceLeases: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<ReadonlyArray<VibeResourceLeaseRow>, ProjectionRepositoryError>;
+  readonly getResourceLease: (
+    leaseId: VibeResourceLeaseId,
+  ) => Effect.Effect<Option.Option<VibeResourceLeaseRow>, ProjectionRepositoryError>;
+  readonly insertResourceLease: (input: {
+    readonly leaseId: VibeResourceLeaseId;
+    readonly resourceKey: string;
+    readonly resourceName: VibeHostResourceName;
+    readonly projectId: ProjectId;
+    readonly itemId: VibeItemId;
+    readonly threadId: ThreadId;
+    readonly state: VibeResourceLeaseState;
+    readonly processToken: string | null;
+    readonly holderEpoch: string | null;
+    readonly processObserved: boolean;
+    readonly requestedAt: IsoDateTime;
+    readonly grantedAt: IsoDateTime | null;
+  }) => Effect.Effect<VibeResourceLeaseRow, ProjectionRepositoryError>;
+  readonly updateResourceLease: (input: {
+    readonly leaseId: VibeResourceLeaseId;
+    readonly state: VibeResourceLeaseState;
+    readonly processToken: string | null;
+    readonly holderEpoch: string | null;
+    readonly processObserved: boolean;
+    readonly grantedAt: IsoDateTime | null;
+  }) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly deleteResourceLease: (
+    leaseId: VibeResourceLeaseId,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly deleteItemResourceLeases: (
+    itemId: VibeItemId,
+    resourceKey?: string,
+  ) => Effect.Effect<ReadonlyArray<VibeResourceLeaseRow>, ProjectionRepositoryError>;
+  /** Granted resource waiters on this board ordered by priority to claim free concurrency slots. */
+  readonly listGrantedResourceWaiters: (projectId: ProjectId) => Effect.Effect<
+    ReadonlyArray<{
+      readonly itemId: VibeItemId;
+      readonly leaseId: VibeResourceLeaseId;
+      readonly resourceKey: string;
+      readonly resourceName: VibeHostResourceName;
+    }>,
+    ProjectionRepositoryError
+  >;
+  readonly findActiveProcessSession: (
+    threadId: ThreadId,
+    itemId: VibeItemId,
+  ) => Effect.Effect<Option.Option<VibeProcessSessionInfo>, ProjectionRepositoryError>;
+  readonly getProcessSessionByToken: (
+    token: string,
+  ) => Effect.Effect<Option.Option<VibeProcessSessionInfo>, ProjectionRepositoryError>;
+  readonly hasUninspectedPreviousEpochLeaseSessions: () => Effect.Effect<
+    boolean,
+    ProjectionRepositoryError
+  >;
+
+  // Same-board merge-wait dependencies
+  readonly listMergeWaits: (
+    projectId?: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeMergeWaitRow>, ProjectionRepositoryError>;
+  readonly getMergeWait: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<Option.Option<VibeMergeWaitRow>, ProjectionRepositoryError>;
+  readonly upsertMergeWait: (input: {
+    readonly projectId: ProjectId;
+    readonly itemId: VibeItemId;
+    readonly targetItemId: VibeItemId;
+    readonly targetItemTitle: string;
+    readonly reason: string | null;
+    readonly requestedAt: IsoDateTime;
+  }) => Effect.Effect<VibeMergeWaitRow, ProjectionRepositoryError>;
+  readonly updateMergeWait: (input: {
+    readonly itemId: VibeItemId;
+    readonly targetItemTitle: string;
+    readonly state: VibeItemMergeWaitState;
+    readonly resolution: VibeItemMergeWaitResolution | null;
+    readonly mergedCommit: string | null;
+    readonly mergedBranch: string | null;
+    readonly readyAt: IsoDateTime | null;
+  }) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly deleteMergeWait: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<Option.Option<VibeMergeWaitRow>, ProjectionRepositoryError>;
+  /** Unblocked merge waiters on this board ordered by priority to claim free concurrency slots. */
+  readonly listReadyMergeWaiters: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeMergeWaitRow>, ProjectionRepositoryError>;
+
+  // Durable Auto-intake runs
+  readonly insertAutoIntakeRun: (
+    run: VibeAutoIntakeRunRecord,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly updateAutoIntakeRun: (
+    run: VibeAutoIntakeRunRecord,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly getAutoIntakeRun: (
+    intakeId: VibeAutoIntakeRunId,
+  ) => Effect.Effect<Option.Option<VibeAutoIntakeRunRecord>, ProjectionRepositoryError>;
+  readonly getAutoIntakeRunByThreadId: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Option.Option<VibeAutoIntakeRunRecord>, ProjectionRepositoryError>;
+  readonly listAutoIntakeRuns: (input?: {
+    readonly projectId?: ProjectId;
+    readonly includeDismissed?: boolean;
+    readonly statuses?: ReadonlyArray<VibeAutoIntakeStatus>;
+  }) => Effect.Effect<ReadonlyArray<VibeAutoIntakeRunRecord>, ProjectionRepositoryError>;
+}
+
+export interface VibeAutoIntakeRunRecord {
+  readonly intakeId: VibeAutoIntakeRunId;
+  readonly projectId: ProjectId;
+  readonly prompt: string;
+  readonly attachments: ReadonlyArray<ChatImageAttachment>;
+  readonly modelSelection: ModelSelection | null;
+  readonly keepWorktree: boolean | null;
+  readonly threadId: ThreadId | null;
+  readonly status: VibeAutoIntakeStatus;
+  readonly failureKind: VibeAutoIntakeFailureKind | null;
+  readonly errorSummary: string | null;
+  readonly routedOutcome: VibeAutoIntakeRoutedOutcome | null;
+  readonly routedItemId: VibeItemId | null;
+  readonly routedThreadId: ThreadId | null;
+  readonly attemptCount: number;
+  readonly createdAt: IsoDateTime;
+  readonly updatedAt: IsoDateTime;
+  readonly failedAt: IsoDateTime | null;
+  readonly dismissedAt: IsoDateTime | null;
+}
+
+/** A project's open pre-install drain. `drain` is null until the first observation is saved. */
+export interface VibeOpenDeployDrain {
+  readonly projectId: ProjectId;
+  readonly startedAt: string;
+  readonly releaseId: VibeReleaseId | null;
+  readonly drain: VibeDeployDrain | null;
+}
+
+export class VibeStore extends Context.Service<VibeStore, VibeStoreShape>()(
+  "t3/persistence/Services/VibeStore",
+) {}

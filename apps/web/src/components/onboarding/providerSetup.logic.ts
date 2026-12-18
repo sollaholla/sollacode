@@ -1,13 +1,15 @@
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import {
-  defaultInstanceIdForDriver,
   ProviderDriverKind,
   type ProviderInstanceId,
   type ServerProvider,
   type ServerSettings,
-  type UnifiedSettings,
+  type ProviderInstanceConfig,
+  type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 
+import { providerNeedsAccountRepair } from "../chat/providerAccountActions";
 import {
   buildProviderInstanceUpdatePatch,
   resolveDefaultProviderInstance,
@@ -37,7 +39,7 @@ export type ProviderSetupNeed =
       readonly command: string | null;
       readonly error: string | null;
     }
-  | { readonly kind: "sign-in-in-app" }
+  | { readonly kind: "sign-in-in-app"; readonly repair?: boolean }
   | { readonly kind: "sign-in-terminal"; readonly command: string }
   | { readonly kind: "sign-in-settings" }
   | { readonly kind: "attention"; readonly detail: string };
@@ -129,8 +131,7 @@ export function describeProviderSetupDetection(option: ProviderSetupOption): str
   const provider = option.provider;
   if (provider !== null && provider.enabled && provider.installed) {
     if (provider.auth.status === "authenticated") {
-      const account = providerSetupDetectedAccount(option);
-      return account ? `Signed in as ${account}` : "Installed and signed in";
+      return "Installed and signed in";
     }
     return "Installed on this computer";
   }
@@ -147,29 +148,25 @@ export function buildProviderSetupEnablementPatch(input: {
   readonly settings: ProviderSettingsSlice;
   readonly options: ReadonlyArray<ProviderSetupOption>;
   readonly selection: ReadonlySet<ProviderDriverKind>;
-}): Partial<UnifiedSettings> | null {
-  let current: ProviderSettingsSlice = input.settings;
-  let changed = false;
+}): ServerSettingsPatch | null {
+  let providers: ServerSettingsPatch["providers"];
+  const providerInstanceChanges: Record<string, ProviderInstanceConfig> = {};
   for (const option of input.options) {
-    const instance = effectiveInstance(current, option.driver);
+    const instance = effectiveInstance(input.settings, option.driver);
     const enabled = input.selection.has(option.driver);
     if ((instance.enabled ?? true) === enabled) continue;
     const patch = buildProviderInstanceUpdatePatch({
-      settings: current,
       instanceId: option.instanceId,
       instance: { ...instance, enabled },
       driver: option.driver,
       isDefault: true,
     });
-    current = {
-      providers: patch.providers ?? current.providers,
-      providerInstances: patch.providerInstances ?? current.providerInstances,
-    };
-    changed = true;
+    if (patch.providers) providers = Object.assign(providers ?? {}, patch.providers);
+    providerInstanceChanges[option.instanceId] = { ...instance, enabled };
   }
-  return changed
-    ? { providers: current.providers, providerInstances: current.providerInstances }
-    : null;
+  return Object.keys(providerInstanceChanges).length === 0
+    ? null
+    : { ...(providers ? { providers } : {}), providerInstanceChanges };
 }
 
 /** What a selected provider still needs, in the order a person resolves it. */
@@ -193,8 +190,11 @@ export function deriveProviderSetupNeed(option: ProviderSetupOption): ProviderSe
   if (provider.auth.status === "authenticated") {
     return { kind: "ready", account: provider.auth.email ?? provider.auth.label ?? null };
   }
-  if (provider.auth.status === "unauthenticated") {
-    if (provider.supportsAccountSwitch === true) return { kind: "sign-in-in-app" };
+  if (provider.auth.status === "unauthenticated" || providerNeedsAccountRepair(provider)) {
+    const repair = providerNeedsAccountRepair(provider);
+    if (provider.supportsAccountSwitch === true) {
+      return repair ? { kind: "sign-in-in-app", repair: true } : { kind: "sign-in-in-app" };
+    }
     if (provider.auth.signInCommand) {
       return { kind: "sign-in-terminal", command: provider.auth.signInCommand };
     }

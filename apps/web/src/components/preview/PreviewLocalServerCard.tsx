@@ -3,6 +3,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { CircleStop } from "lucide-react";
 import { useMemo } from "react";
 
+import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { useThreadShell } from "~/state/entities";
 
@@ -49,19 +50,21 @@ export function PreviewLocalServerCard({
             </span>
           ) : null}
         </div>
-        {server.listening ? <PulsingDot /> : <DimDot />}
+        {server.listening ? <ListeningDot /> : <DimDot />}
       </button>
       {onStop ? (
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           onClick={onStop}
           disabled={stopping}
           aria-label={`Stop ${title} on port ${server.port}`}
           title="Stop this server"
-          className="mr-2 inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none"
+          className="mr-2 max-sm:size-11 pointer-coarse:size-11 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
         >
           {stopping ? <Spinner className="size-4" /> : <CircleStop className="size-4" />}
-        </button>
+        </Button>
       ) : null}
     </div>
   );
@@ -107,10 +110,13 @@ function describeContext(server: PreviewableServer, title: string): string {
   return parts.join(" · ");
 }
 
-function PulsingDot() {
+function ListeningDot() {
   return (
-    <span aria-label="Listening" className="relative inline-flex size-2 shrink-0">
-      <span className="absolute inset-0 animate-status-ping rounded-full bg-success opacity-60" />
+    <span
+      aria-label="Listening"
+      className="relative inline-flex size-3 shrink-0 items-center justify-center"
+    >
+      <span aria-hidden className="absolute inset-0 rounded-full bg-success/25" />
       <span className="relative inline-flex size-2 rounded-full bg-success" />
     </span>
   );

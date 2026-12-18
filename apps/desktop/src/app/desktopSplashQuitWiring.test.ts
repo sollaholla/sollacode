@@ -13,7 +13,7 @@ const read = (...segments: readonly string[]): string =>
 
 describe("splash dismissal must not quit the app", () => {
   it("tags the connecting splash as auxiliary before tracking it", () => {
-    const source = read("window", "DesktopWindow.ts");
+    const source = read("window", "DesktopWindowOverlays.ts");
     const splashSection = source.slice(source.indexOf("showConnectingSplash"));
     const tagIndex = splashSection.indexOf("markAuxiliary(splash)");
     const trackIndex = splashSection.indexOf("Ref.set(splashWindowRef, Option.some(splash))");

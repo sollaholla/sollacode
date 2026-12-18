@@ -1,6 +1,6 @@
 import type { ProjectContentMatch } from "@t3tools/contracts";
 import { LoaderCircle } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 
 import { useActiveProjectTarget, type ActiveProjectTarget } from "~/hooks/useActiveProjectTarget";
 import { useTheme } from "~/hooks/useTheme";
@@ -64,7 +64,7 @@ function SearchOptionButton(props: {
       aria-pressed={props.active}
       title={props.label}
       className={cn(
-        "flex size-8 shrink-0 items-center justify-center rounded-[5px] font-mono text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+        "flex size-7 shrink-0 items-center justify-center rounded-[5px] font-mono text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
         props.active && "bg-accent text-foreground shadow-sm",
       )}
       onClick={props.onClick}
@@ -74,7 +74,7 @@ function SearchOptionButton(props: {
   );
 }
 
-function EmptyContentSearchDialog() {
+function EmptyContentSearchDialog(props: { readonly onOpenChange: (open: boolean) => void }) {
   return (
     <CommandPaletteContent
       aria-label="Search project contents"
@@ -82,6 +82,7 @@ function EmptyContentSearchDialog() {
       footerActionLabel="Open file"
       inputProps={{ disabled: true, placeholder: "Search project contents…" }}
       mode="none"
+      onClose={() => props.onOpenChange(false)}
       panelClassName="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground"
       testId="project-content-search"
       value=""
@@ -150,8 +151,38 @@ function OpenContentSearchDialog(props: {
     useRightPanelStore.getState().openFile(target.threadRef, match.path, match.lineNumber);
   };
   const fileCount = useMemo(() => new Set(matches.map((match) => match.path)).size, [matches]);
+  const listboxId = useId();
+  const activeOptionId = matches.length > 0 ? `${listboxId}-option-${selectedIndex}` : undefined;
+  const resultLabel = matches.length === 1 && !search.truncated ? "result" : "results";
+  const fileLabel = fileCount === 1 ? "file" : "files";
   const showSearchStatus =
     search.hasQuery || search.isPending || search.error !== null || search.invalidRegex;
+
+  const searchOptions = (
+    <div className="flex shrink-0 items-center gap-0.5 rounded-md border bg-muted/30 p-0.5">
+      <SearchOptionButton
+        active={caseSensitive}
+        label="Match case"
+        onClick={() => setCaseSensitive((current) => !current)}
+      >
+        Aa
+      </SearchOptionButton>
+      <SearchOptionButton
+        active={wholeWord}
+        label="Match whole word"
+        onClick={() => setWholeWord((current) => !current)}
+      >
+        <span className="underline decoration-2 underline-offset-2">ab</span>
+      </SearchOptionButton>
+      <SearchOptionButton
+        active={useRegex}
+        label="Use regular expression"
+        onClick={() => setUseRegex((current) => !current)}
+      >
+        .*
+      </SearchOptionButton>
+    </div>
+  );
 
   return (
     <CommandPaletteContent
@@ -159,33 +190,16 @@ function OpenContentSearchDialog(props: {
       escapeLabel="Back"
       footerActionLabel="Open file"
       inputAccessory={
-        <div className="absolute inset-e-2.5 top-1/2 flex shrink-0 -translate-y-1/2 items-center gap-0.5 rounded-md border bg-muted/30 p-0.5">
-          <SearchOptionButton
-            active={caseSensitive}
-            label="Match case"
-            onClick={() => setCaseSensitive((current) => !current)}
-          >
-            Aa
-          </SearchOptionButton>
-          <SearchOptionButton
-            active={wholeWord}
-            label="Match whole word"
-            onClick={() => setWholeWord((current) => !current)}
-          >
-            <span className="underline decoration-2 underline-offset-2">ab</span>
-          </SearchOptionButton>
-          <SearchOptionButton
-            active={useRegex}
-            label="Use regular expression"
-            onClick={() => setUseRegex((current) => !current)}
-          >
-            .*
-          </SearchOptionButton>
+        <div className="absolute inset-e-2.5 top-1/2 hidden -translate-y-1/2 sm:flex">
+          {searchOptions}
         </div>
       }
       inputProps={{
-        className: "pe-30",
+        className: "sm:pe-28",
         placeholder: `Search in ${target.projectName}`,
+        "aria-controls": matches.length > 0 ? listboxId : undefined,
+        "aria-activedescendant": activeOptionId,
+        "aria-expanded": matches.length > 0,
         onKeyDown: (event) => {
           if (event.key === "ArrowDown" && matches.length > 0) {
             event.preventDefault();
@@ -210,23 +224,32 @@ function OpenContentSearchDialog(props: {
         },
       }}
       mode="none"
+      onClose={() => props.onOpenChange(false)}
       onValueChange={setQuery}
       panelClassName="flex min-h-0 flex-1 flex-col"
       testId="project-content-search"
       value={query}
     >
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 sm:hidden">
+        <span className="text-xs text-muted-foreground">Options</span>
+        {searchOptions}
+      </div>
       {showSearchStatus ? (
-        <div className="flex h-9 shrink-0 items-center border-b px-3 text-xs text-muted-foreground">
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex h-9 shrink-0 items-center border-b px-3 text-xs text-muted-foreground"
+        >
           {search.isPending ? (
             <span className="flex items-center gap-2">
-              <LoaderCircle className="size-3.5 animate-spin" /> Searching…
+              <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" /> Searching…
             </span>
           ) : search.error ? (
             <span className="text-destructive">{search.error}</span>
           ) : search.invalidRegex ? (
             <span className="text-destructive">Invalid regular expression</span>
           ) : (
-            `${matches.length.toLocaleString()}${search.truncated ? "+" : ""} results in ${fileCount.toLocaleString()} files`
+            `${matches.length.toLocaleString()}${search.truncated ? "+" : ""} ${resultLabel} in ${fileCount.toLocaleString()} ${fileLabel}`
           )}
         </div>
       ) : null}
@@ -239,12 +262,16 @@ function OpenContentSearchDialog(props: {
         </div>
       ) : (
         <ScrollArea className="min-h-0 flex-1" scrollFade>
-          <div className="py-2">
-            {groups.map((group) => {
+          <div id={listboxId} role="listbox" aria-label="Search results" className="py-2">
+            {groups.map((group, groupIndex) => {
               const path = splitPath(group.path);
+              const groupHeaderId = `${listboxId}-group-${groupIndex}`;
               return (
-                <section className="pb-2" key={group.path}>
-                  <div className="sticky top-0 z-10 flex h-8 items-center gap-2 bg-popover/95 px-3 text-xs backdrop-blur-sm">
+                <div role="group" aria-labelledby={groupHeaderId} className="pb-2" key={group.path}>
+                  <div
+                    id={groupHeaderId}
+                    className="sticky top-0 z-10 flex h-8 items-center gap-2 bg-popover/95 px-3 text-xs backdrop-blur-sm"
+                  >
                     <PierreEntryIcon
                       pathValue={group.path}
                       kind="file"
@@ -257,24 +284,31 @@ function OpenContentSearchDialog(props: {
                         {path.directory}
                       </span>
                     ) : null}
-                    <span className="ml-auto rounded-full bg-muted px-1.5 py-0.5 tabular-nums text-[10px] text-muted-foreground">
+                    <span
+                      aria-hidden="true"
+                      className="ml-auto rounded-full bg-muted px-1.5 py-0.5 tabular-nums text-[10px] text-muted-foreground"
+                    >
                       {group.matches.length}
                     </span>
                   </div>
                   {group.matches.map((match) => (
                     <button
                       type="button"
+                      tabIndex={-1}
+                      id={`${listboxId}-option-${match.resultIndex}`}
+                      role="option"
+                      aria-selected={match.resultIndex === selectedIndex}
                       key={`${match.path}:${match.lineNumber}:${match.resultIndex}`}
                       data-content-search-result={match.resultIndex}
                       className={cn(
-                        "flex h-7 w-full min-w-0 items-center gap-3 px-3 text-left font-mono text-xs hover:bg-accent/60 disabled:pointer-events-none",
+                        "flex min-h-7 w-full min-w-0 items-center gap-3 px-3 py-1 text-left font-mono text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none max-md:min-h-8 pointer-coarse:min-h-8",
                         match.resultIndex === selectedIndex && "bg-accent text-accent-foreground",
                       )}
                       disabled={!canOpenMatches}
                       onMouseEnter={() => setSelectedIndex(match.resultIndex)}
                       onClick={() => openMatch(match)}
                     >
-                      <span className="w-10 shrink-0 text-right tabular-nums text-muted-foreground/70">
+                      <span className="w-10 shrink-0 text-right tabular-nums text-muted-foreground">
                         {match.lineNumber}
                       </span>
                       <span className="min-w-0 flex-1 truncate whitespace-pre">
@@ -282,11 +316,13 @@ function OpenContentSearchDialog(props: {
                           match={match}
                           path={group.path}
                           themeName={diffThemeName}
+                          resolvedTheme={resolvedTheme}
+                          selected={match.resultIndex === selectedIndex}
                         />
                       </span>
                     </button>
                   ))}
-                </section>
+                </div>
               );
             })}
             {matches.length > visibleCount ? (
@@ -310,6 +346,6 @@ export function ProjectContentSearchDialog(props: ProjectContentSearchDialogProp
       target={target}
     />
   ) : (
-    <EmptyContentSearchDialog />
+    <EmptyContentSearchDialog onOpenChange={props.onOpenChange} />
   );
 }

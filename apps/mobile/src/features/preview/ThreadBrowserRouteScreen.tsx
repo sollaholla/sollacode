@@ -43,7 +43,15 @@ import {
 import { splitTextRuns } from "@t3tools/client-runtime/preview/text-runs";
 import * as Cause from "effect/Cause";
 import * as Clipboard from "expo-clipboard";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  useLayoutEffect,
+} from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -51,11 +59,10 @@ import {
   PanResponder,
   Pressable,
   ScrollView,
-  TextInput,
   View,
 } from "react-native";
 
-import { AppText as Text } from "../../components/AppText";
+import { AppText as Text, AppTextInput as TextInput } from "../../components/AppText";
 import { AgentAvatar } from "../../components/AgentAvatar";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { ControlPill } from "../../components/ControlPill";
@@ -76,6 +83,7 @@ import {
   type FrameGestureSample,
   type FrameSize,
 } from "@t3tools/shared/remoteFrameGestures";
+import { useLatestRef } from "../../hooks/useLatestRef";
 
 const LIVE_FRAME_INTERVAL_MS = 2_500;
 /** Longest `type` action the remote input contract accepts. */
@@ -162,7 +170,7 @@ function PreviewControlOwner({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`Open controlling chat ${title}${age ? `, took control ${age}` : ""}`}
-      className="min-h-9 min-w-0 max-w-full flex-row items-center gap-1.5 rounded-full border border-border bg-sheet px-2 active:opacity-80"
+      className="min-h-11 min-w-0 max-w-full flex-row items-center gap-1.5 rounded-full border border-border bg-sheet px-2.5 active:opacity-80"
       onPress={() =>
         navigation.navigate("Thread", {
           environmentId,
@@ -181,7 +189,7 @@ function PreviewControlOwner({
       ) : (
         <View
           className="size-5 shrink-0 items-center justify-center rounded-full"
-          style={{ backgroundColor: `hsl(${senderAvatarHue(threadId)}, 35%, 40%)` }}
+          style={{ backgroundColor: `hsl(${senderAvatarHue(threadId)}, 35%, 35%)` }}
         >
           <Text className="text-[10px] font-t3-bold text-white">{senderAvatarMonogram(title)}</Text>
         </View>
@@ -241,11 +249,12 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
     onFrame: setFrame,
     onPicture: () => setFrameError(null),
   });
-  const frameRef = useRef(frame);
-  frameRef.current = frame;
+  const frameRef = useLatestRef(frame);
   const frameIntervalRef = useRef(LIVE_FRAME_INTERVAL_MS);
-  frameIntervalRef.current =
-    frame?.agentControl === "agent" ? AGENT_FRAME_INTERVAL_MS : LIVE_FRAME_INTERVAL_MS;
+  useLayoutEffect(() => {
+    frameIntervalRef.current =
+      frame?.agentControl === "agent" ? AGENT_FRAME_INTERVAL_MS : LIVE_FRAME_INTERVAL_MS;
+  });
   const [mutating, setMutating] = useState(false);
   const [typing, setTyping] = useState(false);
   const typingSequenceRef = useRef(0);
@@ -301,7 +310,9 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
       : serverControlView;
   const pageUnavailable = !frame || selectedSession?.navStatus._tag === "LoadFailed";
   const inputBlockedRef = useRef(false);
-  inputBlockedRef.current = controlView === "agent";
+  useLayoutEffect(() => {
+    inputBlockedRef.current = controlView === "agent";
+  });
   const requestTabControl = useCallback(
     (requested: "agent" | "user") => {
       const tabId = selectedSession?.tabId;
@@ -451,8 +462,7 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
     },
     [capture, clickFeedback, environmentId, sendRemoteInput, threadId],
   );
-  const dispatchInputRef = useRef(dispatchInput);
-  dispatchInputRef.current = dispatchInput;
+  const dispatchInputRef = useLatestRef(dispatchInput);
 
   const framePanResponder = useMemo(
     () =>
@@ -742,7 +752,7 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                 ) : null}
                 <Pressable
                   accessibilityRole="button"
-                  className="min-h-9 justify-center rounded-full border border-border bg-sheet px-3"
+                  className="min-h-11 justify-center rounded-full border border-border bg-sheet px-3"
                   onPress={confirmTakeOver}
                 >
                   <Text className="text-xs text-foreground">
@@ -767,7 +777,7 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                   <Pressable
                     accessibilityLabel="Give the tab back to the agent"
                     accessibilityRole="button"
-                    className="ml-1 min-h-8 items-center justify-center rounded-full px-3"
+                    className="ml-1 min-h-11 items-center justify-center rounded-full px-3"
                     onPress={() => requestTabControl("agent")}
                   >
                     <Text className="text-xs font-t3-bold text-foreground">
@@ -843,12 +853,12 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
           {frame?.pendingDownloadApprovals?.map((approval) => (
             <View
               key={approval.id}
-              className="min-w-0 gap-2 rounded-2xl border border-amber-500/40 bg-amber-950 p-4"
+              className="min-w-0 gap-2 rounded-2xl border border-amber-500/35 bg-amber-500/12 p-4"
             >
-              <Text className="font-t3-bold text-amber-100">
+              <Text className="font-t3-bold text-amber-950 dark:text-amber-100">
                 Allow download from {approval.domain}?
               </Text>
-              <Text className="text-sm text-amber-200" selectable>
+              <Text className="text-sm text-amber-900 dark:text-amber-200" selectable>
                 {approval.fileName}
               </Text>
               <View className="flex-row flex-wrap gap-2">
@@ -863,7 +873,7 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                     key={decision}
                     accessibilityLabel={`${label} for ${approval.fileName}`}
                     accessibilityRole="button"
-                    className="min-h-11 items-center justify-center rounded-xl border border-amber-400/40 px-4"
+                    className="min-h-11 items-center justify-center rounded-xl border border-amber-600/35 bg-card px-4 dark:border-amber-400/35"
                     onPress={() =>
                       void dispatchInput({
                         kind: "answerDownloadApproval",
@@ -872,7 +882,7 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                       })
                     }
                   >
-                    <Text className="font-t3-bold text-amber-100">{label}</Text>
+                    <Text className="font-t3-bold text-amber-950 dark:text-amber-100">{label}</Text>
                   </Pressable>
                 ))}
               </View>
@@ -890,7 +900,7 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                   accessibilityLabel="Text to type into the desktop tab"
                   autoCapitalize="none"
                   autoCorrect={false}
-                  className="min-h-11 min-w-0 flex-1 rounded-xl border border-border bg-screen px-3 py-2 text-sm text-foreground"
+                  className="min-h-11 min-w-0 flex-1 rounded-xl border-border bg-input px-3 py-2 text-sm text-foreground"
                   placeholder="Type into the page"
                   value={keyboardText}
                   onChangeText={setKeyboardText}
@@ -901,7 +911,7 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                   accessibilityLabel="Send text to the desktop tab"
                   accessibilityRole="button"
                   className="min-h-11 items-center justify-center rounded-xl bg-primary px-4 disabled:opacity-50"
-                  disabled={keyboardText.length === 0 || typing}
+                  disabled={keyboardText.length === 0 || typing || controlView === "agent"}
                   onPress={() => void sendKeyboardText()}
                 >
                   <Text className="font-t3-bold text-primary-foreground">
@@ -931,7 +941,8 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                 <Pressable
                   accessibilityLabel="Press Enter in the desktop tab"
                   accessibilityRole="button"
-                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4"
+                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4 disabled:opacity-50"
+                  disabled={controlView === "agent"}
                   onPress={() => void dispatchInput({ kind: "press", key: "Enter" })}
                 >
                   <Text className="font-t3-bold text-foreground">Enter</Text>
@@ -939,7 +950,8 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                 <Pressable
                   accessibilityLabel="Press Backspace in the desktop tab"
                   accessibilityRole="button"
-                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4"
+                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4 disabled:opacity-50"
+                  disabled={controlView === "agent"}
                   onPress={() => void dispatchInput({ kind: "press", key: "Backspace" })}
                 >
                   <Text className="font-t3-bold text-foreground">⌫</Text>
@@ -947,7 +959,8 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                 <Pressable
                   accessibilityLabel="Press Tab in the desktop tab"
                   accessibilityRole="button"
-                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4"
+                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4 disabled:opacity-50"
+                  disabled={controlView === "agent"}
                   onPress={() => void dispatchInput({ kind: "press", key: "Tab" })}
                 >
                   <Text className="font-t3-bold text-foreground">Tab</Text>
@@ -955,7 +968,8 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                 <Pressable
                   accessibilityLabel="Press Escape in the desktop tab"
                   accessibilityRole="button"
-                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4"
+                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4 disabled:opacity-50"
+                  disabled={controlView === "agent"}
                   onPress={() => void dispatchInput({ kind: "press", key: "Escape" })}
                 >
                   <Text className="font-t3-bold text-foreground">Esc</Text>

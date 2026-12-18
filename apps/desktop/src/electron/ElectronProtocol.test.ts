@@ -81,8 +81,17 @@ describe("ElectronProtocol", () => {
           assert.equal(yield* Effect.promise(() => response.text()), "ok");
           assert.include(
             response.headers.get("content-security-policy") ?? "",
-            "script-src 'self' t3code-dev: 'unsafe-inline' 'wasm-unsafe-eval'",
+            "script-src 'self' t3code-dev: 'wasm-unsafe-eval'",
           );
+          assert.notInclude(
+            response.headers.get("content-security-policy") ?? "",
+            "script-src 'self' t3code-dev: 'unsafe-inline'",
+          );
+          assert.include(
+            response.headers.get("content-security-policy") ?? "",
+            "object-src 'none'",
+          );
+          assert.include(response.headers.get("content-security-policy") ?? "", "base-uri 'none'");
           assert.include(
             response.headers.get("content-security-policy") ?? "",
             "connect-src 'self' http: https: ws: wss:",
@@ -249,6 +258,11 @@ describe("ElectronProtocol", () => {
       );
       const policy = entryResponse.headers.get("content-security-policy") ?? "";
       assert.include(policy, "connect-src 'none'");
+      assert.equal(entryResponse.headers.get("referrer-policy"), "no-referrer");
+      const permissionsPolicy = entryResponse.headers.get("permissions-policy") ?? "";
+      assert.include(permissionsPolicy, "microphone=()");
+      assert.include(permissionsPolicy, "clipboard-read=()");
+      assert.include(permissionsPolicy, "pointer-lock=()");
       assert.include(
         policy,
         `style-src sollacode://app${ElectronProtocol.DESKTOP_REMOTE_ARTIFACT_PROXY_PATH}/${encodedRoot}/ 'unsafe-inline'`,
@@ -607,12 +621,9 @@ describe("ElectronProtocol", () => {
       }),
     );
 
-    assert.deepEqual(directives["script-src"], [
-      "'self'",
-      "sollacode:",
-      "'unsafe-inline'",
-      "'wasm-unsafe-eval'",
-    ]);
+    assert.deepEqual(directives["script-src"], ["'self'", "sollacode:", "'wasm-unsafe-eval'"]);
+    assert.deepEqual(directives["object-src"], ["'none'"]);
+    assert.deepEqual(directives["base-uri"], ["'none'"]);
     assert.deepEqual(directives["connect-src"], ["'self'", "http:", "https:", "ws:", "wss:"]);
     assert.deepEqual(directives["img-src"], [
       "'self'",
@@ -691,4 +702,256 @@ describe("ElectronProtocol", () => {
       assert.isTrue(upstream?.aborted);
     });
   });
+
+  it.effect(
+    "preserves upstream sandbox CSP on /api/assets and /api/view, sandboxes /__solla/remote-asset, and rejects unregistered remote origins",
+    () =>
+      Effect.gen(function* () {
+        let handler: ((request: Request) => Promise<Response>) | undefined;
+        handleMock.mockImplementation((_scheme, nextHandler) => {
+          handler = nextHandler;
+        });
+        netFetchMock.mockImplementation((url: string) => {
+          if (url.includes("/api/view/")) {
+            return Promise.resolve(
+              new Response("hello", {
+                headers: {
+                  "content-type": "text/plain",
+                  "content-security-policy": "default-src 'none'; sandbox",
+                },
+              }),
+            );
+          }
+          if (url.includes("/api/assets/")) {
+            return Promise.resolve(
+              new Response("<svg></svg>", {
+                headers: {
+                  "content-type": "image/svg+xml",
+                  "content-security-policy":
+                    "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+                },
+              }),
+            );
+          }
+          return Promise.resolve(new Response("<html></html>", { status: 200 }));
+        });
+
+        const [viewRes, assetRes, remoteAllowedRes, remoteBlockedRes] = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const protocol = yield* ElectronProtocol.ElectronProtocol;
+            yield* protocol.registerDesktopProtocol({
+              scheme: "sollacode",
+              targetOrigin: new URL("http://127.0.0.1:3773/"),
+              backendOrigin: new URL("http://127.0.0.1:3773/"),
+              isAllowedRemoteOrigin: (origin) => origin === "https://studio.example.ts.net",
+            });
+            const view = yield* Effect.promise(() =>
+              handler!(new Request("sollacode://app/api/view/notes.txt")),
+            );
+            const asset = yield* Effect.promise(() =>
+              handler!(new Request("sollacode://app/api/assets/t.s/icon.svg")),
+            );
+            const remoteOk = yield* Effect.promise(() =>
+              handler!(
+                new Request(
+                  `sollacode://app${ElectronProtocol.DESKTOP_REMOTE_ASSET_PROXY_PATH}?url=${encodeURIComponent("https://studio.example.ts.net/api/assets/t.s/pic.png")}`,
+                ),
+              ),
+            );
+            const remoteDenied = yield* Effect.promise(() =>
+              handler!(
+                new Request(
+                  `sollacode://app${ElectronProtocol.DESKTOP_REMOTE_ASSET_PROXY_PATH}?url=${encodeURIComponent("http://169.254.169.254/api/assets/t.s/meta.png")}`,
+                ),
+              ),
+            );
+            return [view, asset, remoteOk, remoteDenied] as const;
+          }),
+        );
+
+        assert.equal(viewRes.headers.get("content-security-policy"), "default-src 'none'; sandbox");
+        assert.equal(
+          assetRes.headers.get("content-security-policy"),
+          "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        );
+        assert.include(remoteAllowedRes.headers.get("content-security-policy") ?? "", "sandbox");
+        assert.notInclude(
+          remoteAllowedRes.headers.get("content-security-policy") ?? "",
+          "wasm-unsafe-eval",
+        );
+        assert.equal(remoteBlockedRes.status, 403);
+      }).pipe(Effect.provide(ElectronProtocol.layer)),
+  );
+
+  it.effect(
+    "enforces fallback sandbox CSP on relayed /api/relay/*/api/assets and /api/relay/*/api/view responses",
+    () =>
+      Effect.gen(function* () {
+        let handler: ((request: Request) => Promise<Response>) | undefined;
+        handleMock.mockImplementation((_scheme, nextHandler) => {
+          handler = nextHandler;
+        });
+        netFetchMock.mockImplementation((url: string) => {
+          if (url.includes("/api/relay/remote-env/api/assets/")) {
+            // Simulate an older or stripped upstream omitting CSP entirely.
+            return Promise.resolve(
+              new Response("<html><script>alert(1)</script></html>", {
+                headers: { "content-type": "text/html" },
+              }),
+            );
+          }
+          if (url.includes("/api/relay/remote-env/api/view/")) {
+            // Simulate a non-sandboxed CSP returned for non-PDF text content.
+            return Promise.resolve(
+              new Response("plain text", {
+                headers: {
+                  "content-type": "text/plain",
+                  "content-security-policy": "default-src 'self'",
+                },
+              }),
+            );
+          }
+          return Promise.resolve(new Response("ok", { status: 200 }));
+        });
+
+        const [relayedAssetRes, relayedViewRes] = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const protocol = yield* ElectronProtocol.ElectronProtocol;
+            yield* protocol.registerDesktopProtocol({
+              scheme: "sollacode",
+              targetOrigin: new URL("http://127.0.0.1:3773/"),
+              backendOrigin: new URL("http://127.0.0.1:3773/"),
+            });
+            const relayedAsset = yield* Effect.promise(() =>
+              handler!(new Request("sollacode://app/api/relay/remote-env/api/assets/t.s/a.html")),
+            );
+            const relayedView = yield* Effect.promise(() =>
+              handler!(new Request("sollacode://app/api/relay/remote-env/api/view/notes.txt")),
+            );
+            return [relayedAsset, relayedView] as const;
+          }),
+        );
+
+        assert.equal(
+          relayedAssetRes.headers.get("content-security-policy"),
+          "default-src 'none'; sandbox",
+        );
+        assert.equal(relayedAssetRes.headers.get("x-content-type-options"), "nosniff");
+        assert.equal(
+          relayedViewRes.headers.get("content-security-policy"),
+          "default-src 'none'; sandbox",
+        );
+        assert.equal(relayedViewRes.headers.get("x-content-type-options"), "nosniff");
+
+        // Mixed-case, percent-encoded, and malformed file-proxy paths must all fail closed.
+        assert.isTrue(ElectronProtocol.isUntrustedFileProxyPath("/API/VIEW"));
+        assert.isTrue(ElectronProtocol.isUntrustedFileProxyPath("/api/%76iew"));
+        assert.isTrue(ElectronProtocol.isUntrustedFileProxyPath("/API/ASSETS/tok/index.html"));
+        assert.isTrue(ElectronProtocol.isUntrustedFileProxyPath("/api/RELAY/env-1/%61pi/view"));
+        assert.isTrue(ElectronProtocol.isUntrustedFileProxyPath("/api/%ZZ/anything"));
+        assert.isFalse(ElectronProtocol.isUntrustedFileProxyPath("/api/orchestration/shell"));
+      }).pipe(Effect.provide(ElectronProtocol.layer)),
+  );
+
+  it.effect("sets X-Content-Type-Options: nosniff on /__solla/remote-artifact/* responses", () =>
+    Effect.gen(function* () {
+      let handler: ((request: Request) => Promise<Response>) | undefined;
+      handleMock.mockImplementation((_scheme, nextHandler) => {
+        handler = nextHandler;
+      });
+      netFetchMock.mockResolvedValueOnce(
+        new Response("<html><body>artifact</body></html>", {
+          headers: { "content-type": "text/html" },
+        }),
+      );
+      const root = "https://environment.example/api/assets/payload.sig/";
+      const encodedRoot = Buffer.from(root).toString("base64url");
+
+      const artifactRes = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const protocol = yield* ElectronProtocol.ElectronProtocol;
+          yield* protocol.registerDesktopProtocol({
+            scheme: "sollacode",
+            targetOrigin: new URL("http://127.0.0.1:3773/"),
+            backendOrigin: new URL("http://127.0.0.1:3773/"),
+          });
+          return yield* Effect.promise(() =>
+            handler!(
+              new Request(
+                `sollacode://app${ElectronProtocol.DESKTOP_REMOTE_ARTIFACT_PROXY_PATH}/${encodedRoot}/index.html`,
+              ),
+            ),
+          );
+        }),
+      );
+
+      assert.equal(artifactRes.headers.get("x-content-type-options"), "nosniff");
+      assert.include(artifactRes.headers.get("content-security-policy") ?? "", "sandbox");
+    }).pipe(Effect.provide(ElectronProtocol.layer)),
+  );
+
+  it.effect("rejects protocol-relative paths with 400 and never proxies off targetOrigin", () =>
+    Effect.gen(function* () {
+      let handler: ((request: Request) => Promise<Response>) | undefined;
+      handleMock.mockImplementation((_scheme, nextHandler) => {
+        handler = nextHandler;
+      });
+
+      const responses = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const protocol = yield* ElectronProtocol.ElectronProtocol;
+          yield* protocol.registerDesktopProtocol({
+            scheme: "sollacode",
+            targetOrigin: new URL("http://127.0.0.1:3773/"),
+            backendOrigin: new URL("http://127.0.0.1:3773/"),
+          });
+          return yield* Effect.promise(() =>
+            Promise.all([
+              handler!(new Request("sollacode://app//evil.example/pwn")),
+              handler!(new Request("sollacode://app/\\evil.example/pwn")),
+              handler!(new Request("sollacode://app//127.0.0.1:3773/api/view/secret")),
+            ]),
+          );
+        }),
+      );
+
+      for (const res of responses) {
+        assert.equal(res.status, 400);
+      }
+
+      // Reject percent-encoded traversal/separator segments in remote asset & artifact targets.
+      const encodedRoot = Buffer.from(
+        "http://192.0.2.10:3773/api/assets/payload.signature/",
+      ).toString("base64url");
+      for (const badAssetTarget of [
+        "http://192.0.2.10:3773/api/assets/tok/%2e%2e/secret",
+        "http://192.0.2.10:3773/api/assets/tok/%2e%2e%2fsecret",
+        "http://192.0.2.10:3773/api/assets/tok/%5csecret",
+      ]) {
+        assert.isNull(
+          ElectronProtocol.resolveRemoteAssetProxyTarget(
+            new URL(
+              `sollacode://app${ElectronProtocol.DESKTOP_REMOTE_ASSET_PROXY_PATH}?url=${encodeURIComponent(badAssetTarget)}`,
+            ),
+          ),
+          badAssetTarget,
+        );
+      }
+      for (const badArtifactRel of ["%2e%2e/secret.txt", "sub/%252e%252e/x.txt", "sub%2f..%2fx"]) {
+        assert.isNull(
+          ElectronProtocol.resolveRemoteArtifactProxyTarget(
+            new URL(
+              `sollacode://app${ElectronProtocol.DESKTOP_REMOTE_ARTIFACT_PROXY_PATH}/${encodedRoot}/${badArtifactRel}`,
+            ),
+          ),
+          badArtifactRel,
+        );
+      }
+
+      assert.isTrue(ElectronProtocol.isUntrustedFileProxyPath("/%2e%2e/etc/passwd"));
+      assert.isTrue(ElectronProtocol.isUntrustedDesktopContentPath("/api/%2e%2e/api/assets/tok"));
+      assert.equal(netFetchMock.mock.calls.length, 0);
+      assert.equal(httpsRequestMock.mock.calls.length, 0);
+    }).pipe(Effect.provide(ElectronProtocol.layer)),
+  );
 });

@@ -1,0 +1,34 @@
+# Shared Backend
+
+Turn on **Settings → General → Shared Backend** to apply one set of choices per provider to all new and existing chats. In the native mobile app, open **Shared Backend** in Settings and choose the environment. The settings apply to all devices connected to that environment.
+
+## Choose an account, model and effort
+
+Each provider starts with its main available account, its default model and **High** effort where supported. If there’s no main account or default model, Solla uses the first available one. You can change **Account**, **Model** and **Effort** directly in the provider’s section. Models without effort controls show **Not supported**.
+
+Tap the provider icon in a chat to see the provider, model and account for the next turn. You can switch providers here when the chat allows it. Change shared choices in Settings. For example, changing the Codex model affects all Codex chats and leaves Claude chats alone.
+
+## Vibe roles
+
+In Shared Backend mode, choose a provider on the board, ticket, release or deployment. The model and account shown beside it come from Shared Backend settings. A role assigned to Antigravity still uses Antigravity, even if you also configured Codex. To move that role to Codex, change the provider and apply the change.
+
+Submitting work and closing the chat request are separate steps. If a submission is recorded, the agent should send its final reply without resubmitting. Solla hides repeated identical progress updates for that request. Other chats can keep working.
+
+## What gets shared
+
+Each provider runs one conversation on the selected account. The agent sees the requests, files and context from all chats using that conversation. Use this mode only for work you trust together. The agent has **Full access** under your operating system account. Its starting directory is the filesystem root. Solla sends the working directory for each request and instructs the agent to work there.
+
+Solla keeps separate transcripts. The agent addresses every status and reply to a particular chat and request. Attached images, including clipboard pastes, have a saved path on the host and a reference to their original message. The agent can use these paths even when several images have the same filename. Shared mode skips separate AI requests to name new chats and worktree branches.
+
+Turning on Shared Backend moves running chats into the shared conversation, even when the model stays the same. Solla supplies context from each chat and asks the agent to verify completed work before continuing. Pending questions, approvals and background work can delay a move. Model restrictions still apply. Idle chats join when they next send a message.
+
+Turn off Shared Backend to restore each chat’s saved account, model, effort and access controls. Shared choices stay in Settings for next time.
+
+## Follow a request
+
+- **Queued** means the provider hasn’t accepted the request. Codex can receive new messages while it works. Providers without live steering, including Kimi and Deep Code, have to finish their current turn first.
+- **Received** means the provider accepted the message. **Working** and **Waiting** come from the agent for this specific request.
+- **Checking progress** means a progress check has gone unanswered for at least 30 seconds. When the provider supports reminders, Solla first checks quietly after 90 seconds of silence. If the agent replies only with Working or Waiting, Solla waits five minutes before checking again. A new written update restores the usual timing.
+- A final reply clears the working indicator. If the connection closes or the agent cannot identify the destination of a reply after a reminder, Solla reports the problem instead of displaying unaddressed text.
+
+Stopping a chat removes its pending request. When others are active Solla asks the agent to stop that request and keeps the conversation running. A tool call already underway may finish.

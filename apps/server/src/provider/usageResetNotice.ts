@@ -1,8 +1,8 @@
 import { AuthOrchestrationOperateScope, ProviderDriverKind } from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import {
   HttpBody,
   HttpClient,
@@ -13,7 +13,7 @@ import {
   HttpServerResponse,
 } from "effect/unstable/http";
 
-import { authenticateRawRouteWithScope } from "../http.ts";
+import { authenticateRawRouteWithScope, readBoundedJson } from "../http.ts";
 import { RelayedEnvironments } from "../relay/RelayedEnvironments.ts";
 import { relayUpstreamUrl, renewRelayCredential } from "../relay/relayRoute.ts";
 import { ProviderRegistry } from "./Services/ProviderRegistry.ts";
@@ -33,29 +33,43 @@ export const UsageResetNotice = Schema.Struct({
 });
 export type UsageResetNotice = typeof UsageResetNotice.Type;
 
-const decodeNotice = Schema.decodeUnknownEffect(UsageResetNotice);
-
+const encodeNotice = Schema.encodeSync(UsageResetNotice);
 const NOTICE_TIMEOUT = Duration.seconds(10);
+const USAGE_RESET_NOTICE_MAX_BODY_BYTES = 64 * 1024;
 
 /** Where a connected computer tells this one that it used a usage reset. */
 export const usageResetNoticeRouteLayer = HttpRouter.add(
   "POST",
   USAGE_RESET_NOTICE_PATH,
   Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+      requireJsonContentType: true,
+    });
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const notice = yield* request.json.pipe(Effect.flatMap(decodeNotice), Effect.option);
-    if (Option.isNone(notice)) {
-      return HttpServerResponse.text("That is not a usage reset notice.", { status: 400 });
+    const parsed = yield* readBoundedJson(
+      request,
+      UsageResetNotice,
+      USAGE_RESET_NOTICE_MAX_BODY_BYTES,
+    ).pipe(
+      Effect.match({
+        onSuccess: (value) => ({ ok: true as const, value }),
+        onFailure: (reason) => ({ ok: false as const, reason }),
+      }),
+    );
+    if (!parsed.ok) {
+      return parsed.reason === "too_large"
+        ? HttpServerResponse.text("Request body is too large.", { status: 413 })
+        : HttpServerResponse.text("That is not a usage reset notice.", { status: 400 });
     }
     const registry = yield* ProviderRegistry;
-    const refreshed = yield* registry.applyUsageResetNotice(notice.value);
+    const refreshed = yield* registry.applyUsageResetNotice(parsed.value);
     return HttpServerResponse.jsonUnsafe({ refreshed: refreshed.length });
   }).pipe(
     Effect.catchTags({
       EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
       EnvironmentInternalError: HttpServerRespondable.toResponse,
       EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      HttpRequestSecurityError: HttpServerRespondable.toResponse,
     }),
   ),
 );
@@ -80,16 +94,19 @@ export const announceUsageReset = Effect.fn("announceUsageReset")(function* (
             relayUpstreamUrl(source.httpBaseUrl, USAGE_RESET_NOTICE_PATH, "", "http"),
             {
               headers: { authorization: `Bearer ${bearerToken}` },
-              body: HttpBody.jsonUnsafe(Schema.encodeSync(UsageResetNotice)(notice)),
+              body: HttpBody.jsonUnsafe(encodeNotice(notice)),
             },
           ),
         );
       return Effect.gen(function* () {
         const response = yield* send(source.bearerToken);
+        yield* Stream.runDrain(response.stream).pipe(Effect.ignoreCause({ log: false }));
         if (response.status !== 401) return response.status;
         const renewed = yield* renewRelayCredential(source.httpBaseUrl, source.bearerToken);
         yield* relays.renewToken(source.environmentId, source.bearerToken, renewed);
-        return (yield* send(renewed)).status;
+        const retried = yield* send(renewed);
+        yield* Stream.runDrain(retried.stream).pipe(Effect.ignoreCause({ log: false }));
+        return retried.status;
       }).pipe(
         Effect.timeout(NOTICE_TIMEOUT),
         Effect.tap((status) =>

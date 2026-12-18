@@ -1,7 +1,8 @@
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { isAgentBuilderThreadId, isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { assignableProvider } from "@t3tools/shared/providerDriver";
 import {
-  isAgentBuilderThreadId,
-  isAgentsProjectId,
-  isProviderAvailable,
+  isVibeThreadId,
   MessageId,
   type ModelSelection,
   type ModelAccessPolicy,
@@ -19,15 +20,18 @@ import {
   threadModelPolicyChain,
 } from "@t3tools/shared/modelAccessPolicy";
 import { buildSettingsUpdatePrompt } from "@t3tools/shared/settingsPrompt";
+import { isChatPauseUiSuppressed, isPausedFailedSession } from "@t3tools/shared/threadPause";
 import type { EnvironmentThreadShell } from "./models.ts";
+import type { SwitchCandidateStatus } from "./threadActivity.ts";
 
 import { selectModelWithHighEffort } from "./modelSelection.ts";
 
-type AssignableThreadCandidate = Pick<
-  EnvironmentThreadShell,
-  "id" | "archivedAt" | "isSideChat" | "sideChatParentThreadId"
-> & {
-  readonly projectId?: EnvironmentThreadShell["projectId"];
+type AssignableThreadCandidate = {
+  readonly id: string;
+  readonly archivedAt?: string | null | undefined;
+  readonly isSideChat?: boolean | undefined;
+  readonly sideChatParentThreadId?: string | null | undefined;
+  readonly projectId?: string | undefined;
 };
 
 /**
@@ -69,15 +73,26 @@ export function isAssignableThread(
   return true;
 }
 
-export function assignableProvider(provider: ServerProvider): boolean {
-  return (
-    provider.enabled &&
-    provider.installed &&
-    isProviderAvailable(provider) &&
-    provider.auth.status !== "unauthenticated" &&
-    provider.models.length > 0
-  );
+/**
+ * Chats a bulk switch may offer or move alongside the one in view: the
+ * assignable chats, minus the built-in orchestrator. The orchestrator keeps its
+ * own model, is reached from its pinned row rather than any chat list, and a
+ * connected computer's orchestrator is not visible here at all, so offering it
+ * showed the person a chat they could not find anywhere.
+ */
+export function isBulkSwitchableThread(
+  thread: AssignableThreadCandidate,
+  options: {
+    readonly getThread: (id: string) => AssignableThreadCandidate | undefined;
+    readonly liveAgentThreadIds?: ReadonlySet<string> | null;
+  },
+): boolean {
+  if (isOrchestratorThreadId(String(thread.id))) return false;
+  if (isVibeThreadId(String(thread.id))) return false;
+  return isAssignableThread(thread, options);
 }
+
+export { assignableProvider };
 
 export function assignProvider(
   selection: ModelSelection,
@@ -176,7 +191,9 @@ function assignBulkModel(
 type AssignmentSession = Pick<
   NonNullable<EnvironmentThreadShell["session"]>,
   "status" | "activeTurnId" | "providerInstanceId"
->;
+> & {
+  readonly lastError?: NonNullable<EnvironmentThreadShell["session"]>["lastError"];
+};
 
 /** The turn a chat is working through right now, or null when it is not working. */
 function runningTurnId(row: { readonly session?: AssignmentSession | null }): TurnId | null {
@@ -199,9 +216,36 @@ export function runsOnAnotherInstance(
   );
 }
 
+/**
+ * True while a chat is paused on a usage limit or resumable provider failure
+ * from a different provider instance than `selection`. Saving the same
+ * assignment again is then not a no-op: the paused chat still has to resume.
+ */
+export function pausedOnAnotherInstance(
+  row: {
+    readonly id?: string | null | undefined;
+    readonly settledOverride?: string | null | undefined;
+    readonly session?:
+      | (AssignmentSession & { readonly threadId?: string | null | undefined })
+      | null;
+    readonly pendingWork?: unknown;
+  },
+  selection: ModelSelection,
+): boolean {
+  if (isChatPauseUiSuppressed(row)) return false;
+  const instanceId = row.session?.providerInstanceId;
+  return (
+    isPausedFailedSession(row) && instanceId !== undefined && instanceId !== selection.instanceId
+  );
+}
+
 /** Compute dependent choices and a complete update for each compatible chat. */
 export function buildBulkThreadAssignments<
-  Row extends { modelSelection: ModelSelection; session?: AssignmentSession | null },
+  Row extends {
+    modelSelection: ModelSelection;
+    session?: AssignmentSession | null;
+    pendingWork?: unknown;
+  },
 >(
   rows: ReadonlyArray<Row>,
   providers: ReadonlyArray<ServerProvider>,
@@ -251,7 +295,10 @@ export function buildBulkThreadAssignments<
         next = draft.effort ? assignEffort(selection, target, draft.effort) : selection;
       }
     }
-    if (next !== undefined && (next !== current || runsOnAnotherInstance(row, next)))
+    if (
+      next !== undefined &&
+      (next !== current || runsOnAnotherInstance(row, next) || pausedOnAnotherInstance(row, next))
+    )
       changes.push({ row, selection: next });
   }
 
@@ -303,8 +350,13 @@ function describeAssignedSelection(selection: ModelSelection): string {
 
 type AssignmentRow = Pick<
   EnvironmentThreadShell,
-  "modelSelection" | "session" | "backgroundTasks" | "runtimeMode" | "interactionMode"
->;
+  "modelSelection" | "backgroundTasks" | "runtimeMode" | "interactionMode"
+> & {
+  readonly id?: string | null | undefined;
+  readonly settledOverride?: string | null | undefined;
+  readonly session?: (AssignmentSession & { readonly threadId?: string | null | undefined }) | null;
+  readonly pendingWork?: EnvironmentThreadShell["pendingWork"];
+};
 
 /** The turn start that hands a chat's running work to its new assignment. */
 export interface RunningTurnSwitch {
@@ -356,15 +408,19 @@ export interface ThreadAssignmentOutcome {
   readonly failed: number;
   /** Working chats whose running turn was handed to the new assignment. */
   readonly switching: number;
+  /** Usage-paused or failed chats resumed with the updated assignment. */
+  readonly resuming: number;
 }
 
 /**
- * Saves each assignment and moves the chats that are working right now.
+ * Saves each assignment, moves chats that are working right now, and resumes
+ * chats that are paused on a usage limit or resumable provider failure.
  *
  * A saved assignment only steers a chat's next turn, so a chat mid-turn kept
- * running on its old provider until that turn ended, however long that took
- * (six minutes on 2026-11-29, until the person stepped in). Stopped, idle and
- * paused chats are only saved: applying an assignment must never resume them.
+ * running on its old provider until that turn ended (six minutes on 2026-11-29,
+ * until the person stepped in), and usage-paused or failed chats stayed stuck
+ * until opened one by one. Cleanly stopped and idle chats are only saved and
+ * never started.
  */
 export async function applyThreadAssignments<Row extends AssignmentRow>(
   changes: ReadonlyArray<{ readonly row: Row; readonly selection: ModelSelection }>,
@@ -373,6 +429,14 @@ export async function applyThreadAssignments<Row extends AssignmentRow>(
     readonly save: (row: Row, selection: ModelSelection) => Promise<boolean>;
     /** True when the server accepted the hand-off of the running turn. */
     readonly switchRunningTurn: (row: Row, request: RunningTurnSwitch) => Promise<boolean>;
+    /**
+     * Resumes chats that were paused on a usage limit or resumable provider
+     * failure after their new assignment is saved. Returns how many chats are
+     * resuming.
+     */
+    readonly resumePaused?: (
+      rows: ReadonlyArray<{ readonly row: Row; readonly selection: ModelSelection }>,
+    ) => Promise<number>;
     /** The chat as it is now, not as it was when the person pressed Apply. */
     readonly latest: (row: Row) => Row | undefined;
     readonly newId: () => string;
@@ -387,6 +451,7 @@ export async function applyThreadAssignments<Row extends AssignmentRow>(
   let saved = 0;
   let failed = 0;
   let switching = 0;
+  const paused: Array<{ readonly row: Row; readonly selection: ModelSelection }> = [];
   for (const { row, selection } of changes) {
     const needsSave = selection !== row.modelSelection;
     // Agent-mode chats roll from turn to turn, so the turn seen when Apply was
@@ -400,8 +465,12 @@ export async function applyThreadAssignments<Row extends AssignmentRow>(
       }
       saved += 1;
     }
-    if (!commands.serverGuardsRunningTurn) continue;
     const now = commands.latest(row) ?? row;
+    if (!isChatPauseUiSuppressed(now) && isPausedFailedSession(now)) {
+      paused.push({ row: now, selection });
+      continue;
+    }
+    if (!commands.serverGuardsRunningTurn) continue;
     const request = runningTurnSwitch(now, selection, commands.newId);
     if (request === null) continue;
     // Already on the assigned instance: only a turn that was running before the
@@ -414,17 +483,69 @@ export async function applyThreadAssignments<Row extends AssignmentRow>(
       continue;
     if (await commands.switchRunningTurn(now, request).catch(() => false)) switching += 1;
   }
-  return { saved, failed, switching };
+  const resuming =
+    paused.length > 0 && commands.resumePaused
+      ? await commands.resumePaused(paused).catch(() => 0)
+      : 0;
+  return { saved, failed, switching, resuming };
 }
 
-/** One line telling the person what Apply did, separating saved from moved. */
+/** Maps a provider driver identifier to its user-facing display label across web and mobile. */
+export function formatAssignmentProviderName(driver: string): string {
+  switch (driver) {
+    case "claudeAgent":
+    case "claude":
+      return "Claude";
+    case "codex":
+      return "Codex";
+    case "cursor":
+      return "Cursor";
+    case "grok":
+      return "Grok";
+    case "opencode":
+      return "OpenCode";
+    case "antigravity":
+      return "Antigravity";
+    case "deepcode":
+      return "Deep Code";
+    case "muse":
+      return "Muse Code";
+    case "kimi":
+      return "Kimi";
+    default: {
+      const trimmed = driver.replace(/Agent$/i, "").trim();
+      if (trimmed.length === 0) return driver;
+      return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+    }
+  }
+}
+
+/**
+ * Formats a provider account label without exposing raw email addresses or hostnames
+ * in plain text on screen; falls back to a 1-based account slot number.
+ */
+export function formatAssignmentAccountName(
+  provider: ServerProvider,
+  accounts: ReadonlyArray<ServerProvider>,
+): string {
+  const label = provider.displayName;
+  if (label && !/[.@:]/.test(label) && label !== formatAssignmentProviderName(provider.driver)) {
+    return label;
+  }
+  return `Account ${accounts.findIndex((account) => account.instanceId === provider.instanceId) + 1}`;
+}
+
+/** One line telling the person what Apply did, separating saved, moved, and resumed. */
 export function describeThreadAssignmentOutcome(
   outcome: ThreadAssignmentOutcome,
   unchanged = 0,
 ): string {
   const chats = (count: number) => (count === 1 ? "chat" : "chats");
   const parts: string[] = [];
-  if (outcome.saved > 0 || (outcome.failed === 0 && outcome.switching === 0))
+  if (
+    outcome.saved > 0 ||
+    (outcome.failed === 0 && outcome.switching === 0 && outcome.resuming === 0)
+  )
     parts.push(`${outcome.saved} ${chats(outcome.saved)} updated.`);
   if (outcome.switching > 0)
     parts.push(
@@ -432,7 +553,38 @@ export function describeThreadAssignmentOutcome(
         ? "1 working chat is switching now."
         : `${outcome.switching} working chats are switching now.`,
     );
+  if (outcome.resuming > 0)
+    parts.push(
+      outcome.resuming === 1
+        ? "1 paused chat is resuming."
+        : `${outcome.resuming} paused chats are resuming.`,
+    );
   if (outcome.failed > 0) parts.push(`${outcome.failed} could not be updated.`);
   if (unchanged > 0) parts.push(`${unchanged} unchanged.`);
   return parts.join(" ");
+}
+
+function countLabel(count: number, one: string, many: string) {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+/** One line on what a bulk switch does to the ticked chats, by state. */
+export function describeBulkSwitchEffect(
+  chosen: ReadonlyArray<{ readonly status?: SwitchCandidateStatus | undefined }>,
+): string {
+  const count = (status: SwitchCandidateStatus) =>
+    chosen.filter((thread) => (thread.status ?? "paused") === status).length;
+  const parts: string[] = [];
+  const paused = count("paused");
+  const working = count("working");
+  const idle = count("idle");
+  if (paused > 0)
+    parts.push(`${countLabel(paused, "paused chat resumes", "paused chats resume")} one at a time`);
+  if (working > 0)
+    parts.push(`${countLabel(working, "working chat switches", "working chats switch")} now`);
+  if (idle > 0)
+    parts.push(
+      `${countLabel(idle, "idle chat switches", "idle chats switch")} on its next message`,
+    );
+  return parts.length === 0 ? "No other chats selected." : `${parts.join(", ")}.`;
 }

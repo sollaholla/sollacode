@@ -1,6 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import { AGENT_CONTINUE_PROMPT, AGENT_CONTINUE_PROMPT_WITH_RULES } from "@t3tools/shared/agentMode";
+import {
+  AGENT_CONTINUE_PROMPT,
+  AGENT_CONTINUE_PROMPT_WITH_RULES,
+  isTerminalProviderRefusal,
+} from "@t3tools/shared/agentMode";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
+import { parseVibeChatInactiveDetail } from "@t3tools/shared/vibe";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -20,6 +25,9 @@ import {
   MessageId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProjectId,
+  VibeReleaseId,
+  type VibeDeployWorkflowFile,
   ProviderSessionStartInput,
   ORCHESTRATOR_THREAD_ID,
   ThreadId,
@@ -32,11 +40,14 @@ import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -58,6 +69,8 @@ import type {
 import * as ProviderAdapterRegistry from "../Services/ProviderAdapterRegistry.ts";
 import * as ProviderService from "../Services/ProviderService.ts";
 import * as ProviderSessionDirectory from "../Services/ProviderSessionDirectory.ts";
+import { makeSharedConversation } from "./sharedConversation.ts";
+import * as Queue from "effect/Queue";
 import { makeProviderServiceLive } from "./ProviderService.ts";
 import * as ProviderEventLoggers from "./ProviderEventLoggers.ts";
 import { ProviderSessionDirectoryLive } from "./ProviderSessionDirectory.ts";
@@ -67,6 +80,18 @@ import {
   makeSqlitePersistenceLive,
   SqlitePersistenceMemory,
 } from "../../persistence/Layers/Sqlite.ts";
+import { VibeStore } from "../../persistence/Services/VibeStore.ts";
+import { VibeStoreLive } from "../../persistence/Layers/VibeStore.ts";
+import { makeInitialReleaseRecord } from "../../vibe/VibeBoards.ts";
+import {
+  currentSession,
+  forgetProcessSession,
+  ownedCommand,
+  processHost,
+  type JobProcess,
+} from "../../vibe/processHost.ts";
+import { vibeDirectoryIdentity } from "../../vibe/vibeRepository.ts";
+import { isProviderRequestValidationFailure } from "../../orchestration/Layers/ProviderCommandReactor.logic.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as AnalyticsService from "../../telemetry/AnalyticsService.ts";
 import { makeAdapterRegistryMock } from "../testUtils/providerAdapterRegistryMock.ts";
@@ -135,7 +160,11 @@ type LegacyProviderRuntimeEvent = {
 
 function makeFakeCodexAdapter(
   provider: ProviderDriverKind = CODEX_DRIVER,
-  options?: { readonly messageDeliveryReceipts?: boolean; readonly nativeHostTools?: boolean },
+  options?: {
+    readonly messageDeliveryReceipts?: boolean;
+    readonly nativeHostTools?: boolean;
+    readonly reusesExistingSession?: boolean;
+  },
 ) {
   const sessions = new Map<ThreadId, ProviderSession>();
   const runtimeEventPubSub = Effect.runSync(PubSub.unbounded<ProviderRuntimeEvent>());
@@ -143,6 +172,8 @@ function makeFakeCodexAdapter(
   const startSession = vi.fn(
     (input: ProviderSessionStartInput): Effect.Effect<ProviderSession, ProviderAdapterError> =>
       Effect.sync(() => {
+        const existing = sessions.get(input.threadId);
+        if (options?.reusesExistingSession && existing) return existing;
         const now = "2026-01-01T00:00:00.000Z";
         const session: ProviderSession = {
           provider,
@@ -274,6 +305,7 @@ function makeFakeCodexAdapter(
     provider,
     capabilities: {
       sessionModelSwitch: "in-session",
+      ...(options?.reusesExistingSession ? { reusesExistingSession: true } : {}),
       ...(options?.messageDeliveryReceipts === true ? { messageDeliveryReceipts: true } : {}),
       ...(options?.nativeHostTools === true ? { nativeHostTools: true } : {}),
     },
@@ -347,7 +379,7 @@ function makeProviderServiceLayer() {
     nativeHostTools: true,
   });
   const cursor = makeFakeCodexAdapter(CURSOR_DRIVER);
-  const antigravity = makeFakeCodexAdapter(ANTIGRAVITY_DRIVER);
+  const antigravity = makeFakeCodexAdapter(ANTIGRAVITY_DRIVER, { reusesExistingSession: true });
   const registry = makeAdapterRegistryMock({
     [ProviderDriverKind.make("codex")]: codex.adapter,
     [ProviderDriverKind.make("claudeAgent")]: claude.adapter,
@@ -364,11 +396,14 @@ function makeProviderServiceLayer() {
   );
   const directoryLayer = ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepositoryLayer));
 
+  const vibeLayer = VibeStoreLive.pipe(Layer.provideMerge(SqlitePersistenceMemory));
+
   const layer = it.layer(
     Layer.mergeAll(
       makeProviderServiceLive().pipe(
         Layer.provide(providerAdapterLayer),
         Layer.provide(directoryLayer),
+        Layer.provide(vibeLayer),
         Layer.provide(defaultServerSettingsLayer),
         Layer.provideMerge(AnalyticsService.layerTest),
         Layer.provide(
@@ -379,6 +414,7 @@ function makeProviderServiceLayer() {
         ),
       ),
       directoryLayer,
+      vibeLayer,
 
       runtimeRepositoryLayer,
       NodeServices.layer,
@@ -393,6 +429,971 @@ function makeProviderServiceLayer() {
     layer,
   };
 }
+
+{
+  const nativeInstance = makeProviderServiceLayer();
+  nativeInstance.layer("ProviderService in Standard mode", (it) => {
+    it.effect("keeps native chat sessions, questions, tool items and receipts independent", () =>
+      Effect.gen(function* () {
+        const { claude } = nativeInstance;
+        const provider = yield* ProviderService.ProviderService;
+        const a = asThreadId("example-a");
+        const b = asThreadId("example-b");
+        const delivered: string[] = [];
+        const items: ThreadId[] = [];
+        const questions: ThreadId[] = [];
+        const approvals: ThreadId[] = [];
+        const finished = yield* Deferred.make<void>();
+        yield* Stream.runForEach(provider.streamEvents, (event) =>
+          Effect.gen(function* () {
+            if (event.type === "message.delivered") delivered.push(event.payload.messageId);
+            if (event.type === "item.started") items.push(event.threadId);
+            if (event.type === "user-input.requested") questions.push(event.threadId);
+            if (event.type === "request.opened") approvals.push(event.threadId);
+            if (event.type === "turn.completed" && event.threadId === b)
+              yield* Deferred.succeed(finished, undefined);
+          }),
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+        const sent = [];
+        for (const threadId of [a, b]) {
+          const cwd = NodePath.resolve("fixture", threadId);
+          const modelSelection = { instanceId: claudeAgentInstanceId, model: `model-${threadId}` };
+          const session = yield* provider.startSession(threadId, {
+            threadId,
+            providerInstanceId: claudeAgentInstanceId,
+            runtimeMode: "full-access",
+            cwd,
+            modelSelection,
+          });
+          assert.equal(session.cwd, cwd);
+          assert.deepEqual(session.resumeCursor, { opaque: `resume-${threadId}` });
+          const turn = yield* provider.sendTurn({
+            threadId,
+            messageId: asMessageId(`message-${threadId}`),
+            input: `prompt-${threadId}`,
+            modelSelection,
+          });
+          sent.push(turn);
+          claude.updateSession(threadId, (existing) => ({
+            ...existing,
+            status: "running",
+            activeTurnId: turn.turnId,
+          }));
+        }
+        const [first, second] = sent;
+        if (!first || !second) return yield* Effect.die("missing turn");
+        assert.deepEqual(
+          claude.sendTurn.mock.calls.map(([input]) => [
+            input.threadId,
+            input.input,
+            input.modelSelection?.model,
+          ]),
+          [
+            [a, `prompt-${a}`, `model-${a}`],
+            [b, `prompt-${b}`, `model-${b}`],
+          ],
+        );
+        assert.sameMembers(
+          (yield* provider.listSessions()).map((s) => s.threadId),
+          [a, b],
+        );
+        const stamp = { provider: CLAUDE_AGENT_DRIVER, createdAt: "2026-01-01T00:00:00.000Z" };
+        const requestId = asRequestId("question-a");
+        claude.emit({
+          ...stamp,
+          ...first,
+          type: "user-input.requested",
+          eventId: asEventId("ask-a"),
+          requestId,
+          payload: {
+            questions: [
+              {
+                id: "choice",
+                header: "Choice",
+                question: "Continue?",
+                options: [],
+                multiSelect: false,
+              },
+            ],
+          },
+        });
+        claude.emit({
+          ...stamp,
+          ...second,
+          type: "item.started",
+          eventId: asEventId("tool-b"),
+          itemId: "tool-b",
+          payload: { itemType: "command_execution", title: "Check build" },
+        });
+        const approvalId = asRequestId("approval-b");
+        claude.emit({
+          ...stamp,
+          ...second,
+          type: "request.opened",
+          eventId: asEventId("approve-b"),
+          requestId: approvalId,
+          payload: { requestType: "command_execution_approval" },
+        });
+        yield* provider.respondToUserInput({ threadId: a, requestId, answers: { choice: "yes" } });
+        yield* provider.respondToRequest({
+          threadId: b,
+          requestId: approvalId,
+          decision: "accept",
+        });
+        assert.deepEqual(claude.respondToRequest.mock.calls, [[b, approvalId, "accept"]]);
+        yield* provider.sendTurn({
+          threadId: b,
+          input: "correction",
+          messageId: asMessageId("steer-b"),
+          liveSteerTarget: {
+            providerInstanceId: claudeAgentInstanceId,
+            activeTurnId: second.turnId,
+          },
+        });
+        yield* provider.interruptTurn(first);
+        assert.deepEqual(claude.interruptTurn.mock.calls, [[a, first.turnId]]);
+        assert.deepEqual(claude.respondToUserInput.mock.calls, [[a, requestId, { choice: "yes" }]]);
+        claude.emit({
+          ...stamp,
+          ...first,
+          type: "turn.aborted",
+          eventId: asEventId("abort-a"),
+          payload: {},
+        });
+        claude.emit({
+          ...stamp,
+          ...second,
+          type: "turn.completed",
+          eventId: asEventId("done-b"),
+          payload: { state: "completed" },
+        });
+        yield* Deferred.await(finished);
+        assert.deepEqual(questions, [a]);
+        assert.deepEqual(approvals, [b]);
+        assert.deepEqual(items, [b]);
+        assert.deepEqual(delivered, [`message-${a}`, `message-${b}`, "steer-b"]);
+        for (const threadId of [a, b]) yield* provider.stopSession({ threadId });
+      }),
+    );
+  });
+}
+
+const encodeFrame = Schema.encodeSync(Schema.UnknownFromJsonString);
+const readSharedInput = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+const readReminder = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({ pending: Schema.Array(Schema.Struct({ chatId: ThreadId })) }),
+  ),
+);
+const sharedFixture = Effect.fnUntraced(function* (
+  driver = CODEX_DRIVER,
+  steering = true,
+  storage?: Parameters<typeof makeSharedConversation>[4],
+) {
+  const fake = makeFakeCodexAdapter(driver);
+  const instance = ProviderInstanceId.make(driver);
+  let enabled = true;
+  const incoming = yield* Queue.unbounded<ProviderRuntimeEvent>();
+  const adapter = yield* makeSharedConversation(
+    {
+      ...fake.adapter,
+      streamEvents: Stream.fromQueue(incoming),
+      capabilities: {
+        ...fake.adapter.capabilities,
+        liveSteering: steering ? "native" : "unsupported",
+      },
+    },
+    instance,
+    "/",
+    Effect.sync(() => enabled),
+    storage,
+  );
+  const queue = yield* Queue.unbounded<ProviderRuntimeEvent>();
+  yield* Stream.runForEach(adapter.streamEvents, (event) => Queue.offer(queue, event)).pipe(
+    Effect.forkScoped({ startImmediately: true }),
+  );
+  const next = Effect.fnUntraced(function* (type: ProviderRuntimeEvent["type"]) {
+    while (true) {
+      const event = yield* Queue.take(queue);
+      if (event.type === type) return event;
+    }
+  });
+  const a = asThreadId("chat-a");
+  const b = asThreadId("chat-b");
+  const start = (threadId: ThreadId, model = "example") =>
+    adapter.startSession({
+      threadId,
+      providerInstanceId: instance,
+      runtimeMode: "approval-required",
+      cwd: "/projects/" + threadId,
+      modelSelection: { instanceId: instance, model },
+    });
+  const send = (threadId: ThreadId) =>
+    adapter.sendTurn({
+      threadId,
+      input: "Request for " + threadId,
+      messageId: asMessageId("message-" + threadId),
+    });
+  const host = () => fake.startSession.mock.calls[0]![0].threadId;
+  let sequence = 0;
+  const emit = (type: string, payload: unknown, requestId?: string) =>
+    Queue.offerUnsafe(incoming, {
+      type,
+      provider: driver,
+      requestId,
+      eventId: asEventId("event-" + ++sequence),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      threadId: host(),
+      turnId: asTurnId("turn-" + host()),
+      payload,
+    } as ProviderRuntimeEvent);
+  const delta = (delta: string) => emit("content.delta", { streamKind: "assistant_text", delta });
+  const reply = (chatId: ThreadId, requestId: TurnId, type: string, text = "") =>
+    encodeFrame({ chatId, requestId, type, text }) + "\n";
+  return {
+    fake,
+    adapter,
+    queue,
+    next,
+    a,
+    b,
+    start,
+    send,
+    host,
+    emit,
+    delta,
+    reply,
+    standard: () => {
+      enabled = false;
+    },
+  };
+});
+
+for (const kind of [
+  "codex",
+  "claudeAgent",
+  "antigravity",
+  "cursor",
+  "grok",
+  "opencode",
+  "muse",
+  "mcpBridge",
+  "deepcode",
+  "kimi",
+]) {
+  it.effect(`releases native ${kind} prompts without deciding for a shared chat`, () =>
+    Effect.gen(function* () {
+      const { fake, next, a, b, start, send, host, emit, delta, reply } = yield* sharedFixture(
+        ProviderDriverKind.make(kind),
+      );
+      yield* start(a);
+      yield* start(b);
+      yield* send(a);
+      const sibling = yield* send(b);
+      emit("user-input.requested", { questions: [{ id: "first" }, { id: "second" }] }, "question");
+      emit("request.opened", { requestType: "command_execution" }, "approval");
+      delta(reply(b, sibling.turnId, "final", "done"));
+      assert.equal((yield* next("turn.completed")).threadId, b);
+      const notice = "You are in shared mode please wait for an answer from the user";
+      assert.deepEqual(fake.respondToUserInput.mock.calls, [
+        [host(), "question", { first: notice, second: notice }],
+      ]);
+      assert.deepEqual(fake.respondToRequest.mock.calls, [[host(), "approval", "decline"]]);
+    }),
+  );
+  it.effect(`routes addressed replies in a single ${kind} conversation`, () =>
+    Effect.gen(function* () {
+      const { fake, adapter, next, a, b, start, send, host, delta, reply } = yield* sharedFixture(
+        ProviderDriverKind.make(kind),
+      );
+      yield* Effect.all([start(a), start(b)], { concurrency: 2 });
+      assert.equal(fake.startSession.mock.calls.length, 1);
+      const session = fake.startSession.mock.calls[0]![0];
+      assert.equal(session.runtimeMode, "full-access");
+      assert.equal(session.cwd, "/");
+      const first = yield* send(a);
+      const second = yield* send(b);
+      assert.notEqual(first.turnId, second.turnId);
+      assert.deepEqual(
+        fake.sendTurn.mock.calls.map(([input]) => input.threadId),
+        [host(), host()],
+      );
+      const secondInput = fake.sendTurn.mock.calls[1]![0];
+      assert.include(
+        String(readSharedInput(secondInput.input!).protocol),
+        "never spawn subagents, delegate, or open chats",
+      );
+      assert.equal(secondInput.liveSteerTarget?.activeTurnId, "turn-" + host());
+      assert.deepInclude(readSharedInput(secondInput.input!), {
+        workingDirectory: "/projects/chat-b",
+        chatId: b,
+        requestId: second.turnId,
+      });
+      assert.equal((yield* adapter.listSessions()).length, 2);
+      delta(
+        "unaddressed\n" +
+          reply(a, second.turnId, "final", "wrong") +
+          reply(a, first.turnId, "working"),
+      );
+      assert.equal((yield* next("session.state.changed")).threadId, a);
+      const out = reply(b, second.turnId, "final", "second\nreply");
+      delta(out.slice(0, 10));
+      delta(out.slice(10) + out);
+      const response = yield* next("content.delta");
+      assert.equal(response.threadId, b);
+      assert.deepEqual(response.payload, { streamKind: "assistant_text", delta: "second\nreply" });
+      assert.equal((yield* next("turn.completed")).threadId, b);
+      assert.equal(
+        (yield* adapter.listSessions()).find((s) => s.threadId === a)?.status,
+        "running",
+      );
+      delta(reply(a, first.turnId, "final", "first"));
+      assert.equal((yield* next("content.delta")).threadId, a);
+      assert.equal((yield* next("turn.completed")).threadId, a);
+      assert.ok((yield* adapter.listSessions()).every((s) => s.status === "ready"));
+    }),
+  );
+}
+it.effect("keeps the independent review role on shared Vibe requests and follow-ups", () =>
+  Effect.gen(function* () {
+    const { fake, a, start, send } = yield* sharedFixture();
+    const review = asThreadId("vibe-review:example");
+    yield* start(review);
+    yield* start(a);
+    yield* send(review);
+    yield* send(review);
+    yield* send(a);
+    const frames = fake.sendTurn.mock.calls.map(([input]) => readSharedInput(input.input!));
+    assert.deepEqual(
+      frames.map((frame) => frame.type),
+      ["request", "followUp", "request"],
+    );
+    for (const frame of frames.slice(0, 2)) {
+      assert.include(
+        String(frame.protocol),
+        "Act as the independent Vibe reviewer even if you built",
+      );
+    }
+    assert.notInclude(String(frames[2]!.protocol), "independent Vibe reviewer");
+  }),
+);
+it.effect("preserves sibling requests while shared model handoffs arrive separately", () =>
+  Effect.gen(function* () {
+    const { fake, adapter, next, a, b, start, send } = yield* sharedFixture();
+    yield* start(a);
+    yield* start(b);
+    yield* send(a);
+    const sibling = yield* send(b);
+    yield* start(a, "replacement");
+    yield* send(a);
+    assert.equal((yield* next("turn.completed")).threadId, a);
+    assert.equal(
+      (yield* adapter.listSessions()).find((s) => s.threadId === b)?.activeTurnId,
+      sibling.turnId,
+    );
+    yield* start(b, "replacement");
+    yield* send(b);
+    const done = yield* next("turn.completed");
+    assert.equal(done.threadId, b);
+    assert.deepInclude(done.payload, { state: "interrupted" });
+    assert.equal(fake.startSession.mock.calls.length, 2);
+    assert.equal(
+      fake.sendTurn.mock.calls.at(-1)![0].threadId,
+      fake.sendTurn.mock.calls.at(-2)![0].threadId,
+    );
+    assert.equal(fake.interruptTurn.mock.calls.length, 0);
+  }),
+);
+it.effect("keeps a missing final visible when the same submission update repeats", () =>
+  Effect.gen(function* () {
+    const { fake, adapter, next, a, b, start, send, delta, reply } = yield* sharedFixture();
+    yield* start(a);
+    yield* start(b);
+    const first = yield* send(a);
+    const second = yield* send(b);
+    const update = reply(a, first.turnId, "update", "Recorded");
+    delta(update);
+    assert.equal((yield* next("content.delta")).threadId, a);
+    yield* TestClock.adjust("60 seconds");
+    delta(update + reply(b, second.turnId, "update", "Recorded"));
+    assert.equal((yield* next("content.delta")).threadId, b);
+    yield* TestClock.adjust("30 seconds");
+    const reminder = fake.sendTurn.mock.calls.at(-1)![0].input!;
+    assert.deepEqual(
+      readReminder(reminder).pending.map((row) => row.chatId),
+      [a],
+    );
+    assert.include(reminder, "never repeat a recorded action");
+    assert.include(reminder, "AGENT_STOP");
+    delta(reply(a, first.turnId, "final", "Recorded"));
+    assert.equal((yield* next("turn.completed")).threadId, a);
+    assert.equal(
+      (yield* adapter.listSessions()).find((s) => s.threadId === b)?.activeTurnId,
+      second.turnId,
+    );
+    delta(reply(b, second.turnId, "final", "Done\nAGENT_STOP"));
+    assert.equal((yield* next("turn.completed")).threadId, b);
+  }),
+);
+it.effect("refreshes only the answering turn and spaces probes five minutes apart", () =>
+  Effect.gen(function* () {
+    const { fake, a, b, start, send, delta, next, reply } = yield* sharedFixture();
+    yield* start(a);
+    yield* start(b);
+    const first = yield* send(a);
+    const second = yield* send(b);
+    delta(
+      reply(a, first.turnId, "update", "Building") + reply(b, second.turnId, "update", "Testing"),
+    );
+    yield* next("content.delta");
+    yield* next("content.delta");
+    const initial = fake.sendTurn.mock.calls.length;
+    yield* TestClock.adjust("90 seconds");
+    assert.equal(fake.sendTurn.mock.calls.length, initial + 1);
+    delta(
+      reply(a, first.turnId, "working") +
+        reply(a, first.turnId, "working") +
+        reply(b, second.turnId, "waiting"),
+    );
+    const heartbeat = yield* next("session.state.changed");
+    assert.equal(heartbeat.threadId, a);
+    assert.equal(heartbeat.turnId, first.turnId);
+    assert.deepEqual(heartbeat.payload, { state: "running" });
+    const waiting = yield* next("session.state.changed");
+    assert.equal(waiting.threadId, b);
+    assert.deepInclude(waiting.payload, { sharedState: "waiting" });
+    yield* TestClock.adjust("270 seconds");
+    assert.equal(fake.sendTurn.mock.calls.length, initial + 1);
+    yield* TestClock.adjust("30 seconds");
+    assert.equal(fake.sendTurn.mock.calls.length, initial + 2);
+    delta(reply(a, first.turnId, "update", "Built") + reply(b, second.turnId, "final", "Done"));
+    yield* next("turn.completed");
+    yield* TestClock.adjust("90 seconds");
+    assert.deepEqual(readSharedInput(fake.sendTurn.mock.calls.at(-1)![0].input!).pending, [
+      { chatId: a, requestId: first.turnId },
+    ]);
+    yield* TestClock.adjust("30 seconds");
+    assert.deepInclude((yield* next("session.state.changed")).payload, {
+      sharedState: "checking",
+    });
+    yield* TestClock.adjust("480 seconds");
+    assert.deepInclude((yield* next("turn.completed")).payload, { state: "failed" });
+    assert.equal(fake.sendTurn.mock.calls.length, initial + 4);
+  }),
+);
+it.effect("reminds only silent chats, cancels one request and restores saved access", () =>
+  Effect.gen(function* () {
+    const { fake, adapter, next, a, b, start, send, delta, reply, standard } =
+      yield* sharedFixture();
+    yield* start(a);
+    yield* start(b);
+    yield* send(a);
+    const second = yield* send(b);
+    yield* TestClock.adjust("60 seconds");
+    delta(reply(b, second.turnId, "waiting"));
+    assert.equal((yield* next("session.state.changed")).threadId, b);
+    yield* TestClock.adjust("60 seconds");
+    assert.equal((yield* next("session.state.changed")).threadId, a);
+    assert.deepEqual(
+      readReminder(fake.sendTurn.mock.calls.at(-1)![0].input!).pending.map(
+        (row: { chatId: string }) => row.chatId,
+      ),
+      [a],
+    );
+    yield* adapter.stopSession(a);
+    assert.equal(fake.interruptTurn.mock.calls.length, 0);
+    assert.equal(fake.stopSession.mock.calls.length, 0);
+    assert.equal(readSharedInput(fake.sendTurn.mock.calls.at(-1)![0].input!).type, "cancel");
+    assert.equal((yield* next("turn.completed")).threadId, a);
+    delta(reply(b, second.turnId, "final", "done"));
+    assert.equal((yield* next("turn.completed")).threadId, b);
+    standard();
+    assert.equal((yield* start(b)).runtimeMode, "approval-required");
+    assert.equal(fake.stopSession.mock.calls.length, 1);
+  }),
+);
+it.effect("continues fresh shared work independently when AGY stops at a waiting signal", () =>
+  Effect.gen(function* () {
+    const { fake, next, a, b, start, send, delta, emit, reply } =
+      yield* sharedFixture(ANTIGRAVITY_DRIVER);
+    yield* start(a);
+    yield* start(b);
+    const first = yield* send(a);
+    const second = yield* send(b);
+    const stale = reply(b, second.turnId, "update", "Reading files");
+    delta(stale + reply(a, first.turnId, "waiting"));
+    emit("turn.completed", { state: "completed" });
+    delta(
+      stale +
+        reply(a, first.turnId, "update", "Found the cause") +
+        reply(a, first.turnId, "waiting"),
+    );
+    emit("turn.completed", { state: "completed" });
+    const stopped = yield* next("turn.completed");
+    assert.equal(stopped.threadId, b);
+    assert.deepInclude(stopped.payload, { state: "failed" });
+    delta(reply(a, first.turnId, "final", "Fixed"));
+    const done = yield* next("turn.completed");
+    assert.equal(done.threadId, a);
+    assert.deepInclude(done.payload, { state: "completed" });
+    const recovery = fake.sendTurn.mock.calls.at(-1)![0].input!;
+    assert.deepEqual(readSharedInput(recovery).pending, [{ chatId: a, requestId: first.turnId }]);
+    assert.notInclude(recovery, "Reading files");
+    assert.notInclude(recovery, "Request for");
+  }),
+);
+it.effect(
+  "recovers an AGY work acknowledgment after a real update without replaying requests",
+  () =>
+    Effect.gen(function* () {
+      const { fake, next, a, b, start, send, delta, emit, reply } =
+        yield* sharedFixture(ANTIGRAVITY_DRIVER);
+      yield* start(a);
+      yield* start(b);
+      const first = yield* send(a);
+      const second = yield* send(b);
+      delta(
+        reply(a, first.turnId, "update", "Opened the scene") + reply(b, second.turnId, "working"),
+      );
+      emit("turn.completed", { state: "completed" });
+      delta(reply(a, first.turnId, "working") + reply(b, second.turnId, "working"));
+      emit("turn.completed", { state: "completed" });
+      const stale = yield* next("turn.completed");
+      assert.equal(stale.threadId, b);
+      assert.deepInclude(stale.payload, { state: "failed" });
+      delta(reply(a, first.turnId, "final", "Verified"));
+      const done = yield* next("turn.completed");
+      assert.equal(done.threadId, a);
+      assert.deepInclude(done.payload, { state: "completed" });
+      assert.deepEqual(readSharedInput(fake.sendTurn.mock.calls.at(-1)![0].input!).pending, [
+        { chatId: a, requestId: first.turnId },
+      ]);
+    }),
+);
+it.effect("allows one fresh work-to-wait transition without text and stops a status loop", () =>
+  Effect.gen(function* () {
+    const { fake, next, a, b, start, send, delta, emit, reply } =
+      yield* sharedFixture(ANTIGRAVITY_DRIVER);
+    yield* start(a);
+    yield* start(b);
+    const first = yield* send(a);
+    const second = yield* send(b);
+    const cycle = reply(a, first.turnId, "working") + reply(a, first.turnId, "waiting");
+    const other = reply(b, second.turnId, "working") + reply(b, second.turnId, "waiting");
+    for (let n = 0; n < 2; n++) {
+      delta(cycle + other);
+      emit("turn.completed", { state: "completed" });
+    }
+    delta(cycle + reply(b, second.turnId, "final", "Finished"));
+    emit("turn.completed", { state: "completed" });
+    const done = yield* next("turn.completed");
+    assert.equal(done.threadId, b);
+    assert.deepInclude(done.payload, { state: "completed" });
+    const failed = yield* next("turn.completed");
+    assert.equal(failed.threadId, a);
+    assert.deepInclude(failed.payload, { state: "failed" });
+    assert.equal(fake.sendTurn.mock.calls.length, 4);
+  }),
+);
+it.effect("keeps separately checked long-running shared requests alive at a tool boundary", () =>
+  Effect.gen(function* () {
+    const { fake, next, a, b, start, send, delta, emit, reply } =
+      yield* sharedFixture(ANTIGRAVITY_DRIVER);
+    yield* start(a);
+    yield* start(b);
+    const first = yield* send(a);
+    const second = yield* send(b);
+    delta(
+      reply(a, first.turnId, "update", "Reviewing") +
+        reply(b, second.turnId, "update", "Checking storage"),
+    );
+    yield* next("content.delta");
+    yield* next("content.delta");
+    emit("turn.completed", { state: "completed" });
+    delta(reply(a, first.turnId, "working") + reply(b, second.turnId, "working"));
+    emit("turn.completed", { state: "completed" });
+    yield* TestClock.adjust("120 seconds");
+    yield* next("session.state.changed");
+    yield* next("session.state.changed");
+    delta(reply(a, first.turnId, "working") + reply(b, second.turnId, "working"));
+    yield* next("session.state.changed");
+    yield* next("session.state.changed");
+    emit("turn.completed", { state: "completed" });
+    delta(reply(a, first.turnId, "final", "Finished"));
+    emit("turn.completed", { state: "completed" });
+    const done = yield* next("turn.completed");
+    assert.equal(done.threadId, a);
+    assert.deepInclude(done.payload, { state: "completed" });
+    // The batch omitted B. A focused repair must still end when B stays silent.
+    emit("turn.completed", { state: "completed" });
+    const failed = yield* next("turn.completed");
+    assert.equal(failed.threadId, b);
+    assert.deepInclude(failed.payload, { state: "failed" });
+    const repair = fake.sendTurn.mock.calls.at(-1)![0].input!;
+    assert.deepEqual(readSharedInput(repair).pending, [{ chatId: b, requestId: second.turnId }]);
+    assert.notInclude(repair, "Checking storage");
+  }),
+);
+it.effect("isolates silent requests after a batch repair without replaying work", () =>
+  Effect.gen(function* () {
+    const { fake, next, a, b, start, send, delta, emit, reply } =
+      yield* sharedFixture(ANTIGRAVITY_DRIVER);
+    const c = asThreadId("chat-c");
+    for (const id of [a, b, c]) yield* start(id);
+    const first = yield* send(a);
+    const second = yield* send(b);
+    const third = yield* send(c);
+    emit("turn.completed", { state: "completed" });
+    delta("unaddressed prose");
+    emit("turn.completed", { state: "completed" });
+    delta(reply(a, first.turnId, "final", "Done"));
+    emit("turn.completed", { state: "completed" });
+    emit("turn.completed", { state: "completed" });
+    delta(reply(c, third.turnId, "final", "Recorded"));
+    emit("turn.completed", { state: "completed" });
+    for (const [id, state] of [
+      [a, "completed"],
+      [b, "failed"],
+      [c, "completed"],
+    ] as const) {
+      const done = yield* next("turn.completed");
+      assert.equal(done.threadId, id);
+      assert.deepInclude(done.payload, { state });
+    }
+    const repairs = fake.sendTurn.mock.calls.slice(4).map(([input]) => {
+      assert.notInclude(input.input!, "Request for");
+      return readSharedInput(input.input!).pending;
+    });
+    assert.deepEqual(repairs, [
+      [{ chatId: a, requestId: first.turnId }],
+      [{ chatId: b, requestId: second.turnId }],
+      [{ chatId: c, requestId: third.turnId }],
+    ]);
+  }),
+);
+it.effect("drops a cancelled request during focused repair and keeps the sibling address", () =>
+  Effect.gen(function* () {
+    const { adapter, fake, next, a, b, start, send, delta, emit, reply } = yield* sharedFixture();
+    yield* start(a);
+    yield* start(b);
+    const first = yield* send(a);
+    const second = yield* send(b);
+    emit("turn.completed", { state: "completed" });
+    emit("turn.completed", { state: "completed" });
+    delta(reply(a, first.turnId, "working"));
+    assert.equal((yield* next("session.state.changed")).threadId, a);
+    yield* adapter.interruptTurn(a, first.turnId);
+    assert.deepInclude((yield* next("turn.completed")).payload, { state: "interrupted" });
+    delta(reply(a, first.turnId, "final", "Late"));
+    emit("turn.completed", { state: "completed" });
+    delta(reply(b, second.turnId, "final", "Done"));
+    assert.equal((yield* next("content.delta")).threadId, b);
+    assert.deepInclude((yield* next("turn.completed")).payload, { state: "completed" });
+    assert.deepEqual(readSharedInput(fake.sendTurn.mock.calls.at(-1)![0].input!).pending, [
+      { chatId: b, requestId: second.turnId },
+    ]);
+  }),
+);
+it.effect(
+  "keeps a deferred shared request alive across sibling finals and statusCheck without a prior update",
+  () =>
+    Effect.gen(function* () {
+      const { fake, next, a, b, start, send, delta, emit, reply } =
+        yield* sharedFixture(ANTIGRAVITY_DRIVER);
+      const c = asThreadId("chat-c");
+      const d = asThreadId("chat-d");
+      const e = asThreadId("chat-e");
+      const deploy = asThreadId("chat-deploy");
+      for (const id of [a, b, c, d, e, deploy]) yield* start(id);
+      const tA = yield* send(a);
+      const tB = yield* send(b);
+      const tC = yield* send(c);
+      const tD = yield* send(d);
+      const tE = yield* send(e);
+      const tDeploy = yield* send(deploy);
+      // Deploy chat acknowledges with working only (no text update yet), then siblings
+      // close one per turn across 5 turns while statusCheck probes deploy mid-way.
+      delta(reply(deploy, tDeploy.turnId, "working"));
+      yield* next("session.state.changed");
+      for (const [id, turn] of [
+        [a, tA],
+        [b, tB],
+        [c, tC],
+      ] as const) {
+        delta(reply(id, turn.turnId, "final", "Done"));
+        const done = yield* next("turn.completed");
+        assert.equal(done.threadId, id);
+        assert.deepInclude(done.payload, { state: "completed" });
+        emit("turn.completed", { state: "completed" });
+      }
+      yield* TestClock.adjust("90 seconds");
+      delta(reply(deploy, tDeploy.turnId, "working"));
+      for (const [id, turn] of [
+        [d, tD],
+        [e, tE],
+      ] as const) {
+        delta(reply(id, turn.turnId, "final", "Done"));
+        const done = yield* next("turn.completed");
+        assert.equal(done.threadId, id);
+        assert.deepInclude(done.payload, { state: "completed" });
+        emit("turn.completed", { state: "completed" });
+      }
+      // Deploy chat is still pending and receives its focused turn cleanly.
+      delta(reply(deploy, tDeploy.turnId, "final", "Deployed"));
+      const deployDone = yield* next("turn.completed");
+      assert.equal(deployDone.threadId, deploy);
+      assert.deepInclude(deployDone.payload, { state: "completed" });
+      const lastInput = fake.sendTurn.mock.calls.at(-1)![0].input!;
+      assert.deepEqual(readSharedInput(lastInput).pending, [
+        { chatId: deploy, requestId: tDeploy.turnId },
+      ]);
+    }),
+);
+it.effect("bounds shared continuations even when each update changes", () =>
+  Effect.gen(function* () {
+    const { fake, next, a, start, send, delta, emit, reply } = yield* sharedFixture();
+    yield* start(a);
+    const first = yield* send(a);
+    for (let index = 0; index < 5; index++) {
+      delta(reply(a, first.turnId, "update", "Checking " + index));
+      emit("turn.completed", { state: "completed" });
+    }
+    assert.deepInclude((yield* next("turn.completed")).payload, { state: "failed" });
+    assert.equal(fake.sendTurn.mock.calls.length, 5);
+  }),
+);
+it.effect("retries missing addresses once then ends the request without leaking prose", () =>
+  Effect.gen(function* () {
+    const { fake, adapter, next, a, start, send, delta, emit } = yield* sharedFixture();
+    yield* start(a);
+    yield* send(a);
+    delta("unroutable");
+    emit("turn.completed", { state: "completed" });
+    emit("turn.completed", { state: "completed" });
+    const failed = yield* next("turn.completed");
+    assert.deepInclude(failed.payload, { state: "failed" });
+    assert.ok(
+      failed.type === "turn.completed" &&
+        isTerminalProviderRefusal(failed.payload.errorMessage ?? ""),
+    );
+    assert.equal(fake.sendTurn.mock.calls.length, 2);
+    assert.equal((yield* adapter.listSessions())[0]?.status, "ready");
+  }),
+);
+
+it.effect(
+  "keeps pasted image names, paths and carried message IDs tied to the originating chat",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const attachmentsDir = yield* fileSystem.makeTempDirectoryScoped();
+      const { adapter, fake, start, a, b } = yield* sharedFixture(ANTIGRAVITY_DRIVER, true, {
+        attachmentsDir,
+        fileSystem,
+        path,
+      });
+      const image = (id: string) => ({
+        id,
+        type: "image" as const,
+        name: "pasted.png",
+        mimeType: "image/png",
+        sizeBytes: 3,
+      });
+      const previous = asMessageId("previous");
+      const current = asMessageId("current");
+      for (const threadId of [a, b]) {
+        yield* start(threadId);
+        const attachments = [image(threadId + "-first"), image(threadId + "-second")];
+        for (const attachment of attachments)
+          yield* fileSystem.writeFile(
+            path.join(attachmentsDir, attachment.id + ".png"),
+            new Uint8Array([1, 2, 3]),
+          );
+        const result = yield* adapter.sendTurn({
+          threadId,
+          messageId: current,
+          attachments,
+          imageMessageIds: [previous, current],
+        });
+        const native = fake.sendTurn.mock.calls.at(-1)![0];
+        assert.isUndefined(native.attachments);
+        assert.notInclude(native.input!, "base64");
+        const dir = yield* fileSystem.realPath(attachmentsDir);
+        assert.deepEqual(
+          readSharedInput(native.input!).images,
+          attachments.map((file, index) => ({
+            position: index + 1,
+            chatId: threadId,
+            requestId: result.turnId,
+            messageId: index ? current : previous,
+            attachmentId: file.id,
+            name: file.name,
+            mimeType: file.mimeType,
+            path: path.join(dir, file.id + ".png"),
+          })),
+        );
+      }
+      const failure = yield* Effect.flip(
+        adapter.sendTurn({ threadId: a, attachments: [image("missing")] }),
+      );
+      assert.include(failure.message, "missing or unreadable");
+      assert.equal(fake.sendTurn.mock.calls.length, 2);
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "non-steerable providers resume on the same conversation only after native completion",
+  () =>
+    Effect.gen(function* () {
+      const { adapter, fake, start, send, a, b, emit, delta, reply } = yield* sharedFixture(
+        ProviderDriverKind.make("kimi"),
+        false,
+      );
+      yield* start(a);
+      yield* start(b);
+      const first = yield* send(a);
+      const waiting = yield* Deferred.make<void>();
+      const next = yield* adapter.withTurnAdmission!(
+        { threadId: b },
+        send(b).pipe(Effect.map((turn) => ({ turn }))),
+        (limit) =>
+          limit === null ? Effect.void : Deferred.succeed(waiting, undefined).pipe(Effect.asVoid),
+      ).pipe(Effect.forkChild);
+      yield* Deferred.await(waiting);
+      assert.equal(fake.sendTurn.mock.calls.length, 1);
+      delta(reply(a, first.turnId, "final", "done"));
+      emit("turn.completed", { state: "completed" });
+      assert.equal((yield* Fiber.join(next)).turn.threadId, b);
+      assert.equal(fake.startSession.mock.calls.length, 1);
+      assert.isUndefined(fake.sendTurn.mock.calls.at(-1)?.[0].liveSteerTarget);
+    }),
+);
+
+it.effect("clears only active routes on disconnect and reconnects once", () =>
+  Effect.gen(function* () {
+    const { adapter, fake, start, send, a, b, emit, next } = yield* sharedFixture();
+    yield* start(a);
+    yield* start(b);
+    yield* send(a);
+    yield* send(b);
+    emit("session.exited", { exitKind: "error" });
+    assert.deepInclude((yield* next("turn.completed")).payload, { state: "failed" });
+    assert.deepInclude((yield* next("turn.completed")).payload, { state: "failed" });
+    assert.isTrue((yield* adapter.listSessions()).every((s) => s.status === "ready"));
+    yield* send(a);
+    yield* send(b);
+    assert.equal(fake.startSession.mock.calls.length, 2);
+  }),
+);
+
+const vibeDeployRouting = makeProviderServiceLayer();
+
+vibeDeployRouting.layer((it) => {
+  it.effect("blocks a changed Deploy checkout before adapter start and revokes retries", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService;
+      const store = yield* VibeStore;
+      const scratch = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-provider-"))),
+        ),
+        (root) => Effect.sync(() => NodeFS.rmSync(root, { force: true, recursive: true })),
+      );
+      const workspace = NodePath.join(scratch, "workspace");
+      const moved = NodePath.join(scratch, "moved");
+      const other = NodePath.join(scratch, "other");
+      NodeFS.mkdirSync(workspace);
+      NodeFS.mkdirSync(other);
+      const workflow = NodePath.join(workspace, "deploy.sh");
+      NodeFS.writeFileSync(workflow, "# approved deploy workflow");
+      const identity = yield* vibeDirectoryIdentity(workspace, () => false);
+      assert.isNotNull(identity);
+      if (!identity) return;
+      const modelSelection = { instanceId: codexInstanceId, model: "gpt-5.4" };
+      const now = "2026-06-01T12:00:00.000Z";
+      const approved = (id: string) => ({
+        ...makeInitialReleaseRecord({
+          releaseId: VibeReleaseId.make(id),
+          projectId: ProjectId.make("deploy-project"),
+          workspaceRoot: workspace,
+          baseBranch: null,
+          releaseVersion: null,
+          status: "shipped",
+          autoApproved: false,
+          itemIds: [],
+          itemTitles: [],
+          landedCommits: [],
+          createdAt: now,
+          shippedAt: now,
+        }),
+        deployStatus: "running" as const,
+        deployThreadId: asThreadId(`vibe-deploy:${id}:example`),
+        deployExecution: {
+          deployQueuePolicy: "every" as const,
+          autoDeploySettleMinutes: 0,
+          preInstallDrainMinutes: 0,
+          identity,
+          workflowFiles: ["deploy.sh" as VibeDeployWorkflowFile],
+          modelSelection,
+          customPrompt: null,
+        },
+      });
+      const first = approved("first-approval");
+      yield* store.insertRelease(first);
+      const start = (threadId: ThreadId) =>
+        provider.startSession(threadId, {
+          threadId,
+          providerInstanceId: codexInstanceId,
+          cwd: workspace,
+          runtimeMode: "full-access",
+          modelSelection,
+        });
+      const adapter = vibeDeployRouting.codex;
+      adapter.startSession.mockClear();
+      adapter.sendTurn.mockClear();
+
+      // The scheduler persisted its approval and dispatch before the checkout was replaced.
+      NodeFS.renameSync(workspace, moved);
+      NodeFS.symlinkSync(other, workspace);
+      const refused = yield* Effect.exit(start(first.deployThreadId));
+      assert.isTrue(Exit.isFailure(refused) && isProviderRequestValidationFailure(refused.cause));
+      assert.lengthOf(adapter.startSession.mock.calls, 0);
+      NodeFS.unlinkSync(workspace);
+      NodeFS.renameSync(moved, workspace);
+      yield* store.saveRelease(first); // a stale scheduler write cannot restore the approval
+      const revoked = Option.getOrThrow(yield* store.getRelease(first.releaseId));
+      assert.isNull(revoked.deployExecution);
+      assert.include(revoked.deployError ?? "", "changed identity");
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(start(first.deployThreadId))));
+      assert.lengthOf(adapter.startSession.mock.calls, 0);
+
+      const second = approved("second-approval");
+      yield* store.insertRelease(second);
+      yield* start(second.deployThreadId);
+      assert.strictEqual(adapter.startSession.mock.calls[0]?.[0].cwd, workspace);
+      NodeFS.unlinkSync(workflow);
+      const external = NodePath.join(other, "deploy.sh");
+      NodeFS.writeFileSync(external, "# outside approval");
+      NodeFS.symlinkSync(external, workflow);
+      const refusedTurn = yield* Effect.exit(
+        provider.sendTurn({
+          threadId: second.deployThreadId,
+          input: "Run the approved workflow",
+          interactionMode: "agent",
+          modelSelection,
+        }),
+      );
+      assert.isTrue(
+        Exit.isFailure(refusedTurn) && isProviderRequestValidationFailure(refusedTurn.cause),
+      );
+      assert.lengthOf(adapter.sendTurn.mock.calls, 0);
+      assert.isNull(Option.getOrThrow(yield* store.getRelease(second.releaseId)).deployExecution);
+    }),
+  );
+});
 
 it.effect("ProviderServiceLive catches stopAll failures during shutdown", () =>
   Effect.gen(function* () {
@@ -978,8 +1979,117 @@ it.effect(
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+const resumedJobs = makeProviderServiceLayer();
+resumedJobs.layer("Vibe resumed dispatch", (it) => {
+  it.effect("waits through repeat dispatches and requests one rerun after the old job exits", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = asThreadId("vibe-item:checks");
+      const cwd = NodePath.resolve("fixture");
+      const token = "5".repeat(32);
+      yield* sql`INSERT INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+     VALUES('p','running',2,'A',4,'now','now')`;
+      yield* sql`INSERT INTO vibe_items(item_id,project_id,title,description,status,position,worker_thread_id,worktree_path,review_round_limit,created_at,updated_at)
+     VALUES('checks','p','Example','','working',1,${threadId},${cwd},4,'now','now')`;
+      yield* sql`INSERT INTO vibe_process_sessions(token,epoch,thread_id,item_id,worktree,started)
+     VALUES(${token},'prior',${threadId},'checks',${cwd},1)`;
+      const reviewerToken = "6".repeat(32);
+      yield* sql`INSERT INTO vibe_process_sessions(token,epoch,thread_id,item_id,worktree,started,notice,settled)
+        VALUES(${reviewerToken},'prior','vibe-review:checks:1','checks',${cwd},1,'Reviewer session interrupted.',1)`;
+      const launch = vi.fn();
+      launch();
+      let alive = true;
+      const inspect = vi
+        .spyOn(processHost, "inspect")
+        .mockImplementation(
+          async () =>
+            new Map([
+              [
+                token,
+                alive ? [{ pid: 120, group: 120, started: "100", executable: "runner" }] : [],
+              ],
+            ]),
+        );
+      const send = resumedJobs.codex.sendTurn;
+      const normal = send.getMockImplementation();
+      assert.isDefined(normal);
+      send.mockImplementation((input, options) => {
+        if (input.input?.includes("Rerun interrupted checks")) launch();
+        return normal(input, options);
+      });
+      try {
+        yield* provider.startSession(threadId, {
+          threadId,
+          cwd,
+          providerInstanceId: codexInstanceId,
+          runtimeMode: "full-access",
+        });
+        const resume = () => provider.sendTurn({ threadId, input: "Continue the check." });
+        yield* resume();
+        yield* resume();
+        assert.include(send.mock.calls.at(-1)?.[0].input, "Wait for survivors");
+        assert.equal(launch.mock.calls.length, 1);
+        alive = false;
+        yield* resume();
+        assert.equal(launch.mock.calls.length, 2);
+        yield* resume();
+        assert.equal(launch.mock.calls.length, 2);
+        for (const [sent] of send.mock.calls) {
+          assert.notInclude(sent.input ?? "", "Reviewer session interrupted.");
+        }
+        const [receipt] = yield* sql<{ delivered: number }>`
+          SELECT delivered FROM vibe_process_sessions WHERE token=${reviewerToken}`;
+        assert.equal(receipt?.delivered, 0);
+        assert.equal((yield* sql`SELECT note_id FROM vibe_item_notes`).length, 1);
+      } finally {
+        inspect.mockRestore();
+        send.mockImplementation(normal);
+      }
+    }),
+  );
+});
+
 const mcpRouting = makeProviderServiceLayer();
 mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
+  it.effect(
+    "allows any reviewer provider with requested full-access runtimeMode and attaches the reviewer policy",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService;
+        const threadId = asThreadId("vibe-review:item:1");
+        const sql = yield* SqlClient.SqlClient;
+        const root = NodePath.resolve("fixture");
+        yield* sql`INSERT INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+          VALUES('p','running',2,'A',4,'now','now')`;
+        yield* sql`INSERT INTO vibe_items(item_id,project_id,title,description,status,position,worktree_path,active_review_id,review_round_limit,created_at,updated_at)
+          VALUES('item','p','Example','','reviewing',1,${root},'r',4,'now','now')`;
+        yield* sql`INSERT INTO vibe_reviews(review_id,item_id,round,reviewer_thread_id,status,target_grade,grades_json,prompt_message_id,created_at)
+          VALUES('r','item',1,${threadId},'running','A','[]','prompt','now')`;
+        yield* sql`INSERT INTO vibe_process_sessions(token,epoch,thread_id,item_id,worktree,started,notice,settled)
+          VALUES('0123456789abcdef0123456789abcdef','previous',${threadId},'item',${root},1,'Reviewer session interrupted.',1)`;
+        const start = (name: string) =>
+          provider.startSession(threadId, {
+            threadId,
+            providerInstanceId: ProviderInstanceId.make(name),
+            runtimeMode: "full-access",
+          });
+        const cursorSession = yield* start("cursor");
+        assert.equal(cursorSession.runtimeMode, "full-access");
+        const session = yield* start("codex");
+        assert.equal(session.runtimeMode, "full-access");
+        for (const input of ["Access denied. Review the logs.", "Stop desktop use.", "Resume."]) {
+          yield* provider.sendTurn({ threadId, input });
+          const sent = mcpRouting.codex.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.equal(
+            sent.includes("Reviewer session interrupted."),
+            input === "Access denied. Review the logs.",
+          );
+          assert.include(sent, "Never control the desktop");
+          assert.include(sent, "disposable review worktree");
+        }
+      }),
+  );
   for (const [providerName, adapter] of [
     ["codex", mcpRouting.codex],
     ["claudeAgent", mcpRouting.claude],
@@ -1191,7 +2301,7 @@ mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
           yield* provider.sendTurn({ threadId, input: "turn after system prompt change" });
           const agyUpdatedTurn = mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
           assert.include(agyUpdatedTurn, "<solla_initialization>");
-          assert.include(agyUpdatedTurn, "standing system instructions have been updated");
+          assert.include(agyUpdatedTurn, "standing instructions updated");
           assert.include(agyUpdatedTurn, "AGENTS.md");
           assert.include(agyUpdatedTurn, SOLLA_MCP_SERVER_INSTRUCTIONS);
 
@@ -2703,6 +3813,322 @@ routing.layer("ProviderServiceLive routing", (it) => {
     }),
   );
 
+  it.effect("refuses a Reviewer chat with no running round with the item's Retry remedy", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = asThreadId("vibe-review:stopped-round");
+      const cwd = NodePath.resolve("stopped-round-fixture");
+      yield* sql`INSERT INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+        VALUES('stopped-round','running',1,'A',4,'now','now')`;
+      yield* sql`INSERT INTO vibe_items(item_id,project_id,title,description,status,attention_kind,attention_message,position,worktree_path,review_round_limit,created_at,updated_at)
+        VALUES('stopped-round','stopped-round','Fixture','','needs-you','stopped','Stopped.',1,${cwd},6,'now','now')`;
+      yield* sql`INSERT INTO vibe_reviews(review_id,item_id,round,reviewer_thread_id,status,target_grade,grades_json,prompt_message_id,created_at)
+        VALUES('stopped-round-5','stopped-round',5,${threadId},'invalid','A','[]','prompt','now')`;
+      const launches = routing.codex.startSession.mock.calls.length;
+      const refused = yield* provider
+        .startSession(threadId, {
+          threadId,
+          providerInstanceId: codexInstanceId,
+          cwd,
+          runtimeMode: "full-access",
+        })
+        .pipe(Effect.flip);
+      assert.notInclude(refused.message, "Cannot verify");
+      assert.equal(parseVibeChatInactiveDetail(refused.message)?.remedy, "retry");
+      assert.include(refused.message, "Its review round is no longer running.");
+      assert.equal(routing.codex.startSession.mock.calls.length, launches);
+      assert.isUndefined(currentSession(threadId));
+    }),
+  );
+
+  it.effect("keeps a running Vibe CLI when an access-mode change reuses the adapter session", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService;
+      const sql = yield* SqlClient.SqlClient;
+      const { processes } = yield* VibeStore;
+      assert.isDefined(processes);
+      const cwd = NodePath.resolve("mode-fixture");
+      const threadId = asThreadId("vibe-item:mode");
+      const providerInstanceId = ProviderInstanceId.make("antigravity");
+      yield* sql`INSERT INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+        VALUES('mode','running',1,'A',4,'now','now')`;
+      yield* sql`INSERT INTO vibe_items(item_id,project_id,title,description,status,position,worker_thread_id,worktree_path,review_round_limit,created_at,updated_at)
+        VALUES('mode','mode','Fixture','','working',1,${threadId},${cwd},4,'now','now')`;
+      const input = { threadId, providerInstanceId, cwd };
+      yield* provider.startSession(threadId, { ...input, runtimeMode: "full-access" });
+      const token = currentSession(threadId);
+      assert.isDefined(token);
+      const member = {
+        pid: 910,
+        group: 910,
+        session: 910,
+        executable: "validator",
+        started: "100",
+      };
+      const live = new Map([[token, [member]]]);
+      const inspect = vi
+        .spyOn(processHost, "inspect")
+        .mockImplementation(
+          async (owners) =>
+            new Map(owners.map((owner) => [owner.token, live.get(owner.token) ?? []])),
+        );
+      const stop = vi.spyOn(processHost, "stop").mockImplementation(async (owner) => {
+        live.delete(owner.token);
+      });
+      try {
+        routing.antigravity.updateSession(threadId, (session) => ({
+          ...session,
+          status: "running",
+        }));
+        const reused = yield* provider.startSession(
+          threadId,
+          { ...input, runtimeMode: "approval-required" },
+          { reuseMatchingSession: true },
+        );
+        assert.equal(reused.status, "running");
+        yield* processes.sweep;
+        assert.equal(stop.mock.calls.length, 0);
+        assert.deepEqual(live.get(token), [member]);
+        assert.equal(currentSession(threadId), token);
+        const rows = yield* sql<{ token: string; stopping: number; snapshot: string }>`
+          SELECT token,stopping,snapshot FROM vibe_process_sessions WHERE thread_id=${threadId}`;
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0]?.token, token);
+        assert.equal(rows[0]?.stopping, 0);
+        assert.include(rows[0]?.snapshot, "validator");
+        assert.equal(
+          (yield* sql`SELECT note_id FROM vibe_item_notes WHERE item_id='mode'`).length,
+          0,
+        );
+        // A pending stop cannot be cleared by a second mode change.
+        yield* processes.stop(threadId);
+        const refused = yield* provider
+          .startSession(threadId, {
+            ...input,
+            runtimeMode: "approval-required",
+          })
+          .pipe(Effect.flip);
+        assert.include(refused.message, "Cannot verify Vibe process ownership");
+        assert.equal(currentSession(threadId), token);
+        yield* provider.stopSession({ threadId });
+        yield* processes.sweep;
+        assert.isFalse(live.has(token));
+        yield* processes.sweep;
+        assert.isUndefined(currentSession(threadId));
+      } finally {
+        inspect.mockRestore();
+        stop.mockRestore();
+        const bound = currentSession(threadId);
+        if (bound) forgetProcessSession(threadId, bound);
+      }
+    }),
+  );
+
+  for (const resume of ["mode change", "direct turn"]) {
+    it.effect(`rebinds a retained Vibe session after board cleanup on a ${resume}`, () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService;
+        const sql = yield* SqlClient.SqlClient;
+        const { processes } = yield* VibeStore;
+        assert.isDefined(processes);
+        const cwd = NodePath.resolve("resume-fixture");
+        const id = resume === "mode change" ? "resume-mode" : "resume-direct";
+        const threadId = asThreadId("vibe-item:" + id);
+        const input = { threadId, cwd, providerInstanceId: ProviderInstanceId.make("antigravity") };
+        yield* sql`INSERT INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+          VALUES(${id},'running',1,'A',4,'now','now')`;
+        yield* sql`INSERT INTO vibe_items(item_id,project_id,title,description,status,position,worker_thread_id,worktree_path,review_round_limit,created_at,updated_at)
+          VALUES(${id},${id},'Fixture','','working',1,${threadId},${cwd},4,'now','now')`;
+        const live = new Map<string, JobProcess[]>();
+        const member = {
+          pid: 911,
+          group: 911,
+          session: 911,
+          executable: "validator",
+          started: "101",
+        };
+        const inspect = vi
+          .spyOn(processHost, "inspect")
+          .mockImplementation(
+            async (owners) => new Map(owners.map(({ token }) => [token, live.get(token) ?? []])),
+          );
+        const stop = vi.spyOn(processHost, "stop").mockImplementation(async ({ token }) => {
+          live.delete(token);
+        });
+        const send = routing.antigravity.sendTurn;
+        const normal = send.getMockImplementation();
+        assert.isDefined(normal);
+        const pause = sql`UPDATE vibe_items SET status='needs-you',attention_kind='turn-failed' WHERE item_id=${id}`;
+        try {
+          yield* provider.startSession(threadId, { ...input, runtimeMode: "full-access" });
+          const old = currentSession(threadId);
+          assert.isDefined(old);
+          live.set(old, [member]);
+          yield* pause;
+          yield* processes.sweep;
+          assert.isFalse(live.has(old));
+          yield* processes.sweep;
+          assert.isUndefined(currentSession(threadId));
+          assert.isTrue(yield* routing.antigravity.adapter.hasSession(threadId));
+          yield* sql`UPDATE vibe_items SET status='working',attention_kind=NULL WHERE item_id=${id}`;
+          const starts = routing.antigravity.startSession.mock.calls.length;
+          if (resume === "mode change") {
+            yield* provider.startSession(threadId, { ...input, runtimeMode: "approval-required" });
+            assert.isDefined(currentSession(threadId));
+          }
+          const env: NodeJS.ProcessEnv = { SOLLA_THREAD_ID: threadId };
+          let launched: string | undefined;
+          send.mockImplementation((turn, options) => {
+            launched = currentSession(threadId);
+            ownedCommand({ command: "runner", args: [], shell: false }, env);
+            return normal(turn, options);
+          });
+          yield* provider.sendTurn({ threadId, input: "Continue." });
+          if (resume === "direct turn")
+            assert.equal(routing.antigravity.startSession.mock.calls.length, starts);
+          assert.isDefined(env.SOLLA_JOB);
+          assert.isDefined(launched);
+          assert.notEqual(launched, old);
+          assert.equal(launched, currentSession(threadId));
+          assert.include(send.mock.calls.at(-1)?.[0].input, "Rerun interrupted checks");
+          live.set(launched, [member]);
+          yield* pause;
+          yield* processes.sweep;
+          assert.isFalse(live.has(launched));
+          yield* processes.sweep;
+          assert.isUndefined(currentSession(threadId));
+        } finally {
+          send.mockImplementation(normal);
+          inspect.mockRestore();
+          stop.mockRestore();
+          const bound = currentSession(threadId);
+          if (bound) forgetProcessSession(threadId, bound);
+          yield* provider.stopSession({ threadId });
+        }
+      }),
+    );
+  }
+
+  it.effect(
+    "retires only the outgoing Vibe job before provider replacement and warns until exit",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService;
+        const sql = yield* SqlClient.SqlClient;
+        const { processes } = yield* VibeStore;
+        assert.isDefined(processes);
+        const cwd = NodePath.resolve("switch-fixture");
+        const thread = asThreadId("vibe-item:switch");
+        const peer = asThreadId("vibe-item:peer");
+        yield* sql`INSERT INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+        VALUES('switch','running',2,'A',4,'now','now')`;
+        for (const id of ["switch", "peer"]) {
+          yield* sql`INSERT INTO vibe_items(item_id,project_id,title,description,status,position,worker_thread_id,worktree_path,review_round_limit,created_at,updated_at)
+          VALUES(${id},'switch','Fixture','','working',1,${"vibe-item:" + id},${cwd},4,'now','now')`;
+        }
+        const live = new Map<string, JobProcess[]>();
+        const launch = Effect.fnUntraced(function* (
+          threadId: ThreadId,
+          pid: number,
+          providerInstanceId: ProviderInstanceId,
+        ) {
+          yield* provider.startSession(threadId, {
+            threadId,
+            providerInstanceId,
+            cwd,
+            runtimeMode: "full-access",
+          });
+          const token = currentSession(threadId);
+          assert.isDefined(token);
+          live.set(token, [
+            { pid, group: pid, session: pid, executable: "validator", started: String(pid) },
+          ]);
+          return token;
+        });
+        const inspect = vi
+          .spyOn(processHost, "inspect")
+          .mockImplementation(
+            async (owners) =>
+              new Map(owners.map((owner) => [owner.token, live.get(owner.token) ?? []])),
+          );
+        let allowExit = false;
+        const stop = vi.spyOn(processHost, "stop").mockImplementation(async (owner) => {
+          if (allowExit) live.delete(owner.token);
+        });
+        try {
+          const outgoing = yield* launch(thread, 901, codexInstanceId);
+          const other = yield* launch(peer, 902, codexInstanceId);
+          // Failure to persist the outgoing stop must abort the switch
+          // before either provider can change the active binding.
+          yield* sql`CREATE TEMP TRIGGER reject_switch BEFORE UPDATE OF stopping ON vibe_process_sessions
+            WHEN NEW.thread_id='vibe-item:switch' BEGIN SELECT RAISE(ABORT,'fixture'); END`;
+          try {
+            const failed = yield* provider
+              .startSession(thread, {
+                threadId: thread,
+                providerInstanceId: claudeAgentInstanceId,
+                cwd,
+                runtimeMode: "full-access",
+              })
+              .pipe(Effect.flip);
+            assert.include(failed.message, "outgoing Vibe session stop");
+            assert.equal(currentSession(thread), outgoing);
+            assert.isTrue(yield* routing.codex.adapter.hasSession(thread));
+            assert.isFalse(yield* routing.claude.adapter.hasSession(thread));
+          } finally {
+            yield* sql`DROP TRIGGER reject_switch`;
+          }
+          const normalStop = routing.codex.stopSession.getMockImplementation();
+          assert.isDefined(normalStop);
+          let stoppingAtTeardown: number | undefined;
+          routing.codex.stopSession.mockImplementationOnce((id) =>
+            Effect.gen(function* () {
+              const [old] = yield* sql<{
+                stopping: number;
+              }>`SELECT stopping FROM vibe_process_sessions WHERE token=${outgoing}`.pipe(
+                Effect.orDie,
+              );
+              stoppingAtTeardown = old?.stopping;
+              yield* normalStop(id);
+            }),
+          );
+          const replacement = yield* launch(thread, 903, claudeAgentInstanceId);
+          assert.equal(stoppingAtTeardown, 1);
+          assert.notEqual(outgoing, replacement);
+          const dispatch = Effect.fnUntraced(function* () {
+            yield* provider.sendTurn({ threadId: thread, input: "Continue." });
+            return routing.claude.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          });
+          const warning = yield* dispatch();
+          assert.include(warning, "validator (901)");
+          assert.include(warning, "Wait for survivors");
+          assert.notInclude(warning, "Rerun interrupted checks");
+          assert.isTrue(live.has(outgoing));
+          allowExit = true;
+          yield* processes.sweep;
+          assert.deepEqual([...live.keys()], [other, replacement]);
+          assert.deepEqual(
+            stop.mock.calls.map(([owner]) => owner.token),
+            [outgoing, outgoing],
+          );
+          assert.include(yield* dispatch(), "Rerun interrupted checks");
+          assert.notInclude(yield* dispatch(), "Rerun interrupted checks");
+          assert.equal(currentSession(thread), replacement);
+          assert.equal(currentSession(peer), other);
+          assert.isTrue(yield* routing.claude.adapter.hasSession(thread));
+          assert.isTrue(yield* routing.codex.adapter.hasSession(peer));
+        } finally {
+          for (const id of [thread, peer]) {
+            const token = currentSession(id);
+            if (token) forgetProcessSession(id, token);
+          }
+          inspect.mockRestore();
+          stop.mockRestore();
+        }
+      }),
+  );
+
   it.effect("recovers stale sessions for sendTurn using persisted cwd", () =>
     Effect.gen(function* () {
       const provider = yield* ProviderService.ProviderService;
@@ -2940,11 +4366,38 @@ routing.layer("ProviderServiceLive routing", (it) => {
           yield* provider.stopSession({ threadId });
           return scope?.capabilities;
         });
+      const sql = yield* SqlClient.SqlClient;
+      const vibeCwd = NodePath.resolve("fixture-capabilities");
+      const reviewerThreadId = asThreadId("vibe-review:cap-item:1");
+      const advisorThreadId = asThreadId("vibe-advisor:cap-item:start");
+      const releaseThreadId = asThreadId("vibe-release:cap-item:abcd");
+      yield* sql`INSERT OR IGNORE INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+        VALUES('p-cap','running',2,'A',4,'now','now')`;
+      yield* sql`INSERT OR REPLACE INTO vibe_items(item_id,project_id,title,description,status,position,advisor_thread_id,worktree_path,active_review_id,review_round_limit,created_at,updated_at)
+        VALUES('cap-item','p-cap','Capability check','','reviewing',1,${advisorThreadId},${vibeCwd},'cap-r1',4,'now','now')`;
+      yield* sql`INSERT OR REPLACE INTO vibe_reviews(review_id,item_id,round,reviewer_thread_id,status,target_grade,grades_json,prompt_message_id,created_at)
+        VALUES('cap-r1','cap-item',1,${reviewerThreadId},'running','A','[]','prompt','now')`;
+
       const orchestrator = yield* capabilitiesOf(asThreadId(ORCHESTRATOR_THREAD_ID));
       const ordinary = yield* capabilitiesOf(asThreadId("thread-ordinary-capabilities"));
+      const reviewer = yield* capabilitiesOf(reviewerThreadId);
+      const advisor = yield* capabilitiesOf(advisorThreadId);
+      const release = yield* capabilitiesOf(releaseThreadId);
       assert.isTrue(orchestrator?.has("agent-builder"));
       assert.isTrue(ordinary?.has("collaboration"));
       assert.isFalse(ordinary?.has("agent-builder"));
+      for (const vibeRole of [reviewer, advisor, release]) {
+        assert.isTrue(vibeRole?.has("artifacts"));
+        assert.isTrue(vibeRole?.has("collaboration"));
+        assert.isTrue(vibeRole?.has("history"));
+        assert.isTrue(vibeRole?.has("preview"));
+        assert.isTrue(vibeRole?.has("terminals"));
+        assert.isFalse(vibeRole?.has("app-update"));
+        assert.isFalse(vibeRole?.has("agent-builder"));
+      }
+      assert.isTrue(reviewer?.has("vibe"));
+      assert.isFalse(advisor?.has("vibe"));
+      assert.isTrue(release?.has("vibe"));
     }).pipe(
       Effect.provide(
         McpSessionRegistry.layer.pipe(
@@ -3709,6 +5162,46 @@ routing.layer("ProviderServiceLive routing", (it) => {
       assert.equal(admittedRoute.providerInstanceId, codexInstanceId);
       assert.equal(admittedRoute.sessionGeneration, readSessionGeneration(binding));
       assert.equal(admittedRoute.messageDeliveryReceipts, false);
+      yield* provider.stopSession({ threadId });
+    }),
+  );
+
+  it.effect("publishes a distinct recovery receipt for each accepted turn", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService;
+      const threadId = asThreadId("test-review:receipt");
+      const messageId = asMessageId(`active-turn-recovery-delivery:${threadId}:vibe:review:round`);
+      yield* provider.startSession(threadId, {
+        provider: CLAUDE_AGENT_DRIVER,
+        providerInstanceId: claudeAgentInstanceId,
+        threadId,
+        cwd: "/tmp/project-recovery-receipt",
+        runtimeMode: "full-access",
+      });
+      const receipts = yield* provider.streamEvents.pipe(
+        Stream.filter(
+          (event) => event.type === "message.delivered" && event.payload.messageId === messageId,
+        ),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* Effect.yieldNow;
+      for (const id of ["first", "second"]) {
+        routing.claude.sendTurn.mockImplementationOnce((_input, options) =>
+          Effect.gen(function* () {
+            yield* options?.onNativeDispatch ?? Effect.void;
+            return { threadId, turnId: asTurnId(id) };
+          }),
+        );
+        yield* provider.sendTurn({ threadId, messageId, input: "recover", attachments: [] });
+      }
+      const events = Array.from(yield* Fiber.join(receipts));
+      assert.deepEqual(
+        events.map((e) => e.turnId),
+        [asTurnId("first"), asTurnId("second")],
+      );
+      assert.equal(new Set(events.map((e) => e.eventId)).size, 2);
       yield* provider.stopSession({ threadId });
     }),
   );
@@ -4574,8 +6067,7 @@ routing.layer("ProviderServiceLive routing", (it) => {
         assert.equal(Exit.isFailure(resumeExit), true);
         assert.equal(routing.codex.startSession.mock.calls.length, 1);
         assert.deepEqual(
-          (routing.codex.startSession.mock.calls[0]?.[0] as { resumeCursor?: unknown })
-            .resumeCursor,
+          routing.codex.startSession.mock.calls[0]?.[0].resumeCursor,
           badResumeCursor,
         );
         assert.equal(routing.codex.sendTurn.mock.calls.length, 0);
@@ -4676,10 +6168,7 @@ routing.layer("ProviderServiceLive routing", (it) => {
         .pipe(Effect.exit);
 
       assert.equal(Exit.isFailure(startExit), true);
-      assert.deepEqual(
-        (routing.codex.startSession.mock.calls[0]?.[0] as { resumeCursor?: unknown }).resumeCursor,
-        badResumeCursor,
-      );
+      assert.deepEqual(routing.codex.startSession.mock.calls[0]?.[0].resumeCursor, badResumeCursor);
       const invalidated = Option.getOrUndefined(yield* directory.getBinding(threadId));
       assert.notEqual(invalidated, undefined);
       if (!invalidated) return;

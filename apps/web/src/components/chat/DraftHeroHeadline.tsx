@@ -1,8 +1,5 @@
-import {
-  isQuickChatProjectId,
-  QUICK_CHAT_PROJECT_NAME,
-  type ScopedProjectRef,
-} from "@t3tools/contracts";
+import { isQuickChatProjectId } from "@t3tools/shared/orchestratorIds";
+import { QUICK_CHAT_PROJECT_NAME, type ScopedProjectRef } from "@t3tools/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { FolderPlusIcon, MessageSquareIcon } from "lucide-react";
 import { useCallback, useMemo } from "react";
@@ -126,10 +123,12 @@ export function DraftHeroHeadline({
     <Menu>
       <MenuTrigger
         aria-label={hasResolvedProject ? "Change project" : "Choose a project"}
-        className="pointer-events-auto inline-block max-w-64 truncate border-foreground/60 border-b border-dotted align-baseline text-foreground transition-colors hover:border-foreground/80 focus-visible:rounded-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+        className="group/project-trigger pointer-events-auto inline-flex max-w-64 items-center align-baseline text-foreground max-sm:min-h-11 sm:inline-block focus-visible:rounded-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
         title={activeProjectDisplayName ?? undefined}
       >
-        {activeProjectDisplayName ?? "Choose a project"}
+        <span className="truncate border-foreground/60 border-b border-dotted transition-colors group-hover/project-trigger:border-foreground/80">
+          {activeProjectDisplayName ?? "Choose a project"}
+        </span>
       </MenuTrigger>
       <MenuPopup align="center" className="max-h-80 min-w-44! w-max max-w-64 overflow-y-auto">
         <MenuRadioGroup
@@ -186,15 +185,17 @@ export function DraftHeroHeadline({
     <button
       type="button"
       onClick={openAddProject}
-      className="pointer-events-auto inline cursor-pointer border-muted-foreground/35 border-b border-dotted text-muted-foreground/60 transition-colors hover:border-muted-foreground/60 hover:text-muted-foreground/80 focus-visible:rounded-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+      className="group/project-trigger pointer-events-auto inline-flex cursor-pointer items-center text-muted-foreground transition-colors hover:text-foreground max-sm:min-h-11 sm:inline focus-visible:rounded-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
     >
-      {activeProjectTitle ?? "Add a project"}
+      <span className="border-muted-foreground/50 border-b border-dotted transition-colors group-hover/project-trigger:border-foreground/70">
+        {activeProjectTitle ?? "Add a project"}
+      </span>
     </button>
   );
 
   return (
     <div className="mx-auto w-full max-w-5xl text-center">
-      <h1
+      <h2
         data-chat-draft-headline="true"
         className="font-normal text-2xl text-foreground tracking-tight [overflow-wrap:anywhere] sm:text-3xl"
       >
@@ -207,7 +208,7 @@ export function DraftHeroHeadline({
         ) : (
           <>Add a project to start</>
         )}
-      </h1>
+      </h2>
       {isQuickChatActive ? (
         <p className="mt-1.5 text-sm text-muted-foreground">Quick chat · {projectSelector}</p>
       ) : null}

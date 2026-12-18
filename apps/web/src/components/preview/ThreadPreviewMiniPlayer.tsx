@@ -348,7 +348,7 @@ export function ThreadPreviewMiniPlayer({
           aria-label="Resize floating preview from the bottom left"
           title="Resize floating preview"
           data-testid="preview-mini-player-resize-left"
-          className="pointer-events-auto absolute bottom-0 left-0 z-[35] size-5 cursor-nesw-resize rounded-bl-xl after:absolute after:bottom-1 after:left-1 after:size-2 after:border-b after:border-l after:border-foreground/45"
+          className="pointer-events-auto absolute bottom-0 left-0 z-[35] size-6 cursor-nesw-resize rounded-bl-xl after:absolute after:bottom-1 after:left-1 after:size-2 after:border-b after:border-l after:border-foreground/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onPointerDown={handleResizePointerDown("left")}
           onPointerMove={handleResizePointerMove}
           onPointerUp={endResize}
@@ -359,7 +359,7 @@ export function ThreadPreviewMiniPlayer({
           aria-label="Resize floating preview from the bottom right"
           title="Resize floating preview"
           data-testid="preview-mini-player-resize-right"
-          className="pointer-events-auto absolute bottom-0 right-0 z-[35] size-5 cursor-nwse-resize rounded-br-xl after:absolute after:bottom-1 after:right-1 after:size-2 after:border-b after:border-r after:border-foreground/45"
+          className="pointer-events-auto absolute bottom-0 right-0 z-[35] size-6 cursor-nwse-resize rounded-br-xl after:absolute after:bottom-1 after:right-1 after:size-2 after:border-b after:border-r after:border-foreground/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onPointerDown={handleResizePointerDown("right")}
           onPointerMove={handleResizePointerMove}
           onPointerUp={endResize}

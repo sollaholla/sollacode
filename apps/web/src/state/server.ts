@@ -1,6 +1,7 @@
 import {
   DEFAULT_SERVER_SETTINGS,
   type EditorId,
+  type EnvironmentId,
   type ServerConfig,
   type ServerConfigStreamEvent,
   type ServerLifecycleWelcomePayload,
@@ -25,6 +26,70 @@ export const environmentServerConfigsAtom = createEnvironmentServerConfigsAtom({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   serverConfigValueAtom: serverEnvironment.configValueAtom,
 });
+
+export interface SidebarEnvironmentServerMeta {
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly environment: {
+    readonly capabilities: ServerConfig["environment"]["capabilities"];
+  };
+}
+
+function capabilitiesEqual(
+  left: ServerConfig["environment"]["capabilities"],
+  right: ServerConfig["environment"]["capabilities"],
+): boolean {
+  return (
+    left === right ||
+    (left.threadSettlement === right.threadSettlement &&
+      left.threadSnooze === right.threadSnooze &&
+      left.threadSideChats === right.threadSideChats)
+  );
+}
+
+function sidebarMetaMapsEqual(
+  left: ReadonlyMap<EnvironmentId, SidebarEnvironmentServerMeta>,
+  right: ReadonlyMap<EnvironmentId, SidebarEnvironmentServerMeta>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [environmentId, entry] of left.entries()) {
+    const other = right.get(environmentId);
+    if (
+      !other ||
+      other.providers !== entry.providers ||
+      !capabilitiesEqual(other.environment.capabilities, entry.environment.capabilities)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+let previousSidebarServerMeta: ReadonlyMap<EnvironmentId, SidebarEnvironmentServerMeta> = new Map();
+
+export const environmentSidebarServerMetaAtom = Atom.make((get) => {
+  const configs = get(environmentServerConfigsAtom);
+  const next = new Map<EnvironmentId, SidebarEnvironmentServerMeta>();
+  for (const [environmentId, config] of configs.entries()) {
+    const prev = previousSidebarServerMeta.get(environmentId);
+    if (
+      prev &&
+      prev.providers === config.providers &&
+      capabilitiesEqual(prev.environment.capabilities, config.environment.capabilities)
+    ) {
+      next.set(environmentId, prev);
+    } else {
+      next.set(environmentId, {
+        providers: config.providers,
+        environment: { capabilities: config.environment.capabilities },
+      });
+    }
+  }
+  if (sidebarMetaMapsEqual(previousSidebarServerMeta, next)) {
+    return previousSidebarServerMeta;
+  }
+  previousSidebarServerMeta = next;
+  return previousSidebarServerMeta;
+}).pipe(Atom.withLabel("web-environment-sidebar-server-meta"));
 
 interface PrimaryServerState {
   readonly config: ServerConfig | null;

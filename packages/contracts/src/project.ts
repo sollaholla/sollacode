@@ -115,6 +115,8 @@ export const ProjectFolderRemovalCheck = Schema.Struct({
   reason: Schema.NullOr(Schema.String),
   /** What this computer calls it: Trash, or Recycle Bin. */
   trashName: Schema.String,
+  /** Bytes on disk inside the folder when measured quickly, or null if unavailable. */
+  folderBytes: Schema.optional(Schema.NullOr(NonNegativeInt)),
 });
 export type ProjectFolderRemovalCheck = typeof ProjectFolderRemovalCheck.Type;
 
@@ -194,7 +196,7 @@ export class ProjectSearchEntriesError extends Schema.TaggedErrorClass<ProjectSe
       message:
         decodedProjectErrorMessage(props) ??
         `Failed to search workspace entries in '${props.cwd}'.`,
-    } as any);
+    });
   }
 }
 
@@ -225,7 +227,7 @@ export class ProjectSearchContentsError extends Schema.TaggedErrorClass<ProjectS
       message:
         decodedProjectErrorMessage(props) ??
         `Failed to search workspace contents in '${props.cwd}'.`,
-    } as any);
+    });
   }
 }
 
@@ -247,7 +249,7 @@ export class ProjectListEntriesError extends Schema.TaggedErrorClass<ProjectList
       ...props,
       message:
         decodedProjectErrorMessage(props) ?? `Failed to list workspace entries in '${props.cwd}'.`,
-    } as any);
+    });
   }
 }
 
@@ -341,14 +343,16 @@ export class ProjectReadFileError extends Schema.TaggedErrorClass<ProjectReadFil
       message:
         decodedProjectErrorMessage(props) ??
         `Failed to read workspace file '${props.relativePath}' in '${props.cwd}'.`,
-    } as any);
+    });
   }
 }
+
+export const PROJECT_WRITE_FILE_MAX_BYTES = 10 * 1024 * 1024;
 
 export const ProjectWriteFileInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   relativePath: TrimmedNonEmptyString.check(Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH)),
-  contents: Schema.String,
+  contents: Schema.String.check(Schema.isMaxLength(PROJECT_WRITE_FILE_MAX_BYTES)),
   expectedMtimeMs: Schema.optional(Schema.Number),
   createOnly: Schema.optional(Schema.Boolean),
 });
@@ -380,7 +384,7 @@ export class ProjectWriteFileError extends Schema.TaggedErrorClass<ProjectWriteF
     super({
       ...props,
       message: decodedProjectErrorMessage(props) ?? defaultProjectFileWriteMessage(props),
-    } as any);
+    });
   }
 }
 
@@ -420,7 +424,7 @@ export class ProjectCreateDirectoryError extends Schema.TaggedErrorClass<Project
           : props.failure === "protected_path"
             ? `Workspace path '${props.relativePath}' is protected and cannot be created.`
             : `Failed to create workspace folder '${props.relativePath}' in '${props.cwd}'.`),
-    } as any);
+    });
   }
 }
 
@@ -475,7 +479,7 @@ export class ProjectRenameEntryError extends Schema.TaggedErrorClass<ProjectRena
             : props.failure === "protected_path"
               ? `Workspace path '${props.relativePath}' is protected and cannot be renamed.`
               : `Failed to rename '${props.fromRelativePath}' to '${props.toRelativePath}' in '${props.cwd}'.`),
-    } as any);
+    });
   }
 }
 
@@ -518,6 +522,6 @@ export class ProjectDeleteEntryError extends Schema.TaggedErrorClass<ProjectDele
             : props.failure === "directory_not_empty"
               ? `Workspace folder '${props.relativePath}' is not empty.`
               : `Failed to delete workspace path '${props.relativePath}' in '${props.cwd}'.`),
-    } as any);
+    });
   }
 }

@@ -325,4 +325,63 @@ describe("ChatOverviewPanel", () => {
     expect(markup).not.toContain("0 files");
     expect(markup).toContain("overscroll-contain");
   });
+
+  it("ensures git summary, Diff, changed file, and overflow buttons meet 24px min-height with focus rings", () => {
+    const manyFiles = Array.from({ length: 8 }, (_, index) => ({
+      path: `src/file-${index + 1}.ts`,
+      insertions: index + 1,
+      deletions: 1,
+    }));
+    const markup = renderToStaticMarkup(
+      <ChatOverviewPanel
+        threadRef={THREAD_REF}
+        isServerThread
+        resolvedTheme="dark"
+        panelWidth={260}
+        gitStatus={makeGitStatus({
+          hasWorkingTreeChanges: true,
+          workingTree: { files: manyFiles, insertions: 36, deletions: 8 },
+        })}
+        isGitRepo
+        isWorktree={false}
+        sideChats={[]}
+        sideChatAvailable={false}
+        artifactsOverride={[]}
+        discoveredPortsOverride={[]}
+        taskList={null}
+        hasProposedPlan={false}
+        planSidebarLabel="Tasks"
+        runningBackgroundTasks={[]}
+        terminals={[]}
+        browserTabs={[]}
+        filesAvailable
+        diffAvailable
+        remoteEnvironmentLabel={null}
+        messageCount={1}
+        checkpointCount={0}
+        onCollapse={vi.fn()}
+        onOpenDiff={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenFiles={vi.fn()}
+        onOpenSideChat={vi.fn()}
+        onAddSideChat={vi.fn()}
+        onOpenPlan={vi.fn()}
+        onOpenArtifact={vi.fn()}
+        onOpenTerminal={vi.fn()}
+        onOpenPort={vi.fn()}
+        onOpenBrowserTab={vi.fn()}
+      />,
+    );
+
+    const buttons = [...markup.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
+    const gitButtons = buttons.filter((match) =>
+      /8[\s\S]*files|Diff|file-\d+\.ts|more[\s\S]*files/.test(match[2] ?? ""),
+    );
+    expect(gitButtons.length).toBeGreaterThanOrEqual(4);
+    for (const match of gitButtons) {
+      const attrs = match[1] ?? "";
+      expect(attrs).toContain("min-h-6");
+      expect(attrs).toContain("focus-visible:ring-2");
+    }
+  });
 });

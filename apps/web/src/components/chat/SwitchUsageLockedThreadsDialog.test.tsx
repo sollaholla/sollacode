@@ -81,13 +81,15 @@ describe("SwitchUsageLockedThreadsDialog", () => {
       );
     });
 
-    const labels = [...document.body.querySelectorAll("label")];
+    const labels = [...document.body.querySelectorAll("li label")];
     expect(labels).toHaveLength(2);
     await act(async () => {
       labels[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     });
-    const checkboxes = [...document.body.querySelectorAll('[role="checkbox"]')];
-    expect(checkboxes[1]?.getAttribute("aria-checked")).toBe("false");
+    expect(labels[1]?.querySelector('[role="checkbox"]')?.getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    expect(document.body.textContent).toContain("1 of 2 selected");
 
     await clickButton("Switch 2 chats");
     expect(onConfirm).toHaveBeenLastCalledWith(["thread-a"]);

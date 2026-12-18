@@ -19,6 +19,8 @@ import {
   buildBulkThreadAssignments,
   describeThreadAssignmentOutcome,
   isAssignableThread,
+  isBulkSwitchableThread,
+  pausedOnAnotherInstance,
   type RunningTurnSwitch,
   runningTurnSwitch,
   runsOnAnotherInstance,
@@ -168,6 +170,7 @@ describe("chat provider assignments", () => {
     status: OrchestrationSession["status"],
     activeTurnId: string | null,
     instanceId = primary,
+    lastError: string | null = null,
   ): OrchestrationSession => ({
     threadId: ThreadId.make("thread"),
     status,
@@ -175,7 +178,7 @@ describe("chat provider assignments", () => {
     providerInstanceId: instanceId,
     runtimeMode: "full-access",
     activeTurnId: activeTurnId === null ? null : TurnId.make(activeTurnId),
-    lastError: null,
+    lastError,
     updatedAt: "2026-11-29T23:12:00.000Z",
   });
   const chat = (
@@ -183,11 +186,17 @@ describe("chat provider assignments", () => {
     state: OrchestrationSession | null,
     modelSelection: ModelSelection = current,
     backgroundTasks: { count: number; startedAt: string; lastActivityAt: string } | null = null,
+    pendingWork: {
+      readonly kind: string;
+      readonly state: string;
+      readonly since: string;
+    } | null = null,
   ) => ({
     id,
     modelSelection,
     session: state,
     backgroundTasks,
+    pendingWork,
     runtimeMode: "approval-required" as const,
     interactionMode: "agent" as const,
   });
@@ -205,11 +214,18 @@ describe("chat provider assignments", () => {
       readonly selection?: ModelSelection;
       readonly afterSave?: (id: string) => ReturnType<typeof chat> | undefined;
       readonly save?: (id: string) => Promise<boolean>;
+      readonly resumePaused?: (
+        paused: ReadonlyArray<{
+          readonly row: ReturnType<typeof chat>;
+          readonly selection: ModelSelection;
+        }>,
+      ) => Promise<number>;
     } = {},
   ) {
     const live = new Map(rows.map((row) => [row.id, row]));
     const saved: string[] = [];
     const switched: Array<{ id: string; request: RunningTurnSwitch }> = [];
+    const resumed: Array<{ id: string; selection: ModelSelection }> = [];
     let next = 0;
     const outcome = await applyThreadAssignments(
       rows.map((row) => ({ row, selection: options.selection ?? target })),
@@ -225,28 +241,49 @@ describe("chat provider assignments", () => {
           switched.push({ id: row.id, request });
           return true;
         },
+        resumePaused: async (paused) => {
+          for (const entry of paused)
+            resumed.push({ id: entry.row.id, selection: entry.selection });
+          return options.resumePaused ? options.resumePaused(paused) : paused.length;
+        },
         latest: (row) => live.get(row.id),
         newId: () => `id-${(next += 1)}`,
         serverGuardsRunningTurn: options.serverGuardsRunningTurn ?? true,
       },
     );
-    return { outcome, saved, switched };
+    return { outcome, saved, switched, resumed };
   }
 
-  it("hands a working chat to its new assignment and only saves the others", async () => {
+  it("hands a working chat to its new assignment, resumes paused or failed chats, and only saves the others", async () => {
     // 2026-11-29: a chat mid-turn kept running on its old provider for six
     // minutes after Apply, because Apply only saved the assignment.
-    const { outcome, saved, switched } = await apply([
+    const { outcome, saved, switched, resumed } = await apply([
       chat("working", session("running", "turn-1")),
       chat("stopped", session("stopped", null)),
       chat("ready", session("ready", null)),
       chat("interrupted", session("interrupted", null)),
-      chat("paused", session("error", null)),
+      chat("error-no-message", session("error", null)),
+      chat("usage-paused", session("error", null, primary, "You hit your usage limit")),
+      chat("failed-resumable", session("error", null, primary, "Provider crashed")),
+      chat("reaped-paused", session("stopped", null, primary, "Rate limit exceeded")),
+      chat(
+        "already-retrying",
+        session("error", null, primary, "You hit your usage limit"),
+        current,
+        null,
+        { kind: "startup-resume", state: "waiting", since: "2026-11-29T23:12:00.000Z" },
+      ),
       chat("stale-turn-id", session("stopped", "turn-9")),
       chat("never-started", null),
     ]);
-    expect(saved).toHaveLength(7);
+    expect(saved).toHaveLength(11);
     expect(switched.map(({ id }) => id)).toEqual(["working"]);
+    expect(resumed.map(({ id }) => id)).toEqual([
+      "usage-paused",
+      "failed-resumable",
+      "reaped-paused",
+    ]);
+    expect(resumed.map(({ selection }) => selection)).toEqual([target, target, target]);
     const request = switched[0]!.request;
     expect(request).toMatchObject({
       messageId: "id-1",
@@ -257,10 +294,39 @@ describe("chat provider assignments", () => {
     });
     expect(isSettingsUpdatePrompt(request.text)).toBe(true);
     expect(request.text).toContain("replacement with high effort");
-    expect(outcome).toEqual({ saved: 7, failed: 0, switching: 1 });
+    expect(outcome).toEqual({ saved: 11, failed: 0, switching: 1, resuming: 3 });
     expect(describeThreadAssignmentOutcome(outcome, 2)).toBe(
-      "7 chats updated. 1 working chat is switching now. 2 unchanged.",
+      "11 chats updated. 1 working chat is switching now. 3 paused chats are resuming. 2 unchanged.",
     );
+  });
+
+  it("resumes a paused chat whose assignment was saved earlier on another instance", async () => {
+    const row = chat(
+      "saved-earlier",
+      session("error", null, primary, "You hit your usage limit"),
+      target,
+    );
+    expect(pausedOnAnotherInstance(row, target)).toBe(true);
+    expect(pausedOnAnotherInstance(chat("idle", session("ready", null), target), target)).toBe(
+      false,
+    );
+    const plan = buildBulkThreadAssignments([row], [provider], (_row, account) => account, {
+      account: alternate,
+    });
+    expect(plan.changes).toEqual([{ row, selection: target }]);
+    const { outcome, saved, resumed } = await apply([row]);
+    expect(saved).toEqual([]);
+    expect(resumed).toEqual([{ id: "saved-earlier", selection: target }]);
+    expect(describeThreadAssignmentOutcome(outcome)).toBe("1 paused chat is resuming.");
+  });
+
+  it("does not resume a paused chat when saving its assignment fails", async () => {
+    const { outcome, resumed } = await apply(
+      [chat("offline-paused", session("error", null, primary, "You hit your usage limit"))],
+      { save: async () => false },
+    );
+    expect(resumed).toEqual([]);
+    expect(outcome).toEqual({ saved: 0, failed: 1, switching: 0, resuming: 0 });
   });
 
   it("aims the hand-off at the turn running after the save, not the one seen at Apply", async () => {
@@ -275,7 +341,7 @@ describe("chat provider assignments", () => {
       afterSave: () => chat("finished", session("ready", null)),
     });
     expect(switched).toEqual([]);
-    expect(outcome).toEqual({ saved: 1, failed: 0, switching: 0 });
+    expect(outcome).toEqual({ saved: 1, failed: 0, switching: 0, resuming: 0 });
   });
 
   it("restarts a running turn for a new model on the same account, unless the turn began from it", async () => {
@@ -431,5 +497,48 @@ describe("isAssignableThread", () => {
       .map((row) => row.id);
 
     expect(kept).toEqual([activeProject.id, liveAgent.id, liveSide.id]);
+
+    const vibeDeploy = {
+      id: ThreadId.make("vibe-deploy:release-1"),
+      projectId: ProjectId.make("project-acme"),
+      archivedAt: null,
+    };
+    expect(
+      isBulkSwitchableThread(vibeDeploy, {
+        getThread: (id) => byId.get(id),
+        liveAgentThreadIds,
+      }),
+    ).toBe(false);
+    expect(
+      pausedOnAnotherInstance(
+        {
+          id: "vibe-item:item-1:worker",
+          session: {
+            status: "stopped",
+            activeTurnId: null,
+            providerInstanceId: primary,
+            lastError: "You've hit your usage limit",
+          },
+          pendingWork: null,
+        },
+        { instanceId: alternate, model: "replacement" },
+      ),
+    ).toBe(false);
+    expect(
+      pausedOnAnotherInstance(
+        {
+          id: "thread-settled",
+          settledOverride: "settled",
+          session: {
+            status: "stopped",
+            activeTurnId: null,
+            providerInstanceId: primary,
+            lastError: "You've hit your usage limit",
+          },
+          pendingWork: null,
+        },
+        { instanceId: alternate, model: "replacement" },
+      ),
+    ).toBe(false);
   });
 });

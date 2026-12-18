@@ -9,10 +9,11 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { deviceEnvironment } from "~/state/devices";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 const CHANGING_REFRESH_MS = 2_000;
 
@@ -37,8 +38,7 @@ export function deviceFailureMessage<A, E>(
  */
 export function useDeviceList(environmentId: EnvironmentId | null) {
   const list = useAtomCommand(deviceEnvironment.list, { reportFailure: false });
-  const listRef = useRef(list);
-  listRef.current = list;
+  const listRef = useLatestRef(list);
   const [result, setResult] = useState<DeviceListResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);

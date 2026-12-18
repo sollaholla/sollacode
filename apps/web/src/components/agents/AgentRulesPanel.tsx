@@ -125,7 +125,7 @@ export function AgentRulesPanel(props: {
           disabled={loading || loadError !== null || saving}
           placeholder={loading ? "Loading rules…" : "Add durable instructions for this agent…"}
           aria-label="Agent rules"
-          className="min-h-[min(62vh,42rem)] resize-y rounded-none border-0 bg-transparent p-4 font-mono text-xs leading-relaxed shadow-none focus-visible:ring-0"
+          className="min-h-[min(62vh,42rem)] resize-y rounded-none border-0 bg-transparent p-4 font-mono text-base leading-relaxed shadow-none focus-visible:ring-0 sm:text-xs"
           onChange={(event) => {
             const draft = event.currentTarget.value;
             setEditor((current) => ({ ...current, draft }));

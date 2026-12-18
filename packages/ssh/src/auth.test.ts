@@ -72,4 +72,46 @@ describe("ssh auth", () => {
       );
     }),
   );
+
+  it.effect(
+    "scrubs internal server env vars and removes default askpass temp directory on scope exit",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        let createdParentDir = "";
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const env = yield* buildSshChildEnvironment({
+              authSecret: "secret-pass",
+              interactiveAuth: true,
+              baseEnv: {
+                PATH: "/usr/bin",
+                SSH_AUTH_SOCK: "/tmp/ssh-agent.sock",
+                T3CODE_AUTH_TOKEN: "secret-auth",
+                SOLLA_ASKPASS_TOKEN: "secret-askpass",
+                NODE_OPTIONS: "--require /tmp/inject.js",
+              },
+            });
+
+            assert.equal(env.PATH, "/usr/bin");
+            assert.equal(env.SSH_AUTH_SOCK, "/tmp/ssh-agent.sock");
+            assert.equal(env.T3CODE_AUTH_TOKEN, undefined);
+            assert.equal(env.SOLLA_ASKPASS_TOKEN, undefined);
+            assert.equal(env.NODE_OPTIONS, undefined);
+            assert.isDefined(env.SSH_ASKPASS);
+            assert.equal(yield* fs.exists(env.SSH_ASKPASS!), true);
+            createdParentDir = path.dirname(path.dirname(env.SSH_ASKPASS!));
+          }),
+        );
+
+        assert.notEqual(createdParentDir, "");
+        assert.equal(yield* fs.exists(createdParentDir), false);
+      }).pipe(
+        Effect.provide(
+          Layer.merge(NodeServices.layer, Layer.succeed(HostProcessPlatform, "linux")),
+        ),
+      ),
+  );
 });

@@ -71,7 +71,7 @@ import {
   CLAUDE_PROXY_FIRST_BYTE_TIMEOUT_MS,
   CLAUDE_PROXY_API_TIMEOUT_MS,
 } from "./ClaudeTokenOptimizerProxy.ts";
-import { setProjectCheck } from "../projectCheckHook.ts";
+import { ProjectCheckStore, ProjectCheckStoreLive } from "../projectCheckHook.ts";
 import * as SessionAgentContext from "../sessionAgentContext.ts";
 import { SOLLA_MCP_AGENT_CONTEXT } from "../sideChatContext.ts";
 import { markProcessShuttingDown, resetProcessShutdownForTesting } from "../processShutdown.ts";
@@ -281,7 +281,7 @@ function makeHarness(config?: {
     },
     ...(config?.forkSession ? { forkSession: config.forkSession } : {}),
     ...(config?.createMcpProxy ? { createMcpProxy: config.createMcpProxy } : {}),
-    ...(config?.environment ? { environment: config.environment } : {}),
+    environment: config?.environment ?? {},
     ...(config?.nativeEventLogger
       ? {
           nativeEventLogger: config.nativeEventLogger,
@@ -502,6 +502,68 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
+  it.effect(
+    "runs reviewer sessions with requested runtimeMode and appends the reviewer policy",
+    () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: ThreadId.make("vibe-review:item:2"),
+          provider: ProviderDriverKind.make("claudeAgent"),
+          runtimeMode: "full-access",
+        });
+        const options = harness.getLastCreateQueryInput()?.options;
+        assert.ok(options);
+        assert.equal(options.permissionMode, "bypassPermissions");
+        assert.equal(options.allowDangerouslySkipPermissions, true);
+        assert.deepEqual(options.settingSources, ["user", "project", "local"]);
+        assert.equal(options.hooks, undefined);
+        const prompt =
+          typeof options.systemPrompt === "object" &&
+          options.systemPrompt !== null &&
+          !Array.isArray(options.systemPrompt)
+            ? options.systemPrompt.append
+            : "";
+        assert.include(prompt ?? "", "disposable review worktree");
+        assert.include(prompt ?? "", "Never control the desktop");
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
+
+  it.effect("shares the listener only for new Claude sessions started while enabled", () => {
+    const harness = makeHarness({ createQuery: () => new FakeClaudeQuery() });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const settings = yield* ServerSettingsService;
+      const start = Effect.fn("startClaudeSession")(function* (id: string) {
+        const threadId = ThreadId.make(id);
+        yield* adapter.startSession({
+          threadId,
+          provider: ProviderDriverKind.make("claudeAgent"),
+          runtimeMode: "full-access",
+        });
+        const env = harness.getLastCreateQueryInput()?.options.env;
+        assert.equal(env?.SOLLA_THREAD_ID, threadId);
+        return new URL(env?.ANTHROPIC_BASE_URL ?? "");
+      });
+      const before = yield* start("before");
+      yield* settings.updateSettings({ chatMode: "shared-backend" });
+      const first = yield* start("first");
+      const second = yield* start("second");
+      assert.notEqual(before.origin, first.origin);
+      assert.equal(first.origin, second.origin);
+      assert.notEqual(first.pathname, second.pathname);
+      yield* settings.updateSettings({ chatMode: "standard" });
+      const after = yield* start("after");
+      assert.notEqual(after.origin, first.origin);
+      assert.notEqual(after.origin, before.origin);
+      yield* adapter.stopSession(ThreadId.make("first"));
+      assert.isTrue(yield* adapter.hasSession(ThreadId.make("second")));
+      yield* adapter.stopAll();
+    }).pipe(Effect.provide(harness.layer));
+  });
+
   it.effect("derives bypass permission mode from full-access runtime policy", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
@@ -526,7 +588,7 @@ describe("ClaudeAdapterLive", () => {
       assert.equal(createInput?.options.env?.API_TIMEOUT_MS, String(CLAUDE_PROXY_API_TIMEOUT_MS));
       assert.match(
         createInput?.options.env?.ANTHROPIC_BASE_URL ?? "",
-        /^http:\/\/127\.0\.0\.1:\d+$/u,
+        /^http:\/\/127\.0\.0\.1:\d+\/s\/[0-9a-f]{32}$/u,
       );
       assert.equal(
         createInput?.options.env?.T3CODE_CLAUDE_PROXY_BASE_URL,
@@ -606,7 +668,8 @@ describe("ClaudeAdapterLive", () => {
     const threadId = ThreadId.make("thread-claude-project-check");
     const harness = makeHarness();
     return Effect.gen(function* () {
-      setProjectCheck(threadId, { name: "Test", command: "true", cwd: "/tmp", env: {} });
+      const store = yield* ProjectCheckStore;
+      store.set(threadId, { name: "Test", command: "true", cwd: "/tmp", env: {} });
       const adapter = yield* ClaudeAdapter;
       yield* adapter.startSession({
         threadId,
@@ -617,9 +680,8 @@ describe("ClaudeAdapterLive", () => {
       assert.equal(hooks?.Stop?.length, 1);
       assert.equal(hooks?.PostToolUse?.[0]?.matcher, "Edit|MultiEdit|Write|NotebookEdit");
     }).pipe(
-      Effect.ensuring(Effect.sync(() => setProjectCheck(threadId, null))),
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
-      Effect.provide(harness.layer),
+      Effect.provide(harness.layer.pipe(Layer.provideMerge(ProjectCheckStoreLive))),
     );
   });
 
@@ -944,7 +1006,7 @@ describe("ClaudeAdapterLive", () => {
       const createInput = harness.getLastCreateQueryInput();
       assert.match(
         createInput?.options.env?.ANTHROPIC_BASE_URL ?? "",
-        /^http:\/\/127\.0\.0\.1:\d+$/u,
+        /^http:\/\/127\.0\.0\.1:\d+\/s\/[0-9a-f]{32}$/u,
       );
       yield* adapter.stopSession(THREAD_ID);
     }).pipe(
@@ -7427,7 +7489,7 @@ describe("Claude idle compaction", () => {
       const sent = yield* nextPrompt;
       assert.include(sent, "What changed since yesterday?");
       // Built after the compaction, so it knows the history is now a summary.
-      assert.include(sent, "This thread was just compacted");
+      assert.include(sent, "This thread was compacted");
       const turn = yield* Fiber.join(sendFiber);
 
       emitReply(harness.query, "Two commits.");

@@ -187,7 +187,7 @@ export const ThreadTerminalPanel = memo(function ThreadTerminalPanel(
           <Text className="font-t3-bold text-sm text-neutral-100" numberOfLines={1}>
             Terminal
           </Text>
-          <Text className="text-2xs text-neutral-500" numberOfLines={1}>
+          <Text className="text-2xs text-neutral-400" numberOfLines={1}>
             {nativeTerminalAvailable ? "Native Ghostty surface" : "Text fallback active"}
           </Text>
         </View>
@@ -198,6 +198,9 @@ export const ThreadTerminalPanel = memo(function ThreadTerminalPanel(
             </Text>
           ) : null}
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close terminal panel"
+            hitSlop={6}
             className="h-8 w-8 items-center justify-center rounded-[8px] bg-white/10"
             onPress={props.onClose}
           >

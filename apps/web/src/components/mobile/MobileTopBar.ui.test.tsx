@@ -7,8 +7,15 @@ let portraitSettingsLayout = false;
 let routeParams: Record<string, string> = {};
 
 vi.mock("@tanstack/react-router", () => ({
-  Link: ({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) => (
-    <a {...props}>{children}</a>
+  Link: ({
+    children,
+    replace: _replace,
+    to,
+    ...props
+  }: React.PropsWithChildren<Record<string, unknown>>) => (
+    <a href={typeof to === "string" ? to : undefined} {...props}>
+      {children}
+    </a>
   ),
   useLocation: () => ({ pathname }),
   useParams: () => routeParams,
@@ -96,6 +103,16 @@ describe("MobileTopBar", () => {
     expect(renderToStaticMarkup(<MobileTopBar />)).not.toContain("data-host-vitals-chip");
   });
 
+  it("omits the chip on Vibe routes so Vibe headers never duplicate it", () => {
+    pathname = "/vibe/remote-1/proj-1";
+    routeParams = { environmentId: "remote-1", projectId: "proj-1" };
+    expect(renderToStaticMarkup(<MobileTopBar />)).not.toContain("data-host-vitals-chip");
+
+    pathname = "/vibe";
+    routeParams = {};
+    expect(renderToStaticMarkup(<MobileTopBar />)).not.toContain("data-host-vitals-chip");
+  });
+
   it("offers the way into navigation everywhere else", () => {
     const markup = renderToStaticMarkup(<MobileTopBar />);
     expect(markup).toContain('aria-label="Open navigation"');
@@ -106,16 +123,31 @@ describe("MobileTopBar", () => {
     portraitSettingsLayout = true;
     pathname = "/settings/general";
     const onSection = renderToStaticMarkup(<MobileTopBar />);
-    expect(onSection).toContain('aria-label="Back to Settings"');
+    expect(onSection).toContain('<a href="/settings" aria-label="Back to Settings"');
     expect(onSection).toContain("General");
     expect(onSection).toContain('aria-label="Close settings"');
+    expect(onSection).toContain("-mr-2.5");
+    expect(onSection).toContain("empty:-ml-2");
     expect(onSection).not.toContain('aria-label="Open navigation"');
 
-    // Nested detail routes step back to their parent section instead of Settings home.
+    // Nested detail routes step back to their parent section instead of Settings home,
+    // yield the sole <h1> to the detail view, and omit the host vitals chip to avoid truncation.
     pathname = "/settings/projects/env-1/proj-1";
+    routeParams = { environmentId: "env-1", projectId: "proj-1" };
     const onProjectDetail = renderToStaticMarkup(<MobileTopBar />);
     expect(onProjectDetail).toContain('aria-label="Back to Projects"');
+    expect(onProjectDetail).toContain("Project details");
+    expect(onProjectDetail).not.toContain("<h1");
+    expect(onProjectDetail).not.toContain("data-host-vitals-chip");
     expect(onProjectDetail).toContain('aria-label="Close settings"');
+
+    // Unknown settings routes show "Not found" without repeating "Settings" or duplicating <h1>.
+    pathname = "/settings/does-not-exist";
+    routeParams = {};
+    const onUnknown = renderToStaticMarkup(<MobileTopBar />);
+    expect(onUnknown).toContain('aria-label="Back to Settings"');
+    expect(onUnknown).toContain("Not found");
+    expect(onUnknown).not.toContain("<h1");
 
     pathname = "/settings";
     const onMenu = renderToStaticMarkup(<MobileTopBar />);

@@ -1,9 +1,14 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { Hash, Search } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { PierreEntryIcon } from "~/components/chat/PierreEntryIcon";
 import { useProjectFilePickerQuery } from "~/components/files/projectFilesQueryState";
+import {
+  useModalEscapeDismiss,
+  useModalFocusTrap,
+  useModalInertBackground,
+} from "~/components/ui/modalInert";
 import { cn } from "~/lib/utils";
 
 import type { CodeDocumentSymbol } from "./codeSymbols";
@@ -66,15 +71,21 @@ function CodeQuickOpenFilesModal({
 }) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listboxId = useId();
 
-  useEffect(() => {
-    requestAnimationFrame(() => inputRef.current?.focus());
+  useModalInertBackground();
+  useModalFocusTrap(dialogRef, true);
+  useModalEscapeDismiss(dialogRef, onClose, true);
+  useLayoutEffect(() => {
+    inputRef.current?.focus();
   }, []);
 
   const fileSearch = useProjectFilePickerQuery(environmentId, cwd, query.trim(), 40);
   const itemCount = fileSearch.entries.length;
   const clampedIndex = Math.min(activeIndex, Math.max(0, itemCount - 1));
+  const activeOptionId = itemCount > 0 ? `${listboxId}-option-${clampedIndex}` : undefined;
 
   const submitCurrent = () => {
     const target = fileSearch.entries[clampedIndex];
@@ -96,8 +107,13 @@ function CodeQuickOpenFilesModal({
         onClick={onClose}
       />
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Go to file"
+        tabIndex={-1}
         className={cn(
-          "absolute inset-x-0 z-50 mx-auto rounded-xl border border-border bg-popover shadow-2xl",
+          "absolute inset-x-0 z-50 mx-auto rounded-xl border border-border bg-popover shadow-2xl outline-none",
           compactMobile ? "top-2.5 w-[calc(100%-16px)] max-w-[460px]" : "top-10 w-[min(92%,460px)]",
         )}
         data-code-quick-open="files"
@@ -126,14 +142,20 @@ function CodeQuickOpenFilesModal({
       >
         <div
           className={cn(
-            "flex items-center gap-2 border-b border-border px-3",
-            compactMobile ? "py-2.5" : "py-2",
+            "flex items-center gap-2 border-b border-border px-3 focus-within:border-primary/60",
+            compactMobile ? "py-2" : "py-1.5",
           )}
         >
-          <Search className="size-4 shrink-0 text-muted-foreground" />
+          <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <input
             ref={inputRef}
             type="text"
+            role="combobox"
+            aria-label="Go to file"
+            aria-autocomplete="list"
+            aria-expanded={itemCount > 0}
+            aria-controls={itemCount > 0 ? listboxId : undefined}
+            aria-activedescendant={activeOptionId}
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
@@ -144,15 +166,15 @@ function CodeQuickOpenFilesModal({
             autoCorrect="off"
             spellCheck={false}
             className={cn(
-              "min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground",
-              compactMobile ? "text-base" : "text-xs",
+              "min-w-0 flex-1 rounded bg-transparent px-1 text-foreground outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-ring/60 focus-visible:ring-ring",
+              compactMobile ? "h-9 text-base" : "h-7 text-xs",
             )}
           />
           {compactMobile ? (
             <button
               type="button"
               onClick={onClose}
-              className="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md px-3 text-sm font-medium text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
               Cancel
             </button>
@@ -161,9 +183,18 @@ function CodeQuickOpenFilesModal({
           )}
         </div>
 
-        <div className={cn("overflow-y-auto py-1", compactMobile ? "max-h-[45vh]" : "max-h-64")}>
+        <div
+          id={listboxId}
+          role="listbox"
+          aria-label="Matching workspace files"
+          className={cn("overflow-y-auto py-1", compactMobile ? "max-h-[45vh]" : "max-h-64")}
+        >
           {fileSearch.entries.length === 0 ? (
-            <div className="px-3 py-4 text-center text-xs text-muted-foreground">
+            <div
+              role="status"
+              aria-live="polite"
+              className="px-3 py-4 text-center text-xs text-muted-foreground"
+            >
               {fileSearch.isPending ? "Searching files…" : "No matching workspace files"}
             </div>
           ) : (
@@ -174,9 +205,12 @@ function CodeQuickOpenFilesModal({
               return (
                 <button
                   key={entry.path}
+                  id={`${listboxId}-option-${idx}`}
+                  role="option"
+                  aria-selected={idx === clampedIndex}
                   type="button"
                   className={cn(
-                    "flex w-full items-center gap-2.5 px-3 text-left",
+                    "flex w-full items-center gap-2.5 px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                     compactMobile ? "min-h-11 py-2 text-sm" : "py-1.5 text-xs",
                     idx === clampedIndex ? "bg-accent text-foreground" : "hover:bg-accent/50",
                   )}
@@ -238,12 +272,19 @@ function CodeQuickOpenLocalModal({
 }) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listboxId = useId();
 
+  useModalInertBackground();
+  useModalFocusTrap(dialogRef, true);
+  useModalEscapeDismiss(dialogRef, onClose, true);
   useEffect(() => {
     setQuery("");
     setActiveIndex(0);
-    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [mode]);
+  useLayoutEffect(() => {
+    inputRef.current?.focus();
   }, [mode]);
 
   const filteredSymbols = useMemo(() => {
@@ -255,6 +296,8 @@ function CodeQuickOpenLocalModal({
 
   const itemCount = mode === "symbols" ? filteredSymbols.length : 0;
   const clampedIndex = Math.min(activeIndex, Math.max(0, itemCount - 1));
+  const activeOptionId = itemCount > 0 ? `${listboxId}-option-${clampedIndex}` : undefined;
+  const dialogLabel = mode === "symbols" ? "Go to symbol in file" : "Go to line";
 
   const submitCurrent = () => {
     if (mode === "line") {
@@ -284,8 +327,13 @@ function CodeQuickOpenLocalModal({
         onClick={onClose}
       />
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={dialogLabel}
+        tabIndex={-1}
         className={cn(
-          "absolute inset-x-0 z-50 mx-auto rounded-xl border border-border bg-popover shadow-2xl",
+          "absolute inset-x-0 z-50 mx-auto rounded-xl border border-border bg-popover shadow-2xl outline-none",
           compactMobile ? "top-2.5 w-[calc(100%-16px)] max-w-[460px]" : "top-10 w-[min(92%,460px)]",
         )}
         data-code-quick-open={mode}
@@ -314,19 +362,29 @@ function CodeQuickOpenLocalModal({
       >
         <div
           className={cn(
-            "flex items-center gap-2 border-b border-border px-3",
-            compactMobile ? "py-2.5" : "py-2",
+            "flex items-center gap-2 border-b border-border px-3 focus-within:border-primary/60",
+            compactMobile ? "py-2" : "py-1.5",
           )}
         >
           {mode === "line" ? (
-            <Hash className="size-4 shrink-0 text-muted-foreground" />
+            <Hash className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           ) : (
-            <Search className="size-4 shrink-0 text-muted-foreground" />
+            <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           )}
           <input
             ref={inputRef}
             type="text"
             inputMode={mode === "line" ? "numeric" : "text"}
+            aria-label={dialogLabel}
+            {...(mode === "symbols"
+              ? {
+                  role: "combobox" as const,
+                  "aria-autocomplete": "list" as const,
+                  "aria-expanded": itemCount > 0,
+                  "aria-controls": itemCount > 0 ? listboxId : undefined,
+                  "aria-activedescendant": activeOptionId,
+                }
+              : {})}
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
@@ -341,15 +399,15 @@ function CodeQuickOpenLocalModal({
             autoCorrect="off"
             spellCheck={false}
             className={cn(
-              "min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground",
-              compactMobile ? "text-base" : "text-xs",
+              "min-w-0 flex-1 rounded bg-transparent px-1 text-foreground outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-ring/60 focus-visible:ring-ring",
+              compactMobile ? "h-9 text-base" : "h-7 text-xs",
             )}
           />
           {mode === "line" && compactMobile ? (
             <button
               type="button"
               onClick={submitCurrent}
-              className="shrink-0 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground"
+              className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               Go
             </button>
@@ -358,7 +416,7 @@ function CodeQuickOpenLocalModal({
             <button
               type="button"
               onClick={onClose}
-              className="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md px-3 text-sm font-medium text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
               Cancel
             </button>
@@ -373,18 +431,30 @@ function CodeQuickOpenLocalModal({
             {compactMobile ? " and tap Go." : " and press Enter."}
           </div>
         ) : (
-          <div className={cn("overflow-y-auto py-1", compactMobile ? "max-h-[45vh]" : "max-h-64")}>
+          <div
+            id={listboxId}
+            role="listbox"
+            aria-label="Document symbols"
+            className={cn("overflow-y-auto py-1", compactMobile ? "max-h-[45vh]" : "max-h-64")}
+          >
             {filteredSymbols.length === 0 ? (
-              <div className="px-3 py-4 text-center text-xs text-muted-foreground">
+              <div
+                role="status"
+                aria-live="polite"
+                className="px-3 py-4 text-center text-xs text-muted-foreground"
+              >
                 No symbols found in this file
               </div>
             ) : (
               filteredSymbols.map((sym, idx) => (
                 <button
                   key={`${sym.kind}:${sym.name}:${sym.line}`}
+                  id={`${listboxId}-option-${idx}`}
+                  role="option"
+                  aria-selected={idx === clampedIndex}
                   type="button"
                   className={cn(
-                    "flex w-full items-center gap-2 px-3 text-left",
+                    "flex w-full items-center gap-2 px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                     compactMobile ? "min-h-11 py-2 text-sm" : "py-1.5 text-xs",
                     idx === clampedIndex ? "bg-accent text-foreground" : "hover:bg-accent/50",
                   )}

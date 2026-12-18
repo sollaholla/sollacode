@@ -27,8 +27,31 @@ const RestoreDefaultsButton = lazy(() =>
 
 export function SettingsPanelPending() {
   return (
-    <div role="status" className="p-5 text-sm text-muted-foreground">
-      Loading settings…
+    <div
+      role="status"
+      aria-busy="true"
+      className="mx-auto w-full max-w-3xl space-y-6 px-4 py-6 sm:px-6"
+    >
+      <span className="sr-only">Loading settings…</span>
+      <div className="space-y-2.5">
+        <div className="h-3.5 w-24 rounded-md bg-muted/80" />
+        <div className="divide-y divide-border/60 rounded-xl border border-border/70 bg-card/60">
+          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+            <div className="space-y-2">
+              <div className="h-3.5 w-36 rounded bg-muted" />
+              <div className="h-3 w-56 rounded bg-muted/70" />
+            </div>
+            <div className="h-7 w-24 rounded-md bg-muted/80" />
+          </div>
+          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+            <div className="space-y-2">
+              <div className="h-3.5 w-28 rounded bg-muted" />
+              <div className="h-3 w-64 rounded bg-muted/70" />
+            </div>
+            <div className="h-6 w-11 rounded-full bg-muted/80" />
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -47,6 +70,15 @@ export function SettingsRouteLayout({ pending = false }: { pending?: boolean }) 
   );
   const sectionLabel = activeSection?.label;
   const SectionIcon = activeSection?.icon;
+  const isNestedSettingsSubpage = Boolean(
+    activeSection &&
+    location.pathname !== activeSection.to &&
+    location.pathname.startsWith(`${activeSection.to}/`),
+  );
+  const isUnknownSettingsRoute =
+    location.pathname !== "/settings" && location.pathname !== "/settings/" && !activeSection;
+  const pageOwnsHeading = isNestedSettingsSubpage || isUnknownSettingsRoute;
+  const SectionHeadingTag = pageOwnsHeading ? "span" : "h1";
   const showRestoreDefaults = location.pathname === "/settings/general";
   const handleRestored = () => setRestoreSignal((value) => value + 1);
   const closeSettings = useCloseSettings();
@@ -89,16 +121,6 @@ export function SettingsRouteLayout({ pending = false }: { pending?: boolean }) 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground">
         {!isElectron && (
           <>
-            {/* Mobile (< md) renders the unified Settings bar inside MobileTopBar,
-                avoiding two stacked headers. Show a compact utility bar only when
-                General has its Restore defaults action. */}
-            {showRestoreDefaults ? (
-              <div className="flex items-center justify-end border-b border-border/70 px-4 py-2 md:hidden">
-                <Suspense fallback={null}>
-                  <RestoreDefaultsButton onRestored={handleRestored} />
-                </Suspense>
-              </div>
-            ) : null}
             <header
               className={cn(
                 "workspace-topbar hidden border-b border-border/70 px-3 transition-[padding-left] duration-200 ease-linear motion-reduce:transition-none md:flex sm:px-6",
@@ -109,29 +131,29 @@ export function SettingsRouteLayout({ pending = false }: { pending?: boolean }) 
             >
               <div className="flex w-full min-w-0 items-center gap-2">
                 {phoneLayout ? (
-                  <span className="flex min-w-0 items-center gap-1.5 truncate text-sm font-semibold tracking-[-0.015em] text-foreground">
+                  <SectionHeadingTag className="flex min-w-0 items-center gap-1.5 truncate text-sm font-semibold tracking-[-0.015em] text-foreground">
                     {SectionIcon ? (
                       <SectionIcon className="size-4 shrink-0 text-gold-600 dark:text-gold-400" />
                     ) : null}
                     <span className="truncate">{sectionLabel ?? "Settings"}</span>
-                  </span>
+                  </SectionHeadingTag>
                 ) : (
                   <div className="flex min-w-0 items-center gap-1.5 text-sm">
                     <span className="shrink-0 font-medium text-muted-foreground">Settings</span>
                     {sectionLabel ? (
                       <>
                         <ChevronRightIcon
-                          className="size-3.5 shrink-0 text-muted-foreground/50"
+                          className="size-3.5 shrink-0 text-muted-foreground"
                           aria-hidden
                         />
-                        <span className="flex min-w-0 items-center gap-1.5 font-semibold tracking-[-0.015em] text-foreground">
+                        <SectionHeadingTag className="flex min-w-0 items-center gap-1.5 font-semibold tracking-[-0.015em] text-foreground">
                           {SectionIcon ? (
                             <SectionIcon className="size-3.5 shrink-0 text-gold-600 dark:text-gold-400" />
                           ) : null}
                           <span className="truncate">{sectionLabel}</span>
-                        </span>
+                        </SectionHeadingTag>
                         {activeSection?.description ? (
-                          <span className="hidden truncate pl-2 text-xs text-muted-foreground/75 lg:inline">
+                          <span className="hidden truncate pl-2 text-xs text-muted-foreground lg:inline">
                             {activeSection.description}
                           </span>
                         ) : null}
@@ -159,21 +181,21 @@ export function SettingsRouteLayout({ pending = false }: { pending?: boolean }) 
             )}
           >
             <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
-              <span className="shrink-0 font-medium text-muted-foreground/80">Settings</span>
+              <span className="shrink-0 font-medium text-muted-foreground">Settings</span>
               {sectionLabel ? (
                 <>
                   <ChevronRightIcon
-                    className="size-3.5 shrink-0 text-muted-foreground/45"
+                    className="size-3.5 shrink-0 text-muted-foreground"
                     aria-hidden
                   />
-                  <span className="flex min-w-0 items-center gap-1.5 font-semibold tracking-[-0.015em] text-foreground">
+                  <SectionHeadingTag className="flex min-w-0 items-center gap-1.5 font-semibold tracking-[-0.015em] text-foreground">
                     {SectionIcon ? (
                       <SectionIcon className="size-3.5 shrink-0 text-gold-600 dark:text-gold-400" />
                     ) : null}
                     <span className="truncate">{sectionLabel}</span>
-                  </span>
+                  </SectionHeadingTag>
                   {activeSection?.description ? (
-                    <span className="hidden truncate pl-2 text-xs text-muted-foreground/70 lg:inline">
+                    <span className="hidden truncate pl-2 text-xs text-muted-foreground lg:inline">
                       {activeSection.description}
                     </span>
                   ) : null}
@@ -192,6 +214,13 @@ export function SettingsRouteLayout({ pending = false }: { pending?: boolean }) 
 
         <div key={restoreSignal} className="min-h-0 flex flex-1 flex-col">
           {pending ? <SettingsPanelPending /> : <Outlet />}
+          {!isElectron && showRestoreDefaults ? (
+            <div className="flex shrink-0 items-center justify-end border-t border-border/70 bg-background px-4 py-2.5 md:hidden">
+              <Suspense fallback={null}>
+                <RestoreDefaultsButton onRestored={handleRestored} />
+              </Suspense>
+            </div>
+          ) : null}
         </div>
       </div>
     </SidebarInset>

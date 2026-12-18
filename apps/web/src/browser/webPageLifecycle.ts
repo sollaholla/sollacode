@@ -3,6 +3,7 @@ import {
   WEB_PAGE_LIFECYCLE_PATH,
   WebPageCheckpoint,
   type WebPageLifecycleEvent,
+  type WebPageMemorySample,
   type WebPageLifecycleReport,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -18,8 +19,21 @@ type HistoryNavigation = EventTarget & {
 
 let recordCurrentPage: ((event: WebPageLifecycleEvent) => void) | undefined;
 
+/** What the chat on screen holds; carried on every memory sample until the next chat opens. */
+let openThreadLoad: { readonly messages: number; readonly activities: number } | null = null;
+
 export function recordWebPageLifecycleEvent(event: WebPageLifecycleEvent): void {
+  if (event === "thread-open") openThreadLoad = null;
   recordCurrentPage?.(event);
+}
+
+/** A chat finished its first load: remember its size, then record the event. */
+export function recordWebPageThreadReady(load: {
+  readonly messages: number;
+  readonly activities: number;
+}): void {
+  openThreadLoad = { messages: load.messages, activities: load.activities };
+  recordCurrentPage?.("thread-ready");
 }
 
 function readCheckpoint(getStorage: () => Storage): WebPageCheckpoint | null {
@@ -47,6 +61,30 @@ function navigationKind(target: Window): WebPageLifecycleReport["navigation"] {
 }
 
 /** Records the preceding document even when WebKit sends no departure event. */
+const MEMORY_SAMPLE_INTERVAL_MS = 15_000;
+
+/** Counts loaded images, their decoded pixels and the DOM size. O(images), no layout. */
+export function sampleWebPageMemory(document: Document, elapsedMs: number): WebPageMemorySample {
+  let images = 0;
+  let pixels = 0;
+  const all = document.getElementsByTagName("img");
+  for (let index = 0; index < all.length; index += 1) {
+    const image = all[index]!;
+    if (!image.complete || image.naturalWidth === 0) continue;
+    images += 1;
+    pixels += image.naturalWidth * image.naturalHeight;
+  }
+  return {
+    elapsedMs,
+    images,
+    decodedMegapixels: Math.round(pixels / 100_000) / 10,
+    domNodes: document.getElementsByTagName("*").length,
+    ...(openThreadLoad === null
+      ? {}
+      : { threadMessages: openThreadLoad.messages, threadActivities: openThreadLoad.activities }),
+  };
+}
+
 export function installWebPageLifecycle(target: Window, version: string): () => void {
   const { document, navigator } = target;
   const isIOS =
@@ -66,18 +104,30 @@ export function installWebPageLifecycle(target: Window, version: string): () => 
   const historyNavigation = (target as Window & { navigation?: HistoryNavigation }).navigation;
   const events: Array<WebPageCheckpoint["events"][number]> = [];
   const elapsedMs = () => Math.max(0, Date.now() - startedAt);
-  const page: WebPageCheckpoint = {
+  const page: { -readonly [Key in keyof WebPageCheckpoint]: WebPageCheckpoint[Key] } = {
     version,
     startedAt,
     navigationApi: historyNavigation !== undefined,
     events,
   };
-  const append = (event: WebPageCheckpoint["events"][number]) => {
-    events.push(event);
-    if (events.length > WEB_PAGE_LIFECYCLE_MAX_EVENTS) events.shift();
+  const persist = () => {
     const serialized = JSON.stringify(page);
     writeCheckpoint(getSessionStorage, serialized);
     if (standalone) writeCheckpoint(getLocalStorage, serialized);
+  };
+  const takeMemorySample = () => {
+    const sample = sampleWebPageMemory(document, elapsedMs());
+    const peak = page.memory?.peak;
+    page.memory = {
+      last: sample,
+      peak: peak && peak.decodedMegapixels >= sample.decodedMegapixels ? peak : sample,
+    };
+  };
+  const append = (event: WebPageCheckpoint["events"][number]) => {
+    events.push(event);
+    if (events.length > WEB_PAGE_LIFECYCLE_MAX_EVENTS) events.shift();
+    takeMemorySample();
+    persist();
   };
   let splashDismissed = false;
   const record = (kind: WebPageLifecycleEvent) => {
@@ -132,7 +182,15 @@ export function installWebPageLifecycle(target: Window, version: string): () => 
   const onModuleError = () => record("module-error");
   const onScriptError = (event: Event) => {
     const tagName = (event.target as Element | null)?.tagName;
-    if ("message" in event || tagName === "SCRIPT") record("script-error");
+    if ("message" in event) {
+      const message = typeof event.message === "string" ? event.message : "";
+      // Safari dispatches benign ResizeObserver loop notifications as window
+      // error events; ignore them so `script-error` reflects real runtime bugs.
+      if (message.startsWith("ResizeObserver loop")) return;
+      record("script-error");
+      return;
+    }
+    if (tagName === "SCRIPT") record("script-error");
   };
   const onRejection = () => record("unhandled-rejection");
   const onOffline = () => record("offline");
@@ -194,9 +252,16 @@ export function installWebPageLifecycle(target: Window, version: string): () => 
   target.addEventListener("unhandledrejection", onRejection);
   target.addEventListener("offline", onOffline);
   target.addEventListener("online", onOnline);
+  // A page killed for memory leaves no event behind; the last sample before it does.
+  const memoryTimer = target.setInterval(() => {
+    if (document.visibilityState !== "visible") return;
+    takeMemorySample();
+    persist();
+  }, MEMORY_SAMPLE_INTERVAL_MS);
   reportStartup();
 
   return () => {
+    target.clearInterval(memoryTimer);
     if (recordCurrentPage === record) recordCurrentPage = undefined;
     document.removeEventListener("visibilitychange", onVisibility);
     target.removeEventListener("pagehide", onPageHide);

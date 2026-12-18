@@ -8,25 +8,35 @@
  * @module WorkspaceFileSystem
  */
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import { FILE_VIEW_TEXT_MAX_BYTES } from "@t3tools/shared/fileView";
-import { isExecutablePreviewFile } from "../process/executableFile.ts";
+import { isBinaryExecutableFile } from "../process/executableFile.ts";
+import * as ServerConfig from "../config.ts";
+import { isHardDeniedSensitiveHostPath, isUncPath } from "../fileView.ts";
+import {
+  canonicalizePathBestEffort,
+  hasGitMetadataSegment,
+  isPathWithinCanonicalRoot,
+} from "../pathSecurity.ts";
 
-import type {
-  ProjectCreateDirectoryInput,
-  ProjectCreateDirectoryResult,
-  ProjectDeleteEntryInput,
-  ProjectDeleteEntryResult,
-  ProjectReadFileInput,
-  ProjectReadFileResult,
-  ProjectRenameEntryInput,
-  ProjectRenameEntryResult,
-  ProjectWriteFileInput,
-  ProjectWriteFileResult,
+import {
+  PROJECT_WRITE_FILE_MAX_BYTES,
+  type ProjectCreateDirectoryInput,
+  type ProjectCreateDirectoryResult,
+  type ProjectDeleteEntryInput,
+  type ProjectDeleteEntryResult,
+  type ProjectReadFileInput,
+  type ProjectReadFileResult,
+  type ProjectRenameEntryInput,
+  type ProjectRenameEntryResult,
+  type ProjectWriteFileInput,
+  type ProjectWriteFileResult,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
@@ -239,16 +249,36 @@ function errnoCode(cause: unknown): string | undefined {
 }
 
 function isProtectedRelativePath(relativePath: string): boolean {
-  return relativePath.split("/").some((segment) => segment.toLowerCase() === ".git");
+  return hasGitMetadataSegment(relativePath);
 }
 
-function isWithinRealRoot(path: Path.Path, realWorkspaceRoot: string, candidate: string): boolean {
-  const relativeRealPath = path.relative(realWorkspaceRoot, candidate);
-  return !(
-    relativeRealPath.startsWith(`..${path.sep}`) ||
-    relativeRealPath === ".." ||
-    path.isAbsolute(relativeRealPath)
-  );
+/**
+ * Removes an incomplete trailing multi-byte UTF-8 sequence (at most 3 bytes)
+ * when a text file was truncated at a raw byte boundary so decoding never emits
+ * a trailing replacement character.
+ */
+export function trimIncompleteTrailingUtf8(bytes: Uint8Array): Uint8Array {
+  if (bytes.byteLength === 0) return bytes;
+  let index = bytes.byteLength - 1;
+  let continuations = 0;
+  while (index >= 0 && continuations < 3 && (bytes[index]! & 0xc0) === 0x80) {
+    index -= 1;
+    continuations += 1;
+  }
+  if (index < 0) return bytes;
+  const lead = bytes[index]!;
+  const expectedLength =
+    (lead & 0x80) === 0
+      ? 1
+      : (lead & 0xe0) === 0xc0
+        ? 2
+        : (lead & 0xf0) === 0xe0
+          ? 3
+          : (lead & 0xf8) === 0xf0
+            ? 4
+            : 1;
+  const availableLength = bytes.byteLength - index;
+  return availableLength < expectedLength ? bytes.subarray(0, index) : bytes;
 }
 
 export const make = Effect.gen(function* () {
@@ -256,6 +286,20 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+  const serverConfigOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const canonicalizeOptionalPath = (target: string | undefined) =>
+    target && target.length > 0
+      ? canonicalizePathBestEffort(fileSystem, path, target)
+      : Effect.succeed(undefined);
+  const sensitiveHostOptions = {
+    homeDir: yield* canonicalizeOptionalPath(NodeOS.homedir()),
+    stateDir: yield* canonicalizeOptionalPath(
+      Option.isSome(serverConfigOption) ? serverConfigOption.value.stateDir : undefined,
+    ),
+    baseDir: yield* canonicalizeOptionalPath(
+      Option.isSome(serverConfigOption) ? serverConfigOption.value.baseDir : undefined,
+    ),
+  };
 
   const assertNotProtected = Effect.fn("WorkspaceFileSystem.assertNotProtected")(function* (
     workspaceRoot: string,
@@ -271,7 +315,21 @@ export const make = Effect.gen(function* () {
 
   const resolveRealWorkspaceRoot = Effect.fn("WorkspaceFileSystem.resolveRealWorkspaceRoot")(
     function* (workspaceRoot: string, relativePath: string, resolvedPath: string) {
-      return yield* Effect.tryPromise({
+      if (isUncPath(workspaceRoot) || isUncPath(resolvedPath)) {
+        return yield* new WorkspaceFilePathEscapeError({
+          workspaceRoot,
+          relativePath,
+          resolvedWorkspaceRoot: workspaceRoot,
+          resolvedPath,
+        });
+      }
+      if (hasGitMetadataSegment(workspaceRoot)) {
+        return yield* new WorkspaceProtectedPathError({
+          workspaceRoot,
+          relativePath,
+        });
+      }
+      const realWorkspaceRoot = yield* Effect.tryPromise({
         try: () => NodeFSP.realpath(workspaceRoot),
         catch: (cause) =>
           new WorkspaceFileSystemOperationError({
@@ -283,6 +341,21 @@ export const make = Effect.gen(function* () {
             cause,
           }),
       });
+      if (hasGitMetadataSegment(realWorkspaceRoot)) {
+        return yield* new WorkspaceProtectedPathError({
+          workspaceRoot,
+          relativePath,
+        });
+      }
+      if (isHardDeniedSensitiveHostPath(realWorkspaceRoot, sensitiveHostOptions)) {
+        return yield* new WorkspaceFilePathEscapeError({
+          workspaceRoot,
+          relativePath,
+          resolvedWorkspaceRoot: realWorkspaceRoot,
+          resolvedPath: realWorkspaceRoot,
+        });
+      }
+      return realWorkspaceRoot;
     },
   );
 
@@ -292,9 +365,8 @@ export const make = Effect.gen(function* () {
       relativePath: string,
       realWorkspaceRoot: string,
       realCandidatePath: string,
-      options?: { readonly allowProtected?: boolean },
     ) {
-      if (!isWithinRealRoot(path, realWorkspaceRoot, realCandidatePath)) {
+      if (!isPathWithinCanonicalRoot(realCandidatePath, realWorkspaceRoot)) {
         return yield* new WorkspaceFilePathEscapeError({
           workspaceRoot,
           relativePath,
@@ -302,16 +374,25 @@ export const make = Effect.gen(function* () {
           resolvedPath: realCandidatePath,
         });
       }
-      if (!options?.allowProtected) {
-        const resolvedRelativePosix = path
-          .relative(realWorkspaceRoot, realCandidatePath)
-          .replaceAll("\\", "/");
-        if (resolvedRelativePosix.length > 0 && isProtectedRelativePath(resolvedRelativePosix)) {
-          return yield* new WorkspaceProtectedPathError({
-            workspaceRoot,
-            relativePath,
-          });
-        }
+      const resolvedRelativePosix = path
+        .relative(realWorkspaceRoot, realCandidatePath)
+        .replaceAll("\\", "/");
+      if (
+        hasGitMetadataSegment(realCandidatePath) ||
+        (resolvedRelativePosix.length > 0 && isProtectedRelativePath(resolvedRelativePosix))
+      ) {
+        return yield* new WorkspaceProtectedPathError({
+          workspaceRoot,
+          relativePath,
+        });
+      }
+      if (isHardDeniedSensitiveHostPath(realCandidatePath, sensitiveHostOptions)) {
+        return yield* new WorkspaceFilePathEscapeError({
+          workspaceRoot,
+          relativePath,
+          resolvedWorkspaceRoot: realWorkspaceRoot,
+          resolvedPath: realCandidatePath,
+        });
       }
     },
   );
@@ -406,6 +487,7 @@ export const make = Effect.gen(function* () {
       workspaceRoot: input.cwd,
       relativePath: input.relativePath,
     });
+    yield* assertNotProtected(input.cwd, target.relativePath);
 
     const realWorkspaceRoot = yield* resolveRealWorkspaceRoot(
       input.cwd,
@@ -429,7 +511,6 @@ export const make = Effect.gen(function* () {
       input.relativePath,
       realWorkspaceRoot,
       realTargetPath,
-      { allowProtected: true },
     );
 
     return yield* Effect.acquireUseRelease(
@@ -469,22 +550,29 @@ export const make = Effect.gen(function* () {
 
           const bytesToRead = Math.min(stat.size, FILE_VIEW_TEXT_MAX_BYTES);
           const buffer = Buffer.alloc(bytesToRead);
-          const { bytesRead } = yield* Effect.tryPromise({
-            try: () => handle.read(buffer, 0, bytesToRead, 0),
-            catch: (cause) =>
-              new WorkspaceFileSystemOperationError({
-                workspaceRoot: input.cwd,
-                relativePath: input.relativePath,
-                resolvedPath: realTargetPath,
-                operationPath: realTargetPath,
-                operation: "read",
-                cause,
-              }),
-          });
-          const fileBytes = buffer.subarray(0, bytesRead);
+          let totalRead = 0;
+          while (totalRead < bytesToRead) {
+            const { bytesRead } = yield* Effect.tryPromise({
+              try: () => handle.read(buffer, totalRead, bytesToRead - totalRead, totalRead),
+              catch: (cause) =>
+                new WorkspaceFileSystemOperationError({
+                  workspaceRoot: input.cwd,
+                  relativePath: input.relativePath,
+                  resolvedPath: realTargetPath,
+                  operationPath: realTargetPath,
+                  operation: "read",
+                  cause,
+                }),
+            });
+            if (bytesRead === 0) break;
+            totalRead += bytesRead;
+          }
+          const rawBytes = buffer.subarray(0, totalRead);
+          const truncated = stat.size > FILE_VIEW_TEXT_MAX_BYTES;
+          const fileBytes = truncated ? trimIncompleteTrailingUtf8(rawBytes) : rawBytes;
           if (
-            fileBytes.includes(0) ||
-            isExecutablePreviewFile(path.basename(realTargetPath), fileBytes, stat.mode)
+            rawBytes.includes(0) ||
+            isBinaryExecutableFile(path.basename(realTargetPath), rawBytes, stat.mode)
           ) {
             return yield* new WorkspaceBinaryFileError({
               workspaceRoot: input.cwd,
@@ -497,7 +585,7 @@ export const make = Effect.gen(function* () {
             relativePath: target.relativePath,
             contents: new TextDecoder("utf-8").decode(fileBytes),
             byteLength: stat.size,
-            truncated: stat.size > FILE_VIEW_TEXT_MAX_BYTES,
+            truncated,
             mtimeMs: stat.mtimeMs,
           };
         }),
@@ -520,6 +608,19 @@ export const make = Effect.gen(function* () {
   const writeFile: WorkspaceFileSystem["Service"]["writeFile"] = Effect.fn(
     "WorkspaceFileSystem.writeFile",
   )(function* (input) {
+    const contentByteLength = Buffer.byteLength(input.contents, "utf8");
+    if (contentByteLength > PROJECT_WRITE_FILE_MAX_BYTES) {
+      return yield* new WorkspaceFileSystemOperationError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath: input.relativePath,
+        operationPath: input.relativePath,
+        operation: "write-file",
+        cause: new Error(
+          `Workspace file write exceeds maximum size of ${PROJECT_WRITE_FILE_MAX_BYTES} bytes.`,
+        ),
+      });
+    }
     const target = yield* workspacePaths.resolveRelativePathWithinRoot({
       workspaceRoot: input.cwd,
       relativePath: input.relativePath,
@@ -554,23 +655,23 @@ export const make = Effect.gen(function* () {
           resolvedPath: target.absolutePath,
         });
       }
+      const realTarget = yield* Effect.tryPromise({
+        try: () => NodeFSP.realpath(target.absolutePath),
+        catch: () =>
+          new WorkspaceFilePathEscapeError({
+            workspaceRoot: input.cwd,
+            relativePath: target.relativePath,
+            resolvedWorkspaceRoot: realWorkspaceRoot,
+            resolvedPath: target.absolutePath,
+          }),
+      });
+      yield* assertRealPathWithinRoot(
+        input.cwd,
+        target.relativePath,
+        realWorkspaceRoot,
+        realTarget,
+      );
       if (existingStat.isSymbolicLink()) {
-        const realTarget = yield* Effect.tryPromise({
-          try: () => NodeFSP.realpath(target.absolutePath),
-          catch: () =>
-            new WorkspaceFilePathEscapeError({
-              workspaceRoot: input.cwd,
-              relativePath: target.relativePath,
-              resolvedWorkspaceRoot: realWorkspaceRoot,
-              resolvedPath: target.absolutePath,
-            }),
-        });
-        yield* assertRealPathWithinRoot(
-          input.cwd,
-          target.relativePath,
-          realWorkspaceRoot,
-          realTarget,
-        );
         const resolvedStat = yield* Effect.tryPromise({
           try: () => NodeFSP.stat(realTarget),
           catch: (cause) =>
@@ -784,6 +885,24 @@ export const make = Effect.gen(function* () {
         resolvedPath: fromTarget.absolutePath,
       });
     }
+    if (!fromStat.isSymbolicLink()) {
+      const realFrom = yield* Effect.tryPromise({
+        try: () => NodeFSP.realpath(fromTarget.absolutePath),
+        catch: () =>
+          new WorkspaceFilePathEscapeError({
+            workspaceRoot: input.cwd,
+            relativePath: fromTarget.relativePath,
+            resolvedWorkspaceRoot: realWorkspaceRoot,
+            resolvedPath: fromTarget.absolutePath,
+          }),
+      });
+      yield* assertRealPathWithinRoot(
+        input.cwd,
+        fromTarget.relativePath,
+        realWorkspaceRoot,
+        realFrom,
+      );
+    }
 
     if (fromTarget.relativePath === toTarget.relativePath) {
       return {
@@ -805,6 +924,24 @@ export const make = Effect.gen(function* () {
 
     const destStat = yield* lstatOrNull(input.cwd, toTarget.relativePath, toTarget.absolutePath);
     if (destStat !== null) {
+      if (!destStat.isSymbolicLink()) {
+        const realDest = yield* Effect.tryPromise({
+          try: () => NodeFSP.realpath(toTarget.absolutePath),
+          catch: () =>
+            new WorkspaceFilePathEscapeError({
+              workspaceRoot: input.cwd,
+              relativePath: toTarget.relativePath,
+              resolvedWorkspaceRoot: realWorkspaceRoot,
+              resolvedPath: toTarget.absolutePath,
+            }),
+        });
+        yield* assertRealPathWithinRoot(
+          input.cwd,
+          toTarget.relativePath,
+          realWorkspaceRoot,
+          realDest,
+        );
+      }
       const isCaseOnlySameEntry =
         fromStat.dev === destStat.dev &&
         fromStat.ino === destStat.ino &&
@@ -905,6 +1042,24 @@ export const make = Effect.gen(function* () {
         relativePath: target.relativePath,
         resolvedPath: target.absolutePath,
       });
+    }
+    if (!stat.isSymbolicLink()) {
+      const realTarget = yield* Effect.tryPromise({
+        try: () => NodeFSP.realpath(target.absolutePath),
+        catch: () =>
+          new WorkspaceFilePathEscapeError({
+            workspaceRoot: input.cwd,
+            relativePath: target.relativePath,
+            resolvedWorkspaceRoot: realWorkspaceRoot,
+            resolvedPath: target.absolutePath,
+          }),
+      });
+      yield* assertRealPathWithinRoot(
+        input.cwd,
+        target.relativePath,
+        realWorkspaceRoot,
+        realTarget,
+      );
     }
 
     // Never follow symlinks when deleting: remove only the symlink entry itself.

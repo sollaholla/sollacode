@@ -1,7 +1,69 @@
 type Environment = Record<string, string | undefined>;
 
-/** Restore the durable API endpoint when a Solla process was launched by Claude. */
+// The config folder the app had before Solla pointed a Claude CLI at one
+// account's folder. Empty when the app had none.
+const AMBIENT_CONFIG_DIR_TAG = "T3CODE_CLAUDE_AMBIENT_CONFIG_DIR";
+
+// Set by Claude Code on the processes it starts. Each one belongs to that
+// session alone: a relaunched app that keeps them hands every new Claude
+// session a dead session id, messaging socket and child-session flags.
+const CLAUDE_SESSION_KEYS = [
+  "CLAUDE_CODE_SESSION_ID",
+  "CLAUDE_CODE_CHILD_SESSION",
+  "CLAUDE_CODE_CHILD_NOTES_DIR",
+  "CLAUDE_CODE_MESSAGING_SOCKET",
+  "CLAUDE_CODE_MESSAGING_TOKEN",
+  "CLAUDE_CODE_SESSION_ATTENDED",
+  "CLAUDE_CODE_EXECPATH",
+  "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+  "CLAUDE_PID",
+  "CLAUDE_EFFORT",
+] as const;
+
+// Names the chat whose agent started the process (see sollaThreadTag.ts).
+const SOLLA_THREAD_KEY = "SOLLA_THREAD_ID";
+
+/**
+ * Environment for a Claude CLI that Solla points at a config folder other than
+ * the app's own (a Claude account). Tags it with the app's folder so a Solla
+ * launched from inside that session (an agent installing an update) gets its
+ * own folder back instead of one account's.
+ */
+export function claudeConfigDirEnvironment(env: Environment, configDir: string) {
+  return {
+    CLAUDE_CONFIG_DIR: configDir,
+    [AMBIENT_CONFIG_DIR_TAG]: env[AMBIENT_CONFIG_DIR_TAG] ?? env.CLAUDE_CONFIG_DIR ?? "",
+  };
+}
+
+/**
+ * Undo what a Claude session put in the environment of a Solla process it
+ * launched: its relay endpoint, its account folder and its session handles.
+ * Reported 2026-12-08: every agent-run update relaunched Solla with that
+ * agent's account folder as the shared Claude folder, so the account it ran
+ * on failed to load ("unknown provider instance") and the other accounts
+ * re-linked their shared files into it, looping them through each other.
+ */
 export function restoreInheritedClaudeEnvironment(env: Environment): void {
+  const inheritedClaudeSession =
+    env.CLAUDECODE === "1" ||
+    env.CLAUDE_CODE_ENTRYPOINT !== undefined ||
+    env.CLAUDE_CODE_SESSION_ID !== undefined;
+  const ambientConfigDir = env[AMBIENT_CONFIG_DIR_TAG];
+  if (ambientConfigDir !== undefined) {
+    if (ambientConfigDir) env.CLAUDE_CONFIG_DIR = ambientConfigDir;
+    else delete env.CLAUDE_CONFIG_DIR;
+    delete env[AMBIENT_CONFIG_DIR_TAG];
+  }
+  if (inheritedClaudeSession) {
+    for (const key of CLAUDE_SESSION_KEYS) delete env[key];
+    // Solla turns the CLI's own retries off for the sessions it runs. A
+    // relaunched app passing that on would bake it into every provider.
+    if (env[SOLLA_THREAD_KEY] !== undefined && env.CLAUDE_CODE_MAX_RETRIES === "0") {
+      delete env.CLAUDE_CODE_MAX_RETRIES;
+    }
+  }
+  delete env[SOLLA_THREAD_KEY];
   const sessionProxy = env.T3CODE_CLAUDE_PROXY_BASE_URL;
   const inheritedEndpoint = env.ANTHROPIC_BASE_URL;
   if (sessionProxy && inheritedEndpoint === sessionProxy) {

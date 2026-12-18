@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -73,7 +74,9 @@ const assistant = makeAgent("assistant", "Assistant");
 const helper = makeAgent("helper", "Helper");
 
 /** A Mac with a Messages history held in memory. */
-const makeFakeHost = () => {
+const makeFakeHost = (options?: {
+  readonly sentFilesQueue?: Queue.Queue<{ chatGuid: string | null; path: string; name: string }>;
+}) => {
   const rows: Array<MessagesRow> = [];
   const sent: Array<{ chatGuid: string | null; handle: string | null; text: string }> = [];
   const sentFiles: Array<{ chatGuid: string | null; path: string; name: string }> = [];
@@ -88,6 +91,7 @@ const makeFakeHost = () => {
     { handle: FRIEND, name: "Alex Rivera" },
     { handle: "+15555550177", name: "Sam Lee" },
   ];
+  const sentFilesQueue = options?.sentFilesQueue;
   const host: MessagesHost = {
     supported: true,
     latestRowId: () => rows.at(-1)?.rowId ?? 0,
@@ -101,7 +105,11 @@ const makeFakeHost = () => {
     },
     attachmentStagingDir: STAGING_DIR,
     sendFile: async ({ chatGuid, path, name }) => {
-      sentFiles.push({ chatGuid, path, name });
+      const entry = { chatGuid, path, name };
+      sentFiles.push(entry);
+      if (sentFilesQueue !== undefined) {
+        Queue.offerUnsafe(sentFilesQueue, entry);
+      }
       return "sent";
     },
     probeSend: async () => "granted",
@@ -213,7 +221,7 @@ const makeLayer = (
     ),
   );
 
-const tick = Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 20)));
+const tick = Effect.repeat(Effect.yieldNow, { times: 8 });
 /** Lets the watcher wake, wait out its debounce, and read. */
 const read = tick.pipe(Effect.andThen(TestClock.adjust("100 millis")), Effect.andThen(tick));
 /** Reads, then waits out the quiet that passes a chat's texts on as one message. */
@@ -229,7 +237,12 @@ it.layer(NodeSqliteClient.layerMemory())("agent messages", (it) => {
       Effect.gen(function* () {
         yield* TestClock.setTime(Date.now());
         yield* runMigrations();
-        const mac = makeFakeHost();
+        const sentFilesQueue = yield* Queue.unbounded<{
+          chatGuid: string | null;
+          path: string;
+          name: string;
+        }>();
+        const mac = makeFakeHost({ sentFilesQueue });
         const station = makeAgent("remote-agent", "Station");
         const source = {
           environmentId: EnvironmentId.make("remote-environment"),
@@ -238,8 +251,10 @@ it.layer(NodeSqliteClient.layerMemory())("agent messages", (it) => {
           httpBaseUrl: "https://example.test",
         };
         const calls: Array<RemoteMessagesRequest> = [];
+        const requestQueue = yield* Queue.unbounded<RemoteMessagesRequest>();
         const remoteSql = yield* Layer.build(Layer.fresh(NodeSqliteClient.layerMemory()));
         const remoteCommands: Array<OrchestrationCommand> = [];
+        const remoteCommandQueue = yield* Queue.unbounded<OrchestrationCommand>();
         yield* runMigrations().pipe(Effect.provide(remoteSql));
         const windows = Layer.mergeAll(
           VmAgentStoreLive,
@@ -258,6 +273,7 @@ it.layer(NodeSqliteClient.layerMemory())("agent messages", (it) => {
             dispatch: (command) =>
               Effect.sync(() => {
                 remoteCommands.push(command);
+                Queue.offerUnsafe(remoteCommandQueue, command);
                 return { sequence: remoteCommands.length };
               }),
           }),
@@ -280,7 +296,12 @@ it.layer(NodeSqliteClient.layerMemory())("agent messages", (it) => {
           },
           request: (_source, input) =>
             handleRemoteMessages(input).pipe(
-              Effect.tap(() => Effect.sync(() => calls.push(input))),
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  calls.push(input);
+                  Queue.offerUnsafe(requestQueue, input);
+                }),
+              ),
               Effect.orDie,
               Effect.provide(remoteServices),
             ),
@@ -525,6 +546,8 @@ it.layer(NodeSqliteClient.layerMemory())("agent messages", (it) => {
           });
 
           // Inbound image-only text from a shared contact bridges the image as a real attachment.
+          yield* Queue.clear(remoteCommandQueue);
+          yield* Queue.clear(requestQueue);
           const inboundPhotoPath = NodePath.join(FILES_ROOT, "inbound-photo.png");
           const tinyPng = Buffer.from(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -539,9 +562,13 @@ it.layer(NodeSqliteClient.layerMemory())("agent messages", (it) => {
           });
           yield* read;
           yield* TestClock.adjust("11 seconds");
-          const inboundImageCommand = remoteCommands.at(-1);
-          assert.strictEqual(inboundImageCommand?.type, "thread.turn.start");
-          if (inboundImageCommand?.type === "thread.turn.start") {
+          const inboundImageCommand = yield* Queue.take(remoteCommandQueue);
+          while ((yield* Queue.take(requestQueue)).action !== "deliver") {
+            // Drain sync calls until the deliver response returns to remote.poll.
+          }
+          yield* tick;
+          assert.strictEqual(inboundImageCommand.type, "thread.turn.start");
+          if (inboundImageCommand.type === "thread.turn.start") {
             assert.notInclude(inboundImageCommand.message.text, "carries text only");
             assert.lengthOf(inboundImageCommand.message.attachments, 1);
             const firstAttachment = inboundImageCommand.message.attachments[0];
@@ -553,6 +580,7 @@ it.layer(NodeSqliteClient.layerMemory())("agent messages", (it) => {
           }
 
           // Outbound image from the remote agent is staged and sent through Mac Messages.
+          yield* Queue.clear(sentFilesQueue);
           const outboundPhotoPath = NodePath.join(FILES_ROOT, "outbound-photo.png");
           NodeFS.writeFileSync(outboundPhotoPath, tinyPng);
           const queuedImage = yield* sendFromWindows(windowsChat!.chatId, "Here is the photo.", [
@@ -569,6 +597,8 @@ it.layer(NodeSqliteClient.layerMemory())("agent messages", (it) => {
           assert.include(videoRefused.detail, "Mac bridge supports");
           const sentFilesBefore = mac.sentFiles.length;
           yield* TestClock.adjust("11 seconds");
+          yield* Queue.take(sentFilesQueue);
+          yield* tick;
           assert.deepStrictEqual(mac.sent.at(-1), {
             chatGuid: FRIEND_CHAT,
             handle: FRIEND,
@@ -1017,6 +1047,33 @@ it.layer(NodeSqliteClient.layerMemory())("agent messages", (it) => {
           }),
         );
         assert.include(contactTaken.message, "already texts Assistant");
+
+        // An unnamed email contact conflict must not echo the raw email address in errors.
+        const emailHandle = "teammate@example.com";
+        yield* messages.setAgent({
+          vmAgentId: assistant.vmAgentId,
+          enabled: true,
+          noteToSelf: true,
+          contacts: [
+            { handle: FRIEND, name: "Friend", mode: "reply", instructions: null },
+            { handle: emailHandle, name: null, mode: "reply", instructions: null },
+          ],
+        });
+        const emailTaken = yield* Effect.flip(
+          messages.setAgent({
+            vmAgentId: helper.vmAgentId,
+            enabled: true,
+            noteToSelf: false,
+            contacts: [{ handle: emailHandle, name: null, mode: "reply", instructions: null }],
+          }),
+        );
+        assert.equal(emailTaken._tag, "VmAgentMessagesError");
+        if (emailTaken._tag !== "VmAgentMessagesError") {
+          assert.fail("Expected VmAgentMessagesError");
+        }
+        assert.include(emailTaken.message, "already texts Assistant");
+        assert.notInclude(emailTaken.message, emailHandle);
+        assert.notInclude(emailTaken.detail, emailHandle);
 
         // Disconnected: it stops listening and refuses to send.
         yield* messages.connect(false);

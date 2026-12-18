@@ -2,6 +2,9 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
+import * as Context from "effect/Context";
+import * as Layer from "effect/Layer";
+
 /**
  * Skills Solla gives every Claude chat, as a local Claude Code plugin: its own
  * (below) and the Anthropic skills bundled with the server. Only a
@@ -55,17 +58,27 @@ Skip this for a one-file fix you could describe in a sentence.`,
   },
 ];
 
-const enabledThreads = new Set<string>();
-
-/** Set by ProviderService from the `sollaSkills` setting before a session starts. */
-export function setSollaSkillsEnabled(threadId: string, enabled: boolean): void {
-  if (enabled) enabledThreads.add(threadId);
-  else enabledThreads.delete(threadId);
+export interface SollaSkillsStoreShape {
+  readonly setEnabled: (threadId: string, enabled: boolean) => void;
+  readonly isEnabled: (threadId: string) => boolean;
 }
 
-export function sollaSkillsEnabled(threadId: string): boolean {
-  return enabledThreads.has(threadId);
+export function createSollaSkillsStore(): SollaSkillsStoreShape {
+  const enabledThreads = new Set<string>();
+  return {
+    setEnabled: (threadId, enabled) => {
+      if (enabled) enabledThreads.add(threadId);
+      else enabledThreads.delete(threadId);
+    },
+    isEnabled: (threadId) => enabledThreads.has(threadId),
+  };
 }
+
+export class SollaSkillsStore extends Context.Service<SollaSkillsStore, SollaSkillsStoreShape>()(
+  "t3/provider/sollaSkills/SollaSkillsStore",
+) {}
+
+export const SollaSkillsStoreLive = Layer.sync(SollaSkillsStore, createSollaSkillsStore);
 
 function skillFile(skill: SollaSkill): string {
   return `---\nname: ${skill.name}\ndescription: ${JSON.stringify(skill.description)}\n---\n\n${skill.body}\n`;

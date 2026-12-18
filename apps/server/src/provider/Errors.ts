@@ -2,6 +2,9 @@ import * as Schema from "effect/Schema";
 
 import type { CheckpointServiceError } from "../checkpointing/Errors.ts";
 
+export const missingSharedReply =
+  "The provider did not return an addressed JSON reply. No other chat’s response was used.";
+
 /**
  * ProviderAdapterValidationError - Invalid adapter API input.
  */
@@ -85,6 +88,8 @@ export class ProviderAdapterProcessError extends Schema.TaggedErrorClass<Provide
     return `Provider adapter process error (${this.provider}) for thread ${this.threadId}: ${this.detail}`;
   }
 }
+
+export const VIBE_DEPLOY_ADMISSION_OPERATION = "ProviderService.validateVibeDeploy";
 
 /**
  * ProviderValidationError - Invalid provider API input.

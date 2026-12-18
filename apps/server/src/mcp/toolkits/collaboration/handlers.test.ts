@@ -156,6 +156,8 @@ const makeHarness = (
     readonly delegatedThreadIds?: ReadonlySet<ThreadId>;
     readonly vmAgentThreadIds?: ReadonlySet<ThreadId>;
     readonly stoppedAgentThreadIds?: ReadonlySet<ThreadId>;
+    /** Custom provider snapshots for usage-limit tests. */
+    readonly providers?: ReadonlyArray<ServerProvider>;
     /** The person's "Start chats in Agent mode" switch; on unless a test turns it off. */
     readonly startChatsInAgentMode?: boolean;
   } = {},
@@ -268,7 +270,7 @@ const makeHarness = (
     latestSequence: Effect.sync(() => sequence),
   });
   const providerLayer = Layer.mock(ProviderRegistry)({
-    getProviders: Effect.succeed([provider, claudeProvider]),
+    getProviders: Effect.succeed(options.providers ?? [provider, claudeProvider]),
   });
   const historyLayer = Layer.succeed(ThreadHistoryQuery.ThreadHistoryQuery, {
     query: (request) =>
@@ -453,6 +455,73 @@ it.effect(
   },
 );
 
+it.effect("refuses privilege escalation via set_model and create_side_chat", () => {
+  const restricted = makeThread(mainThreadId, "Restricted", {
+    runtimeMode: "approval-required",
+    interactionMode: "plan",
+  });
+  const harness = makeHarness([restricted], { startChatsInAgentMode: true });
+  return Effect.gen(function* () {
+    const widenRuntime = yield* callTool(
+      {
+        action: "set_model",
+        modelSelection: { instanceId: codexInstanceId, model: "gpt-5.6-sol" },
+        runtimeMode: "full-access",
+      },
+      invocationFor(mainThreadId),
+    );
+    expect(widenRuntime.isError).toBe(true);
+
+    const widenInteraction = yield* callTool(
+      {
+        action: "set_model",
+        modelSelection: { instanceId: codexInstanceId, model: "gpt-5.6-sol" },
+        interactionMode: "agent",
+      },
+      invocationFor(mainThreadId),
+    );
+    expect(widenInteraction.isError).toBe(true);
+
+    const sideWiden = yield* callTool(
+      {
+        action: "create_side_chat",
+        title: "Escalate",
+        task: "Run commands",
+        runtimeMode: "full-access",
+      },
+      invocationFor(mainThreadId),
+    );
+    expect(sideWiden.isError).toBe(true);
+
+    const sideAgent = yield* callTool(
+      {
+        action: "create_side_chat",
+        title: "Escalate agent",
+        task: "Run commands",
+        interactionMode: "agent",
+      },
+      invocationFor(mainThreadId),
+    );
+    expect(sideAgent.isError).toBe(true);
+
+    // Default side chat created from an approval-required + plan thread stays clamped.
+    const clampedSide = yield* callTool(
+      {
+        action: "create_side_chat",
+        title: "Plan research",
+        task: "Inspect docs",
+      },
+      invocationFor(mainThreadId),
+    );
+    expect(clampedSide.isError).toBe(false);
+    expect(harness.commands[0]).toMatchObject({
+      type: "thread.fork",
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+    });
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("starts side chats in Default mode while Start chats in Agent mode is off", () => {
   const harness = makeHarness(undefined, { startChatsInAgentMode: false });
   return Effect.gen(function* () {
@@ -471,7 +540,7 @@ it.effect("starts side chats in Default mode while Start chats in Agent mode is 
 
 it.effect("creates and starts an Agent side task while leaving the source active", () => {
   const source = {
-    ...makeThread(mainThreadId, "Main"),
+    ...makeThread(mainThreadId, "Main", { interactionMode: "agent" }),
     latestTurn: {
       turnId: TurnId.make("turn-main-running"),
       state: "running" as const,
@@ -560,7 +629,7 @@ it.effect("lets a custom agent's chat fork side chats like any other chat", () =
 });
 
 it.effect("binds an explicitly selected provider atomically to the side-chat fork", () => {
-  const harness = makeHarness([makeThread(mainThreadId, "Main")]);
+  const harness = makeHarness([makeThread(mainThreadId, "Main", { interactionMode: "agent" })]);
   return Effect.gen(function* () {
     const result = yield* callTool(
       {
@@ -596,7 +665,15 @@ it.effect("binds an explicitly selected provider atomically to the side-chat for
 });
 
 it.effect("creates side tasks requested by a side agent as visible siblings", () => {
-  const harness = makeHarness();
+  const harness = makeHarness([
+    makeThread(mainThreadId, "Main", { interactionMode: "agent" }),
+    makeThread(sideThreadId, "Side", {
+      isSideChat: true,
+      parentThreadId: mainThreadId,
+      browserProfileThreadId: mainThreadId,
+      interactionMode: "agent",
+    }),
+  ]);
   return Effect.gen(function* () {
     const result = yield* callTool(
       { action: "create_side_chat", title: "Sibling task", task: "Investigate independently." },
@@ -777,3 +854,85 @@ it.effect("caps how often a chat can message related chats, so two can't loop fo
     expect(harness.commands).toHaveLength(20);
   }).pipe(Effect.provide(harness.layer));
 });
+
+it.effect(
+  "refuses message_related_chat on a usage-limit paused chat, refuses create_side_chat on an exhausted provider, and exposes status in list_related_chats",
+  () => {
+    const resetAt = "2099-08-20T12:00:00.000Z";
+    const exhaustedClaude: ServerProvider = {
+      ...claudeProvider,
+      displayName: "Claude",
+      auth: { status: "authenticated", label: "Work" },
+      accountUsageReportedAt: createdAt,
+      accountUsage: { rate_limits: { seven_day: { utilization: 100, resets_at: resetAt } } },
+    };
+    const pausedMain: OrchestrationThreadShell = {
+      ...makeThread(mainThreadId, "Main chat"),
+      modelSelection: { instanceId: claudeProvider.instanceId, model: "claude-fable-5" },
+      latestTurn: {
+        turnId: TurnId.make("turn-1"),
+        state: "error",
+        requestedAt: createdAt,
+        startedAt: createdAt,
+        completedAt: createdAt,
+        assistantMessageId: null,
+      },
+      session: {
+        threadId: mainThreadId,
+        status: "error",
+        providerName: "Claude",
+        providerInstanceId: claudeProvider.instanceId,
+        runtimeMode: "full-access",
+        activeTurnId: null,
+        lastError: "You've hit your usage limit",
+        updatedAt: createdAt,
+      },
+    };
+    const activeSide = makeThread(sideThreadId, "Side chat", {
+      isSideChat: true,
+      parentThreadId: mainThreadId,
+    });
+    const harness = makeHarness([pausedMain, activeSide], {
+      providers: [provider, exhaustedClaude],
+    });
+    return Effect.gen(function* () {
+      const listed = yield* callTool({ action: "list_related_chats" }, invocationFor(sideThreadId));
+      expect(listed.isError).toBe(false);
+      const related = (listed.structuredContent as { relatedChats: Array<Record<string, unknown>> })
+        .relatedChats;
+      const parentRow = related.find((entry) => entry.threadId === mainThreadId);
+      expect(parentRow).toMatchObject({
+        pausedOnUsageLimit: true,
+        usageLimit: {
+          reason: "usage-limit",
+          providerInstanceId: claudeProvider.instanceId,
+          resetsAt: resetAt,
+        },
+      });
+
+      const refusedMsg = yield* callTool(
+        { action: "message_related_chat", threadId: mainThreadId, message: "Any update?" },
+        invocationFor(sideThreadId),
+      );
+      expect(refusedMsg.isError).toBe(true);
+      const msgText = (refusedMsg.content[0] as { text: string }).text;
+      expect(msgText).toContain("paused on a usage limit");
+      expect(msgText).toContain("Do not keep retrying");
+      expect(msgText).toContain(resetAt);
+
+      const refusedSide = yield* callTool(
+        {
+          action: "create_side_chat",
+          task: "Audit tests",
+          modelSelection: { instanceId: claudeProvider.instanceId, model: "claude-fable-5" },
+        },
+        invocationFor(sideThreadId),
+      );
+      expect(refusedSide.isError).toBe(true);
+      const sideText = (refusedSide.content[0] as { text: string }).text;
+      expect(sideText).toContain("out of usage");
+      expect(sideText).toContain("Do not keep retrying");
+      expect(harness.commands).toEqual([]);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);

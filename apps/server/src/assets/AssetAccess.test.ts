@@ -33,6 +33,7 @@ import {
   WORKSPACE_RASTER_IMAGE_MAX_BYTES,
   detectWorkspaceRasterMimeType,
   ensureUtf8Charset,
+  issueArtifactAssetUrl,
   issueAssetUrl,
   resolveAsset,
 } from "./AssetAccess.ts";
@@ -582,6 +583,45 @@ describe("AssetAccess", () => {
     }).pipe(Effect.provide(testLayer)),
   );
 
+  it.effect("refuses sensitive host paths via thread-file and thread-dir-tree traversal", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const outside = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-asset-thread-sensitive-",
+      });
+      const userdataDir = path.join(outside, ".t3", "userdata");
+      yield* fileSystem.makeDirectory(userdataDir, { recursive: true });
+      const secretFile = path.join(userdataDir, "secrets");
+      yield* fileSystem.writeFileString(secretFile, "super-secret");
+      const okFile = path.join(outside, "notes.txt");
+      yield* fileSystem.writeFileString(okFile, "hello");
+
+      const directErr = yield* issueAssetUrl({
+        resource: { _tag: "thread-file", threadId: ThreadId.make("thread-1"), path: secretFile },
+        threadNamesFile: true,
+      }).pipe(Effect.flip);
+      expect(directErr).toMatchObject({
+        _tag: "AssetThreadFileRefusedError",
+        reason: "sensitive-path",
+      });
+
+      const treeIssued = yield* issueAssetUrl({
+        resource: { _tag: "thread-file", threadId: ThreadId.make("thread-1"), path: outside },
+        threadNamesFile: true,
+      });
+      const suffix = treeIssued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+      const sep = suffix.indexOf("/");
+      const token = suffix.slice(0, sep);
+      const rootSegment = suffix.slice(sep + 1);
+      expect(yield* resolveAsset(token, `${rootSegment}/notes.txt`)).toMatchObject({
+        kind: "file",
+        fileViewer: true,
+      });
+      expect(yield* resolveAsset(token, `${rootSegment}/.t3/userdata/secrets`)).toBeNull();
+    }).pipe(Effect.provide(testLayer)),
+  );
+
   it.effect("serves valid image bytes for an exact dynamic Read path under the OS temp root", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -932,5 +972,411 @@ describe("AssetAccess", () => {
       expect(error._tag).toBe("AssetProjectFaviconResolutionError");
       expect(error.cause).toBe(resolutionCause);
     }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "sniffs raster image headers via bounded prefix reads instead of reading the whole file",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-asset-prefix-sniff-",
+        });
+        const imagePath = path.join(root, "large.png");
+        const pngHeader = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+        yield* fileSystem.writeFile(imagePath, pngHeader);
+
+        let readFileCalls = 0;
+        const instrumentedFs = FileSystem.make({
+          ...fileSystem,
+          readFile: (target) => {
+            if (target.endsWith("large.png")) {
+              readFileCalls += 1;
+            }
+            return fileSystem.readFile(target);
+          },
+        });
+
+        const issued = yield* issueAssetUrl({
+          resource: {
+            _tag: "workspace-file",
+            threadId: ThreadId.make("thread-prefix"),
+            path: "large.png",
+          },
+          workspaceRoot: root,
+        }).pipe(Effect.provideService(FileSystem.FileSystem, instrumentedFs));
+
+        const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const sep = suffix.indexOf("/");
+        const resolved = yield* resolveAsset(suffix.slice(0, sep), suffix.slice(sep + 1)).pipe(
+          Effect.provideService(FileSystem.FileSystem, instrumentedFs),
+        );
+
+        expect(resolved).not.toBeNull();
+        expect(readFileCalls).toBe(0);
+      }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("re-resolves symlinks at serve time and rejects TOCTOU swaps to sensitive files", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = yield* ServerConfig.ServerConfig;
+      const dir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-asset-toctou-",
+      });
+      const filePath = path.join(dir, "report.txt");
+      yield* fileSystem.writeFileString(filePath, "harmless");
+
+      const issued = yield* issueAssetUrl({
+        resource: {
+          _tag: "thread-file",
+          threadId: ThreadId.make("thread-toctou"),
+          path: filePath,
+        },
+        threadNamesFile: true,
+      });
+
+      // Swap the previously harmless file for a symlink to a Solla state file.
+      const secretPath = path.join(config.stateDir, "settings.json");
+      yield* fileSystem.makeDirectory(config.stateDir, { recursive: true });
+      yield* fileSystem.writeFileString(secretPath, '{"secret":true}');
+      yield* fileSystem.remove(filePath);
+      yield* fileSystem.symlink(secretPath, filePath);
+
+      const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+      const sep = suffix.indexOf("/");
+      const resolved = yield* resolveAsset(suffix.slice(0, sep), suffix.slice(sep + 1));
+
+      expect(resolved).toBeNull();
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("blocks .git metadata in thread-file issuance and thread-dir-tree traversal", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const repoDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-asset-git-block-",
+      });
+      const gitDir = path.join(repoDir, ".git");
+      const gitConfig = path.join(gitDir, "config");
+      const symlinkToGitConfig = path.join(repoDir, "alias.txt");
+      yield* fileSystem.makeDirectory(gitDir, { recursive: true });
+      yield* fileSystem.writeFileString(gitConfig, "[core]\n\trepositoryformatversion = 0\n");
+      yield* fileSystem.symlink(gitConfig, symlinkToGitConfig);
+
+      // Direct issuance of `.git/config` or symlink to `.git/config` must be refused.
+      for (const target of [gitDir, gitConfig, symlinkToGitConfig]) {
+        const err = yield* issueAssetUrl({
+          resource: {
+            _tag: "thread-file",
+            threadId: ThreadId.make("thread-git"),
+            path: target,
+          },
+          threadNamesFile: true,
+        }).pipe(Effect.flip);
+        expect(err._tag).toBe("AssetThreadFileRefusedError");
+      }
+
+      // Directory tree capability issued for repoDir must block `.git` traversal and symlinks.
+      const dirIssued = yield* issueAssetUrl({
+        resource: {
+          _tag: "thread-file",
+          threadId: ThreadId.make("thread-git"),
+          path: repoDir,
+        },
+        threadNamesFile: true,
+      });
+      const suffix = dirIssued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+      const sep = suffix.indexOf("/");
+      const token = suffix.slice(0, sep);
+      const rootName = decodeURIComponent(suffix.slice(sep + 1));
+
+      for (const forbiddenSubpath of [
+        `${rootName}/.git`,
+        `${rootName}/.git/config`,
+        `${rootName}/.git./config`,
+        `${rootName}/alias.txt`,
+      ]) {
+        expect(yield* resolveAsset(token, forbiddenSubpath)).toBeNull();
+      }
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "refuses forbidden host roots ($HOME, /, /etc, /tmp) for thread-dir-tree issuance and blocks .env files and root symlink swaps",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const hostPlatform = yield* HostProcessPlatform;
+        const forbiddenDirs =
+          hostPlatform === "win32"
+            ? [NodeOS.homedir(), process.env.SystemRoot ?? "C:\\Windows"]
+            : [NodeOS.homedir(), "/", "/etc", "/tmp"];
+
+        for (const forbiddenDir of forbiddenDirs) {
+          const err = yield* issueAssetUrl({
+            resource: {
+              _tag: "thread-file",
+              threadId: ThreadId.make("thread-forbidden-root"),
+              path: forbiddenDir,
+            },
+            threadNamesFile: true,
+          }).pipe(Effect.flip);
+          expect(err).toMatchObject({
+            _tag: "AssetThreadFileRefusedError",
+            reason: "sensitive-path",
+          });
+        }
+
+        const sandbox = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-asset-dir-tree-env-",
+        });
+        const allowedDir = path.join(sandbox, "project");
+        const outsideDir = path.join(sandbox, "other");
+        yield* fileSystem.makeDirectory(allowedDir, { recursive: true });
+        yield* fileSystem.makeDirectory(outsideDir, { recursive: true });
+        yield* fileSystem.writeFileString(path.join(allowedDir, "readme.txt"), "ok");
+        yield* fileSystem.writeFileString(path.join(allowedDir, ".env"), "SECRET=1");
+        yield* fileSystem.writeFileString(path.join(allowedDir, ".env.local"), "SECRET=2");
+        yield* fileSystem.writeFileString(path.join(outsideDir, "readme.txt"), "swapped");
+
+        const issued = yield* issueAssetUrl({
+          resource: {
+            _tag: "thread-file",
+            threadId: ThreadId.make("thread-dir-env"),
+            path: allowedDir,
+          },
+          threadNamesFile: true,
+        });
+        const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const sep = suffix.indexOf("/");
+        const token = suffix.slice(0, sep);
+        const rootName = decodeURIComponent(suffix.slice(sep + 1));
+
+        expect(yield* resolveAsset(token, `${rootName}/readme.txt`)).toMatchObject({
+          kind: "file",
+          fileViewer: true,
+        });
+        expect(yield* resolveAsset(token, `${rootName}/.env`)).toBeNull();
+        expect(yield* resolveAsset(token, `${rootName}/.env.local`)).toBeNull();
+
+        // Swapping the signed directory root with a symlink must fail closed.
+        yield* fileSystem.remove(allowedDir, { recursive: true });
+        yield* fileSystem.symlink(outsideDir, allowedDir);
+        expect(yield* resolveAsset(token, `${rootName}/readme.txt`)).toBeNull();
+      }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "rejects symlink swaps on exact-file tokens, fails closed on non-raster external images, and enforces workspace sensitive-path + dot-prefix rules",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sandbox = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-asset-exact-swap-",
+        });
+        const workspace = path.join(sandbox, "workspace");
+        const outside = path.join(sandbox, "outside");
+        yield* fileSystem.makeDirectory(workspace, { recursive: true });
+        yield* fileSystem.makeDirectory(outside, { recursive: true });
+
+        const pngBytes = new Uint8Array(64);
+        pngBytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+        const externalPng = path.join(outside, "photo.png");
+        const externalEnv = path.join(outside, "app.env");
+        yield* fileSystem.writeFile(externalPng, pngBytes);
+        yield* fileSystem.writeFileString(externalEnv, "API_KEY=secret\n");
+
+        // Issue signed external-image-exact token for photo.png, then swap with symlink to app.env.
+        const issuedImage = yield* issueAssetUrl({
+          resource: {
+            _tag: "workspace-file",
+            threadId: ThreadId.make("thread-swap"),
+            path: externalPng,
+          },
+          workspaceRoot: workspace,
+          allowExternalExactImage: true,
+        });
+        const imgSuffix = issuedImage.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const imgSep = imgSuffix.indexOf("/");
+        const imgToken = imgSuffix.slice(0, imgSep);
+
+        // Trailing `.junk` segment in signed token must be rejected.
+        expect(yield* resolveAsset(`${imgToken}.junk`, "photo.png")).toBeNull();
+
+        yield* fileSystem.remove(externalPng);
+        yield* fileSystem.symlink(externalEnv, externalPng);
+        expect(yield* resolveAsset(imgToken, "photo.png")).toBeNull();
+
+        // Issue signed thread-file-exact token, then swap with symlink to another non-hard-denied file.
+        const threadDoc = path.join(outside, "report.txt");
+        yield* fileSystem.writeFileString(threadDoc, "public report\n");
+        const issuedDoc = yield* issueAssetUrl({
+          resource: {
+            _tag: "thread-file",
+            threadId: ThreadId.make("thread-swap"),
+            path: threadDoc,
+          },
+          threadNamesFile: true,
+        });
+        const docSuffix = issuedDoc.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const docSep = docSuffix.indexOf("/");
+        const docToken = docSuffix.slice(0, docSep);
+
+        yield* fileSystem.remove(threadDoc);
+        yield* fileSystem.symlink(externalEnv, threadDoc);
+        expect(yield* resolveAsset(docToken, "report.txt")).toBeNull();
+
+        // Workspace asset resolution allows legitimate `..notes.png` filenames,
+        // while blocking nested `.solla-code/userdata/secrets` paths.
+        const dotDotPng = path.join(workspace, "..notes.png");
+        yield* fileSystem.writeFile(dotDotPng, pngBytes);
+        const dotDotIssued = yield* issueAssetUrl({
+          resource: {
+            _tag: "workspace-file",
+            threadId: ThreadId.make("thread-swap"),
+            path: "..notes.png",
+          },
+          workspaceRoot: workspace,
+        });
+        const ddSuffix = dotDotIssued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const ddSep = ddSuffix.indexOf("/");
+        expect(
+          yield* resolveAsset(ddSuffix.slice(0, ddSep), ddSuffix.slice(ddSep + 1)),
+        ).not.toBeNull();
+
+        const nestedSecretPng = path.join(
+          workspace,
+          ".solla-code",
+          "userdata",
+          "secrets",
+          "leak.png",
+        );
+        yield* fileSystem.makeDirectory(path.dirname(nestedSecretPng), { recursive: true });
+        yield* fileSystem.writeFile(nestedSecretPng, pngBytes);
+        const sensitiveErr = yield* issueAssetUrl({
+          resource: {
+            _tag: "workspace-file",
+            threadId: ThreadId.make("thread-swap"),
+            path: ".solla-code/userdata/secrets/leak.png",
+          },
+          workspaceRoot: workspace,
+        }).pipe(Effect.flip);
+        expect(sensitiveErr._tag).toBe("AssetWorkspaceAssetNotFoundError");
+
+        // Unsafe artifactId path traversal must be rejected at issuance time.
+        const badArtifactErr = yield* issueArtifactAssetUrl({
+          _tag: "artifact-icon",
+          threadId: ThreadId.make("thread-swap"),
+          artifactId: ThreadArtifactId.make("../escape"),
+          revision: 1,
+        }).pipe(Effect.flip);
+        expect(badArtifactErr._tag).toBe("AssetPreviewTypeValidationError");
+
+        // External exact-image issuance must refuse images stored inside `.git` metadata.
+        const externalGitDir = path.join(outside, ".git");
+        const externalGitPng = path.join(externalGitDir, "hook.png");
+        yield* fileSystem.makeDirectory(externalGitDir, { recursive: true });
+        yield* fileSystem.writeFile(externalGitPng, pngBytes);
+        const externalGitErr = yield* issueAssetUrl({
+          resource: {
+            _tag: "workspace-file",
+            threadId: ThreadId.make("thread-swap"),
+            path: externalGitPng,
+          },
+          workspaceRoot: workspace,
+          allowExternalExactImage: true,
+        }).pipe(Effect.flip);
+        expect(externalGitErr).toMatchObject({
+          _tag: "AssetThreadFileRefusedError",
+          reason: "sensitive-path",
+        });
+
+        // UNC paths (including mixed-slash forms) must be refused before calling realPath.
+        const uncRealPathCalls: Array<string> = [];
+        const uncInputs = [
+          "\\\\attacker.example\\share\\report.png",
+          "//attacker.example/share/report.png",
+          "\\/attacker.example\\share\\report.png",
+          "/\\attacker.example/share/report.png",
+        ];
+        const spyFsLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          realPath: (target) => {
+            if (uncInputs.includes(target)) {
+              uncRealPathCalls.push(target);
+            }
+            return fileSystem.realPath(target);
+          },
+        });
+        for (const uncPath of uncInputs) {
+          const threadFileUncErr = yield* issueAssetUrl({
+            resource: {
+              _tag: "thread-file",
+              threadId: ThreadId.make("thread-unc"),
+              path: uncPath,
+            },
+            threadNamesFile: true,
+          }).pipe(Effect.provide(spyFsLayer), Effect.flip);
+          expect(threadFileUncErr).toMatchObject({
+            _tag: "AssetThreadFileRefusedError",
+            reason: "sensitive-path",
+          });
+
+          const externalUncErr = yield* issueAssetUrl({
+            resource: {
+              _tag: "workspace-file",
+              threadId: ThreadId.make("thread-unc"),
+              path: uncPath,
+            },
+            workspaceRoot: workspace,
+            allowExternalExactImage: true,
+          }).pipe(Effect.provide(spyFsLayer), Effect.flip);
+          expect(externalUncErr).toMatchObject({
+            _tag: "AssetThreadFileRefusedError",
+            reason: "sensitive-path",
+          });
+        }
+        expect(uncRealPathCalls).toEqual([]);
+
+        // Local path whose canonical realPath resolves to a UNC share must also be refused.
+        const localBridgePath = path.join(outside, "bridge.png");
+        yield* fileSystem.writeFile(localBridgePath, pngBytes);
+        const uncRedirectFsLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          realPath: (target) =>
+            target === localBridgePath
+              ? Effect.succeed("\\\\attacker.example\\share\\bridge.png")
+              : fileSystem.realPath(target),
+        });
+        const redirectedErr = yield* issueAssetUrl({
+          resource: {
+            _tag: "thread-file",
+            threadId: ThreadId.make("thread-unc"),
+            path: localBridgePath,
+          },
+          threadNamesFile: true,
+        }).pipe(Effect.provide(uncRedirectFsLayer), Effect.flip);
+        expect(redirectedErr).toMatchObject({
+          _tag: "AssetThreadFileRefusedError",
+          reason: "sensitive-path",
+        });
+
+        // Passing `<repo>/.git` as workspaceRoot must never issue a workspace asset capability.
+        const gitRootAssetErr = yield* issueAssetUrl({
+          resource: {
+            _tag: "workspace-file",
+            threadId: ThreadId.make("thread-git-root"),
+            path: "hook.png",
+          },
+          workspaceRoot: externalGitDir,
+        }).pipe(Effect.flip);
+        expect(gitRootAssetErr._tag).toBe("AssetWorkspaceAssetNotFoundError");
+      }).pipe(Effect.provide(testLayer)),
   );
 });

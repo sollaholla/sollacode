@@ -1,0 +1,2016 @@
+import {
+  ThreadId,
+  VIBE_DEFAULT_TAGS,
+  VIBE_ITEM_PRIORITIES,
+  VIBE_ITEM_TYPES,
+  VIBE_MAX_ALLOWED_TAGS,
+  VibeItemId,
+  VibeReleaseId,
+  type ProjectId,
+  type VibeItem,
+  type VibeReleaseHistoryEntry,
+} from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  deriveVibeItemTags,
+  vibeCheckLabel,
+  buildLatestActiveDeployByScope,
+  buildLatestDeployedByScope,
+  canAcceptVibeItem,
+  compareVibeReleaseOrder,
+  describeVibeAcceptOutcome,
+  findNewerActiveDeploy,
+  findNewerActiveDeployFromMap,
+  findSupersedingDeployedRelease,
+  findSupersedingDeployedReleaseFromMap,
+  formatVibeItemStatusLabel,
+  formatVibeMergeWaitLabel,
+  formatVibePriorityBlockerRefusal,
+  formatVibeQueuedBehindBlocker,
+  formatVibeReleaseDeployLabel,
+  getVibeItemAcceptIneligibilityReason,
+  hasVibeDeployConfig,
+  hasVibeReleaseEverDeployed,
+  isKnownVibeItemStatus,
+  isVibeItemAcceptHeld,
+  isVibeItemInShippedArchive,
+  isVibeMergeBlockedByLocalChanges,
+  isVibeReleaseRetestPause,
+  isVibeReleaseContentCompacted,
+  isVibeReleaseDeployable,
+  isVibeReleaseOpen,
+  isVibeReleaseSupersededByDeploy,
+  isVibeReviewAcceptable,
+  isVibeReviewInvalidatedForAccept,
+  isVibeTagAllowed,
+  latestAcceptableVibeReview,
+  lowestVibeGrade,
+  normalizeVibeAllowedTags,
+  normalizeVibeDeployWorkflowFiles,
+  normalizeVibeHumanTags,
+  normalizeVibePathForCompare,
+  normalizeVibeReleaseBranch,
+  resolveUsableVibeAllowedTags,
+  resolveVibeAllowedTags,
+  resolveVibeItemWorkflowChats,
+  resolveVibePendingManualDeploy,
+  resolveVibeReleaseItemChats,
+  resolveVibeReleaseLegacyFallbackScope,
+  resolveVibeThreadRole,
+  formatVibeChatInactiveDetail,
+  parseVibeChatInactiveDetail,
+  vibeItemIdForThread,
+  sameVibeWorkspacePath,
+  validateVibeAgentTags,
+  validateVibeDeployWorkflowPath,
+  vibeActivationBlocker,
+  VIBE_BOARD_HOLDING_STATUSES,
+  vibeItemHoldsBoard,
+  vibeItemHoldVetoedAt,
+  vibeHoldStaleToken,
+  vibeColumnForStatus,
+  vibeHoldDecisionRefusal,
+  vibeItemHoldVetoed,
+  vibeGradeMeetsTarget,
+  vibeItemHasLegacyTags,
+  vibeItemHoldsAgentSlot,
+  vibeItemReservesAgentCapacity,
+  vibeItemTakesAgentSlot,
+  vibeMergeParkedBehindHold,
+  describeVibeBoardHold,
+  formatVibeHeldMergeWait,
+  isVibeUsageLimitedAttention,
+  vibeReleaseDeployScopeKey,
+  vibeReviewPasses,
+  resolveVibeFastMode,
+  VIBE_RELEASE_RETEST_PREFIX,
+} from "./vibe.ts";
+
+const graded = (...grades: Array<"A+" | "A" | "A-" | "B+" | "B" | "F">) =>
+  grades.map((grade, index) => ({ discipline: `Discipline ${index}`, grade, findings: "" }));
+
+describe("vibe grades", () => {
+  it("treats the target and anything better as meeting it", () => {
+    expect(vibeGradeMeetsTarget("A+", "A")).toBe(true);
+    expect(vibeGradeMeetsTarget("A", "A")).toBe(true);
+    expect(vibeGradeMeetsTarget("A-", "A")).toBe(false);
+    expect(vibeGradeMeetsTarget("B", "B+")).toBe(false);
+    expect(vibeGradeMeetsTarget("F", "F")).toBe(true);
+  });
+
+  it("passes a review only when every discipline meets the target", () => {
+    expect(vibeReviewPasses(graded("A", "A+"), "A")).toBe(true);
+    expect(vibeReviewPasses(graded("A", "A-"), "A")).toBe(false);
+    expect(vibeReviewPasses(graded("B+", "A"), "B+")).toBe(true);
+  });
+
+  it("never passes a review with no grades", () => {
+    expect(vibeReviewPasses([], "F")).toBe(false);
+  });
+
+  it("finds the worst grade", () => {
+    expect(lowestVibeGrade(graded("A", "B", "A+"))).toBe("B");
+    expect(lowestVibeGrade([])).toBeNull();
+  });
+});
+
+describe("vibe columns", () => {
+  it("shows merging in done and keeps needs-you separate", () => {
+    expect(vibeColumnForStatus("merging")).toBe("done");
+    expect(vibeColumnForStatus("reviewing")).toBe("in-review");
+    expect(vibeColumnForStatus("needs-you")).toBe("needs-you");
+    expect(vibeColumnForStatus("queued")).toBe("queue");
+  });
+
+  it("archives done worktree or merged-commit items as shipped", () => {
+    expect(isVibeItemInShippedArchive({ status: "done", workspaceKind: "worktree" })).toBe(true);
+    expect(
+      isVibeItemInShippedArchive({
+        status: "done",
+        workspaceKind: "folder",
+        mergedCommit: "abc1234",
+      }),
+    ).toBe(true);
+    expect(
+      isVibeItemInShippedArchive({ status: "done", workspaceKind: "folder", mergedCommit: null }),
+    ).toBe(false);
+    expect(isVibeItemInShippedArchive({ status: "done", workspaceKind: null })).toBe(false);
+    expect(
+      isVibeItemInShippedArchive({
+        status: "merging",
+        workspaceKind: "worktree",
+        mergedCommit: "abc1234",
+      }),
+    ).toBe(false);
+    expect(
+      isVibeItemInShippedArchive({ status: "ready-to-release", workspaceKind: "worktree" }),
+    ).toBe(false);
+  });
+
+  it("counts only active items against the agent limit", () => {
+    expect(vibeItemHoldsAgentSlot("working")).toBe(true);
+    expect(vibeItemHoldsAgentSlot("reviewing")).toBe(true);
+    expect(vibeItemHoldsAgentSlot("merging")).toBe(true);
+    expect(vibeItemHoldsAgentSlot("queued")).toBe(false);
+    expect(vibeItemHoldsAgentSlot("needs-you")).toBe(false);
+    expect(vibeItemReservesAgentCapacity({ status: "needs-you" })).toBe(true);
+    expect(vibeItemHoldsAgentSlot("done")).toBe(false);
+  });
+
+  it("gives the slots of merges parked behind another item's hold back to the board", () => {
+    const blockerId = VibeItemId.make("blocker");
+    const merging = {
+      itemId: VibeItemId.make("parked"),
+      status: "merging" as const,
+      workspaceKind: "worktree" as const,
+      attention: null,
+    };
+    expect(vibeMergeParkedBehindHold(merging, blockerId)).toBe(true);
+    expect(vibeItemTakesAgentSlot(merging, blockerId)).toBe(false);
+    // No hold, the blocker's own merge, and folder merges (never gated) keep their slot.
+    expect(vibeItemTakesAgentSlot(merging, null)).toBe(true);
+    expect(vibeItemTakesAgentSlot({ ...merging, itemId: blockerId }, blockerId)).toBe(true);
+    expect(vibeItemTakesAgentSlot({ ...merging, workspaceKind: "folder" }, blockerId)).toBe(true);
+    // Running work behind the hold still holds its slot.
+    expect(vibeItemTakesAgentSlot({ ...merging, status: "working" }, blockerId)).toBe(true);
+    expect(vibeItemTakesAgentSlot({ ...merging, status: "queued" }, blockerId)).toBe(false);
+  });
+
+  it("says what a board's blocker is doing and what the owner must do when it cannot move", () => {
+    const at = "2026-06-01T12:00:00.000Z";
+    const mergeResolution = {
+      source: "release-kickback" as const,
+      targetBranch: "main",
+      conflictFiles: [],
+      reviewedCommit: null,
+      detail: null,
+      since: at,
+    };
+    const deployRecovery = {
+      releaseId: VibeReleaseId.make("release-1"),
+      targetBranch: "main",
+      deployThreadId: null,
+      failedAt: at,
+      manual: false,
+    };
+    const hold = (
+      blocker: Parameters<typeof describeVibeBoardHold>[0]["blocker"],
+      options: Partial<Parameters<typeof describeVibeBoardHold>[0]> = {},
+    ) =>
+      describeVibeBoardHold({
+        blocker,
+        boardStatus: "running",
+        autoDequeue: true,
+        items: [],
+        ...options,
+      });
+    const queued = { status: "queued" as const, mergeResolution };
+    expect(hold(queued)).toBe(
+      "It starts as soon as an agent slot frees up. Other board work waits until it lands.",
+    );
+    expect(hold({ status: "queued", mergeResolution: null, deployRecovery })).toBe(
+      "It starts as soon as an agent slot frees up. Other board work waits until it finishes.",
+    );
+    expect(hold(queued, { boardStatus: "paused" })).toBe(
+      "The board is paused. Resume it to start the blocker.",
+    );
+    expect(hold(queued, { autoDequeue: false })).toBe("Start the blocker manually to continue.");
+    const usagePause = {
+      status: "needs-you" as const,
+      attention: { kind: "usage-limit" as const, message: "Builder paused on a usage limit.", at },
+    };
+    expect(hold(queued, { items: [usagePause] })).toContain(
+      "does not start on its own while another item is paused on a usage limit. Escalate it",
+    );
+    // A Reviewer pause does not stop pickup, so it does not explain the wait.
+    expect(
+      hold(queued, {
+        items: [
+          { ...usagePause, attention: { ...usagePause.attention, message: "Reviewer paused." } },
+        ],
+      }),
+    ).toContain("starts as soon as an agent slot frees up");
+    expect(hold({ ...queued, status: "working" })).toBe(
+      "It is running now. Other board work waits until it lands.",
+    );
+    expect(hold({ ...queued, status: "waiting-resource" })).toContain(
+      "waiting for a host resource",
+    );
+    expect(hold({ ...queued, status: "needs-you" })).toBe(
+      "It stopped before landing and still holds the board. Open it to retry, or decide on the hold.",
+    );
+    expect(hold({ status: "needs-you", mergeResolution: null, deployRecovery })).toBe(
+      "It stopped and needs you. Open it to see why and retry, or decide on the hold.",
+    );
+    // Recoveries that cannot be retried or escalated say what does work.
+    expect(
+      hold({ status: "needs-you", deployRecovery: { ...deployRecovery, capacityHold: true } }),
+    ).toBe(
+      "It has no recovery to run. Investigate the failures in Release History, then Cancel blocker to leave them open, or Abandon deploy & delete.",
+    );
+    expect(
+      hold({ status: "queued", deployRecovery: { ...deployRecovery, targetBranch: null } }),
+    ).toBe(
+      "Release History has no Git target for this deploy, so Vibe cannot run the recovery. Resolve the deploy directly, then Cancel blocker or Veto hold.",
+    );
+    expect(formatVibeHeldMergeWait({ title: "Fix auth race", status: "needs-you" })).toBe(
+      'waiting for priority item "Fix auth race", which stopped and needs you. Open it to retry, or decide on its hold',
+    );
+    expect(formatVibeHeldMergeWait({ title: "Fix auth race", status: "queued" })).toBe(
+      'waiting for priority item "Fix auth race" to finish first',
+    );
+    expect(isVibeUsageLimitedAttention(usagePause.attention)).toBe(true);
+    expect(isVibeUsageLimitedAttention(null)).toBe(false);
+  });
+
+  it("formats named priority-blocker refusals, queued-merge notices, and open release states", () => {
+    const itemId = VibeItemId.make("item-42");
+    expect(formatVibePriorityBlockerRefusal({ itemId, title: "Fix auth race" })).toBe(
+      "Fix auth race (item-42) is a priority merge and holds this board until it lands. Escalate it to resume the merge now, Cancel blocker to turn it into an ordinary item, Veto hold to let other work continue while it stays visible, or delete it.",
+    );
+    expect(
+      formatVibePriorityBlockerRefusal({
+        itemId,
+        title: "Fix staging deploy",
+        isDeployRecovery: true,
+      }),
+    ).toBe(
+      "Fix staging deploy (item-42) is a priority deploy recovery and holds this board. Escalate it to start the recovery now, Cancel blocker to turn it into an ordinary item, Abandon deploy & delete to remove it and record the deploy as abandoned, or Veto hold to let other work continue while it stays visible.",
+    );
+    const capacity = formatVibePriorityBlockerRefusal({
+      itemId,
+      title: "Capacity hold",
+      isDeployRecovery: true,
+      isCapacityHold: true,
+    });
+    expect(capacity).toContain("deploy recovery capacity hold");
+    expect(capacity).toContain("Cancel blocker");
+    expect(capacity).toContain("Veto hold");
+    expect(capacity).not.toContain("Escalate");
+    expect(
+      formatVibePriorityBlockerRefusal({
+        itemId,
+        title: "Fix staging deploy",
+        isDeployRecovery: true,
+        isActive: true,
+      }),
+    ).toContain(
+      "move it back to Queue first to Cancel blocker or Veto hold; it keeps the hold there",
+    );
+    expect(
+      formatVibeQueuedBehindBlocker(
+        { itemId, title: "Fix staging deploy", isDeployRecovery: true },
+        "main",
+      ),
+    ).toContain("finishes. Escalate it to start the recovery now");
+    expect(formatVibeQueuedBehindBlocker({ itemId, title: "Fix auth race" }, "main")).toBe(
+      "Queued to merge into main automatically once priority merge Fix auth race (item-42) lands. Escalate it to resume the merge now, Cancel blocker to turn it into an ordinary item, Veto hold to let other work continue while it stays visible, or delete it.",
+    );
+    expect(isVibeReleaseOpen("shipping")).toBe(true);
+    expect(isVibeReleaseOpen("changes-requested")).toBe(true);
+    expect(isVibeReleaseOpen("shipped")).toBe(false);
+    expect(isVibeReleaseOpen("cancelled")).toBe(false);
+  });
+});
+
+describe("vibe deploy-recovery hold decisions", () => {
+  const now = "2026-12-16T10:00:00.000Z" as NonNullable<VibeItem["completedAt"]>;
+  const recovery = {
+    releaseId: VibeReleaseId.make("release-1"),
+    targetBranch: "main",
+    deployThreadId: null,
+    failedAt: now,
+    manual: false,
+  } satisfies NonNullable<VibeItem["deployRecovery"]>;
+  const hold = {
+    status: "queued",
+    attention: null,
+    mergePriority: true,
+    deployRecovery: recovery,
+  } satisfies Pick<VibeItem, "status" | "attention" | "mergePriority" | "deployRecovery">;
+  const vetoed = {
+    ...hold,
+    mergePriority: false,
+    deployRecovery: { ...recovery, holdVetoedAt: now },
+  };
+
+  it("allows every decision on a queued or stalled hold", () => {
+    for (const decision of ["escalate", "cancel", "veto", "reinstate"] as const) {
+      expect(vibeHoldDecisionRefusal(hold, decision)).toBeNull();
+      expect(
+        vibeHoldDecisionRefusal(
+          {
+            ...hold,
+            status: "needs-you",
+            attention: { kind: "review-cap", message: "Cap.", at: now },
+          },
+          decision,
+        ),
+      ).toBeNull();
+      expect(vibeHoldDecisionRefusal(vetoed, decision)).toBeNull();
+    }
+    expect(vibeItemHoldVetoed(vetoed)).toBe(true);
+    expect(vibeItemHoldVetoed(hold)).toBe(false);
+  });
+
+  it("explains what to do first when a decision cannot apply", () => {
+    const { deployRecovery: _none, ...ordinary } = hold;
+    expect(vibeHoldDecisionRefusal(ordinary, "veto")).toContain(
+      "Only deploy-recovery and merge-priority items",
+    );
+    expect(vibeHoldDecisionRefusal({ ...hold, mergePriority: false }, "veto")).toBe(
+      "This item does not hold the board.",
+    );
+    expect(vibeHoldDecisionRefusal({ ...hold, status: "working" }, "cancel")).toBe(
+      "Move it back to Queue first.",
+    );
+    expect(vibeHoldDecisionRefusal({ ...hold, status: "merging" }, "cancel")).toContain(
+      "landing now",
+    );
+    expect(
+      vibeHoldDecisionRefusal(
+        {
+          ...hold,
+          status: "needs-you",
+          attention: { kind: "owner-question", message: "Which branch?", at: now },
+        },
+        "veto",
+      ),
+    ).toContain("Answer the question");
+    expect(
+      vibeHoldDecisionRefusal(
+        {
+          ...hold,
+          status: "needs-you",
+          attention: { kind: "reviewer-edited", message: "Changed.", at: now },
+        },
+        "cancel",
+      ),
+    ).toContain("paused checkout");
+    expect(
+      vibeHoldDecisionRefusal(
+        { ...hold, deployRecovery: { ...recovery, capacityHold: true } },
+        "escalate",
+      ),
+    ).toContain("capacity hold has no recovery to run");
+    expect(
+      vibeHoldDecisionRefusal(
+        { ...hold, deployRecovery: { ...recovery, targetBranch: null } },
+        "escalate",
+      ),
+    ).toContain("no Git target");
+    expect(
+      vibeHoldDecisionRefusal(
+        { ...hold, deployRecovery: { ...recovery, capacityHold: true } },
+        "cancel",
+      ),
+    ).toBeNull();
+  });
+
+  it("drops a vetoed hold from the client activation gate", () => {
+    const item = (overrides: Partial<VibeItem>) =>
+      ({ itemId: "x", ...hold, ...overrides }) as unknown as VibeItem;
+    expect(vibeActivationBlocker([item({ itemId: VibeItemId.make("held") })])?.itemId).toBe("held");
+    expect(vibeActivationBlocker([item({ ...vetoed, itemId: VibeItemId.make("vetoed") })])).toBe(
+      undefined,
+    );
+  });
+});
+
+describe("vibe deploy helpers", () => {
+  it("detects when deploy config is present or empty", () => {
+    expect(hasVibeDeployConfig({})).toBe(false);
+    expect(hasVibeDeployConfig({ deployWorkflowFiles: [], deployPrompt: "   " })).toBe(false);
+    expect(hasVibeDeployConfig({ deployWorkflowFiles: ["scripts/deploy.sh"] })).toBe(true);
+    expect(hasVibeDeployConfig({ deployPrompt: "Deploy to prod" })).toBe(true);
+  });
+
+  it("normalizes valid repo-relative workflow paths and rejects traversal, absolute, control chars, and backticks", () => {
+    expect(validateVibeDeployWorkflowPath("./.github\\workflows/deploy.yml")).toEqual({
+      ok: true,
+      normalized: ".github/workflows/deploy.yml",
+    });
+    expect(validateVibeDeployWorkflowPath("")).toMatchObject({ ok: false });
+    expect(validateVibeDeployWorkflowPath("../secrets.sh")).toMatchObject({ ok: false });
+    expect(validateVibeDeployWorkflowPath("scripts/../../etc/passwd")).toMatchObject({ ok: false });
+    expect(validateVibeDeployWorkflowPath("/etc/passwd")).toMatchObject({ ok: false });
+    expect(validateVibeDeployWorkflowPath("C:/Windows/deploy.bat")).toMatchObject({ ok: false });
+    expect(validateVibeDeployWorkflowPath("scripts/deploy\nrm -rf /")).toMatchObject({
+      ok: false,
+    });
+    expect(validateVibeDeployWorkflowPath("scripts/deploy\0.sh")).toMatchObject({ ok: false });
+    expect(validateVibeDeployWorkflowPath("scripts/`whoami`.sh")).toMatchObject({ ok: false });
+  });
+
+  it("deduplicates, preserves order, and enforces max workflow file count", () => {
+    expect(
+      normalizeVibeDeployWorkflowFiles(["./scripts/a.sh", "scripts/b.sh", "scripts/a.sh"]),
+    ).toEqual({
+      ok: true,
+      files: ["scripts/a.sh", "scripts/b.sh"],
+    });
+    const tooMany = Array.from({ length: 17 }, (_, i) => `scripts/step-${i}.sh`);
+    expect(normalizeVibeDeployWorkflowFiles(tooMany)).toMatchObject({ ok: false });
+  });
+
+  it("identifies releases superseded by a newer deployed release on the same branch", () => {
+    const olderUnshippedDeploy = {
+      releaseId: "rel-1" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:15:00.000Z",
+      shippedAt: "2026-12-10T14:18:00.000Z",
+      deployStatus: null,
+    };
+    const olderSucceeded = {
+      releaseId: "rel-2" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:30:00.000Z",
+      shippedAt: "2026-12-10T14:35:00.000Z",
+      deployStatus: "succeeded" as const,
+    };
+    const latestDeployed = {
+      releaseId: "rel-3" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T15:05:00.000Z",
+      shippedAt: "2026-12-10T15:08:00.000Z",
+      deployStatus: "succeeded" as const,
+    };
+    const newerUndeployed = {
+      releaseId: "rel-4" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T16:00:00.000Z",
+      shippedAt: "2026-12-10T16:02:00.000Z",
+      deployStatus: null,
+    };
+    const newerFailed = {
+      releaseId: "rel-5" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T16:10:00.000Z",
+      shippedAt: "2026-12-10T16:12:00.000Z",
+      deployStatus: "failed" as const,
+    };
+    const otherBranchOlder = {
+      releaseId: "rel-6" as never,
+      baseBranch: "staging",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T13:00:00.000Z",
+      shippedAt: "2026-12-10T13:05:00.000Z",
+      deployStatus: null,
+    };
+    const all = [
+      newerFailed,
+      newerUndeployed,
+      latestDeployed,
+      olderSucceeded,
+      olderUnshippedDeploy,
+      otherBranchOlder,
+    ];
+
+    expect(compareVibeReleaseOrder(olderUnshippedDeploy, latestDeployed)).toBeLessThan(0);
+    expect(compareVibeReleaseOrder(latestDeployed, latestDeployed)).toBe(0);
+    expect(compareVibeReleaseOrder(newerUndeployed, latestDeployed)).toBeGreaterThan(0);
+
+    expect(findSupersedingDeployedRelease(olderUnshippedDeploy, all)?.releaseId).toBe("rel-3");
+    expect(isVibeReleaseSupersededByDeploy(olderUnshippedDeploy, all)).toBe(true);
+    expect(isVibeReleaseSupersededByDeploy(olderSucceeded, all)).toBe(true);
+    expect(isVibeReleaseSupersededByDeploy(latestDeployed, all)).toBe(false);
+    expect(isVibeReleaseSupersededByDeploy(newerUndeployed, all)).toBe(false);
+    expect(isVibeReleaseSupersededByDeploy(newerFailed, all)).toBe(false);
+    expect(isVibeReleaseSupersededByDeploy(otherBranchOlder, all)).toBe(false);
+  });
+
+  it("handles branch fallback, ever-deployed redeploys, timestamp precision, shippedAt null, tie-breakers, and newer active deploys", () => {
+    expect(normalizeVibeReleaseBranch("", "main")).toBe("main");
+    expect(normalizeVibeReleaseBranch("  ", "main")).toBe("main");
+    expect(normalizeVibeReleaseBranch(null, "main")).toBe("main");
+    expect(normalizeVibeReleaseBranch("staging", "main")).toBe("staging");
+
+    const redeploying = {
+      releaseId: "rel-2" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T15:00:00Z",
+      shippedAt: "2026-12-10T15:00:00.500Z",
+      deployStatus: "running" as const,
+      hasSucceededDeploy: true,
+    };
+    const olderNullBranch = {
+      releaseId: "rel-1" as never,
+      baseBranch: null,
+      status: "shipped" as const,
+      createdAt: "2026-12-10T15:00:00Z",
+      shippedAt: null,
+      deployStatus: null,
+    };
+    const tieLowerId = {
+      releaseId: "rel-a" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T15:00:00.500Z",
+      shippedAt: "2026-12-10T15:00:00.500Z",
+      deployStatus: null,
+    };
+    const tieHigherId = {
+      releaseId: "rel-b" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T15:00:00.500Z",
+      shippedAt: "2026-12-10T15:00:00.500Z",
+      deployStatus: "succeeded" as const,
+    };
+
+    expect(hasVibeReleaseEverDeployed(redeploying)).toBe(true);
+    expect(compareVibeReleaseOrder(olderNullBranch, redeploying)).toBeLessThan(0);
+    expect(compareVibeReleaseOrder(tieLowerId, tieHigherId)).toBeLessThan(0);
+
+    const map = buildLatestDeployedByScope([redeploying], "main");
+    expect(findSupersedingDeployedReleaseFromMap(olderNullBranch, map, "main")?.releaseId).toBe(
+      "rel-2",
+    );
+    expect(findSupersedingDeployedReleaseFromMap(redeploying, map, "main")).toBeNull();
+    const activeMap = buildLatestActiveDeployByScope([redeploying], "main");
+    expect(findNewerActiveDeployFromMap(olderNullBranch, activeMap, "main")?.releaseId).toBe(
+      "rel-2",
+    );
+    expect(findNewerActiveDeploy(olderNullBranch, [redeploying], "main")?.releaseId).toBe("rel-2");
+    expect(findNewerActiveDeploy(redeploying, [redeploying], "main")).toBeNull();
+  });
+
+  it("isolates superseding across repositories and standalone workspaces", () => {
+    const repoADeployed = {
+      releaseId: "rel-repo-a-new" as never,
+      workspaceRoot: "/Users/me/repo-a",
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T16:00:00.000Z",
+      shippedAt: "2026-12-10T16:05:00.000Z",
+      deployStatus: "succeeded" as const,
+    };
+    const repoBOlder = {
+      releaseId: "rel-repo-b-old" as never,
+      workspaceRoot: "/Users/me/repo-b",
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:00:00.000Z",
+      shippedAt: "2026-12-10T14:05:00.000Z",
+      deployStatus: null,
+    };
+    const standaloneADeployed = {
+      releaseId: "rel-site-a-new" as never,
+      workspaceRoot: "/Users/me/site-a",
+      baseBranch: null,
+      status: "shipped" as const,
+      createdAt: "2026-12-10T16:00:00.000Z",
+      shippedAt: "2026-12-10T16:05:00.000Z",
+      deployStatus: "succeeded" as const,
+    };
+    const standaloneBOlder = {
+      releaseId: "rel-site-b-old" as never,
+      workspaceRoot: "/Users/me/site-b",
+      baseBranch: null,
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:00:00.000Z",
+      shippedAt: "2026-12-10T14:05:00.000Z",
+      deployStatus: null,
+    };
+    const scope = { fallbackWorkspaceRoot: "/Users/me/repo-a", fallbackBranch: "main" };
+    const all = [repoADeployed, repoBOlder, standaloneADeployed, standaloneBOlder];
+
+    // Repo A main must not supersede Repo B main, and standalone workspace A must not supersede B.
+    expect(isVibeReleaseSupersededByDeploy(repoBOlder, all, scope)).toBe(false);
+    expect(isVibeReleaseSupersededByDeploy(standaloneBOlder, all, scope)).toBe(false);
+
+    // Explicit-workspace standalone deploy on the project root (baseBranch: null) must NOT inherit fallbackBranch.
+    const explicitRootStandalone = {
+      releaseId: "rel-root-standalone" as never,
+      workspaceRoot: "/Users/me/repo-a",
+      baseBranch: null,
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:00:00.000Z",
+      shippedAt: "2026-12-10T14:05:00.000Z",
+      deployStatus: null,
+    };
+    const legacyNullWorkspace = {
+      releaseId: "rel-legacy-null" as never,
+      workspaceRoot: null,
+      baseBranch: null,
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:00:00.000Z",
+      shippedAt: "2026-12-10T14:05:00.000Z",
+      deployStatus: null,
+    };
+    expect(vibeReleaseDeployScopeKey(explicitRootStandalone, scope)).toBe("/Users/me/repo-a\0");
+    expect(vibeReleaseDeployScopeKey(legacyNullWorkspace, scope)).toBe("/Users/me/repo-a\0main");
+    expect(isVibeReleaseSupersededByDeploy(explicitRootStandalone, all, scope)).toBe(false);
+    expect(isVibeReleaseSupersededByDeploy(legacyNullWorkspace, all, scope)).toBe(true);
+  });
+
+  it("resolves legacy fallback scope consistently across pre-multi-repo and multi-repo servers", () => {
+    // Pre-multi-repo server (repositoryRoot omitted): worktree board keeps fallbackBranch.
+    expect(
+      resolveVibeReleaseLegacyFallbackScope({
+        usesWorktrees: true,
+        deployWorkspaceRoot: "/Users/me/acme",
+        repositoryRoot: undefined,
+        targetBranch: "main",
+      }),
+    ).toEqual({
+      fallbackWorkspaceRoot: "/Users/me/acme",
+      fallbackBranch: "main",
+    });
+
+    // Multi-repo server where deploy workspace matches repository root: keeps fallbackBranch.
+    expect(
+      resolveVibeReleaseLegacyFallbackScope({
+        usesWorktrees: true,
+        deployWorkspaceRoot: "/Users/me/acme",
+        repositoryRoot: "/Users/me/acme",
+        targetBranch: "release",
+      }),
+    ).toEqual({
+      fallbackWorkspaceRoot: "/Users/me/acme",
+      fallbackBranch: "release",
+    });
+
+    // Multi-repo server with separate standalone deploy workspace: suppresses fallbackBranch.
+    expect(
+      resolveVibeReleaseLegacyFallbackScope({
+        usesWorktrees: true,
+        deployWorkspaceRoot: "/Users/me/site",
+        repositoryRoot: "/Users/me/acme",
+        targetBranch: "main",
+      }),
+    ).toEqual({
+      fallbackWorkspaceRoot: "/Users/me/site",
+      fallbackBranch: null,
+    });
+
+    // Non-worktree board: suppresses fallbackBranch.
+    expect(
+      resolveVibeReleaseLegacyFallbackScope({
+        usesWorktrees: false,
+        deployWorkspaceRoot: "/Users/me/site",
+        repositoryRoot: undefined,
+        targetBranch: "main",
+      }),
+    ).toEqual({
+      fallbackWorkspaceRoot: "/Users/me/site",
+      fallbackBranch: null,
+    });
+
+    // Windows slash/casing mismatch between Git (`D:/AcmeRepo`) and Node realpath (`D:\AcmeRepo`):
+    // still treated as the same repository and keeps fallbackBranch.
+    expect(
+      resolveVibeReleaseLegacyFallbackScope({
+        usesWorktrees: true,
+        deployWorkspaceRoot: "D:\\AcmeRepo",
+        repositoryRoot: "d:/AcmeRepo/",
+        targetBranch: "main",
+      }),
+    ).toEqual({
+      fallbackWorkspaceRoot: "d:/AcmeRepo",
+      fallbackBranch: "main",
+    });
+  });
+
+  it("canonicalizes Windows workspace paths for equality without distorting POSIX paths", () => {
+    expect(normalizeVibePathForCompare("D:\\AcmeRepo\\")).toBe("d:/AcmeRepo");
+    expect(normalizeVibePathForCompare("d:/AcmeRepo")).toBe("d:/AcmeRepo");
+    expect(normalizeVibePathForCompare("\\\\Server\\Share\\Acme\\")).toBe("//server/share/acme");
+    expect(normalizeVibePathForCompare("/Users/me/Acme/")).toBe("/Users/me/Acme");
+    expect(normalizeVibePathForCompare("/")).toBe("/");
+    expect(normalizeVibePathForCompare("  ")).toBeNull();
+
+    expect(sameVibeWorkspacePath("D:\\AcmeRepo", "D:/AcmeRepo")).toBe(true);
+    expect(sameVibeWorkspacePath("d:\\AcmeRepo\\", "D:/AcmeRepo")).toBe(true);
+    expect(sameVibeWorkspacePath("D:\\AcmeRepo", "D:\\OtherRepo")).toBe(false);
+    expect(sameVibeWorkspacePath("/Users/me/Acme", "/Users/me/acme")).toBe(false);
+    expect(sameVibeWorkspacePath(null, "D:/AcmeRepo")).toBe(false);
+
+    // Shipped releases recorded with forward slashes and backslashes share one deploy scope.
+    const olderSlash = {
+      releaseId: "rel-win-1" as never,
+      workspaceRoot: "D:/AcmeRepo",
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T10:00:00.000Z",
+      shippedAt: "2026-12-10T10:05:00.000Z",
+      deployStatus: null,
+    };
+    const newerBackslash = {
+      releaseId: "rel-win-2" as never,
+      workspaceRoot: "D:\\AcmeRepo",
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T11:00:00.000Z",
+      shippedAt: "2026-12-10T11:05:00.000Z",
+      deployStatus: "succeeded" as const,
+    };
+    expect(isVibeReleaseSupersededByDeploy(olderSlash, [olderSlash, newerBackslash])).toBe(true);
+  });
+
+  it("identifies merge-blocked errors caused by overlapping target local changes or untracked files", () => {
+    expect(
+      isVibeMergeBlockedByLocalChanges(
+        "Cannot merge into main: the checked-out workspace has uncommitted local changes in src/app.ts. Commit, stash, or discard them in the target checkout, then retry.",
+      ),
+    ).toBe(true);
+    expect(
+      isVibeMergeBlockedByLocalChanges(
+        "Cannot merge into main: untracked files in the checked-out workspace would be overwritten (draft.txt). Move, commit, or remove them in the target checkout, then retry.",
+      ),
+    ).toBe(true);
+    expect(
+      isVibeMergeBlockedByLocalChanges("error: Entry 'src/app.ts' not uptodate. Cannot merge."),
+    ).toBe(true);
+    expect(
+      isVibeMergeBlockedByLocalChanges(
+        "error: Untracked working tree file 'draft.txt' would be overwritten by merge.",
+      ),
+    ).toBe(true);
+    expect(
+      isVibeMergeBlockedByLocalChanges("The Release Agent chat was archived repeatedly."),
+    ).toBe(false);
+    expect(isVibeMergeBlockedByLocalChanges(null)).toBe(false);
+  });
+
+  it("deploys only versioned item releases and workspace deploys by default", () => {
+    const item = [VibeItemId.make("item-1")];
+    expect(isVibeReleaseDeployable({ releaseVersion: "v0.1.2", itemIds: item })).toBe(true);
+    expect(isVibeReleaseDeployable({ releaseVersion: null, itemIds: item })).toBe(false);
+    expect(isVibeReleaseDeployable({ releaseVersion: "  ", itemIds: item })).toBe(false);
+    // Deploy workspace creates a release with no items and no version.
+    expect(isVibeReleaseDeployable({ releaseVersion: null, itemIds: [] })).toBe(true);
+  });
+
+  it("detects compacted overflow release entries even when one item id is retained", () => {
+    expect(
+      isVibeReleaseContentCompacted({
+        itemTitles: [],
+        landedCommits: [],
+      }),
+    ).toBe(true);
+    expect(
+      isVibeReleaseContentCompacted({
+        itemTitles: ["Shipped feature"],
+        landedCommits: [],
+      }),
+    ).toBe(false);
+    expect(
+      isVibeReleaseContentCompacted({
+        itemTitles: [],
+        landedCommits: ["abc1234"],
+      }),
+    ).toBe(false);
+  });
+
+  it("formats short release deploy labels from version, commit SHA, or release id", () => {
+    expect(
+      formatVibeReleaseDeployLabel({
+        releaseId: VibeReleaseId.make("release-123456789"),
+        releaseVersion: "v0.1.42",
+        landedCommits: ["abcdef1234567890"],
+      }),
+    ).toBe("v0.1.42");
+    expect(
+      formatVibeReleaseDeployLabel({
+        releaseId: VibeReleaseId.make("release-123456789"),
+        releaseVersion: null,
+        landedCommits: ["abcdef1234567890"],
+      }),
+    ).toBe("abcdef1");
+    expect(
+      formatVibeReleaseDeployLabel({
+        releaseId: VibeReleaseId.make("release-123456789"),
+        releaseVersion: "   ",
+        landedCommits: [],
+      }),
+    ).toBe("release-");
+  });
+
+  it("resolves pending manual deploys and hides them when auto, unconfigured, deployed, active, or empty", () => {
+    const manualBoard = {
+      deployMode: "manual" as const,
+      deployWorkflowFiles: ["scripts/deploy.sh"],
+      deployPrompt: null,
+      targetBranch: "main",
+    };
+    const makeRelease = (
+      overrides: Omit<Partial<VibeReleaseHistoryEntry>, "releaseId"> & {
+        readonly releaseId: string;
+      },
+    ): VibeReleaseHistoryEntry => {
+      const { releaseId, ...rest } = overrides;
+      return {
+        releaseId: VibeReleaseId.make(releaseId),
+        projectId: "proj-1" as ProjectId,
+        baseBranch: "main",
+        releaseVersion: "v0.1.10",
+        status: "shipped",
+        autoApproved: true,
+        itemIds: [VibeItemId.make("item-1")],
+        itemTitles: ["Shipped feature"],
+        landedCommits: ["1111111111111111"],
+        createdAt: "2026-12-10T10:00:00.000Z",
+        shippedAt: "2026-12-10T10:05:00.000Z",
+        deployStatus: null,
+        deployThreadId: null,
+        deploySummary: null,
+        deployError: null,
+        deployStartedAt: null,
+        deployCompletedAt: null,
+        deployFailureAcknowledgedAt: null,
+        deployConfigured: true,
+        ...rest,
+      };
+    };
+
+    const r1Deployed = makeRelease({
+      releaseId: "rel-1",
+      releaseVersion: "v0.1.1",
+      createdAt: "2026-12-10T10:00:00.000Z",
+      shippedAt: "2026-12-10T10:05:00.000Z",
+      deployStatus: "succeeded",
+    });
+    const r2Pending = makeRelease({
+      releaseId: "rel-2",
+      releaseVersion: "v0.1.2",
+      createdAt: "2026-12-10T11:00:00.000Z",
+      shippedAt: "2026-12-10T11:05:00.000Z",
+      deployStatus: null,
+    });
+    const r3Pending = makeRelease({
+      releaseId: "rel-3",
+      releaseVersion: "v0.1.3",
+      createdAt: "2026-12-10T12:00:00.000Z",
+      shippedAt: "2026-12-10T12:05:00.000Z",
+      deployStatus: null,
+    });
+
+    // Multiple undeployed releases land after a deployed one: picks newest + reports count (even unsorted).
+    const multi = resolveVibePendingManualDeploy({
+      board: manualBoard,
+      recentReleases: [r2Pending, r1Deployed, r3Pending],
+    });
+    expect(multi?.latestRelease.releaseId).toBe("rel-3");
+    expect(multi?.pendingCount).toBe(2);
+
+    // Hidden in auto deploy mode.
+    expect(
+      resolveVibePendingManualDeploy({
+        board: { ...manualBoard, deployMode: "auto" },
+        recentReleases: [r3Pending],
+      }),
+    ).toBeNull();
+
+    // Hidden when deploy is not configured on board or release.
+    expect(
+      resolveVibePendingManualDeploy({
+        board: { ...manualBoard, deployWorkflowFiles: [], deployPrompt: "   " },
+        recentReleases: [r3Pending],
+      }),
+    ).toBeNull();
+    expect(
+      resolveVibePendingManualDeploy({
+        board: manualBoard,
+        recentReleases: [makeRelease({ releaseId: "rel-unconf", deployConfigured: false })],
+      }),
+    ).toBeNull();
+
+    // Works when configured via deployPrompt alone.
+    expect(
+      resolveVibePendingManualDeploy({
+        board: { ...manualBoard, deployWorkflowFiles: [], deployPrompt: "Deploy to prod" },
+        recentReleases: [r3Pending],
+      })?.latestRelease.releaseId,
+    ).toBe("rel-3");
+
+    // Hidden when latest shipped release is already succeeded, running, queued, or failed.
+    expect(
+      resolveVibePendingManualDeploy({
+        board: manualBoard,
+        recentReleases: [r1Deployed],
+      }),
+    ).toBeNull();
+    expect(
+      resolveVibePendingManualDeploy({
+        board: manualBoard,
+        recentReleases: [
+          makeRelease({
+            releaseId: "rel-running",
+            createdAt: "2026-12-10T13:00:00.000Z",
+            shippedAt: "2026-12-10T13:05:00.000Z",
+            deployStatus: "running",
+          }),
+          r3Pending,
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      resolveVibePendingManualDeploy({
+        board: manualBoard,
+        recentReleases: [
+          makeRelease({
+            releaseId: "rel-failed",
+            createdAt: "2026-12-10T13:00:00.000Z",
+            shippedAt: "2026-12-10T13:05:00.000Z",
+            deployStatus: "failed",
+          }),
+          r3Pending,
+        ],
+      }),
+    ).toBeNull();
+
+    // Shown when a strictly newer undeployed release lands while an older release is still running.
+    const newerWhileOlderRunning = resolveVibePendingManualDeploy({
+      board: manualBoard,
+      recentReleases: [
+        r3Pending,
+        makeRelease({
+          releaseId: "rel-2-running",
+          releaseVersion: "v0.1.2",
+          createdAt: "2026-12-10T11:00:00.000Z",
+          shippedAt: "2026-12-10T11:05:00.000Z",
+          deployStatus: "running",
+        }),
+      ],
+    });
+    expect(newerWhileOlderRunning?.latestRelease.releaseId).toBe("rel-3");
+    expect(newerWhileOlderRunning?.pendingCount).toBe(1);
+
+    // A newer versionless release (no build changes, or recorded before versioning) is not
+    // deployable: it neither shows as pending nor hides the older versioned release.
+    const versionless = makeRelease({
+      releaseId: "rel-versionless",
+      releaseVersion: null,
+      releaseVersionSkip: "no-build-changes",
+      createdAt: "2026-12-10T13:00:00.000Z",
+      shippedAt: "2026-12-10T13:05:00.000Z",
+    });
+    const behindVersionless = resolveVibePendingManualDeploy({
+      board: manualBoard,
+      recentReleases: [
+        versionless,
+        makeRelease({
+          releaseId: "rel-legacy",
+          releaseVersion: null,
+          createdAt: "2026-12-10T12:30:00.000Z",
+          shippedAt: "2026-12-10T12:35:00.000Z",
+        }),
+        r3Pending,
+      ],
+    });
+    expect(behindVersionless?.latestRelease.releaseId).toBe("rel-3");
+    expect(behindVersionless?.pendingCount).toBe(1);
+
+    // Skips empty shipped releases with neither commits nor version, and skips shipping/cancelled releases.
+    expect(
+      resolveVibePendingManualDeploy({
+        board: manualBoard,
+        recentReleases: [
+          makeRelease({
+            releaseId: "rel-empty",
+            releaseVersion: null,
+            landedCommits: [],
+          }),
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      resolveVibePendingManualDeploy({
+        board: manualBoard,
+        recentReleases: [
+          makeRelease({
+            releaseId: "rel-shipping",
+            releaseVersion: "v0.1.4",
+            status: "shipping",
+            createdAt: "2026-12-10T13:00:00.000Z",
+            shippedAt: null,
+          }),
+          r3Pending,
+        ],
+      })?.latestRelease.releaseId,
+    ).toBe("rel-3");
+
+    // Skips superseded/blocked releases, including a newer duplicate marked supersededByDeploy.
+    expect(
+      resolveVibePendingManualDeploy({
+        board: manualBoard,
+        recentReleases: [
+          makeRelease({
+            releaseId: "rel-superseded",
+            supersededByDeploy: true,
+          }),
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      resolveVibePendingManualDeploy({
+        board: manualBoard,
+        recentReleases: [
+          makeRelease({
+            releaseId: "rel-dup",
+            releaseVersion: "v0.1.4",
+            createdAt: "2026-12-10T13:00:00.000Z",
+            shippedAt: "2026-12-10T13:05:00.000Z",
+            supersededByDeploy: true,
+          }),
+          r3Pending,
+        ],
+      })?.latestRelease.releaseId,
+    ).toBe("rel-3");
+  });
+});
+
+describe("vibe curated tags", () => {
+  it("defines default canonical tags without overlapping itemType or priority labels", () => {
+    const metadataLabels = new Set<string>([...VIBE_ITEM_TYPES, ...VIBE_ITEM_PRIORITIES]);
+    expect(VIBE_DEFAULT_TAGS.length).toBeGreaterThanOrEqual(8);
+    expect(VIBE_DEFAULT_TAGS.length).toBeLessThanOrEqual(12);
+    for (const tag of VIBE_DEFAULT_TAGS) {
+      expect(metadataLabels.has(tag)).toBe(false);
+    }
+    expect(resolveVibeAllowedTags(null)).toEqual(VIBE_DEFAULT_TAGS);
+    expect(resolveVibeAllowedTags(undefined)).toEqual(VIBE_DEFAULT_TAGS);
+    expect(resolveVibeAllowedTags([])).toEqual(VIBE_DEFAULT_TAGS);
+  });
+
+  it("validates and normalizes board-level curated allowedTags", () => {
+    expect(normalizeVibeAllowedTags([" Rendering ", "SHADERS", "rendering"])).toEqual({
+      ok: true,
+      tags: ["rendering", "shaders"],
+    });
+    expect(normalizeVibeAllowedTags([])).toMatchObject({ ok: false });
+    expect(normalizeVibeAllowedTags(["  "])).toMatchObject({ ok: false });
+    expect(normalizeVibeAllowedTags(["perf"])).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining("itemType or priority"),
+    });
+    expect(normalizeVibeAllowedTags(["high"])).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining("itemType or priority"),
+    });
+    expect(
+      normalizeVibeAllowedTags(
+        Array.from({ length: VIBE_MAX_ALLOWED_TAGS + 1 }, (_, i) => `t${i}`),
+      ),
+    ).toMatchObject({ ok: false });
+  });
+
+  it("maps case and safe aliases for agent tags while rejecting arbitrary or redundant tags", () => {
+    expect(validateVibeAgentTags(["UI", "qa", "testing", "frontend"], null)).toEqual({
+      ok: true,
+      tags: ["ui", "testing"],
+    });
+
+    const rejectedRedundant = validateVibeAgentTags(["ui", "performance", "high"], null);
+    expect(rejectedRedundant.ok).toBe(false);
+    if (!rejectedRedundant.ok) {
+      expect(rejectedRedundant.invalidTags).toEqual(["performance", "high"]);
+      expect(rejectedRedundant.redundantTags).toEqual(["performance", "high"]);
+      expect(rejectedRedundant.detail).toContain("itemType or priority");
+      expect(rejectedRedundant.detail).toContain("ui, ux, mobile");
+    }
+
+    const rejectedArbitrary = validateVibeAgentTags(["collision", "hygiene", "constructor"], null);
+    expect(rejectedArbitrary.ok).toBe(false);
+    if (!rejectedArbitrary.ok) {
+      expect(rejectedArbitrary.invalidTags).toEqual(["collision", "hygiene", "constructor"]);
+      expect(rejectedArbitrary.redundantTags).toEqual([]);
+    }
+
+    // Custom board vocabulary only allows its own tags and does not alias to disabled default tags.
+    expect(validateVibeAgentTags(["Rendering", "SHADERS"], ["rendering", "shaders"])).toEqual({
+      ok: true,
+      tags: ["rendering", "shaders"],
+    });
+    expect(validateVibeAgentTags(["qa"], ["rendering", "shaders"]).ok).toBe(false);
+    // Explicit custom tag matching an alias key keeps its own identity.
+    expect(validateVibeAgentTags(["qa"], ["qa", "rendering"])).toEqual({
+      ok: true,
+      tags: ["qa"],
+    });
+  });
+
+  it("preserves legacy tags for human edits and accurately flags legacy tags", () => {
+    expect(normalizeVibeHumanTags(["UI", "rendering", "ui"], null)).toEqual(["ui", "rendering"]);
+    expect(isVibeTagAllowed("UI", null)).toBe(true);
+    expect(isVibeTagAllowed("rendering", null)).toBe(false);
+    expect(isVibeTagAllowed("rendering", ["rendering", "shaders"])).toBe(true);
+    expect(vibeItemHasLegacyTags(["ui", "mobile"], null)).toBe(false);
+    expect(vibeItemHasLegacyTags(["ui", "collision"], null)).toBe(true);
+  });
+
+  it("distinguishes explicit empty allowedTags from unset defaults in resolveUsableVibeAllowedTags", () => {
+    expect(resolveUsableVibeAllowedTags(null)).toEqual(VIBE_DEFAULT_TAGS);
+    expect(resolveUsableVibeAllowedTags(undefined)).toEqual(VIBE_DEFAULT_TAGS);
+    expect(resolveUsableVibeAllowedTags([])).toEqual([]);
+    expect(resolveUsableVibeAllowedTags(["  ", "perf", "high"])).toEqual([]);
+    expect(resolveUsableVibeAllowedTags([" Rendering ", "perf", "SHADERS"])).toEqual([
+      "rendering",
+      "shaders",
+    ]);
+  });
+
+  it("derives appropriate tags from default and custom allowed sets without inventing tags", () => {
+    // Default board vocabulary: UI/mobile bug
+    const uiTags = deriveVibeItemTags({
+      title: "Fix mobile modal focus trap in dark theme",
+      description: "Keyboard accessibility fails on narrow screen viewports.",
+      itemType: "bug",
+      allowedTags: null,
+    });
+    expect(uiTags.length).toBeGreaterThanOrEqual(1);
+    expect(uiTags.length).toBeLessThanOrEqual(3);
+    expect(uiTags).toContain("ui");
+    expect(uiTags).toContain("mobile");
+
+    // Default board vocabulary: deploy-recovery auth blocker
+    const authBlocker = deriveVibeItemTags({
+      title: "Deploy failed for release v1.2.3: OAuth login token expired",
+      description: "Authentication credential expired during deploy.",
+      kind: "deploy-recovery",
+      failureCategory: "authentication",
+      allowedTags: null,
+    });
+    expect(authBlocker).toContain("auth");
+    expect(authBlocker).toContain("infra");
+
+    // Custom board vocabulary only selects from custom tags, never inventing defaults
+    const custom = deriveVibeItemTags({
+      title: "Fix specular shader seam in terrain rendering",
+      description: "Normal map seams appear on sloped chunks.",
+      allowedTags: ["rendering", "shaders", "audio"],
+    });
+    expect(custom).toEqual(["rendering", "shaders"]);
+
+    // Custom vocabulary with no direct keyword hit still derives a valid tag from the allowed list
+    const customFallback = deriveVibeItemTags({
+      title: "Adjust default retry backoff",
+      description: "Tune backoff curve.",
+      allowedTags: ["gameplay", "audio"],
+    });
+    expect(customFallback).toEqual(["gameplay"]);
+
+    // Board with no usable tags returns [] gracefully without inventing tags
+    expect(
+      deriveVibeItemTags({
+        title: "Urgent deploy blocker",
+        description: "Production deploy failed.",
+        kind: "deploy-recovery",
+        failureCategory: "code",
+        allowedTags: [],
+      }),
+    ).toEqual([]);
+    expect(
+      deriveVibeItemTags({
+        title: "Urgent fix",
+        description: "All configured tags are invalid reserved names.",
+        allowedTags: ["perf", "high"],
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe("Vibe review accept cutoff", () => {
+  const grade = [{ discipline: "Engineering", grade: "B+" as const, findings: "" }];
+  const makeReview = (
+    round: number,
+    overrides: Partial<{
+      readonly status: "running" | "paused" | "passed" | "failed" | "invalid";
+      readonly grades: typeof grade;
+      readonly createdAt: string;
+      readonly completedAt: string | null;
+    }> = {},
+  ) => ({
+    round,
+    status: overrides.status ?? "failed",
+    grades: overrides.grades ?? grade,
+    createdAt: overrides.createdAt ?? `2026-12-10T10:0${round}:00.000Z`,
+    completedAt:
+      overrides.completedAt === undefined
+        ? `2026-12-10T10:0${round}:30.000Z`
+        : overrides.completedAt,
+  });
+
+  it("disallows reviews before or at reviewInvalidatedThroughRound and allows post-cutoff rounds", () => {
+    const item = { reviewInvalidatedThroughRound: 3 };
+    const r1 = makeReview(1, { status: "failed" });
+    const r2 = makeReview(2, { status: "failed" });
+    const r3 = makeReview(3, { status: "passed" });
+    const r4 = makeReview(4, { status: "failed" });
+    const r5 = makeReview(5, { status: "running", grades: [], completedAt: null });
+
+    expect(isVibeReviewInvalidatedForAccept(item, r1)).toBe(true);
+    expect(isVibeReviewInvalidatedForAccept(item, r2)).toBe(true);
+    expect(isVibeReviewInvalidatedForAccept(item, r3)).toBe(true);
+    expect(isVibeReviewInvalidatedForAccept(item, r4)).toBe(false);
+    expect(isVibeReviewInvalidatedForAccept(item, r5)).toBe(false);
+
+    expect(isVibeReviewAcceptable(item, r1)).toBe(false);
+    expect(isVibeReviewAcceptable(item, r2)).toBe(false);
+    expect(isVibeReviewAcceptable(item, r3)).toBe(false);
+    expect(isVibeReviewAcceptable(item, r4)).toBe(true);
+    expect(isVibeReviewAcceptable(item, r5)).toBe(false);
+
+    expect(latestAcceptableVibeReview(item, [r1, r2, r3])).toBeNull();
+    expect(latestAcceptableVibeReview(item, [r1, r2, r3, r4, r5])).toBe(r4);
+  });
+
+  it("falls back to deployRecovery.failedAt for items without a persisted round cutoff", () => {
+    const item = {
+      deployRecovery: {
+        releaseId: "rel-1" as never,
+        targetBranch: "main",
+        deployThreadId: null,
+        failedAt: "2026-12-10T10:03:30.000Z",
+        manual: false,
+      },
+    };
+    const beforeError = makeReview(1, {
+      status: "passed",
+      createdAt: "2026-12-10T10:02:00.000Z",
+    });
+    const afterError = makeReview(2, {
+      status: "failed",
+      createdAt: "2026-12-10T10:04:00.000Z",
+    });
+    const sameMsAsFailure = makeReview(2, {
+      status: "failed",
+      createdAt: "2026-12-10T10:03:30.000Z",
+    });
+
+    expect(isVibeReviewInvalidatedForAccept(item, beforeError)).toBe(true);
+    expect(isVibeReviewAcceptable(item, beforeError)).toBe(false);
+    expect(isVibeReviewAcceptable(item, afterError)).toBe(true);
+    expect(isVibeReviewAcceptable(item, sameMsAsFailure)).toBe(true);
+    expect(latestAcceptableVibeReview(item, [beforeError])).toBeNull();
+    expect(latestAcceptableVibeReview(item, [beforeError, afterError])).toBe(afterError);
+  });
+
+  it("allows all completed graded reviews when no cutoff or deploy failure applies", () => {
+    const item = { reviewInvalidatedThroughRound: null };
+    const r1 = makeReview(1, { status: "failed" });
+    const r2 = makeReview(2, { status: "paused" });
+    const r3 = makeReview(3, { status: "invalid" });
+    expect(isVibeReviewAcceptable(item, r1)).toBe(true);
+    expect(isVibeReviewAcceptable(item, r2)).toBe(false);
+    expect(isVibeReviewAcceptable(item, r3)).toBe(false);
+    expect(latestAcceptableVibeReview(item, [r1, r2, r3])).toBe(r1);
+  });
+
+  it("disallows accepting any review round while an item is merging or has mergePriority", () => {
+    const r1 = makeReview(1, { status: "failed" });
+    const r2 = makeReview(2, { status: "passed" });
+
+    for (const blockedItem of [
+      { reviewInvalidatedThroughRound: null, status: "merging" as const, mergePriority: false },
+      { reviewInvalidatedThroughRound: null, status: "merging" as const, mergePriority: true },
+      { reviewInvalidatedThroughRound: null, status: "working" as const, mergePriority: true },
+      { reviewInvalidatedThroughRound: null, status: "reviewing" as const, mergePriority: true },
+      {
+        reviewInvalidatedThroughRound: null,
+        status: "waiting-resource" as const,
+        mergePriority: true,
+      },
+      { reviewInvalidatedThroughRound: null, status: "needs-you" as const, mergePriority: true },
+      { reviewInvalidatedThroughRound: null, status: "queued" as const, mergePriority: true },
+    ]) {
+      expect(isVibeReviewAcceptable(blockedItem, r1)).toBe(false);
+      expect(isVibeReviewAcceptable(blockedItem, r2)).toBe(false);
+      expect(latestAcceptableVibeReview(blockedItem, [r1, r2])).toBeNull();
+    }
+  });
+});
+
+describe("Vibe item accept gating and outcome descriptions", () => {
+  const baseItem = {
+    status: "working" as const,
+    attention: null,
+    reviewRound: 1,
+    submittedSummary: null,
+    worktreePath: "/Users/me/worktrees/acme/vibe-demo",
+    workspaceKind: "worktree" as const,
+    branch: "vibe/demo",
+    baseBranch: "main",
+    mergePriority: false,
+  };
+
+  it("gates ineligible statuses, error states, and holds consistently", () => {
+    expect(canAcceptVibeItem(baseItem)).toBe(true);
+    expect(canAcceptVibeItem({ ...baseItem, status: "reviewing" })).toBe(true);
+    expect(
+      canAcceptVibeItem({
+        ...baseItem,
+        status: "needs-you",
+        attention: { kind: "review-cap", message: "Reached limit", at: "2026-12-10T10:00:00.000Z" },
+      }),
+    ).toBe(true);
+    // A release-gate retest is the owner's call: Accept as-is overrides the missing evidence.
+    const retest = {
+      ...baseItem,
+      status: "needs-you" as const,
+      attention: {
+        kind: "merge-blocked" as const,
+        message: `${VIBE_RELEASE_RETEST_PREFIX} Files in the worktree changed after the passing review.`,
+        at: "2026-12-10T10:00:00.000Z",
+      },
+    };
+    expect(isVibeReleaseRetestPause(retest.attention)).toBe(true);
+    expect(canAcceptVibeItem(retest)).toBe(true);
+    expect(
+      isVibeReleaseRetestPause({ ...retest.attention, kind: "release-commit-blocked" as const }),
+    ).toBe(false);
+    expect(isVibeReleaseRetestPause(null)).toBe(false);
+
+    for (const ineligible of [
+      { ...baseItem, status: "queued" as const },
+      { ...baseItem, status: "ready-to-release" as const },
+      { ...baseItem, status: "merging" as const },
+      { ...baseItem, status: "done" as const },
+      {
+        ...baseItem,
+        status: "needs-you" as const,
+        attention: {
+          kind: "merge-blocked" as const,
+          message: "Merge conflict",
+          at: "2026-12-10T10:00:00.000Z",
+        },
+      },
+      {
+        ...baseItem,
+        status: "needs-you" as const,
+        worktreePath: null,
+        attention: {
+          kind: "setup-failed" as const,
+          message: "Setup failed",
+          at: "2026-12-10T10:00:00.000Z",
+        },
+      },
+      {
+        ...baseItem,
+        status: "needs-you" as const,
+        worktreePath: null,
+        attention: {
+          kind: "low-disk" as const,
+          message: "Low disk",
+          at: "2026-12-10T10:00:00.000Z",
+        },
+      },
+      {
+        ...baseItem,
+        status: "needs-you" as const,
+        reviewRound: 0,
+        submittedSummary: null,
+        worktreePath: null,
+        attention: {
+          kind: "dispatch-failed" as const,
+          message: "Dispatch failed",
+          at: "2026-12-10T10:00:00.000Z",
+        },
+      },
+      { ...baseItem, status: "working" as const, mergePriority: true },
+      { ...baseItem, status: "reviewing" as const, mergePriority: true },
+      { ...baseItem, status: "waiting-resource" as const, mergePriority: true },
+      { ...baseItem, status: "waiting-merge" as const, mergePriority: true },
+      {
+        ...baseItem,
+        status: "needs-you" as const,
+        mergePriority: true,
+        attention: {
+          kind: "review-cap" as const,
+          message: "Reached limit",
+          at: "2026-12-10T10:00:00.000Z",
+        },
+      },
+      { ...baseItem, status: "queued" as const, mergePriority: true },
+    ]) {
+      expect(canAcceptVibeItem(ineligible)).toBe(false);
+      expect(getVibeItemAcceptIneligibilityReason(ineligible)).toBeTruthy();
+    }
+
+    expect(getVibeItemAcceptIneligibilityReason({ ...baseItem, status: "merging" })).toContain(
+      "already merging",
+    );
+    for (const status of [
+      "working",
+      "reviewing",
+      "waiting-resource",
+      "waiting-merge",
+      "needs-you",
+      "queued",
+    ] as const) {
+      const reason = getVibeItemAcceptIneligibilityReason({
+        ...baseItem,
+        status,
+        mergePriority: true,
+      });
+      expect(reason).toContain("merge-priority blocker");
+    }
+
+    expect(isVibeItemAcceptHeld(baseItem, "Blocker active")).toBe(true);
+    expect(isVibeItemAcceptHeld({ status: "working", workspaceKind: "folder" }, "Blocker")).toBe(
+      false,
+    );
+    expect(isVibeItemAcceptHeld({ status: "needs-you", workspaceKind: "folder" }, "Blocker")).toBe(
+      true,
+    );
+  });
+
+  it("describes snapshot reset, release destination, and live merge/deploy pipeline safety accurately", () => {
+    const autoOutcome = describeVibeAcceptOutcome({
+      item: baseItem,
+      targetReview: {
+        round: 2,
+        reviewedCommit: "abcdef1234567890",
+        grades: [{ discipline: "Code", grade: "B+", findings: "" }],
+      },
+      releaseApproval: "auto",
+      targetBranch: "main",
+      activeMergeCount: 2,
+      activeDeployCount: 1,
+    });
+    expect(autoOutcome.willResetWorktree).toBe(true);
+    expect(autoOutcome.willStopActiveTurn).toBe(true);
+    expect(autoOutcome.snapshotSummary).toContain("abcdef12");
+    expect(autoOutcome.destinationSummary).toContain("Safely queues behind 2 active merges");
+    expect(autoOutcome.pipelineSafetySummary).toContain("2 active merges");
+    expect(autoOutcome.pipelineSafetySummary).toContain("the active deployment");
+
+    const manualOutcome = describeVibeAcceptOutcome({
+      item: { ...baseItem, status: "needs-you" },
+      targetReview: null,
+      releaseApproval: "manual",
+      targetBranch: "release/v1",
+    });
+    expect(manualOutcome.willResetWorktree).toBe(false);
+    expect(manualOutcome.willStopActiveTurn).toBe(false);
+    expect(manualOutcome.destinationSummary).toContain("Stages on vibe/demo");
+    expect(manualOutcome.destinationSummary).toContain("release/v1");
+  });
+});
+
+describe("vibeCheckLabel", () => {
+  it("never labels a client-unverifiable runner receipt as attested", () => {
+    const check = { criterion: "C1", kind: "execution", status: "passed" } as const;
+    expect(vibeCheckLabel({ ...check, source: "runner" })).toBe(
+      "C1 · Execution (runner receipt cited) · runner · passed",
+    );
+    expect(vibeCheckLabel({ ...check, source: "reviewer" })).toBe(
+      "C1 · Execution (reviewer) · reviewer · passed",
+    );
+  });
+
+  it("labels waived checks honestly without claiming execution", () => {
+    expect(
+      vibeCheckLabel({
+        criterion: "C2",
+        kind: "inspection",
+        source: "reviewer",
+        status: "waived",
+      }),
+    ).toBe("C2 · Waived · reviewer · waived");
+    expect(
+      vibeCheckLabel({
+        criterion: "C3",
+        kind: "execution",
+        source: "reviewer",
+        status: "waived",
+      }),
+    ).toBe("C3 · Waived · reviewer · waived");
+  });
+});
+
+describe("Vibe chat inactive refusals", () => {
+  it("reads the remedy back through a provider wrapper and drops the wrapper", () => {
+    for (const remedy of ["retry", "wait", "ended"] as const) {
+      const detail = formatVibeChatInactiveDetail(remedy, "Explanation.");
+      expect(
+        parseVibeChatInactiveDetail(
+          `Provider rejected the request as invalid: Provider validation failed in ProviderService.startSession: ${detail}`,
+        ),
+      ).toEqual({ remedy, message: detail });
+    }
+  });
+
+  it("ignores other failures and oversized text", () => {
+    expect(
+      parseVibeChatInactiveDetail(
+        "Provider validation failed in ProviderService.startSession: Cannot verify Vibe process ownership.",
+      ),
+    ).toBeNull();
+    const detail = formatVibeChatInactiveDetail("retry", "Explanation.");
+    expect(parseVibeChatInactiveDetail("x".repeat(2000) + detail)).toBeNull();
+  });
+
+  it("maps only item-scoped workflow chats to their item", () => {
+    expect(vibeItemIdForThread("vibe-review:item-1")).toBe("item-1");
+    expect(vibeItemIdForThread("vibe-advisor:item-1")).toBe("item-1");
+    expect(vibeItemIdForThread("vibe-item:item-1:3")).toBe("item-1");
+    expect(vibeItemIdForThread("vibe-deploy:release-1")).toBeNull();
+    expect(vibeItemIdForThread("vibe-review:")).toBeNull();
+    expect(vibeItemIdForThread("thread-1")).toBeNull();
+  });
+});
+
+describe("resolveVibeThreadRole", () => {
+  it("resolves plain workflow role labels from Vibe thread ID prefixes", () => {
+    expect(resolveVibeThreadRole("vibe-item:abc")).toEqual({
+      role: "builder",
+      label: "Builder chat",
+      shortLabel: "Builder",
+    });
+    expect(resolveVibeThreadRole("vibe-advisor:abc")).toEqual({
+      role: "advisor",
+      label: "Advisor chat",
+      shortLabel: "Advisor",
+    });
+    expect(resolveVibeThreadRole("vibe-review:abc")).toEqual({
+      role: "reviewer",
+      label: "Review chat",
+      shortLabel: "Review",
+    });
+    expect(resolveVibeThreadRole("vibe-release:abc")).toEqual({
+      role: "release",
+      label: "Release chat",
+      shortLabel: "Release",
+    });
+    expect(resolveVibeThreadRole("vibe-deploy:abc")).toEqual({
+      role: "deploy",
+      label: "Deploy chat",
+      shortLabel: "Deploy",
+    });
+    expect(resolveVibeThreadRole("vibe-intake:abc")?.shortLabel).toBe("Auto-route");
+    expect(resolveVibeThreadRole("vibe-tag:abc")?.shortLabel).toBe("Auto-tag");
+    expect(resolveVibeThreadRole("regular-thread-1")).toBeNull();
+    expect(resolveVibeThreadRole(null)).toBeNull();
+  });
+});
+
+describe("resolveVibeItemWorkflowChats", () => {
+  const itemId = VibeItemId.make("item-1");
+  const baseItem = {
+    itemId,
+    status: "working" as const,
+    workerThreadId: ThreadId.make("vibe-item:1"),
+    advisorThreadId: null,
+    releaseThreadId: null,
+    attention: null,
+  };
+
+  it("returns all workflow chats in stage order and selects primary chat by status", () => {
+    const result = resolveVibeItemWorkflowChats({
+      item: {
+        ...baseItem,
+        status: "reviewing",
+        advisorThreadId: ThreadId.make("vibe-advisor:1"),
+        releaseThreadId: ThreadId.make("vibe-release:1"),
+      },
+      reviews: [
+        { round: 1, reviewerThreadId: ThreadId.make("vibe-review:r1"), status: "failed" },
+        { round: 2, reviewerThreadId: ThreadId.make("vibe-review:r2"), status: "running" },
+      ],
+      recentReleases: [
+        {
+          releaseId: VibeReleaseId.make("rel-1"),
+          itemIds: [itemId],
+          deployThreadId: ThreadId.make("vibe-deploy:1"),
+          deployStatus: "succeeded",
+          createdAt: "2026-12-10T00:00:00.000Z",
+          shippedAt: "2026-12-10T00:05:00.000Z",
+        },
+      ],
+    });
+
+    expect(result.chats.map((c) => [c.role, c.threadId, c.detail, c.active])).toEqual([
+      ["builder", "vibe-item:1", undefined, false],
+      ["advisor", "vibe-advisor:1", undefined, false],
+      ["reviewer", "vibe-review:r2", "R2", true],
+      ["release", "vibe-release:1", undefined, false],
+      ["deploy", "vibe-deploy:1", undefined, false],
+    ]);
+    expect(result.primaryChat?.role).toBe("reviewer");
+    expect(result.primaryChat?.threadId).toBe("vibe-review:r2");
+  });
+
+  it("prioritizes Release chat when merging or merge-blocked and Deploy chat on active/failed deploy", () => {
+    const merging = resolveVibeItemWorkflowChats({
+      item: {
+        ...baseItem,
+        status: "merging",
+        releaseThreadId: ThreadId.make("vibe-release:2"),
+      },
+    });
+    expect(merging.primaryChat?.role).toBe("release");
+    expect(merging.primaryChat?.active).toBe(true);
+
+    const mergeBlocked = resolveVibeItemWorkflowChats({
+      item: {
+        ...baseItem,
+        status: "needs-you",
+        releaseThreadId: ThreadId.make("vibe-release:2"),
+        attention: {
+          kind: "merge-blocked",
+          message: "Merge blocked",
+          at: "2026-12-10T00:00:00.000Z",
+        },
+      },
+    });
+    expect(mergeBlocked.primaryChat?.role).toBe("release");
+
+    const doneFailedDeploy = resolveVibeItemWorkflowChats({
+      item: {
+        ...baseItem,
+        status: "done",
+        releaseThreadId: ThreadId.make("vibe-release:2"),
+      },
+      recentReleases: [
+        {
+          releaseId: VibeReleaseId.make("rel-2"),
+          itemIds: [itemId],
+          deployThreadId: ThreadId.make("vibe-deploy:2"),
+          deployStatus: "failed",
+          createdAt: "2026-12-10T00:00:00.000Z",
+          shippedAt: "2026-12-10T00:05:00.000Z",
+        },
+      ],
+    });
+    expect(doneFailedDeploy.primaryChat?.role).toBe("deploy");
+  });
+
+  it("omits deploy recovery chat while capacityHold is active and deduplicates threads", () => {
+    const held = resolveVibeItemWorkflowChats({
+      item: {
+        ...baseItem,
+        status: "needs-you",
+        deployRecovery: {
+          releaseId: VibeReleaseId.make("rel-3"),
+          targetBranch: "main",
+          deployThreadId: ThreadId.make("vibe-deploy:held"),
+          failedAt: "2026-12-10T00:00:00.000Z",
+          manual: true,
+          capacityHold: true,
+        },
+      },
+    });
+    expect(held.chats.map((c) => c.role)).toEqual(["builder"]);
+  });
+
+  it("never exposes a Review chat link when reviewerThreadExists is false and falls back primaryChat to builder", () => {
+    const pendingFirstRound = resolveVibeItemWorkflowChats({
+      item: {
+        ...baseItem,
+        status: "reviewing",
+      },
+      reviews: [
+        {
+          round: 1,
+          reviewerThreadId: ThreadId.make("vibe-review:pending-r1"),
+          reviewerThreadExists: false,
+          status: "running",
+        },
+      ],
+    });
+    expect(pendingFirstRound.chats.map((c) => c.role)).toEqual(["builder"]);
+    expect(pendingFirstRound.primaryChat?.role).toBe("builder");
+
+    const pendingSecondRound = resolveVibeItemWorkflowChats({
+      item: {
+        ...baseItem,
+        status: "reviewing",
+      },
+      reviews: [
+        {
+          round: 1,
+          reviewerThreadId: ThreadId.make("vibe-review:r1"),
+          reviewerThreadExists: true,
+          status: "failed",
+        },
+        {
+          round: 2,
+          reviewerThreadId: ThreadId.make("vibe-review:pending-r2"),
+          reviewerThreadExists: false,
+          status: "running",
+        },
+      ],
+    });
+    expect(pendingSecondRound.chats.map((c) => [c.role, c.threadId, c.active])).toEqual([
+      ["builder", "vibe-item:1", false],
+      ["reviewer", "vibe-review:r1", false],
+    ]);
+    expect(pendingSecondRound.primaryChat?.role).toBe("builder");
+
+    const abandonedWhileWorking = resolveVibeItemWorkflowChats({
+      item: {
+        ...baseItem,
+        status: "working",
+      },
+      reviews: [
+        {
+          round: 1,
+          reviewerThreadId: ThreadId.make("vibe-review:abandoned-r1"),
+          reviewerThreadExists: false,
+          status: "invalid",
+        },
+      ],
+    });
+    expect(abandonedWhileWorking.chats.map((c) => c.role)).toEqual(["builder"]);
+    expect(abandonedWhileWorking.primaryChat?.role).toBe("builder");
+  });
+
+  it("resolves unique release chats for release history entries", () => {
+    const item2 = VibeItemId.make("item-2");
+    const itemsById = new Map([
+      [itemId, { itemId, title: "Fix header", releaseThreadId: ThreadId.make("vibe-release:1") }],
+      [
+        item2,
+        { itemId: item2, title: "Fix cards", releaseThreadId: ThreadId.make("vibe-release:1") },
+      ],
+    ]);
+    expect(resolveVibeReleaseItemChats({ itemIds: [itemId, item2], itemsById })).toEqual([
+      { itemId, itemTitle: "Fix header", releaseThreadId: "vibe-release:1" },
+    ]);
+  });
+});
+
+describe("waiting-merge status and labels", () => {
+  it("places waiting-merge items in In progress without holding an agent slot", () => {
+    expect(vibeColumnForStatus("waiting-merge")).toBe("in-progress");
+    expect(vibeItemHoldsAgentSlot("waiting-merge")).toBe(false);
+    expect(vibeItemReservesAgentCapacity({ status: "waiting-merge" })).toBe(false);
+  });
+
+  it("formats merge wait badge labels for waiting and ready resolutions", () => {
+    expect(formatVibeMergeWaitLabel(null)).toBe("Waiting on merge");
+    expect(
+      formatVibeMergeWaitLabel({
+        targetItemTitle: "Shared API schema",
+        state: "waiting",
+        resolution: null,
+      }),
+    ).toBe("Waiting on Shared API schema to merge");
+    expect(
+      formatVibeMergeWaitLabel({
+        targetItemTitle: "Shared API schema",
+        state: "ready",
+        resolution: "merged",
+      }),
+    ).toBe("Shared API schema merged · next slot");
+    expect(
+      formatVibeMergeWaitLabel({
+        targetItemTitle: "Shared API schema",
+        state: "ready",
+        resolution: "deleted",
+      }),
+    ).toBe("Shared API schema deleted · next slot");
+    expect(
+      formatVibeMergeWaitLabel({
+        targetItemTitle: "Shared API schema",
+        state: "ready",
+        resolution: "cancelled",
+      }),
+    ).toBe("Shared API schema cancelled · next slot");
+    expect(
+      formatVibeMergeWaitLabel({
+        targetItemTitle: "Shared API schema",
+        state: "ready",
+        resolution: "cleared",
+      }),
+    ).toBe("Merge wait cleared · next slot");
+  });
+});
+
+describe("unknown future VibeItemStatus fallbacks", () => {
+  it("recognizes known statuses and treats future statuses as unknown", () => {
+    expect(isKnownVibeItemStatus("waiting-merge")).toBe(true);
+    expect(isKnownVibeItemStatus("working")).toBe(true);
+    expect(isKnownVibeItemStatus("waiting-deploy")).toBe(false);
+    expect(isKnownVibeItemStatus("staging_approval")).toBe(false);
+  });
+
+  it("maps unknown future statuses to In progress without reserving an agent slot", () => {
+    expect(vibeColumnForStatus("waiting-deploy")).toBe("in-progress");
+    expect(vibeItemHoldsAgentSlot("waiting-deploy")).toBe(false);
+    expect(vibeItemReservesAgentCapacity({ status: "waiting-deploy" })).toBe(false);
+  });
+
+  it("formats readable fallback labels for known and unknown statuses", () => {
+    expect(formatVibeItemStatusLabel("done")).toBe("Staged");
+    expect(formatVibeItemStatusLabel("waiting-merge")).toBe("Waiting on merge");
+    expect(formatVibeItemStatusLabel("waiting-deploy")).toBe("Waiting deploy");
+    expect(formatVibeItemStatusLabel("staging_approval")).toBe("Staging approval");
+    expect(formatVibeItemStatusLabel("v2:canary-check")).toBe("V2 canary check");
+    expect(formatVibeItemStatusLabel("---")).toBe("Unknown status");
+  });
+
+  it("uses Staged terminology for done-status accept reasons and accept outcome copy", () => {
+    expect(
+      getVibeItemAcceptIneligibilityReason({
+        status: "done",
+        attention: null,
+        reviewRound: 1,
+        submittedSummary: null,
+        worktreePath: null,
+        mergePriority: false,
+      }),
+    ).toBe("This item is already staged.");
+
+    const folderOutcome = describeVibeAcceptOutcome({
+      item: {
+        status: "working",
+        workspaceKind: "folder",
+        branch: null,
+        baseBranch: null,
+      },
+    });
+    expect(folderOutcome.snapshotSummary).toContain("marks the current workspace state Staged.");
+    expect(folderOutcome.destinationSummary).toBe("Moves this item straight to Staged.");
+    expect(folderOutcome.buttonTooltip).toContain("move to Staged");
+
+    const manualWorktreeOutcome = describeVibeAcceptOutcome({
+      item: {
+        status: "working",
+        workspaceKind: "worktree",
+        branch: "vibe/demo-feature",
+        baseBranch: "main",
+      },
+      releaseApproval: "manual",
+      targetBranch: "main",
+    });
+    expect(manualWorktreeOutcome.destinationSummary).toBe(
+      "Stages on vibe/demo-feature in the Staged lane (Ready to release) until you ship into main from Release.",
+    );
+  });
+
+  it("blocks direct Accept and review-round acceptance for unrecognized future statuses", () => {
+    const unknownItem = {
+      status: "waiting-deploy",
+      attention: null,
+      reviewRound: 1,
+      submittedSummary: "Done",
+      worktreePath: "/Users/me/wt",
+      mergePriority: false,
+      reviewInvalidatedThroughRound: null,
+    };
+    expect(canAcceptVibeItem(unknownItem)).toBe(false);
+    expect(getVibeItemAcceptIneligibilityReason(unknownItem)).toContain('"waiting-deploy"');
+    expect(
+      isVibeReviewAcceptable(unknownItem, {
+        round: 1,
+        status: "failed",
+        grades: graded("A-"),
+        createdAt: "2026-12-14T10:00:00.000Z",
+        completedAt: "2026-12-14T10:05:00.000Z",
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("resolveVibeThreadRole board steering support", () => {
+  it("resolves vibe-steer thread IDs as Steering chat", () => {
+    expect(resolveVibeThreadRole("vibe-steer:proj-acme:abc123")).toEqual({
+      role: "steer",
+      label: "Steering chat",
+      shortLabel: "Steer",
+    });
+  });
+});
+
+describe("resolveVibeFastMode", () => {
+  it("uses the item override, else the board default, else standard", () => {
+    expect(resolveVibeFastMode({ fastMode: true }, { fastMode: false })).toBe(true);
+    expect(resolveVibeFastMode({ fastMode: false }, { fastMode: true })).toBe(false);
+    expect(resolveVibeFastMode({ fastMode: null }, { fastMode: true })).toBe(true);
+    expect(resolveVibeFastMode({}, { fastMode: false })).toBe(false);
+    expect(resolveVibeFastMode({}, null)).toBe(false);
+  });
+});
+
+describe("vibe merge-priority board hold", () => {
+  const now = "2026-12-16T10:00:00.000Z" as NonNullable<VibeItem["completedAt"]>;
+  const resolution = {
+    source: "release-kickback",
+    targetBranch: "main",
+    conflictFiles: ["src/a.ts"],
+    reviewedCommit: "0123456789abcdef0123456789abcdef01234567",
+    detail: "Resolve the import conflict.",
+    since: now,
+  } satisfies NonNullable<VibeItem["mergeResolution"]>;
+  const item = (itemId: string, overrides: Partial<VibeItem>) =>
+    ({
+      itemId: VibeItemId.make(itemId),
+      status: "queued",
+      attention: null,
+      mergePriority: false,
+      ...overrides,
+    }) as unknown as VibeItem;
+
+  it("holds the board in every status a stopped merge can sit in, whatever stopped it", () => {
+    for (const status of VIBE_BOARD_HOLDING_STATUSES) {
+      expect(vibeItemHoldsBoard({ status, mergePriority: true })).toBe(true);
+      expect(vibeItemHoldsBoard({ status, mergePriority: false })).toBe(false);
+    }
+    expect(vibeItemHoldsBoard({ status: "waiting-merge", mergePriority: true })).toBe(false);
+    expect(vibeItemHoldsBoard({ status: "done", mergePriority: true })).toBe(false);
+    for (const kind of ["dispatch-failed", "turn-failed", "merge-blocked", "review-cap"] as const) {
+      const stopped = item("stopped", {
+        status: "needs-you",
+        mergePriority: true,
+        mergeResolution: resolution,
+        attention: { kind, message: "Stopped.", at: now },
+      });
+      expect(vibeActivationBlocker([item("other", {}), stopped])?.itemId).toBe("stopped");
+    }
+  });
+
+  it("prefers a running holder, then a queued one, then a stopped one", () => {
+    const stopped = item("stopped", {
+      status: "needs-you",
+      mergePriority: true,
+      attention: { kind: "turn-failed", message: "Provider error.", at: now },
+    });
+    const queued = item("queued", { mergePriority: true });
+    const waiting = item("waiting", { status: "waiting-resource", mergePriority: true });
+    expect(vibeActivationBlocker([stopped, queued, waiting])?.itemId).toBe("waiting");
+    expect(vibeActivationBlocker([stopped, queued])?.itemId).toBe("queued");
+    expect(vibeActivationBlocker([stopped])?.itemId).toBe("stopped");
+  });
+
+  it("offers every hold decision on a stopped merge, and a vetoed one no longer holds", () => {
+    const held = {
+      status: "needs-you",
+      attention: { kind: "turn-failed", message: "Provider error.", at: now },
+      mergePriority: true,
+      mergeResolution: resolution,
+    } satisfies Pick<VibeItem, "status" | "attention" | "mergePriority" | "mergeResolution">;
+    for (const decision of ["escalate", "cancel", "veto", "reinstate"] as const) {
+      expect(vibeHoldDecisionRefusal(held, decision)).toBeNull();
+    }
+    expect(vibeHoldDecisionRefusal({ ...held, status: "working" }, "veto")).toBe(
+      "Move it back to Queue first.",
+    );
+    const vetoed = {
+      ...held,
+      mergePriority: false,
+      mergeResolution: { ...resolution, holdVetoedAt: now },
+    };
+    expect(vibeItemHoldVetoed(vetoed)).toBe(true);
+    expect(vibeItemHoldVetoedAt(vetoed)).toBe(now);
+    expect(vibeHoldStaleToken(vetoed)).toBe(now);
+    expect(vibeHoldDecisionRefusal(vetoed, "reinstate")).toBeNull();
+    // A resolution that never held the board can only go back to a normal round.
+    const ordinary = { ...held, mergePriority: false };
+    expect(vibeHoldDecisionRefusal(ordinary, "cancel")).toBeNull();
+    expect(vibeHoldDecisionRefusal(ordinary, "veto")).toBe("This item does not hold the board.");
+    expect(vibeHoldDecisionRefusal(ordinary, "escalate")).toBe(
+      "This item does not hold the board.",
+    );
+    expect(vibeActivationBlocker([item("vetoed", vetoed)])).toBe(undefined);
+  });
+});

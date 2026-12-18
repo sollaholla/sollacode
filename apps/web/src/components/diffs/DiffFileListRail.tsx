@@ -37,7 +37,7 @@ function fileChangeBadge(type: FileDiffMetadata["type"]): {
     case "new":
       return {
         letter: "A",
-        className: "text-success bg-success/12",
+        className: "text-success-foreground bg-success/12",
         label: "Added",
       };
     case "deleted":
@@ -56,7 +56,7 @@ function fileChangeBadge(type: FileDiffMetadata["type"]): {
     default:
       return {
         letter: "M",
-        className: "text-amber-500 bg-amber-500/12",
+        className: "text-amber-800 dark:text-amber-400 bg-amber-500/12",
         label: "Modified",
       };
   }
@@ -78,23 +78,23 @@ export function DiffFileListRail({ files, activeFileKey, onSelectFile }: DiffFil
       className="flex w-44 min-w-[132px] max-w-[38%] shrink-0 flex-col overflow-hidden border-r border-[var(--line)] bg-background/80"
     >
       <div className="flex items-center gap-1.5 border-b border-[var(--line)] px-2 py-1.5">
-        <SearchIcon className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden />
+        <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <input
           type="text"
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
           placeholder={`Filter ${files.length} ${files.length === 1 ? "file" : "files"}…`}
           aria-label="Filter changed files"
-          className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground/65"
+          className="min-w-0 flex-1 bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground sm:text-xs"
         />
         {filter.length > 0 ? (
           <button
             type="button"
             aria-label="Clear file filter"
-            className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="relative inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             onClick={() => setFilter("")}
           >
-            <XIcon className="size-3" />
+            <XIcon className="size-3" aria-hidden />
           </button>
         ) : null}
       </div>
@@ -146,7 +146,7 @@ export function DiffFileListRail({ files, activeFileKey, onSelectFile }: DiffFil
                     </span>
                     <span className="shrink-0 font-mono text-[10px] tabular-nums">
                       {stat.additions > 0 ? (
-                        <span className="text-success">+{stat.additions}</span>
+                        <span className="text-success-foreground">+{stat.additions}</span>
                       ) : null}
                       {stat.additions > 0 && stat.deletions > 0 ? " " : null}
                       {stat.deletions > 0 ? (

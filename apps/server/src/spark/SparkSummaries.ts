@@ -10,13 +10,13 @@
  * Each message is summarized at most once (an empty row records "tried"), only
  * while a Spark phone is paired and the setting is on, one at a time.
  */
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import {
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   ORCHESTRATOR_THREAD_ID,
   ORCHESTRATOR_THREAD_TITLE,
   ProviderDriverKind,
   ProviderInstanceId,
-  defaultInstanceIdForDriver,
   type ModelSelection,
 } from "@t3tools/contracts";
 import { hasChatSender } from "@t3tools/shared/senderIntroduction";

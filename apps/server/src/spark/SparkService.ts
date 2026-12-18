@@ -11,10 +11,16 @@ import * as NodeOS from "node:os";
 import { Context, DateTime, Duration, Effect, Layer, Option, Schema, Stream } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 import {
+  ApprovalRequestId,
+  AuthOrchestrationReadScope,
+  AuthVmOperateScope,
   CommandId,
+  DEFAULT_PROVIDER_INTERACTION_MODE,
   MessageId,
   ORCHESTRATOR_THREAD_ID,
   ORCHESTRATOR_THREAD_TITLE,
+  ProviderInteractionMode,
+  RuntimeMode,
   SPARK_PAGE_MESSAGES,
   SPARK_RECENT_REPLY_LIMIT,
   SPARK_TEAM_MESSAGE_ID_PREFIX,
@@ -72,6 +78,9 @@ const TEAM_PAGE_ROWS = 40;
 
 const failure = (message: string) => new SparkError({ message });
 const isSparkError = Schema.is(SparkError);
+const decodeRuntimeMode = Schema.decodeUnknownOption(RuntimeMode);
+const decodeInteractionMode = Schema.decodeUnknownOption(ProviderInteractionMode);
+const decodeApprovalRequestId = Schema.decodeUnknownOption(ApprovalRequestId);
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 const randomId = () => NodeCrypto.randomUUID();
 
@@ -191,6 +200,17 @@ export class SparkService extends Context.Service<
     ) => Effect.Effect<Option.Option<string>, SparkError>;
   }
 >()("t3/spark/SparkService") {}
+
+const SPARK_CALL_SCREEN_SCOPES: ReadonlySet<AuthEnvironmentScope> = new Set([
+  AuthOrchestrationReadScope,
+  AuthVmOperateScope,
+]);
+
+export function attenuateSparkCallScreenScopes(
+  callerScopes: ReadonlyArray<AuthEnvironmentScope>,
+): ReadonlyArray<AuthEnvironmentScope> {
+  return callerScopes.filter((scope) => SPARK_CALL_SCREEN_SCOPES.has(scope));
+}
 
 export const makeSparkService = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -359,13 +379,13 @@ export const makeSparkService = Effect.gen(function* () {
     WHERE (sender_thread_id IS NOT NULL OR message_id LIKE 'spark-team:%')
     ORDER BY created_at DESC LIMIT 1`.pipe(Effect.map((rows) => rows[0]?.createdAt ?? null));
 
-  // Repeats the team index's condition so SQLite walks that index backwards.
+  // Uses the covering partial index `idx_projection_thread_messages_team_chatter`
+  // so SQLite resolves the newest agent chatter timestamp with a single index probe.
   // Texts the Messages bridge records ("<name> · Messages") are from people.
   const latestTeamChatterAt = sql<{ createdAt: string }>`
     SELECT created_at AS "createdAt" FROM projection_thread_messages
-    WHERE (sender_thread_id IS NOT NULL OR message_id LIKE 'spark-team:%')
-      AND sender_thread_id IS NOT NULL
-      AND COALESCE(sender_thread_title, '') NOT LIKE '% · Messages'
+    WHERE sender_thread_id IS NOT NULL
+      AND (sender_thread_title IS NULL OR substr(sender_thread_title, -11) <> ' · Messages')
     ORDER BY created_at DESC LIMIT 1`.pipe(Effect.map((rows) => rows[0]?.createdAt ?? null));
 
   const home = hidden(
@@ -485,13 +505,16 @@ export const makeSparkService = Effect.gen(function* () {
           payload: string | null;
         }>`
           SELECT p.request_id AS "requestId", p.created_at AS "createdAt",
-            (SELECT a.summary FROM projection_thread_activities a
-              WHERE a.thread_id = p.thread_id AND a.kind = 'approval.requested'
-                AND json_extract(a.payload_json, '$.requestId') = p.request_id LIMIT 1) AS summary,
-            (SELECT a.payload_json FROM projection_thread_activities a
-              WHERE a.thread_id = p.thread_id AND a.kind = 'approval.requested'
-                AND json_extract(a.payload_json, '$.requestId') = p.request_id LIMIT 1) AS payload
+            a.summary AS summary,
+            a.payload_json AS payload
           FROM projection_pending_approvals p
+          LEFT JOIN projection_thread_activities a ON a.activity_id = (
+            SELECT a2.activity_id FROM projection_thread_activities a2
+            WHERE a2.thread_id = p.thread_id AND a2.kind = 'approval.requested'
+              AND json_extract(a2.payload_json, '$.requestId') = p.request_id
+            ORDER BY a2.created_at DESC, a2.activity_id DESC
+            LIMIT 1
+          )
           WHERE p.thread_id = ${threadId} AND p.status = 'pending'
           ORDER BY p.created_at`;
         for (const row of rows) {
@@ -548,41 +571,81 @@ export const makeSparkService = Effect.gen(function* () {
     );
 
   /**
-   * The reply a chat gave a message: the last answer of the turn that took it
-   * up. That is the turn the message started or, for a message steered into
-   * running work, the turn of the first answer after it. Answers without a
-   * turn fall back to the last one before the chat's next real request.
+   * Batches reply lookups across a `#team` page into one SQL query instead of
+   * an N+1 loop. For each target message, finds the last answer of the turn
+   * that took it up (or, for answers without a turn, the last one before the
+   * chat's next real request).
    */
-  const replyTo = (
-    row: SparkMessageRow,
-    owner: ReturnType<typeof ownerOf>,
-    agents: SparkAgentLookup,
-  ) =>
-    sql<SparkMessageRow>`WITH next_request AS (
-        SELECT COALESCE(MIN(created_at), '9999') AS at FROM projection_thread_messages
-        WHERE thread_id = ${row.threadId} AND role = 'user' AND created_at > ${row.createdAt}
-          AND (input_origin IS NULL OR input_origin != 'agent-loop')
-      ), answering AS (
-        SELECT COALESCE(
-          (SELECT turn_id FROM projection_turns
-            WHERE thread_id = ${row.threadId} AND requested_at >= ${row.createdAt}
-              AND pending_message_id = ${row.messageId} AND turn_id IS NOT NULL
-            ORDER BY requested_at LIMIT 1),
-          (SELECT turn_id FROM projection_thread_messages
-            WHERE thread_id = ${row.threadId} AND role = 'assistant' AND turn_id IS NOT NULL
-              AND created_at >= ${row.createdAt} AND created_at < (SELECT at FROM next_request)
-            ORDER BY created_at, message_id LIMIT 1)
-        ) AS turn_id
-      )
-      SELECT ${sql.literal(MESSAGE_COLUMNS)} FROM projection_thread_messages
-      WHERE thread_id = ${row.threadId} AND role = 'assistant' AND created_at >= ${row.createdAt}
-        AND (length(text) > 0 OR is_streaming = 1)
-        AND CASE WHEN (SELECT turn_id FROM answering) IS NULL
-          THEN created_at < (SELECT at FROM next_request)
-          ELSE turn_id = (SELECT turn_id FROM answering) END
-      ORDER BY created_at DESC, message_id DESC LIMIT 1`.pipe(
-      Effect.map((rows) => (rows[0] ? toSparkMessage(rows[0], owner, agents) : null)),
+  const repliesByMessageId = (targets: ReadonlyArray<SparkMessageRow>) => {
+    if (targets.length === 0) {
+      return Effect.succeed(new Map<string, SparkMessageRow>());
+    }
+    const targetUnion = sql.join(
+      " UNION ALL ",
+      false,
+    )(
+      targets.map(
+        (target) =>
+          sql`SELECT ${target.messageId} AS message_id, ${target.threadId} AS thread_id, ${target.createdAt} AS created_at`,
+      ),
     );
+    return sql<SparkMessageRow & { readonly targetMessageId: string }>`
+      WITH targets AS (${targetUnion}),
+      next_requests AS (
+        SELECT
+          t.message_id AS target_message_id,
+          t.thread_id,
+          t.created_at AS target_created_at,
+          COALESCE(
+            (SELECT MIN(u.created_at) FROM projection_thread_messages u
+             WHERE u.thread_id = t.thread_id AND u.role = 'user' AND u.created_at > t.created_at
+               AND (u.input_origin IS NULL OR u.input_origin != 'agent-loop')),
+            '9999'
+          ) AS next_at
+        FROM targets t
+      ),
+      answered AS (
+        SELECT
+          nr.target_message_id,
+          nr.thread_id,
+          nr.target_created_at,
+          nr.next_at,
+          COALESCE(
+            (SELECT pt.turn_id FROM projection_turns pt
+             WHERE pt.thread_id = nr.thread_id AND pt.requested_at >= nr.target_created_at
+               AND pt.pending_message_id = nr.target_message_id AND pt.turn_id IS NOT NULL
+             ORDER BY pt.requested_at LIMIT 1),
+            (SELECT am.turn_id FROM projection_thread_messages am
+             WHERE am.thread_id = nr.thread_id AND am.role = 'assistant' AND am.turn_id IS NOT NULL
+               AND am.created_at >= nr.target_created_at AND am.created_at < nr.next_at
+             ORDER BY am.created_at, am.message_id LIMIT 1)
+          ) AS turn_id
+        FROM next_requests nr
+      ),
+      reply_ids AS (
+        SELECT
+          a.target_message_id,
+          (SELECT rm.message_id FROM projection_thread_messages rm
+           WHERE rm.thread_id = a.thread_id AND rm.role = 'assistant'
+             AND rm.created_at >= a.target_created_at
+             AND (length(rm.text) > 0 OR rm.is_streaming = 1)
+             AND CASE WHEN a.turn_id IS NULL
+               THEN rm.created_at < a.next_at
+               ELSE rm.turn_id = a.turn_id END
+           ORDER BY rm.created_at DESC, rm.message_id DESC LIMIT 1) AS reply_message_id
+        FROM answered a
+      )
+      SELECT r.target_message_id AS "targetMessageId", ${sql.literal(JOINED_MESSAGE_COLUMNS)}
+      FROM reply_ids r
+      JOIN projection_thread_messages m ON m.message_id = r.reply_message_id`.pipe(
+      Effect.map(
+        (replyRows) =>
+          new Map<string, SparkMessageRow>(
+            replyRows.map(({ targetMessageId, ...message }) => [targetMessageId, message]),
+          ),
+      ),
+    );
+  };
 
   const team = (before?: string) =>
     hidden(
@@ -606,16 +669,20 @@ export const makeSparkService = Effect.gen(function* () {
               AND (m.created_at < ${cursor.createdAt}
                 OR (m.created_at = ${cursor.createdAt} AND m.message_id < ${cursor.messageId}))
             ORDER BY m.created_at DESC, m.message_id DESC LIMIT ${TEAM_PAGE_ROWS}`;
+        const orderedRows = rows
+          .toReversed()
+          .filter((row) => isTeamPostId(row.messageId) || hasChatSender(row));
+        const replies = yield* repliesByMessageId(orderedRows);
         const entries: Array<SparkTeamEntry> = [];
         const byPost = new Map<string, number>();
-        for (const row of rows.toReversed()) {
+        for (const row of orderedRows) {
           const teamPost = isTeamPostId(row.messageId);
-          if (!teamPost && !hasChatSender(row)) continue;
           const owner = ownerOf(row.threadId, row.threadTitle, agents);
+          const replyRow = replies.get(row.messageId);
           const recipient = {
             to: owner,
             messageId: row.messageId,
-            reply: yield* replyTo(row, owner, agents),
+            reply: replyRow ? toSparkMessage(replyRow, owner, agents) : null,
           };
           const postId = teamPost ? teamPostIdOf(row.messageId) : null;
           const existing = postId === null ? undefined : byPost.get(postId);
@@ -663,6 +730,14 @@ export const makeSparkService = Effect.gen(function* () {
         }
         return { threadId: ThreadId.make(threadId), messageId };
       }
+      const runtimeMode = Option.getOrElse(
+        decodeRuntimeMode(state.runtimeMode),
+        () => "approval-required" as const,
+      );
+      const interactionMode = Option.getOrElse(
+        decodeInteractionMode(state.interactionMode),
+        () => DEFAULT_PROVIDER_INTERACTION_MODE,
+      );
       yield* engine.dispatch({
         type: "thread.turn.start",
         commandId: CommandId.make(randomId()),
@@ -673,8 +748,8 @@ export const makeSparkService = Effect.gen(function* () {
           text,
           attachments: [...attachments],
         },
-        runtimeMode: state.runtimeMode as never,
-        interactionMode: state.interactionMode as never,
+        runtimeMode,
+        interactionMode,
         createdAt: yield* nowIso,
       });
       return { threadId: ThreadId.make(threadId), messageId };
@@ -762,13 +837,17 @@ export const makeSparkService = Effect.gen(function* () {
   const respond = (threadId: string, input: SparkRespondInput) =>
     hidden(
       Effect.gen(function* () {
+        const requestId = decodeApprovalRequestId(input.requestId);
+        if (Option.isNone(requestId)) {
+          return yield* failure("That request id is invalid.");
+        }
         const createdAt = yield* nowIso;
         if (input.kind === "question") {
           yield* engine.dispatch({
             type: "thread.user-input.respond",
             commandId: CommandId.make(randomId()),
             threadId: ThreadId.make(threadId),
-            requestId: input.requestId as never,
+            requestId: requestId.value,
             answers: input.answers,
             createdAt,
           });
@@ -778,7 +857,7 @@ export const makeSparkService = Effect.gen(function* () {
           type: "thread.approval.respond",
           commandId: CommandId.make(randomId()),
           threadId: ThreadId.make(threadId),
-          requestId: input.requestId as never,
+          requestId: requestId.value,
           decision: input.decision,
           createdAt,
         });
@@ -843,7 +922,7 @@ export const makeSparkService = Effect.gen(function* () {
         const issued = yield* sessions.issue({
           method: "browser-session-cookie",
           subject: session.subject,
-          scopes: session.scopes,
+          scopes: attenuateSparkCallScreenScopes(session.scopes),
           // Long enough for a call and its reconnects; each call mints its own.
           ttl: Duration.hours(4),
           client: { label: "Spark call screen", deviceType: "mobile", os: "iOS" },

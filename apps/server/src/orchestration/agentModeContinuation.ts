@@ -4,6 +4,7 @@ import {
 } from "@t3tools/shared/automaticMessages";
 import {
   CommandId,
+  isVibePromptMessageId,
   MessageId,
   TurnId,
   type OrchestrationEvent,
@@ -451,14 +452,16 @@ export function agentContinuationSourceTurnId(input: {
 /** Message-id prefix the VM-agent task scheduler mints for its run prompts. */
 
 /**
- * True for scheduled VM-agent task prompts. They arrive tagged
+ * True for prompts that start work the person set up: scheduled VM-agent task
+ * runs (`vm-task:`) and Vibe board items (`vibe:`). They arrive tagged
  * `inputOrigin: "agent-loop"` because no human typed them into the thread —
- * but each one is the user's own schedule firing, so anywhere behaviour hinges
- * on "was this real user intent?" (the continuation runaway budget, most
- * importantly) they count as user intent, not as synthetic continuation.
+ * but each one is the user's own schedule or board firing, so anywhere
+ * behaviour hinges on "was this real user intent?" (turn launch, the
+ * continuation runaway budget, most importantly) they count as user intent,
+ * not as synthetic continuation.
  */
-export function isVmAgentTaskPromptMessageId(messageId: string): boolean {
-  return messageId.startsWith(VM_AGENT_TASK_MESSAGE_ID_PREFIX);
+export function isUserScheduledPromptMessageId(messageId: string): boolean {
+  return messageId.startsWith(VM_AGENT_TASK_MESSAGE_ID_PREFIX) || isVibePromptMessageId(messageId);
 }
 
 /**
@@ -484,7 +487,7 @@ export function isSyntheticAgentLoopUserMessage(input: {
 }): boolean {
   if (input.role !== "user") return false;
   const id = input.id ?? input.messageId ?? "";
-  if (isVmAgentTaskPromptMessageId(id) || isBlockerResolutionMessageId(id)) return false;
+  if (isUserScheduledPromptMessageId(id) || isBlockerResolutionMessageId(id)) return false;
   return (
     input.inputOrigin === "agent-loop" ||
     isBrowserTabCleanupMessageId(id) ||

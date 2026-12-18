@@ -70,6 +70,7 @@ const STATIC_KEYBINDING_COMMANDS = [
   "commandPalette.toggle",
   "filePicker.toggle",
   "projectSearch.toggle",
+  "chat.find",
   "chat.new",
   "chat.newLocal",
   "editor.openFavorite",

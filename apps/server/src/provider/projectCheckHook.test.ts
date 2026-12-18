@@ -100,4 +100,35 @@ describe("projectCheckHooks", () => {
     expect(output).toMatchObject({ decision: "block" });
     expect(JSON.stringify(output)).toContain("lint error");
   });
+
+  it("scrubs internal server environment secrets before spawning project check commands", async () => {
+    const previousAuth = process.env.T3CODE_AUTH_TOKEN;
+    const previousMcp = process.env.T3_MCP_BEARER_TOKEN;
+    const previousTerminal = process.env.SOLLA_TERMINAL_MCP_BEARER_TOKEN;
+    process.env.T3CODE_AUTH_TOKEN = "leaked-auth-token";
+    process.env.T3_MCP_BEARER_TOKEN = "leaked-mcp-token";
+    process.env.SOLLA_TERMINAL_MCP_BEARER_TOKEN = "leaked-terminal-token";
+    try {
+      const result = await runProjectCheck({
+        name: "env-check",
+        command: `${process.execPath} -e "process.stdout.write(JSON.stringify({ auth: process.env.T3CODE_AUTH_TOKEN ?? null, mcp: process.env.T3_MCP_BEARER_TOKEN ?? null, term: process.env.SOLLA_TERMINAL_MCP_BEARER_TOKEN ?? null, kept: process.env.CUSTOM_CHECK_VAR ?? null }))"`,
+        cwd: process.cwd(),
+        env: { CUSTOM_CHECK_VAR: "ok" },
+      });
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.output)).toEqual({
+        auth: null,
+        mcp: null,
+        term: null,
+        kept: "ok",
+      });
+    } finally {
+      if (previousAuth === undefined) delete process.env.T3CODE_AUTH_TOKEN;
+      else process.env.T3CODE_AUTH_TOKEN = previousAuth;
+      if (previousMcp === undefined) delete process.env.T3_MCP_BEARER_TOKEN;
+      else process.env.T3_MCP_BEARER_TOKEN = previousMcp;
+      if (previousTerminal === undefined) delete process.env.SOLLA_TERMINAL_MCP_BEARER_TOKEN;
+      else process.env.SOLLA_TERMINAL_MCP_BEARER_TOKEN = previousTerminal;
+    }
+  });
 });

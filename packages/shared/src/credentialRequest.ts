@@ -81,6 +81,106 @@ export function isPersonOnlySignInOrigin(origin: string): boolean {
   }
 }
 
+const GOOGLE_OAUTH_PATH_PATTERN =
+  /(?:^|\/)(?:auth|oauth2?|signin|sign-in|login|sso|federated)[^/]*\/google(?:\/|$)|\/google[-_]?(?:oauth2?|auth|signin|login|sso)(?:\/|$)/i;
+const GOOGLE_OAUTH_PROVIDER_PARAMS = new Set([
+  "provider",
+  "connection",
+  "idp",
+  "strategy",
+  "auth_provider",
+]);
+const GOOGLE_AUTHENTICATOR_PATTERN = /\bgoogle\s+authenticator\b/i;
+const GOOGLE_SIGN_IN_TITLE_PATTERN = /\b(?:sign\s*in|log\s*in|account|oauth|continue)\b/i;
+const GOOGLE_HARD_GATE_PATH_PATTERN =
+  /\/(?:challenge|recaptcha|rejected|disabled|recovery|accountrecovery)(?:\/|$)/i;
+const GOOGLE_PASSWORD_GATE_PATTERN =
+  /\b(?:enter|type|input|ask(?:s|ing)?\s+for|requires?|need(?:s)?|prompt(?:s|ing)?\s+for)\b[^.?!]{0,40}\bpassword\b|\bpassword\s+(?:prompt|field|box|screen|page|required|challenge)\b/i;
+const GOOGLE_NO_PASSWORD_PATTERN = /\b(?:no|without)\s+password\b/i;
+const GOOGLE_AUTH_GATE_REASON_PATTERN =
+  /\b(?:2fa|mfa|two[- ]?factor|two[- ]?step|2[- ]?step|authenticator|totp|otp|verification\s+code|security\s+code|sms\s+code|phone\s+(?:approval|prompt|verification|number)|tap\s+yes|device\s+prompt|passkey|security\s+key|webauthn|yubikey|fido2?|captcha|recaptcha|turnstile|human\s+verification|verify\s+(?:you\s+are|you're)\s+human|bot\s+(?:check|detection|verification)|wrong\s+account|different\s+account|switch\s+account|access\s+denied|admin\s+approval|not\s+authorized|unauthori[sz]ed|account\s+(?:locked|disabled|suspended|blocked|not\s+allowed)|session\s+expired|signed\s+out|re-?authenticate|re-?auth|verify\s+it'?s\s+you|confirm\s+it'?s\s+you)\b/i;
+
+/**
+ * Whether a credential request is for a Google sign-in / "Continue with Google"
+ * SSO flow that an already-signed-in Google browser session may be able to click
+ * through without interrupting the user.
+ */
+export function isGoogleSignInFlow(input: {
+  readonly url: string | null;
+  readonly title?: string | null;
+  readonly reason: string;
+  readonly mode: CredentialRequestMode;
+}): boolean {
+  if (input.mode === "code" || input.mode === "passkey") return false;
+  if (input.url !== null) {
+    if (isPersonOnlySignInOrigin(input.url)) return true;
+    try {
+      const parsed = new URL(input.url);
+      const hostname = parsed.hostname.toLowerCase();
+      if (
+        input.mode === "person" &&
+        (hostname === "google.com" || hostname.endsWith(".google.com"))
+      ) {
+        return true;
+      }
+      if (GOOGLE_OAUTH_PATH_PATTERN.test(parsed.pathname)) {
+        return true;
+      }
+      for (const [key, value] of parsed.searchParams) {
+        if (
+          GOOGLE_OAUTH_PROVIDER_PARAMS.has(key.toLowerCase()) &&
+          value.trim().toLowerCase().startsWith("google")
+        ) {
+          return true;
+        }
+      }
+    } catch {
+      // Unparseable URLs fall through to title/reason checks.
+    }
+  }
+  if (input.mode === "username") return false;
+  if (
+    input.mode === "person" &&
+    typeof input.title === "string" &&
+    /\bgoogle\b/i.test(input.title) &&
+    GOOGLE_SIGN_IN_TITLE_PATTERN.test(input.title)
+  ) {
+    return true;
+  }
+  if (GOOGLE_AUTHENTICATOR_PATTERN.test(input.reason)) return false;
+  return /\bgoogle\b/i.test(input.reason);
+}
+
+/**
+ * Whether the current page or agent-reported reason already indicates a real
+ * auth gate (password, 2FA/phone approval, passkey, consent/account error, or
+ * human verification) that clicking through an existing Google session cannot
+ * satisfy.
+ */
+export function isGoogleSignInHardGate(input: {
+  readonly url: string | null;
+  readonly reason: string;
+  readonly humanVerification?: unknown;
+}): boolean {
+  if (input.humanVerification != null) return true;
+  if (input.url !== null && isPersonOnlySignInOrigin(input.url)) {
+    try {
+      const parsed = new URL(input.url);
+      if (GOOGLE_HARD_GATE_PATH_PATTERN.test(parsed.pathname)) return true;
+    } catch {
+      // Ignore unparseable URLs.
+    }
+  }
+  if (GOOGLE_AUTH_GATE_REASON_PATTERN.test(input.reason)) return true;
+  if (
+    GOOGLE_PASSWORD_GATE_PATTERN.test(input.reason) &&
+    !GOOGLE_NO_PASSWORD_PATTERN.test(input.reason)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** The site's name as the person knows it: the host without its scheme. */
 export function credentialRequestSiteName(origin: string): string {
   try {

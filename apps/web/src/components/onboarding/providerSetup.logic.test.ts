@@ -1,8 +1,5 @@
-import {
-  defaultInstanceIdForDriver,
-  ProviderDriverKind,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
+import { ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -78,7 +75,7 @@ describe("provider setup", () => {
       describeProviderSetupDetection(
         option(codex, [provider(codex, { auth: { status: "authenticated", email: "a@b.c" } })]),
       ),
-    ).toBe("Signed in as a@b.c");
+    ).toBe("Installed and signed in");
     expect(
       providerSetupDetectedAccount(
         option(codex, [provider(codex, { auth: { status: "authenticated", email: "a@b.c" } })]),
@@ -94,10 +91,12 @@ describe("provider setup", () => {
       options: all,
       selection: new Set(all.map((candidate) => candidate.driver).filter((d) => d !== claude)),
     });
-    expect(Object.keys(patch?.providerInstances ?? {})).toEqual([
+    expect(Object.keys(patch?.providerInstanceChanges ?? {})).toEqual([
       defaultInstanceIdForDriver(claude),
     ]);
-    expect(patch?.providerInstances?.[defaultInstanceIdForDriver(claude)]?.enabled).toBe(false);
+    expect(patch?.providerInstanceChanges?.[defaultInstanceIdForDriver(claude)]?.enabled).toBe(
+      false,
+    );
 
     const unchanged = buildProviderSetupEnablementPatch({
       settings: DEFAULT_SERVER_SETTINGS,
@@ -167,6 +166,16 @@ describe("provider setup", () => {
         ]),
       ),
     ).toEqual({ kind: "sign-in-terminal", command: "grok login" });
+    expect(
+      deriveProviderSetupNeed(
+        option(claude, [
+          provider(claude, {
+            auth: { status: "unknown", recovery: "repair-required" },
+            supportsAccountSwitch: true,
+          }),
+        ]),
+      ),
+    ).toEqual({ kind: "sign-in-in-app", repair: true });
     expect(
       deriveProviderSetupNeed(
         option(codex, [provider(codex, { auth: { status: "authenticated", label: "Pro" } })]),

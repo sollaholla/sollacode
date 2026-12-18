@@ -80,12 +80,37 @@ export function remoteStateKey(target: DesktopSshEnvironmentTarget): string {
     .slice(0, 16);
 }
 
+const SAFE_SSH_HOST_PATTERN = /^(?!-)[^\s\p{Cc}]+$/u;
+const SAFE_SSH_USER_PATTERN = /^(?!-)[^\s\p{Cc}@]+$/u;
+
 export function buildSshHostSpec(target: DesktopSshEnvironmentTarget): string {
   const destination = target.alias.trim() || target.hostname.trim();
   if (destination.length === 0) {
     throw new Error("SSH target is missing its alias/hostname.");
   }
-  return target.username ? `${target.username}@${destination}` : destination;
+  if (!SAFE_SSH_HOST_PATTERN.test(destination)) {
+    throw new Error(
+      "SSH target alias/hostname must not start with '-' or contain whitespace or control characters.",
+    );
+  }
+  if (
+    target.port !== null &&
+    (!Number.isInteger(target.port) || target.port < 1 || target.port > 65535)
+  ) {
+    throw new Error("SSH target port must be an integer between 1 and 65535.");
+  }
+  if (target.username !== null) {
+    const username = target.username.trim();
+    if (username.length > 0) {
+      if (!SAFE_SSH_USER_PATTERN.test(username)) {
+        throw new Error(
+          "SSH target username must not start with '-' or contain '@', whitespace, or control characters.",
+        );
+      }
+      return `${username}@${destination}`;
+    }
+  }
+  return destination;
 }
 
 export const buildSshHostSpecEffect = (
@@ -122,22 +147,32 @@ export function getLastNonEmptyOutputLine(stdout: string): string | null {
   );
 }
 
+const MAX_SSH_PROCESS_OUTPUT_CHARS = 8 * 1024 * 1024;
+
 export const collectProcessOutput = <E>(
   stream: Stream.Stream<Uint8Array, E>,
+  maxChars = MAX_SSH_PROCESS_OUTPUT_CHARS,
 ): Effect.Effect<string, E> =>
   stream.pipe(
     Stream.decodeText(),
     Stream.runFold(
       () => "",
-      (acc, chunk) => acc + chunk,
+      (acc, chunk) => {
+        if (acc.length >= maxChars) return acc;
+        const remaining = maxChars - acc.length;
+        return chunk.length <= remaining ? acc + chunk : acc + chunk.slice(0, remaining);
+      },
     ),
   );
 
 function redactSshErrorOutput(output: string): string {
-  const redacted = output.replace(
-    /("(?:access_token|bearerToken|credential|pairingToken|token)"\s*:\s*")[^"]+(")/giu,
-    "$1[redacted]$2",
-  );
+  const redacted = output
+    .replace(
+      /("(?:access_token|bearerToken|credential|pairingToken|token)"\s*:\s*")[^"]+(")/giu,
+      "$1[redacted]$2",
+    )
+    .replace(/(\bBearer\s+)[^\s"'`]+/giu, "$1[redacted]")
+    .replace(/([?&](?:token|pairingToken|access_token)=)[^&\s"'`]+/giu, "$1[redacted]");
   return redacted.length > MAX_SSH_ERROR_OUTPUT_LENGTH
     ? `${redacted.slice(0, MAX_SSH_ERROR_OUTPUT_LENGTH)}\n[truncated]`
     : redacted;
@@ -184,6 +219,7 @@ const runSshCommandInScope = Effect.fn("ssh/command.runSshCommand.inScope")(func
     ...(input.interactiveAuth === undefined ? {} : { interactiveAuth: input.interactiveAuth }),
     ...(input.authSecret === undefined ? {} : { authSecret: input.authSecret }),
   }).pipe(
+    Effect.provideService(Scope.Scope, commandScope),
     Effect.mapError(
       (cause) =>
         new SshCommandError({
@@ -200,6 +236,7 @@ const runSshCommandInScope = Effect.fn("ssh/command.runSshCommand.inScope")(func
       batchMode: input.batchMode ?? (input.interactiveAuth ? "no" : "yes"),
     }),
     ...(input.preHostArgs ?? []),
+    "--",
     hostSpec,
     ...(input.remoteCommandArgs ?? []),
   ];
@@ -215,7 +252,7 @@ const runSshCommandInScope = Effect.fn("ssh/command.runSshCommand.inScope")(func
     .spawn(
       ChildProcess.make(sshCommand, args, {
         env: environment,
-        extendEnv: true,
+        extendEnv: false,
         stdin: {
           stream: stdinStream(input.stdin),
           endOnDone: true,
@@ -262,21 +299,22 @@ const runSshCommandInScope = Effect.fn("ssh/command.runSshCommand.inScope")(func
 
   if (exitCode !== 0) {
     const diagnosticStdout = redactSshErrorOutput(stdout);
+    const diagnosticStderr = redactSshErrorOutput(stderr);
     yield* Effect.logWarning("ssh.command.failed", {
       ...sshTargetLogFields(target),
       command: ["ssh", ...args],
       exitCode,
       stdout: diagnosticStdout,
-      stderr,
+      stderr: diagnosticStderr,
     });
     return yield* new SshCommandError({
       command: ["ssh", ...args],
       exitCode,
       stdout: diagnosticStdout,
-      stderr,
+      stderr: diagnosticStderr,
       message: normalizeSshErrorMessage({
         stdout: diagnosticStdout,
-        stderr,
+        stderr: diagnosticStderr,
         fallbackMessage: `SSH command failed for ${hostSpec} (exit ${exitCode}).`,
       }),
     });
@@ -336,6 +374,12 @@ export const resolveSshTarget = Effect.fn("ssh/command.resolveSshTarget")(functi
   if (trimmedAlias.length === 0) {
     return yield* new SshInvalidTargetError({ message: "SSH host alias is required." });
   }
+  if (!SAFE_SSH_HOST_PATTERN.test(trimmedAlias)) {
+    return yield* new SshInvalidTargetError({
+      message:
+        "SSH host alias must not start with '-' or contain whitespace or control characters.",
+    });
+  }
 
   yield* Effect.logDebug("ssh.target.resolve.start", { alias: trimmedAlias });
   return yield* runSshCommand(
@@ -351,7 +395,7 @@ export const resolveSshTarget = Effect.fn("ssh/command.resolveSshTarget")(functi
     Effect.tap((target) =>
       Effect.logDebug("ssh.target.resolve.succeeded", sshTargetLogFields(target)),
     ),
-    Effect.catch((cause) =>
+    Effect.catchTag("SshCommandError", (cause) =>
       Effect.logDebug("ssh.target.resolve.fallback", { alias: trimmedAlias, cause }).pipe(
         Effect.as({
           alias: trimmedAlias,

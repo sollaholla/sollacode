@@ -525,7 +525,7 @@ function familyOf(text: string): string | null {
 }
 
 /** Whether a quota window is one this model draws on. */
-function windowCoversModel(window: ProviderUsageWindow, model: string): boolean {
+export function windowCoversModel(window: ProviderUsageWindow, model: string): boolean {
   const family = familyOf(`${window.key} ${window.label}`);
   return family === null || model.toLowerCase().includes(family);
 }

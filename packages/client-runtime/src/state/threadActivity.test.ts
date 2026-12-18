@@ -1,19 +1,28 @@
 import {
+  AGENT_BUILDER_THREAD_ID,
   EnvironmentId,
+  EventId,
+  ORCHESTRATOR_THREAD_ID,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
+  TurnId,
+  type OrchestrationThreadActivity,
   type ServerConfig,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import type { EnvironmentThreadShell } from "./models.ts";
 import {
+  derivePendingApprovals,
+  derivePendingUserInputs,
   isReasoningStatusPlaceholder,
   isRoutineMusePollingNotice,
   classifyThreadPause,
   describeThreadPause,
   findUsageLockedSwitchTargets,
+  formatUsageLockedSwitchChoices,
+  groupUsageLockedChoicesByEnvironment,
   isSideChatSessionPreparing,
   isThreadSessionWorking,
   isThreadUsageLocked,
@@ -302,6 +311,26 @@ describe("otherThreadsPausedOn", () => {
     ).toEqual(["reaped-pause"]);
   });
 
+  it("leaves out the orchestrator, Agent Builder, and side chats whose main chat is gone", () => {
+    expect(
+      otherThreadsPausedOn(
+        [
+          thread(ORCHESTRATOR_THREAD_ID),
+          thread(AGENT_BUILDER_THREAD_ID),
+          thread("orphan-side", { isSideChat: true, sideChatParentThreadId: "gone" }),
+          thread("archived-parent", { archivedAt: "2026-11-01T00:00:00.000Z" }),
+          thread("side-of-archived", {
+            isSideChat: true,
+            sideChatParentThreadId: "archived-parent",
+          }),
+          thread("listed-side", { isSideChat: true, sideChatParentThreadId: "a" }),
+          thread("a"),
+        ],
+        paused,
+      ).map(({ id }) => id),
+    ).toEqual(["listed-side", "a"]);
+  });
+
   it("matches every paused model on the same provider instance when model is omitted", () => {
     expect(
       otherThreadsPausedOn(
@@ -373,6 +402,40 @@ describe("otherUsageLockedThreads", () => {
         }),
       ),
     ).toBe(false);
+    expect(
+      isThreadUsageLocked(
+        thread("acp-dump", {
+          session: {
+            status: "stopped",
+            activeTurnId: null,
+            lastError:
+              'logout":{}},"_meta":{"antigravity":{"tier":true,"turnUsage":true}}},"agentInfo":{"name":"Antigravity ACP Server"},"authMethods":[]}\nI1214 22:43:51.655360 84 auth.go:322] applyAuthResult: email=work@example.com, quotaProject=',
+          },
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("suppresses pause resumption and usage-locked state for Vibe-managed and settled threads", () => {
+    for (const id of [
+      "vibe-item:abc:worker",
+      "vibe-review:abc:1",
+      "vibe-advisor:abc:start",
+      "vibe-release:project-1",
+      "vibe-deploy:release-1",
+    ]) {
+      const vibeThread = thread(id);
+      expect(canResumeFailedThreadSession(vibeThread), id).toBe(false);
+      expect(isThreadUsageLocked(vibeThread), id).toBe(false);
+    }
+
+    const settledThread = thread("settled-chat", { settledOverride: "settled" });
+    expect(canResumeFailedThreadSession(settledThread)).toBe(false);
+    expect(isThreadUsageLocked(settledThread)).toBe(false);
+
+    const unsettledThread = thread("active-chat", { settledOverride: "active" });
+    expect(canResumeFailedThreadSession(unsettledThread)).toBe(true);
+    expect(isThreadUsageLocked(unsettledThread)).toBe(true);
   });
 
   it("finds other usage-locked chats across models/providers and puts the source provider first", () => {
@@ -646,6 +709,155 @@ describe("findUsageLockedSwitchTargets", () => {
       },
     ]);
   });
+
+  it("offers every chat on the same provider kind and model class, whatever its state", () => {
+    const configs = new Map<EnvironmentId, ServerConfig>([
+      [
+        macEnv,
+        makeConfig(macEnv, "Studio Mac", [
+          makeProvider("claude_2", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]),
+          makeProvider("claude_3", "claudeAgent", ["claude-opus-4-1", "claude-opus-5-5"]),
+          makeProvider("codex", "codex", ["gpt-6"]),
+        ]),
+      ],
+    ]);
+    const session = (
+      id: string,
+      instanceId: string,
+      status: NonNullable<EnvironmentThreadShell["session"]>["status"],
+      overrides: Partial<NonNullable<EnvironmentThreadShell["session"]>> = {},
+    ) => ({
+      threadId: ThreadId.make(id),
+      status,
+      providerName: "claudeAgent",
+      providerInstanceId: ProviderInstanceId.make(instanceId),
+      runtimeMode: "full-access" as const,
+      activeTurnId: null,
+      lastError: null,
+      updatedAt: "2026-11-30T06:20:00.000Z",
+      ...overrides,
+    });
+
+    const targets = findUsageLockedSwitchTargets({
+      sourceEnvironmentId: macEnv,
+      excludeThreadId: ThreadId.make("current"),
+      targetSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6" },
+      threads: [
+        makeShell(macEnv, "current"),
+        makeShell(macEnv, "paused-opus"),
+        makeShell(macEnv, "working-old-opus", {
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claude_3"),
+            model: "claude-opus-4-1",
+          },
+          session: session("working-old-opus", "claude_3", "running", {
+            activeTurnId: TurnId.make("turn-1"),
+          }),
+        }),
+        makeShell(macEnv, "idle-opus", {
+          session: session("idle-opus", "claude_2", "ready"),
+        }),
+        makeShell(macEnv, "sonnet", {
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claude_2"),
+            model: "claude-sonnet-5-5",
+          },
+          session: session("sonnet", "claude_2", "ready"),
+        }),
+        makeShell(macEnv, "archived-opus", { archivedAt: "2026-11-30T07:00:00.000Z" }),
+        makeShell(macEnv, ORCHESTRATOR_THREAD_ID, {
+          session: session(ORCHESTRATOR_THREAD_ID, "claude_2", "ready"),
+        }),
+        makeShell(macEnv, "orphan-side-opus", {
+          isSideChat: true,
+          sideChatParentThreadId: ThreadId.make("deleted-main"),
+          session: session("orphan-side-opus", "claude_2", "ready"),
+        }),
+        makeShell(macEnv, "already-codex", {
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6" },
+          session: session("already-codex", "codex", "ready"),
+        }),
+      ],
+      configsByEnvironment: configs,
+      match: { kind: "similar-config", driver: "claudeAgent", modelClass: "claude-opus" },
+    });
+
+    expect(targets.map((target) => [target.thread.id, target.status])).toEqual([
+      ["paused-opus", "paused"],
+      ["working-old-opus", "working"],
+      ["idle-opus", "idle"],
+    ]);
+  });
+
+  it("reads a chat Settings already moved by its saved assignment, not its idle session", () => {
+    const configs = new Map<EnvironmentId, ServerConfig>([
+      [
+        macEnv,
+        makeConfig(macEnv, "Studio Mac", [
+          makeProvider("claude_2", "claudeAgent", ["claude-opus-5-5"]),
+          makeProvider("claude_3", "claudeAgent", ["claude-opus-5-5"]),
+        ]),
+      ],
+    ]);
+    const onClaude3 = (
+      id: string,
+      status: NonNullable<EnvironmentThreadShell["session"]>["status"],
+    ) => ({
+      threadId: ThreadId.make(id),
+      status,
+      providerName: "claudeAgent",
+      providerInstanceId: ProviderInstanceId.make("claude_3"),
+      runtimeMode: "full-access" as const,
+      activeTurnId: status === "running" ? TurnId.make(`turn-${id}`) : null,
+      lastError: null,
+      updatedAt: "2026-12-09T20:55:00.000Z",
+    });
+    const claude2 = { instanceId: ProviderInstanceId.make("claude_2"), model: "claude-opus-5-5" };
+
+    const targets = findUsageLockedSwitchTargets({
+      sourceEnvironmentId: macEnv,
+      excludeThreadId: ThreadId.make("current"),
+      targetSelection: claude2,
+      threads: [
+        makeShell(macEnv, "current", { session: onClaude3("current", "ready") }),
+        // Moved by Settings, still holding an idle Claude 3 session: its next
+        // turn runs on Claude 2, so it is not offered again.
+        makeShell(macEnv, "moved-idle", {
+          modelSelection: claude2,
+          session: onClaude3("moved-idle", "ready"),
+        }),
+        // Moved, but its running turn is still on Claude 3.
+        makeShell(macEnv, "moved-working", {
+          modelSelection: claude2,
+          session: onClaude3("moved-working", "running"),
+        }),
+        // Paused on Claude 3's usage limit after being moved: saving the
+        // assignment did not resume it, so it is still offered.
+        makeShell(macEnv, "moved-paused", {
+          modelSelection: claude2,
+          session: {
+            ...onClaude3("moved-paused", "error"),
+            lastError: "You've hit your usage limit",
+          },
+        }),
+        makeShell(macEnv, "still-claude-3", {
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claude_3"),
+            model: "claude-opus-5-5",
+          },
+          session: onClaude3("still-claude-3", "ready"),
+        }),
+      ],
+      configsByEnvironment: configs,
+      match: { kind: "similar-config", driver: "claudeAgent", modelClass: "claude-opus" },
+    });
+
+    expect(targets.map((target) => [target.thread.id, target.status])).toEqual([
+      ["moved-working", "working"],
+      ["moved-paused", "paused"],
+      ["still-claude-3", "idle"],
+    ]);
+  });
 });
 
 describe("thoughtExcerpt", () => {
@@ -763,5 +975,216 @@ describe("tool output display helpers", () => {
         content: "1. **Not rendered as markdown for generic tool stdout**",
       }),
     ).toBe(false);
+  });
+});
+
+describe("shared pending approvals and user inputs", () => {
+  const question = {
+    id: "q1",
+    header: "Choice",
+    question: "Proceed?",
+    options: [{ label: "Yes", description: "Continue" }],
+    multiSelect: false,
+  };
+
+  it("prioritizes live current-turn user inputs ahead of stale prior-turn questions", () => {
+    const activities: ReadonlyArray<OrchestrationThreadActivity> = [
+      {
+        id: EventId.make("evt-old"),
+        tone: "info",
+        kind: "user-input.requested",
+        summary: "Asked",
+        createdAt: "2026-12-05T10:00:00.000Z",
+        turnId: TurnId.make("turn-1"),
+        sequence: 1,
+        payload: { requestId: "req-stale", questions: [question] },
+      },
+      {
+        id: EventId.make("evt-live"),
+        tone: "info",
+        kind: "user-input.requested",
+        summary: "Asked",
+        createdAt: "2026-12-05T10:05:00.000Z",
+        turnId: TurnId.make("turn-2"),
+        sequence: 2,
+        payload: { requestId: "req-live", questions: [question] },
+      },
+    ];
+
+    expect(derivePendingUserInputs(activities).map((entry) => entry.requestId)).toEqual([
+      "req-stale",
+      "req-live",
+    ]);
+    expect(
+      derivePendingUserInputs(activities, TurnId.make("turn-2")).map((entry) => entry.requestId),
+    ).toEqual(["req-live", "req-stale"]);
+  });
+
+  it("derives dynamic_tool_call approvals consistently for both web and mobile", () => {
+    const activities: ReadonlyArray<OrchestrationThreadActivity> = [
+      {
+        id: EventId.make("evt-app"),
+        tone: "approval",
+        kind: "approval.requested",
+        summary: "Approval",
+        createdAt: "2026-12-05T10:00:00.000Z",
+        turnId: TurnId.make("turn-1"),
+        sequence: 1,
+        payload: { requestId: "req-1", requestType: "dynamic_tool_call" },
+      },
+    ];
+    expect(derivePendingApprovals(activities)).toEqual([
+      {
+        requestId: "req-1",
+        requestKind: "command",
+        createdAt: "2026-12-05T10:00:00.000Z",
+      },
+    ]);
+  });
+
+  it("formats and groups usage-locked bulk switch choices consistently across environments", () => {
+    const localEnv = EnvironmentId.make("env-local");
+    const remoteEnv = EnvironmentId.make("env-remote");
+    const codexInstance = ProviderInstanceId.make("codex-default");
+    const claudeInstance = ProviderInstanceId.make("claude-default");
+    const makeConfig = (
+      envId: EnvironmentId,
+      label: string,
+      providers: ServerConfig["providers"],
+    ): ServerConfig =>
+      ({
+        environment: {
+          id: envId,
+          label,
+          capabilities: { pausedThreadBulkResume: true },
+        },
+        providers,
+        settings: {},
+      }) as unknown as ServerConfig;
+
+    const configsByEnvironment = new Map<EnvironmentId, ServerConfig>([
+      [
+        localEnv,
+        makeConfig(localEnv, "Studio Mac", [
+          {
+            instanceId: codexInstance,
+            driver: ProviderDriverKind.make("codex"),
+            displayName: "Codex",
+            models: [{ slug: "gpt-5.4", name: "GPT-5.4" }],
+          } as unknown as ServerConfig["providers"][number],
+        ]),
+      ],
+      [
+        remoteEnv,
+        makeConfig(remoteEnv, "Build Box", [
+          {
+            instanceId: claudeInstance,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            displayName: "Claude",
+            models: [{ slug: "claude-sonnet-4-6", name: "Sonnet 4.6" }],
+          } as unknown as ServerConfig["providers"][number],
+        ]),
+      ],
+    ]);
+
+    const threadA = {
+      id: ThreadId.make("thread-a"),
+      environmentId: localEnv,
+      projectId: ProjectId.make("proj-1"),
+      title: "Fix shader",
+      modelSelection: { instanceId: codexInstance, model: "gpt-5.4" },
+      session: { status: "error", providerInstanceId: codexInstance },
+    } as unknown as EnvironmentThreadShell;
+    const threadB = {
+      id: ThreadId.make("thread-b"),
+      environmentId: localEnv,
+      projectId: ProjectId.make("proj-1"),
+      title: "Fix tests",
+      modelSelection: { instanceId: codexInstance, model: "gpt-5.4" },
+      session: { status: "error", providerInstanceId: codexInstance },
+    } as unknown as EnvironmentThreadShell;
+    const threadC = {
+      id: ThreadId.make("thread-c"),
+      environmentId: remoteEnv,
+      projectId: ProjectId.make("proj-2"),
+      title: "Remote build",
+      modelSelection: { instanceId: claudeInstance, model: "claude-sonnet-4-6" },
+      session: { status: "error", providerInstanceId: claudeInstance },
+    } as unknown as EnvironmentThreadShell;
+
+    const targetLocal = { instanceId: claudeInstance, model: "claude-opus-4-6" };
+    const targetRemote = { instanceId: claudeInstance, model: "claude-opus-4-6" };
+
+    const choices = formatUsageLockedSwitchChoices({
+      targets: [
+        {
+          environmentId: localEnv,
+          thread: threadA,
+          targetSelection: targetLocal,
+          environmentLabel: null,
+          status: "paused",
+        },
+        {
+          environmentId: remoteEnv,
+          thread: threadC,
+          targetSelection: targetRemote,
+          environmentLabel: "Build Box",
+          status: "paused",
+        },
+        {
+          environmentId: localEnv,
+          thread: threadB,
+          targetSelection: targetLocal,
+          environmentLabel: null,
+          status: "paused",
+        },
+      ],
+      configsByEnvironment,
+    });
+
+    expect(choices.map((choice) => [choice.status, choice.environmentLabel])).toEqual([
+      ["paused", null],
+      ["paused", "Build Box"],
+      ["paused", null],
+    ]);
+    expect(choices).toMatchObject([
+      {
+        id: `${localEnv}:${threadA.id}`,
+        environmentId: localEnv,
+        threadId: threadA.id,
+        targetSelection: targetLocal,
+        title: "Fix shader",
+        currentModelLabel: "Codex · GPT-5.4",
+      },
+      {
+        id: `${remoteEnv}:${threadC.id}`,
+        environmentId: remoteEnv,
+        threadId: threadC.id,
+        targetSelection: targetRemote,
+        title: "Remote build",
+        currentModelLabel: "Build Box · Claude · Sonnet 4.6",
+      },
+      {
+        id: `${localEnv}:${threadB.id}`,
+        environmentId: localEnv,
+        threadId: threadB.id,
+        targetSelection: targetLocal,
+        title: "Fix tests",
+        currentModelLabel: "Codex · GPT-5.4",
+      },
+    ]);
+
+    expect(groupUsageLockedChoicesByEnvironment(choices)).toEqual([
+      {
+        environmentId: localEnv,
+        targetSelection: targetLocal,
+        threadIds: [threadA.id, threadB.id],
+      },
+      {
+        environmentId: remoteEnv,
+        targetSelection: targetRemote,
+        threadIds: [threadC.id],
+      },
+    ]);
   });
 });

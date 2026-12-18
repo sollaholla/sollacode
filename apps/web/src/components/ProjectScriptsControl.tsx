@@ -27,7 +27,9 @@ import {
 } from "lucide-react";
 import React, { type FormEvent, type KeyboardEvent, useCallback, useMemo, useState } from "react";
 
+import { useIsMobile } from "~/hooks/useMediaQuery";
 import { useT3ProjectFileScripts } from "~/hooks/useT3ProjectFileScripts";
+import { cn } from "~/lib/utils";
 
 import {
   keybindingValueForCommand,
@@ -60,7 +62,15 @@ import {
   DialogTitle,
 } from "./ui/dialog";
 import { Group } from "./ui/group";
-import { ToolbarControl, ToolbarControlSeparator } from "./ui/toolbar-control";
+import { handleRovingTabListKeyDown } from "./ui/rovingTablist";
+import {
+  COMPACT_PROJECT_TRIGGER,
+  HEADER_ACTION_LABEL,
+  HEADER_ACTION_LABEL_SEPARATOR,
+  TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
+  ToolbarControl,
+  ToolbarControlSeparator,
+} from "./ui/toolbar-control";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import {
@@ -153,6 +163,8 @@ interface ProjectScriptsControlProps {
   onDeleteScript: (scriptId: string) => Promise<ProjectScriptActionResult>;
   /** Offers the AI tab when given and there is a chat to ask. */
   agentRequest?: ProjectActionAgentRequest | undefined;
+  /** Compact sizing for dense headers (28px mobile trigger, icon-only desktop below 2xl). */
+  compact?: boolean;
 }
 
 /** The same saved actions and t3.json imports in every workspace header. */
@@ -185,7 +197,9 @@ export default function ProjectScriptsControl({
   onUpdateScript,
   onDeleteScript,
   agentRequest,
+  compact = false,
 }: ProjectScriptsControlProps) {
+  const isMobile = useIsMobile();
   const addScriptFormId = React.useId();
   const askAgentFormId = React.useId();
   const [addMode, setAddMode] = useState<"manual" | "ai">("manual");
@@ -431,27 +445,74 @@ export default function ProjectScriptsControl({
     </>
   );
 
+  const scriptsMenuPopup = (
+    <MenuPopup align="end">
+      {scripts.map((script) => {
+        const shortcutLabel = shortcutLabelForCommand(
+          keybindings,
+          commandForProjectScript(script.id),
+        );
+        return (
+          <div key={script.id} className="group flex min-w-0 items-center gap-0.5">
+            <MenuItem
+              className={`min-w-0 flex-1 ${dropdownItemClassName}`}
+              onClick={() => onRunScript(script)}
+            >
+              <ScriptIcon icon={script.icon} className="size-4" />
+              <span className="truncate">
+                {script.runOnWorktreeCreate
+                  ? `${script.name} (setup)`
+                  : script.checkBeforeDone
+                    ? `${script.name} (check)`
+                    : script.name}
+              </span>
+              {shortcutLabel ? <MenuShortcut>{shortcutLabel}</MenuShortcut> : null}
+            </MenuItem>
+            <MenuItem
+              aria-label={`Edit ${script.name}`}
+              title={`Edit ${script.name}`}
+              className="inline-flex size-7 min-h-7 max-md:min-h-7 pointer-coarse:min-h-7 sm:min-h-7 sm:pointer-coarse:min-h-7 shrink-0 cursor-pointer items-center justify-center rounded-sm p-0 text-muted-foreground hover:bg-accent hover:text-foreground data-highlighted:bg-accent data-highlighted:text-foreground"
+              onClick={() => openEditDialog(script)}
+            >
+              <SettingsIcon className="size-3.5" />
+            </MenuItem>
+          </div>
+        );
+      })}
+      {importMenuItems}
+      <MenuItem className={dropdownItemClassName} onClick={openAddDialog}>
+        <PlusIcon className="size-4" />
+        Add action
+      </MenuItem>
+    </MenuPopup>
+  );
+
   return (
     <>
-      {primaryScript ? (
+      {primaryScript && !isMobile ? (
         <Group aria-label="Project scripts">
           <Tooltip>
             <TooltipTrigger
               render={
                 <ToolbarControl
                   aria-label={`Run ${primaryScript.name}`}
+                  className={compact ? "max-2xl:w-7 max-2xl:px-0" : undefined}
                   onClick={() => onRunScript(primaryScript)}
                 />
               }
             >
               <ScriptIcon icon={primaryScript.icon} />
-              <span className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5">
+              <span
+                className={compact ? "sr-only 2xl:not-sr-only 2xl:ml-0.5" : HEADER_ACTION_LABEL}
+              >
                 {primaryScript.name}
               </span>
             </TooltipTrigger>
-            <TooltipPopup side="top">Run {primaryScript.name}</TooltipPopup>
+            <TooltipPopup side="bottom">Run {primaryScript.name}</TooltipPopup>
           </Tooltip>
-          <ToolbarControlSeparator className="hidden @3xl/header-actions:block" />
+          <ToolbarControlSeparator
+            className={compact ? "hidden 2xl:block" : HEADER_ACTION_LABEL_SEPARATOR}
+          />
           <Menu
             highlightItemOnHover={false}
             open={actionsMenuOpen.scripts}
@@ -460,74 +521,82 @@ export default function ProjectScriptsControl({
             <MenuTrigger render={<ToolbarControl size="icon-xs" aria-label="Script actions" />}>
               <ChevronDownIcon className="size-4" />
             </MenuTrigger>
-            <MenuPopup align="end">
-              {scripts.map((script) => {
-                const shortcutLabel = shortcutLabelForCommand(
-                  keybindings,
-                  commandForProjectScript(script.id),
-                );
-                return (
-                  <MenuItem
-                    key={script.id}
-                    className={`group ${dropdownItemClassName}`}
-                    onClick={() => onRunScript(script)}
-                  >
-                    <ScriptIcon icon={script.icon} className="size-4" />
-                    <span className="truncate">
-                      {script.runOnWorktreeCreate
-                        ? `${script.name} (setup)`
-                        : script.checkBeforeDone
-                          ? `${script.name} (check)`
-                          : script.name}
-                    </span>
-                    <span className="relative ms-auto flex h-6 min-w-6 items-center justify-end">
-                      {shortcutLabel && (
-                        <MenuShortcut className="ms-0 transition-opacity group-hover:opacity-0 group-focus-visible:opacity-0">
-                          {shortcutLabel}
-                        </MenuShortcut>
-                      )}
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        className="absolute right-0 top-1/2 size-6 -translate-y-1/2 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto group-focus-visible:opacity-100 group-focus-visible:pointer-events-auto pointer-coarse:opacity-100 pointer-coarse:pointer-events-auto"
-                        aria-label={`Edit ${script.name}`}
-                        onPointerDown={(event) => {
-                          event.preventDefault();
-                          event.stopPropagation();
-                        }}
-                        onClick={(event) => {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          openEditDialog(script);
-                        }}
-                      >
-                        <SettingsIcon className="size-3.5" />
-                      </Button>
-                    </span>
-                  </MenuItem>
-                );
-              })}
-              {importMenuItems}
-              <MenuItem className={dropdownItemClassName} onClick={openAddDialog}>
-                <PlusIcon className="size-4" />
-                Add action
-              </MenuItem>
-            </MenuPopup>
+            {scriptsMenuPopup}
           </Menu>
         </Group>
+      ) : primaryScript ? (
+        // On mobile widths, collapse the split run + chevron group into one
+        // square menu trigger matching Git, overflow, and panel controls.
+        <Menu
+          highlightItemOnHover={false}
+          open={actionsMenuOpen.scripts}
+          onOpenChange={(open) => setScriptMenuOpen("scripts", open)}
+        >
+          <MenuTrigger
+            render={
+              <ToolbarControl
+                aria-label="Actions"
+                className={
+                  compact
+                    ? COMPACT_PROJECT_TRIGGER
+                    : cn(
+                        TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
+                        "max-sm:h-8 max-sm:w-8 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
+                      )
+                }
+              />
+            }
+          >
+            <span
+              className={
+                compact
+                  ? "contents"
+                  : "max-sm:inline-flex max-sm:size-8 max-sm:items-center max-sm:justify-center max-sm:rounded-[9px] max-sm:border max-sm:border-[var(--line-strong)] sm:contents"
+              }
+            >
+              <ScriptIcon icon={primaryScript.icon} />
+            </span>
+          </MenuTrigger>
+          {scriptsMenuPopup}
+        </Menu>
       ) : (
         <Menu
           highlightItemOnHover={false}
           open={actionsMenuOpen.imports}
           onOpenChange={(open) => setScriptMenuOpen("imports", open)}
         >
-          <MenuTrigger render={<ToolbarControl aria-label="Actions" />}>
-            <ZapIcon className="size-3.5" />
-            <span className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5">
-              Actions
+          <MenuTrigger
+            render={
+              <ToolbarControl
+                aria-label="Actions"
+                title={compact ? "Project actions" : undefined}
+                className={
+                  compact
+                    ? cn(COMPACT_PROJECT_TRIGGER, "max-2xl:w-7 max-2xl:px-0")
+                    : cn(
+                        "max-md:w-8 max-md:px-0 max-sm:h-8 max-sm:w-8 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
+                      )
+                }
+              />
+            }
+          >
+            <span
+              className={
+                compact
+                  ? "contents"
+                  : "max-sm:inline-flex max-sm:size-8 max-sm:items-center max-sm:justify-center max-sm:rounded-[9px] max-sm:border max-sm:border-[var(--line-strong)] sm:contents"
+              }
+            >
+              <ZapIcon className="size-3.5" />
+              <span
+                className={compact ? "sr-only 2xl:not-sr-only 2xl:ml-0.5" : HEADER_ACTION_LABEL}
+              >
+                Actions
+              </span>
+              <ChevronDownIcon
+                className={cn("size-3.5", compact ? "hidden 2xl:block" : "max-md:hidden")}
+              />
             </span>
-            <ChevronDownIcon className="size-3.5" />
           </MenuTrigger>
           <MenuPopup align="end">
             {importMenuItems}
@@ -584,12 +653,24 @@ export default function ProjectScriptsControl({
                     key={tab.id}
                     type="button"
                     role="tab"
+                    tabIndex={addMode === tab.id ? 0 : -1}
                     aria-selected={addMode === tab.id}
-                    className={`flex h-8 items-center justify-center gap-1.5 rounded-md text-sm transition-colors ${
+                    className={`flex h-8 items-center justify-center gap-1.5 rounded-md text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                       addMode === tab.id
                         ? "bg-background text-foreground shadow-xs dark:bg-white/[0.08]"
                         : "text-muted-foreground hover:text-foreground"
                     }`}
+                    onKeyDown={(event) =>
+                      handleRovingTabListKeyDown({
+                        event,
+                        tabs: ["manual", "ai"] as const,
+                        currentTab: addMode,
+                        onSelect: (nextMode) => {
+                          setAddMode(nextMode);
+                          setValidationError(null);
+                        },
+                      })
+                    }
                     onClick={() => {
                       setAddMode(tab.id);
                       setValidationError(null);
@@ -607,7 +688,6 @@ export default function ProjectScriptsControl({
                   <Label htmlFor="action-agent-prompt">What should the action do?</Label>
                   <Textarea
                     id="action-agent-prompt"
-                    autoFocus
                     placeholder="Make it so I can launch the docs site"
                     value={agentPrompt}
                     onChange={(event) => setAgentPrompt(event.target.value)}
@@ -696,7 +776,6 @@ export default function ProjectScriptsControl({
                     </Popover>
                     <Input
                       id="script-name"
-                      autoFocus
                       placeholder="Test"
                       value={name}
                       onChange={(event) => setName(event.target.value)}

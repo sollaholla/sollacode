@@ -57,12 +57,22 @@ export const handleThreadTerminals = Effect.fn("ThreadTerminals.handle")(functio
       );
   });
 
-  const threadTitles = yield* projection.getShellSnapshot().pipe(
-    Effect.map(
-      (snapshot) => new Map(snapshot.threads.map((thread) => [thread.id, thread.title] as const)),
-    ),
-    Effect.orElseSucceed(() => new Map<string, string>()),
+  const snapshot = yield* projection.getShellSnapshot().pipe(
+    Effect.map((shell) => shell.threads),
+    Effect.orElseSucceed(() => []),
   );
+  const threadTitles = new Map(snapshot.map((thread) => [thread.id, thread.title] as const));
+  const callerThread = snapshot.find((thread) => thread.id === callerThreadId);
+  const familyRootId =
+    callerThread?.isSideChat === true && callerThread.sideChatParentThreadId
+      ? callerThread.sideChatParentThreadId
+      : callerThreadId;
+  const allowedThreadIds = new Set<ThreadId>([callerThreadId, familyRootId]);
+  for (const thread of snapshot) {
+    if (thread.id === familyRootId || thread.sideChatParentThreadId === familyRootId) {
+      allowedThreadIds.add(thread.id);
+    }
+  }
 
   const describe = Effect.fn("ThreadTerminals.describe")((
     terminal: TerminalSummary,
@@ -111,7 +121,15 @@ export const handleThreadTerminals = Effect.fn("ThreadTerminals.handle")(functio
 
   switch (input.action) {
     case "list_terminals": {
-      const terminals = yield* listKnown(input.threadId);
+      if (input.threadId !== undefined && !allowedThreadIds.has(input.threadId)) {
+        return yield* new ThreadTerminalsOperationFailedError({
+          operation: "listing terminals outside this chat family",
+          threadId: input.threadId,
+        });
+      }
+      const terminals = (yield* listKnown(input.threadId)).filter((terminal) =>
+        allowedThreadIds.has(ThreadId.make(terminal.threadId)),
+      );
       const details = yield* Effect.forEach(terminals, (terminal) =>
         Effect.gen(function* () {
           const snapshot = yield* readSnapshot(
@@ -136,6 +154,12 @@ export const handleThreadTerminals = Effect.fn("ThreadTerminals.handle")(functio
 
     case "read_terminal": {
       const threadId = input.threadId ?? callerThreadId;
+      if (!allowedThreadIds.has(threadId)) {
+        return yield* new ThreadTerminalsOperationFailedError({
+          operation: "reading a terminal outside this chat family",
+          threadId,
+        });
+      }
       const terminalId = yield* requireTerminalId(threadId);
       const snapshot = yield* terminalManager.read({ threadId, terminalId }).pipe(
         Effect.mapError((error) =>
@@ -178,6 +202,23 @@ export const handleThreadTerminals = Effect.fn("ThreadTerminals.handle")(functio
 
     case "write_to_terminal": {
       const threadId = input.threadId ?? callerThreadId;
+      if (!allowedThreadIds.has(threadId)) {
+        return yield* new ThreadTerminalsOperationFailedError({
+          operation: "writing to a terminal outside this chat family",
+          threadId,
+        });
+      }
+      if (
+        callerThread === undefined ||
+        callerThread.runtimeMode !== "full-access" ||
+        callerThread.interactionMode === "plan"
+      ) {
+        return yield* new ThreadTerminalsOperationFailedError({
+          operation:
+            "writing to a terminal requires Full Access mode (not Plan or approval-gated mode)",
+          threadId,
+        });
+      }
       const terminalId = yield* requireTerminalId(threadId);
       const submit = input.submit !== false;
       const payload = encodeTerminalWrite(input.data ?? "", submit);

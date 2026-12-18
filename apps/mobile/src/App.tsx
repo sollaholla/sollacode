@@ -11,6 +11,7 @@ import { RegistryContext } from "@effect/atom-react";
 import { ConfirmDialogHost } from "./components/ConfirmDialogHost";
 import { HostApprovalModalHost } from "./components/HostApprovalModalHost";
 import { IncomingShareProvider } from "./features/sharing/IncomingShareProvider";
+import { AppUpdateProvider } from "./features/updates/AppUpdateProvider";
 import {
   AppearancePreferencesProvider,
   useAppearancePreferences,
@@ -34,7 +35,13 @@ void SplashScreen.preventAutoHideAsync().catch(() => {
 });
 
 const appLinking = {
-  prefixes: [Linking.createURL("/"), "t3code://", "t3code-dev://", "t3code-preview://"],
+  prefixes: [
+    "sollacode://",
+    Linking.createURL("/"),
+    "t3code://",
+    "t3code-dev://",
+    "t3code-preview://",
+  ],
   // The Expo dev client launches the app via
   // <scheme>://expo-development-client/?url=<packager> — that URL addresses
   // the launcher, not app navigation. Without this filter it falls through
@@ -92,12 +99,14 @@ export default function App() {
                     the system is in dark mode. */}
               {/* Blur target for Android dropdown backdrops — see appBlurTarget.ts. */}
               <AppBlurTarget>
-                <IncomingShareProvider>
-                  <Navigation
-                    linking={appLinking}
-                    theme={colorScheme === "dark" ? DarkTheme : DefaultTheme}
-                  />
-                </IncomingShareProvider>
+                <AppUpdateProvider>
+                  <IncomingShareProvider>
+                    <Navigation
+                      linking={appLinking}
+                      theme={colorScheme === "dark" ? DarkTheme : DefaultTheme}
+                    />
+                  </IncomingShareProvider>
+                </AppUpdateProvider>
                 <ConfirmDialogHost />
                 <HostApprovalModalHost />
               </AppBlurTarget>

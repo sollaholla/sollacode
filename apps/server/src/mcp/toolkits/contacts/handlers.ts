@@ -73,11 +73,25 @@ export const handleLookupContact = Effect.fn("Contacts.lookup")(function* (
   input: LookupContactInput,
 ) {
   const invocation = yield* McpInvocationContext.McpInvocationContext;
+  if (!invocation.capabilities.has("contacts")) {
+    return yield* new ContactsToolError({
+      threadId: invocation.threadId,
+      detail: "This chat does not have permission to access macOS Contacts.",
+    });
+  }
   const contacts = yield* AgentContacts;
+  const messages = yield* AgentMessages;
   if (!contacts.supported) {
     return yield* new ContactsToolError({
       threadId: invocation.threadId,
       detail: "macOS Contacts is only available on a Mac host.",
+    });
+  }
+  const approvalMode = yield* messages.contactsApprovalMode;
+  if (approvalMode === "disabled") {
+    return yield* new ContactsToolError({
+      threadId: invocation.threadId,
+      detail: "macOS Contacts access is disabled in Settings → Messages.",
     });
   }
   const found = yield* contacts.searchContacts(input.query, input.limit ?? 10);
@@ -102,6 +116,12 @@ export const handleRecommendContactChange = Effect.fn("Contacts.recommendChange"
   input: RecommendContactChangeInput,
 ) {
   const invocation = yield* McpInvocationContext.McpInvocationContext;
+  if (!invocation.capabilities.has("contacts")) {
+    return yield* new ContactsToolError({
+      threadId: invocation.threadId,
+      detail: "This chat does not have permission to access macOS Contacts.",
+    });
+  }
   const contacts = yield* AgentContacts;
   const messages = yield* AgentMessages;
   const projection = yield* ProjectionSnapshotQuery;

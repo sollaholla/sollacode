@@ -115,11 +115,13 @@ export const make = Effect.fn("MobileDeferredThreadCommandStore.make")(function*
         }),
       ),
     clear: (environmentId) =>
-      database
-        .removeCache(environmentId, "deferred-thread-command", CACHE_KEY)
-        .pipe(
-          Effect.mapError((cause) => persistenceError("clear-deferred-thread-commands", cause)),
-        ),
+      lock.withPermits(1)(
+        database
+          .removeCache(environmentId, "deferred-thread-command", CACHE_KEY)
+          .pipe(
+            Effect.mapError((cause) => persistenceError("clear-deferred-thread-commands", cause)),
+          ),
+      ),
   });
 });
 

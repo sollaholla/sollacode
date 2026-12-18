@@ -15,6 +15,7 @@ import {
   EnvironmentInternalError,
   type EnvironmentInternalErrorReason,
   EnvironmentOperationForbiddenError,
+  EnvironmentRateLimitedError,
   EnvironmentRequestInvalidError,
   type EnvironmentRequestInvalidReason,
   EnvironmentResourceNotFoundError,
@@ -26,9 +27,11 @@ import {
 import type { AuthEnvironmentScope } from "@t3tools/contracts";
 import { parseAllowedOAuthScope } from "@t3tools/shared/oauthScope";
 import { causeErrorTag } from "@t3tools/shared/observability";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Cookies from "effect/unstable/http/Cookies";
 import * as HttpEffect from "effect/unstable/http/HttpEffect";
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
@@ -38,6 +41,79 @@ import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as SessionStore from "./SessionStore.ts";
 import { deriveAuthClientMetadata } from "./utils.ts";
 import { verifyRequestDpopProof } from "./dpop.ts";
+import {
+  enforceMutatingRouteSecurity,
+  isTrustedForwardedProxy,
+  normalizeSecurityRoutePath,
+  resolveClientRemoteIp,
+  resolveTrustedRequestUrl,
+  rightmostForwardedHeaderValue,
+} from "../httpSecurity.ts";
+
+const AUTH_FAILURE_RATE_LIMIT_WINDOW_MS = 60_000;
+const AUTH_FAILURE_RATE_LIMIT_MAX_ATTEMPTS = 30;
+const AUTH_FAILURE_RATE_LIMIT_MAX_KEYS = 1_024;
+
+/**
+ * Failed-attempts-only sliding-window limiter for unauthenticated credential
+ * endpoints (`/api/auth/browser-session`, `/oauth/token`, `/api/auth/renew`).
+ * Successful requests never increment the counter, preserving seamless
+ * reconnects while capping brute-force / probing bursts per peer.
+ */
+export function createAuthFailureRateLimiter(options?: {
+  readonly windowMs?: number;
+  readonly maxFailures?: number;
+  readonly maxKeys?: number;
+}) {
+  const windowMs = options?.windowMs ?? AUTH_FAILURE_RATE_LIMIT_WINDOW_MS;
+  const maxFailures = options?.maxFailures ?? AUTH_FAILURE_RATE_LIMIT_MAX_ATTEMPTS;
+  const maxKeys = options?.maxKeys ?? AUTH_FAILURE_RATE_LIMIT_MAX_KEYS;
+  const buckets = new Map<string, Array<number>>();
+
+  const pruneWindow = (timestamps: Array<number>, nowMs: number): Array<number> => {
+    const cutoff = nowMs - windowMs;
+    let firstValid = 0;
+    while (firstValid < timestamps.length && timestamps[firstValid]! <= cutoff) {
+      firstValid += 1;
+    }
+    return firstValid > 0 ? timestamps.slice(firstValid) : timestamps;
+  };
+
+  return {
+    retryAfterSeconds(key: string, nowMs: number): number | null {
+      const existing = buckets.get(key);
+      if (!existing) return null;
+      const active = pruneWindow(existing, nowMs);
+      if (active.length === 0) {
+        buckets.delete(key);
+        return null;
+      }
+      if (active !== existing) buckets.set(key, active);
+      if (active.length < maxFailures) return null;
+      const oldest = active[0] ?? nowMs;
+      return Math.max(1, Math.ceil((oldest + windowMs - nowMs) / 1_000));
+    },
+    recordFailure(key: string, nowMs: number): void {
+      const existing = buckets.get(key) ?? [];
+      const active = pruneWindow(existing, nowMs);
+      active.push(nowMs);
+      buckets.delete(key);
+      buckets.set(key, active);
+      while (buckets.size > maxKeys) {
+        const oldestKey = buckets.keys().next();
+        if (oldestKey.done) break;
+        buckets.delete(oldestKey.value);
+      }
+    },
+    clear(key: string): void {
+      buckets.delete(key);
+    },
+  };
+}
+
+function authRateLimitKey(request: HttpServerRequest.HttpServerRequest): string {
+  return resolveClientRemoteIp(request, "local");
+}
 
 const CREDENTIAL_RESPONSE_HEADERS = {
   "cache-control": "no-store",
@@ -55,8 +131,13 @@ const appendDpopChallengeHeader = HttpEffect.appendPreResponseHandler((_request,
 const appendDpopChallengeOnUnauthorized = (error: EnvironmentAuthInvalidError) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
+    const requestPathname = Option.match(HttpServerRequest.toURL(request), {
+      onNone: () => request.originalUrl.split("?", 1)[0] ?? "/",
+      onSome: (url) => url.pathname,
+    });
+    const normalizedOriginalPath = normalizeSecurityRoutePath(requestPathname);
     const usesDpop =
-      (request.originalUrl.startsWith("/oauth/token") && request.headers.dpop !== undefined) ||
+      (normalizedOriginalPath === "/oauth/token" && request.headers.dpop !== undefined) ||
       request.headers.authorization?.startsWith("DPoP ") === true;
     if (usesDpop) {
       yield* appendDpopChallengeHeader;
@@ -98,6 +179,20 @@ export function failEnvironmentAuthInvalid(reason: EnvironmentAuthInvalidReason)
   return currentEnvironmentTraceId.pipe(
     Effect.flatMap((traceId) =>
       Effect.fail(new EnvironmentAuthInvalidError({ code: "auth_invalid", reason, traceId })),
+    ),
+  );
+}
+
+export function failEnvironmentRateLimited(retryAfterSeconds: number) {
+  return currentEnvironmentTraceId.pipe(
+    Effect.flatMap((traceId) =>
+      Effect.fail(
+        new EnvironmentRateLimitedError({
+          code: "rate_limited",
+          retryAfterSeconds,
+          traceId,
+        }),
+      ),
     ),
   );
 }
@@ -185,6 +280,11 @@ export const environmentAuthenticatedAuthLayer = Layer.effect(
             failEnvironmentInternal("internal_error", error),
           ),
         );
+        yield* enforceMutatingRouteSecurity(request, session).pipe(
+          Effect.catchTag("HttpRequestSecurityError", () =>
+            failEnvironmentAuthInvalid("invalid_credential"),
+          ),
+        );
         return yield* httpEffect.pipe(
           Effect.provideService(EnvironmentAuthenticatedPrincipal, {
             ...session,
@@ -195,12 +295,48 @@ export const environmentAuthenticatedAuthLayer = Layer.effect(
   }),
 );
 
+export function isSecureHttpRequest(request: HttpServerRequest.HttpServerRequest): boolean {
+  if (isTrustedForwardedProxy(request)) {
+    const forwardedProto = rightmostForwardedHeaderValue(
+      request.headers["x-forwarded-proto"],
+    )?.toLowerCase();
+    if (forwardedProto === "https") return true;
+  }
+  if (request.originalUrl.toLowerCase().startsWith("https://")) return true;
+  const source = request.source as
+    | { readonly url?: unknown; readonly socket?: { readonly encrypted?: unknown } }
+    | undefined;
+  if (source?.socket?.encrypted === true) return true;
+  if (typeof source?.url === "string" && source.url.toLowerCase().startsWith("https://")) {
+    return true;
+  }
+  const requestUrl = resolveTrustedRequestUrl(request);
+  return requestUrl !== null && requestUrl.protocol === "https:";
+}
+
 export const authHttpApiLayer = HttpApiBuilder.group(
   EnvironmentHttpApi,
   "auth",
   Effect.fnUntraced(function* (handlers) {
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
     const sessions = yield* SessionStore.SessionStore;
+    const failureRateLimiter = createAuthFailureRateLimiter();
+
+    const guardAuthRateLimit = (request: HttpServerRequest.HttpServerRequest) =>
+      Effect.gen(function* () {
+        const nowMs = yield* Clock.currentTimeMillis;
+        const key = authRateLimitKey(request);
+        const retryAfter = failureRateLimiter.retryAfterSeconds(key, nowMs);
+        if (retryAfter !== null) {
+          return yield* failEnvironmentRateLimited(retryAfter);
+        }
+        return key;
+      });
+
+    const recordAuthFailure = (key: string) =>
+      Clock.currentTimeMillis.pipe(
+        Effect.tap((nowMs) => Effect.sync(() => failureRateLimiter.recordFailure(key, nowMs))),
+      );
 
     return handlers
       .handle(
@@ -222,16 +358,23 @@ export const authHttpApiLayer = HttpApiBuilder.group(
           function* (args) {
             yield* annotateEnvironmentRequest(args.endpoint.name);
             const request = yield* HttpServerRequest.HttpServerRequest;
-            const result = yield* serverAuth.createBrowserSession(
-              args.payload.credential,
-              deriveAuthClientMetadata({ request }),
-            );
+            const rateLimitKey = yield* guardAuthRateLimit(request);
+            const result = yield* serverAuth
+              .createBrowserSession(args.payload.credential, deriveAuthClientMetadata({ request }))
+              .pipe(
+                Effect.tapError((error) =>
+                  EnvironmentAuth.isServerAuthCredentialError(error)
+                    ? recordAuthFailure(rateLimitKey)
+                    : Effect.void,
+                ),
+              );
             const sessionCookies = yield* Effect.fromResult(
               Cookies.set(Cookies.empty, sessions.cookieName, result.sessionToken, {
                 expires: DateTime.toDate(result.response.expiresAt),
                 httpOnly: true,
                 path: "/",
                 sameSite: "lax",
+                secure: isSecureHttpRequest(request),
               }),
             ).pipe(Effect.catch(() => failEnvironmentInternal("browser_session_cookie_failed")));
 
@@ -255,6 +398,7 @@ export const authHttpApiLayer = HttpApiBuilder.group(
           function* (args) {
             yield* annotateEnvironmentRequest(args.endpoint.name);
             const request = yield* HttpServerRequest.HttpServerRequest;
+            const rateLimitKey = yield* guardAuthRateLimit(request);
             const requestedScopes =
               args.payload.scope === undefined
                 ? undefined
@@ -278,7 +422,8 @@ export const authHttpApiLayer = HttpApiBuilder.group(
             const proofKeyThumbprint = args.headers.dpop
               ? yield* verifyRequestDpopProof({ request }).pipe(
                   Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, () =>
-                    appendDpopChallengeHeader.pipe(
+                    recordAuthFailure(rateLimitKey).pipe(
+                      Effect.andThen(appendDpopChallengeHeader),
                       Effect.andThen(failEnvironmentAuthInvalid("invalid_credential")),
                     ),
                   ),
@@ -288,21 +433,29 @@ export const authHttpApiLayer = HttpApiBuilder.group(
                 )
               : undefined;
             yield* appendCredentialResponseHeaders;
-            return yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
-              args.payload.subject_token,
-              requestedScopes,
-              deriveAuthClientMetadata({
-                request,
-                presented: {
-                  ...(args.payload.client_label ? { label: args.payload.client_label } : {}),
-                  ...(args.payload.client_device_type
-                    ? { deviceType: args.payload.client_device_type }
-                    : {}),
-                  ...(args.payload.client_os ? { os: args.payload.client_os } : {}),
-                },
-              }),
-              proofKeyThumbprint ? { proofKeyThumbprint } : undefined,
-            );
+            return yield* serverAuth
+              .exchangeBootstrapCredentialForAccessToken(
+                args.payload.subject_token,
+                requestedScopes,
+                deriveAuthClientMetadata({
+                  request,
+                  presented: {
+                    ...(args.payload.client_label ? { label: args.payload.client_label } : {}),
+                    ...(args.payload.client_device_type
+                      ? { deviceType: args.payload.client_device_type }
+                      : {}),
+                    ...(args.payload.client_os ? { os: args.payload.client_os } : {}),
+                  },
+                }),
+                proofKeyThumbprint ? { proofKeyThumbprint } : undefined,
+              )
+              .pipe(
+                Effect.tapError((error) =>
+                  EnvironmentAuth.isServerAuthCredentialError(error)
+                    ? recordAuthFailure(rateLimitKey)
+                    : Effect.void,
+                ),
+              );
           },
           Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, (error) =>
             failEnvironmentAuthInvalid(EnvironmentAuth.serverAuthCredentialReason(error)),
@@ -320,7 +473,18 @@ export const authHttpApiLayer = HttpApiBuilder.group(
         Effect.fn("environment.auth.renewCredential")(
           function* (args) {
             yield* annotateEnvironmentRequest(args.endpoint.name);
-            return yield* serverAuth.renewCredential(args.payload);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const rateLimitKey = yield* guardAuthRateLimit(request);
+            yield* appendCredentialResponseHeaders;
+            return yield* serverAuth
+              .renewCredential(args.payload)
+              .pipe(
+                Effect.tapError((error) =>
+                  EnvironmentAuth.isServerAuthCredentialError(error)
+                    ? recordAuthFailure(rateLimitKey)
+                    : Effect.void,
+                ),
+              );
           },
           Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, (error) =>
             failEnvironmentAuthInvalid(EnvironmentAuth.serverAuthCredentialReason(error)),
@@ -362,6 +526,7 @@ export const authHttpApiLayer = HttpApiBuilder.group(
                 return yield* failEnvironmentScopeRequired(delegatedScope);
               }
             }
+            yield* appendCredentialResponseHeaders;
             return yield* serverAuth.issuePairingCredential(args.payload);
           },
           Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>

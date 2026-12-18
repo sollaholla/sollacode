@@ -1,7 +1,7 @@
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorProjectId } from "@t3tools/shared/orchestratorIds";
 import * as DateTime from "effect/DateTime";
 import {
-  isAgentsProjectId,
-  isOrchestratorProjectId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -20,6 +20,10 @@ import {
   type OrchestrationUsageSource,
 } from "@t3tools/contracts";
 import { ADE_BASELINE_INJECTION_CHARS, estimateTokensFromChars } from "@t3tools/shared/turnUsage";
+import {
+  getProviderOrchestrationCapabilities,
+  KNOWN_PROVIDER_DRIVERS,
+} from "../provider/providerCapabilities.ts";
 
 /** One live thread, as the statistics query reads it. */
 export interface ProjectStatisticsThreadRow {
@@ -92,22 +96,6 @@ export const PROJECT_STATISTICS_DAYS = 30;
 /** Threads a project lists, largest first, so one busy project cannot bloat the response. */
 export const PROJECT_STATISTICS_THREAD_LIMIT = 50;
 
-/** Drivers whose `turn.usage` events already report direct prompt-cache reads. */
-const CACHE_REPORTING_DRIVERS = new Set(["claudeAgent", "codex", "antigravity"]);
-/** Drivers that receive MCP host tools natively rather than per-turn shell bridge hints. */
-const NATIVE_HOST_TOOLS_DRIVERS = new Set(["claudeAgent", "codex"]);
-/** Known driver kinds used to normalize providerInstanceId hints on unmeasured turns. */
-const KNOWN_PROVIDER_DRIVERS: ReadonlyArray<string> = [
-  "claudeAgent",
-  "codex",
-  "cursor",
-  "grok",
-  "opencode",
-  "antigravity",
-  "deepcode",
-  "muse",
-  "kimi",
-];
 /** Conservative upper bound for per-turn carried-over context when estimating cache reads. */
 const MAX_ESTIMATED_CONTEXT_WINDOW = 180_000;
 /** Typical prompt-cache hit ratio on carried-over prefix for multi-turn sessions. */
@@ -461,7 +449,7 @@ function recordReportedRowIntoSlice(
   // prompt tokens with zero cache counts, split the estimated cached share out
   // of reported inputTokens so totals and cache hit rate stay consistent.
   const estCachedFromReported =
-    !CACHE_REPORTING_DRIVERS.has(row.provider) &&
+    !getProviderOrchestrationCapabilities(row.provider).reportsCacheUsage &&
     cachedInputTokens === 0 &&
     cacheWriteTokens === 0 &&
     inputTokens > 0 &&
@@ -490,7 +478,9 @@ function recordReportedRowIntoSlice(
   }
 
   if (fallbackTurns > 0) {
-    const hasNativeHostTools = NATIVE_HOST_TOOLS_DRIVERS.has(row.provider);
+    const hasNativeHostTools = getProviderOrchestrationCapabilities(
+      row.provider,
+    ).supportsNativeHostTools;
     const policyCharsPerTurn = hasNativeHostTools
       ? ADE_BASELINE_INJECTION_CHARS.sessionPolicies
       : Math.round(ADE_BASELINE_INJECTION_CHARS.sessionPolicies * 0.5);
@@ -599,6 +589,7 @@ const utcDay = (epochMs: number) => isoAt(epochMs).slice(0, 10);
 export function assembleProjectStatistics(input: {
   readonly rows: ProjectStatisticsRows;
   readonly attachmentBytes: (threadId: string) => number;
+  readonly projectExtraAttachmentBytes?: (projectId: string) => number;
   readonly nowEpochMs: number;
 }): OrchestrationGetProjectStatisticsResult {
   const firstRecentDay = utcDay(input.nowEpochMs - (PROJECT_STATISTICS_DAYS - 1) * DAY_MS);
@@ -631,7 +622,7 @@ export function assembleProjectStatistics(input: {
       const driver = row.provider.trim();
       if (driver.length === 0) continue;
       tokensByDriver.set(driver, (tokensByDriver.get(driver) ?? 0) + tokensOf(row));
-      if (CACHE_REPORTING_DRIVERS.has(driver)) {
+      if (getProviderOrchestrationCapabilities(driver).reportsCacheUsage) {
         const totals = directCacheTotalsByProvider.get(driver) ?? {
           inputTokens: 0,
           cachedInputTokens: 0,
@@ -684,6 +675,7 @@ export function assembleProjectStatistics(input: {
     options: {
       readonly includeInEnvironmentAnalytics: boolean;
       readonly projectWorkspaceRoot?: string;
+      readonly extraAttachmentBytes?: number;
     },
   ): Omit<OrchestrationProjectStatistics, "projectId"> & {
     readonly analytics: OrchestrationUsageAnalytics;
@@ -696,7 +688,7 @@ export function assembleProjectStatistics(input: {
     const projectAnalyticsLast30 = emptyAnalyticsWindow();
     const worktrees = new Set<string>();
     let historyBytes = 0;
-    let attachmentBytes = 0;
+    let attachmentBytes = safe(options.extraAttachmentBytes);
     let artifactBytes = 0;
     let turns = 0;
     let messages = 0;
@@ -930,6 +922,9 @@ export function assembleProjectStatistics(input: {
         includeInEnvironmentAnalytics: true,
         ...(input.rows.projectWorkspaceRoots?.[projectId] !== undefined
           ? { projectWorkspaceRoot: input.rows.projectWorkspaceRoots[projectId] }
+          : {}),
+        ...(input.projectExtraAttachmentBytes !== undefined
+          ? { extraAttachmentBytes: input.projectExtraAttachmentBytes(projectId) }
           : {}),
       }),
     }),

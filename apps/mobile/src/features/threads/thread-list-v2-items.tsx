@@ -3,8 +3,10 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state/thread-search";
+import { canSnooze, formatSnoozeWakePhrase } from "@t3tools/client-runtime/state/thread-settled";
+import { resolveSnoozePresets } from "@t3tools/client-runtime/state/thread-snooze";
 import type { MenuAction } from "@react-native-menu/menu";
-import { memo, useCallback, useEffect, useMemo, type ComponentProps } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
 import { Platform, Pressable, useWindowDimensions, View } from "react-native";
 import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
 
@@ -20,6 +22,7 @@ import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { useThreadPr } from "../../state/use-thread-pr";
 import { ThreadSwipeable } from "../home/thread-swipe-actions";
 import { resolveThreadListV2Status, type ThreadListV2Status } from "./threadListV2";
+import { formatThreadListV2StatusMeta, resolveVibeWorkflowBadge } from "./threadPresentation";
 import { ThreadProvenanceIndicators } from "./thread-provenance-indicators";
 import { threadProvenanceAccessibilityLabel } from "./thread-provenance";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
@@ -43,9 +46,10 @@ const MONO_FONT = Platform.select({
 const STATUS_LABEL_BY_STATUS: Partial<
   Record<ThreadListV2Status, { label: string; className: string }>
 > = {
-  approval: { label: "Approval", className: "text-amber-700 dark:text-amber-300" },
+  approval: { label: "Approval", className: "text-amber-800 dark:text-amber-300" },
   input: { label: "Input", className: "text-indigo-600 dark:text-indigo-300" },
-  working: { label: "Working", className: "text-sky-600 dark:text-sky-400" },
+  paused: { label: "Paused", className: "text-amber-800 dark:text-amber-300" },
+  working: { label: "Working", className: "text-sky-700 dark:text-sky-400" },
   failed: { label: "Failed", className: "text-red-700 dark:text-red-300" },
 };
 
@@ -235,10 +239,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly onDeleteThread: (thread: EnvironmentThreadShell) => void;
   readonly onSettleThread: (thread: EnvironmentThreadShell) => void;
   readonly onUnsettleThread: (thread: EnvironmentThreadShell) => void;
+  readonly onSnoozeThread?: (thread: EnvironmentThreadShell, snoozedUntil: string) => void;
   readonly onArchiveThread: (thread: EnvironmentThreadShell) => void;
   /** False on environments whose server predates thread.settle/unsettle:
       swipe + menu fall back to Archive instead of failing on use. */
   readonly settlementSupported: boolean;
+  readonly snoozeSupported?: boolean;
   readonly onSwipeableWillOpen: (methods: SwipeableMethods) => void;
   readonly onSwipeableClose: (methods: SwipeableMethods) => void;
   /** Reports this row's live PR state up so the partition can auto-settle
@@ -261,6 +267,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     onSelectThread,
     onDeleteThread,
     onSettleThread,
+    onSnoozeThread,
     onUnsettleThread,
     onArchiveThread,
     onChangeRequestState,
@@ -282,10 +289,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
 
   const status = resolveThreadListV2Status(thread);
   const statusLabel = STATUS_LABEL_BY_STATUS[status];
+  const vibeBadge = resolveVibeWorkflowBadge(thread.id);
   const timeLabel = threadTimeLabel(thread);
+  const statusMetaText = formatThreadListV2StatusMeta(statusLabel?.label, timeLabel);
   const creatorLabel = useThreadCreatorLabel(thread);
   const threadAccessibilityLabel = [
     thread.title,
+    vibeBadge?.label,
     threadProvenanceAccessibilityLabel(thread, creatorLabel),
   ]
     .filter((part): part is string => Boolean(part))
@@ -295,15 +305,44 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const handleSettle = useCallback(() => onSettleThread(thread), [onSettleThread, thread]);
   const handleUnsettle = useCallback(() => onUnsettleThread(thread), [onUnsettleThread, thread]);
   const handleArchive = useCallback(() => onArchiveThread(thread), [onArchiveThread, thread]);
+  const snoozeActionEnabled =
+    props.snoozeSupported === true &&
+    onSnoozeThread !== undefined &&
+    variant === "card" &&
+    canSnooze(thread, { now: new Date().toISOString() });
   const handleMenuAction = useCallback(
     ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
       if (nativeEvent.event === "settle") handleSettle();
       if (nativeEvent.event === "unsettle") handleUnsettle();
+      if (nativeEvent.event.startsWith("snooze:") && onSnoozeThread) {
+        const presetId = nativeEvent.event.slice("snooze:".length);
+        const preset = resolveSnoozePresets(new Date()).find((entry) => entry.id === presetId);
+        if (preset) onSnoozeThread(thread, preset.snoozedUntil);
+      }
       if (nativeEvent.event === "archive") handleArchive();
       if (nativeEvent.event === "delete") handleDelete();
     },
-    [handleArchive, handleDelete, handleSettle, handleUnsettle],
+    [handleArchive, handleDelete, handleSettle, handleUnsettle, onSnoozeThread, thread],
   );
+  const menuActions = useMemo<MenuAction[]>(() => {
+    const base = !props.settlementSupported
+      ? LEGACY_MENU_ACTIONS
+      : variant === "slim"
+        ? SLIM_MENU_ACTIONS
+        : CARD_MENU_ACTIONS;
+    if (!snoozeActionEnabled) return base;
+    const presets = resolveSnoozePresets(new Date());
+    const snoozeSubmenu: MenuAction = {
+      id: "snooze",
+      title: "Snooze",
+      image: "clock",
+      subactions: presets.map((preset) => ({
+        id: `snooze:${preset.id}`,
+        title: `${preset.label} (${preset.whenLabel})`,
+      })),
+    };
+    return [base[0]!, snoozeSubmenu, ...base.slice(1)];
+  }, [props.settlementSupported, snoozeActionEnabled, variant]);
 
   // Swipe: the v2 primary action is the lifecycle transition. Every settled
   // row can un-settle — explicit settles clear the override, auto-settled
@@ -371,7 +410,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             selected ? "text-white" : (statusLabel?.className ?? "text-foreground-tertiary"),
           )}
         >
-          {statusLabel?.label ?? timeLabel}
+          {statusMetaText}
         </Text>
       </View>
       <View className="mt-1 flex-row items-center gap-1.5">
@@ -384,6 +423,23 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         >
           {thread.title}
         </Text>
+        {vibeBadge ? (
+          <View
+            className={cn(
+              "shrink-0 rounded-full px-2 py-0.5",
+              selected ? "bg-white/20" : vibeBadge.pillClassName,
+            )}
+          >
+            <Text
+              className={cn(
+                "text-[11px] font-t3-semibold",
+                selected ? "text-white" : vibeBadge.textClassName,
+              )}
+            >
+              {vibeBadge.shortLabel}
+            </Text>
+          </View>
+        ) : null}
         <ThreadProvenanceIndicators thread={thread} selected={selected} />
       </View>
       {props.searchMatch ? (
@@ -400,13 +456,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           <Text
             className={cn(
               "flex-1 text-xs",
-              selected
-                ? "text-user-bubble-foreground-muted"
-                : "text-amber-700/80 dark:text-amber-300/80",
+              selected ? "text-user-bubble-foreground-muted" : "text-red-700 dark:text-red-300/90",
             )}
             numberOfLines={1}
           >
-            Paused
+            {thread.session.lastError}
           </Text>
         ) : thread.branch || props.environmentLabel ? (
           /* "branch · machine" share one truncating line. The machine sits
@@ -603,13 +657,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       >
         {(close) => (
           <ControlPillMenu
-            actions={
-              !props.settlementSupported
-                ? LEGACY_MENU_ACTIONS
-                : canUnsettle
-                  ? SLIM_MENU_ACTIONS
-                  : CARD_MENU_ACTIONS
-            }
+            actions={menuActions}
             onPressAction={handleMenuAction}
             shouldOpenOnLongPress
           >
@@ -618,5 +666,76 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         )}
       </ThreadSwipeable>
     </>
+  );
+});
+
+/**
+ * Collapsible Snoozed shelf giving mobile full reverse-state parity with web:
+ * users can inspect snoozed threads, jump into them, or wake them early.
+ */
+export const MobileSnoozedShelf = memo(function MobileSnoozedShelf(props: {
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly onSelectThread: (thread: EnvironmentThreadShell) => void;
+  readonly onUnsnoozeThread: (thread: EnvironmentThreadShell) => void;
+  readonly pane?: "screen" | "sidebar";
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const borderColor = useThemeColor("--color-border");
+  if (props.threads.length === 0) return null;
+
+  const horizontalMargin = props.pane === "sidebar" ? "mx-2" : "mx-4";
+
+  return (
+    <View className={cn("mt-3", horizontalMargin)}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        accessibilityLabel={`${expanded ? "Collapse" : "Expand"} snoozed threads (${props.threads.length})`}
+        onPress={() => setExpanded((current) => !current)}
+        className="min-h-11 flex-row items-center justify-between rounded-lg border border-border px-3 py-2"
+        style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+      >
+        <Text className="text-xs font-t3-medium uppercase tracking-wider text-foreground-muted">
+          Snoozed ({props.threads.length})
+        </Text>
+        <Text className="text-xs text-foreground-muted">{expanded ? "▴" : "▾"}</Text>
+      </Pressable>
+      {expanded ? (
+        <View className="mt-1.5 overflow-hidden rounded-lg border" style={{ borderColor }}>
+          {props.threads.map((thread, index) => (
+            <View
+              key={`${thread.environmentId}:${thread.id}`}
+              className="flex-row items-center gap-2 px-3 py-1.5"
+              style={index > 0 ? { borderTopWidth: 1, borderTopColor: borderColor } : undefined}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Open snoozed thread ${thread.title}`}
+                onPress={() => props.onSelectThread(thread)}
+                className="min-h-11 min-w-0 flex-1 justify-center py-1"
+                style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+              >
+                <Text numberOfLines={1} className="text-sm font-t3-medium text-foreground">
+                  {thread.title}
+                </Text>
+                <Text numberOfLines={1} className="text-xs text-foreground-muted">
+                  {formatSnoozeWakePhrase(thread.snoozedUntil)}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Wake ${thread.title}`}
+                hitSlop={8}
+                onPress={() => props.onUnsnoozeThread(thread)}
+                className="shrink-0 items-center justify-center rounded-md border border-border px-3 py-1.5"
+                style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+              >
+                <Text className="text-xs font-t3-medium text-foreground">Wake</Text>
+              </Pressable>
+            </View>
+          ))}
+        </View>
+      ) : null}
+    </View>
   );
 });

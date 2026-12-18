@@ -23,6 +23,7 @@ import {
   projectScriptRuntimeEnv,
 } from "@t3tools/shared/projectScripts";
 import * as Cause from "effect/Cause";
+import { getProviderOrchestrationCapabilities } from "../../provider/providerCapabilities.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -33,7 +34,7 @@ import * as Stream from "effect/Stream";
 import {
   makeProjectCheckGate,
   PROJECT_CHECK_FAILED_WORKLOG_SUMMARY,
-  readProjectCheck,
+  ProjectCheckStore,
   runProjectCheck,
   type ProjectCheck,
 } from "../../provider/projectCheckHook.ts";
@@ -64,6 +65,7 @@ export const makeProjectCheckReactor = (options?: { readonly runCheck?: typeof r
     const providerService = yield* ProviderService;
     const engine = yield* OrchestrationEngineService;
     const snapshotQuery = yield* Effect.serviceOption(ProjectionSnapshotQuery);
+    const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
     const runCheck = options?.runCheck ?? runProjectCheck;
 
     const editedThreads = new Set<ThreadId>();
@@ -90,7 +92,7 @@ export const makeProjectCheckReactor = (options?: { readonly runCheck?: typeof r
       threadId: ThreadId,
     ) {
       if (Option.isNone(snapshotQuery)) {
-        return { shell: null, check: readProjectCheck(threadId) ?? null };
+        return { shell: null, check: projectCheckStore?.read(threadId) ?? null };
       }
       const shell = Option.getOrUndefined(yield* snapshotQuery.value.getThreadShellById(threadId));
       if (
@@ -242,8 +244,9 @@ export const makeProjectCheckReactor = (options?: { readonly runCheck?: typeof r
     });
 
     const handleRuntimeEvent = (event: ProviderRuntimeEvent): Effect.Effect<void> => {
-      // Claude runs `projectCheckHooks` directly inside its native Stop hook.
-      if (event.provider === "claudeAgent") return Effect.void;
+      if (getProviderOrchestrationCapabilities(event.provider).runsNativeProjectCheckHooks) {
+        return Effect.void;
+      }
 
       if (
         (event.type === "item.started" ||

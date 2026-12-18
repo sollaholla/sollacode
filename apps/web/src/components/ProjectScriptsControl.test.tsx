@@ -24,6 +24,9 @@ describe("ProjectScriptsControl", () => {
     expect(markup).toContain('aria-label="Actions"');
     expect(markup).toContain("lucide-zap");
     expect(markup).toContain(">Actions</span>");
+    expect(markup).toContain("max-sm:h-8 max-sm:w-8");
+    expect(markup).toContain("max-sm:size-8");
+    expect(markup).toContain("max-md:hidden");
     expect(markup).not.toContain('aria-label="Add action"');
   });
 

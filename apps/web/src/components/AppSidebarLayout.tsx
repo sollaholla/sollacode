@@ -2,6 +2,8 @@ import { NotificationBell } from "./NotificationBell";
 import { useAtomValue } from "@effect/atom-react";
 import * as Schema from "effect/Schema";
 import {
+  lazy,
+  Suspense,
   useEffect,
   useRef,
   useState,
@@ -12,24 +14,32 @@ import {
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { CloseMobileSidebarOnNavigate } from "./sidebar/CloseMobileSidebarOnNavigate";
+import { SidebarChromeHeader } from "./sidebar/SidebarChrome";
+import { SettingsSidebarNav } from "./settings/SettingsSidebarNav";
+import { isElectron } from "../env";
 
 import { shouldShowVoiceOverlay } from "../orchestrator/mobilePresentation";
 import { describeVoiceIssue, shouldAnnounceVoiceIssue } from "../orchestrator/voiceErrorNotice";
 import { useOrchestratorSessionContext } from "../orchestrator/OrchestratorSessionProvider";
 import { getLocalStorageItem } from "../hooks/useLocalStorage";
-import { useMacosDesktopTrafficLightsInset } from "../hooks/useMacosDesktopTrafficLightsInset";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
 import { cn } from "../lib/utils";
-import { MACOS_TRAFFIC_LIGHTS_LEFT_INSET } from "../workspaceTitlebar";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { readDocumentSelection, useComposerQuoteStore } from "../composerQuote";
 import { useOrchestratorThread } from "../orchestrator/useOrchestratorThread";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { DesktopMenuBarStats } from "./DesktopMenuBarStats";
 import { useEnvironmentIdentificationMode, useSidebarV2Enabled } from "../hooks/useSettings";
-import ThreadSidebar from "./Sidebar";
 import ThreadSidebarV2 from "./SidebarV2";
-import { useSidebarStageBackdropVariant } from "./SidebarStageBackdrop";
+import { useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
+
+// Legacy grouped v1 sidebar and settings navigation are loaded lazily so the
+// main startup bundle only evaluates SidebarV2 on normal thread routes.
+const ThreadSidebar = lazy(() => import("./Sidebar"));
+import {
+  stageBackdropTriggerClassName,
+  useSidebarStageBackdropVariant,
+} from "./SidebarStageBackdrop";
 import {
   resolveInitialThreadSidebarWidth,
   resolveThreadSidebarMaximumWidth,
@@ -158,9 +168,13 @@ function OrchestratorSidebarAutoCollapse() {
   // Read inside the effect without making them dependencies: reacting to the
   // open state would fight the user reopening the sidebar mid-conversation.
   const visibleRef = useRef(false);
-  visibleRef.current = isMobile ? openMobile : open;
+  useIsomorphicLayoutEffect(() => {
+    visibleRef.current = isMobile ? openMobile : open;
+  });
   const setVisibleRef = useRef<(next: boolean) => void>(() => undefined);
-  setVisibleRef.current = isMobile ? setOpenMobile : setOpen;
+  useIsomorphicLayoutEffect(() => {
+    setVisibleRef.current = isMobile ? setOpenMobile : setOpen;
+  });
 
   // A live session *and* somewhere the overlay will actually appear.
   //
@@ -235,9 +249,7 @@ function SidebarControl() {
             <SidebarTrigger
               className={cn(
                 "pointer-events-auto",
-                isSidebarVisible &&
-                  stageBackdropVariant &&
-                  "[:hover,[data-pressed]]:bg-white/15 focus-visible:ring-white/90 focus-visible:ring-offset-blue-700 [&_svg]:stroke-white/90! [&_svg]:opacity-100! [&_svg]:hover:stroke-white!",
+                isSidebarVisible && stageBackdropTriggerClassName(stageBackdropVariant),
               )}
               aria-label="Toggle main sidebar"
             />
@@ -263,7 +275,6 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
   const isOnSettings = pathname === "/settings" || pathname.startsWith("/settings/");
   const useSidebarV2 = sidebarV2Enabled && !isOnSettings;
   const useSidebarV2Theme = useSidebarV2 || isOnSettings;
-  const needsMacosTrafficLightsInset = useMacosDesktopTrafficLightsInset();
   const [sidebarWidth, setSidebarWidth] = useState(readInitialThreadSidebarWidth);
   // Subscribed rather than read once: the clamp must track live window size,
   // and a clamped drag ends with an unchanged width, which skips the re-render
@@ -272,9 +283,6 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
   const sidebarMaximumWidth = resolveThreadSidebarMaximumWidth(viewportWidth);
   const sidebarProviderStyle = {
     "--sidebar-width": `${sidebarWidth}px`,
-    ...(needsMacosTrafficLightsInset
-      ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET }
-      : {}),
   } as CSSProperties;
 
   const orchestratorTarget = useOrchestratorThread();
@@ -329,6 +337,12 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
 
   return (
     <SidebarProvider className="h-dvh! min-h-0!" defaultOpen style={sidebarProviderStyle}>
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-ring"
+      >
+        Skip to main content
+      </a>
       {/* Navigating anywhere new dismisses the mobile sheet, so entries do
           not each have to remember to. */}
       <CloseMobileSidebarOnNavigate />
@@ -351,7 +365,23 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
           onResize: setSidebarWidth,
         }}
       >
-        {useSidebarV2 ? <ThreadSidebarV2 /> : <ThreadSidebar />}
+        <nav
+          aria-label={isOnSettings ? "Settings navigation" : "Primary navigation"}
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          {isOnSettings ? (
+            <>
+              <SidebarChromeHeader isElectron={isElectron} />
+              <SettingsSidebarNav pathname={pathname} />
+            </>
+          ) : useSidebarV2 ? (
+            <ThreadSidebarV2 />
+          ) : (
+            <Suspense fallback={null}>
+              <ThreadSidebar />
+            </Suspense>
+          )}
+        </nav>
         <SidebarRail />
       </Sidebar>
       <SidebarInsetChromeProvider top={<MobileTopBar />}>{children}</SidebarInsetChromeProvider>

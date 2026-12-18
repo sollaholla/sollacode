@@ -12,7 +12,7 @@ import {
   TabletIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useState } from "react";
 
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { deviceEnvironment } from "~/state/devices";
@@ -25,6 +25,7 @@ import { confirmInApp } from "../ui/appConfirm";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 const PLATFORM_ORDER: ReadonlyArray<DevicePlatform> = ["ios", "android"];
 
@@ -50,8 +51,7 @@ function DevicesSettingsView({ environmentId }: { environmentId: EnvironmentId }
   const { result, error, refreshing, refresh, patchDevice } = useDeviceList(environmentId);
   const setPower = useAtomCommand(deviceEnvironment.setPower, { reportFailure: false });
   const remove = useAtomCommand(deviceEnvironment.remove, { reportFailure: false });
-  const commands = useRef({ setPower, remove });
-  commands.current = { setPower, remove };
+  const commands = useLatestRef({ setPower, remove });
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [actionError, setActionError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -117,7 +117,12 @@ function DevicesSettingsView({ environmentId }: { environmentId: EnvironmentId }
         <AlertTitle>Couldn't load simulators</AlertTitle>
         <AlertDescription>
           <p>{error}</p>
-          <Button className="mt-2" size="sm" variant="outline" onClick={() => void refresh()}>
+          <Button
+            className="mt-2 max-md:min-h-11 pointer-coarse:min-h-11"
+            size="sm"
+            variant="outline"
+            onClick={() => void refresh()}
+          >
             <RefreshCwIcon />
             Try again
           </Button>
@@ -146,13 +151,15 @@ function DevicesSettingsView({ environmentId }: { environmentId: EnvironmentId }
               ) : devices.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
                   No {platform === "ios" ? "simulators" : "emulators"} yet.{" "}
-                  <button
+                  <Button
                     type="button"
-                    className="font-medium text-foreground underline-offset-4 hover:underline"
+                    size="sm"
+                    variant="link"
+                    className="h-auto px-0 max-md:min-h-11 max-md:px-2 pointer-coarse:min-h-11 pointer-coarse:px-2 font-medium text-foreground"
                     onClick={() => setAdding(true)}
                   >
                     Add one
-                  </button>
+                  </Button>
                 </p>
               ) : (
                 <ul className="space-y-2" aria-label={DEVICE_PLATFORM_COLLECTIONS[platform]}>
@@ -182,7 +189,12 @@ function DevicesSettingsView({ environmentId }: { environmentId: EnvironmentId }
         icon={<SmartphoneIcon className="size-5" />}
         headerAction={
           availablePlatforms.length > 0 ? (
-            <Button size="sm" variant="outline" onClick={() => setAdding(true)}>
+            <Button
+              size="sm"
+              variant="outline"
+              className="max-md:min-h-11 pointer-coarse:min-h-11"
+              onClick={() => setAdding(true)}
+            >
               <PlusIcon />
               Add simulator
             </Button>
@@ -204,13 +216,15 @@ function DevicesSettingsView({ environmentId }: { environmentId: EnvironmentId }
           <p className="mb-3 px-3 text-xs text-muted-foreground sm:px-4">
             Couldn't refresh: {error}
             {refreshing ? null : (
-              <button
+              <Button
                 type="button"
-                className="ms-2 font-medium text-foreground hover:underline"
+                size="sm"
+                variant="link"
+                className="ms-2 h-auto px-0 max-md:min-h-11 max-md:px-2 pointer-coarse:min-h-11 pointer-coarse:px-2 font-medium text-foreground"
                 onClick={() => void refresh()}
               >
                 Try again
-              </button>
+              </Button>
             )}
           </p>
         ) : null}
@@ -248,7 +262,7 @@ function DeviceRow(props: {
         <p className="truncate text-sm font-medium">{device.name}</p>
         <p className="truncate text-xs text-muted-foreground">
           {detail ? `${detail} · ` : ""}
-          <span className={device.state === "on" ? "text-success" : undefined}>
+          <span className={device.state === "on" ? "text-success-foreground" : undefined}>
             {deviceStateLabel(device.state)}
           </span>
         </p>
@@ -257,6 +271,7 @@ function DeviceRow(props: {
         type="button"
         size="sm"
         variant="outline"
+        className="max-md:min-h-11 pointer-coarse:min-h-11"
         disabled={props.busy || changing}
         onClick={props.onTogglePower}
       >
@@ -267,6 +282,7 @@ function DeviceRow(props: {
         type="button"
         size="icon-sm"
         variant="ghost"
+        className="max-md:size-11 pointer-coarse:size-11"
         aria-label={`Remove ${device.name}`}
         disabled={props.busy || changing}
         onClick={props.onRemove}

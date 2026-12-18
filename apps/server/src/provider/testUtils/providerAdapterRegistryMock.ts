@@ -13,11 +13,8 @@
  *
  * @module provider/testUtils/providerAdapterRegistryMock
  */
-import {
-  defaultInstanceIdForDriver,
-  ProviderDriverKind,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
+import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as PubSub from "effect/PubSub";
 import * as Record from "effect/Record";

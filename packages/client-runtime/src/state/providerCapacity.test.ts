@@ -1,0 +1,100 @@
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+import { sharedProviderRows, sharedProviderDisplay } from "./providerCapacity.ts";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
+
+const primary = ProviderInstanceId.make("codex");
+const other = ProviderInstanceId.make("codex-other");
+
+describe("shared provider settings", () => {
+  it("selects account, model and model-specific effort without exposing an email or modifying the chat", () => {
+    const driver = ProviderDriverKind.make("codex");
+    const account: ServerProvider = {
+      instanceId: primary,
+      driver,
+      displayName: "Studio",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      slashCommands: [],
+      skills: [],
+      models: [
+        { slug: "basic", name: "Basic", isCustom: false, isDefault: true, capabilities: null },
+        {
+          slug: "plus",
+          name: "Plus",
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "reasoningEffort",
+                label: "Effort",
+                type: "select",
+                options: [
+                  { id: "low", label: "Low" },
+                  { id: "high", label: "High" },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const providers = [account, { ...account, instanceId: other, displayName: "work@example.com" }];
+    let settings = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      chatMode: "shared-backend",
+      providerInstanceChanges: { [other]: { driver } },
+    });
+    const rows = () => sharedProviderRows(settings.sharedBackend, providers);
+    function change(label: string, value: string) {
+      const patch = rows()[0]
+        ?.fields.find((field) => field.label === label)
+        ?.patch(value);
+      if (!patch) throw new Error(`Missing patch for ${label}`);
+      settings = applyServerSettingsPatch(settings, patch);
+    }
+    expect(rows()).toHaveLength(1);
+    expect(JSON.stringify(rows())).not.toContain("work@example.com");
+    for (const id of [primary, other]) {
+      expect(sharedProviderDisplay(settings, providers, id)?.selection).toEqual({
+        instanceId: primary,
+        model: "basic",
+      });
+    }
+    change("Account", other);
+    expect(rows()[0]?.fields.map((field) => field.label)).toEqual(["Account", "Model", "Effort"]);
+    expect(rows()[0]?.fields.at(-1)?.selected).toBe("Not supported");
+    change("Model", "plus");
+    expect(rows()[0]?.fields.at(-1)?.selected).toBe("High");
+    change("Effort", "low");
+    expect(sharedProviderDisplay(settings, providers, primary)).toMatchObject({
+      title: "Codex",
+      account: "Account 2",
+      model: "Plus",
+      selection: {
+        instanceId: other,
+        model: "plus",
+        options: [{ id: "reasoningEffort", value: "low" }],
+      },
+    });
+    expect(
+      sharedProviderDisplay({ ...settings, chatMode: "standard" }, providers, primary),
+    ).toBeUndefined();
+    expect(sharedProviderRows(settings.sharedBackend, [])[0]?.fields[0]?.selected).toBe(
+      "Unavailable",
+    );
+    const reset = rows()[0]?.reset;
+    if (!reset) throw new Error("Missing provider reset");
+    settings = applyServerSettingsPatch(settings, reset);
+    expect(sharedProviderDisplay(settings, providers, other)?.selection?.instanceId).toBe(primary);
+    expect(settings.sharedBackend.providerSelections).toBeUndefined();
+  });
+});

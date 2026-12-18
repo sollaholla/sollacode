@@ -1,19 +1,28 @@
-import type { ThreadId } from "@t3tools/contracts";
+import { CheckpointRef, type ThreadId } from "@t3tools/contracts";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ThreadArtifactService } from "../../artifacts/ThreadArtifactService.ts";
+import { CheckpointStore } from "../../checkpointing/CheckpointStore.ts";
+import {
+  checkpointRefForThreadTurn,
+  checkpointRefPrefixForThread,
+} from "../../checkpointing/Utils.ts";
+import { ServerConfig } from "../../config.ts";
 import {
   listUnfinishedThreadDeletions,
   purgeDeletedThreadPersistence,
 } from "../../persistence/DeletedThreadPersistence.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
 import * as TerminalManager from "../../terminal/Manager.ts";
+import { removeOversizedTurnInputsForThread } from "../oversizedTurnInputSpill.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
 import {
@@ -54,6 +63,10 @@ const make = Effect.gen(function* () {
   const providerService = yield* ProviderService;
   const terminalManager = yield* TerminalManager.TerminalManager;
   const threadArtifacts = yield* ThreadArtifactService;
+  const fileSystemOption = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const pathOption = yield* Effect.serviceOption(Path.Path);
+  const serverConfigOption = yield* Effect.serviceOption(ServerConfig);
+  const checkpointStoreOption = yield* Effect.serviceOption(CheckpointStore);
 
   const stopProviderSession = (threadId: ThreadId) =>
     logCleanupCauseUnlessInterrupted({
@@ -76,6 +89,88 @@ const make = Effect.gen(function* () {
       threadId,
     });
 
+  const deleteOversizedTurnInputs = (threadId: ThreadId) => {
+    if (
+      Option.isNone(fileSystemOption) ||
+      Option.isNone(pathOption) ||
+      Option.isNone(serverConfigOption)
+    ) {
+      return Effect.void;
+    }
+    return logCleanupCauseUnlessInterrupted({
+      effect: removeOversizedTurnInputsForThread({
+        stateDir: serverConfigOption.value.stateDir,
+        threadId,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystemOption.value),
+        Effect.provideService(Path.Path, pathOption.value),
+      ),
+      message: "thread deletion cleanup skipped oversized turn input removal",
+      threadId,
+    });
+  };
+
+  const deleteThreadCheckpointRefs = (threadId: ThreadId) => {
+    if (Option.isNone(checkpointStoreOption)) {
+      return Effect.void;
+    }
+    const checkpointStore = checkpointStoreOption.value;
+    return logCleanupCauseUnlessInterrupted({
+      effect: Effect.gen(function* () {
+        const contextRows = yield* sql<{
+          readonly worktreePath: string | null;
+          readonly workspaceRoot: string | null;
+        }>`
+          SELECT
+            t.worktree_path AS "worktreePath",
+            p.workspace_root AS "workspaceRoot"
+          FROM projection_threads AS t
+          LEFT JOIN projection_projects AS p ON p.project_id = t.project_id
+          WHERE t.thread_id = ${threadId}
+          LIMIT 1
+        `;
+        const row = contextRows[0];
+        if (!row) return;
+        const candidateCwds = [row.worktreePath, row.workspaceRoot].filter(
+          (cwd): cwd is string => typeof cwd === "string" && cwd.trim().length > 0,
+        );
+        let gitCwd: string | undefined;
+        for (const cwd of candidateCwds) {
+          const isRepo = yield* checkpointStore
+            .isGitRepository(cwd)
+            .pipe(Effect.orElseSucceed(() => false));
+          if (isRepo) {
+            gitCwd = cwd;
+            break;
+          }
+        }
+        if (!gitCwd) return;
+        if (checkpointStore.deleteCheckpointRefsByPrefix) {
+          yield* checkpointStore.deleteCheckpointRefsByPrefix({
+            cwd: gitCwd,
+            refPrefix: checkpointRefPrefixForThread(threadId),
+          });
+          return;
+        }
+        const turnRefs = yield* sql<{ readonly checkpointRef: string }>`
+          SELECT DISTINCT checkpoint_ref AS "checkpointRef"
+          FROM projection_turns
+          WHERE thread_id = ${threadId} AND checkpoint_ref IS NOT NULL
+        `;
+        const refs = new Set<CheckpointRef>([checkpointRefForThreadTurn(threadId, 0)]);
+        for (const entry of turnRefs) {
+          refs.add(CheckpointRef.make(entry.checkpointRef));
+        }
+        yield* checkpointStore.deleteCheckpointRefs({
+          cwd: gitCwd,
+          checkpointRefs: [...refs],
+        });
+      }),
+      message: "thread deletion cleanup skipped git checkpoint ref removal",
+      threadId,
+    });
+  };
+
   const purgeThreadPersistence = (threadId: ThreadId) =>
     logCleanupCauseUnlessInterrupted({
       effect: purgeDeletedThreadPersistence(threadId),
@@ -87,6 +182,8 @@ const make = Effect.gen(function* () {
     yield* stopProviderSession(threadId);
     yield* closeThreadTerminals(threadId);
     yield* deleteThreadArtifacts(threadId);
+    yield* deleteOversizedTurnInputs(threadId);
+    yield* deleteThreadCheckpointRefs(threadId);
     yield* purgeThreadPersistence(threadId);
   });
 

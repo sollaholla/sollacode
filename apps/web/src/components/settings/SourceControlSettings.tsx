@@ -41,7 +41,6 @@ import {
   NumberFieldIncrement,
   NumberFieldInput,
 } from "../ui/number-field";
-import { Switch } from "../ui/switch";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   AzureDevOpsIcon,
@@ -122,7 +121,7 @@ function BackgroundPolicyTooltip({ children }: { readonly children: string }) {
         render={
           <button
             type="button"
-            className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+            className="inline-flex size-6 max-md:size-11 pointer-coarse:size-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             aria-label="Background policy details"
           >
             <InfoIcon className="size-3.5" />
@@ -264,7 +263,7 @@ function itemSummary({
   return <span>Available</span>;
 }
 
-function DiscoveryItemRow({
+export function DiscoveryItemRow({
   item,
   children,
 }: {
@@ -282,12 +281,7 @@ function DiscoveryItemRow({
   const hasDetails = children !== undefined;
 
   return (
-    <div
-      className={cn(
-        "rounded-xl transition-colors hover:bg-muted/20",
-        isVcsNotReady(item) && "opacity-80",
-      )}
-    >
+    <div className="rounded-xl transition-colors hover:bg-muted/20">
       <div className="px-3 py-3 sm:px-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0 flex-1 space-y-1">
@@ -308,7 +302,7 @@ function DiscoveryItemRow({
                 </Badge>
               ) : null}
             </div>
-            <p className="flex min-w-0 flex-wrap items-center gap-x-1 text-[13px] leading-[1.45] text-muted-foreground/80">
+            <p className="flex min-w-0 flex-wrap items-center gap-x-1 text-[13px] leading-[1.45] text-muted-foreground">
               {itemSummary({ item, auth, authAccount })}
             </p>
           </div>
@@ -317,18 +311,26 @@ function DiscoveryItemRow({
               <Button
                 size="sm"
                 variant="ghost"
-                className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                className="h-7 gap-1 px-2 max-md:min-h-8 pointer-coarse:min-h-8 text-xs text-muted-foreground hover:text-foreground"
                 onClick={() => setIsExpanded((open) => !open)}
                 aria-expanded={isExpanded}
-                aria-label={`Toggle ${item.label} details`}
+                aria-label={`Configure ${item.label}`}
               >
+                Configure
                 <ChevronDownIcon
                   className={cn("size-3.5 transition-transform", isExpanded && "rotate-180")}
+                  aria-hidden="true"
                 />
               </Button>
             ) : null}
             {!isVcsNotReady(item) ? (
-              <Switch checked={enabled} disabled aria-label={`${item.label} availability`} />
+              <Badge variant={enabled ? "success" : "secondary"} size="sm">
+                {enabled
+                  ? "Available"
+                  : item.status === "available"
+                    ? "Installed"
+                    : "Not installed"}
+              </Badge>
             ) : null}
           </div>
         </div>
@@ -493,7 +495,7 @@ function EmptySourceControlDiscovery({
           <Button
             size="sm"
             variant="outline"
-            className="h-8 gap-1.5 px-3 text-xs"
+            className="h-8 gap-1.5 px-3 text-xs max-md:h-11 max-md:min-h-11 pointer-coarse:h-11 pointer-coarse:min-h-11"
             onClick={onScan}
             disabled={isPending}
           >
@@ -530,12 +532,15 @@ export function SourceControlSettingsPanel() {
           <Button
             size="icon-xs"
             variant="ghost"
-            className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+            className="size-6 max-md:size-11 pointer-coarse:size-11 rounded-sm p-0 text-muted-foreground hover:text-foreground"
             onClick={handleScan}
             disabled={discovery.isPending}
             aria-label="Rescan server environment"
           >
-            <RefreshCwIcon className={cn("size-3", discovery.isPending && "animate-spin")} />
+            <RefreshCwIcon
+              className={cn("size-3", discovery.isPending && "animate-spin")}
+              aria-hidden
+            />
           </Button>
         }
       />

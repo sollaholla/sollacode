@@ -1,3 +1,4 @@
+import type { ProviderDriverKind } from "@t3tools/contracts";
 import { Globe, Minus, Plus, TerminalSquare } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
@@ -6,7 +7,7 @@ import { TerminalSessionIcon } from "../chat/TerminalSessionIcon";
 
 export interface TerminalLaunchProvider {
   /** Provider driver slug; doubles as the row key. */
-  readonly driverKind: string;
+  readonly driverKind: ProviderDriverKind;
   readonly label: string;
   /** Shell command that starts the provider's CLI. */
   readonly command: string;
@@ -56,7 +57,7 @@ export function TerminalLaunchPad({
   const [each, setEach] = useState(1);
   useEffect(() => {
     setSelected((current) => {
-      const available = new Set(providers.map((provider) => provider.driverKind));
+      const available = new Set<string>(providers.map((provider) => provider.driverKind));
       const next = [...current].filter((driver) => available.has(driver)).slice(0, maxTerminals);
       return next.length === current.size ? current : new Set(next);
     });
@@ -152,7 +153,7 @@ export function TerminalLaunchPad({
                   <TerminalSessionIcon
                     className="size-3.5"
                     working={false}
-                    driverKind={provider.driverKind as never}
+                    driverKind={provider.driverKind}
                     displayName={provider.label}
                   />
                   <span className="min-w-0 flex-1 truncate font-medium">{provider.label}</span>

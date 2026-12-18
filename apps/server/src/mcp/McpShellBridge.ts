@@ -1,13 +1,93 @@
 // @effect-diagnostics nodeBuiltinImport:off - This session-scoped helper runs in providers' shell tools.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
+import { isVibeReviewThreadId } from "@t3tools/contracts";
 import type { McpProviderSessionConfig } from "./McpProviderSession.ts";
+
+const execFileAsync = NodeUtil.promisify(NodeChildProcess.execFile);
+
+export interface McpShellBridgeOptions {
+  readonly execPath?: string;
+  readonly isElectron?: boolean;
+  readonly windowsConsoleNodePath?: string | null;
+}
+
+let cachedWindowsConsoleNodePath: string | null | undefined;
+
+async function isSupportedConsoleNode(executable: string): Promise<boolean> {
+  try {
+    const { stdout } = await execFileAsync(executable, ["-p", "process.versions.node"], {
+      timeout: 5_000,
+      windowsHide: true,
+    });
+    const major = Number.parseInt(stdout.trim().split(".")[0] ?? "", 10);
+    return Number.isFinite(major) && major >= 18;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * On Windows desktop, Electron's `Solla Code.exe` is a GUI-subsystem PE binary:
+ * PowerShell does not attach console stdout or wait for it unless piped, so
+ * shell-invoked MCP helper commands return empty output. Prefer a system
+ * console-subsystem `node.exe` when available, resolving only absolute paths
+ * (never relative CWD entries).
+ */
+export async function resolveWindowsConsoleNodePath(
+  env: NodeJS.ProcessEnv = process.env,
+  existsSync: (filePath: string) => boolean = NodeFS.existsSync,
+  checkSupported: (executable: string) => Promise<boolean> = isSupportedConsoleNode,
+): Promise<string | null> {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (candidate: string | undefined) => {
+    if (!candidate) return;
+    const key = candidate.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push(candidate);
+  };
+
+  for (const root of [env.ProgramW6432, env.ProgramFiles, "C:\\Program Files"]) {
+    if (root && NodePath.win32.isAbsolute(root)) {
+      addCandidate(NodePath.win32.join(root, "nodejs", "node.exe"));
+    }
+  }
+  const pathEnv = env.PATH ?? env.Path ?? "";
+  for (const rawDir of pathEnv.split(";")) {
+    const dir = rawDir.trim().replace(/^"(.*)"$/u, "$1");
+    if (!dir || !NodePath.win32.isAbsolute(dir)) continue;
+    addCandidate(NodePath.win32.join(dir, "node.exe"));
+  }
+
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue;
+    if (await checkSupported(candidate)) return candidate;
+  }
+  return null;
+}
+
+async function getWindowsConsoleNodePath(options?: McpShellBridgeOptions): Promise<string | null> {
+  if (options?.windowsConsoleNodePath !== undefined) {
+    return options.windowsConsoleNodePath;
+  }
+  if (cachedWindowsConsoleNodePath !== undefined) {
+    return cachedWindowsConsoleNodePath;
+  }
+  cachedWindowsConsoleNodePath = await resolveWindowsConsoleNodePath();
+  return cachedWindowsConsoleNodePath;
+}
 
 /** A standard MCP client for runtimes whose native transport is missing or broken. */
 export async function createMcpShellBridge(
   config: McpProviderSessionConfig,
   stateDir: string,
   platform: NodeJS.Platform,
+  options?: McpShellBridgeOptions,
 ): Promise<string> {
   const directory = NodePath.join(stateDir, "mcp-tools");
   await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
@@ -28,15 +108,20 @@ async function request(method, params, notification = false) {
  if (reply.error) throw new Error(reply.error.message || 'Host MCP tool failed');
  return reply.result;
 }
+function parseCallArguments(action, name, json) {
+ const raw = action === 'call-base64' ? Buffer.from(json || '', 'base64').toString('utf8') : (json || '{}');
+ try { return JSON.parse(raw); }
+ catch (error) { throw new Error('Invalid JSON arguments for ' + name + ' (' + error.message + '). On Windows PowerShell 5.1, escape double quotes inside single quotes (e.g. \\'{\\\\"action\\\\":\\\\"list\\\\"}\\') or pass UTF-8 base64 with: call-base64 ' + name + ' <base64-json>.'); }
+}
 (async () => {
  const initialized = await request('initialize', { protocolVersion:'2025-03-26', capabilities:{}, clientInfo:{name:'solla-provider-tools',version:'1'} });
  await request('notifications/initialized', {}, true);
  const [action, name, json] = process.argv.slice(2);
  if (action === 'instructions') {
    console.log(initialized?.instructions || '');
- } else if (action === 'call') {
+ } else if (action === 'call' || action === 'call-base64') {
    if (!name) throw new Error('Usage: call tool_name JSON_arguments');
-   console.log(JSON.stringify(await request('tools/call', {name, arguments:JSON.parse(json || '{}')})));
+   console.log(JSON.stringify(await request('tools/call', {name, arguments:parseCallArguments(action, name, json)})));
  } else {
    let tools = [], cursor;
    do { const page = await request('tools/list', cursor ? {cursor} : {}); tools.push(...page.tools); cursor = page.nextCursor; } while(cursor);
@@ -50,13 +135,43 @@ async function request(method, params, notification = false) {
     platform === "win32"
       ? `"${value.replaceAll('"', '""')}"`
       : `'${value.replaceAll("'", "'\\''")}'`;
-  const command = `${platform === "win32" ? 'set "ELECTRON_RUN_AS_NODE=1" && ' : "ELECTRON_RUN_AS_NODE=1 "}${quote(process.execPath)} ${quote(file)}`;
+  const execPath = options?.execPath ?? process.execPath;
+  const isElectron = options?.isElectron ?? Boolean(process.versions.electron);
+  let command: string;
+  let windowsSuffix = "";
+  let windowsNote = "";
+  if (platform === "win32") {
+    const consoleNode = isElectron ? await getWindowsConsoleNodePath(options) : execPath;
+    if (consoleNode) {
+      command = `& ${quote(consoleNode)} ${quote(file)}`;
+    } else {
+      // Fallback when no console node.exe is installed: piping to Out-String
+      // forces PowerShell to attach stdout and wait for GUI-subsystem Electron.
+      command = `$env:ELECTRON_RUN_AS_NODE='1'; & ${quote(execPath)} ${quote(file)}`;
+      windowsSuffix = " | Out-String";
+    }
+    windowsNote =
+      ' In PowerShell 5.1, escape double quotes inside single quotes (e.g. \'{\\"action\\":\\"list\\"}\') or use `call-base64 <tool> <base64-utf8-json>` for complex JSON payloads (omit the leading `&` if running under cmd.exe).';
+  } else {
+    command = `ELECTRON_RUN_AS_NODE=1 ${quote(execPath)} ${quote(file)}`;
+  }
+  const verifyCallArg =
+    platform === "win32" ? `'{\\"action\\":\\"list\\"}'` : `'{"action":"list"}'`;
+  if (isVibeReviewThreadId(config.threadId)) {
+    return `[Solla host tools]
+You have access to this review thread's MCP tools, including review tools (vibe_submit_review, vibe_verification, vibe_report_progress, vibe_ci_receipts), read-only vibe_board inspection, artifacts (thread_artifact list/get), persisted history, workspace consultation, collaboration, terminal and preview tools. Prefer the native t3-code tools when present. If your provider does not expose them natively, use your shell tool to run this session-scoped MCP client:
+${command} list${windowsSuffix}
+${command} describe vibe_submit_review${windowsSuffix}
+${command} call vibe_verification ${verifyCallArg}${windowsSuffix}
+For other tools, describe the tool first, then call it with one JSON object argument (run \`instructions\` for Solla's full tool rules).${windowsNote} The client uses your existing thread credential; do not read, copy or print the helper's source.
+[/Solla host tools]`;
+  }
   return `[Solla host tools]
 You have access to this thread's MCP tools, including artifacts (thread_artifact), persisted history, workspace consultation (messaging other chats and custom agents), collaboration, terminal and preview tools. Prefer the native t3-code tools when present. If your provider does not expose them natively, use your shell tool to run this session-scoped MCP client:
-${command} list
-${command} describe thread_history_query
-${command} call thread_history_query '{}'
-For other tools, describe the tool first, then call it with one JSON object argument (run \`instructions\` for Solla's full tool rules). The client uses your existing thread credential; do not read, copy or print the helper's source. Do not claim history or host tools are unavailable without trying this client. Tool permissions and approvals still apply.
+${command} list${windowsSuffix}
+${command} describe thread_history_query${windowsSuffix}
+${command} call thread_history_query '{}'${windowsSuffix}
+For other tools, describe the tool first, then call it with one JSON object argument (run \`instructions\` for Solla's full tool rules).${windowsNote} The client uses your existing thread credential; do not read, copy or print the helper's source. Do not claim history or host tools are unavailable without trying this client. Tool permissions and approvals still apply.
 [/Solla host tools]`;
 }
 

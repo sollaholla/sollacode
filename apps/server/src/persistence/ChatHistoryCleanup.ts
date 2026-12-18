@@ -39,7 +39,10 @@ function eligibleChats(sql: SqlClient.SqlClient, cutoff: string) {
       AND julianday(thread.updated_at) < julianday(${cutoff})
       AND (thread.archived_at IS NULL OR julianday(thread.archived_at) < julianday(${cutoff}))
       AND (thread.latest_user_message_at IS NULL OR julianday(thread.latest_user_message_at) < julianday(${cutoff}))
-      AND thread.is_side_chat = 0
+      AND (
+        thread.is_side_chat = 0
+        OR (thread.thread_id LIKE 'vibe-review:%' OR thread.thread_id LIKE 'vibe-advisor:%')
+      )
       AND thread.pending_approval_count = 0
       AND thread.pending_user_input_count = 0
       AND thread.has_actionable_proposed_plan = 0
@@ -60,10 +63,76 @@ function eligibleChats(sql: SqlClient.SqlClient, cutoff: string) {
         WHERE work.thread_id = thread.thread_id
           AND (work.state NOT IN ('completed', 'cancelled') OR work.blocked_reason = ${STOPPED_BEFORE_SEND_REASON})
       )
+      AND NOT EXISTS (
+        SELECT 1 FROM vibe_items AS vi
+        WHERE vi.status != 'done'
+          AND (
+            vi.worker_thread_id = thread.thread_id
+            OR vi.advisor_thread_id = thread.thread_id
+            OR vi.release_thread_id = thread.thread_id
+            OR (
+              thread.is_side_chat = 1
+              AND thread.side_chat_parent_thread_id IS NOT NULL
+              AND vi.worker_thread_id = thread.side_chat_parent_thread_id
+            )
+          )
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM vibe_reviews AS vr
+        JOIN vibe_items AS vi ON vi.item_id = vr.item_id
+        WHERE vr.reviewer_thread_id = thread.thread_id
+          AND (vr.status = 'running' OR vi.status != 'done')
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM vibe_releases AS rel
+        WHERE rel.deploy_thread_id = thread.thread_id
+          AND (
+            rel.deploy_status IN ('queued', 'running')
+            OR (rel.deploy_status = 'failed' AND rel.deploy_failure_acknowledged_at IS NULL)
+          )
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM projection_threads AS child
+        LEFT JOIN projection_thread_sessions AS child_session ON child_session.thread_id = child.thread_id
+        WHERE child.deleted_at IS NULL
+          AND child.side_chat_parent_thread_id = thread.thread_id
+          AND NOT (
+            thread.thread_id LIKE 'vibe-item:%'
+            AND (child.thread_id LIKE 'vibe-review:%' OR child.thread_id LIKE 'vibe-advisor:%')
+            AND julianday(child.updated_at) < julianday(${cutoff})
+            AND (child.archived_at IS NULL OR julianday(child.archived_at) < julianday(${cutoff}))
+            AND (child.latest_user_message_at IS NULL OR julianday(child.latest_user_message_at) < julianday(${cutoff}))
+            AND child.pending_approval_count = 0
+            AND child.pending_user_input_count = 0
+            AND child.has_actionable_proposed_plan = 0
+            AND child.snoozed_until IS NULL
+            AND child.pending_work_state IS NULL
+            AND (child.background_task_count = 0 OR child_session.status = 'stopped')
+            AND (child_session.thread_id IS NULL OR (
+              child_session.status IN ('ready', 'stopped', 'interrupted', 'error')
+              AND child_session.active_turn_id IS NULL
+              AND julianday(child_session.updated_at) < julianday(${cutoff})
+            ))
+            AND NOT EXISTS (
+              SELECT 1 FROM projection_turns AS cturn
+              WHERE cturn.thread_id = child.thread_id AND cturn.state IN ('pending', 'running')
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM thread_work_obligations AS cwork
+              WHERE cwork.thread_id = child.thread_id
+                AND (cwork.state NOT IN ('completed', 'cancelled') OR cwork.blocked_reason = ${STOPPED_BEFORE_SEND_REASON})
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM thread_artifacts AS cartifact WHERE cartifact.thread_id = child.thread_id
+            )
+            AND COALESCE(julianday((
+              SELECT cevent.occurred_at FROM orchestration_events AS cevent
+              WHERE cevent.aggregate_kind = 'thread' AND cevent.stream_id = child.thread_id
+              ORDER BY cevent.sequence DESC LIMIT 1
+            )), 0) < julianday(${cutoff})
+          )
+      )
       AND thread.thread_id NOT IN (
-        SELECT side_chat_parent_thread_id FROM projection_threads
-        WHERE deleted_at IS NULL AND side_chat_parent_thread_id IS NOT NULL
-        UNION ALL
         SELECT browser_profile_thread_id FROM projection_threads
         WHERE deleted_at IS NULL AND browser_profile_thread_id IS NOT NULL
           AND browser_profile_thread_id != thread_id
@@ -94,7 +163,7 @@ export const listChatHistoryCandidates = Effect.fn("listChatHistoryCandidates")(
       COALESCE((SELECT event.sequence ${latestThreadEvent(sql)}), 0) AS "snapshotSequence"
     ${eligibleChats(sql, cutoff)}
     AND COALESCE(julianday((SELECT event.occurred_at ${latestThreadEvent(sql)})), 0) < julianday(${cutoff})
-    ORDER BY thread.updated_at, thread.thread_id
+    ORDER BY thread.is_side_chat DESC, thread.updated_at, thread.thread_id
   `;
   return candidates;
 });

@@ -10,6 +10,7 @@ export function MessageReplyQuote(props: { readonly excerpt: string }) {
     <div
       className="mb-1.5 flex min-w-0 items-start gap-1.5 text-muted-foreground text-xs"
       data-message-reply-quote=""
+      data-chat-search-ignore="true"
     >
       <CornerDownRightIcon aria-hidden className="mt-0.5 size-3 shrink-0 -scale-y-100" />
       <span className="min-w-0">

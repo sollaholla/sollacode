@@ -33,7 +33,7 @@ import { ThreadSnapshotLoader } from "./threadSnapshotHttp.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import { applyThreadDetailEvent } from "./threadReducer.ts";
 import { boundedThreadCacheSnapshot } from "./threadCache.ts";
-import { THREAD_STATE_IDLE_TTL_MS } from "./threadRetention.ts";
+import { resolveThreadStateIdleTtlMs } from "./threadRetention.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
@@ -642,7 +642,7 @@ export function createEnvironmentThreadStateAtoms<R, E>(
         initialValue: EMPTY_ENVIRONMENT_THREAD_STATE,
       })
       .pipe(
-        Atom.setIdleTTL(THREAD_STATE_IDLE_TTL_MS),
+        Atom.setIdleTTL(resolveThreadStateIdleTtlMs()),
         Atom.withLabel(`environment-thread-state:${key}`),
       );
   });

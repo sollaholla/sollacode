@@ -3,6 +3,7 @@ import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
 import { afterEach, beforeEach, vi } from "vite-plus/test";
 
 /**
@@ -102,11 +103,13 @@ afterEach(() => {
 });
 
 /** The reporter debounces its queue by 250ms before sending. */
-const settleReporter = Effect.sleep("700 millis").pipe(
-  Effect.provide(backgroundActivityReporterLayer.pipe(Layer.provide(registryLayer()))),
-);
+const settleReporter = Effect.gen(function* () {
+  yield* Effect.yieldNow;
+  yield* TestClock.adjust("500 millis");
+  yield* Effect.yieldNow;
+}).pipe(Effect.provide(backgroundActivityReporterLayer.pipe(Layer.provide(registryLayer()))));
 
-it.live("reports client activity to every registered environment on startup", () =>
+it.effect("reports client activity to every registered environment on startup", () =>
   Effect.gen(function* () {
     yield* settleReporter;
 
@@ -117,7 +120,7 @@ it.live("reports client activity to every registered environment on startup", ()
   }),
 );
 
-it.live("always claims the provider-status scope so the usage probe keeps a demand lease", () =>
+it.effect("always claims the provider-status scope so the usage probe keeps a demand lease", () =>
   Effect.gen(function* () {
     yield* settleReporter;
 

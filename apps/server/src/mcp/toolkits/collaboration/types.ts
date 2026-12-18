@@ -8,6 +8,8 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
   TurnId,
+  UsageLimitErrorCode,
+  UsageLimitPauseInfo,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
@@ -172,6 +174,10 @@ export const RelatedChatSummary = Schema.Struct({
     Schema.Literals(["running", "interrupted", "incomplete", "completed", "error"]),
   ),
   isWorking: Schema.Boolean,
+  /** Present and true when this chat is currently paused on a usage limit. */
+  pausedOnUsageLimit: Schema.optional(Schema.Boolean),
+  /** Present when this chat is paused on a usage limit or its provider/model is out of usage. */
+  usageLimit: Schema.optional(UsageLimitPauseInfo),
   updatedAt: IsoDateTime,
 });
 export type RelatedChatSummary = typeof RelatedChatSummary.Type;
@@ -271,7 +277,11 @@ export class ThreadCollaborationModelUnavailableError extends Schema.TaggedError
 
 export class ThreadCollaborationRefusedError extends Schema.TaggedErrorClass<ThreadCollaborationRefusedError>()(
   "ThreadCollaborationRefusedError",
-  { reason: Schema.String },
+  {
+    reason: Schema.String,
+    code: Schema.optional(UsageLimitErrorCode),
+    usageLimit: Schema.optional(UsageLimitPauseInfo),
+  },
 ) {
   override get message(): string {
     return this.reason;

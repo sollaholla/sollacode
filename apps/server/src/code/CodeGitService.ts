@@ -18,8 +18,14 @@ import {
   CodeIdeError,
 } from "@t3tools/contracts";
 
+import { hasGitMetadataSegment, isHardDeniedSensitiveHostPath, isUncPath } from "../fileView.ts";
+import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import {
+  resolveCanonicalPathWithinRootAsync,
+  safeRealpathAsync,
+} from "./lsp/executableDiscovery.ts";
 
 const COMMIT_HASH_PATTERN = /^[0-9a-fA-F]{4,40}$/;
 const UNCOMMITTED_HASH_PREFIX = "0000000000000000000000000000000000000000";
@@ -214,11 +220,18 @@ export function parseWorkingDiffHunkMarkers(unifiedDiff: string): ReadonlyArray<
 export const make = Effect.gen(function* () {
   const vcsProcess = yield* VcsProcess.VcsProcess;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
+  const sensitiveHostOptions = yield* resolveCanonicalSensitiveHostOptions();
 
   const resolveValidatedPaths = Effect.fn("CodeGitService.resolveValidatedPaths")(function* (
     cwd: string,
     relativePath?: string,
   ) {
+    if (isUncPath(cwd) || hasGitMetadataSegment(cwd)) {
+      return yield* new CodeIdeError({
+        operation: "resolveWorkspace",
+        detail: "Workspace root is not an allowed local directory.",
+      });
+    }
     const normalizedRoot = yield* workspacePaths.normalizeWorkspaceRoot(cwd).pipe(
       Effect.mapError(
         (cause) =>
@@ -229,12 +242,31 @@ export const make = Effect.gen(function* () {
           }),
       ),
     );
+    const canonicalRoot = yield* Effect.promise(() => safeRealpathAsync(normalizedRoot));
+    if (
+      isUncPath(normalizedRoot) ||
+      isUncPath(canonicalRoot) ||
+      hasGitMetadataSegment(normalizedRoot) ||
+      hasGitMetadataSegment(canonicalRoot) ||
+      isHardDeniedSensitiveHostPath(canonicalRoot, sensitiveHostOptions)
+    ) {
+      return yield* new CodeIdeError({
+        operation: "resolveWorkspace",
+        detail: "Workspace root is not an allowed local directory.",
+      });
+    }
     if (relativePath === undefined) {
-      return { root: normalizedRoot, relativePath: undefined as string | undefined };
+      return { root: canonicalRoot, relativePath: undefined as string | undefined };
+    }
+    if (isUncPath(relativePath) || hasGitMetadataSegment(relativePath)) {
+      return yield* new CodeIdeError({
+        operation: "resolvePath",
+        detail: `File path is not allowed in workspace: ${relativePath}`,
+      });
     }
     const resolved = yield* workspacePaths
       .resolveRelativePathWithinRoot({
-        workspaceRoot: normalizedRoot,
+        workspaceRoot: canonicalRoot,
         relativePath,
       })
       .pipe(
@@ -247,7 +279,20 @@ export const make = Effect.gen(function* () {
             }),
         ),
       );
-    return { root: normalizedRoot, relativePath: resolved.relativePath };
+    const canonicalTarget = yield* Effect.promise(() =>
+      resolveCanonicalPathWithinRootAsync(
+        canonicalRoot,
+        resolved.absolutePath,
+        sensitiveHostOptions,
+      ),
+    );
+    if (canonicalTarget === null) {
+      return yield* new CodeIdeError({
+        operation: "resolvePath",
+        detail: `File path resolves outside workspace root: ${resolved.relativePath}`,
+      });
+    }
+    return { root: canonicalRoot, relativePath: resolved.relativePath };
   });
 
   const runGit = Effect.fn("CodeGitService.runGit")(function* (
@@ -291,7 +336,7 @@ export const make = Effect.gen(function* () {
     const result = yield* runGit(
       "gitBlame",
       root,
-      ["blame", "--line-porcelain", "--", relativePath!],
+      ["blame", "--no-textconv", "--line-porcelain", "--", relativePath!],
       { maxOutputBytes: 4_000_000 },
     );
     if (result.exitCode !== 0) {
@@ -318,6 +363,8 @@ export const make = Effect.gen(function* () {
     const format = `${COMMIT_RECORD_MARKER}%H${COMMIT_FIELD_SEP}%an${COMMIT_FIELD_SEP}%aI${COMMIT_FIELD_SEP}%P${COMMIT_FIELD_SEP}%s${COMMIT_FIELD_SEP}%b`;
     const args = [
       "log",
+      "--no-ext-diff",
+      "--no-textconv",
       `--max-count=${limit}`,
       "--numstat",
       `--format=${format}`,
@@ -360,6 +407,8 @@ export const make = Effect.gen(function* () {
     const metaFormat = `%H${COMMIT_FIELD_SEP}%an${COMMIT_FIELD_SEP}%aI${COMMIT_FIELD_SEP}%s`;
     const metaResult = yield* runGit("gitRevisionMeta", root, [
       "show",
+      "--no-ext-diff",
+      "--no-textconv",
       "-s",
       `--format=${metaFormat}`,
       verifiedHash,
@@ -377,8 +426,17 @@ export const make = Effect.gen(function* () {
     const subject = metaParts[3]?.trim() || "";
 
     const diffArgs = input.compareWithWorkingTree
-      ? ["diff", fullHash, "--", relativePath!]
-      : ["show", "--format=", "--patch", fullHash, "--", relativePath!];
+      ? ["diff", "--no-ext-diff", "--no-textconv", fullHash, "--", relativePath!]
+      : [
+          "show",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--format=",
+          "--patch",
+          fullHash,
+          "--",
+          relativePath!,
+        ];
     const diffResult = yield* runGit("gitRevisionDiff", root, diffArgs, {
       maxOutputBytes: MAX_DIFF_BYTES,
     });
@@ -386,7 +444,7 @@ export const make = Effect.gen(function* () {
     const contentResult = yield* runGit(
       "gitFileAtRevision",
       root,
-      ["show", `${fullHash}:${relativePath!}`],
+      ["show", "--no-textconv", `${fullHash}:${relativePath!}`],
       { maxOutputBytes: MAX_REVISION_FILE_BYTES },
     );
 
@@ -415,7 +473,7 @@ export const make = Effect.gen(function* () {
     const diffResult = yield* runGit(
       "gitWorkingDiffMarkers",
       root,
-      ["diff", "-U0", "HEAD", "--", relativePath!],
+      ["diff", "--no-ext-diff", "--no-textconv", "-U0", "HEAD", "--", relativePath!],
       { maxOutputBytes: MAX_DIFF_BYTES },
     );
     if (diffResult.exitCode !== 0) {

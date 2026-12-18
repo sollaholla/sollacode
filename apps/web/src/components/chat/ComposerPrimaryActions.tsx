@@ -29,6 +29,23 @@ interface PendingActionState {
   submitLabel?: string;
 }
 
+export type ComposerSendUnavailableReason =
+  | "environment-disconnected"
+  | "no-provider"
+  | "project-required";
+
+export function formatSendUnavailableLabel(
+  reason: ComposerSendUnavailableReason | null | undefined,
+  isEnvironmentUnavailable: boolean,
+): string | null {
+  if (reason === "no-provider") return "No provider available";
+  if (reason === "project-required") return "Select a project";
+  if (reason === "environment-disconnected" || isEnvironmentUnavailable) {
+    return "Environment disconnected";
+  }
+  return null;
+}
+
 interface ComposerPrimaryActionsProps {
   compact: boolean;
   pendingAction: PendingActionState | null;
@@ -45,6 +62,7 @@ interface ComposerPrimaryActionsProps {
   sendDisabledReason: string | null;
   isConnecting: boolean;
   isEnvironmentUnavailable: boolean;
+  unavailableReason?: ComposerSendUnavailableReason | null;
   isPreparingWorktree: boolean;
   hasSendableContent: boolean;
   /**
@@ -156,6 +174,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   sendDisabledReason,
   isConnecting,
   isEnvironmentUnavailable,
+  unavailableReason = null,
   isPreparingWorktree,
   hasSendableContent,
   canSendEmptyResume = false,
@@ -283,7 +302,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           <button
             type="button"
             className={cn(
-              "flex h-9 w-9 touch-none select-none items-center justify-center rounded-full border border-[var(--line)] text-foreground/80 transition-colors duration-150 [-webkit-touch-callout:none] [-webkit-user-select:none] enabled:cursor-pointer aria-disabled:cursor-not-allowed aria-disabled:opacity-30 sm:h-8 sm:w-8",
+              "relative flex h-8 w-8 touch-none select-none items-center justify-center rounded-full border border-zinc-500 text-foreground/80 transition-colors duration-150 [-webkit-touch-callout:none] [-webkit-user-select:none] pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-9 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background enabled:cursor-pointer aria-disabled:cursor-not-allowed aria-disabled:opacity-30",
               pushToTalkActive
                 ? "border-destructive/70 bg-destructive/15 text-destructive"
                 : "bg-surface-row hover:bg-surface-hover hover:text-foreground",
@@ -339,8 +358,8 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
               size="sm"
               variant="outline"
               className={cn(
-                "h-9 shrink-0 touch-manipulation select-none rounded-full sm:h-8 [-webkit-touch-callout:none]",
-                compact ? "w-9 px-0 sm:w-8" : "px-3",
+                "h-8 shrink-0 touch-manipulation select-none rounded-full [-webkit-touch-callout:none]",
+                compact ? "w-8 px-0" : "px-3",
               )}
               disabled={settingsDisabled}
               onPointerDown={startSettingsHold}
@@ -391,7 +410,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
         <Button
           type="button"
           variant="ghost"
-          className="min-h-11 w-full justify-start"
+          className="min-h-9 w-full justify-start"
           onClick={() => {
             setSettingsResetOpen(false);
             onRevertSettings();
@@ -464,7 +483,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
         {microphoneAction}
         <button
           type="button"
-          className="flex size-8 cursor-pointer items-center justify-center rounded-full bg-destructive/90 text-white  shadow-destructive/24 inset-shadow-[0_1px_--theme(--color-white/16%)] transition-all duration-150 hover:bg-destructive hover:scale-105 active:inset-shadow-[0_1px_--theme(--color-black/8%)] active:shadow-none sm:h-8 sm:w-8"
+          className="relative flex size-8 cursor-pointer items-center justify-center rounded-full bg-destructive/90 text-white shadow-destructive/24 inset-shadow-[0_1px_--theme(--color-white/16%)] transition-[background-color,transform,box-shadow] duration-150 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-9 hover:bg-destructive hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background active:inset-shadow-[0_1px_--theme(--color-black/8%)] active:shadow-none"
           {...pointerFocusProps}
           onClick={onInterrupt}
           disabled={isInterrupting}
@@ -491,7 +510,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           <Button
             type="submit"
             size="sm"
-            className={cn("rounded-full", compact ? "h-9 px-3 sm:h-8" : "h-9 px-4 sm:h-8")}
+            className={cn("rounded-full", compact ? "h-8 px-3" : "h-8 px-3.5")}
             {...pointerFocusProps}
             disabled={
               isSendBusy ||
@@ -514,7 +533,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           <Button
             type="submit"
             size="sm"
-            className="h-9 rounded-l-full rounded-r-none px-4 sm:h-8"
+            className="h-8 rounded-l-full rounded-r-none px-3.5"
             {...pointerFocusProps}
             disabled={
               isSendBusy ||
@@ -532,7 +551,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
                 <Button
                   size="sm"
                   variant="default"
-                  className="h-9 rounded-l-none rounded-r-full border-l-white/12 px-2 sm:h-8"
+                  className="h-8 rounded-l-none rounded-r-full border-l-white/12 px-2"
                   aria-label="Implementation actions"
                   {...pointerFocusProps}
                   disabled={
@@ -558,9 +577,11 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   }
 
   const isEmptyResumeAction = !hasSendableContent && canSendEmptyResume;
+  const unavailableLabel = formatSendUnavailableLabel(unavailableReason, isEnvironmentUnavailable);
+  const isSendVisuallyUnavailable = unavailableLabel !== null;
   const emptyResumeTooltip =
     isEmptyResumeAction &&
-    !isEnvironmentUnavailable &&
+    !isSendVisuallyUnavailable &&
     !sendDisabledReason &&
     pushToTalkStatus === null &&
     !isConnecting &&
@@ -581,12 +602,13 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           // The one gold square in the composer: every other control is a
           // circle, so the send button reads as the primary action on shape
           // alone, before colour. Flat, no scale or inset shine.
-          // Always solid gold: the per-channel stage art used to paint this
-          // square (a dark nightly sky in artwork mode), which read as a dead
-          // control. Channel identity lives in the sidebar header instead.
-          // Ready to send: a soft glow says "go" without moving anything. It is
-          // mixed from --gold-500, so it takes the theme's accent like the fill.
-          "relative isolate flex h-9 w-9 items-center justify-center overflow-hidden rounded-[10px] bg-gold-500 text-(--gold-500-foreground) transition-[background-color,box-shadow] duration-200 enabled:cursor-pointer enabled:shadow-[0_0_0_1px_color-mix(in_srgb,var(--gold-500)_35%,transparent),0_0_18px_-2px_color-mix(in_srgb,var(--gold-500)_60%,transparent)] enabled:hover:bg-gold-400 enabled:hover:shadow-[0_0_0_1px_color-mix(in_srgb,var(--gold-500)_50%,transparent),0_0_24px_-2px_color-mix(in_srgb,var(--gold-500)_80%,transparent)] disabled:pointer-events-none disabled:text-(--gold-500-foreground)/45 sm:h-8 sm:w-8",
+          // When sending cannot succeed (no provider, no project, or
+          // disconnected), mute the button visually instead of advertising a
+          // glowing active CTA, while keeping it clickable to explain why.
+          "relative isolate flex h-8 w-8 items-center justify-center rounded-[9px] transition-[background-color,box-shadow,color] duration-200 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-9 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none",
+          isSendVisuallyUnavailable
+            ? "cursor-not-allowed border border-input bg-muted/90 text-muted-foreground hover:bg-muted disabled:opacity-60"
+            : "bg-gold-500 text-(--gold-500-foreground) enabled:cursor-pointer enabled:shadow-[0_0_0_1px_color-mix(in_srgb,var(--gold-500)_35%,transparent),0_0_18px_-2px_color-mix(in_srgb,var(--gold-500)_60%,transparent)] enabled:hover:bg-gold-400 enabled:hover:shadow-[0_0_0_1px_color-mix(in_srgb,var(--gold-500)_50%,transparent),0_0_24px_-2px_color-mix(in_srgb,var(--gold-500)_80%,transparent)] disabled:text-(--gold-500-foreground)/45",
         )}
         {...pointerFocusProps}
         // Reconnecting and disconnected deliberately do NOT disable this. A
@@ -603,10 +625,11 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           pushToTalkStatus !== null ||
           (!hasSendableContent && !canSendEmptyResume)
         }
-        title={emptyResumeTooltip}
+        aria-disabled={isSendVisuallyUnavailable ? true : undefined}
+        title={unavailableLabel ?? sendDisabledReason ?? emptyResumeTooltip}
         aria-label={
-          isEnvironmentUnavailable
-            ? "Environment disconnected"
+          unavailableLabel
+            ? unavailableLabel
             : sendDisabledReason
               ? sendDisabledReason
               : pushToTalkStatus !== null

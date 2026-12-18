@@ -1,5 +1,3 @@
-import { createTerminalEnvironmentAtoms } from "@t3tools/client-runtime/state/terminal";
+import { clientEnvironmentBindings } from "./clientBindings";
 
-import { connectionAtomRuntime } from "../connection/runtime";
-
-export const terminalEnvironment = createTerminalEnvironmentAtoms(connectionAtomRuntime);
+export const terminalEnvironment = clientEnvironmentBindings.terminal;

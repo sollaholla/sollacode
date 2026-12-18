@@ -1,3 +1,5 @@
+import * as NodeCrypto from "node:crypto";
+
 import {
   ContextMenuItemSchema,
   DesktopAppBrandingSchema,
@@ -8,6 +10,15 @@ import {
   PRIMARY_LOCAL_ENVIRONMENT_ID,
   type DesktopEnvironmentBootstrap,
 } from "@t3tools/contracts";
+import {
+  EXECUTABLE_HEADER_SNIFF_BYTES,
+  hasExecutableBinaryHeader,
+  hasGitMetadataSegment,
+  hasShellExecutableExtension,
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
+  isUncPath,
+} from "@t3tools/shared/fileView";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -47,13 +58,15 @@ const ContextMenuInput = Schema.Struct({
   position: Schema.optionalKey(ContextMenuPosition),
 });
 
+const MAX_THREAD_EXPORT_JSON_CHARS = 64 * 1024 * 1024;
+
 const ThreadExportWriteInput = Schema.Struct({
   filename: Schema.String.check(
     Schema.isMinLength(1),
     Schema.isMaxLength(180),
     Schema.isPattern(/^[^/\\:]+\.json$/i),
   ),
-  contents: Schema.String,
+  contents: Schema.String.check(Schema.isMaxLength(MAX_THREAD_EXPORT_JSON_CHARS)),
 });
 
 function toWebSocketBaseUrl(httpBaseUrl: URL): string {
@@ -81,65 +94,76 @@ export const getWindowFullscreenState = DesktopIpc.makeSyncIpcMethod({
   }),
 });
 
+const collectLocalEnvironmentBootstraps = Effect.fn(
+  "desktop.ipc.window.collectLocalEnvironmentBootstraps",
+)(function* () {
+  const pool = yield* DesktopBackendPool.DesktopBackendPool;
+  const instances = yield* pool.list;
+  const bootstraps: DesktopEnvironmentBootstrap[] = [];
+  for (const instance of instances) {
+    const isPrimary = instance.id === PRIMARY_LOCAL_ENVIRONMENT_ID;
+    const config = yield* instance.currentConfig;
+    const snapshot = yield* instance.snapshot;
+    // A secondary backend (e.g. a parallel WSL backend) that hasn't produced
+    // a config yet (mid-registration, before its first start cycle) or that
+    // is retrying a *transient* preflight failure (WSL VM still booting, a
+    // not-yet-built linux server entry) is not listening on a port. We
+    // surface it as a *pending* bootstrap (null endpoints, no token) so the
+    // renderer can show a "Connecting…" indicator while it retries — null
+    // endpoints keep the renderer from dialing the dead port, avoiding the
+    // needless /api/auth/bootstrap/bearer error cycles a real endpoint would
+    // trigger.
+    if (Option.isNone(config) || Option.isSome(config.value.preflightFailure)) {
+      // Skip the primary (same-origin, no "connecting" affordance) and skip a
+      // secondary whose preflight failed *fatally* (no node, wrong version,
+      // missing build tools): it has stopped retrying, so an indefinite
+      // "Connecting…" would be misleading — its error is surfaced by the
+      // WSL-state UI instead.
+      const fatalPreflight =
+        Option.isSome(config) &&
+        Option.isSome(config.value.preflightFailure) &&
+        config.value.preflightFailure.value.fatal;
+      const stoppedPreflight =
+        Option.isSome(config) &&
+        Option.isSome(config.value.preflightFailure) &&
+        (!snapshot.desiredRunning || !snapshot.restartScheduled);
+      if (isPrimary || fatalPreflight || stoppedPreflight) continue;
+      bootstraps.push({
+        id: instance.id,
+        label: yield* instance.label,
+        runningDistro: null,
+        httpBaseUrl: null,
+        wsBaseUrl: null,
+      });
+      continue;
+    }
+    const { bootstrap, httpBaseUrl } = config.value;
+    const runningDistro = config.value.runningDistro ?? null;
+    bootstraps.push({
+      id: instance.id,
+      label: runningDistro === null ? yield* instance.label : `WSL (${runningDistro})`,
+      runningDistro,
+      httpBaseUrl: httpBaseUrl.href,
+      wsBaseUrl: toWebSocketBaseUrl(httpBaseUrl),
+      ...(bootstrap.desktopBootstrapToken
+        ? { bootstrapToken: bootstrap.desktopBootstrapToken }
+        : {}),
+    });
+  }
+  return bootstraps;
+});
+
 export const getLocalEnvironmentBootstraps = DesktopIpc.makeSyncIpcMethod({
   channel: IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_CHANNEL,
   result: Schema.Array(DesktopEnvironmentBootstrapSchema),
-  handler: Effect.fn("desktop.ipc.window.getLocalEnvironmentBootstraps")(function* () {
-    const pool = yield* DesktopBackendPool.DesktopBackendPool;
-    const instances = yield* pool.list;
-    const bootstraps: DesktopEnvironmentBootstrap[] = [];
-    for (const instance of instances) {
-      const isPrimary = instance.id === PRIMARY_LOCAL_ENVIRONMENT_ID;
-      const config = yield* instance.currentConfig;
-      const snapshot = yield* instance.snapshot;
-      // A secondary backend (e.g. a parallel WSL backend) that hasn't produced
-      // a config yet (mid-registration, before its first start cycle) or that
-      // is retrying a *transient* preflight failure (WSL VM still booting, a
-      // not-yet-built linux server entry) is not listening on a port. We
-      // surface it as a *pending* bootstrap (null endpoints, no token) so the
-      // renderer can show a "Connecting…" indicator while it retries — null
-      // endpoints keep the renderer from dialing the dead port, avoiding the
-      // needless /api/auth/bootstrap/bearer error cycles a real endpoint would
-      // trigger.
-      if (Option.isNone(config) || Option.isSome(config.value.preflightFailure)) {
-        // Skip the primary (same-origin, no "connecting" affordance) and skip a
-        // secondary whose preflight failed *fatally* (no node, wrong version,
-        // missing build tools): it has stopped retrying, so an indefinite
-        // "Connecting…" would be misleading — its error is surfaced by the
-        // WSL-state UI instead.
-        const fatalPreflight =
-          Option.isSome(config) &&
-          Option.isSome(config.value.preflightFailure) &&
-          config.value.preflightFailure.value.fatal;
-        const stoppedPreflight =
-          Option.isSome(config) &&
-          Option.isSome(config.value.preflightFailure) &&
-          (!snapshot.desiredRunning || !snapshot.restartScheduled);
-        if (isPrimary || fatalPreflight || stoppedPreflight) continue;
-        bootstraps.push({
-          id: instance.id,
-          label: yield* instance.label,
-          runningDistro: null,
-          httpBaseUrl: null,
-          wsBaseUrl: null,
-        });
-        continue;
-      }
-      const { bootstrap, httpBaseUrl } = config.value;
-      const runningDistro = config.value.runningDistro ?? null;
-      bootstraps.push({
-        id: instance.id,
-        label: runningDistro === null ? yield* instance.label : `WSL (${runningDistro})`,
-        runningDistro,
-        httpBaseUrl: httpBaseUrl.href,
-        wsBaseUrl: toWebSocketBaseUrl(httpBaseUrl),
-        ...(bootstrap.desktopBootstrapToken
-          ? { bootstrapToken: bootstrap.desktopBootstrapToken }
-          : {}),
-      });
-    }
-    return bootstraps;
-  }),
+  handler: collectLocalEnvironmentBootstraps,
+});
+
+export const getLocalEnvironmentBootstrapsAsync = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_ASYNC_CHANNEL,
+  payload: Schema.Undefined,
+  result: Schema.Array(DesktopEnvironmentBootstrapSchema),
+  handler: () => collectLocalEnvironmentBootstraps(),
 });
 
 // Pull the distro selection out of a backend instance id like
@@ -304,11 +328,52 @@ export const saveThreadExportJson = DesktopIpc.makeIpcMethod({
       suffix += 1;
     }
 
-    const temporaryPath = `${outputPath}.${process.pid}.tmp`;
-    yield* fileSystem.writeFileString(temporaryPath, `${input.contents}\n`);
-    yield* fileSystem.rename(temporaryPath, outputPath);
-    return outputPath;
+    const temporaryPath = `${outputPath}.${process.pid}.${NodeCrypto.randomUUID()}.tmp`;
+    return yield* Effect.gen(function* () {
+      yield* fileSystem.writeFileString(temporaryPath, `${input.contents}\n`);
+      yield* fileSystem.rename(temporaryPath, outputPath);
+      return outputPath;
+    }).pipe(Effect.onError(() => fileSystem.remove(temporaryPath).pipe(Effect.ignore)));
   }),
+});
+
+const isSensitiveDesktopPath = Effect.fn("desktop.ipc.window.isSensitiveDesktopPath")(function* (
+  canonicalPath: string,
+  options?: { readonly allowBrowserDownloads?: boolean },
+) {
+  if (hasGitMetadataSegment(canonicalPath)) {
+    return true;
+  }
+  const fileSystem = yield* FileSystem.FileSystem;
+  const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  const canonicalHomeDir = yield* fileSystem
+    .realPath(environment.homeDirectory)
+    .pipe(Effect.orElseSucceed(() => environment.homeDirectory));
+  const canonicalBaseDir = yield* fileSystem
+    .realPath(environment.baseDir)
+    .pipe(Effect.orElseSucceed(() => environment.baseDir));
+  const canonicalStateDir = yield* fileSystem
+    .realPath(environment.stateDir)
+    .pipe(Effect.orElseSucceed(() => environment.stateDir));
+
+  if (options?.allowBrowserDownloads && environment.browserArtifactsDir) {
+    const path = yield* Path.Path;
+    const downloadsDir = path.join(environment.browserArtifactsDir, "downloads");
+    const canonicalDownloadsDir = yield* fileSystem
+      .realPath(downloadsDir)
+      .pipe(Effect.orElseSucceed(() => downloadsDir));
+    if (
+      isPathWithinCanonicalRoot(canonicalPath, canonicalDownloadsDir, { caseInsensitive: true })
+    ) {
+      return false;
+    }
+  }
+
+  return isHardDeniedSensitiveHostPath(canonicalPath, {
+    homeDir: canonicalHomeDir,
+    baseDir: canonicalBaseDir,
+    stateDir: canonicalStateDir,
+  });
 });
 
 export const revealFile = DesktopIpc.makeIpcMethod({
@@ -316,12 +381,20 @@ export const revealFile = DesktopIpc.makeIpcMethod({
   payload: Schema.String,
   result: Schema.Boolean,
   handler: Effect.fn("desktop.ipc.window.revealFile")(function* (requestedPath) {
+    if (isUncPath(requestedPath) || hasGitMetadataSegment(requestedPath)) return false;
     const path = yield* Path.Path;
     if (!path.isAbsolute(requestedPath)) return false;
     const fileSystem = yield* FileSystem.FileSystem;
     if (!(yield* fileSystem.exists(requestedPath))) return false;
+    const canonicalPath = yield* fileSystem
+      .realPath(requestedPath)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (canonicalPath === null || isUncPath(canonicalPath)) return false;
+    if (yield* isSensitiveDesktopPath(canonicalPath, { allowBrowserDownloads: true })) {
+      return false;
+    }
     const electronShell = yield* ElectronShell.ElectronShell;
-    yield* electronShell.revealFile(requestedPath);
+    yield* electronShell.revealFile(canonicalPath);
     return true;
   }),
 });
@@ -338,14 +411,57 @@ export const openPath = DesktopIpc.makeIpcMethod({
   payload: Schema.String,
   result: Schema.String,
   handler: Effect.fn("desktop.ipc.window.openPath")(function* (requestedPath) {
+    if (isUncPath(requestedPath)) {
+      return "Network UNC paths cannot be opened directly.";
+    }
+    if (hasGitMetadataSegment(requestedPath)) {
+      return "Opening sensitive system or credential files is not allowed.";
+    }
     const path = yield* Path.Path;
     if (!path.isAbsolute(requestedPath)) return "That path is not absolute.";
     const fileSystem = yield* FileSystem.FileSystem;
     if (!(yield* fileSystem.exists(requestedPath))) {
       return "The file no longer exists on this computer.";
     }
+    const canonicalPath = yield* fileSystem
+      .realPath(requestedPath)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (canonicalPath === null) {
+      return "Could not resolve the file path safely.";
+    }
+    if (isUncPath(canonicalPath)) {
+      return "Network UNC paths cannot be opened directly.";
+    }
+    if (yield* isSensitiveDesktopPath(canonicalPath, { allowBrowserDownloads: true })) {
+      return "Opening sensitive system or credential files is not allowed.";
+    }
+
+    if (hasShellExecutableExtension(requestedPath) || hasShellExecutableExtension(canonicalPath)) {
+      return "Executable files must be launched through the reviewed execution prompt rather than opened directly.";
+    }
+
+    const stat = yield* fileSystem.stat(canonicalPath).pipe(Effect.orElseSucceed(() => null));
+    if (stat === null) {
+      return "Could not inspect the file before opening.";
+    }
+    if (stat.type === "File") {
+      const head = yield* Effect.scoped(
+        fileSystem.open(canonicalPath, { flag: "r" }).pipe(
+          Effect.flatMap((file) => file.readAlloc(FileSystem.Size(EXECUTABLE_HEADER_SNIFF_BYTES))),
+          Effect.map((chunk) => Option.getOrElse(chunk, () => new Uint8Array())),
+          Effect.orElseSucceed(() => null),
+        ),
+      );
+      if (head === null) {
+        return "Could not inspect the file header before opening.";
+      }
+      if (hasExecutableBinaryHeader(head, stat.mode)) {
+        return "Executable files must be launched through the reviewed execution prompt rather than opened directly.";
+      }
+    }
+
     const electronShell = yield* ElectronShell.ElectronShell;
-    return yield* electronShell.openPath(requestedPath);
+    return yield* electronShell.openPath(canonicalPath);
   }),
 });
 
@@ -368,7 +484,9 @@ export const setVoiceCaptureSystemAudioMuted = DesktopIpc.makeIpcMethod({
   result: Schema.Boolean,
   handler: Effect.fn("desktop.ipc.window.setVoiceCaptureSystemAudioMuted")(function* (input) {
     const platform = yield* HostProcessPlatform;
-    return setSystemAudioMutedForVoiceCapture(platform, input.owner, input.muted);
+    return yield* Effect.promise(() =>
+      setSystemAudioMutedForVoiceCapture(platform, input.owner, input.muted),
+    );
   }),
 });
 
@@ -376,9 +494,19 @@ export const startFileDrag = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.START_FILE_DRAG_CHANNEL,
   payload: Schema.String,
   result: Schema.Boolean,
-  handler: Effect.fn("desktop.ipc.window.startFileDrag")(function* (path) {
+  handler: Effect.fn("desktop.ipc.window.startFileDrag")(function* (requestedPath) {
+    if (isUncPath(requestedPath) || hasGitMetadataSegment(requestedPath)) return false;
+    const path = yield* Path.Path;
+    if (!path.isAbsolute(requestedPath)) return false;
     const fileSystem = yield* FileSystem.FileSystem;
-    if (!(yield* fileSystem.exists(path))) return false;
+    if (!(yield* fileSystem.exists(requestedPath))) return false;
+    const canonicalPath = yield* fileSystem
+      .realPath(requestedPath)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (canonicalPath === null || isUncPath(canonicalPath)) return false;
+    if (yield* isSensitiveDesktopPath(canonicalPath)) {
+      return false;
+    }
     const electronWindow = yield* ElectronWindow.ElectronWindow;
     const window = yield* electronWindow.focusedMainOrFirst;
     if (Option.isNone(window)) return false;
@@ -388,7 +516,7 @@ export const startFileDrag = DesktopIpc.makeIpcMethod({
       onNone: () => Electron.nativeImage.createEmpty(),
       onSome: (iconPath) => Electron.nativeImage.createFromPath(iconPath).resize({ width: 32 }),
     });
-    window.value.webContents.startDrag({ file: path, icon });
+    window.value.webContents.startDrag({ file: canonicalPath, icon });
     return true;
   }),
 });

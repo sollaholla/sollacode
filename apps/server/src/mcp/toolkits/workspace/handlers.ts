@@ -1,13 +1,14 @@
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { parseRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import {
   CommandId,
   EventId,
-  isOrchestratorThreadId,
   MessageId,
-  parseRemoteThreadId,
   THREAD_MODEL_SWITCHED_ACTIVITY_KIND,
   ThreadId,
   type ModelSelection,
   type OrchestrationThreadShell,
+  type ServerProvider,
   type TerminalSummary,
 } from "@t3tools/contracts";
 import { ORCHESTRATOR_CALLER_ID } from "@t3tools/shared/orchestratorCaller";
@@ -24,6 +25,13 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
+import {
+  availableAlternativeProviders,
+  detectThreadUsageLimit,
+  formatMessageUsageLimitRefusal,
+  readProviderSnapshots,
+  usageLimitErrorCode,
+} from "../../../provider/usageLimitStatus.ts";
 import {
   modelPolicyError,
   resolveThreadModelPolicies,
@@ -98,6 +106,8 @@ export function summarizeThread(
     /** Project titles by id, so a thread can be found by the project a person names. */
     readonly projectTitles?: ReadonlyMap<string, string>;
     readonly terminals?: ReadonlyArray<TerminalSummary>;
+    /** Provider snapshots used to surface usage-limit pause/exhaustion metadata. */
+    readonly providers?: ReadonlyArray<ServerProvider>;
     /** Background tasks that stopped reporting go stale against this clock. */
     readonly nowMs: number;
   },
@@ -132,6 +142,7 @@ export function summarizeThread(
         ? ("proposed-plan" as const)
         : ("nothing" as const);
 
+  const usageLimit = detectThreadUsageLimit(shell, context.providers ?? [], context.nowMs);
   return {
     threadId: shell.id,
     projectId: shell.projectId,
@@ -157,6 +168,8 @@ export function summarizeThread(
     ...(shell.updatedAt === undefined ? {} : { lastActivityAt: shell.updatedAt }),
     ...(latestTurnState === undefined ? {} : { latestTurnState }),
     model: compactModel(shell.modelSelection),
+    ...(usageLimit?.source === "session-paused" ? { pausedOnUsageLimit: true } : {}),
+    ...(usageLimit ? { usageLimit } : {}),
     terminals: compactTerminals(context.terminals ?? []),
   };
 }
@@ -262,6 +275,7 @@ export const handleWorkspaceOrchestration = Effect.fn("WorkspaceOrchestration.ha
   switch (input.action) {
     case "list_threads": {
       const { threads, projects } = yield* readSnapshot();
+      const providers = yield* readProviderSnapshots();
       const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
       const projectTitles = new Map(
         projects.map((project) => [project.id, project.title] as const),
@@ -285,6 +299,7 @@ export const handleWorkspaceOrchestration = Effect.fn("WorkspaceOrchestration.ha
             threadsById,
             projectTitles,
             terminals: terminalsByThread.get(thread.id) ?? [],
+            providers,
             nowMs,
           }),
         )
@@ -308,6 +323,7 @@ export const handleWorkspaceOrchestration = Effect.fn("WorkspaceOrchestration.ha
       if (!thread) {
         return yield* new WorkspaceOrchestrationThreadNotFoundError({ threadId });
       }
+      const providers = yield* readProviderSnapshots();
       const threadsById = new Map(threads.map((candidate) => [candidate.id, candidate] as const));
       const projectTitles = new Map(
         projects.map((project) => [project.id, project.title] as const),
@@ -319,6 +335,7 @@ export const handleWorkspaceOrchestration = Effect.fn("WorkspaceOrchestration.ha
           threadsById,
           projectTitles,
           terminals,
+          providers,
           nowMs: DateTime.toEpochMillis(yield* DateTime.now),
         }),
       };
@@ -432,7 +449,28 @@ export const handleWorkspaceOrchestration = Effect.fn("WorkspaceOrchestration.ha
         return yield* new WorkspaceOrchestrationThreadNotFoundError({ threadId });
       }
       const thread = yield* requireThread(threadId);
-      const now = DateTime.formatIso(yield* DateTime.now);
+      const nowDateTime = yield* DateTime.now;
+      const now = DateTime.formatIso(nowDateTime);
+      const nowMs = DateTime.toEpochMillis(nowDateTime);
+      const providers = yield* readProviderSnapshots();
+      const usageLimit = detectThreadUsageLimit(thread, providers, nowMs);
+      if (usageLimit !== null) {
+        const alternatives = availableAlternativeProviders(
+          providers,
+          usageLimit.providerInstanceId,
+          nowMs,
+        );
+        return yield* new WorkspaceOrchestrationRefusedError({
+          reason: formatMessageUsageLimitRefusal({
+            targetLabel: `"${thread.title}"`,
+            usageLimit,
+            alternatives,
+            canSwitchTargetModel: true,
+          }),
+          code: usageLimitErrorCode(usageLimit),
+          usageLimit,
+        });
+      }
       const randomId = crypto.randomUUIDv4.pipe(
         Effect.mapError(
           () =>

@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { ProviderInstanceId } from "@t3tools/contracts";
-import { useEffect, useState } from "react";
+import type { EnvironmentId, ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
+import type { UnifiedSettings } from "@t3tools/contracts/settings";
+import { useEffect, useId, useRef, useState } from "react";
 
 import {
   DEFAULT_GIT_INIT_INSTRUCTIONS,
@@ -14,8 +15,9 @@ import {
   deriveProviderInstanceEntries,
   sortProviderInstanceEntries,
 } from "../providerInstances";
-import { usePrimarySettings } from "../hooks/useSettings";
-import { primaryServerProvidersAtom } from "../state/server";
+import { useEnvironmentSettings, usePrimarySettings } from "../hooks/useSettings";
+import { usePrimaryEnvironmentId } from "../state/environments";
+import { primaryServerProvidersAtom, serverEnvironment } from "../state/server";
 import { ProviderModelPicker } from "./chat/ProviderModelPicker";
 import { Button } from "~/components/ui/button";
 import {
@@ -35,6 +37,37 @@ export interface GitInitDialogAssistedInput {
   readonly model: string;
 }
 
+const EMPTY_PROVIDERS: ReadonlyArray<ServerProvider> = [];
+
+function GitInitDialogForPrimary(props: Parameters<typeof GitInitDialog>[0]) {
+  const settings = usePrimarySettings();
+  const serverProviders = useAtomValue(primaryServerProvidersAtom);
+  return (
+    <GitInitDialogContent
+      {...props}
+      effectiveEnvironmentId={undefined}
+      settings={settings}
+      serverProviders={serverProviders}
+    />
+  );
+}
+
+function GitInitDialogForEnvironment(
+  props: Parameters<typeof GitInitDialog>[0] & { readonly environmentId: EnvironmentId },
+) {
+  const settings = useEnvironmentSettings(props.environmentId);
+  const serverProviders =
+    useAtomValue(serverEnvironment.providersValueAtom(props.environmentId)) ?? EMPTY_PROVIDERS;
+  return (
+    <GitInitDialogContent
+      {...props}
+      effectiveEnvironmentId={props.environmentId}
+      settings={settings}
+      serverProviders={serverProviders}
+    />
+  );
+}
+
 /**
  * Choice of how to create the repository.
  *
@@ -45,15 +78,32 @@ export interface GitInitDialogAssistedInput {
 export function GitInitDialog(props: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  readonly environmentId?: EnvironmentId | null;
   readonly cwd: string | null;
   readonly busy: boolean;
   readonly canUseProvider: boolean;
   readonly onPlainInit: () => void;
   readonly onAssistedInit: (input: GitInitDialogAssistedInput) => void;
 }) {
-  const settings = usePrimarySettings();
-  const serverProviders = useAtomValue(primaryServerProvidersAtom);
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const effectiveEnvironmentId = props.environmentId ?? primaryEnvironmentId ?? undefined;
+  if (effectiveEnvironmentId !== undefined) {
+    return <GitInitDialogForEnvironment {...props} environmentId={effectiveEnvironmentId} />;
+  }
+  return <GitInitDialogForPrimary {...props} />;
+}
+
+function GitInitDialogContent(
+  props: Parameters<typeof GitInitDialog>[0] & {
+    readonly effectiveEnvironmentId: EnvironmentId | undefined;
+    readonly settings: UnifiedSettings;
+    readonly serverProviders: ReadonlyArray<ServerProvider>;
+  },
+) {
+  const { effectiveEnvironmentId, settings, serverProviders } = props;
+  const promptInputId = useId();
   const [instructions, setInstructions] = useState(DEFAULT_GIT_INIT_INSTRUCTIONS);
+  const userEditedSelectionRef = useRef(false);
 
   const defaultSelection = resolveAppModelSelectionState(settings, serverProviders);
   const [selection, setSelection] = useState<{
@@ -61,15 +111,20 @@ export function GitInitDialog(props: {
     readonly model: string;
   }>({ instanceId: defaultSelection.instanceId, model: defaultSelection.model });
 
-  // Reopening is the user's way of starting over, so the fields reset with it.
-  // Guarded on `open` so edits survive a re-render mid-session.
+  // Reopening or switching environments resets the draft; late provider
+  // hydration re-seeds the picker only if the user hasn't picked a model yet.
   useEffect(() => {
     if (!props.open) return;
+    userEditedSelectionRef.current = false;
     setInstructions(DEFAULT_GIT_INIT_INSTRUCTIONS);
     setSelection({ instanceId: defaultSelection.instanceId, model: defaultSelection.model });
-    // Re-seeding on every selection change would fight the picker.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.open]);
+  }, [props.open, effectiveEnvironmentId]);
+
+  useEffect(() => {
+    if (!props.open || userEditedSelectionRef.current || serverProviders.length === 0) return;
+    setSelection({ instanceId: defaultSelection.instanceId, model: defaultSelection.model });
+  }, [defaultSelection.instanceId, defaultSelection.model, props.open, serverProviders.length]);
 
   const instanceEntries = sortProviderInstanceEntries(
     applyProviderInstanceSettings(deriveProviderInstanceEntries(serverProviders), settings),
@@ -99,11 +154,11 @@ export function GitInitDialog(props: {
 
         <DialogPanel className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-medium text-muted-foreground" htmlFor="git-init-prompt">
+            <label className="text-xs font-medium text-muted-foreground" htmlFor={promptInputId}>
               Instructions
             </label>
             <Textarea
-              id="git-init-prompt"
+              id={promptInputId}
               value={instructions}
               rows={10}
               spellCheck={false}
@@ -120,6 +175,7 @@ export function GitInitDialog(props: {
           <div className="flex items-center justify-between gap-3">
             <span className="text-xs font-medium text-muted-foreground">Provider</span>
             <ProviderModelPicker
+              environmentId={effectiveEnvironmentId}
               activeInstanceId={selection.instanceId}
               model={selection.model}
               lockedProvider={null}
@@ -128,7 +184,10 @@ export function GitInitDialog(props: {
               disabled={props.busy || !props.canUseProvider}
               triggerVariant="outline"
               triggerAriaLabel="Provider that initializes the repository"
-              onInstanceModelChange={(instanceId, model) => setSelection({ instanceId, model })}
+              onInstanceModelChange={(instanceId, model) => {
+                userEditedSelectionRef.current = true;
+                setSelection({ instanceId, model });
+              }}
             />
           </div>
 

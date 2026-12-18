@@ -192,14 +192,22 @@ describe("resolveSidebarV2Enabled", () => {
     ).toBe(false);
   });
 
-  it("holds v1 until settings hydrate so the sidebar does not remount", () => {
+  it("holds the stage default until settings hydrate so the default sidebar does not remount", () => {
     expect(
       resolveSidebarV2Enabled({
-        enabled: true,
-        configuredByUser: true,
+        enabled: false,
+        configuredByUser: false,
         settingsHydrated: false,
         stageLabel: "Nightly",
       }),
-    ).toBe(false);
+    ).toBe(true);
+    expect(
+      resolveSidebarV2Enabled({
+        enabled: false,
+        configuredByUser: true,
+        settingsHydrated: false,
+        stageLabel: "Latest",
+      }),
+    ).toBe(true);
   });
 });

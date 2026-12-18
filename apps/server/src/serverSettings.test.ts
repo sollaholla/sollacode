@@ -14,6 +14,7 @@ import * as Duration from "effect/Duration";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -767,6 +768,42 @@ it.layer(NodeServices.layer)("server settings", (it) => {
     }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
 
+  it.effect("allocates concurrent Claude accounts without overwriting other instance edits", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const codex = ProviderInstanceId.make("codex");
+      const codexConfig = { driver: ProviderDriverKind.make("codex"), displayName: "Codex Work" };
+
+      const [first, , second] = yield* Effect.all(
+        [
+          service.createClaudeAccount,
+          service.updateSettings({ providerInstanceChanges: { [codex]: codexConfig } }),
+          service.createClaudeAccount,
+        ],
+        { concurrency: "unbounded" },
+      );
+      assert.notEqual(first.instanceId, second.instanceId);
+      const saved = yield* service.getSettings;
+      const accounts = [
+        saved.providerInstances[first.instanceId]!,
+        saved.providerInstances[second.instanceId]!,
+      ];
+      assert.deepEqual(accounts.map((account) => account.displayName).sort(), [
+        "Claude 2",
+        "Claude 3",
+      ]);
+      assert.notDeepEqual(accounts[0]?.config, accounts[1]?.config);
+      assert.deepEqual(saved.providerInstances[codex], codexConfig);
+
+      const removed = yield* service.updateSettings({
+        providerInstanceChanges: { [first.instanceId]: null },
+      });
+      assert.isUndefined(removed.providerInstances[first.instanceId]);
+      assert.deepEqual(removed.providerInstances[second.instanceId], accounts[1]);
+      assert.deepEqual(removed.providerInstances[codex], codexConfig);
+    }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
+
   it.effect("replaces provider instance maps when clearing optional fields", () =>
     Effect.gen(function* () {
       const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
@@ -1130,5 +1167,237 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         "sk-or-secret",
       );
     }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
+
+  it.effect(
+    "redacts OpenCode serverPassword in client snapshots while preserving it across unrelated config edits",
+    () =>
+      Effect.gen(function* () {
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        const instanceId = ProviderInstanceId.make("opencode_remote");
+
+        const saved = yield* serverSettings.updateSettings({
+          providers: {
+            opencode: {
+              serverUrl: "http://127.0.0.1:4096",
+              serverPassword: "top-secret-legacy-pw",
+            },
+          },
+          providerInstances: {
+            [instanceId]: {
+              driver: ProviderDriverKind.make("opencode"),
+              config: {
+                serverUrl: "http://127.0.0.1:4096",
+                serverPassword: "top-secret-instance-pw",
+              },
+            },
+          },
+        });
+
+        assert.equal(saved.providers.opencode.serverPassword, "top-secret-legacy-pw");
+        assert.deepEqual(saved.providerInstances[instanceId]?.config, {
+          serverUrl: "http://127.0.0.1:4096",
+          serverPassword: "top-secret-instance-pw",
+        });
+
+        const clientView = ServerSettingsModule.redactServerSettingsForClient(saved);
+        assert.equal(clientView.providers.opencode.serverPassword, "");
+        assert.deepEqual(clientView.providerInstances[instanceId]?.config, {
+          serverUrl: "http://127.0.0.1:4096",
+          serverPassword: "",
+          serverPasswordRedacted: true,
+        });
+
+        // Editing serverUrl while sending back the redacted marker must keep the stored password.
+        const updatedUrl = yield* serverSettings.updateSettings({
+          providerInstances: {
+            [instanceId]: {
+              driver: ProviderDriverKind.make("opencode"),
+              config: {
+                serverUrl: "http://127.0.0.1:4097",
+                serverPassword: "",
+                serverPasswordRedacted: true,
+              },
+            },
+          },
+        });
+        assert.deepEqual(updatedUrl.providerInstances[instanceId]?.config, {
+          serverUrl: "http://127.0.0.1:4097",
+          serverPassword: "top-secret-instance-pw",
+        });
+
+        // Explicitly clearing the marker removes the password.
+        const cleared = yield* serverSettings.updateSettings({
+          providerInstances: {
+            [instanceId]: {
+              driver: ProviderDriverKind.make("opencode"),
+              config: {
+                serverUrl: "http://127.0.0.1:4097",
+              },
+            },
+          },
+        });
+        assert.deepEqual(cleared.providerInstances[instanceId]?.config, {
+          serverUrl: "http://127.0.0.1:4097",
+        });
+      }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
+
+  it.effect(
+    "deletes providerApiKeyAccounts and underlying secrets when an instance is removed",
+    () =>
+      Effect.gen(function* () {
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        const secretStore = yield* ServerSecretStore.ServerSecretStore;
+        const instanceId = ProviderInstanceId.make("deepcode_work");
+
+        yield* serverSettings.updateSettings({
+          providerInstanceChanges: {
+            [instanceId]: {
+              driver: ProviderDriverKind.make("deepcode"),
+              displayName: "Deep Code Work",
+            },
+          },
+        });
+        const withAccount = yield* serverSettings.updateSettings({
+          providerApiKeyAccountAction: {
+            action: "save",
+            instanceId,
+            id: "work-key",
+            name: "Work",
+            baseUrl: "https://api.example.com/v1",
+            apiKey: "sk-deepcode-secret-value",
+            activate: true,
+          },
+        });
+        const credentialId =
+          withAccount.providerApiKeyAccounts?.[instanceId]?.accounts[0]?.credentialId;
+        assert.isDefined(credentialId);
+        const secretKey = `provider-api-key-${instanceId}-${credentialId}`;
+        assert.isTrue(Option.isSome(yield* secretStore.get(secretKey)));
+
+        const afterRemove = yield* serverSettings.updateSettings({
+          providerInstanceChanges: {
+            [instanceId]: null,
+          },
+        });
+        assert.isUndefined(afterRemove.providerInstances[instanceId]);
+        assert.isUndefined(afterRemove.providerApiKeyAccounts?.[instanceId]);
+        assert.isTrue(Option.isNone(yield* secretStore.get(secretKey)));
+
+        // Recreating the same instanceId must not inherit old API keys.
+        yield* serverSettings.updateSettings({
+          providerInstanceChanges: {
+            [instanceId]: {
+              driver: ProviderDriverKind.make("deepcode"),
+              displayName: "Deep Code Work",
+            },
+          },
+        });
+        assert.isNull(yield* serverSettings.getProviderApiKey(instanceId));
+      }).pipe(
+        Effect.provide(
+          ServerSettingsModule.layer.pipe(
+            Layer.provideMerge(ServerSecretStore.layer),
+            Layer.provideMerge(
+              Layer.fresh(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-settings-remove-api-key-",
+                }),
+              ),
+            ),
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "persists chatMode and sharedBackend settings to disk and decodes legacy settings.json defaults",
+    () =>
+      Effect.gen(function* () {
+        const { settingsPath } = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const pathService = yield* Path.Path;
+        const freshSettingsLayer = () =>
+          ServerSettingsModule.layer.pipe(Layer.provide(ServerSecretStore.layer));
+
+        // Legacy settings.json without chatMode or sharedBackend must decode safely.
+        yield* fs.makeDirectory(pathService.dirname(settingsPath), { recursive: true });
+        yield* fs.writeFileString(settingsPath, '{"enableAssistantStreaming":true}');
+
+        const legacyLoaded = yield* Effect.gen(function* () {
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          return yield* service.getSettings;
+        }).pipe(Effect.provide(freshSettingsLayer()));
+        assert.strictEqual(legacyLoaded.enableAssistantStreaming, true);
+        assert.strictEqual(legacyLoaded.chatMode, "standard");
+        assert.strictEqual(legacyLoaded.sharedBackend.maxActiveThreads, 4);
+        assert.deepEqual(legacyLoaded.sharedBackend.instances, {});
+
+        const agyId = ProviderInstanceId.make("antigravity");
+        const sharedChoice = {
+          instanceId: agyId,
+          model: "example",
+          options: [{ id: "effort", value: "high" }],
+        };
+        yield* fs.writeFileString(
+          settingsPath,
+          `{
+          "chatMode":"shared-backend",
+          "sharedBackend":{
+            "maxActiveThreads":5,
+            "defaultInstanceId":"antigravity",
+            "contextRotationTokens":75000,
+            "instances":{"antigravity":{
+              "modelSelection":{"instanceId":"antigravity","model":"legacy"},
+              "maxActiveThreads":3
+            }}
+          }
+        }`,
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          const upgraded = yield* service.getSettings;
+          assert.strictEqual(upgraded.chatMode, "shared-backend");
+          assert.deepEqual(upgraded.sharedBackend, {
+            maxActiveThreads: 5,
+            instances: { [agyId]: { maxActiveThreads: 3 } },
+          });
+          yield* service.updateSettings({
+            chatMode: "shared-backend",
+            sharedBackend: {
+              maxActiveThreads: 6,
+              providerSelections: { [ProviderDriverKind.make("antigravity")]: sharedChoice },
+              instances: {
+                [agyId]: {
+                  maxActiveThreads: 8,
+                },
+              },
+            },
+          });
+        }).pipe(Effect.provide(freshSettingsLayer()));
+
+        const reloaded = yield* Effect.gen(function* () {
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          return yield* service.getSettings;
+        }).pipe(Effect.provide(freshSettingsLayer()));
+        assert.strictEqual(reloaded.chatMode, "shared-backend");
+        assert.strictEqual(reloaded.sharedBackend.maxActiveThreads, 6);
+        assert.deepEqual(
+          reloaded.sharedBackend.providerSelections?.[ProviderDriverKind.make("antigravity")],
+          sharedChoice,
+        );
+        assert.deepEqual(reloaded.sharedBackend.instances[agyId], {
+          maxActiveThreads: 8,
+        });
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(
+            ServerConfig.layerTest(process.cwd(), {
+              prefix: "t3-settings-shared-backend-",
+            }),
+          ),
+        ),
+      ),
   );
 });

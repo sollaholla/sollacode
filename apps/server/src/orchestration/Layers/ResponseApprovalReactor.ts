@@ -5,10 +5,10 @@
  * card, it sends one collapsed follow-up nudge telling the agent which card
  * tools are available (or letting it dismiss a false positive).
  */
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import {
   ApprovalRequestId,
   CommandId,
-  isAgentsProjectId,
   type OrchestrationEvent,
   type OrchestrationThreadShell,
 } from "@t3tools/contracts";

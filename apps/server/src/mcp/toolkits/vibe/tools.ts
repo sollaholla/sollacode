@@ -1,0 +1,186 @@
+import { Tool, Toolkit } from "effect/unstable/ai";
+
+import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
+import { VibeBoards } from "../../../vibe/VibeBoards.ts";
+import { reviewRetry } from "../../../vibe/reviewSubmission.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import {
+  CiLookup,
+  CiLookupResult,
+  VibeBoardToolInput,
+  VibeBoardToolResult,
+  VibeMergeWaitInput,
+  VibeMergeWaitResult,
+  VibeReportProgressInput,
+  VibeResourceLeaseInput,
+  VibeResourceLeaseResult,
+  VibeSubmitDeployResultInput,
+  VibeSubmitReleaseDecisionInput,
+  VibeSubmitReviewInput,
+  VibeSubmitWorkInput,
+  VibeToolError,
+  VibeToolResult,
+  VibeVerificationInput,
+  VibeVerificationResult,
+} from "./types.ts";
+
+const dependencies = [McpInvocationContext.McpInvocationContext, VibeBoards];
+const boardDependencies = [
+  McpInvocationContext.McpInvocationContext,
+  ProjectionSnapshotQuery,
+  ProviderRegistry,
+  VibeBoards,
+];
+
+export const VibeReportProgressTool = Tool.make("vibe_report_progress", {
+  description:
+    "Add a progress note to the Vibe board item this chat is working on or reviewing, so the person watching the board can follow along. One short note per meaningful step.",
+  parameters: VibeReportProgressInput,
+  success: VibeToolResult,
+  failure: VibeToolError,
+  dependencies,
+})
+  .annotate(Tool.Title, "Report Vibe progress")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false);
+
+export const VibeSubmitWorkTool = Tool.make("vibe_submit_work", {
+  description:
+    "Hand this chat's Vibe board item in for review once it is fully done and verified. An independent reviewer then grades it; call it once, then end your turn with AGENT_STOP.",
+  parameters: VibeSubmitWorkInput,
+  success: VibeToolResult,
+  failure: VibeToolError,
+  dependencies,
+})
+  .annotate(Tool.Title, "Submit Vibe work")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false);
+
+export const VibeSubmitReviewTool = Tool.make("vibe_submit_review", {
+  description: `Only the reviewer of the open Vibe review can submit grades. ${reviewRetry}`,
+  parameters: VibeSubmitReviewInput,
+  success: VibeToolResult,
+  failure: VibeToolError,
+  dependencies,
+})
+  .annotate(Tool.Title, "Submit Vibe review")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false);
+
+export const VibeSubmitReleaseDecisionTool = Tool.make("vibe_submit_release_decision", {
+  description:
+    "Submit the final Release Agent decision for the Vibe item this chat is auditing. Call once with verdict='approve' (plus optional releaseVersion) when clean to merge, or verdict='request_changes' (with concrete issues and blocker=true if real merge blockers should pause other active board items). Then end your turn with AGENT_STOP.",
+  parameters: VibeSubmitReleaseDecisionInput,
+  success: VibeToolResult,
+  failure: VibeToolError,
+  dependencies,
+})
+  .annotate(Tool.Title, "Submit Vibe release decision")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false);
+
+export const VibeSubmitDeployResultTool = Tool.make("vibe_submit_deploy_result", {
+  description:
+    "Submit the final Deploy Agent outcome for the Vibe release this chat is deploying. Call once with status='succeeded' (plus summary) when deployment succeeds, or status='failed' (with summary and error) when it fails. Then end your turn with AGENT_STOP.",
+  parameters: VibeSubmitDeployResultInput,
+  success: VibeToolResult,
+  failure: VibeToolError,
+  dependencies,
+})
+  .annotate(Tool.Title, "Submit Vibe deploy result")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false);
+
+const CiReceiptsTool = Tool.make("vibe_ci_receipts", {
+  description:
+    "List verified CI receipt digests and blockers for this open review. Supply criterion (e.g. C1) to inspect the signed envelope and key fingerprint. Use the digest as artifact for attested-ci only. Never claim CI as a reviewer run.",
+  parameters: CiLookup,
+  success: CiLookupResult,
+  failure: VibeToolError,
+  dependencies,
+})
+  .annotate(Tool.Title, "Inspect attested CI")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
+export const VibeVerificationTool = Tool.make("vibe_verification", {
+  description:
+    "Owner-approved verification commands for the Vibe item this chat is reviewing, run by Solla in a sandbox on the review's exact commit. Use list to see commands and receipts, run to start one (a passed receipt for the same commit is reused), and get to read a receipt and its result files. Each receipt proves only the criteria its command is bound to: the owner's criteria for a listed command, or the criteria you pass with an argv run. Cite a passed receipt in evidence as source runner with artifact receipt:<id>, only against one of those criteria. Reports unsupported when the owner has not enabled the runner.",
+  parameters: VibeVerificationInput,
+  success: VibeVerificationResult,
+  failure: VibeToolError,
+  dependencies: [McpInvocationContext.McpInvocationContext],
+})
+  .annotate(Tool.Title, "Vibe verification runner")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false);
+
+export const VibeResourceLeaseTool = Tool.make("vibe_resource_lease", {
+  description:
+    "Request, release, or check status of a host-wide FIFO lease for an owner-configured heavy host resource. Only resource names configured on this project's board are accepted; no shell access. When request returns waiting, end your turn with AGENT_STOP so Solla frees your board concurrency slot and resumes your chat once granted.",
+  parameters: VibeResourceLeaseInput,
+  success: VibeResourceLeaseResult,
+  failure: VibeToolError,
+  dependencies,
+})
+  .annotate(Tool.Title, "Host resource lease")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false);
+
+export const VibeMergeWaitTool = Tool.make("vibe_merge_wait", {
+  description:
+    "Wait for another Vibe item on this same board to merge into the target branch instead of asking the user to coordinate or holding a concurrency slot idle. Supports action='wait' (with target itemId and optional short reason), action='status', and action='clear'. When wait returns status='waiting', end your turn with AGENT_STOP so Solla frees your board concurrency slot and resumes this chat automatically as soon as the dependency merges (or wakes you if it is deleted/cancelled). When wait returns status='already_merged', merge the target branch into your worktree and continue immediately.",
+  parameters: VibeMergeWaitInput,
+  success: VibeMergeWaitResult,
+  failure: VibeToolError,
+  dependencies,
+})
+  .annotate(Tool.Title, "Wait on Vibe item merge")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false);
+
+export const VibeToolkit = Toolkit.make(
+  CiReceiptsTool,
+  VibeMergeWaitTool,
+  VibeReportProgressTool,
+  VibeResourceLeaseTool,
+  VibeSubmitWorkTool,
+  VibeSubmitReviewTool,
+  VibeSubmitReleaseDecisionTool,
+  VibeSubmitDeployResultTool,
+  VibeVerificationTool,
+);
+
+export const VibeBoardTool = Tool.make("vibe_board", {
+  description:
+    "Inspect and manage project Vibe Kanban boards (defaults to this chat's project when projectId is omitted). Solla already automates the normal Builder -> Reviewer -> Advisor -> Release loop, so only manage board settings, models, item lifecycle, or releases when the user explicitly asks you to oversee the Vibe workflow or handle manual releases. Supports reading boards & compacted Done items (get_board, list_boards, get_item_detail), checking provider headroom & models (provider_usage), managing items & storage cleanup (create_item and update_item with optional one-time/recurring schedule and fastMode override (null inherits the board), move_item, delete_item (abandonDeploy true releases a failed deploy's board hold without redeploying), cancel_merge (stop a merging item; Retry merge resumes it), retry_item, requeue_item, start_item, accept_item, decide_hold (escalate, cancel, veto or reinstate a deploy-recovery or merge-priority board hold), clear_done, cleanup_storage, rename_tag), configuring board settings & role models (update_board with status, maxConcurrentAgents, targetGrade, maxReviewRounds, autoDequeue, reuseChats, fastMode, fastRelease, fastDeploy, allowedTags (null resets to defaults), releaseApproval 'auto'|'manual', autoReleaseReview, targetBranch, gitRepoPath (null restores project detection), deployWorkspacePath (null follows the Release repository or project folder), expectedGitRepoPath, expectedRepositoryRoot, expectedWorkspaceRoot, deployMode 'manual'|'auto', deployQueuePolicy 'every'|'newest', autoDeploySettleMinutes (0-240, newest only), preInstallDrainMinutes (0-120, wait for running Vibe work before starting a deploy), deployWorkflowFiles, deployPrompt, builderModel, advisorModel, reviewerModel, releaseModel, deployModel), managing releases & deploys (preview_release, ship_release with expectedRepositoryRoot and optional targetBranch or releaseVersion, reject_release, deploy_release with releaseId (and cancelPending to disarm a shipping release) or expectedWorkspaceRoot for a workspace deployment, release_history, acknowledge_deploy_failure), and checking the owner's runner settings (check_verification_config: validates vibe-verification.json and its pinned tools, programs and include roots without running any command; not available to Vibe worker, reviewer, advisor, release, or deploy chats). Items paused on reviewer-edited checkout changes must be inspected and resolved (Resume anyway or Cancel) in the Solla UI. Vibe worker threads may inspect (list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history), file separate follow-up bugs via create_item, or use their own durable verification jobs (action durable_jobs: durableJobs.action list, pause, resume or cancel with durableJobs.jobId; or request with jobId and argv (absolute executable first) to ask a person to approve and launch a long check that must survive app restarts, then tell the person a request is waiting). Vibe reviewer, advisor, release, and deploy threads have read-only inspection access (list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history).",
+  parameters: VibeBoardToolInput,
+  success: VibeBoardToolResult,
+  failure: VibeToolError,
+  dependencies: boardDependencies,
+})
+  .annotate(Tool.Title, "Manage Vibe board")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false);
+
+export const VibeBoardToolkit = Toolkit.make(VibeBoardTool);

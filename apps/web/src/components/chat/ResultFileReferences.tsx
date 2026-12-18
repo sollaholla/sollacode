@@ -20,7 +20,9 @@ import {
   ExternalLinkIcon,
   LoaderCircleIcon,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isIosWebKit } from "../../browser/isIosWebKit";
+import { useReleaseImageOnUnmount } from "../../lib/useReleaseImageOnUnmount";
 import { createHostPathExistenceStore, useHostPathExistence } from "../../hostPathExistence";
 import { assetEnvironment } from "../../state/assets";
 import { filesystemEnvironment } from "../../state/filesystem";
@@ -32,6 +34,7 @@ import {
   withAssetRevision,
 } from "../../assets/assetUrls";
 import ChatMarkdown from "../ChatMarkdown";
+import { InlinePdfObject } from "../files/InlinePdfObject";
 import { Dialog, DialogContent, DialogTitle, DialogClose } from "../ui/dialog";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ImageThumbnailLoading } from "./ImageThumbnailLoading";
@@ -155,12 +158,15 @@ export function ResultFileReferences(props: {
   return (
     <section
       className={
-        props.standalone ? "mt-3 rounded-[10px] border border-[var(--line)] px-4 py-4" : "px-2 py-2"
+        props.standalone
+          ? "mt-2 sm:mt-3 rounded-[10px] border border-[var(--line)] px-3 py-2.5 sm:px-4 sm:py-4"
+          : "px-2 py-1.5 sm:py-2"
       }
       data-result-summary={props.standalone ? "references" : undefined}
+      data-chat-search-ignore="true"
       aria-label="Referenced files"
     >
-      <p className="mb-2 text-[11px] font-medium text-muted-foreground">
+      <p className="mb-1.5 sm:mb-2 text-[11px] font-medium text-muted-foreground">
         Referenced files · {references.length}
       </p>
       <div className="flex flex-wrap items-center gap-1.5">
@@ -191,7 +197,7 @@ export function ResultFileReferences(props: {
                 title={reference.path}
                 aria-label={`Preview ${reference.name}`}
                 onClick={() => setSelected(reference)}
-                className="inline-flex max-w-64 items-center gap-2 rounded-xl border border-[var(--line)] bg-surface-row px-2.5 py-2 text-left text-xs text-foreground transition-colors hover:border-ring/60 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="inline-flex max-w-64 items-center gap-2 rounded-xl border border-input bg-surface-row px-2.5 py-2 text-left text-xs text-foreground transition-colors hover:border-ring/60 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-red-500/12 text-red-500">
                   <FileTextIcon className="size-3.5" aria-hidden />
@@ -213,13 +219,16 @@ export function ResultFileReferences(props: {
               title={reference.path}
               aria-label={`Preview ${reference.name}`}
               onClick={() => setSelected(reference)}
-              className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-transparent px-2 py-1.5 text-xs text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="relative inline-flex min-h-8 sm:min-h-0 max-w-full items-center gap-1.5 rounded-lg border border-input bg-transparent px-2 py-1 text-xs text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Icon className="size-3.5 shrink-0" />
               <span className="max-w-56 truncate">{reference.name}</span>
             </button>
           ) : (
-            <div key={reference.path} className="min-w-0 max-w-full text-xs">
+            <div
+              key={reference.path}
+              className="min-w-0 max-w-full text-xs [&_a.chat-markdown-file-link]:max-md:min-h-7 [&_a.chat-markdown-file-link]:max-md:px-2 [&_a.chat-markdown-file-link]:max-md:py-1"
+            >
               <ChatMarkdown
                 text={`[${reference.name.replace(/[\u005b\u005d]/gu, "")}](<${reference.path.replaceAll(">", "%3E")}>)`}
                 cwd={props.cwd}
@@ -237,7 +246,7 @@ export function ResultFileReferences(props: {
         {references.length > 6 && (
           <button
             type="button"
-            className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
+            className="inline-flex items-center rounded-md px-2 py-1 text-xs text-muted-foreground hover:text-foreground max-md:min-h-8"
             aria-expanded={expanded}
             onClick={() => setExpanded(!expanded)}
           >
@@ -385,6 +394,8 @@ function ReferenceImageTile({
     refreshAssetUrl();
     setAttempt((current) => current + 1);
   }, [refreshAssetUrl]);
+  const imgRef = useRef<HTMLImageElement>(null);
+  useReleaseImageOnUnmount(imgRef, gone || failed ? null : src);
   if (gone) return null;
   if (failed) {
     return (
@@ -414,6 +425,7 @@ function ReferenceImageTile({
       {loaded ? null : <ImageThumbnailLoading />}
       {src ? (
         <img
+          ref={imgRef}
           key={src}
           src={src}
           alt={reference.name}
@@ -584,9 +596,21 @@ function MediaContents({
   onRetryAssetUrl?: (() => void) | undefined;
 }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const [thumbnailFallbackUrl, setThumbnailFallbackUrl] = useState<string | null>(null);
   const failed = failedUrl === url;
+  const imgRef = useRef<HTMLImageElement>(null);
+  const thumbnailImageSrc =
+    reference.kind === "image" && isIosWebKit() ? displayAssetThumbnailUrl(url, "wide") : null;
+  const modalImageSrc =
+    reference.kind === "image"
+      ? thumbnailImageSrc !== null && thumbnailFallbackUrl !== url
+        ? thumbnailImageSrc
+        : url
+      : null;
+  useReleaseImageOnUnmount(imgRef, failed ? null : modalImageSrc);
   const retry = () => {
     setFailedUrl(null);
+    setThumbnailFallbackUrl(null);
     onRetryAssetUrl?.();
   };
   if (failed) {
@@ -606,11 +630,15 @@ function MediaContents({
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black/5 p-3 dark:bg-black/30 sm:p-5">
         {isWorkspacePdfPreviewPath(reference.path) ? (
-          <object
-            data={url}
-            type="application/pdf"
-            aria-label={reference.name}
+          <InlinePdfObject
+            url={url}
+            ariaLabel={reference.name}
             className="size-full rounded-lg bg-white"
+            loadingFallback={
+              <div className="flex items-center justify-center text-muted-foreground">
+                <LoaderCircleIcon className="size-5 animate-spin" />
+              </div>
+            }
           >
             <MediaPreviewStatus
               role="alert"
@@ -620,13 +648,21 @@ function MediaContents({
               path={reference.path}
               originalUrl={url}
             />
-          </object>
+          </InlinePdfObject>
         ) : reference.kind === "image" ? (
           <img
-            src={url}
+            ref={imgRef}
+            src={modalImageSrc ?? url}
             alt={reference.name}
+            decoding="async"
             className="h-full max-h-full w-full object-contain"
-            onError={() => setFailedUrl(url)}
+            onError={() => {
+              if (modalImageSrc !== null && modalImageSrc !== url && thumbnailFallbackUrl !== url) {
+                setThumbnailFallbackUrl(url);
+                return;
+              }
+              setFailedUrl(url);
+            }}
           />
         ) : reference.kind === "model" ? (
           <div className="flex size-full min-h-[360px] flex-col overflow-hidden rounded-lg border border-border/60 bg-background">

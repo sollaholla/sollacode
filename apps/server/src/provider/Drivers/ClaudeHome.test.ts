@@ -19,14 +19,28 @@ import {
 
 it.layer(NodeServices.layer)("ClaudeHome", (it) => {
   describe("Claude home resolution", () => {
-    it.effect("uses the process home when no Claude home override is configured", () =>
-      Effect.gen(function* () {
-        const path = yield* Path.Path;
-        const resolved = path.resolve(NodeOS.homedir());
+    it.effect(
+      "uses the process home and scrubs internal server env when no override is configured",
+      () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const resolved = path.resolve(NodeOS.homedir());
 
-        expect(yield* resolveClaudeHomePath({ homePath: "" })).toBe(resolved);
-        expect(yield* makeClaudeEnvironment({ homePath: "" })).toBe(process.env);
-      }),
+          expect(yield* resolveClaudeHomePath({ homePath: "" })).toBe(resolved);
+          const env = yield* makeClaudeEnvironment(
+            { homePath: "" },
+            {
+              HOME: resolved,
+              T3CODE_AUTH_TOKEN: "secret-auth-token",
+              ELECTRON_RUN_AS_NODE: "1",
+              NODE_OPTIONS: "--require /tmp/hook.js",
+            },
+          );
+          expect(env.HOME).toBe(resolved);
+          expect(env.T3CODE_AUTH_TOKEN).toBeUndefined();
+          expect(env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+          expect(env.NODE_OPTIONS).toBeUndefined();
+        }),
     );
 
     it.effect("resolves configured Claude HOME and stamps continuation/cache keys with it", () =>
@@ -146,6 +160,57 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
             }).pipe(Effect.flip);
 
             expect(failure.message).toContain("already holds Claude conversations");
+          }),
+        ),
+      );
+
+      // An app relaunched by an agent inherits that agent's CLAUDE_CONFIG_DIR,
+      // one account's folder, as the shared one (2026-12-08).
+      it.effect("links through an account folder given as the shared folder", () =>
+        withFolders(({ shared, account }) =>
+          Effect.gen(function* () {
+            yield* materializeClaudeShadowHome({
+              sharedConfigPath: shared,
+              shadowConfigPath: account,
+            });
+            const other = `${account}-other`;
+
+            yield* materializeClaudeShadowHome({
+              sharedConfigPath: account,
+              shadowConfigPath: other,
+            });
+            // The account's own folder handed back to it is no longer fatal.
+            yield* materializeClaudeShadowHome({
+              sharedConfigPath: account,
+              shadowConfigPath: account,
+            });
+
+            for (const folder of [account, other]) {
+              expect(yield* Effect.promise(() => NodeFSP.readlink(`${folder}/projects`))).toBe(
+                `${shared}/projects`,
+              );
+            }
+          }),
+        ),
+      );
+
+      it.effect("keeps a shared folder whose conversations alone live elsewhere", () =>
+        withFolders(({ shared, account }) =>
+          Effect.gen(function* () {
+            const elsewhere = `${shared}-disk/projects`;
+            yield* Effect.promise(async () => {
+              await NodeFSP.mkdir(elsewhere, { recursive: true });
+              await NodeFSP.symlink(elsewhere, `${shared}/projects`);
+            });
+
+            yield* materializeClaudeShadowHome({
+              sharedConfigPath: shared,
+              shadowConfigPath: account,
+            });
+
+            expect(yield* Effect.promise(() => NodeFSP.readlink(`${account}/todos`))).toBe(
+              `${shared}/todos`,
+            );
           }),
         ),
       );

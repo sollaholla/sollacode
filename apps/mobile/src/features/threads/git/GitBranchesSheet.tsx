@@ -158,6 +158,8 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
             return (
               <Pressable
                 key={branch.name}
+                accessibilityRole="button"
+                accessibilityState={{ selected: branch.current, disabled: busy || disabled }}
                 className={cn(
                   "gap-1 rounded-[18px] border px-4 py-3 disabled:opacity-[0.45]",
                   branch.current ? "border-subtle-strong" : "border-border",

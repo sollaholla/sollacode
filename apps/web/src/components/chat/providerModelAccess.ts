@@ -1,4 +1,10 @@
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import type { ServerProvider } from "@t3tools/contracts";
+import {
+  providerCanSwitchAccount,
+  providerNeedsAccountRepair,
+  type ProviderAccountActionIntent,
+} from "./providerAccountActions";
 
 /**
  * What to tell someone whose provider pane has no models in it.
@@ -12,7 +18,11 @@ export type ProviderModelAccessNotice = {
   readonly title: string;
   readonly detail: string;
   readonly action:
-    | { readonly kind: "switch-account"; readonly label: string }
+    | {
+        readonly kind: "switch-account";
+        readonly label: string;
+        readonly intent: ProviderAccountActionIntent;
+      }
     | { readonly kind: "link"; readonly label: string; readonly href: string }
     | null;
 };
@@ -26,13 +36,39 @@ export type ProviderModelAccessNotice = {
  * type it somewhere else - so those count too, and the notice offers the same
  * Switch account action for both.
  */
-function hasInAppAccountSwitch(driver: string, signInCommand: string | undefined): boolean {
-  return driver === "deepcode" || (signInCommand?.trim().length ?? 0) > 0;
+export function safeHttpsExternalUrl(
+  raw: string | null | undefined,
+  options?: { readonly rejectLoopback?: boolean },
+): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+      return null;
+    }
+    if (options?.rejectLoopback) {
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === "localhost" ||
+        host.endsWith(".localhost") ||
+        host === "127.0.0.1" ||
+        host === "::1" ||
+        host === "[::1]" ||
+        host === "0.0.0.0"
+      ) {
+        return null;
+      }
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
 }
 
 export function describeProviderModelAccess(
   provider: ServerProvider | undefined,
-  options: { readonly canSwitchAccount: boolean },
+  options: { readonly canSwitchAccount: boolean; readonly environmentLabel?: string },
 ): ProviderModelAccessNotice | null {
   if (!provider) return null;
   if (!provider.enabled) {
@@ -57,24 +93,37 @@ export function describeProviderModelAccess(
     };
   }
 
+  if (providerNeedsAccountRepair(provider)) {
+    const host = options.environmentLabel
+      ? notificationDisplayText(options.environmentLabel)
+      : "this host";
+    const canRepairHere = options.canSwitchAccount && providerCanSwitchAccount(provider);
+    return {
+      title: "Sign-in needs repair",
+      detail: canRepairHere
+        ? `Replace the saved credential to repair ${provider.displayName} sign-in on ${host}.`
+        : `${provider.displayName} sign-in on ${host} needs repair.`,
+      action: canRepairHere
+        ? { kind: "switch-account", label: "Repair sign-in", intent: "reauthenticate" }
+        : null,
+    };
+  }
   const access = provider.modelAccess;
   if (access?.state === "no-plan") {
+    const safeUrl = safeHttpsExternalUrl(access.url);
     return {
       title: "No plan on this account",
       detail: access.detail,
-      action: access.url ? { kind: "link", label: "View plans", href: access.url } : null,
+      action: safeUrl ? { kind: "link", label: "View plans", href: safeUrl } : null,
     };
   }
   if (access?.state === "signed-out" || provider.auth.status === "unauthenticated") {
     const detail = access?.detail ?? `Sign in to ${provider.displayName} to load its models.`;
-    if (
-      options.canSwitchAccount &&
-      hasInAppAccountSwitch(provider.driver, provider.auth.signInCommand)
-    ) {
+    if (options.canSwitchAccount && providerCanSwitchAccount(provider)) {
       return {
         title: "Not signed in",
         detail,
-        action: { kind: "switch-account", label: "Sign in" },
+        action: { kind: "switch-account", label: "Sign in", intent: "sign-in" },
       };
     }
     // No command to run and no account screen: say what is true and stop.

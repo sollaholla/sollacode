@@ -1,9 +1,4 @@
-import {
-  createVcsActionManager,
-  createVcsEnvironmentAtoms,
-} from "@t3tools/client-runtime/state/vcs";
+import { clientEnvironmentBindings } from "./clientBindings";
 
-import { connectionAtomRuntime } from "../connection/runtime";
-
-export const vcsEnvironment = createVcsEnvironmentAtoms(connectionAtomRuntime);
-export const vcsActionManager = createVcsActionManager(connectionAtomRuntime);
+export const vcsEnvironment = clientEnvironmentBindings.vcs;
+export const vcsActionManager = clientEnvironmentBindings.vcsActionManager;

@@ -1,111 +1,51 @@
-import { searchComposerResources } from "@t3tools/shared/composerReferenceSearch";
-import { threadArtifactEnvironment } from "../../state/threadArtifacts";
-import { previewEnvironment } from "../../state/preview";
-import { useEnvironmentQuery } from "../../state/query";
-import { searchSollaFeatureMentions } from "@t3tools/shared/sollaFeatureMentions";
-import { searchSollaToolMentions } from "@t3tools/shared/sollaToolMentions";
+import { sharedProviderDisplay } from "@t3tools/client-runtime/state/provider-capacity";
 import { useAtomValue } from "@effect/atom-react";
 import {
-  isBuiltInProject,
-  isStorageCleanupProject,
-} from "@t3tools/client-runtime/state/project-statistics";
-import { DEFAULT_SERVER_SETTINGS, isOrchestratorProjectId } from "@t3tools/contracts";
-import {
-  modelAccessPoliciesAllow,
-  threadModelPolicyChain,
-} from "@t3tools/shared/modelAccessPolicy";
-import {
-  formatEnvironmentPlatformOs,
-  formatEnvironmentReferenceDetail,
-  orderComposerMentionItems,
-  searchComposerReferenceChats,
-  searchComposerReferenceEnvironments,
-  searchComposerReferenceProjects,
-} from "@t3tools/shared/composerReferenceSearch";
-import { serverEnvironment } from "../../state/server";
-import { useProjects, useThreadShells } from "../../state/entities";
-import { useEnvironments } from "../../state/environments";
-import { parseNoSlopSlashCommand } from "@t3tools/shared/noSlop";
-import { ModelPolicyModal } from "../settings/ModelPolicyModal";
-import { NoSlopModal } from "./NoSlopModal";
-import { isLiquidGlassSupported, LiquidGlassView } from "@callstack/liquid-glass";
-import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
-import type {
-  EnvironmentId,
-  MessageId,
-  ModelSelection,
-  OrchestrationThreadShell,
-  ProviderInteractionMode,
-  RuntimeMode,
-  ServerConfig as T3ServerConfig,
+  DEFAULT_SERVER_SETTINGS,
+  type EnvironmentId,
+  type MessageId,
+  type ModelSelection,
+  type OrchestrationThreadShell,
+  type ProviderInteractionMode,
+  type ProviderSharedTurnState,
+  type RuntimeMode,
+  type ServerConfig as T3ServerConfig,
 } from "@t3tools/contracts";
-import {
-  detectComposerTrigger,
-  replaceTextRange,
-  serializeComposerFileLink,
-  serializeComposerReferenceLink,
-  type ComposerTrigger,
-} from "@t3tools/shared/composerTrigger";
-import type { ReactNode } from "react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import {
-  ActivityIndicator,
-  Image,
-  Platform,
-  Pressable,
-  useColorScheme,
-  View,
-  type ViewStyle,
-} from "react-native";
-import Animated, {
-  FadeIn,
-  FadeInDown,
-  FadeOut,
-  FadeOutDown,
-  LinearTransition,
-} from "react-native-reanimated";
-import { useThemeColor } from "../../lib/useThemeColor";
-import { scopedThreadKey } from "../../lib/scopedEntities";
+import { memo, useCallback, useMemo, useRef, useState, type RefObject } from "react";
+import { Platform, useColorScheme, View } from "react-native";
+import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 
 import { AppText as Text } from "../../components/AppText";
 import {
   ComposerAttachmentStrip,
   DraftImagesViewer,
 } from "../../components/ComposerAttachmentStrip";
-import {
-  ComposerEditor,
-  type ComposerEditorHandle,
-  type ComposerEditorSelection,
-} from "../../components/ComposerEditor";
-import {
-  ComposerToolbarButton,
-  ComposerToolbarRow,
-  ComposerToolbarScroller,
-  ComposerToolbarTrigger,
-} from "../../components/ComposerToolbarTrigger";
-import { ControlPill, ControlPillMenu } from "../../components/ControlPill";
-import { ProviderIcon } from "../../components/ProviderIcon";
+import { ComposerEditor, type ComposerEditorHandle } from "../../components/ComposerEditor";
 import type { DraftComposerImageAttachment } from "../../lib/composerImages";
-import { buildModelOptions, groupByProvider } from "../../lib/modelOptions";
-import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import type { RemoteClientConnectionState } from "../../lib/connection";
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { useThemeColor } from "../../lib/useThemeColor";
+import { serverEnvironment } from "../../state/server";
+import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
+import { ModelPolicyModal } from "../settings/ModelPolicyModal";
+import { ComposerCommandPopover } from "./ComposerCommandPopover";
 import {
-  insertRankedSearchResult,
-  normalizeSearchQuery,
-  scoreQueryMatch,
-} from "@t3tools/shared/searchRanking";
-import {
-  applyProviderOptionMenuEvent,
-  buildProviderOptionMenuActions,
-  providerOptionsConfigurationLabel,
-  resolveProviderOptionDescriptors,
-} from "../../lib/providerOptions";
-import { useComposerPathSearch } from "../../state/use-composer-path-search";
-import { ComposerCommandPopover, type ComposerCommandItem } from "./ComposerCommandPopover";
+  COMPOSER_LAYOUT_TRANSITION,
+  composerConnectionStatus,
+  ComposerConnectionStatusPill,
+  ComposerSurface,
+  ThreadComposerCollapsedActions,
+  ThreadComposerCollapsedAttachments,
+  ThreadComposerExpandedToolbar,
+} from "./ThreadComposerChrome";
+import { useThreadComposerCommands } from "./threadComposerCommands";
 import {
   resolveThreadComposerPrimaryAction,
   resolveThreadComposerSubmitAction,
 } from "./threadComposerPrimaryAction";
+import { useThreadComposerMenus } from "./useThreadComposerMenus";
+
+export { ComposerSurface } from "./ThreadComposerChrome";
 
 /**
  * Height of the collapsed composer (pill + vertical padding, excluding safe-area inset).
@@ -135,6 +75,7 @@ export interface ThreadComposerProps {
    */
   readonly threadSyncPhase?: "loading" | "syncing" | null;
   readonly selectedThread: OrchestrationThreadShell;
+  readonly sharedTurnState?: ProviderSharedTurnState | undefined;
   readonly serverConfig: T3ServerConfig | null;
   readonly queueCount: number;
   readonly hasQueuedSendNow: boolean;
@@ -161,154 +102,6 @@ export interface ThreadComposerProps {
   readonly onReconnectEnvironment: () => void;
   readonly onExpandedChange?: (expanded: boolean) => void;
 }
-
-/**
- * The pill / card container — renders as LiquidGlassView on supported
- * iOS 26+ devices (progressive blur, native morph), opaque View otherwise.
- * Exported so NewTaskDraftScreen can render the same composer chrome.
- */
-// One timing for every piece of the expanded↔compact morph so the surface,
-// toolbar, and siblings move together instead of popping between layouts.
-// Android gets NO layout transition: the composer rides the keyboard via
-// KeyboardStickyView (frame-synced to the IME), and a time-based morph
-// running alongside that translate reads as jitter. Snapping the layout and
-// letting the keyboard-synced slide be the only motion looks native there.
-const COMPOSER_LAYOUT_TRANSITION =
-  Platform.OS === "android" ? undefined : LinearTransition.duration(220);
-
-export function ComposerSurface(props: {
-  readonly children: ReactNode;
-  readonly style: ViewStyle;
-  readonly isDarkMode: boolean;
-}) {
-  // Drop shadow lives on a wrapper: `overflow: "hidden"` on the surface itself
-  // (needed to clip content to the pill shape) would clip the shadow on iOS.
-  const shadowStyle: ViewStyle = {
-    borderRadius: props.style.borderRadius,
-    shadowColor: "#000000",
-    shadowOpacity: props.isDarkMode ? 0.35 : 0.12,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 10,
-  };
-
-  if (isLiquidGlassSupported) {
-    return (
-      <Animated.View layout={COMPOSER_LAYOUT_TRANSITION} style={shadowStyle}>
-        <LiquidGlassView
-          effect="regular"
-          interactive
-          colorScheme={props.isDarkMode ? "dark" : "light"}
-          style={props.style}
-        >
-          {props.children}
-        </LiquidGlassView>
-      </Animated.View>
-    );
-  }
-
-  return (
-    <Animated.View layout={COMPOSER_LAYOUT_TRANSITION} style={shadowStyle}>
-      <View
-        style={[
-          props.style,
-          {
-            backgroundColor: props.isDarkMode ? "rgba(44,44,46,0.96)" : "rgba(255,255,255,0.96)",
-            borderWidth: 1,
-            borderColor: props.isDarkMode ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)",
-          },
-        ]}
-      >
-        {props.children}
-      </View>
-    </Animated.View>
-  );
-}
-
-type ComposerStatusPillState = {
-  readonly kind: "unavailable" | "reconnecting" | "syncing";
-  readonly label: string;
-};
-
-function composerConnectionStatus(input: {
-  readonly connectionError: string | null;
-  readonly connectionState: RemoteClientConnectionState;
-  readonly environmentLabel: string | null;
-  readonly threadSyncPhase?: "loading" | "syncing" | null;
-}): ComposerStatusPillState | null {
-  const environmentLabel = input.environmentLabel ?? "Environment";
-
-  switch (input.connectionState) {
-    case "connecting":
-    case "reconnecting":
-      return {
-        kind: "reconnecting",
-        label:
-          input.connectionError === null
-            ? `Reconnecting to ${environmentLabel}...`
-            : `Failed to connect. Retrying ${environmentLabel}...`,
-      };
-    case "offline":
-      return { kind: "unavailable", label: "You are offline" };
-    case "error":
-      return {
-        kind: "unavailable",
-        label: input.connectionError
-          ? `Failed to connect to ${environmentLabel}: ${input.connectionError}`
-          : `Failed to connect to ${environmentLabel}`,
-      };
-    case "available":
-      return { kind: "unavailable", label: `${environmentLabel} is not connected` };
-    case "connected":
-      break;
-  }
-
-  // Connected: the pill is the single loading/sync indicator. One stable
-  // label per open — "Loading" when starting from scratch, "Syncing" when
-  // cached messages are already visible.
-  switch (input.threadSyncPhase) {
-    case "loading":
-      return { kind: "syncing", label: "Loading messages..." };
-    case "syncing":
-      return { kind: "syncing", label: "Syncing messages..." };
-    default:
-      return null;
-  }
-}
-
-const ComposerConnectionStatusPill = memo(function ComposerConnectionStatusPill(props: {
-  readonly onPress: () => void;
-  readonly status: ComposerStatusPillState;
-}) {
-  const isReconnecting = props.status.kind !== "unavailable";
-
-  return (
-    <Animated.View
-      className="absolute inset-x-0 bottom-full items-center pb-2"
-      entering={FadeInDown.duration(180)}
-      exiting={FadeOutDown.duration(140)}
-      pointerEvents="box-none"
-    >
-      <Pressable
-        accessibilityRole="button"
-        onPress={props.onPress}
-        className="max-w-full flex-row items-center gap-2 rounded-full bg-white/90 px-3 py-2 shadow-sm active:opacity-70 dark:bg-neutral-900/90"
-      >
-        {isReconnecting ? (
-          <ActivityIndicator size="small" color="#8e8e93" />
-        ) : (
-          <View className="h-2 w-2 rounded-full bg-red-500" />
-        )}
-        <Text
-          className="max-w-[260px] text-sm font-t3-bold leading-snug text-foreground"
-          numberOfLines={1}
-        >
-          {props.status.label}
-        </Text>
-      </Pressable>
-    </Animated.View>
-  );
-});
 
 export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposerProps) {
   const isDarkMode = useColorScheme() === "dark";
@@ -367,41 +160,18 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
     setIsFocused(false);
     onExpandedChange?.(false);
   }, [onExpandedChange]);
+
   const currentModelSelection = props.selectedThread.modelSelection;
   const [modelPolicyOpen, setModelPolicyOpen] = useState(false);
-  const [noSlopModalOpen, setNoSlopModalOpen] = useState(false);
+  const openModelPolicy = useCallback(() => setModelPolicyOpen(true), []);
+
   const policySettings =
     useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId)) ??
     DEFAULT_SERVER_SETTINGS;
-  const policyThreads = useThreadShells();
-  const referenceProjects = useProjects();
-  const { environments: referenceEnvironments } = useEnvironments();
-  const modelPolicyChain = useMemo(
-    () =>
-      threadModelPolicyChain({
-        threadId: props.selectedThread.id,
-        policies: policySettings.threadModelPolicies,
-        getParent: (id) => {
-          const thread =
-            id === props.selectedThread.id
-              ? props.selectedThread
-              : policyThreads.find(
-                  (entry) => entry.environmentId === props.environmentId && entry.id === id,
-                );
-          return thread ? (thread.sideChatParentThreadId ?? null) : undefined;
-        },
-      }),
-    [props.selectedThread, props.environmentId, policySettings.threadModelPolicies, policyThreads],
-  );
-  const isModelAllowed = useCallback(
-    (selection: ModelSelection) =>
-      (modelPolicyChain.complete || Object.keys(policySettings.threadModelPolicies).length === 0) &&
-      modelAccessPoliciesAllow(modelPolicyChain.policies, selection),
-    [modelPolicyChain, policySettings.threadModelPolicies],
-  );
-  const selectedModelBlocked = !isModelAllowed(currentModelSelection);
-  const currentRuntimeMode = props.selectedThread.runtimeMode;
-  const currentInteractionMode = props.selectedThread.interactionMode ?? "default";
+  const needsPolicyParentThreads =
+    props.selectedThread.sideChatParentThreadId !== null &&
+    Object.keys(policySettings.threadModelPolicies).length > 0;
+
   const connectionStatus = composerConnectionStatus({
     connectionError: props.connectionError,
     connectionState: props.connectionState,
@@ -410,348 +180,67 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
   });
   const toolbarFadeOpaque = isDarkMode ? "rgba(0,0,0,0.95)" : "rgba(255,255,255,0.95)";
   const toolbarFadeTransparent = isDarkMode ? "rgba(0,0,0,0)" : "rgba(255,255,255,0)";
-  const selectedProviderStatus = useMemo(() => {
-    if (!props.serverConfig) return null;
-    return (
-      props.serverConfig.providers.find(
-        (p) => p.instanceId === props.selectedThread.modelSelection.instanceId,
-      ) ?? null
-    );
-  }, [props.serverConfig, props.selectedThread.modelSelection.instanceId]);
+  const turnState = props.selectedThread.session?.activeTurnId
+    ? (props.sharedTurnState ?? "unconfirmed")
+    : undefined;
+  const shared = useMemo(
+    () =>
+      sharedProviderDisplay(
+        policySettings,
+        props.serverConfig?.providers ?? [],
+        currentModelSelection.instanceId,
+        turnState,
+      ),
+    [policySettings, props.serverConfig, currentModelSelection.instanceId, turnState],
+  );
+  const effectiveInstanceId = shared?.selection?.instanceId ?? currentModelSelection.instanceId;
+  const selectedProviderStatus = useMemo(
+    () => props.serverConfig?.providers.find((p) => p.instanceId === effectiveInstanceId) ?? null,
+    [props.serverConfig, effectiveInstanceId],
+  );
 
-  // ── Trigger detection ────────────────────────────────────
-  const [composerSelection, setComposerSelection] = useState(() => ({
-    start: props.draftMessage.length,
-    end: props.draftMessage.length,
-  }));
-
-  const handleSelectionChange = useCallback((selection: ComposerEditorSelection) => {
-    setComposerSelection(selection);
-  }, []);
-  useEffect(() => {
-    const end = props.draftMessage.length;
-    setComposerSelection((selection) => {
-      const start = Math.min(selection.start, end);
-      const selectionEnd = Math.min(selection.end, end);
-      if (start === selection.start && selectionEnd === selection.end) {
-        return selection;
-      }
-      return { start, end: selectionEnd };
-    });
-  }, [props.draftMessage.length]);
-
-  const composerTrigger = useMemo<ComposerTrigger | null>(() => {
-    if (composerSelection.start !== composerSelection.end) {
-      return null;
-    }
-    return detectComposerTrigger(props.draftMessage, composerSelection.end);
-  }, [composerSelection, props.draftMessage]);
-  const pathSearch = useComposerPathSearch({
+  const {
+    composerSelection,
+    handleSelectionChange,
+    composerTrigger,
+    composerMenuItems,
+    isPathSearchPending,
+    handleCommandSelect,
+    policyThreads,
+  } = useThreadComposerCommands({
     environmentId: props.environmentId,
-    cwd: composerTrigger?.kind === "path" ? props.projectCwd : null,
-    query: composerTrigger?.kind === "path" ? composerTrigger.query : null,
+    projectCwd: props.projectCwd,
+    draftMessage: props.draftMessage,
+    selectedThread: props.selectedThread,
+    serverConfig: props.serverConfig,
+    selectedProviderStatus,
+    needsPolicyParentThreads,
+    onChangeDraftMessage: props.onChangeDraftMessage,
+    onUpdateInteractionMode: props.onUpdateInteractionMode,
   });
 
-  const mentionThread = composerTrigger?.kind === "path" ? props.selectedThread : null;
-  const artifactList = useEnvironmentQuery(
-    mentionThread
-      ? threadArtifactEnvironment.list({
-          environmentId: props.environmentId,
-          input: { threadId: mentionThread.id, includeArchived: true },
-        })
-      : null,
-  ).data;
-  const tabList = useEnvironmentQuery(
-    mentionThread
-      ? previewEnvironment.list({
-          environmentId: props.environmentId,
-          input: { threadId: mentionThread.id },
-        })
-      : null,
-  ).data;
-  const composerMenuItems: ComposerCommandItem[] = useMemo(() => {
-    if (!composerTrigger) return [];
-
-    if (composerTrigger.kind === "slash-command") {
-      const q = composerTrigger.query.toLowerCase();
-      const allBuiltIn = [
-        {
-          id: "cmd:model",
-          type: "slash-command" as const,
-          command: "model",
-          label: "/model",
-          description: "Switch model",
-        },
-        {
-          id: "cmd:plan",
-          type: "slash-command" as const,
-          command: "plan",
-          label: "/plan",
-          description: "Switch to plan mode",
-        },
-        {
-          id: "cmd:default",
-          type: "slash-command" as const,
-          command: "default",
-          label: "/default",
-          description: "Switch to default mode",
-        },
-        {
-          id: "cmd:sidechat",
-          type: "slash-command" as const,
-          command: "sidechat",
-          label: "/sidechat",
-          description: "Ask the agent to create a side chat for a task",
-        },
-        {
-          id: "cmd:noslop",
-          type: "slash-command" as const,
-          command: "noslop",
-          label: "/noslop",
-          description: "Configure role and target for audit until grade A",
-        },
-      ];
-      const builtIn = allBuiltIn.filter((item) => item.command.includes(q));
-
-      const providerCommands: ComposerCommandItem[] = [];
-      for (const cmd of selectedProviderStatus?.slashCommands ?? []) {
-        if (cmd.name.toLowerCase() === "sidechat" || !cmd.name.toLowerCase().includes(q)) continue;
-        providerCommands.push({
-          id: `pcmd:${cmd.name}`,
-          type: "provider-slash-command" as const,
-          command: cmd,
-          label: `/${cmd.name}`,
-          description: cmd.description ?? "",
-        });
-      }
-
-      return [...builtIn, ...providerCommands];
-    }
-
-    if (composerTrigger.kind === "skill") {
-      const enabledSkills = (selectedProviderStatus?.skills ?? []).filter((s) => s.enabled);
-      const normalizedQuery = normalizeSearchQuery(composerTrigger.query, {
-        trimLeadingPattern: /^\$+/,
-      });
-
-      if (!normalizedQuery) {
-        return enabledSkills.slice(0, 20).map((skill) => ({
-          id: `skill:${skill.name}`,
-          type: "skill" as const,
-          skill,
-          label: skill.displayName ?? skill.name,
-          description: skill.shortDescription ?? skill.description ?? "",
-        }));
-      }
-
-      const ranked: Array<{
-        item: (typeof enabledSkills)[number];
-        score: number;
-        tieBreaker: string;
-      }> = [];
-      for (const skill of enabledSkills) {
-        const displayLabel = (skill.displayName ?? skill.name).toLowerCase();
-        const scores = [
-          scoreQueryMatch({
-            value: skill.name.toLowerCase(),
-            query: normalizedQuery,
-            exactBase: 0,
-            prefixBase: 2,
-            boundaryBase: 4,
-            includesBase: 6,
-            fuzzyBase: 100,
-            boundaryMarkers: ["-", "_", "/"],
-          }),
-          scoreQueryMatch({
-            value: displayLabel,
-            query: normalizedQuery,
-            exactBase: 1,
-            prefixBase: 3,
-            boundaryBase: 5,
-            includesBase: 7,
-            fuzzyBase: 110,
-          }),
-          scoreQueryMatch({
-            value: skill.shortDescription?.toLowerCase() ?? "",
-            query: normalizedQuery,
-            exactBase: 20,
-            prefixBase: 22,
-            boundaryBase: 24,
-            includesBase: 26,
-          }),
-          scoreQueryMatch({
-            value: skill.description?.toLowerCase() ?? "",
-            query: normalizedQuery,
-            exactBase: 30,
-            prefixBase: 32,
-            boundaryBase: 34,
-            includesBase: 36,
-          }),
-        ].filter((s): s is number => s !== null);
-
-        if (scores.length > 0) {
-          insertRankedSearchResult(
-            ranked,
-            {
-              item: skill,
-              score: Math.min(...scores),
-              tieBreaker: `${displayLabel}\u0000${skill.name}`,
-            },
-            20,
-          );
-        }
-      }
-
-      return ranked.map(({ item: skill }) => ({
-        id: `skill:${skill.name}`,
-        type: "skill" as const,
-        skill,
-        label: skill.displayName ?? skill.name,
-        description: skill.shortDescription ?? skill.description ?? "",
-      }));
-    }
-
-    if (composerTrigger.kind === "path") {
-      const projectByKey = new Map(
-        referenceProjects.map((project) => [`${project.environmentId}:${project.id}`, project]),
-      );
-      const referenceEnvironment = (candidateEnvironmentId: EnvironmentId) =>
-        candidateEnvironmentId === props.environmentId ? null : candidateEnvironmentId;
-
-      const chats = searchComposerReferenceChats({
-        chats: policyThreads,
-        query: composerTrigger.query,
-        currentThread: { environmentId: props.environmentId, id: props.selectedThread.id },
-        isHiddenProject: (projectEnvironmentId, projectId) => {
-          const project = projectByKey.get(`${projectEnvironmentId}:${projectId}`);
-          return project
-            ? isOrchestratorProjectId(project.id) || isStorageCleanupProject(project)
-            : false;
-        },
-      }).map(({ candidate: thread, rank }) => ({
-        rank,
-        item: {
-          id: `chat:${thread.environmentId}:${thread.id}`,
-          type: "chat" as const,
-          reference: {
-            kind: "chat" as const,
-            id: thread.id,
-            environmentId: referenceEnvironment(thread.environmentId),
-          },
-          label: thread.title,
-          description: projectByKey.get(`${thread.environmentId}:${thread.projectId}`)?.title ?? "",
-        },
-      }));
-
-      const projects = searchComposerReferenceProjects({
-        projects: referenceProjects.filter((project) => !isBuiltInProject(project)),
-        query: composerTrigger.query,
-      }).map(({ candidate: project, rank }) => ({
-        rank,
-        item: {
-          id: `project:${project.environmentId}:${project.id}`,
-          type: "project" as const,
-          reference: {
-            kind: "project" as const,
-            id: project.id,
-            environmentId: referenceEnvironment(project.environmentId),
-          },
-          label: project.title,
-          description: project.workspaceRoot,
-        },
-      }));
-
-      const environments = searchComposerReferenceEnvironments({
-        environments: referenceEnvironments.map((env) => {
-          const os = formatEnvironmentPlatformOs(env.serverConfig?.environment.platform.os);
-          const isCurrent = env.environmentId === props.environmentId;
-          return {
-            id: env.environmentId,
-            label: env.label,
-            aliases: [...(os ? [os] : []), ...(isCurrent ? ["this computer", "local"] : [])],
-            isCurrent,
-            isConnected: env.connection.phase === "connected",
-            env,
-          };
-        }),
-        query: composerTrigger.query,
-      }).map(({ candidate: { env }, rank }) => ({
-        rank,
-        item: {
-          id: `environment:${env.environmentId}`,
-          type: "environment" as const,
-          reference: {
-            kind: "environment" as const,
-            id: env.environmentId,
-            environmentId: null,
-          },
-          label: env.label,
-          description: formatEnvironmentReferenceDetail({
-            isCurrent: env.environmentId === props.environmentId,
-            platformOs: env.serverConfig?.environment.platform.os,
-            phase: env.connection.phase,
-          }),
-        },
-      }));
-
-      const files: ComposerCommandItem[] = pathSearch.entries.map((entry) => {
-        const parts = entry.path.split("/");
-        return {
-          id: `path:${entry.path}`,
-          type: "path" as const,
-          path: entry.path,
-          kind: entry.kind,
-          label: parts[parts.length - 1] ?? entry.path,
-          description: parts.length > 1 ? parts.slice(0, -1).join("/") : "",
-        };
-      });
-
-      const features = searchSollaFeatureMentions(composerTrigger.query);
-      const tools = searchSollaToolMentions(
-        props.serverConfig?.sollaToolMentions,
-        composerTrigger.query,
-      );
-      const mentions = orderComposerMentionItems<ComposerCommandItem>({
-        ...searchComposerResources({
-          query: composerTrigger.query,
-          artifacts: artifactList?.artifacts ?? [],
-          tabs: tabList?.sessions ?? [],
-        }),
-        query: composerTrigger.query,
-        chats,
-        projects,
-        environments,
-        files,
-      });
-      return composerTrigger.query
-        ? [...features, ...tools, ...mentions]
-        : [...mentions, ...features, ...tools];
-    }
-
-    return [];
-  }, [
-    artifactList,
-    tabList,
-    composerTrigger,
-    pathSearch.entries,
-    policyThreads,
-    props.environmentId,
-    props.selectedThread.id,
-    props.serverConfig?.sollaToolMentions,
-    referenceEnvironments,
-    referenceProjects,
-    selectedProviderStatus,
-  ]);
-
-  // ── Handle command selection ──────────────────────────────
   const {
-    onChangeDraftMessage,
-    onUpdateInteractionMode,
-    draftMessage,
-    hasQueuedSendNow,
-    onPromoteQueuedMessages,
-    onSendMessage,
-  } = props;
+    selectedModelBlocked,
+    currentModelOption,
+    configurationLabel,
+    modelMenuActions,
+    optionsMenuActions,
+    handleModelMenuAction,
+    handleOptionsMenuAction,
+  } = useThreadComposerMenus({
+    environmentId: props.environmentId,
+    selectedThread: props.selectedThread,
+    serverConfig: props.serverConfig,
+    policySettings,
+    shared,
+    policyThreads,
+    onUpdateModelSelection: props.onUpdateModelSelection,
+    onUpdateRuntimeMode: props.onUpdateRuntimeMode,
+    onUpdateInteractionMode: props.onUpdateInteractionMode,
+    onOpenModelPolicy: openModelPolicy,
+  });
+
+  const { hasQueuedSendNow, onPromoteQueuedMessages, onSendMessage } = props;
 
   const submitWithOptions = useCallback(
     async (allowEmptyResume: boolean) => {
@@ -766,10 +255,6 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
         return;
       }
       if (submitAction === null) return;
-      if (parseNoSlopSlashCommand(draftMessage.trim()) === "") {
-        setNoSlopModalOpen(true);
-        return;
-      }
       const threadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
       if (inFlightThreadIdsRef.current.has(threadKey)) return;
       inFlightThreadIdsRef.current.add(threadKey);
@@ -785,232 +270,17 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
       selectedModelBlocked,
       hasContent,
       hasQueuedSendNow,
-      draftMessage,
       onPromoteQueuedMessages,
       onSendMessage,
       props.environmentId,
       props.selectedThread.id,
     ],
   );
-  const submitNoSlopPrompt = useCallback(
-    async (prompt: string) => {
-      if (selectedModelBlocked) return;
-      const threadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
-      if (inFlightThreadIdsRef.current.has(threadKey)) return;
-      inFlightThreadIdsRef.current.add(threadKey);
-      try {
-        await onSendMessage({ promptOverride: prompt });
-      } finally {
-        inFlightThreadIdsRef.current.delete(threadKey);
-      }
-    },
-    [selectedModelBlocked, onSendMessage, props.environmentId, props.selectedThread.id],
-  );
   const handleKeyboardSubmit = useCallback(() => submitWithOptions(false), [submitWithOptions]);
   const handleSendPress = useCallback(
     () => submitWithOptions(canResumeOnEmpty),
     [canResumeOnEmpty, submitWithOptions],
   );
-  const handleCommandSelect = useCallback(
-    (item: ComposerCommandItem) => {
-      if (!composerTrigger) return;
-
-      if (item.type === "slash-command" && item.command === "noslop") {
-        const result = replaceTextRange(
-          draftMessage,
-          composerTrigger.rangeStart,
-          composerTrigger.rangeEnd,
-          "",
-        );
-        setComposerSelection({ start: result.cursor, end: result.cursor });
-        onChangeDraftMessage(result.text);
-        setNoSlopModalOpen(true);
-        return;
-      }
-
-      if (
-        item.type === "slash-command" &&
-        (item.command === "plan" || item.command === "default")
-      ) {
-        const result = replaceTextRange(
-          draftMessage,
-          composerTrigger.rangeStart,
-          composerTrigger.rangeEnd,
-          "",
-        );
-        setComposerSelection({ start: result.cursor, end: result.cursor });
-        onChangeDraftMessage(result.text);
-        onUpdateInteractionMode(item.command);
-        return;
-      }
-
-      let replacement = "";
-      if (item.type === "path") {
-        replacement = `${serializeComposerFileLink(item.path)} `;
-      } else if (
-        item.type === "chat" ||
-        item.type === "project" ||
-        item.type === "environment" ||
-        item.type === "artifact" ||
-        item.type === "tab"
-      ) {
-        replacement = `${serializeComposerReferenceLink(item.label, item.reference)} `;
-      } else if (item.type === "solla-tool" || item.type === "solla-feature") {
-        replacement = `${item.label} `;
-      } else if (item.type === "skill") {
-        replacement = `$${item.skill.name} `;
-      } else if (item.type === "slash-command") {
-        replacement = `/${item.command} `;
-      } else if (item.type === "provider-slash-command") {
-        replacement = `/${item.command.name} `;
-      }
-
-      const result = replaceTextRange(
-        draftMessage,
-        composerTrigger.rangeStart,
-        composerTrigger.rangeEnd,
-        replacement,
-      );
-      setComposerSelection({ start: result.cursor, end: result.cursor });
-      onChangeDraftMessage(result.text);
-    },
-    [composerTrigger, draftMessage, onChangeDraftMessage, onUpdateInteractionMode],
-  );
-
-  // ── Model menu ───────────────────────────────────────────
-  const modelOptions = useMemo(
-    () => buildModelOptions(props.serverConfig, currentModelSelection),
-    [props.serverConfig, currentModelSelection],
-  );
-  const providerGroups = useMemo(() => groupByProvider(modelOptions), [modelOptions]);
-  const currentModelOption =
-    modelOptions.find(
-      (option) =>
-        option.selection.instanceId === currentModelSelection.instanceId &&
-        option.selection.model === currentModelSelection.model,
-    ) ?? null;
-  const providerOptionDescriptors = useMemo(
-    () =>
-      resolveProviderOptionDescriptors({
-        capabilities: currentModelOption?.capabilities,
-        selections: currentModelSelection.options,
-      }),
-    [currentModelOption?.capabilities, currentModelSelection.options],
-  );
-  const configurationLabel = useMemo(
-    () => providerOptionsConfigurationLabel(providerOptionDescriptors),
-    [providerOptionDescriptors],
-  );
-  const modelMenuActions = useMemo(
-    () =>
-      providerGroups.map((group) => ({
-        id: `provider:${group.providerKey}`,
-        title: group.providerLabel,
-        subtitle: group.models.find(
-          (model) =>
-            model.selection.instanceId === currentModelSelection.instanceId &&
-            model.selection.model === currentModelSelection.model,
-        )?.label,
-        subactions: group.models.map((option) => ({
-          id: `model:${option.key}`,
-          title: option.label,
-          attributes: { disabled: !isModelAllowed(option.selection) },
-          state:
-            option.selection.instanceId === currentModelSelection.instanceId &&
-            option.selection.model === currentModelSelection.model
-              ? ("on" as const)
-              : undefined,
-        })),
-      })),
-    [providerGroups, currentModelSelection, isModelAllowed],
-  );
-
-  // ── Options menu ─────────────────────────────────────────
-  const optionsMenuActions = useMemo(
-    () => [
-      ...buildProviderOptionMenuActions(providerOptionDescriptors),
-      {
-        id: "options-runtime",
-        title: "Runtime",
-        subtitle:
-          currentRuntimeMode === "approval-required"
-            ? "Approve actions"
-            : currentRuntimeMode === "auto-accept-edits"
-              ? "Auto-accept edits"
-              : currentRuntimeMode === "auto"
-                ? "Auto"
-                : "Full access",
-        subactions: [
-          { id: "options:runtime:approval-required", title: "Approve actions" },
-          { id: "options:runtime:auto-accept-edits", title: "Auto-accept edits" },
-          { id: "options:runtime:auto", title: "Auto" },
-          { id: "options:runtime:full-access", title: "Full access" },
-        ].map((option) => {
-          const value = option.id.replace("options:runtime:", "");
-          return {
-            id: option.id,
-            title: option.title,
-            state: currentRuntimeMode === value ? ("on" as const) : undefined,
-          };
-        }),
-      },
-      {
-        id: "options-interaction",
-        title: "Interaction",
-        subtitle: currentInteractionMode === "plan" ? "Plan" : "Default",
-        subactions: [
-          { id: "options:interaction:default", title: "Default" },
-          { id: "options:interaction:plan", title: "Plan" },
-        ].map((option) => {
-          const value = option.id.replace("options:interaction:", "");
-          return {
-            id: option.id,
-            title: option.title,
-            state: currentInteractionMode === value ? ("on" as const) : undefined,
-          };
-        }),
-      },
-    ],
-    [currentInteractionMode, currentRuntimeMode, providerOptionDescriptors],
-  );
-
-  // ── Menu handlers ────────────────────────────────────────
-  function handleModelMenuAction(event: string) {
-    if (event === "model-restrictions") {
-      setModelPolicyOpen(true);
-      return;
-    }
-    if (!event.startsWith("model:")) {
-      return;
-    }
-    const modelKey = event.slice("model:".length);
-    const option = modelOptions.find((o) => o.key === modelKey);
-    if (option && isModelAllowed(option.selection)) {
-      props.onUpdateModelSelection(
-        selectModelWithHighEffort(currentModelSelection, option.selection, option.capabilities),
-      );
-    }
-  }
-
-  function handleOptionsMenuAction(event: string) {
-    const providerOptions = applyProviderOptionMenuEvent(providerOptionDescriptors, event);
-    if (providerOptions) {
-      props.onUpdateModelSelection({
-        ...currentModelSelection,
-        options: providerOptions,
-      });
-      return;
-    }
-    if (event.startsWith("options:runtime:")) {
-      const runtimeMode = event.slice("options:runtime:".length) as RuntimeMode;
-      props.onUpdateRuntimeMode(runtimeMode);
-      return;
-    }
-    if (event.startsWith("options:interaction:")) {
-      const interactionMode = event.slice("options:interaction:".length) as ProviderInteractionMode;
-      props.onUpdateInteractionMode(interactionMode);
-    }
-  }
 
   return (
     <Animated.View
@@ -1036,18 +306,6 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
         visible={modelPolicyOpen}
         onClose={() => setModelPolicyOpen(false)}
       />
-      <NoSlopModal
-        visible={noSlopModalOpen}
-        disabledReason={
-          selectedModelBlocked
-            ? "This model is blocked. Choose an allowed model or change Model restrictions."
-            : null
-        }
-        onClose={() => setNoSlopModalOpen(false)}
-        onSubmit={(prompt) => {
-          void submitNoSlopPrompt(prompt);
-        }}
-      />
       <Animated.View
         className="relative w-full self-center"
         layout={COMPOSER_LAYOUT_TRANSITION}
@@ -1059,7 +317,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
               environmentId={props.environmentId}
               items={composerMenuItems}
               triggerKind={composerTrigger.kind}
-              isLoading={pathSearch.isPending}
+              isLoading={isPathSearchPending}
               onSelect={handleCommandSelect}
             />
           </View>
@@ -1146,132 +404,53 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
             />
           </View>
           {!isExpanded && props.draftAttachments.length > 0 ? (
-            <View className="flex-row gap-1 pl-1">
-              {props.draftAttachments.slice(0, 3).map((image) => (
-                <Pressable key={image.id} onPress={() => onPressImage(image.previewUri)}>
-                  <Image
-                    source={{ uri: image.previewUri }}
-                    className="size-[30px] rounded-lg bg-subtle"
-                    resizeMode="cover"
-                  />
-                </Pressable>
-              ))}
-              {props.draftAttachments.length > 3 ? (
-                <View className="size-[30px] items-center justify-center rounded-lg bg-subtle-strong">
-                  <Text className="text-foreground-muted text-2xs font-t3-bold">
-                    +{props.draftAttachments.length - 3}
-                  </Text>
-                </View>
-              ) : null}
-            </View>
+            <ThreadComposerCollapsedAttachments
+              attachments={props.draftAttachments}
+              onPressImage={onPressImage}
+            />
           ) : null}
           {!isExpanded ? (
-            <Animated.View
-              className="flex-row items-center gap-1.5"
-              entering={FadeIn.duration(180)}
-              exiting={FadeOut.duration(100)}
-            >
-              {showQueuedPromotionAction ? (
-                <ControlPill
-                  accessibilityLabel={queuedPromotionLabel}
-                  label={props.isPromotingQueuedMessages ? "Sending queued…" : "Send queued now"}
-                  variant="pill"
-                  disabled={!canPromoteQueued}
-                  onPress={props.onPromoteQueuedMessages}
-                />
-              ) : null}
-              {showStopAction ? (
-                <ControlPill icon="stop.fill" variant="danger" onPress={props.onStopThread} />
-              ) : (
-                <ControlPill
-                  accessibilityLabel={sendLabel}
-                  icon="arrow.up"
-                  variant="primary"
-                  disabled={!canSend || selectedModelBlocked}
-                  onPress={handleSendPress}
-                />
-              )}
-            </Animated.View>
+            <ThreadComposerCollapsedActions
+              canPromoteQueued={canPromoteQueued}
+              canSend={canSend}
+              isPromotingQueuedMessages={props.isPromotingQueuedMessages}
+              onPromoteQueuedMessages={props.onPromoteQueuedMessages}
+              onSendPress={handleSendPress}
+              onStopThread={props.onStopThread}
+              queuedPromotionLabel={queuedPromotionLabel}
+              selectedModelBlocked={selectedModelBlocked}
+              sendLabel={sendLabel}
+              showQueuedPromotionAction={showQueuedPromotionAction}
+              showStopAction={showStopAction}
+            />
           ) : null}
         </ComposerSurface>
 
         {isExpanded ? (
-          // Toolbar row — matches draft page layout (expanded only)
-          <Animated.View entering={FadeIn.duration(160)} exiting={FadeOut.duration(120)}>
-            <ComposerToolbarRow paddingBottom={8} paddingHorizontal={0} paddingTop={8}>
-              <ComposerToolbarScroller
-                fadeOpaque={toolbarFadeOpaque}
-                fadeTransparent={toolbarFadeTransparent}
-              >
-                {showQueuedPromotionAction ? (
-                  <ComposerToolbarButton
-                    accessibilityLabel={queuedPromotionLabel}
-                    label={props.isPromotingQueuedMessages ? "Sending queued…" : "Send queued now"}
-                    disabled={!canPromoteQueued}
-                    onPress={props.onPromoteQueuedMessages}
-                    showChevron={false}
-                  />
-                ) : null}
-                {showStopAction && showQueuedPromotionAction ? (
-                  <ComposerToolbarButton
-                    accessibilityLabel="Stop"
-                    icon="stop.fill"
-                    variant="danger"
-                    onPress={props.onStopThread}
-                    showChevron={false}
-                  />
-                ) : null}
-                <ComposerToolbarButton
-                  accessibilityLabel="Add attachment"
-                  icon="plus"
-                  onPress={() => void props.onPickDraftImages()}
-                  showChevron={false}
-                />
-                <ControlPillMenu
-                  actions={[
-                    { id: "model-restrictions", title: "Model restrictions…" },
-                    ...modelMenuActions,
-                  ]}
-                  onPressAction={({ nativeEvent }) => handleModelMenuAction(nativeEvent.event)}
-                >
-                  <ComposerToolbarTrigger
-                    accessibilityLabel="Model"
-                    iconNode={
-                      <ProviderIcon provider={currentModelOption?.providerDriver} size={16} />
-                    }
-                    label={currentModelOption?.label ?? currentModelSelection.model}
-                  />
-                </ControlPillMenu>
-                <ControlPillMenu
-                  actions={optionsMenuActions}
-                  onPressAction={({ nativeEvent }) => handleOptionsMenuAction(nativeEvent.event)}
-                >
-                  <ComposerToolbarTrigger
-                    accessibilityLabel="Configuration"
-                    icon="slider.horizontal.3"
-                    label={configurationLabel}
-                  />
-                </ControlPillMenu>
-                {showStopAction && !showQueuedPromotionAction ? (
-                  <ComposerToolbarButton
-                    accessibilityLabel="Stop"
-                    icon="stop.fill"
-                    variant="danger"
-                    onPress={props.onStopThread}
-                    showChevron={false}
-                  />
-                ) : null}
-              </ComposerToolbarScroller>
-              <ComposerToolbarButton
-                accessibilityLabel={sendLabel}
-                icon="arrow.up"
-                variant="primary"
-                disabled={!canSend || selectedModelBlocked}
-                onPress={handleSendPress}
-                showChevron={false}
-              />
-            </ComposerToolbarRow>
-          </Animated.View>
+          <ThreadComposerExpandedToolbar
+            canPromoteQueued={canPromoteQueued}
+            canSend={canSend}
+            configurationLabel={configurationLabel}
+            currentModelLabel={currentModelOption?.label ?? currentModelSelection.model}
+            sharedProvider={shared?.title}
+            currentModelProviderDriver={currentModelOption?.providerDriver}
+            isPromotingQueuedMessages={props.isPromotingQueuedMessages}
+            modelMenuActions={modelMenuActions}
+            onModelMenuAction={handleModelMenuAction}
+            onOptionsMenuAction={handleOptionsMenuAction}
+            onPickDraftImages={props.onPickDraftImages}
+            onPromoteQueuedMessages={props.onPromoteQueuedMessages}
+            onSendPress={handleSendPress}
+            onStopThread={props.onStopThread}
+            optionsMenuActions={optionsMenuActions}
+            queuedPromotionLabel={queuedPromotionLabel}
+            selectedModelBlocked={selectedModelBlocked}
+            sendLabel={sendLabel}
+            showQueuedPromotionAction={showQueuedPromotionAction}
+            showStopAction={showStopAction}
+            toolbarFadeOpaque={toolbarFadeOpaque}
+            toolbarFadeTransparent={toolbarFadeTransparent}
+          />
         ) : null}
 
         {/* Queue count */}

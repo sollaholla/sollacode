@@ -1,9 +1,11 @@
+import { readClipboardFiles } from "../../composerTransferClipboard";
+
 /**
  * Type-to-focus and paste-to-focus for the chat composer.
  *
- * A printable key or a plain-text paste that lands outside every editable,
- * interactive, floating, or browser surface is redirected into the composer,
- * so a person can start typing without clicking into it first.
+ * A printable key or a paste that lands outside every editable, interactive,
+ * floating, or browser surface is redirected into the composer, so a person
+ * can start typing or pasting text/attachments without clicking into it first.
  */
 
 /** Elements that take typed text themselves. */
@@ -92,11 +94,22 @@ export function shouldTypeToFocusComposer(event: KeyboardEvent): boolean {
 }
 
 /**
+ * True when a paste event outside every editable, interactive, floating, or
+ * browser surface should be redirected to the composer's full paste handler
+ * (which restores staged Cut transfers, clipboard files/items, and plain text).
+ */
+export function shouldRedirectPasteToComposer(event: ClipboardEvent): boolean {
+  if (!event.clipboardData) return false;
+  return shouldRedirectInputToComposer(event);
+}
+
+/**
  * Plain text pasted with nothing editable focused, such as after the resting
- * composer blurred. Files are left to the composer's own paste handler.
+ * composer blurred. Files (including macOS/Windows file-kind items) are left
+ * to the composer's full paste handler.
  */
 export function pasteTextToFocusComposer(event: ClipboardEvent): string | null {
-  if (!event.clipboardData || event.clipboardData.files.length > 0) return null;
+  if (!event.clipboardData || readClipboardFiles(event.clipboardData).length > 0) return null;
   if (!shouldRedirectInputToComposer(event)) return null;
   const text = event.clipboardData.getData("text/plain");
   return text.length > 0 ? text : null;

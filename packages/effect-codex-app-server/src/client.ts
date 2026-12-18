@@ -28,6 +28,10 @@ export interface CodexAppServerClientOptions {
   ) => Effect.Effect<void, never>;
   /** See {@link CodexProtocol.CodexAppServerPatchedProtocolOptions.requestTimeout}. */
   readonly requestTimeout?: Duration.Input;
+  /** See {@link CodexProtocol.CodexAppServerPatchedProtocolOptions.maxIncomingMessageLength}. */
+  readonly maxIncomingMessageLength?: number;
+  /** Tighter frame cap while a config/read is pending, before any JSON decoding. */
+  readonly maxConfigReadLength?: number;
   /**
    * Invoked once when the transport terminates — the input stream ended,
    * failed, or the reader defected. This is the only signal a session owner
@@ -110,11 +114,16 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
     | ((method: string, params: unknown) => Effect.Effect<void, CodexError.CodexAppServerError>)
     | undefined;
 
+  const lookupMethodSchema = <K extends PropertyKey, S>(
+    table: Readonly<Record<K, unknown>>,
+    method: K,
+  ): S | undefined => table[method] as S | undefined;
+
   const getServerRequestParamSchema = <M extends CodexRpc.ServerRequestMethod>(
     method: M,
   ):
     | Schema.Codec<CodexRpc.ServerRequestParamsByMethod[M], CodexRpc.ServerRequestParamsByMethod[M]>
-    | undefined => CodexRpc.SERVER_REQUEST_PARAMS[method] as never;
+    | undefined => lookupMethodSchema(CodexRpc.SERVER_REQUEST_PARAMS, method);
 
   const getServerRequestResponseSchema = <M extends CodexRpc.ServerRequestMethod>(
     method: M,
@@ -123,13 +132,13 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
         CodexRpc.ServerRequestResponsesByMethod[M],
         CodexRpc.ServerRequestResponsesByMethod[M]
       >
-    | undefined => CodexRpc.SERVER_REQUEST_RESPONSES[method] as never;
+    | undefined => lookupMethodSchema(CodexRpc.SERVER_REQUEST_RESPONSES, method);
 
   const getClientRequestParamSchema = <M extends CodexRpc.ClientRequestMethod>(
     method: M,
   ):
     | Schema.Codec<CodexRpc.ClientRequestParamsByMethod[M], CodexRpc.ClientRequestParamsByMethod[M]>
-    | undefined => CodexRpc.CLIENT_REQUEST_PARAMS[method] as never;
+    | undefined => lookupMethodSchema(CodexRpc.CLIENT_REQUEST_PARAMS, method);
 
   const getClientRequestResponseSchema = <M extends CodexRpc.ClientRequestMethod>(
     method: M,
@@ -138,7 +147,7 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
         CodexRpc.ClientRequestResponsesByMethod[M],
         CodexRpc.ClientRequestResponsesByMethod[M]
       >
-    | undefined => CodexRpc.CLIENT_REQUEST_RESPONSES[method] as never;
+    | undefined => lookupMethodSchema(CodexRpc.CLIENT_REQUEST_RESPONSES, method);
 
   const getClientNotificationParamSchema = <M extends CodexRpc.ClientNotificationMethod>(
     method: M,
@@ -147,7 +156,7 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
         CodexRpc.ClientNotificationParamsByMethod[M],
         CodexRpc.ClientNotificationParamsByMethod[M]
       >
-    | undefined => CodexRpc.CLIENT_NOTIFICATION_PARAMS[method] as never;
+    | undefined => lookupMethodSchema(CodexRpc.CLIENT_NOTIFICATION_PARAMS, method);
 
   const dispatchNotification = (
     notification: CodexProtocol.CodexAppServerIncomingNotification,
@@ -235,6 +244,12 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
     ...(options.logOutgoing !== undefined ? { logOutgoing: options.logOutgoing } : {}),
     ...(options.logger ? { logger: options.logger } : {}),
     ...(options.requestTimeout !== undefined ? { requestTimeout: options.requestTimeout } : {}),
+    ...(options.maxConfigReadLength !== undefined
+      ? { maxConfigReadLength: options.maxConfigReadLength }
+      : {}),
+    ...(options.maxIncomingMessageLength !== undefined
+      ? { maxIncomingMessageLength: options.maxIncomingMessageLength }
+      : {}),
     ...(options.onTermination !== undefined ? { onTermination: options.onTermination } : {}),
     onNotification: dispatchNotification,
     onRequest: dispatchRequest,

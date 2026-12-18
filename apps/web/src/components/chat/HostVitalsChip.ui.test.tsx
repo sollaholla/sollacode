@@ -25,20 +25,36 @@ vi.mock("./StorageCleanupPopover", () => ({
   StorageCleanupPopover: ({
     environmentId,
     storage,
+    compact,
+    hostLabel,
   }: {
     environmentId: EnvironmentId;
     storage: NonNullable<HostVitals["storage"]>;
+    compact?: boolean;
+    hostLabel?: string;
   }) => (
-    <button data-environment={environmentId} data-free={storage.freeBytes}>
+    <button
+      data-environment={environmentId}
+      data-free={storage.freeBytes}
+      data-compact={compact ? "true" : "false"}
+      data-host-label={hostLabel ?? ""}
+    >
       Storage details
     </button>
   ),
 }));
 
-function render(environmentId: EnvironmentId) {
+function render(
+  environmentId: EnvironmentId,
+  options?: { readonly compact?: boolean; readonly hostLabel?: string },
+) {
   return renderToStaticMarkup(
     <TooltipProvider>
-      <HostVitalsChip environmentId={environmentId} />
+      <HostVitalsChip
+        environmentId={environmentId}
+        compact={options?.compact}
+        hostLabel={options?.hostLabel}
+      />
     </TooltipProvider>,
   );
 }
@@ -63,10 +79,20 @@ describe("HostVitalsChip", () => {
     const html = render(remote);
     expect(html).toContain('data-environment="remote"');
     expect(html).toContain("Battery: 87%, on battery");
+    expect(html).not.toContain('role="status"');
   });
 
   it("hides the local chip when no storage data is available", () => {
     query.mockReturnValue({ data: { ...vitals, storage: null } });
     expect(render(local)).toBe("");
+  });
+
+  it("forwards compact sizing and redacted host labels for multi-environment headers", () => {
+    const html = render(remote, { compact: true, hostLabel: "Studio Mac 10.0.0.5" });
+    expect(html).toContain('data-environment="remote"');
+    expect(html).toContain('data-compact="true"');
+    expect(html).toContain("Studio Mac");
+    expect(html).not.toContain("10.0.0.5");
+    expect(html).toContain('aria-label="Host status for Studio Mac');
   });
 });

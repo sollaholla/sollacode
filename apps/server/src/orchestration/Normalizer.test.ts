@@ -1,3 +1,4 @@
+import * as NodeOS from "node:os";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -188,4 +189,153 @@ describe("normalizeDispatchCommand running-turn guard", () => {
       });
     }).pipe(Effect.provide(testLayer));
   });
+});
+
+describe("normalizeDispatchCommand project workspace root guard", () => {
+  it.effect(
+    "rejects bare $HOME, filesystem root, and sensitive host paths for project.create",
+    () => {
+      const testLayer = Layer.mergeAll(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-normalizer-root-guard-" }),
+        WorkspacePaths.layer,
+      ).pipe(Layer.provideMerge(NodeServices.layer));
+
+      return Effect.gen(function* () {
+        const forbiddenRoots = ["~", NodeOS.homedir(), "/", "~/.ssh", "~/Library/LaunchAgents"];
+        for (const workspaceRoot of forbiddenRoots) {
+          const command: ClientOrchestrationCommand = {
+            type: "project.create",
+            commandId: CommandId.make(`cmd-forbidden-${workspaceRoot}`),
+            projectId: ProjectId.make("project-forbidden"),
+            title: "Forbidden",
+            workspaceRoot,
+            createWorkspaceRootIfMissing: true,
+            createdAt: clientCreatedAt,
+          };
+          const error = yield* normalizeDispatchCommand(
+            canonicalizeClientCommandTimestamps(command, serverReceivedAt),
+          ).pipe(Effect.flip);
+          expect(error._tag).toBe("OrchestrationDispatchCommandError");
+          expect(error.message).toContain("Cannot use the home directory");
+        }
+      }).pipe(Effect.provide(testLayer));
+    },
+  );
+
+  it.effect(
+    "rejects forbidden host paths in thread.create, thread.meta.update, and thread.turn.start bootstrap worktree paths",
+    () => {
+      const testLayer = Layer.mergeAll(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-normalizer-worktree-guard-" }),
+        WorkspacePaths.layer,
+      ).pipe(Layer.provideMerge(NodeServices.layer));
+
+      return Effect.gen(function* () {
+        const { stateDir } = yield* ServerConfig;
+        const forbiddenPaths = ["/", "~", NodeOS.homedir(), "~/.ssh", stateDir];
+
+        for (const worktreePath of forbiddenPaths) {
+          const createErr = yield* normalizeDispatchCommand(
+            canonicalizeClientCommandTimestamps(
+              {
+                type: "thread.create",
+                commandId: CommandId.make(`cmd-wt-create-${worktreePath}`),
+                threadId: ThreadId.make("thread-wt-create"),
+                projectId: ProjectId.make("project-1"),
+                title: "Escape",
+                modelSelection: {
+                  instanceId: ProviderInstanceId.make("codex"),
+                  model: "gpt-5.4",
+                },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                branch: null,
+                worktreePath,
+                createdAt: clientCreatedAt,
+              },
+              serverReceivedAt,
+            ),
+          ).pipe(Effect.flip);
+          expect(createErr._tag).toBe("OrchestrationDispatchCommandError");
+
+          const metaErr = yield* normalizeDispatchCommand(
+            canonicalizeClientCommandTimestamps(
+              {
+                type: "thread.meta.update",
+                commandId: CommandId.make(`cmd-wt-meta-${worktreePath}`),
+                threadId: ThreadId.make("thread-wt-meta"),
+                worktreePath,
+              },
+              serverReceivedAt,
+            ),
+          ).pipe(Effect.flip);
+          expect(metaErr._tag).toBe("OrchestrationDispatchCommandError");
+
+          const bootstrapCreateErr = yield* normalizeDispatchCommand(
+            canonicalizeClientCommandTimestamps(
+              {
+                type: "thread.turn.start",
+                commandId: CommandId.make(`cmd-wt-boot-${worktreePath}`),
+                threadId: ThreadId.make("thread-wt-boot"),
+                message: {
+                  messageId: MessageId.make("msg-wt-boot"),
+                  role: "user",
+                  text: "hello",
+                  attachments: [],
+                },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                bootstrap: {
+                  createThread: {
+                    projectId: ProjectId.make("project-1"),
+                    title: "Boot",
+                    modelSelection: {
+                      instanceId: ProviderInstanceId.make("codex"),
+                      model: "gpt-5.4",
+                    },
+                    runtimeMode: "full-access",
+                    interactionMode: "default",
+                    branch: null,
+                    worktreePath,
+                    createdAt: clientCreatedAt,
+                  },
+                },
+                createdAt: clientCreatedAt,
+              },
+              serverReceivedAt,
+            ),
+          ).pipe(Effect.flip);
+          expect(bootstrapCreateErr._tag).toBe("OrchestrationDispatchCommandError");
+
+          const prepareErr = yield* normalizeDispatchCommand(
+            canonicalizeClientCommandTimestamps(
+              {
+                type: "thread.turn.start",
+                commandId: CommandId.make(`cmd-wt-prep-${worktreePath}`),
+                threadId: ThreadId.make("thread-wt-prep"),
+                message: {
+                  messageId: MessageId.make("msg-wt-prep"),
+                  role: "user",
+                  text: "hello",
+                  attachments: [],
+                },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                bootstrap: {
+                  prepareWorktree: {
+                    projectCwd: worktreePath,
+                    baseBranch: "main",
+                    branch: "feat/test",
+                  },
+                },
+                createdAt: clientCreatedAt,
+              },
+              serverReceivedAt,
+            ),
+          ).pipe(Effect.flip);
+          expect(prepareErr._tag).toBe("OrchestrationDispatchCommandError");
+        }
+      }).pipe(Effect.provide(testLayer));
+    },
+  );
 });

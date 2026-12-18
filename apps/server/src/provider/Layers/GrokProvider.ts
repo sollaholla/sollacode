@@ -18,6 +18,7 @@ import * as Result from "effect/Result";
 import { HttpClient } from "effect/unstable/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { createModelCapabilities } from "@t3tools/shared/model";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 
 import {
@@ -231,19 +232,19 @@ const discoverGrokModelsViaAcp = (
     return discovery;
   }).pipe(Effect.scoped);
 
-const runGrokVersionCommand = (
-  grokSettings: GrokSettings,
-  environment: NodeJS.ProcessEnv = process.env,
-) =>
+const runGrokVersionCommand = (grokSettings: GrokSettings, environment?: NodeJS.ProcessEnv) =>
   Effect.gen(function* () {
     const command = grokSettings.binaryPath || "grok";
+    const effectiveEnv = scrubServerProcessEnv(environment ?? process.env);
     const spawnCommand = yield* resolveSpawnCommand(command, ["--version"], {
-      env: environment,
+      env: effectiveEnv,
+      extendEnv: false,
     });
     return yield* spawnAndCollect(
       command,
       ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-        env: environment,
+        env: effectiveEnv,
+        extendEnv: false,
         shell: spawnCommand.shell,
       }),
     );
@@ -251,7 +252,7 @@ const runGrokVersionCommand = (
 
 export const checkGrokProviderStatus = Effect.fn("checkGrokProviderStatus")(function* (
   grokSettings: GrokSettings,
-  environment: NodeJS.ProcessEnv = process.env,
+  environment?: NodeJS.ProcessEnv,
   options?: {
     readonly acpDiscoveryTimeoutMs?: number;
     readonly authenticateTimeout?: Duration.Input;
@@ -261,12 +262,13 @@ export const checkGrokProviderStatus = Effect.fn("checkGrokProviderStatus")(func
   never,
   ChildProcessSpawner.ChildProcessSpawner | Crypto.Crypto
 > {
+  const effectiveEnvironment = scrubServerProcessEnv(environment ?? process.env);
   const acpDiscoveryTimeoutMs =
     options?.acpDiscoveryTimeoutMs ?? GROK_ACP_MODEL_DISCOVERY_TIMEOUT_MS;
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   const fallbackModels = grokModelsFromSettings(grokSettings.customModels);
 
-  const versionResult = yield* runGrokVersionCommand(grokSettings, environment).pipe(
+  const versionResult = yield* runGrokVersionCommand(grokSettings, effectiveEnvironment).pipe(
     Effect.timeoutOption(VERSION_PROBE_TIMEOUT_MS),
     Effect.result,
   );
@@ -350,7 +352,7 @@ export const checkGrokProviderStatus = Effect.fn("checkGrokProviderStatus")(func
 
   const discoveryExit = yield* discoverGrokModelsViaAcp(
     grokSettings,
-    environment,
+    effectiveEnvironment,
     options?.authenticateTimeout,
   ).pipe(Effect.timeoutOption(acpDiscoveryTimeoutMs), Effect.exit);
   if (Exit.isFailure(discoveryExit)) {

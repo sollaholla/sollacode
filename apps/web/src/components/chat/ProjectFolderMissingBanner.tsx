@@ -118,7 +118,7 @@ export function ProjectFolderMissingBanner(props: {
                   onChange={(event) => setNextPath(event.target.value)}
                   placeholder="/path/to/the/moved/folder"
                   aria-label="New project folder path"
-                  className="h-8 min-w-52 flex-1 font-mono text-xs"
+                  className="min-w-52 flex-1 font-mono text-base sm:h-8 sm:text-xs"
                   spellCheck={false}
                 />
                 <Button type="submit" size="xs" disabled={busy || nextPath.trim().length === 0}>

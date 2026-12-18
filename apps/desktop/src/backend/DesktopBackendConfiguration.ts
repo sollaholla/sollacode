@@ -450,7 +450,9 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
         // otherwise, and that compile sits on the critical path in front of
         // the readiness probe the main window waits on. The cache lives with
         // the rest of the app's regenerable caches; Node creates it on demand
-        // and silently falls back to no cache if it cannot.
+        // and silently falls back to no cache if it cannot. The server drops
+        // the variable from its own env at boot so children don't inherit it,
+        // and bounds the folder (apps/server/src/nodeCompileCacheRetention.ts).
         NODE_COMPILE_CACHE: environment.path.join(
           environment.baseDir,
           "caches",

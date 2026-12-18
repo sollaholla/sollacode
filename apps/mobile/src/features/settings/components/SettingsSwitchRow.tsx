@@ -16,7 +16,7 @@ export function SettingsSwitchRow(props: {
 }) {
   const icon = useThemeColor("--color-icon");
   const activeTrack = String(useThemeColor("--color-switch-active"));
-  const track = String(useThemeColor("--color-secondary-border"));
+  const track = String(useThemeColor("--color-switch-track"));
 
   return (
     <View
@@ -29,6 +29,7 @@ export function SettingsSwitchRow(props: {
       <SymbolView name={props.icon} size={22} tintColor={icon} type="monochrome" weight="regular" />
       <Text className="flex-1 text-lg text-foreground">{props.label}</Text>
       <Switch
+        accessibilityLabel={props.label}
         disabled={props.disabled}
         ios_backgroundColor={track}
         onValueChange={props.onValueChange}

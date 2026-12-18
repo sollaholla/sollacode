@@ -6,6 +6,7 @@
  * require the orchestration engine + server config in context; the ws handler,
  * which already has both, runs them alongside the VM lifecycle.
  */
+import { toVmAgentHandle } from "@t3tools/shared/vmAgents";
 import {
   AGENT_BUILDER_THREAD_ID,
   AGENT_BUILDER_THREAD_TITLE,
@@ -16,9 +17,10 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   MessageId,
   type ModelSelection,
+  type ProviderInteractionMode,
   ProviderInstanceId,
+  type RuntimeMode,
   ThreadId,
-  toVmAgentHandle,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "node:crypto";
 import * as DateTime from "effect/DateTime";
@@ -53,12 +55,17 @@ export const agentWorkingDirectoryName = (name: string, threadId: ThreadId): str
   return `${readableName}--${threadId}`;
 };
 
+export interface CreateAgentThreadOptions {
+  readonly runtimeMode?: RuntimeMode | undefined;
+  readonly interactionMode?: ProviderInteractionMode | undefined;
+}
+
 /**
  * Create the agent's dedicated single chat thread under the reserved (hidden)
  * agents project. Returns the new thread id, or null if creation failed — the
  * agent is still usable, its chat is just unavailable.
  */
-export const createAgentThread = (name: string) =>
+export const createAgentThread = (name: string, options?: CreateAgentThreadOptions) =>
   Effect.gen(function* () {
     const engine = yield* OrchestrationEngine.OrchestrationEngineService;
     const config = yield* ServerConfig.ServerConfig;
@@ -105,8 +112,8 @@ export const createAgentThread = (name: string) =>
         projectId: AGENTS_PROJECT_ID,
         title: name,
         modelSelection,
-        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-        runtimeMode: "full-access",
+        interactionMode: options?.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: options?.runtimeMode ?? "full-access",
         branch: null,
         // The reserved project keeps all agent chats grouped and hidden from
         // the normal project sidebar. This per-thread override is their actual

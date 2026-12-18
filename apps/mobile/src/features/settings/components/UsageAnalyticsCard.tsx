@@ -63,6 +63,7 @@ function MobileProviderFilterPills(props: {
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ selected: props.selectedProvider === null }}
+        hitSlop={{ top: 10, bottom: 10, left: 4, right: 4 }}
         onPress={() => props.onSelectProvider(null)}
         className={cn(
           "rounded-full border px-2.5 py-1 active:opacity-70",
@@ -90,6 +91,7 @@ function MobileProviderFilterPills(props: {
             key={entry.provider}
             accessibilityRole="button"
             accessibilityState={{ selected: active }}
+            hitSlop={{ top: 10, bottom: 10, left: 4, right: 4 }}
             onPress={() => props.onSelectProvider(active ? null : entry.provider)}
             className={cn(
               "flex-row items-center gap-1.5 rounded-full border px-2.5 py-1 active:opacity-70",
@@ -118,6 +120,7 @@ function MobileProviderFilterPills(props: {
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ selected: true }}
+          hitSlop={{ top: 10, bottom: 10, left: 4, right: 4 }}
           onPress={() => props.onSelectProvider(null)}
           className="rounded-full border border-foreground bg-foreground px-2.5 py-1 active:opacity-70"
         >
@@ -197,9 +200,10 @@ function MobileStorageUsageBar(props: {
                 <Pressable
                   key={item.key}
                   accessibilityRole="button"
+                  accessibilityLabel={`${item.label}, ${formatTokenCount(item.tokens)}, ${formatPercent(item.fraction)}`}
                   accessibilityState={{ selected: item.selected }}
                   onPress={item.onPress}
-                  className="w-1/2 active:opacity-70"
+                  className="min-h-11 w-1/2 justify-center active:opacity-70"
                 >
                   {body}
                 </Pressable>
@@ -294,6 +298,7 @@ export function MobileCacheAndAdeSummary(props: {
               {selectedProvider !== null ? (
                 <Pressable
                   accessibilityRole="button"
+                  hitSlop={{ top: 14, bottom: 14, left: 10, right: 10 }}
                   onPress={() => onSelectProvider(null)}
                   className="active:opacity-70"
                 >
@@ -311,7 +316,7 @@ export function MobileCacheAndAdeSummary(props: {
                   accessibilityState={{ selected }}
                   onPress={() => onSelectProvider(selected ? null : entry.provider)}
                   className={cn(
-                    "flex-row items-baseline justify-between gap-2 rounded-md px-1.5 py-1 active:opacity-70",
+                    "min-h-11 flex-row items-center justify-between gap-2 rounded-md px-1.5 py-1.5 active:opacity-70",
                     selected && "bg-subtle-strong",
                     dimmed && "opacity-55",
                   )}
@@ -396,6 +401,7 @@ export function MobileCacheAndAdeSummary(props: {
               {selectedProvider !== null ? (
                 <Pressable
                   accessibilityRole="button"
+                  hitSlop={{ top: 14, bottom: 14, left: 10, right: 10 }}
                   onPress={() => onSelectProvider(null)}
                   className="active:opacity-70"
                 >
@@ -413,7 +419,7 @@ export function MobileCacheAndAdeSummary(props: {
                   accessibilityState={{ selected }}
                   onPress={() => onSelectProvider(selected ? null : entry.provider)}
                   className={cn(
-                    "flex-row items-baseline justify-between gap-2 rounded-md px-1.5 py-1 active:opacity-70",
+                    "min-h-11 flex-row items-center justify-between gap-2 rounded-md px-1.5 py-1.5 active:opacity-70",
                     selected && "bg-subtle-strong",
                     dimmed && "opacity-55",
                   )}
@@ -511,6 +517,7 @@ export function MobileUsageAnalyticsSection(props: {
                 key={key}
                 accessibilityRole="button"
                 accessibilityState={{ selected: active }}
+                hitSlop={{ top: 10, bottom: 10, left: 4, right: 4 }}
                 onPress={() => setWindowKey(key)}
                 className={cn(
                   "rounded-full border px-3 py-1 active:opacity-70",

@@ -167,6 +167,48 @@ describe("spawnedChatStatus", () => {
       }),
     ).toEqual({ kind: "ended", outcome: "interrupted", key: "ended:turn-1" });
   });
+
+  it("reads a session paused on a usage limit or out of credits as blocked with the specific reason", () => {
+    expect(
+      look({
+        session: {
+          status: "error",
+          activeTurnId: null,
+          providerInstanceId: "claudeAgent",
+          lastError: "You've hit your usage limit",
+        },
+        modelSelection: { instanceId: "claudeAgent" },
+        latestTurn: null,
+      }),
+    ).toEqual({ kind: "blocked", reason: "usage-limit", key: "blocked:usage-limit:none" });
+
+    expect(
+      look({
+        session: {
+          status: "error",
+          activeTurnId: null,
+          providerInstanceId: "deepcode",
+          lastError: "402 Payment required: credits exhausted",
+        },
+        modelSelection: { instanceId: "deepcode" },
+        latestTurn: { turnId: "turn-2", state: "error", startedAt: "x", completedAt: "y" },
+      }),
+    ).toEqual({ kind: "blocked", reason: "out-of-credits", key: "blocked:out-of-credits:turn-2" });
+
+    // Switched to another provider instance: old instance's usage-limit error no longer classifies as usage-limit.
+    expect(
+      look({
+        session: {
+          status: "error",
+          activeTurnId: null,
+          providerInstanceId: "claudeAgent",
+          lastError: "You've hit your usage limit",
+        },
+        modelSelection: { instanceId: "codex" },
+        latestTurn: { turnId: "turn-2", state: "error", startedAt: "x", completedAt: "y" },
+      }),
+    ).toEqual({ kind: "blocked", reason: "failed", key: "blocked:failed:turn-2" });
+  });
 });
 
 describe("spawned chat notices", () => {
@@ -232,6 +274,28 @@ describe("spawned chat notices", () => {
     });
     expect(failed.split("\n")[0]).toBe("[Chat blocked: T]");
     expect(failed).toContain("failed and stopped: quota exhausted");
+
+    const usageLimited = spawnedChatNoticeText({
+      status: { kind: "blocked", reason: "usage-limit", key: "blocked:usage-limit:turn-1" },
+      title: "Fix build",
+      threadId: "c",
+      interactionMode: "default",
+      errorMessage: "You've hit your usage limit",
+      usageLimit: {
+        providerInstanceId: "claudeAgent",
+        providerName: "Claude",
+        accountLabel: "Work",
+        model: "claude-opus",
+        resetsAt: "2026-08-20T12:00:00.000Z",
+        alternatives: ["Codex (codex)"],
+      },
+    });
+    expect(usageLimited.split("\n")[0]).toBe("[Chat blocked: Fix build]");
+    expect(usageLimited).toContain("paused on a usage limit on Claude (claudeAgent)");
+    expect(usageLimited).toContain("Usage resets at 2026-08-20T12:00:00.000Z.");
+    expect(usageLimited).toContain("Do not keep retrying");
+    expect(usageLimited).toContain("Codex (codex)");
+    expect(usageLimited).not.toContain("action ask sends it a message");
   });
 
   it("folds to a chip even though it carries a sender", () => {

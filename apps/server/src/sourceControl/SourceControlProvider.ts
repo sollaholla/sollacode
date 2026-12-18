@@ -52,6 +52,43 @@ export function transportSafeSourceControlErrorValue(value: string): string {
   return safe.slice(0, MAX_ERROR_TRANSPORT_VALUE_LENGTH);
 }
 
+/**
+ * Validates a positional or flag-bound CLI operand (such as a repository slug,
+ * change-request number/URL, or branch selector) so `-`-prefixed flags and
+ * whitespace/control characters are rejected before spawning `gh`, `glab`, or `az`.
+ */
+export function sanitizeSourceControlCliOperand(value: string): string | null {
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.startsWith("-")) {
+    return null;
+  }
+  for (let index = 0; index < trimmed.length; index += 1) {
+    const codePoint = trimmed.codePointAt(index) ?? 0;
+    if (codePoint <= 0x20 || codePoint === 0x7f) {
+      return null;
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * Validates a pull-request / merge-request title before passing it to a CLI,
+ * rejecting empty strings and ASCII control characters (including NUL and newlines).
+ */
+export function sanitizeSourceControlTitle(value: string): string | null {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  for (let index = 0; index < trimmed.length; index += 1) {
+    const code = trimmed.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) {
+      return null;
+    }
+  }
+  return trimmed;
+}
+
 export function parseSourceControlOwnerRef(
   headSelector: string,
 ): SourceControlRefSelector | undefined {

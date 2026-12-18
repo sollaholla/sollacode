@@ -142,4 +142,24 @@ describe("ElectronShell", () => {
       assert.isFalse(result);
     }).pipe(Effect.provide(ElectronShell.layer)),
   );
+
+  it.effect("accepts OS-normalized HTML when the composer transfer token survives intact", () =>
+    Effect.gen(function* () {
+      createFromBufferMock.mockReturnValue({ isEmpty: () => false });
+      clipboardReadTextMock.mockReturnValue("it's\nmultiline");
+      clipboardReadHtmlMock.mockReturnValue(
+        '<meta charset="utf-8"><div data-solla-composer-transfer="solla-token">it\'s<br/>multiline</div>',
+      );
+      clipboardReadImageMock.mockReturnValue({ isEmpty: () => false });
+
+      const electronShell = yield* ElectronShell.ElectronShell;
+      const result = yield* electronShell.writeComposerClipboard({
+        text: "it's\nmultiline",
+        html: '<div data-solla-composer-transfer="solla-token">it&#39;s<br>multiline</div>',
+        imagePng: new Uint8Array([1, 2, 3]),
+      });
+
+      assert.isTrue(result);
+    }).pipe(Effect.provide(ElectronShell.layer)),
+  );
 });

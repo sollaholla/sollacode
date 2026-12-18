@@ -1,6 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFSP from "node:fs/promises";
-import * as NodeOS from "node:os";
 
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -22,9 +21,19 @@ import type {
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { isExplicitRelativePath, isWindowsAbsolutePath } from "@t3tools/shared/path";
 import { normalizeSearchQuery } from "@t3tools/shared/searchRanking";
+import { expandHomePath } from "../pathExpansion.ts";
 
+import { hasGitMetadataSegment, isGitMetadataSegment } from "@t3tools/shared/fileView";
+import {
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
+  isUncPath,
+} from "../fileView.ts";
+import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
+
+const MAX_BROWSE_ENTRIES = 500;
 
 export class WorkspaceEntriesWindowsPathUnsupportedError extends Schema.TaggedErrorClass<WorkspaceEntriesWindowsPathUnsupportedError>()(
   "WorkspaceEntriesWindowsPathUnsupportedError",
@@ -89,6 +98,7 @@ export class WorkspaceEntries extends Context.Service<
   {
     readonly browse: (
       input: FilesystemBrowseInput,
+      options?: { readonly allowedRoots?: ReadonlyArray<string> | undefined },
     ) => Effect.Effect<FilesystemBrowseResult, WorkspaceEntriesBrowseError>;
     readonly list: (
       input: ProjectListEntriesInput,
@@ -116,16 +126,6 @@ export class WorkspaceEntries extends Context.Service<
     readonly forgetPath: (cwd: string, relativePath: string) => Effect.Effect<void>;
   }
 >()("t3/workspace/WorkspaceEntries") {}
-
-function expandHomePath(input: string, path: Path.Path): string {
-  if (input === "~") {
-    return NodeOS.homedir();
-  }
-  if (input.startsWith("~/") || input.startsWith("~\\")) {
-    return path.join(NodeOS.homedir(), input.slice(2));
-  }
-  return input;
-}
 
 const resolveBrowseTarget = Effect.fn("WorkspaceEntries.resolveBrowseTarget")(function* (
   input: FilesystemBrowseInput,
@@ -291,11 +291,45 @@ export const make = Effect.gen(function* () {
   );
 
   const browse: WorkspaceEntries["Service"]["browse"] = Effect.fn("WorkspaceEntries.browse")(
-    function* (input) {
+    function* (input, options) {
+      if (isUncPath(input.partialPath) || (input.cwd !== undefined && isUncPath(input.cwd))) {
+        return { parentPath: input.partialPath, entries: [] };
+      }
       const resolvedInputPath = yield* resolveBrowseTarget(input, path);
       const endsWithSeparator = /[\\/]$/.test(input.partialPath) || input.partialPath === "~";
       const parentPath = endsWithSeparator ? resolvedInputPath : path.dirname(resolvedInputPath);
       const prefix = endsWithSeparator ? "" : path.basename(resolvedInputPath);
+      if (
+        isUncPath(resolvedInputPath) ||
+        isUncPath(parentPath) ||
+        hasGitMetadataSegment(resolvedInputPath) ||
+        hasGitMetadataSegment(parentPath)
+      ) {
+        return { parentPath, entries: [] };
+      }
+
+      const sensitiveOptions = yield* resolveCanonicalSensitiveHostOptions();
+      if (isHardDeniedSensitiveHostPath(parentPath, sensitiveOptions)) {
+        return { parentPath, entries: [] };
+      }
+      const canonicalParent = yield* Effect.tryPromise({
+        try: () => NodeFSP.realpath(parentPath),
+        catch: () => parentPath,
+      }).pipe(Effect.orElseSucceed(() => parentPath));
+      if (
+        isUncPath(canonicalParent) ||
+        hasGitMetadataSegment(canonicalParent) ||
+        isHardDeniedSensitiveHostPath(canonicalParent, sensitiveOptions)
+      ) {
+        return { parentPath, entries: [] };
+      }
+      const allowedRoots = options?.allowedRoots;
+      if (
+        allowedRoots !== undefined &&
+        !allowedRoots.some((root) => isPathWithinCanonicalRoot(canonicalParent, root))
+      ) {
+        return { parentPath, entries: [] };
+      }
 
       const dirents = yield* Effect.tryPromise({
         try: () => NodeFSP.readdir(parentPath, { withFileTypes: true }),
@@ -325,16 +359,33 @@ export const make = Effect.gen(function* () {
           dirent.name.toLowerCase().startsWith(lowerPrefix) &&
           (showHidden || !dirent.name.startsWith("."))
         ) {
+          const fullPath = path.join(parentPath, dirent.name);
+          const candidatePath = path.join(canonicalParent, dirent.name);
+          if (
+            isGitMetadataSegment(dirent.name) ||
+            hasGitMetadataSegment(candidatePath) ||
+            isHardDeniedSensitiveHostPath(candidatePath, sensitiveOptions)
+          ) {
+            continue;
+          }
+          if (
+            allowedRoots !== undefined &&
+            !allowedRoots.some((root) => isPathWithinCanonicalRoot(candidatePath, root))
+          ) {
+            continue;
+          }
           entries.push({
             name: dirent.name,
-            fullPath: path.join(parentPath, dirent.name),
+            fullPath,
           });
         }
       }
 
       return {
         parentPath,
-        entries: entries.toSorted((left, right) => left.name.localeCompare(right.name)),
+        entries: entries
+          .toSorted((left, right) => left.name.localeCompare(right.name))
+          .slice(0, MAX_BROWSE_ENTRIES),
       };
     },
   );

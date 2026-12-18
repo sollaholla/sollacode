@@ -62,7 +62,7 @@ export function ThreadOutboxRecovery({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Retry saved message"
-              className="min-h-9 items-center justify-center rounded-lg border border-border bg-card px-4"
+              className="min-h-11 items-center justify-center rounded-lg border border-border bg-card px-4"
               onPress={() => {
                 const { deliveryError: _, ...pending } = message;
                 void updateThreadOutboxMessage(pending).catch(console.warn);
@@ -73,7 +73,7 @@ export function ThreadOutboxRecovery({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Discard saved message"
-              className="min-h-9 items-center justify-center rounded-lg px-4"
+              className="min-h-11 items-center justify-center rounded-lg px-4"
               onPress={() => void removeThreadOutboxMessage(message).catch(console.warn)}
             >
               <Text className="text-sm text-foreground-muted">Discard</Text>

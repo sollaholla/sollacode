@@ -1,10 +1,6 @@
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  EnvironmentId,
-  isOrchestratorThreadId,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, type ScopedThreadRef, type ThreadId } from "@t3tools/contracts";
 import type { DraftId } from "./composerDraftStore";
 
 export type ThreadRouteTarget =

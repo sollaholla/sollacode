@@ -71,6 +71,14 @@ export interface DesktopProtocolRegistrationInput {
   readonly scheme: string;
   readonly targetOrigin: URL;
   readonly backendOrigin: URL;
+  /** Only enabled in local Vite HMR dev mode for `@react-refresh` preamble injection. */
+  readonly allowDevInlineScripts?: boolean | undefined;
+  /**
+   * Authorizes which remote origins `/__solla/remote-asset` and
+   * `/__solla/remote-artifact/*` may proxy. When supplied, unregistered origins
+   * are rejected with 403 to prevent SSRF via the Electron protocol loader.
+   */
+  readonly isAllowedRemoteOrigin?: ((origin: string) => boolean | Promise<boolean>) | undefined;
 }
 
 export class ElectronProtocol extends Context.Service<
@@ -91,7 +99,7 @@ export function makeDesktopContentSecurityPolicy(input: DesktopProtocolRegistrat
   const scriptSources = [
     "'self'",
     appSchemeSource,
-    "'unsafe-inline'",
+    ...(input.allowDevInlineScripts === true ? ["'unsafe-inline'"] : []),
     // Required for locally bundled ONNX Runtime WebAssembly compilation.
     // This does not permit JavaScript string evaluation like `'unsafe-eval'`.
     "'wasm-unsafe-eval'",
@@ -111,13 +119,61 @@ export function makeDesktopContentSecurityPolicy(input: DesktopProtocolRegistrat
     `font-src 'self' ${appSchemeSource} data:`,
     `worker-src 'self' ${appSchemeSource} blob:`,
     `frame-src 'self' ${appSchemeSource}`,
+    "object-src 'none'",
+    "base-uri 'none'",
     "form-action 'self'",
   ].join("; ");
+}
+
+const REMOTE_ASSET_SANDBOX_CSP =
+  "default-src 'none'; img-src 'self' data: blob:; media-src 'self' data: blob:; style-src 'unsafe-inline'; sandbox";
+const FALLBACK_SANDBOX_CSP = "default-src 'none'; sandbox";
+export const DESKTOP_SANDBOXED_PERMISSIONS_POLICY =
+  "camera=(), microphone=(), geolocation=(), display-capture=(), payment=(), usb=(), serial=(), bluetooth=(), clipboard-read=(), pointer-lock=()";
+
+function hasSandboxDirective(csp: string): boolean {
+  return /(?:^|;)\s*sandbox(?:\s|;|$)/iu.test(csp);
 }
 
 function withContentSecurityPolicy(response: Response, policy: string): Response {
   const headers = new Headers(response.headers);
   headers.set("Content-Security-Policy", policy);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+/**
+ * Applies `fallbackPolicy` only when upstream did not already declare a
+ * `Content-Security-Policy`, so stricter server-supplied `sandbox` policies on
+ * `/api/assets/*` or `/api/view/*` are never weakened into the privileged
+ * desktop renderer CSP.
+ */
+function withPreservedOrDefaultContentSecurityPolicy(
+  response: Response,
+  fallbackPolicy: string,
+): Response {
+  if (response.headers.has("Content-Security-Policy")) {
+    return response;
+  }
+  return withContentSecurityPolicy(response, fallbackPolicy);
+}
+
+/**
+ * Guarantees every `/__solla/remote-asset` response stays sandboxed and never
+ * inherits the privileged Electron renderer CSP.
+ */
+function withRemoteAssetSecurityHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  const existingCsp = headers.get("Content-Security-Policy");
+  if (!existingCsp || !hasSandboxDirective(existingCsp)) {
+    headers.set("Content-Security-Policy", REMOTE_ASSET_SANDBOX_CSP);
+  }
+  headers.set("Permissions-Policy", DESKTOP_SANDBOXED_PERMISSIONS_POLICY);
+  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("X-Content-Type-Options", "nosniff");
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -142,10 +198,114 @@ function withRemoteAssetCachePolicy(response: Response, requestUrl: URL): Respon
   });
 }
 
+/** Untrusted user/workspace files directly or via relay that must never inherit app CSP. */
+const UNTRUSTED_FILE_PROXY_PATH_PATTERN =
+  /^(?:\/api\/relay\/[^/]+)?\/api\/(?:assets|view)(?:\/|$)/u;
+
+function normalizeDesktopProxyPath(rawPathname: string): string | null {
+  if (!rawPathname.startsWith("/")) return null;
+  const segments: Array<string> = [];
+  for (const segment of rawPathname.split("/")) {
+    if (segment.length === 0) continue;
+    try {
+      const decoded = decodeURIComponent(segment);
+      if (
+        decoded === "." ||
+        decoded === ".." ||
+        decoded.includes("/") ||
+        decoded.includes("\\") ||
+        decoded.includes("\0")
+      ) {
+        return null;
+      }
+      segments.push(decoded.toLowerCase());
+    } catch {
+      return null;
+    }
+  }
+  return segments.length === 0 ? "/" : `/${segments.join("/")}`;
+}
+
+export function isUntrustedFileProxyPath(pathname: string): boolean {
+  const normalized = normalizeDesktopProxyPath(pathname);
+  // Fail closed on malformed/encoded-separator paths so they never inherit the app CSP.
+  return normalized === null || UNTRUSTED_FILE_PROXY_PATH_PATTERN.test(normalized);
+}
+
+/**
+ * Identifies any same-origin desktop path that serves untrusted workspace
+ * files, remote assets, or sandboxed HTML artifacts. Such paths must never be
+ * navigated to as a top-level renderer document, granted privileged IPC, or
+ * treated as a trusted application page for Electron permissions.
+ */
+export function isUntrustedDesktopContentPath(pathname: string): boolean {
+  // Custom-scheme origin strings passed to Electron's permission check handler
+  // (e.g. `sollacode://app`) parse with an empty pathname rather than `"/"`.
+  if (pathname === "") return false;
+  if (/^\/[/\\]/u.test(pathname)) return true;
+  const normalized = normalizeDesktopProxyPath(pathname);
+  if (normalized === null) return true;
+  return (
+    UNTRUSTED_FILE_PROXY_PATH_PATTERN.test(normalized) ||
+    normalized === DESKTOP_REMOTE_ASSET_PROXY_PATH ||
+    normalized.startsWith(`${DESKTOP_REMOTE_ASSET_PROXY_PATH}/`) ||
+    normalized === DESKTOP_REMOTE_ARTIFACT_PROXY_PATH ||
+    normalized.startsWith(`${DESKTOP_REMOTE_ARTIFACT_PROXY_PATH}/`)
+  );
+}
+
+function withUntrustedFileSecurityHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  const existingCsp = headers.get("Content-Security-Policy");
+  const contentType = (headers.get("Content-Type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  const isPdf = contentType === "application/pdf";
+  if (!existingCsp || (!isPdf && !hasSandboxDirective(existingCsp))) {
+    headers.set("Content-Security-Policy", FALLBACK_SANDBOX_CSP);
+  }
+  headers.set("Permissions-Policy", DESKTOP_SANDBOXED_PERMISSIONS_POLICY);
+  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("X-Content-Type-Options", "nosniff");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 /** Signed asset links, at the root or under the relay of the host that reaches them. */
 const REMOTE_ASSET_PATH_PATTERN = /^(?:\/api\/relay\/[^/]+)?\/api\/assets\//u;
 const REMOTE_ARTIFACT_ROOT_PATTERN =
   /^(?:\/api\/relay\/[^/]+)?\/api\/assets\/[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+\/$/u;
+
+function hasSafeProxyTargetPathname(rawPathname: string): boolean {
+  if (!rawPathname.startsWith("/") || /^\/[/\\]/u.test(rawPathname)) return false;
+  for (const segment of rawPathname.split("/")) {
+    if (segment.length === 0) continue;
+    let decoded = segment;
+    for (let pass = 0; pass < 2; pass += 1) {
+      try {
+        decoded = decodeURIComponent(decoded);
+      } catch {
+        return false;
+      }
+      if (
+        decoded === "." ||
+        decoded === ".." ||
+        decoded.includes("/") ||
+        decoded.includes("\\") ||
+        decoded.includes("\0")
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function extractRawHttpPathname(rawUrl: string): string | null {
+  const match = /^https?:\/\/[^/?#]+(\/[^?#]*)/iu.exec(rawUrl);
+  return match?.[1] ?? null;
+}
 
 export function resolveRemoteAssetProxyTarget(requestUrl: URL): URL | null {
   if (requestUrl.pathname !== DESKTOP_REMOTE_ASSET_PROXY_PATH) return null;
@@ -153,12 +313,18 @@ export function resolveRemoteAssetProxyTarget(requestUrl: URL): URL | null {
   const targetValue = requestUrl.searchParams.get("url");
   if (!targetValue) return null;
 
+  const rawPathname = extractRawHttpPathname(targetValue);
+  if (rawPathname === null || !hasSafeProxyTargetPathname(rawPathname)) {
+    return null;
+  }
+
   try {
     const target = new URL(targetValue);
     if (
       (target.protocol !== "http:" && target.protocol !== "https:") ||
       target.username.length > 0 ||
       target.password.length > 0 ||
+      !hasSafeProxyTargetPathname(target.pathname) ||
       !REMOTE_ASSET_PATH_PATTERN.test(target.pathname)
     ) {
       return null;
@@ -197,8 +363,13 @@ function artifactProxyParts(
 export function resolveRemoteArtifactProxyTarget(requestUrl: URL): URL | null {
   const parts = artifactProxyParts(requestUrl);
   if (parts === null) return null;
+  if (!hasSafeProxyTargetPathname(`/${parts.relativePath}`)) return null;
   const rootValue = decodeBase64Url(parts.encodedRoot);
   if (rootValue === null) return null;
+  const rawRootPathname = extractRawHttpPathname(rootValue);
+  if (rawRootPathname === null || !hasSafeProxyTargetPathname(rawRootPathname)) {
+    return null;
+  }
 
   try {
     const root = new URL(rootValue);
@@ -206,6 +377,7 @@ export function resolveRemoteArtifactProxyTarget(requestUrl: URL): URL | null {
       (root.protocol !== "http:" && root.protocol !== "https:") ||
       root.username.length > 0 ||
       root.password.length > 0 ||
+      !hasSafeProxyTargetPathname(root.pathname) ||
       !REMOTE_ARTIFACT_ROOT_PATTERN.test(root.pathname) ||
       root.search.length > 0 ||
       root.hash.length > 0
@@ -215,7 +387,13 @@ export function resolveRemoteArtifactProxyTarget(requestUrl: URL): URL | null {
 
     const target = new URL(parts.relativePath, root);
     target.search = requestUrl.search;
-    if (target.origin !== root.origin || !target.pathname.startsWith(root.pathname)) return null;
+    if (
+      target.origin !== root.origin ||
+      !hasSafeProxyTargetPathname(target.pathname) ||
+      !target.pathname.startsWith(root.pathname)
+    ) {
+      return null;
+    }
     return target;
   } catch {
     return null;
@@ -380,10 +558,17 @@ async function proxyRequest(
   contentSecurityPolicy: string,
   proxyFetch: ProxyFetch,
   resourceFetch: ProxyFetch,
+  isAllowedRemoteOrigin?: (origin: string) => boolean | Promise<boolean>,
 ): Promise<Response> {
   const requestUrl = new URL(request.url);
   if (requestUrl.host !== DESKTOP_HOST) {
     return new Response(null, { status: 404 });
+  }
+  // Reject protocol-relative paths (`//evil.example/...`, `/\evil.example/...`)
+  // so `requestUrl.pathname` can never redirect proxy requests off `targetOrigin`
+  // or evade `/api/view` / `/api/assets` sandbox CSP detection.
+  if (/^\/[/\\]/u.test(requestUrl.pathname)) {
+    return new Response("Invalid request path.", { status: 400 });
   }
 
   if (requestUrl.pathname === DESKTOP_REMOTE_ASSET_PROXY_PATH) {
@@ -394,15 +579,21 @@ async function proxyRequest(
     if (remoteAssetUrl === null) {
       return new Response(null, { status: 400 });
     }
+    if (
+      isAllowedRemoteOrigin !== undefined &&
+      !(await isAllowedRemoteOrigin(remoteAssetUrl.origin))
+    ) {
+      return new Response("Remote asset origin is not registered.", {
+        status: 403,
+        headers: { "cache-control": "no-store" },
+      });
+    }
     const response = await fetchRemoteWithDeadline(
       resourceFetch,
       remoteAssetUrl.toString(),
       request,
     );
-    return withContentSecurityPolicy(
-      withRemoteAssetCachePolicy(response, requestUrl),
-      contentSecurityPolicy,
-    );
+    return withRemoteAssetSecurityHeaders(withRemoteAssetCachePolicy(response, requestUrl));
   }
 
   if (requestUrl.pathname.startsWith(`${DESKTOP_REMOTE_ARTIFACT_PROXY_PATH}/`)) {
@@ -413,24 +604,47 @@ async function proxyRequest(
     if (remoteArtifactUrl === null) {
       return new Response(null, { status: 400 });
     }
+    if (
+      isAllowedRemoteOrigin !== undefined &&
+      !(await isAllowedRemoteOrigin(remoteArtifactUrl.origin))
+    ) {
+      return new Response("Remote artifact origin is not registered.", {
+        status: 403,
+        headers: { "cache-control": "no-store" },
+      });
+    }
     const response = await fetchRemoteWithDeadline(
       resourceFetch,
       remoteArtifactUrl.toString(),
       request,
     );
-    return withContentSecurityPolicy(
+    const protectedResponse = withContentSecurityPolicy(
       response,
       makeDesktopArtifactContentSecurityPolicy(requestUrl),
     );
+    const artifactHeaders = new Headers(protectedResponse.headers);
+    artifactHeaders.set("Permissions-Policy", DESKTOP_SANDBOXED_PERMISSIONS_POLICY);
+    artifactHeaders.set("Referrer-Policy", "no-referrer");
+    artifactHeaders.set("X-Content-Type-Options", "nosniff");
+    return new Response(protectedResponse.body, {
+      status: protectedResponse.status,
+      statusText: protectedResponse.statusText,
+      headers: artifactHeaders,
+    });
   }
 
-  const targetUrl = new URL(`${requestUrl.pathname}${requestUrl.search}`, targetOrigin);
+  const targetUrl = new URL(targetOrigin.toString());
+  targetUrl.pathname = requestUrl.pathname;
+  targetUrl.search = requestUrl.search;
+  if (targetUrl.origin !== targetOrigin.origin) {
+    return new Response("Invalid request path.", { status: 400 });
+  }
   if (
     (request.method === "GET" || request.method === "HEAD") &&
     isBundledDesktopResource(targetUrl, backendOrigin)
   ) {
     const response = await fetchRemoteWithDeadline(resourceFetch, targetUrl.toString(), request);
-    return withContentSecurityPolicy(response, contentSecurityPolicy);
+    return withPreservedOrDefaultContentSecurityPolicy(response, contentSecurityPolicy);
   }
   const headers = new Headers(request.headers);
   const headersToRemove: string[] = [];
@@ -463,7 +677,14 @@ async function proxyRequest(
     request.method === "GET" || request.method === "HEAD"
       ? await fetchWithTransientRetry(proxyFetch, targetUrl.toString(), init)
       : await proxyFetch(targetUrl.toString(), init);
-  return withContentSecurityPolicy(response, contentSecurityPolicy);
+  // Untrusted user/workspace files served under `/api/assets/*`, `/api/view/*`,
+  // or `/api/relay/<env>/api/(assets|view)/*` must preserve a sandboxed
+  // upstream CSP (or fail closed into a strict sandbox) and never inherit the
+  // privileged Electron renderer CSP.
+  if (isUntrustedFileProxyPath(requestUrl.pathname)) {
+    return withUntrustedFileSecurityHeaders(response);
+  }
+  return withPreservedOrDefaultContentSecurityPolicy(response, contentSecurityPolicy);
 }
 
 const TRANSIENT_FETCH_RETRY_DELAYS_MS = [0, 50, 150] as const;
@@ -572,6 +793,7 @@ export const make = Effect.gen(function* () {
                 contentSecurityPolicy,
                 proxyFetch.fetch,
                 resourceFetch.fetch,
+                input.isAllowedRemoteOrigin,
               ),
             );
           },

@@ -281,14 +281,19 @@ export function spanToTraceRecord(span: SerializableSpan): EffectTraceRecord {
 }
 
 export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: TraceSinkOptions) {
-  const sink = new RotatingFileSink({
-    filePath: options.filePath,
-    maxBytes: options.maxBytes,
-    maxFiles: options.maxFiles,
-    throwOnError: true,
-  });
+  const sink = yield* Effect.promise(() =>
+    RotatingFileSink.create({
+      filePath: options.filePath,
+      maxBytes: options.maxBytes,
+      maxFiles: options.maxFiles,
+      throwOnError: true,
+    }),
+  );
 
+  const MAX_QUEUED_BATCHES = 32;
   let buffer: Array<string> = [];
+  let queuedBatches = 0;
+  let activeFlush: Promise<void> = Promise.resolve();
   // A failure episode starts at the first dropped record and ends when a flush
   // sees that the latest write succeeded. Flush checks once per window, so a
   // disk that flaps inside one window stays one episode.
@@ -301,13 +306,7 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
     durationMs: 0,
   };
 
-  const flushUnsafe = () => {
-    if (buffer.length === 0) {
-      return;
-    }
-
-    const records = buffer;
-    buffer = [];
+  const writeRecordsAsync = async (records: ReadonlyArray<string>): Promise<void> => {
     let persistedCount = 0;
 
     while (persistedCount < records.length) {
@@ -329,7 +328,7 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
       const chunk = records.slice(persistedCount, nextIndex).join("");
       const startedAt = performance.now();
       try {
-        sink.write(chunk);
+        await sink.writeAsync(chunk);
       } catch {
         // A failing disk (ENOSPC, EACCES, EIO) drops the rest of the batch.
         // Retrying it would grow the backlog, and every later push would
@@ -348,10 +347,28 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
     }
   };
 
+  const enqueueBufferFlush = (): void => {
+    if (buffer.length === 0) return;
+    const records = buffer;
+    buffer = [];
+    if (queuedBatches >= MAX_QUEUED_BATCHES) {
+      writeFailing = true;
+      droppedCount += records.length;
+      return;
+    }
+    queuedBatches += 1;
+    activeFlush = activeFlush
+      .then(() => writeRecordsAsync(records))
+      .finally(() => {
+        queuedBatches = Math.max(0, queuedBatches - 1);
+      });
+  };
+
   // Logs once when writes start failing and once when they recover, so a disk
   // that stays broken costs one line, not one per flush.
   const flush = Effect.gen(function* () {
-    flushUnsafe();
+    enqueueBufferFlush();
+    yield* Effect.promise(() => activeFlush);
     const stats = pendingFlushStats;
     pendingFlushStats = {
       logicalWriteBytes: 0,
@@ -393,7 +410,7 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
       try {
         buffer.push(`${JSON.stringify(record)}\n`);
         if (buffer.length >= FLUSH_BUFFER_THRESHOLD) {
-          flushUnsafe();
+          enqueueBufferFlush();
         }
       } catch {
         return;

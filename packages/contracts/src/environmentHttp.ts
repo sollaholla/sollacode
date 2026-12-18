@@ -175,9 +175,27 @@ export class EnvironmentResourceNotFoundError extends Schema.TaggedErrorClass<En
   }
 }
 
+export class EnvironmentRateLimitedError extends Schema.TaggedErrorClass<EnvironmentRateLimitedError>()(
+  "EnvironmentRateLimitedError",
+  {
+    code: Schema.Literal("rate_limited"),
+    retryAfterSeconds: Schema.Int.check(Schema.isGreaterThan(0)),
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 429 },
+) {
+  [HttpServerRespondable.symbol]() {
+    return HttpServerResponse.schemaJson(EnvironmentRateLimitedError)(this, {
+      status: 429,
+      headers: { "retry-after": String(this.retryAfterSeconds) },
+    });
+  }
+}
+
 export const EnvironmentHttpCommonError = Schema.Union([
   EnvironmentRequestInvalidError,
   EnvironmentAuthInvalidError,
+  EnvironmentRateLimitedError,
   EnvironmentScopeRequiredError,
   EnvironmentOperationForbiddenError,
   EnvironmentResourceNotFoundError,
@@ -252,11 +270,13 @@ export class EnvironmentHttpConflictError extends Schema.TaggedErrorClass<Enviro
 
 const EnvironmentSessionCreationErrors = [
   EnvironmentAuthInvalidError,
+  EnvironmentRateLimitedError,
   EnvironmentInternalError,
 ] as const;
 const EnvironmentTokenExchangeErrors = [
   EnvironmentRequestInvalidError,
   EnvironmentAuthInvalidError,
+  EnvironmentRateLimitedError,
   EnvironmentInternalError,
 ] as const;
 const EnvironmentScopedOperationErrors = [

@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -315,6 +316,12 @@ rl.on('line', (line) => {
       process.stderr.write('ERROR: logging before google.Init: I0909 run.go:371] Run: attempt 1 failed (RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).), retrying in 4s\\n');
       setInterval(() => {}, 1000);
       return;
+    }
+
+    if (mode === 'glog-crash') {
+      process.stderr.write('I1214 22:50:40.639472      25 auth_handlers.go:64] Sending initialize response: {"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"tier":true,"turnUsage":true}}},"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.31"},"authMethods":[{"id":"oauth-personal"}]}\\n');
+      process.stderr.write('I1214 22:50:40.730983      26 auth.go:322] applyAuthResult: email=work@example.com, authMethod=consumer, quotaProject=\\n');
+      process.exit(1);
     }
 
     if (mode === 'auth-401-mid-turn-recover') {
@@ -2901,6 +2908,59 @@ rl.on('line', (line) => {
   return { dir, binaryPath, cleanup: () => NodeFSP.rm(dir, { recursive: true, force: true }) };
 }
 
+function waitForMarkerFile(dir: string, fileName: string): Effect.Effect<string> {
+  const filePath = NodePath.join(dir, fileName);
+  return Effect.callback<string>((resume) => {
+    let settled = false;
+    let watcher: NodeFS.FSWatcher | undefined;
+    const finish = (value: string) => {
+      if (settled) return;
+      settled = true;
+      watcher?.close();
+      resume(Effect.succeed(value));
+    };
+    const check = () => {
+      void NodeFSP.readFile(filePath, "utf8")
+        .then((content) => finish(content))
+        .catch(() => undefined);
+    };
+    try {
+      watcher = NodeFS.watch(dir, (_eventType, changedName) => {
+        if (!changedName || String(changedName) === fileName) {
+          check();
+        }
+      });
+    } catch {
+      // Fallback: initial check still runs immediately.
+    }
+    check();
+    return Effect.sync(() => {
+      settled = true;
+      watcher?.close();
+    });
+  }).pipe(Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.succeed("") }));
+}
+
+function waitForPidExit(pid: number): Effect.Effect<boolean> {
+  return Effect.callback<boolean>((resume) => {
+    let cancelled = false;
+    const check = () => {
+      if (cancelled) return;
+      try {
+        process.kill(pid, 0);
+      } catch {
+        resume(Effect.succeed(true));
+        return;
+      }
+      setImmediate(check);
+    };
+    check();
+    return Effect.sync(() => {
+      cancelled = true;
+    });
+  }).pipe(Effect.timeoutOrElse({ duration: "2 seconds", orElse: () => Effect.succeed(false) }));
+}
+
 function program(
   binaryPath: string,
   cwd: string,
@@ -2908,6 +2968,9 @@ function program(
   options?: {
     readonly authRetryDelayMs?: (attempt: number) => number;
     readonly maxAuthRetryAttempts?: number;
+    readonly liveOutputPollIntervalMs?: number;
+    readonly reactiveSettleAfterPlannerEndMs?: number;
+    readonly onPollComplete?: () => void;
   },
 ) {
   return makeAntigravityAdapter({
@@ -2923,6 +2986,13 @@ function program(
     ...(options?.maxAuthRetryAttempts !== undefined
       ? { maxAuthRetryAttempts: options.maxAuthRetryAttempts }
       : {}),
+    ...(options?.liveOutputPollIntervalMs !== undefined
+      ? { liveOutputPollIntervalMs: options.liveOutputPollIntervalMs }
+      : {}),
+    ...(options?.reactiveSettleAfterPlannerEndMs !== undefined
+      ? { reactiveSettleAfterPlannerEndMs: options.reactiveSettleAfterPlannerEndMs }
+      : {}),
+    ...(options?.onPollComplete !== undefined ? { onPollComplete: options.onPollComplete } : {}),
   });
 }
 
@@ -2932,6 +3002,9 @@ const setup = Effect.fn("AntigravityTest.setup")(function* (
   options?: {
     readonly authRetryDelayMs?: (attempt: number) => number;
     readonly maxAuthRetryAttempts?: number;
+    readonly liveOutputPollIntervalMs?: number;
+    readonly reactiveSettleAfterPlannerEndMs?: number;
+    readonly onPollComplete?: () => void;
   },
 ) {
   const f = yield* Effect.acquireRelease(
@@ -3662,6 +3735,28 @@ describe("Antigravity ACP adapter lifecycle", () => {
         events.filter((e) => e.type === "runtime.error").map((e) => e.payload.message),
       ).toEqual([expect.stringContaining("RESOURCE_EXHAUSTED (429)")]);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "drops native glog lines from stderr so process exits do not leak ACP handshake or quotaProject text into lastError",
+    () =>
+      Effect.gen(function* () {
+        const { adapter } = yield* setup("glog-crash");
+        const { events, first } = yield* observe(adapter);
+        yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+        yield* adapter.sendTurn({ threadId, input: "test" }).pipe(Effect.result);
+        yield* Deferred.await(first);
+        const completed = events.find((e) => e.type === "turn.completed");
+        expect(completed?.payload).toMatchObject({ state: "failed" });
+        const errorMessage =
+          completed?.type === "turn.completed" && completed.payload.state === "failed"
+            ? (completed.payload.errorMessage ?? "")
+            : "";
+        expect(errorMessage).not.toContain("Antigravity ACP Server");
+        expect(errorMessage).not.toContain("quotaProject");
+        expect(errorMessage).not.toContain("work@example.com");
+        expect(errorMessage).toContain("Antigravity exited 1");
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.live(
@@ -4521,7 +4616,31 @@ describe("Antigravity background tasks and reactive wakeups", () => {
     "isolates a wakeup turn from delayed prior-turn PLANNER_RESPONSE settle/usage and ignores duplicate late task_finished",
     () =>
       Effect.gen(function* () {
-        const { adapter, dir } = yield* setup("bg-wakeup-prior-planner-end-and-usage-isolation");
+        let pollWaiter: (() => void) | null = null;
+        let pollsRemaining = 0;
+        const waitForPolls = (count: number) =>
+          new Promise<void>((resolve) => {
+            pollsRemaining = count;
+            pollWaiter = resolve;
+          });
+        const { adapter, dir } = yield* setup(
+          "bg-wakeup-prior-planner-end-and-usage-isolation",
+          undefined,
+          {
+            liveOutputPollIntervalMs: 25,
+            reactiveSettleAfterPlannerEndMs: 25,
+            onPollComplete: () => {
+              if (pollsRemaining > 0) {
+                pollsRemaining -= 1;
+                if (pollsRemaining === 0 && pollWaiter) {
+                  const done = pollWaiter;
+                  pollWaiter = null;
+                  done();
+                }
+              }
+            },
+          },
+        );
         const { events, first, second, secondTurnStarted, taskStarted, taskCompleted } =
           yield* observe(adapter);
         yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
@@ -4540,9 +4659,10 @@ describe("Antigravity background tasks and reactive wakeups", () => {
         expect(reactiveTurnId).toBeDefined();
 
         // Delayed Turn-1 PLANNER_RESPONSE (step 3, usage 9999) arrives while Turn 2 is waiting.
-        // Wait across one live poll cycle (>1.1s) to prove Turn 2 does NOT prematurely settle at 600ms.
+        // Await deterministic poll cycles to prove Turn 2 does NOT prematurely settle.
+        const pollBarrier = waitForPolls(3);
         yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(dir, "iso-write-stale"), ""));
-        yield* Effect.sleep("1800 millis");
+        yield* Effect.promise(() => pollBarrier);
         expect(events.filter((e) => e.type === "turn.completed")).toHaveLength(1);
         expect((yield* adapter.listSessions())[0]?.status).toBe("running");
 
@@ -5193,18 +5313,8 @@ describe("Antigravity transient 401 authentication retries", () => {
         });
 
         // Wait until Spawn 2 is blocked inside `session/resume`.
-        const markerPath = NodePath.join(dir, "spawn-2-resume-started");
-        let spawn2Pid = 0;
-        for (let attempt = 0; attempt < 200; attempt += 1) {
-          const raw = yield* Effect.promise(() =>
-            NodeFSP.readFile(markerPath, "utf8").catch(() => ""),
-          );
-          if (raw.trim().length > 0) {
-            spawn2Pid = Number(raw.trim());
-            break;
-          }
-          yield* Effect.sleep("15 millis");
-        }
+        const spawn2Raw = yield* waitForMarkerFile(dir, "spawn-2-resume-started");
+        const spawn2Pid = Number(spawn2Raw.trim());
         expect(spawn2Pid).toBeGreaterThan(0);
 
         yield* adapter.interruptTurn(threadId, turn1.turnId);
@@ -5229,16 +5339,8 @@ describe("Antigravity transient 401 authentication retries", () => {
         // Only Spawn 1 and Spawn 3 should have emitted `session.started`; aborted Spawn 2 must not.
         expect(events.filter((e) => e.type === "session.started")).toHaveLength(2);
         // Spawn 2 must have been terminated rather than leaked.
-        let spawn2Alive = true;
-        for (let attempt = 0; attempt < 100; attempt += 1) {
-          const probe = yield* Effect.try(() => process.kill(spawn2Pid, 0)).pipe(Effect.result);
-          if (probe._tag === "Failure") {
-            spawn2Alive = false;
-            break;
-          }
-          yield* Effect.sleep("20 millis");
-        }
-        expect(spawn2Alive).toBe(false);
+        const spawn2Exited = yield* waitForPidExit(spawn2Pid);
+        expect(spawn2Exited).toBe(true);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -5257,18 +5359,8 @@ describe("Antigravity transient 401 authentication retries", () => {
           })
           .pipe(Effect.result, Effect.forkChild);
 
-        const markerPath = NodePath.join(dir, "spawn-1-handshake");
-        let spawn1Pid = 0;
-        for (let attempt = 0; attempt < 200; attempt += 1) {
-          const raw = yield* Effect.promise(() =>
-            NodeFSP.readFile(markerPath, "utf8").catch(() => ""),
-          );
-          if (raw.trim().length > 0) {
-            spawn1Pid = Number(raw.trim());
-            break;
-          }
-          yield* Effect.sleep("15 millis");
-        }
+        const spawn1Raw = yield* waitForMarkerFile(dir, "spawn-1-handshake");
+        const spawn1Pid = Number(spawn1Raw.trim());
         expect(spawn1Pid).toBeGreaterThan(0);
 
         yield* adapter.stopSession(threadId);
@@ -5290,16 +5382,8 @@ describe("Antigravity transient 401 authentication retries", () => {
             .map((e) => e.payload.delta)
             .join(""),
         ).toBe("RESTARTED_SESSION_OK");
-        let spawn1Alive = true;
-        for (let attempt = 0; attempt < 100; attempt += 1) {
-          const probe = yield* Effect.try(() => process.kill(spawn1Pid, 0)).pipe(Effect.result);
-          if (probe._tag === "Failure") {
-            spawn1Alive = false;
-            break;
-          }
-          yield* Effect.sleep("20 millis");
-        }
-        expect(spawn1Alive).toBe(false);
+        const spawn1Exited = yield* waitForPidExit(spawn1Pid);
+        expect(spawn1Exited).toBe(true);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -5352,16 +5436,7 @@ describe("Antigravity transient 401 authentication retries", () => {
         input: "Initial unstarted task",
         messageId: MessageId.make("auth-zp-1"),
       });
-      const markerPath = NodePath.join(dir, "prompt-1-received");
-      for (let attempt = 0; attempt < 200; attempt += 1) {
-        const exists = yield* Effect.promise(() =>
-          NodeFSP.access(markerPath)
-            .then(() => true)
-            .catch(() => false),
-        );
-        if (exists) break;
-        yield* Effect.sleep("15 millis");
-      }
+      yield* waitForMarkerFile(dir, "prompt-1-received");
       yield* adapter.sendTurn({
         threadId,
         input: "Steered zero-progress task",
@@ -5650,16 +5725,8 @@ describe("Antigravity transient 401 authentication retries", () => {
           })
           .pipe(Effect.result, Effect.forkChild);
 
-        const sigtermPath = NodePath.join(f.dir, "sigterm-received");
-        let childPidText: string | null = null;
-        for (let attempt = 0; attempt < 200; attempt += 1) {
-          childPidText = yield* Effect.promise(() =>
-            NodeFSP.readFile(sigtermPath, "utf8").catch(() => null),
-          );
-          if (childPidText !== null) break;
-          yield* Effect.sleep("10 millis");
-        }
-        expect(childPidText).not.toBeNull();
+        const childPidText = yield* waitForMarkerFile(f.dir, "sigterm-received");
+        expect(childPidText.trim().length).toBeGreaterThan(0);
 
         // Interrupting supervisorFiber mid-Scope.close via adapter scope shutdown
         // must finish child cleanup, resolve closedDone, and never deadlock stopAll().
@@ -5680,6 +5747,113 @@ describe("Antigravity transient 401 authentication retries", () => {
           }
         });
         expect(stillAlive).toBe(false);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "recycleWarmSessions closes idle ACP processes immediately and resumes on a fresh process for the next turn",
+    () =>
+      Effect.gen(function* () {
+        const { adapter, dir } = yield* setup("success");
+        const { events, first, second } = yield* observe(adapter);
+        yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+
+        yield* adapter.sendTurn({ threadId, input: "first turn on old account" });
+        yield* Deferred.await(first);
+
+        const argsBeforeRecycle = (yield* Effect.promise(() =>
+          NodeFSP.readFile(NodePath.join(dir, "args.jsonl"), "utf8"),
+        ))
+          .trim()
+          .split("\n");
+        expect(argsBeforeRecycle).toHaveLength(1);
+
+        // Recycle while idle: closes the warm process without dropping the session cursor.
+        yield* adapter.recycleWarmSessions();
+        const sessions = yield* adapter.listSessions();
+        expect(sessions[0]?.resumeCursor).toEqual({ conversationId: "native-conversation" });
+
+        yield* adapter.sendTurn({ threadId, input: "second turn on new account" });
+        yield* Deferred.await(second);
+
+        const argsAfterRecycle = (yield* Effect.promise(() =>
+          NodeFSP.readFile(NodePath.join(dir, "args.jsonl"), "utf8"),
+        ))
+          .trim()
+          .split("\n");
+        expect(argsAfterRecycle).toHaveLength(2);
+
+        const rpcLog = (yield* Effect.promise(() =>
+          NodeFSP.readFile(NodePath.join(dir, "rpc.jsonl"), "utf8"),
+        ))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { method?: string });
+        expect(rpcLog.some((entry) => entry.method === "session/close")).toBe(true);
+        expect(rpcLog.some((entry) => entry.method === "session/resume")).toBe(true);
+        expect(
+          events.filter((e) => e.type === "turn.completed").map((e) => e.payload.state),
+        ).toEqual(["completed", "completed"]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "recycleWarmSessions leaves an active turn running and recycles its ACP process as soon as the turn settles",
+    () =>
+      Effect.gen(function* () {
+        const { adapter, dir } = yield* setup("approval");
+        const { events, first, second } = yield* observe(adapter);
+        const firstPermission = yield* Deferred.make<ApprovalRequestId>();
+        const secondPermission = yield* Deferred.make<ApprovalRequestId>();
+        let permissionCount = 0;
+        yield* adapter.streamEvents.pipe(
+          Stream.runForEach((raw) =>
+            Effect.gen(function* () {
+              const decoded = decode(raw);
+              if (decoded.type === "request.opened" && decoded.requestId) {
+                permissionCount += 1;
+                const reqId = ApprovalRequestId.make(decoded.requestId);
+                if (permissionCount === 1) yield* Deferred.succeed(firstPermission, reqId);
+                else if (permissionCount === 2) yield* Deferred.succeed(secondPermission, reqId);
+              }
+            }),
+          ),
+          Effect.forkScoped,
+        );
+        yield* Effect.yieldNow;
+
+        yield* adapter.startSession({ threadId, runtimeMode: "approval-required" });
+
+        yield* adapter.sendTurn({ threadId, input: "in-flight turn during switch" });
+        const requestId = yield* Deferred.await(firstPermission);
+
+        // Account switch while turn 1 is waiting on approval: must NOT interrupt turn 1.
+        yield* adapter.recycleWarmSessions();
+        yield* adapter.respondToRequest(threadId, requestId, "accept");
+        yield* Deferred.await(first);
+
+        // Turn 2 must spawn a fresh ACP process with session/resume instead of reusing spawn 1.
+        yield* adapter.sendTurn({ threadId, input: "turn after active recycle" });
+        const secondRequestId = yield* Deferred.await(secondPermission);
+        yield* adapter.respondToRequest(threadId, secondRequestId, "accept");
+        yield* Deferred.await(second);
+
+        const argsLines = (yield* Effect.promise(() =>
+          NodeFSP.readFile(NodePath.join(dir, "args.jsonl"), "utf8"),
+        ))
+          .trim()
+          .split("\n");
+        expect(argsLines).toHaveLength(2);
+        const rpcLog = (yield* Effect.promise(() =>
+          NodeFSP.readFile(NodePath.join(dir, "rpc.jsonl"), "utf8"),
+        ))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { method?: string });
+        expect(rpcLog.some((entry) => entry.method === "session/resume")).toBe(true);
+        expect(
+          events.filter((e) => e.type === "turn.completed").map((e) => e.payload.state),
+        ).toEqual(["completed", "completed"]);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

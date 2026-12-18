@@ -92,7 +92,10 @@ if (disabledCaptureFeatureList) {
 const remoteDebuggingPort = process.env.SOLLA_REMOTE_DEBUG_PORT?.trim();
 if (remoteDebuggingPort && /^\d{2,5}$/.test(remoteDebuggingPort)) {
   Electron.app.commandLine.appendSwitch("remote-debugging-port", remoteDebuggingPort);
-  Electron.app.commandLine.appendSwitch("remote-allow-origins", "*");
+  Electron.app.commandLine.appendSwitch(
+    "remote-allow-origins",
+    "http://127.0.0.1:*,http://localhost:*",
+  );
 }
 
 // Native crashes leave nothing behind on their own. The main process died
@@ -224,7 +227,35 @@ const electronLayer = Layer.mergeAll(
   ElectronShell.layer,
   ElectronTheme.layer,
   ElectronWindow.layer,
-  DesktopIpc.layer(Electron.ipcMain),
+);
+
+const desktopIpcLayer = Layer.effect(
+  DesktopIpc.DesktopIpc,
+  Effect.gen(function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const electronWindow = yield* ElectronWindow.ElectronWindow;
+    const allowedAppUrls = [ElectronProtocol.getDesktopUrl(environment.isDevelopment)];
+    return DesktopIpc.make(Electron.ipcMain, {
+      authorizeSender: ({ channel, event }) =>
+        DesktopIpc.isAuthorizedDesktopIpcSender({
+          channel,
+          event,
+          allowedAppUrls,
+          isKnownAppSender: (sender) => {
+            const ownerWindow = Electron.BrowserWindow.fromWebContents(
+              sender as unknown as Electron.WebContents,
+            );
+            return ownerWindow !== null && !ownerWindow.isDestroyed();
+          },
+          isAuxiliarySender: (sender) => {
+            const ownerWindow = Electron.BrowserWindow.fromWebContents(
+              sender as unknown as Electron.WebContents,
+            );
+            return ownerWindow !== null && electronWindow.isAuxiliaryWindowId(ownerWindow.id);
+          },
+        }),
+    });
+  }),
 );
 
 const desktopFoundationLayer = Layer.mergeAll(
@@ -235,6 +266,7 @@ const desktopFoundationLayer = Layer.mergeAll(
   DesktopConnectionCatalogStore.layer.pipe(Layer.provideMerge(DesktopSavedEnvironments.layer)),
   DesktopAssets.layer,
   DesktopObservability.layer,
+  desktopIpcLayer,
 ).pipe(Layer.provideMerge(desktopEnvironmentLayer));
 
 const desktopSshLayer = desktopSshEnvironmentLayer.pipe(

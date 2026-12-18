@@ -18,10 +18,14 @@ async function browserKit() {
   for (const name of ["playwright", "playwright-core"]) {
     try {
       return await import(name);
-    } catch {}
+    } catch {
+      // Fall through to workspace require resolution if ESM import fails.
+    }
     try {
       return createRequire(join(process.cwd(), "package.json"))(name);
-    } catch {}
+    } catch {
+      // Try next candidate package name.
+    }
   }
   console.error("Playwright is not installed. In your project, run `npm install -D playwright` followed by `npx playwright install chromium`.");
   process.exit(1);
@@ -419,7 +423,9 @@ try {
       let rules = [];
       try {
         rules = [...sheet.cssRules];
-      } catch {}
+      } catch {
+        // Cross-origin stylesheets disallow cssRules access.
+      }
       const walk = (list) => list.forEach((rule) => {
         if (rule.cssRules) walk([...rule.cssRules]);
         const value = rule.style && rule.style.fontFamily;

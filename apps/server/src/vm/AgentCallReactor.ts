@@ -1,8 +1,8 @@
+import { agentCallRoutePath } from "@t3tools/shared/agentCallBridge";
 import {
   ApprovalRequestId,
   ORCHESTRATOR_THREAD_ID,
   ORCHESTRATOR_THREAD_TITLE,
-  agentCallRoutePath,
   type AgentCall,
   type AgentCallRequestTarget,
   type EnvironmentId,

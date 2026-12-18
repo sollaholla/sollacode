@@ -12,6 +12,7 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { getDesktopUrl } from "../electron/ElectronProtocol.ts";
 import { ORCHESTRATOR_BUBBLE_STATE_CHANNEL } from "../ipc/channels.ts";
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
+import { isSameOriginRendererNavigation } from "./DesktopWindowSecurity.ts";
 
 /**
  * The floating always-on-top voice orb.
@@ -151,6 +152,34 @@ function workAreaAt(point: OrchestratorBubblePosition): BubbleArea | null {
   }
 }
 
+/**
+ * Restricts the auxiliary orchestrator bubble window to same-origin renderer
+ * navigations and denies all popup windows and `<webview>` attachments.
+ */
+export function attachOrchestratorBubbleWebContentsPolicies(
+  webContents: Pick<Electron.WebContents, "setWindowOpenHandler" | "on">,
+  applicationUrl: string,
+): void {
+  webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  webContents.on("will-attach-webview", (event) => {
+    event.preventDefault();
+  });
+  const handleBubbleNavigation = (event: Electron.Event, navigationUrl: string) => {
+    if (isSameOriginRendererNavigation({ applicationUrl, navigationUrl })) {
+      return;
+    }
+    event.preventDefault();
+  };
+  webContents.on("will-navigate", handleBubbleNavigation);
+  webContents.on("will-redirect", handleBubbleNavigation);
+  webContents.on("will-frame-navigate", (details) => {
+    if (isSameOriginRendererNavigation({ applicationUrl, navigationUrl: details.url })) {
+      return;
+    }
+    details.preventDefault();
+  });
+}
+
 export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
@@ -269,6 +298,8 @@ export const make = Effect.gen(function* () {
     if (Option.isNone(window)) return;
 
     const bubble = window.value;
+    const applicationUrl = getDesktopUrl(environment.isDevelopment);
+    attachOrchestratorBubbleWebContentsPolicies(bubble.webContents, applicationUrl);
     // The bubble must never stand in for the main window (dock activations,
     // menu actions) and must be skipped by appearance syncing, which would
     // paint its transparent background opaque.
@@ -289,24 +320,35 @@ export const make = Effect.gen(function* () {
     }
 
     let devLoadRetries = 0;
-    bubble.webContents.on("did-fail-load", () => {
-      // The dev server may still be compiling when the bubble races it up.
-      if (!environment.isDevelopment || devLoadRetries >= DEV_LOAD_RETRY_LIMIT) return;
-      devLoadRetries += 1;
-      runFork(
-        Effect.sleep(DEV_LOAD_RETRY_DELAY_MS).pipe(
-          Effect.andThen(
-            Effect.sync(() => {
-              if (!bubble.isDestroyed()) {
-                void bubble
-                  .loadURL(`${getDesktopUrl(environment.isDevelopment)}#/orchestrator-bubble`)
-                  .catch(() => undefined);
-              }
-            }),
+    bubble.webContents.on(
+      "did-fail-load",
+      (_event, errorCode, _errorDescription, _validatedUrl, isMainFrame) => {
+        // The dev server may still be compiling when the bubble races it up.
+        // Only retry main-frame failures (ignore subframe loads and user/nav aborts).
+        if (
+          !isMainFrame ||
+          errorCode === -3 ||
+          !environment.isDevelopment ||
+          devLoadRetries >= DEV_LOAD_RETRY_LIMIT
+        ) {
+          return;
+        }
+        devLoadRetries += 1;
+        runFork(
+          Effect.sleep(DEV_LOAD_RETRY_DELAY_MS).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                if (!bubble.isDestroyed()) {
+                  void bubble
+                    .loadURL(`${getDesktopUrl(environment.isDevelopment)}#/orchestrator-bubble`)
+                    .catch(() => undefined);
+                }
+              }),
+            ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
     bubble.webContents.once("did-finish-load", () => {
       if (!bubble.isDestroyed()) {
         bubble.showInactive();

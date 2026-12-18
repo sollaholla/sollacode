@@ -5,9 +5,14 @@ import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog
 import { cn } from "~/lib/utils";
 import {
   DIALOG_BACKDROP_CLASS,
+  DIALOG_FOOTER_ACTIONS_CLASS,
   DIALOG_MOBILE_SHEET_CLASS,
+  DIALOG_MOBILE_SHEET_VIEWPORT_CLASS,
   DIALOG_POPUP_CLASS,
+  DIALOG_VIEWPORT_CLASS,
 } from "~/components/ui/dialog-styles";
+import { useModalInertBackground } from "~/components/ui/modalInert";
+import { useVisualViewportOverlayStyle } from "~/components/ui/useVisualViewportInsetStyle";
 
 const AlertDialogCreateHandle = AlertDialogPrimitive.createHandle;
 
@@ -30,14 +35,14 @@ function AlertDialogBackdrop({ className, ...props }: AlertDialogPrimitive.Backd
   );
 }
 
-function AlertDialogViewport({ className, ...props }: AlertDialogPrimitive.Viewport.Props) {
+function AlertDialogViewport({ className, style, ...props }: AlertDialogPrimitive.Viewport.Props) {
+  const { style: viewportStyle, keyboardOpen } = useVisualViewportOverlayStyle();
   return (
     <AlertDialogPrimitive.Viewport
-      className={cn(
-        "fixed inset-0 z-50 grid grid-rows-[1fr_auto_1fr] justify-items-center p-4",
-        className,
-      )}
+      className={cn(DIALOG_VIEWPORT_CLASS, className, keyboardOpen && "max-sm:pt-2")}
+      data-keyboard-open={keyboardOpen ? "true" : undefined}
       data-slot="alert-dialog-viewport"
+      style={viewportStyle ? { ...viewportStyle, ...style } : style}
       {...props}
     />
   );
@@ -50,13 +55,16 @@ function AlertDialogPopup({
 }: AlertDialogPrimitive.Popup.Props & {
   bottomStickOnMobile?: boolean;
 }) {
+  useModalInertBackground();
+
   return (
     <AlertDialogPortal>
       <AlertDialogBackdrop />
       <AlertDialogViewport
-        className={cn(bottomStickOnMobile && "max-sm:grid-rows-[1fr_auto] max-sm:p-0 max-sm:pt-12")}
+        className={cn(bottomStickOnMobile && DIALOG_MOBILE_SHEET_VIEWPORT_CLASS)}
       >
         <AlertDialogPrimitive.Popup
+          aria-modal="true"
           className={cn(
             DIALOG_POPUP_CLASS,
             "row-start-2 max-h-full max-w-lg text-popover-foreground",
@@ -91,7 +99,8 @@ function AlertDialogFooter({
   return (
     <div
       className={cn(
-        "flex flex-col-reverse gap-2 px-6 sm:flex-row sm:justify-end sm:rounded-b-[calc(var(--radius-2xl)-1px)]",
+        "flex flex-col-reverse gap-2 px-6 sm:flex-row sm:flex-wrap sm:justify-end sm:rounded-b-[calc(var(--radius-2xl)-1px)]",
+        DIALOG_FOOTER_ACTIONS_CLASS,
         variant === "default" && "border-t bg-muted/72 py-4",
         variant === "bare" && "pb-6",
         className,
@@ -105,7 +114,10 @@ function AlertDialogFooter({
 function AlertDialogTitle({ className, ...props }: AlertDialogPrimitive.Title.Props) {
   return (
     <AlertDialogPrimitive.Title
-      className={cn("font-heading font-semibold text-xl leading-none", className)}
+      className={cn(
+        "min-w-0 wrap-anywhere font-heading font-semibold text-xl leading-none",
+        className,
+      )}
       data-slot="alert-dialog-title"
       {...props}
     />
@@ -115,7 +127,7 @@ function AlertDialogTitle({ className, ...props }: AlertDialogPrimitive.Title.Pr
 function AlertDialogDescription({ className, ...props }: AlertDialogPrimitive.Description.Props) {
   return (
     <AlertDialogPrimitive.Description
-      className={cn("text-muted-foreground text-sm", className)}
+      className={cn("wrap-anywhere text-muted-foreground text-sm", className)}
       data-slot="alert-dialog-description"
       {...props}
     />

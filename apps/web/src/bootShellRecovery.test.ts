@@ -1,15 +1,27 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import indexHtml from "../index.html?raw";
+import bootSplashScript from "../public/boot-splash.js?raw";
 
 const RETRY_STORAGE_KEY = "solla:boot-recovery:v1";
 
-/** The startup splash script from index.html, run against a minimal fake page. */
+/** The startup splash script loaded by index.html via same-origin `/boot-splash.js`. */
 const splashScript = (() => {
-  const scripts = [...indexHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
-  const script = scripts.find((source) => source.includes("__sollaSplash"));
-  if (!script) throw new Error("index.html has no startup splash script");
-  return script;
+  if (!indexHtml.includes('<script src="/boot-splash.js"></script>')) {
+    throw new Error("index.html does not load /boot-splash.js");
+  }
+  const hasInlineScript = [
+    ...indexHtml.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gu),
+  ].some((match) => (match[1] ?? "").trim().length > 0);
+  if (hasInlineScript) {
+    throw new Error(
+      "index.html must not contain inline scripts so desktop CSP can omit unsafe-inline",
+    );
+  }
+  if (!bootSplashScript.includes("__sollaSplash")) {
+    throw new Error("public/boot-splash.js has no startup splash controller");
+  }
+  return bootSplashScript;
 })();
 
 interface FakeElement {

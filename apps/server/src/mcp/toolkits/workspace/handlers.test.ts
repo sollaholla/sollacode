@@ -1,9 +1,9 @@
+import { makeRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ORCHESTRATOR_CALLER_ID } from "@t3tools/shared/orchestratorCaller";
 import {
   EnvironmentId,
-  makeRemoteThreadId,
   ORCHESTRATOR_THREAD_ID,
   ProjectId,
   ProviderDriverKind,
@@ -1540,5 +1540,68 @@ it.layer(NodeServices.layer)("workspace orchestration toolkit", (it) => {
       expect(result.modelSelection.options).toEqual([{ id: "effort", value: "high" }]);
       expect(harness.commands.map((command) => command.type)).toEqual(["thread.meta.update"]);
     }),
+  );
+
+  it.effect(
+    "refuses send_to_thread on a usage-limit paused chat and exposes usageLimit in list_threads and describe_thread",
+    () =>
+      Effect.gen(function* () {
+        const pausedThread = makeThread(blockedThreadId, "Paused worker", {
+          modelSelection: { instanceId: claudeInstanceId, model: "claude-opus-5-5" },
+          latestTurn: {
+            turnId: TurnId.make("turn-paused"),
+            state: "error",
+            requestedAt: "2026-08-21T00:00:00.000Z",
+            startedAt: "2026-08-21T00:00:00.000Z",
+            completedAt: "2026-08-21T00:01:00.000Z",
+            assistantMessageId: null,
+          },
+          session: {
+            threadId: blockedThreadId,
+            status: "error",
+            providerName: "Claude",
+            providerInstanceId: claudeInstanceId,
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: "You've hit your usage limit",
+            updatedAt: "2026-08-21T00:01:00.000Z",
+          },
+        });
+        const harness = makeHarness([pausedThread]);
+
+        const listed = yield* runAs(
+          ORCHESTRATOR_THREAD_ID,
+          harness,
+          handleWorkspaceOrchestration({ action: "list_threads" }),
+        );
+        if (listed.action !== "list_threads") throw new Error("wrong action");
+        expect(listed.threads[0]?.pausedOnUsageLimit).toBe(true);
+        expect(listed.threads[0]?.usageLimit?.reason).toBe("usage-limit");
+
+        const described = yield* runAs(
+          ORCHESTRATOR_THREAD_ID,
+          harness,
+          handleWorkspaceOrchestration({ action: "describe_thread", threadId: blockedThreadId }),
+        );
+        if (described.action !== "describe_thread") throw new Error("wrong action");
+        expect(described.thread.pausedOnUsageLimit).toBe(true);
+        expect(described.thread.usageLimit?.reason).toBe("usage-limit");
+
+        const refused = yield* Effect.flip(
+          runAs(
+            ORCHESTRATOR_THREAD_ID,
+            harness,
+            handleWorkspaceOrchestration({
+              action: "send_to_thread",
+              threadId: blockedThreadId,
+              message: "Try again",
+            }),
+          ),
+        );
+        expect(refused._tag).toBe("WorkspaceOrchestrationRefusedError");
+        expect((refused as { message: string }).message).toContain("Do not keep retrying");
+        expect((refused as { message: string }).message).toContain("set_thread_model");
+        expect(harness.commands).toHaveLength(0);
+      }),
   );
 });

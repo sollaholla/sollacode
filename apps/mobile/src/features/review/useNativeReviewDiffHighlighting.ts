@@ -18,7 +18,12 @@ function createEmptyTokenPatch(resetKey: string): string {
 }
 
 function isReviewDiffDebugLoggingEnabled(): boolean {
-  return typeof __DEV__ !== "undefined" ? __DEV__ : false;
+  return (
+    typeof __DEV__ !== "undefined" &&
+    __DEV__ &&
+    typeof globalThis !== "undefined" &&
+    (globalThis as { __T3_REVIEW_DEBUG__?: boolean }).__T3_REVIEW_DEBUG__ === true
+  );
 }
 
 function logReviewDiffDiagnostic(message: string, details?: Record<string, unknown>): void {

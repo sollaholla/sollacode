@@ -375,7 +375,7 @@ const bench: HostBenchApi = {
   },
   drawLog: () => drawLog,
   inputLog: () => inputLog,
-  counters: () => ({ ...counters, ...(mediaHost?.stats() ?? {}) }),
+  counters: () => ({ ...counters, ...mediaHost?.stats() }),
   now,
 };
 

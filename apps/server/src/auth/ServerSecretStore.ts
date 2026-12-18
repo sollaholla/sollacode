@@ -166,6 +166,20 @@ export const make = Effect.gen(function* () {
     ),
   );
 
+  // Best-effort sweep of legacy per-request DPoP replay marker files that
+  // older builds persisted to disk. DPoP replay state is now kept in a bounded
+  // TTL memory cache in `dpop.ts`.
+  yield* fileSystem.readDirectory(serverConfig.secretsDir).pipe(
+    Effect.flatMap((entries) =>
+      Effect.forEach(
+        entries.filter((entry) => entry.startsWith("dpop-proof-") && entry.endsWith(".bin")),
+        (entry) => fileSystem.remove(path.join(serverConfig.secretsDir, entry)).pipe(Effect.ignore),
+        { concurrency: 16, discard: true },
+      ),
+    ),
+    Effect.ignore,
+  );
+
   const resolveSecretPath = (name: string) => path.join(serverConfig.secretsDir, `${name}.bin`);
 
   const get: ServerSecretStore["Service"]["get"] = (name) =>
@@ -223,24 +237,39 @@ export const make = Effect.gen(function* () {
 
   const create: ServerSecretStore["Service"]["create"] = (name, value) => {
     const secretPath = resolveSecretPath(name);
-    return Effect.scoped(
-      Effect.gen(function* () {
-        const file = yield* fileSystem.open(secretPath, {
-          flag: "wx",
-          mode: 0o600,
-        });
-        yield* file.writeAll(value);
-        yield* file.sync;
-        yield* fileSystem.chmod(secretPath, 0o600);
-      }),
-    ).pipe(
+    return crypto.randomUUIDv4.pipe(
       Effect.mapError(
         (cause) =>
-          new SecretStorePersistError({
+          new SecretStoreTemporaryPathError({
             resource: `secret ${name}`,
             cause,
           }),
       ),
+      Effect.flatMap((uuid) => {
+        const tempPath = `${secretPath}.${uuid}.tmp`;
+        return Effect.scoped(
+          Effect.gen(function* () {
+            const file = yield* fileSystem.open(tempPath, {
+              flag: "wx",
+              mode: 0o600,
+            });
+            yield* file.writeAll(value);
+            yield* file.sync;
+            yield* fileSystem.chmod(tempPath, 0o600);
+          }),
+        ).pipe(
+          Effect.andThen(fileSystem.link(tempPath, secretPath)),
+          Effect.andThen(fileSystem.chmod(secretPath, 0o600)),
+          Effect.ensuring(fileSystem.remove(tempPath).pipe(Effect.ignore)),
+          Effect.mapError(
+            (cause) =>
+              new SecretStorePersistError({
+                resource: `secret ${name}`,
+                cause,
+              }),
+          ),
+        );
+      }),
     );
   };
 

@@ -66,7 +66,7 @@ export function QuickConnectQrPanel({
           value={pairingUrl}
           rows={3}
           aria-label="Device connection link"
-          className="resize-none break-all text-xs leading-relaxed"
+          className="resize-none break-all text-base leading-relaxed sm:text-xs"
           onFocus={(event) => event.currentTarget.select()}
           onClick={(event) => event.currentTarget.select()}
         />
@@ -242,7 +242,15 @@ export function QuickConnectDevice({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogTrigger render={<Button size="sm" disabled={unreachable} />}>
+      <DialogTrigger
+        render={
+          <Button
+            size="sm"
+            className="max-md:min-h-11 pointer-coarse:min-h-11"
+            disabled={unreachable}
+          />
+        }
+      >
         <ScanLineIcon aria-hidden className="size-4" />
         Show QR code
       </DialogTrigger>
@@ -289,7 +297,7 @@ export function QuickConnectDevice({
               role="status"
               className="flex min-h-72 flex-col items-center justify-center gap-4 text-center"
             >
-              <CheckCircle2Icon aria-hidden className="size-12 text-success" />
+              <CheckCircle2Icon aria-hidden className="size-12 text-success-foreground" />
               <div>
                 <p className="text-base font-medium text-foreground">Device connected</p>
                 <p className="mt-1 text-sm text-muted-foreground">
@@ -314,7 +322,7 @@ export function QuickConnectDevice({
                   minute: "2-digit",
                 })}
               </div>
-              <p className="mt-2 text-center text-[11px] text-muted-foreground/75">
+              <p className="mt-2 text-center text-[11px] text-muted-foreground">
                 Both devices must be able to reach the same network. Tailscale is optional.
               </p>
               <Button className="mt-3 w-full" variant="ghost" size="sm" onClick={retry}>

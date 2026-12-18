@@ -6,6 +6,21 @@ export const IMAGE_ONLY_BOOTSTRAP_PROMPT =
 export const ASK_FEWER_QUESTIONS_NOTE =
   "(Please ask me fewer questions from here on. For minor choices, go with a sensible default and mention what you picked; only ask when you're truly blocked on something only I can decide.)";
 
+// A native answer can resume a running Builder without another provider turn.
+export const VIBE_WORKTREE_QUESTION_NOTE =
+  "(Ask fewer questions. Choose sensible defaults and mention them. If generated exports are missing, check already permitted inputs in the same project's main checkout read-only before asking me to stage or authorize them. Keep writes in your worktree or a folder you create in the OS temp dir, and leave peer worktrees alone. Respect restrictions and mandatory approvals. If safe alternatives fail, ask once for the specific access or decision you need.)";
+
+/** The footer before the OS temp dir was allowed. Stored answers and older clients still carry it. */
+export const LEGACY_VIBE_WORKTREE_QUESTION_NOTE =
+  "(Ask fewer questions. Choose sensible defaults and mention them. If generated exports are missing, check already permitted inputs in the same project's main checkout read-only before asking me to stage or authorize them. Keep all writes in your worktree and leave peer worktrees alone. Respect restrictions and mandatory approvals. If safe alternatives fail, ask once for the specific access or decision you need.)";
+
+/** Every footer an answer may end with, newest first. */
+export const QUESTION_PREFERENCE_NOTES = [
+  VIBE_WORKTREE_QUESTION_NOTE,
+  LEGACY_VIBE_WORKTREE_QUESTION_NOTE,
+  ASK_FEWER_QUESTIONS_NOTE,
+] as const;
+
 export const USER_INPUT_RESPONSE_PREFIX = "Answering the question you asked:\n\n";
 export const USER_INPUT_RESPONSE_ID_PREFIX = "user-input-response:";
 const USER_INPUT_QUESTION_PREFIX = "> Question:\n";
@@ -33,9 +48,11 @@ export function parseUserInputResponseMessage(messageId: string, text: string) {
     return null;
   }
   const body = text.slice(USER_INPUT_RESPONSE_PREFIX.length).trim();
-  const preferenceFooter = `\n\n${ASK_FEWER_QUESTIONS_NOTE}`;
-  const preferFewerQuestions = body.endsWith(preferenceFooter);
-  const content = preferFewerQuestions ? body.slice(0, -preferenceFooter.length) : body;
+  const preferenceFooter = QUESTION_PREFERENCE_NOTES.map((note) => `\n\n${note}`).find((footer) =>
+    body.endsWith(footer),
+  );
+  const preferFewerQuestions = preferenceFooter !== undefined;
+  const content = preferenceFooter ? body.slice(0, -preferenceFooter.length) : body;
   const sections: { offset: number; question: string | null; answer: string }[] = [];
   const paragraphs = content.split("\n\n");
   const hasQuotedQuestions = paragraphs.some((paragraph) =>

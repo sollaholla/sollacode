@@ -56,6 +56,8 @@ export interface DeliveredSollaToolUpdate {
 }
 
 export interface ProviderServiceSendTurnOptions {
+  /** A real wait at the provider worker. Null ends the wait, including cancellation. */
+  readonly onCapacityWait?: (limit: number | null) => Effect.Effect<void>;
   /**
    * Runs after routing and live-target gates succeed, immediately before each
    * provider-native send attempt (including a definitely-undispatched
@@ -190,7 +192,9 @@ export interface ProviderServiceShape {
    *
    * Aggregates runtime session lists from all registered adapters.
    */
-  readonly listSessions: () => Effect.Effect<ReadonlyArray<ProviderSession>>;
+  readonly listSessions: (options?: {
+    readonly includeStale?: boolean;
+  }) => Effect.Effect<ReadonlyArray<ProviderSession>>;
 
   /**
    * Read capabilities for the adapter bound to a configured provider instance.

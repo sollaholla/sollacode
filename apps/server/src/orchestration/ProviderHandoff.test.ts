@@ -228,7 +228,7 @@ describe("buildProviderHandoffSummary", () => {
     expect(earlier.requests.map((request) => request.id)).not.toContain("message-2");
     expect(earlier.requests.at(-1)?.id).toBe("message-34");
     expect(decoded.instruction).toContain("requestsBeforeExcerpt");
-    expect(decoded.instruction).toContain("carry on with whatever else is still owed");
+    expect(decoded.instruction).toContain("carry on with anything else owed");
   });
 
   it("always emits valid JSON within the hard serialized cap", () => {

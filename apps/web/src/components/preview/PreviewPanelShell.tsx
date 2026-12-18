@@ -61,7 +61,7 @@ export function PreviewPanelShell(props: {
 }) {
   const useDragRegion = isElectron && props.mode !== "sheet" && props.mode !== "embedded";
   const isInline = props.mode === "inline";
-  const hostRef = useRef<HTMLDivElement | null>(null);
+  const hostRef = useRef<HTMLElement | null>(null);
   // Only inline non-maximized mode applies `width`/`maxWidth`; skip the
   // container measurement (and its re-renders) everywhere else.
   const maxWidth = useClampedMaxWidth(hostRef, isInline && !props.maximized);
@@ -117,25 +117,52 @@ export function PreviewPanelShell(props: {
     [],
   );
 
-  return (
-    <div
-      ref={hostRef}
-      className={cn(
-        "relative flex h-full min-h-0 min-w-0 max-w-full flex-col self-stretch bg-background",
-        isInline
-          ? props.maximized
-            ? "flex-1 border-l border-border"
-            : "shrink-0 border-l border-border"
-          : "w-full",
-      )}
-      style={isInline && !props.maximized ? { width: `${width}px` } : undefined}
-      inert={props.open === false}
-      data-preview-panel-mode={props.mode}
-      data-preview-panel-maximized={props.maximized ? "true" : "false"}
-    >
+  const sharedProps = {
+    className: cn(
+      "relative flex h-full min-h-0 min-w-0 max-w-full flex-col self-stretch bg-background",
+      isInline
+        ? props.maximized
+          ? "flex-1 border-l border-border"
+          : "shrink-0 border-l border-border"
+        : "w-full",
+    ),
+    style: isInline && !props.maximized ? { width: `${width}px` } : undefined,
+    inert: props.open === false,
+    "data-preview-panel-mode": props.mode,
+    "data-preview-panel-maximized": props.maximized ? "true" : "false",
+    "data-right-panel-host": "true",
+  } as const;
+
+  const content = (
+    <>
       {isInline && !props.maximized ? <RightPanelResizeHandle handlers={handlers} /> : null}
       {useDragRegion ? <div className="electron-drag-region h-0 w-full" aria-hidden /> : null}
       {props.children}
+    </>
+  );
+
+  if (isInline) {
+    return (
+      <aside
+        ref={(node) => {
+          hostRef.current = node;
+        }}
+        aria-label="Workspace panel"
+        {...sharedProps}
+      >
+        {content}
+      </aside>
+    );
+  }
+
+  return (
+    <div
+      ref={(node) => {
+        hostRef.current = node;
+      }}
+      {...sharedProps}
+    >
+      {content}
     </div>
   );
 }
@@ -149,7 +176,7 @@ export function PreviewPanelShell(props: {
  * Row measurement only runs when `enabled`; modes without a resize handle
  * never apply the resulting width, so they skip the observer entirely.
  */
-function useClampedMaxWidth(hostRef: RefObject<HTMLDivElement | null>, enabled: boolean): number {
+function useClampedMaxWidth(hostRef: RefObject<HTMLElement | null>, enabled: boolean): number {
   const [vw, setVw] = useState(() => (typeof window === "undefined" ? 1280 : window.innerWidth));
   const [containerWidth, setContainerWidth] = useState<number | undefined>(undefined);
   useEffect(() => {

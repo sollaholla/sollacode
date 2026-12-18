@@ -70,7 +70,10 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.agentModeAutoAnswersSubscribe
   | typeof WS_METHODS.vmAgentCallsSubscribe
   | typeof WS_METHODS.vmAgentCollaborationSubscribe
-  | typeof WS_METHODS.threadArtifactsSubscribe;
+  | typeof WS_METHODS.threadArtifactsSubscribe
+  | typeof WS_METHODS.vibeOverviewSubscribe
+  | typeof WS_METHODS.vibeBoardSubscribe
+  | typeof WS_METHODS.vibeReleaseHistorySubscribe;
 
 export type EnvironmentStreamCommandRpcTag = typeof WS_METHODS.gitRunStackedAction;
 
@@ -102,22 +105,34 @@ const PRIMARY_SESSION_RECONNECT_WAIT = Duration.seconds(30);
 export type EnvironmentRpcInput<TTag extends EnvironmentRpcTag> = Parameters<RpcMethod<TTag>>[0];
 
 export type EnvironmentRpcSuccess<TTag extends EnvironmentUnaryRpcTag> =
-  RpcMethod<TTag> extends (input: any, options?: any) => Effect.Effect<infer A, any, any>
+  RpcMethod<TTag> extends (
+    input: never,
+    options?: never,
+  ) => Effect.Effect<infer A, unknown, unknown>
     ? A
     : never;
 
 export type EnvironmentRpcFailure<TTag extends EnvironmentUnaryRpcTag> =
-  RpcMethod<TTag> extends (input: any, options?: any) => Effect.Effect<any, infer E, any>
+  RpcMethod<TTag> extends (
+    input: never,
+    options?: never,
+  ) => Effect.Effect<unknown, infer E, unknown>
     ? E
     : never;
 
 export type EnvironmentRpcStreamValue<TTag extends EnvironmentStreamRpcTag> =
-  RpcMethod<TTag> extends (input: any, options?: any) => Stream.Stream<infer A, any, any>
+  RpcMethod<TTag> extends (
+    input: never,
+    options?: never,
+  ) => Stream.Stream<infer A, unknown, unknown>
     ? A
     : never;
 
 export type EnvironmentRpcStreamFailure<TTag extends EnvironmentStreamRpcTag> =
-  RpcMethod<TTag> extends (input: any, options?: any) => Stream.Stream<any, infer E, any>
+  RpcMethod<TTag> extends (
+    input: never,
+    options?: never,
+  ) => Stream.Stream<unknown, infer E, unknown>
     ? E
     : never;
 
@@ -171,6 +186,29 @@ export const request = Effect.fn("EnvironmentRpc.request")(function* <
     "rpc.method": tag,
   });
   const session = yield* currentSession();
+  const needsAccountManagement =
+    tag === WS_METHODS.serverStartProviderAccountSwitch ||
+    tag === WS_METHODS.serverCreateClaudeAccount ||
+    (tag === WS_METHODS.serverUpdateSettings &&
+      (input as EnvironmentRpcInput<typeof WS_METHODS.serverUpdateSettings>).patch
+        .providerInstanceChanges !== undefined);
+  if (needsAccountManagement) {
+    const config = yield* session.initialConfig.pipe(
+      Effect.mapError(
+        () =>
+          new EnvironmentRpcUnavailableError({
+            environmentId: supervisor.target.environmentId,
+            message: `Could not verify provider account support on ${supervisor.target.label}. Reconnect and try again.`,
+          }),
+      ),
+    );
+    if (config.providerAccountManagement !== true) {
+      return yield* new EnvironmentRpcUnavailableError({
+        environmentId: supervisor.target.environmentId,
+        message: `Update Solla Code on ${supervisor.target.label} to manage provider accounts and instances.`,
+      });
+    }
+  }
   const observer = yield* EnvironmentRpcRequestObserver;
   const method = session.client[tag] as (
     input: EnvironmentRpcInput<TTag>,

@@ -52,6 +52,9 @@ describe("fileViewContentDisposition", () => {
     expect(fileViewContentDisposition('naïve "x".md')).toBe(
       `inline; filename="na_ve 'x'.md"; filename*=UTF-8''na%C3%AFve%20%22x%22.md`,
     );
+    expect(fileViewContentDisposition("dir\\report\\.txt")).toBe(
+      `inline; filename="dir_report_.txt"; filename*=UTF-8''dir%5Creport%5C.txt`,
+    );
   });
 });
 
@@ -112,15 +115,28 @@ describe("renderFileViewDirectoryPage", () => {
 });
 
 describe("fileViewResponseHeaders", () => {
-  it("allows browser media playback for video and audio while blocking scripts", () => {
+  it("allows browser media playback for video and audio while blocking scripts and external origins", () => {
     const videoHeaders = fileViewResponseHeaders("video/mp4", { allowCrossOrigin: true });
-    expect(videoHeaders["Content-Security-Policy"]).toContain("media-src");
-    expect(videoHeaders["Content-Security-Policy"]).toContain("default-src 'none'");
+    expect(videoHeaders["Content-Security-Policy"]).toBe(
+      "default-src 'none'; media-src 'self' blob: data:; style-src 'unsafe-inline'; sandbox",
+    );
     expect(videoHeaders["Access-Control-Allow-Origin"]).toBe("*");
 
     const audioHeaders = fileViewResponseHeaders("audio/mpeg");
-    expect(audioHeaders["Content-Security-Policy"]).toContain("media-src");
+    expect(audioHeaders["Content-Security-Policy"]).toBe(
+      "default-src 'none'; media-src 'self' blob: data:; style-src 'unsafe-inline'; sandbox",
+    );
     expect(audioHeaders["Access-Control-Allow-Origin"]).toBeUndefined();
+
+    const imageHeaders = fileViewResponseHeaders("image/png");
+    expect(imageHeaders["Content-Security-Policy"]).toBe(
+      "default-src 'none'; img-src 'self' blob: data:; style-src 'unsafe-inline'; sandbox",
+    );
+
+    const pdfHeaders = fileViewResponseHeaders("application/pdf");
+    expect(pdfHeaders["Content-Security-Policy"]).toBe(
+      "default-src 'none'; object-src 'self' blob: data:; style-src 'unsafe-inline'",
+    );
   });
 
   it("keeps text and binary files strictly locked to default-src none with sandbox", () => {

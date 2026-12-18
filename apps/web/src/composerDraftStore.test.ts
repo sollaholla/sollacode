@@ -1,3 +1,4 @@
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import {
   scopedProjectKey,
   scopedThreadKey,
@@ -6,7 +7,6 @@ import {
 } from "@t3tools/client-runtime/environment";
 import * as Schema from "effect/Schema";
 import {
-  defaultInstanceIdForDriver,
   EnvironmentId,
   ProjectId,
   ProviderDriverKind,
@@ -458,6 +458,20 @@ describe("composerDraftStore terminal contexts", () => {
       persistedState.draftsByThreadKey?.[threadKeyFor(threadId, TEST_ENVIRONMENT_ID)]
         ?.terminalContexts?.[0]?.text,
     ).toBeUndefined();
+  });
+
+  it("keeps the physical project ID when restoring a draft grouped by directory", () => {
+    const projectRef = scopeProjectRef(TEST_ENVIRONMENT_ID, ProjectId.make("studio-id"));
+    const key = `${TEST_ENVIRONMENT_ID}:/workspace/studio`;
+    const draftId = DraftId.make("studio-draft");
+    useComposerDraftStore.getState().setLogicalProjectDraftThreadId(key, projectRef, draftId);
+    const state = useComposerDraftStore.getState();
+    const { partialize, merge } = useComposerDraftStore.persist.getOptions();
+    const restored = merge!(partialize!(state), state);
+    expect(restored.draftThreadsByThreadKey[draftId]).toMatchObject({
+      ...projectRef,
+      logicalProjectKey: key,
+    });
   });
 
   it("hydrates persisted terminal contexts without in-memory snapshot text", () => {

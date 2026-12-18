@@ -106,6 +106,22 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
   ...entries("/settings/general", "General", "Threads", [
     { title: "New threads", keywords: ["worktree", "local", "default mode", "draft"] },
     { title: "Start from origin", keywords: ["worktree", "branch", "remote"] },
+    {
+      title: "Shared Backend",
+      anchor: "setting-general-chat-mode",
+      keywords: [
+        "chat mode",
+        "standard",
+        "concurrency",
+        "capacity",
+        "limit",
+        "queue",
+        "provider",
+        "account",
+        "model",
+        "effort",
+      ],
+    },
     { title: "Resume unfinished threads on startup", keywords: ["resume", "restart", "crash"] },
     {
       title: "Agent mode answers for you",
@@ -447,6 +463,9 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
         "disk space",
         "size",
         "folder size",
+        "browse files",
+        "cache cleanup",
+        "dry run",
         "attachments",
         "artifacts",
         "history",

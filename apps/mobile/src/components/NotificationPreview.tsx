@@ -12,6 +12,7 @@ import {
 import { useFontFamily } from "../lib/useFontFamily";
 import { useThemeColor } from "../lib/useThemeColor";
 import { AppText } from "./AppText";
+import { MarkdownErrorBoundary } from "./MarkdownErrorBoundary";
 
 const options = { gfm: true };
 const renderers: CustomRenderers = {
@@ -84,19 +85,31 @@ export const NotificationPreview = memo(function NotificationPreview({
     [boldFontFamily, fontSize, lineHeight],
   );
 
+  const redactedFallbackText = useMemo(() => notificationDisplayText(text), [text]);
+  const fallbackStyle = useMemo(
+    () => ({ color: foreground, fontFamily, fontSize, lineHeight }),
+    [fontFamily, fontSize, foreground, lineHeight],
+  );
+
   if (expanded) {
     return (
       <View className="shrink-0">
-        <Markdown
-          astTransform={redactMarkdownText}
-          options={options}
-          renderers={renderers}
-          styles={styles}
-          stylingStrategy="minimal"
-          theme={theme}
+        <MarkdownErrorBoundary
+          fallbackText={redactedFallbackText}
+          fallbackStyle={fallbackStyle}
+          selectable
         >
-          {text}
-        </Markdown>
+          <Markdown
+            astTransform={redactMarkdownText}
+            options={options}
+            renderers={renderers}
+            styles={styles}
+            stylingStrategy="minimal"
+            theme={theme}
+          >
+            {text}
+          </Markdown>
+        </MarkdownErrorBoundary>
       </View>
     );
   }
@@ -107,16 +120,22 @@ export const NotificationPreview = memo(function NotificationPreview({
         className="shrink-0"
         onLayout={(event) => setContentHeight(event.nativeEvent.layout.height)}
       >
-        <Markdown
-          astTransform={redactMarkdownText}
-          options={options}
-          renderers={renderers}
-          styles={styles}
-          stylingStrategy="minimal"
-          theme={theme}
+        <MarkdownErrorBoundary
+          fallbackText={redactedFallbackText}
+          fallbackStyle={fallbackStyle}
+          selectable={false}
         >
-          {text}
-        </Markdown>
+          <Markdown
+            astTransform={redactMarkdownText}
+            options={options}
+            renderers={renderers}
+            styles={styles}
+            stylingStrategy="minimal"
+            theme={theme}
+          >
+            {text}
+          </Markdown>
+        </MarkdownErrorBoundary>
       </View>
       {contentHeight > maxHeight + 0.5 ? (
         <View

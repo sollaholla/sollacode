@@ -1,6 +1,6 @@
+import { isAgentBuilderThreadId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import {
-  isAgentBuilderThreadId,
-  isOrchestratorThreadId,
   type AgentCallParticipant,
   type AgentCallRoster,
   type AgentCallRosterEntry,

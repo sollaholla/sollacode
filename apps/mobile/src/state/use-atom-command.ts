@@ -1,4 +1,5 @@
 import { RegistryContext } from "@effect/atom-react";
+import { resolveAtomCommandOptions } from "@t3tools/client-runtime/state/client-bindings";
 import {
   type AtomCommand,
   type AtomCommandOptions,
@@ -12,9 +13,7 @@ export function useAtomCommand<A, E, W>(
   options?: string | AtomCommandOptions,
 ): (value: W) => Promise<AtomCommandResult<A, E>> {
   const registry = useContext(RegistryContext);
-  const label = typeof options === "string" ? options : (options?.label ?? command.label);
-  const reportFailure = typeof options === "string" ? true : (options?.reportFailure ?? true);
-  const reportDefect = typeof options === "string" ? true : (options?.reportDefect ?? true);
+  const { label, reportFailure, reportDefect } = resolveAtomCommandOptions(options, command.label);
 
   return useCallback(
     (value: W) => runAtomCommand(registry, command, value, { label, reportFailure, reportDefect }),

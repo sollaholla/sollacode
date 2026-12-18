@@ -1,7 +1,31 @@
 import * as Schema from "effect/Schema";
 import { Linking } from "react-native";
 
-const ExternalUrlTarget = Schema.Literals(["file-preview", "markdown-link", "pull-request"]);
+const ExternalUrlTarget = Schema.Literals([
+  "file-preview",
+  "legal-document",
+  "markdown-link",
+  "orchestrator-link",
+  "pull-request",
+  "thread-link",
+  "voice-note",
+]);
+
+const ALLOWED_EXTERNAL_URL_SCHEMES = new Set(["http:", "https:"]);
+const ALLOWED_LEGAL_URL_SCHEMES = new Set(["http:", "https:", "mailto:"]);
+
+export function isAllowedExternalUrl(
+  url: string,
+  options?: { readonly allowMailto?: boolean },
+): boolean {
+  try {
+    const parsed = new URL(url);
+    const allowed = options?.allowMailto ? ALLOWED_LEGAL_URL_SCHEMES : ALLOWED_EXTERNAL_URL_SCHEMES;
+    return allowed.has(parsed.protocol.toLowerCase());
+  } catch {
+    return false;
+  }
+}
 
 export type ExternalUrlTarget = typeof ExternalUrlTarget.Type;
 
@@ -33,7 +57,16 @@ function externalUrlMetadata(url: string): { readonly scheme: string; readonly h
   }
 }
 
-export async function tryOpenExternalUrl(url: string, target: ExternalUrlTarget): Promise<boolean> {
+export async function tryOpenExternalUrl(
+  url: string,
+  target: ExternalUrlTarget,
+  options?: { readonly allowMailto?: boolean },
+): Promise<boolean> {
+  if (!isAllowedExternalUrl(url, options)) {
+    const metadata = externalUrlMetadata(url);
+    console.warn(`Blocked disallowed external ${target} URL scheme: ${metadata.scheme}`);
+    return false;
+  }
   try {
     await Linking.openURL(url);
     return true;

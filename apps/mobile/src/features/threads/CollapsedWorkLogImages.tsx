@@ -353,7 +353,7 @@ export function CollapsedWorkLogImages({
         presentationStyle="pageSheet"
         onRequestClose={() => setOpen(false)}
       >
-        <SafeAreaView className="flex-1 bg-background">
+        <SafeAreaView className="flex-1 bg-screen">
           <View className="flex-row items-center justify-between px-5 pb-3 pt-4">
             <View>
               <Text className="font-t3-semibold text-lg text-foreground">Images viewed</Text>

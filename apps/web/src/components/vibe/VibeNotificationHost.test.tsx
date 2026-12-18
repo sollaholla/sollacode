@@ -1,0 +1,157 @@
+// @vitest-environment happy-dom
+import { AsyncResult } from "effect/unstable/reactivity";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it, vi } from "vite-plus/test";
+
+const fixture = vi.hoisted(() => ({
+  configs: new Map([["env", { vibeBoards: true }]]),
+  overview: {} as unknown,
+  listeners: new Set<() => void>(),
+  add: vi.fn(() => "warning"),
+  close: vi.fn(),
+  update: vi.fn(),
+  navigate: vi.fn(),
+}));
+
+vi.mock("@effect/atom-react", async () => {
+  const React = await import("react");
+  return {
+    useAtomValue: (atom: unknown) =>
+      React.useSyncExternalStore(
+        (listener) => {
+          fixture.listeners.add(listener);
+          return () => fixture.listeners.delete(listener);
+        },
+        () => (atom === fixture.configs ? atom : fixture.overview),
+      ),
+  };
+});
+vi.mock("@tanstack/react-router", () => ({
+  useLocation: () => "/chat",
+  useNavigate: () => fixture.navigate,
+}));
+vi.mock("../../state/entities", () => ({ useProjects: () => [] }));
+vi.mock("../../state/server", () => ({ environmentServerConfigsAtom: fixture.configs }));
+vi.mock("../../state/vibe", () => ({ vibeEnvironment: { overview: () => ({}) } }));
+vi.mock("../../browser/webPush", () => ({ isBrowserPushEnabled: () => false }));
+vi.mock("../ui/toast", () => ({ toastManager: fixture }));
+
+import { VibeNotificationHost } from "./VibeNotificationHost";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
+
+it.each([true, false])(
+  "keeps unresolved group members and retargets their action on reconnect (focused %s)",
+  async (focused) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.spyOn(document, "hasFocus").mockReturnValue(focused);
+    const notify = vi.fn();
+    const dismiss = vi.fn();
+    let click: (() => void) | undefined;
+    vi.spyOn(window, "focus").mockImplementation(() => {});
+    vi.stubGlobal(
+      "Notification",
+      class {
+        static permission = "granted";
+        constructor(title: string, options: NotificationOptions) {
+          notify(title, options);
+        }
+        private onClose?: () => void;
+        addEventListener(event: string, listener: () => void) {
+          if (event === "close") this.onClose = listener;
+          if (event === "click") click = listener;
+        }
+        close() {
+          dismiss();
+          this.onClose?.();
+        }
+      },
+    );
+    const root = createRoot(document.createElement("div"));
+    const render = async (projects: string[] | null) => {
+      fixture.overview =
+        projects === null
+          ? AsyncResult.initial()
+          : AsyncResult.success({
+              boards: projects.map((projectId) => ({
+                projectId,
+                attentionItems: [
+                  {
+                    itemId: projectId,
+                    kind: "dispatch-failed",
+                    at: "2026-01-01T00:00:00.000Z",
+                    title: projectId,
+                    message: "Check the chat and retry.",
+                  },
+                ],
+              })),
+            });
+      await act(async () => {
+        for (const listener of fixture.listeners) listener();
+        root.render(<VibeNotificationHost />);
+      });
+    };
+    try {
+      await render([]);
+      await render(["first", "second"]);
+      await render(null);
+      await render(["first", "second"]);
+      expect(fixture.add).toHaveBeenCalledTimes(focused ? 1 : 0);
+      expect(notify).toHaveBeenCalledTimes(focused ? 0 : 1);
+      expect(fixture.close).not.toHaveBeenCalled();
+      expect(dismiss).not.toHaveBeenCalled();
+      await render(null);
+      await render(["second"]);
+      await render(["second"]);
+      const description = "second: Check the chat and retry.";
+      if (focused) {
+        expect(fixture.update).toHaveBeenCalledTimes(1);
+        expect(fixture.update).toHaveBeenCalledWith(
+          "warning",
+          expect.objectContaining({ description }),
+        );
+        expect(fixture.close).not.toHaveBeenCalled();
+      } else {
+        expect(notify).toHaveBeenCalledTimes(2);
+        expect(notify).toHaveBeenLastCalledWith(
+          expect.stringContaining("needs attention"),
+          expect.objectContaining({ body: description, silent: true }),
+        );
+      }
+      await render([]);
+      await render([]);
+      if (focused) {
+        expect(fixture.close).toHaveBeenCalledTimes(1);
+        expect(fixture.close).toHaveBeenCalledWith("warning");
+      } else {
+        expect(dismiss).toHaveBeenCalledTimes(2);
+      }
+
+      // A single warning still closes directly without a replacement.
+      await render(["single"]);
+      await render(null);
+      await render([]);
+      expect(fixture.update).toHaveBeenCalledTimes(focused ? 1 : 0);
+      expect(fixture.close).toHaveBeenCalledTimes(focused ? 2 : 0);
+      expect(dismiss).toHaveBeenCalledTimes(focused ? 0 : 3);
+
+      // Repeat with fresh keys to exercise the surviving action before dismissal.
+      await render(["third", "fourth"]);
+      await render(["fourth"]);
+      if (focused) fixture.update.mock.lastCall?.[1].actionProps.onClick();
+      else click?.();
+      expect(fixture.navigate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          params: { environmentId: "env", projectId: "fourth" },
+        }),
+      );
+    } finally {
+      await act(async () => root.unmount());
+    }
+  },
+);

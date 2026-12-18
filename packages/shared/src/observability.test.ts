@@ -373,7 +373,7 @@ describe("observability", () => {
         const tracePath = path.join(tempDir, "shared.trace.ndjson");
         // A directory at the trace path fails every append, like a full disk.
         yield* fileSystem.makeDirectory(tracePath);
-        const write = vi.spyOn(RotatingFileSink.prototype, "write");
+        const write = vi.spyOn(RotatingFileSink.prototype, "writeAsync");
         yield* Effect.addFinalizer(() => Effect.sync(() => write.mockRestore()));
 
         const sink = yield* makeTraceSink({
@@ -390,6 +390,7 @@ describe("observability", () => {
         for (let index = 0; index < 5; index += 1) {
           sink.push(makeRecord("lost"));
           yield* TestClock.adjust("1 second");
+          yield* sink.flush;
         }
 
         // One write per batch, never a growing backlog.
@@ -405,6 +406,7 @@ describe("observability", () => {
         yield* fileSystem.remove(tracePath, { recursive: true });
         sink.push(makeRecord("recovered"));
         yield* TestClock.adjust("1 second");
+        yield* sink.flush;
 
         const records = yield* readTraceRecords(tracePath);
         assert.deepStrictEqual(
@@ -419,6 +421,7 @@ describe("observability", () => {
         // Healthy flushes after the recovery log nothing.
         sink.push(makeRecord("healthy"));
         yield* TestClock.adjust("1 second");
+        yield* sink.flush;
         expect(logs).toHaveLength(2);
 
         // A new failure episode warns again.
@@ -426,6 +429,7 @@ describe("observability", () => {
         yield* fileSystem.makeDirectory(tracePath);
         sink.push(makeRecord("lost-again"));
         yield* TestClock.adjust("1 second");
+        yield* sink.flush;
         assert.deepStrictEqual(
           logs.map((log) => log.logLevel),
           ["Warn", "Info", "Warn"],

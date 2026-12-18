@@ -27,6 +27,7 @@ describe("ComposerBannerStack", () => {
     expect(markup.indexOf("front warning")).toBeLessThan(markup.indexOf("stacked warning"));
     expect(markup).toContain("invisible pointer-events-none");
     expect(markup).toContain("group-focus-within/banner-stack:visible");
+    expect(markup).not.toContain("will-change-");
   });
 
   it("does not render an expandable region for a single banner", () => {
@@ -66,7 +67,7 @@ describe("ComposerBannerStack", () => {
             variant: "info",
             icon: <span aria-hidden="true">✓</span>,
             title: "This thread is settled",
-            description: "Sending a message moves it back to Active in the sidebar.",
+            description: "Sending a message moves it back to Threads in the sidebar.",
             actions: <button type="button">Un-settle</button>,
           },
         ]}

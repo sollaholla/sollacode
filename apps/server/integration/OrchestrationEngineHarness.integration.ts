@@ -1,3 +1,4 @@
+import { VibeStoreLive } from "../src/persistence/Layers/VibeStore.ts";
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeChildProcess from "node:child_process";
 
@@ -233,12 +234,15 @@ export interface OrchestrationIntegrationHarness {
   readonly run: <A, E>(
     effect: Effect.Effect<A, E, OrchestrationIntegrationServices | Scope.Scope>,
   ) => Effect.Effect<A>;
+  readonly start: Effect.Effect<void>;
   readonly dispose: Effect.Effect<void, never>;
 }
 
 interface MakeOrchestrationIntegrationHarnessOptions {
   readonly provider?: ProviderDriverKind;
   readonly realCodex?: boolean;
+  readonly codexHome?: string;
+  readonly deferStart?: boolean;
   /** The test provider cannot take a message mid-turn, as Antigravity cannot. */
   readonly liveSteeringUnsupported?: boolean;
 }
@@ -295,7 +299,9 @@ export const makeOrchestrationIntegrationHarness = (
     const realCodexRegistry = Layer.effect(
       ProviderAdapterRegistry,
       Effect.gen(function* () {
-        const codexSettings = yield* decodeCodexSettings({});
+        const codexSettings = yield* decodeCodexSettings(
+          options?.codexHome ? { homePath: options.codexHome } : {},
+        );
         const codexAdapter = yield* makeCodexAdapter(codexSettings);
         return makeAdapterRegistryMock({
           [ProviderDriverKind.make("codex")]: codexAdapter,
@@ -368,6 +374,7 @@ export const makeOrchestrationIntegrationHarness = (
       generateProviderHandoff: () => Effect.succeed({ handoffPrompt: "" }),
     } as unknown as TextGenerationShape);
     const providerCommandReactorLayer = ProviderCommandReactorLive.pipe(
+      Layer.provide(VibeStoreLive.pipe(Layer.provide(persistenceLayer))),
       Layer.provideMerge(ActionApprovalBroker.layer),
       Layer.provideMerge(runtimeServicesLayer),
       Layer.provideMerge(gitWorkflowLayer),
@@ -420,7 +427,7 @@ export const makeOrchestrationIntegrationHarness = (
       Layer.provideMerge(runtimeServicesLayer),
       Layer.provideMerge(orchestrationReactorLayer),
       Layer.provideMerge(providerRegistryLayer),
-      Layer.provide(persistenceLayer),
+      Layer.provideMerge(persistenceLayer),
       Layer.provideMerge(RepositoryIdentityResolver.layer),
       Layer.provideMerge(ServerSettingsService.layerTest()),
       Layer.provideMerge(ServerConfig.layerTest(workspaceDir, rootDir)),
@@ -461,17 +468,20 @@ export const makeOrchestrationIntegrationHarness = (
     ).pipe(Effect.orDie);
 
     const scope = yield* Scope.make("sequential");
-    yield* tryRuntimePromise("start OrchestrationReactor", () =>
-      runtime.runPromise(reactor.start().pipe(Scope.provide(scope))),
-    ).pipe(Effect.orDie);
-    yield* tryRuntimePromise("start ThreadWorkScheduler", () =>
-      runtime.runPromise(threadWorkScheduler.start().pipe(Scope.provide(scope))),
-    ).pipe(Effect.orDie);
+    const start = Effect.gen(function* () {
+      yield* tryRuntimePromise("start OrchestrationReactor", () =>
+        runtime.runPromise(reactor.start().pipe(Scope.provide(scope))),
+      );
+      yield* tryRuntimePromise("start ThreadWorkScheduler", () =>
+        runtime.runPromise(threadWorkScheduler.start().pipe(Scope.provide(scope))),
+      );
+    }).pipe(Effect.orDie);
+    if (!options?.deferStart) yield* start;
     const receiptHistory = yield* Ref.make<ReadonlyArray<OrchestrationRuntimeReceipt>>([]);
     yield* Stream.runForEach(runtimeReceiptBus.streamEventsForTest, (receipt) =>
       Ref.update(receiptHistory, (history) => [...history, receipt]).pipe(Effect.asVoid),
     ).pipe(Effect.forkIn(scope));
-    yield* Effect.sleep(10);
+    if (!options?.deferStart) yield* Effect.sleep(10);
 
     const waitForThread: OrchestrationIntegrationHarness["waitForThread"] = (
       threadId,
@@ -597,6 +607,7 @@ export const makeOrchestrationIntegrationHarness = (
     });
 
     return {
+      start,
       rootDir,
       workspaceDir,
       dbPath,

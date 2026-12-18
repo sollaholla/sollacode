@@ -18,6 +18,7 @@ import {
   resolveHorizontalTabWheelDelta,
   resolveRightPanelSurfaceTitle,
   rightPanelTabContextMenuItems,
+  rightPanelTabDomId,
   RightPanelEmptyState,
   RIGHT_PANEL_HEADER_Z_INDEX,
   RightPanelTabs,
@@ -71,6 +72,58 @@ describe("right-panel artifact access", () => {
     // The remaining way out has to actually be rendered — dropping the X
     // without it would trap the sheet open.
     expect(markup).toContain('aria-label="Toggle right panel"');
+  });
+
+  it("pins the add-surface button outside the scrolling tab strip so overflow cannot clip it", () => {
+    const surfaces: RightPanelSurface[] = [
+      { id: "files", kind: "files" },
+      { id: "diff", kind: "diff" },
+    ];
+    const markup = renderToStaticMarkup(
+      <RightPanelTabs
+        mode="sheet"
+        surfaces={surfaces}
+        activeSurfaceId={surfaces[0]!.id}
+        pendingSurfaceIds={new Set()}
+        previewSessions={{}}
+        floatingPreviewTabIds={undefined}
+        terminalLabelsById={new Map()}
+        sideChatStatusByThreadId={new Map()}
+        onActivate={vi.fn()}
+        onCloseSurface={vi.fn()}
+        onCloseOtherSurfaces={vi.fn()}
+        onCloseSurfacesToRight={vi.fn()}
+        onCloseAllSurfaces={vi.fn()}
+        onRenameSurface={vi.fn()}
+        onReorderSurface={vi.fn()}
+        onCopyFilePath={vi.fn()}
+        onCopySideChatId={vi.fn()}
+        onAddBrowser={vi.fn()}
+        onAddTerminal={vi.fn()}
+        onAddDiff={vi.fn()}
+        onAddFiles={vi.fn()}
+        onAddSideChat={vi.fn()}
+        browserAvailable
+        diffAvailable
+        filesAvailable
+        sideChatAvailable
+        layoutControls={<button type="button" aria-label="Close workspace panel" />}
+      >
+        <div />
+      </RightPanelTabs>,
+    );
+
+    const tabListIndex = markup.indexOf("data-right-panel-tab-list");
+    const addButtonIndex = markup.indexOf('aria-label="Add panel surface"');
+    const closeButtonIndex = markup.indexOf('aria-label="Close workspace panel"');
+    expect(tabListIndex).toBeGreaterThan(-1);
+    expect(addButtonIndex).toBeGreaterThan(tabListIndex);
+    expect(closeButtonIndex).toBeGreaterThan(addButtonIndex);
+    // Verify the scroll-area root closed before AddSurfaceMenu was rendered.
+    const betweenTabListAndAdd = markup.slice(tabListIndex, addButtonIndex);
+    const openDivs = (betweenTabListAndAdd.match(/<div\b/g) ?? []).length;
+    const closeDivs = (betweenTabListAndAdd.match(/<\/div>/g) ?? []).length;
+    expect(closeDivs).toBe(openDivs + 1);
   });
 
   it("adds an Artifacts picker to the new-surface menu when choices are available", () => {
@@ -690,5 +743,32 @@ describe("right-panel split controls", () => {
 
     expect(markup).toContain('data-secondary-active-tab="true"');
     expect(markup).toContain("data-right-panel-split-toggle");
+    expect(markup).toContain('role="tablist"');
+    expect(markup).toContain('role="tab"');
+    expect(markup).toContain('aria-selected="true"');
+    expect(markup).toContain('aria-selected="false"');
+    expect(markup).toContain('role="tabpanel"');
+    // Tablist owns only valid whitespace-free `role="tab"` ids via `aria-owns`,
+    // never dnd-kit's `role="status"` live region or close buttons, and tabs
+    // never inherit invalid `aria-pressed` / `aria-roledescription="sortable"`.
+    const expectedOwned = `${rightPanelTabDomId("browser:tab-1")} ${rightPanelTabDomId("diff")}`;
+    expect(markup).toContain(`aria-owns="${expectedOwned}"`);
+    expect(markup).toContain(`aria-labelledby="${rightPanelTabDomId("browser:tab-1")}"`);
+    const tabTags = markup.match(/<button[^>]*role="tab"[^>]*>/g) ?? [];
+    expect(tabTags).toHaveLength(2);
+    for (const tabTag of tabTags) {
+      expect(tabTag).not.toContain("aria-pressed=");
+      expect(tabTag).not.toContain("aria-roledescription=");
+    }
+    expect(markup).toMatch(
+      /<div role="tablist" aria-label="Open workspace tabs" aria-owns="[^"]+" class="pointer-events-none absolute inset-0"><\/div>/,
+    );
+  });
+
+  it("encodes spaces in file-tab DOM ids so aria-owns and aria-labelledby remain valid IDREFs", () => {
+    const spacedId = "file:docs/Release Notes.md";
+    const domId = rightPanelTabDomId(spacedId);
+    expect(domId).not.toMatch(/\s/);
+    expect(domId).toBe("right-panel-tab-file%3Adocs%2FRelease%20Notes.md");
   });
 });

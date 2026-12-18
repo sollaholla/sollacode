@@ -1,7 +1,8 @@
-import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpIcon, XIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 
 import { useMediaQuery } from "../hooks/useMediaQuery";
+import { cn } from "../lib/utils";
 import { shouldShowCommandPaletteKeybindingLegend } from "./CommandPalette.presentation";
 import { Command, CommandFooter, CommandInput, CommandPanel } from "./ui/command";
 import { Kbd, KbdGroup } from "./ui/kbd";
@@ -13,6 +14,7 @@ type CommandPaletteContentProps = Omit<ComponentProps<typeof Command>, "children
   readonly footerTrailing?: ReactNode;
   readonly inputAccessory?: ReactNode;
   readonly inputProps: ComponentProps<typeof CommandInput>;
+  readonly onClose?: () => void;
   readonly panelClassName?: string;
   readonly showBackHint?: boolean;
   readonly testId?: string;
@@ -30,6 +32,7 @@ export function CommandPaletteContent({
   footerTrailing,
   inputAccessory,
   inputProps,
+  onClose,
   panelClassName,
   showBackHint,
   testId,
@@ -45,13 +48,35 @@ export function CommandPaletteContent({
     isNarrowViewport,
     hasCoarsePointer,
   });
+  const showTouchClose = !showKeybindingLegend && onClose !== undefined;
 
   return (
     <div className="contents" data-testid={testId}>
       <Command {...commandProps}>
-        <div className="relative">
-          <CommandInput {...inputProps} />
-          {inputAccessory}
+        <div className="relative flex items-center">
+          <div className="relative min-w-0 flex-1">
+            <CommandInput
+              aria-label={
+                inputProps["aria-label"] ??
+                (typeof inputProps.placeholder === "string" && inputProps.placeholder.length > 0
+                  ? inputProps.placeholder
+                  : "Search chats, settings, projects and commands")
+              }
+              {...inputProps}
+              wrapperClassName={cn(showTouchClose && "pe-0", inputProps.wrapperClassName)}
+            />
+            {inputAccessory}
+          </div>
+          {showTouchClose ? (
+            <button
+              type="button"
+              aria-label="Close dialog"
+              onClick={onClose}
+              className="me-1.5 inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <XIcon className="size-4" aria-hidden="true" />
+            </button>
+          ) : null}
         </div>
         <CommandPanel className={panelClassName}>{children}</CommandPanel>
         {showKeybindingLegend || footerTrailing ? (

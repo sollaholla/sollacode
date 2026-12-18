@@ -1,7 +1,14 @@
 "use client";
 
 import { PipetteIcon, XIcon } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+} from "react";
 
 import { ColorSelector } from "../color-selector";
 import { Button } from "../ui/button";
@@ -80,19 +87,59 @@ function hsvToHex(hue: number, saturation: number, value: number) {
     .join("")}`;
 }
 
-function ProviderCustomColorPanel(props: {
+function parseHexColorInput(
+  raw: string,
+  options?: { readonly allowShort?: boolean },
+): string | null {
+  const trimmed = raw.trim();
+  const fullMatch = /^#?([\da-f]{6})$/i.exec(trimmed);
+  if (fullMatch) {
+    return `#${fullMatch[1]!.toLowerCase()}`;
+  }
+  if (options?.allowShort) {
+    const shortMatch = /^#?([\da-f]{3})$/i.exec(trimmed);
+    if (shortMatch) {
+      const [r, g, b] = shortMatch[1]!.toLowerCase().split("");
+      return `#${r}${r}${g}${g}${b}${b}`;
+    }
+  }
+  return null;
+}
+
+function isLightHexColor(hex: string): boolean {
+  const normalized = normalizeProviderAccentColor(hex) ?? FALLBACK_ACCENT_COLOR;
+  const numeric = Number.parseInt(normalized.slice(1), 16);
+  const red = (numeric >> 16) & 255;
+  const green = (numeric >> 8) & 255;
+  const blue = numeric & 255;
+  // Relative luminance (WCAG sRGB threshold ~0.55 keeps dark ink on yellow/pastel fills).
+  const luminance = (0.299 * red + 0.587 * green + 0.114 * blue) / 255;
+  return luminance > 0.62;
+}
+
+export function ProviderCustomColorPanel(props: {
   readonly value: string;
   readonly onCommit: (value: string) => void;
 }) {
   const { onCommit } = props;
-  const initialHsv = useMemo(() => hexToHsv(props.value), [props.value]);
-  const [hsv, setHsv] = useState(initialHsv);
+  const [hsv, setHsv] = useState(() => hexToHsv(props.value));
   const currentColor = hsvToHex(hsv.h, hsv.s, hsv.v);
+  const [hexDraft, setHexDraft] = useState(currentColor);
+  const isEditingHexRef = useRef(false);
+
+  useEffect(() => {
+    if (isEditingHexRef.current) return;
+    const nextHsv = hexToHsv(props.value);
+    setHsv(nextHsv);
+    setHexDraft(hsvToHex(nextHsv.h, nextHsv.s, nextHsv.v));
+  }, [props.value]);
 
   const commitHsv = useCallback(
     (nextHsv: typeof hsv) => {
+      const nextColor = hsvToHex(nextHsv.h, nextHsv.s, nextHsv.v);
       setHsv(nextHsv);
-      onCommit(hsvToHex(nextHsv.h, nextHsv.s, nextHsv.v));
+      setHexDraft(nextColor);
+      onCommit(nextColor);
     },
     [onCommit],
   );
@@ -115,6 +162,100 @@ function ProviderCustomColorPanel(props: {
     [commitHsv, hsv],
   );
 
+  const handlePlaneKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      const step = event.shiftKey ? 0.15 : 0.05;
+      switch (event.key) {
+        case "ArrowRight":
+          event.preventDefault();
+          commitHsv({ ...hsv, s: clamp(hsv.s + step) });
+          return;
+        case "ArrowLeft":
+          event.preventDefault();
+          commitHsv({ ...hsv, s: clamp(hsv.s - step) });
+          return;
+        case "ArrowUp":
+          event.preventDefault();
+          commitHsv({ ...hsv, v: clamp(hsv.v + step) });
+          return;
+        case "ArrowDown":
+          event.preventDefault();
+          commitHsv({ ...hsv, v: clamp(hsv.v - step) });
+          return;
+        case "PageUp":
+          event.preventDefault();
+          commitHsv({ ...hsv, v: clamp(hsv.v + 0.15) });
+          return;
+        case "PageDown":
+          event.preventDefault();
+          commitHsv({ ...hsv, v: clamp(hsv.v - 0.15) });
+          return;
+        case "Home":
+          event.preventDefault();
+          commitHsv(event.shiftKey ? { ...hsv, v: 0 } : { ...hsv, s: 0 });
+          return;
+        case "End":
+          event.preventDefault();
+          commitHsv(event.shiftKey ? { ...hsv, v: 1 } : { ...hsv, s: 1 });
+          return;
+        default:
+          return;
+      }
+    },
+    [commitHsv, hsv],
+  );
+
+  const handleHueKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      const step = event.shiftKey ? 15 : 5;
+      switch (event.key) {
+        case "ArrowRight":
+        case "ArrowUp":
+          event.preventDefault();
+          commitHsv({ ...hsv, h: (hsv.h + step) % 360 });
+          return;
+        case "ArrowLeft":
+        case "ArrowDown":
+          event.preventDefault();
+          commitHsv({ ...hsv, h: (hsv.h - step + 360) % 360 });
+          return;
+        case "PageUp":
+          event.preventDefault();
+          commitHsv({ ...hsv, h: (hsv.h + 30) % 360 });
+          return;
+        case "PageDown":
+          event.preventDefault();
+          commitHsv({ ...hsv, h: (hsv.h - 30 + 360) % 360 });
+          return;
+        case "Home":
+          event.preventDefault();
+          commitHsv({ ...hsv, h: 0 });
+          return;
+        case "End":
+          event.preventDefault();
+          commitHsv({ ...hsv, h: 359 });
+          return;
+        default:
+          return;
+      }
+    },
+    [commitHsv, hsv],
+  );
+
+  const commitHexDraftOrReset = useCallback(
+    (rawValue: string) => {
+      const parsed = parseHexColorInput(rawValue, { allowShort: true });
+      if (parsed) {
+        setHsv(hexToHsv(parsed));
+        setHexDraft(parsed);
+        onCommit(parsed);
+      } else {
+        setHexDraft(currentColor);
+      }
+    },
+    [currentColor, onCommit],
+  );
+
   const handlePointerDown = (handler: (event: PointerEvent<HTMLDivElement>) => void) => {
     return (event: PointerEvent<HTMLDivElement>) => {
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -125,7 +266,14 @@ function ProviderCustomColorPanel(props: {
   return (
     <div className="w-56 bg-popover">
       <div
-        className="relative h-36 cursor-crosshair touch-none"
+        role="slider"
+        tabIndex={0}
+        aria-label="Accent color saturation and brightness"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(hsv.s * 100)}
+        aria-valuetext={`Saturation ${Math.round(hsv.s * 100)}%, brightness ${Math.round(hsv.v * 100)}%, ${currentColor}`}
+        className="relative h-36 cursor-crosshair touch-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         style={{
           backgroundColor: `hsl(${hsv.h} 100% 50%)`,
           backgroundImage:
@@ -137,15 +285,23 @@ function ProviderCustomColorPanel(props: {
             updateFromPlane(event);
           }
         }}
+        onKeyDown={handlePlaneKeyDown}
       >
         <span
           className="pointer-events-none absolute size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgb(0_0_0/0.35)]"
           style={{ left: `${hsv.s * 100}%`, top: `${(1 - hsv.v) * 100}%` }}
         />
       </div>
-      <div className="grid gap-3 p-3">
+      <div className="grid min-w-0 gap-3 p-3">
         <div
-          className="relative h-3 cursor-pointer touch-none rounded-full"
+          role="slider"
+          tabIndex={0}
+          aria-label="Accent color hue"
+          aria-valuemin={0}
+          aria-valuemax={360}
+          aria-valuenow={Math.round(hsv.h)}
+          aria-valuetext={`${Math.round(hsv.h)} degrees`}
+          className="relative h-3 cursor-pointer touch-none rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
           style={{
             background: "linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)",
           }}
@@ -155,6 +311,7 @@ function ProviderCustomColorPanel(props: {
               updateFromHue(event);
             }
           }}
+          onKeyDown={handleHueKeyDown}
         >
           <span
             className="pointer-events-none absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgb(0_0_0/0.35)]"
@@ -162,14 +319,30 @@ function ProviderCustomColorPanel(props: {
           />
         </div>
         <input
-          value={currentColor}
-          onChange={(event) => {
-            const nextColor = event.currentTarget.value;
-            if (!/^#[\da-f]{6}$/i.test(nextColor)) return;
-            setHsv(hexToHsv(nextColor));
-            props.onCommit(nextColor);
+          value={hexDraft}
+          onFocus={() => {
+            isEditingHexRef.current = true;
           }}
-          className="h-8 rounded-md border border-input bg-background px-2 font-mono text-xs text-foreground outline-none transition-colors focus:border-ring"
+          onChange={(event) => {
+            const raw = event.currentTarget.value;
+            setHexDraft(raw);
+            const parsed = parseHexColorInput(raw);
+            if (parsed) {
+              setHsv(hexToHsv(parsed));
+              onCommit(parsed);
+            }
+          }}
+          onBlur={(event) => {
+            isEditingHexRef.current = false;
+            commitHexDraftOrReset(event.currentTarget.value);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              commitHexDraftOrReset(event.currentTarget.value);
+            }
+          }}
+          className="h-11 w-full min-w-0 rounded-md border border-input bg-background px-2 font-mono text-base text-foreground outline-none transition-colors focus:border-ring sm:h-8 sm:text-xs pointer-coarse:h-11 pointer-coarse:text-base"
           aria-label="Custom hex accent color"
           spellCheck={false}
         />
@@ -193,20 +366,37 @@ function ProviderCustomColorPicker(props: {
           <button
             type="button"
             className={cn(
-              "flex size-6 cursor-pointer items-center justify-center rounded-full text-white transition-transform duration-200 active:scale-90",
-              "hover:scale-105",
+              "relative flex size-6 cursor-pointer items-center justify-center rounded-full text-white transition-transform duration-200 max-md:size-11 pointer-coarse:size-11 active:scale-90",
+              "hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
             )}
-            style={{
-              backgroundColor: normalized,
-              ...(props.selected
-                ? {
-                    boxShadow: `inset 0 0 0 2px var(--card), 0 0 0 2px ${normalized}`,
-                  }
-                : {}),
-            }}
             aria-label={`Choose custom accent color for ${props.displayName}`}
           >
-            <PipetteIcon className="size-3 text-foreground/25" aria-hidden />
+            <span
+              className={cn(
+                "flex size-6 items-center justify-center rounded-full transition-colors",
+                !props.selected && "border border-border/80 bg-muted text-foreground",
+              )}
+              style={
+                props.selected
+                  ? {
+                      backgroundColor: normalized,
+                      boxShadow: `inset 0 0 0 2px var(--card), 0 0 0 2px ${normalized}`,
+                    }
+                  : undefined
+              }
+            >
+              <PipetteIcon
+                className={cn(
+                  "size-3",
+                  props.selected
+                    ? isLightHexColor(normalized)
+                      ? "text-zinc-900"
+                      : "text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.4)]"
+                    : "text-foreground/80",
+                )}
+                aria-hidden
+              />
+            </span>
           </button>
         }
       />
@@ -298,7 +488,7 @@ export function ProviderAccentColorPicker(props: {
   return (
     <div className="grid gap-2">
       <span className="text-xs font-medium text-foreground">Accent color</span>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:gap-3 pointer-coarse:gap-3">
         <ProviderCustomColorPicker
           displayName={displayName}
           value={normalized}
@@ -311,23 +501,20 @@ export function ProviderAccentColorPicker(props: {
           defaultValue={selectedValue}
           size="lg"
           onColorSelect={commitAccentColor}
-          className="flex-wrap gap-1.5"
+          className="flex-wrap gap-1.5 max-md:gap-5 pointer-coarse:gap-5"
         />
-        <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          className={cn(
-            "size-7 shrink-0 text-muted-foreground transition-opacity",
-            normalized ? "opacity-100" : "pointer-events-none opacity-0",
-          )}
-          onClick={() => commitAccentColor("")}
-          aria-label={`Clear accent color for ${displayName}`}
-          aria-hidden={!normalized}
-          tabIndex={normalized ? 0 : -1}
-        >
-          <XIcon className="size-3.5" aria-hidden />
-        </Button>
+        {normalized ? (
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="size-7 shrink-0 text-muted-foreground max-md:size-11 pointer-coarse:size-11"
+            onClick={() => commitAccentColor("")}
+            aria-label={`Clear accent color for ${displayName}`}
+          >
+            <XIcon className="size-3.5" aria-hidden />
+          </Button>
+        ) : null}
       </div>
       {description ? <span className="text-xs text-muted-foreground">{description}</span> : null}
     </div>

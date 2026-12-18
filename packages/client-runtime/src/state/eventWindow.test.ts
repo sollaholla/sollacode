@@ -23,29 +23,38 @@ const readLikeRender = Effect.fnUntraced(function* <A, E>(
 ) {
   const registry = AtomRegistry.make();
   const rendered: A[] = [];
-  registry.subscribe(
+  let markSettled: (() => void) | undefined;
+  const settled = new Promise<void>((resolve) => {
+    markSettled = resolve;
+  });
+  const unsubscribe = registry.subscribe(
     atom,
     () => {
       queueMicrotask(() => {
         const current = registry.get(atom);
-        if (current._tag === "Success") rendered.push(current.value);
+        if (current._tag === "Success") {
+          rendered.push(current.value);
+          if (!current.waiting) {
+            markSettled?.();
+          }
+        }
       });
     },
     { immediate: true },
   );
-  yield* Effect.sleep("20 millis");
+  yield* Effect.promise(() => settled).pipe(Effect.ensuring(Effect.sync(unsubscribe)));
   return rendered;
 });
 
 describe("a stream atom read the way React reads it", () => {
-  it.live("loses everything but the last element of a batch (the bug this exists for)", () =>
+  it.effect("loses everything but the last element of a batch (the bug this exists for)", () =>
     Effect.gen(function* () {
       const rendered = yield* readLikeRender(Atom.make(Stream.fromIterable(BURST)));
       expect(rendered.map((event) => event.type)).not.toContain("session-updated");
     }),
   );
 
-  it.live("keeps every element of that batch reachable through an event window", () =>
+  it.effect("keeps every element of that batch reachable through an event window", () =>
     Effect.gen(function* () {
       const rendered = yield* readLikeRender(
         Atom.make(Stream.fromIterable(BURST).pipe(toEventWindows())),

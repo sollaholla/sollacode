@@ -317,4 +317,39 @@ it.layer(NodeServices.layer)("EnvironmentAuth.layer", (it) => {
         ),
       ),
   );
+
+  it.effect("prefers explicit Authorization Bearer over a stale or revoked browser cookie", () =>
+    Effect.gen(function* () {
+      const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+      const sessions = yield* SessionStore.SessionStore;
+
+      const stalePairing = yield* serverAuth.issuePairingCredential();
+      const staleCookie = yield* serverAuth.createBrowserSession(
+        stalePairing.credential,
+        requestMetadata,
+      );
+      const staleVerified = yield* serverAuth.authenticateHttpRequest(
+        makeCookieRequest(sessions.cookieName, staleCookie.sessionToken),
+      );
+      yield* sessions.revoke(staleVerified.sessionId);
+
+      const bearerPairing = yield* serverAuth.issuePairingCredential();
+      const bearerExchange = yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
+        bearerPairing.credential,
+        undefined,
+        requestMetadata,
+      );
+
+      const requestWithBoth = {
+        cookies: { [sessions.cookieName]: staleCookie.sessionToken },
+        headers: { authorization: `Bearer ${bearerExchange.access_token}` },
+      } as unknown as Parameters<
+        EnvironmentAuth.EnvironmentAuth["Service"]["authenticateHttpRequest"]
+      >[0];
+
+      const verified = yield* serverAuth.authenticateHttpRequest(requestWithBoth);
+      expect(verified.method).toBe("bearer-access-token");
+      expect(verified.sessionId).not.toBe(staleVerified.sessionId);
+    }).pipe(Effect.provide(makeEnvironmentAuthLayer())),
+  );
 });

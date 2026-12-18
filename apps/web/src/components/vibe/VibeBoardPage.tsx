@@ -1,0 +1,9740 @@
+import { VibeSharedProvider, vibeSharedRoute } from "./VibeSharedProvider";
+import { Radio } from "@base-ui/react/radio";
+import { RadioGroup } from "@base-ui/react/radio-group";
+import { RedactedInlineText } from "../settings/RedactedSensitiveText";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
+import {
+  DndContext,
+  DragOverlay,
+  MeasuringStrategy,
+  PointerSensor,
+  useDraggable,
+  useDroppable,
+  useSensor,
+  useSensors,
+  type CollisionDetection,
+  type DragEndEvent,
+  type DragStartEvent,
+} from "@dnd-kit/core";
+import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { createPortal } from "react-dom";
+import { isBuiltInProject } from "@t3tools/client-runtime/state/project-statistics";
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { selectRunningSubprocessTerminalIds } from "@t3tools/client-runtime/state/terminal";
+import {
+  countActiveVibeAgentsFromItems,
+  resolveVibeBoardDisplayStatus,
+} from "@t3tools/client-runtime/state/vibe-board-status";
+import {
+  createDefaultVibeScheduleDraft,
+  draftToVibeSchedule,
+  getVibeItemSchedulePresentation,
+  type VibeScheduleDraft,
+} from "@t3tools/client-runtime/state/vibe-schedule";
+import { isVibeItemHeldBySchedule } from "@t3tools/shared/vibeSchedule";
+import {
+  ProviderDriverKind,
+  VIBE_DEFAULT_RELEASE_APPROVAL,
+  VIBE_GRADES,
+  VIBE_ITEM_PRIORITIES,
+  VIBE_ITEM_TYPES,
+  VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD,
+  VIBE_MAX_ITEM_ATTACHMENTS,
+  VIBE_MAX_TAGS_PER_ITEM,
+  type ChatImageAttachment,
+  type EnvironmentId,
+  type ModelSelection,
+  type ProjectId,
+  type ProjectScript,
+  type ProviderAccountSwitchState,
+  type ProviderInstanceId,
+  type ServerProvider,
+  type ThreadId,
+  type UploadChatImageAttachment,
+  type VibeAutoIntakeRun,
+  type VibeBoard,
+  type VibeDeployMode,
+  type VibeGrade,
+  type VibeItem,
+  type VibeItemId,
+  type VibeItemPriority,
+  type VibeItemType,
+  type VibeKeptWorktreeDetail,
+  type VibeStorageCleanupResult,
+  type VibeNote,
+  type VibeReleaseHistoryEntry,
+  type VibeReview,
+  type VibeReleaseId,
+  type VibeTag,
+  type VibeTagStylesMap,
+} from "@t3tools/contracts";
+import type { UnifiedSettings } from "@t3tools/contracts/settings";
+import { KeepWorktreeSwitch, StorageSummary, WorktreeRow, storageRows } from "./WorktreeStorage";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
+import { createModelSelection, EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/shared/model";
+import { projectScriptRuntimeEnv, scriptsForThread } from "@t3tools/shared/projectScripts";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
+import {
+  canAcceptVibeItem,
+  describeVibeAcceptOutcome,
+  describeVibeBoardHold,
+  formatVibeItemStatusLabel,
+  formatVibeMergeWaitLabel,
+  formatVibePriorityBlockerRefusal,
+  formatVibeReleaseDeployLabel,
+  formatVibeResourceWaitLabel,
+  getVibeItemAcceptIneligibilityReason,
+  hasUnacknowledgedDeployFailure,
+  hasVibeDeployConfig,
+  isActiveDeploy,
+  isKnownVibeItemStatus,
+  isVibeItemAcceptHeld,
+  isVibeItemInShippedArchive,
+  latestAcceptableVibeReview,
+  lowestVibeGrade,
+  resolveVibeAllowedTags,
+  resolveVibeItemWorkflowChats,
+  resolveVibePendingManualDeploy,
+  sameVibeWorkspacePath,
+  vibeActivationBlocker,
+  vibeCanActivate,
+  vibeColumnForStatus,
+  vibeItemAwaitsReviewerEditDecision,
+  vibeItemHoldVetoed,
+  vibeItemHoldsAgentSlot,
+  type VibeItemWorkflowChats,
+} from "@t3tools/shared/vibe";
+import { Link, useNavigate } from "@tanstack/react-router";
+import * as Option from "effect/Option";
+import { AsyncResult } from "effect/unstable/reactivity";
+import {
+  AlertTriangleIcon,
+  ArrowDownIcon,
+  ArrowDownToLineIcon,
+  ArrowLeftIcon,
+  ArrowUpIcon,
+  ArrowUpToLineIcon,
+  CheckCircle2Icon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ChevronUpIcon,
+  ClockIcon,
+  CloudUploadIcon,
+  CompassIcon,
+  EllipsisIcon,
+  ExternalLinkIcon,
+  FolderIcon,
+  GitBranchIcon,
+  GitMergeIcon,
+  GripVerticalIcon,
+  HammerIcon,
+  InboxIcon,
+  LayersIcon,
+  MessageCircleQuestionIcon,
+  MessageSquareIcon,
+  PaperclipIcon,
+  PauseIcon,
+  PlayIcon,
+  PlusIcon,
+  RepeatIcon,
+  RocketIcon,
+  RotateCcwIcon,
+  ShieldCheckIcon,
+  ShieldOffIcon,
+  SlidersHorizontalIcon,
+  SparklesIcon,
+  SquareIcon,
+  TagIcon,
+  Trash2Icon,
+  Undo2Icon,
+  XIcon,
+} from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent as ReactClipboardEvent,
+  type DragEvent as ReactDragEvent,
+  type HTMLAttributes,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
+
+import { useLatestRef } from "../../hooks/useLatestRef";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { useIsMobile, useMediaQuery } from "../../hooks/useMediaQuery";
+import { useNowMinuteValue } from "../../hooks/useNowMinute";
+import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
+import { useTerminalSessionReconciliation } from "../../hooks/useTerminalSessionReconciliation";
+import { cn, isMacPlatform } from "../../lib/utils";
+import { resolveProjectScriptTerminalTarget } from "../../projectScripts";
+import {
+  getCustomModelOptionsByInstance,
+  resolveAppModelSelectionState,
+  selectAppModelWithHighEffort,
+} from "../../modelSelection";
+import {
+  applyProviderInstanceSettings,
+  deriveProviderInstanceEntries,
+  sortProviderInstanceEntries,
+  type ProviderInstanceEntry,
+} from "../../providerInstances";
+import { useProviderUsageStore } from "../../providerUsageStore";
+import { useProjects, useThreadShellsForProjectRefs } from "../../state/entities";
+import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
+import { terminalEnvironment } from "../../state/terminal";
+import { useKnownTerminalSessions, useTerminalMetadataLoaded } from "../../state/terminalSessions";
+import { threadEnvironment } from "../../state/threads";
+import { vibeEnvironment } from "../../state/vibe";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { requestTerminalGeometryActivation } from "../../terminalGeometryActivation";
+import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../terminalUiStateStore";
+import { DEFAULT_THREAD_TERMINAL_ID } from "../../types";
+import { useVibeNavigationStore } from "../../vibeStore";
+import { buildThreadRouteParams } from "../../threadRoutes";
+import {
+  buildThreadTurnInterruptInput,
+  LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,
+  LastInvokedScriptByProjectSchema,
+} from "../ChatView.logic";
+import { ProjectFavicon } from "../ProjectFavicon";
+import { useEnvironment, usePrimaryEnvironmentId } from "../../state/environments";
+import { HostVitalsChip } from "../chat/HostVitalsChip";
+import { ProviderAccountActionDialog } from "../chat/ProviderAccountActionDialog";
+import {
+  providerNeedsAccountRepair,
+  type RequestProviderAccountAction,
+} from "../chat/providerAccountActions";
+import { ProviderAccountSwitchOverlay } from "../chat/ProviderAccountSwitchOverlay";
+import { ClaudeAccountsPanel, ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
+import { ProviderModelPicker } from "../chat/ProviderModelPicker";
+import { PROVIDER_ICON_BY_PROVIDER } from "../chat/providerIconUtils";
+import { deriveProviderUsageReports, ProviderUsageBar } from "../chat/ProviderUsageBar";
+import { TraitsPicker } from "../chat/TraitsPicker";
+import {
+  useChatProviderAccountSwitch,
+  type PendingClaudeAccountLogin,
+} from "../chat/useChatProviderAccountSwitch";
+import { useClaudeAccountManagement } from "../chat/useClaudeAccountManagement";
+import { Button } from "../ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogTitle,
+} from "../ui/dialog";
+import { Input } from "../ui/input";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import {
+  focusElementIfAvailable,
+  restoreFocusWhenBackgroundInteractive,
+  syncAriaHiddenInert,
+} from "../ui/modalInert";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
+import { SidebarTrigger } from "../ui/sidebar";
+import { toastManager } from "../ui/toast";
+import { TOOLBAR_CONTROL_OUTLINE_SURFACE } from "../ui/toolbar-control";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
+import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
+import {
+  selectActiveAutoIntakeThreads,
+  selectFailedAutoIntakeRuns,
+  VibeAutoIntakeCard,
+  VibeFailedAutoIntakeCard,
+} from "./VibeAutoIntakeCard";
+import { VibeBoardProjectControls, vibeBoardTerminalThreadId } from "./VibeBoardProjectControls";
+import { VibeBoardStatusBadge, VibeBoardStatusLight } from "./VibeBoardStatusBadge";
+import { VibeHoldDecisionControls } from "./VibeHoldDecisionControls";
+import {
+  resolveEffectiveBoardSteering,
+  VibeBoardSteerDialog,
+  VibeBoardSteeringChatLink,
+  VibeBoardSteeringStrip,
+  type VibeBoardSteerOutcome,
+} from "./VibeBoardSteerControl";
+import { VibeBoardTerminalDrawer } from "./VibeBoardTerminalDrawer";
+import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
+import { VibeItemQuestionChip } from "./VibeItemQuestions";
+import {
+  VibeItemRoleModelChip,
+  type VibeItemRoleModelConfig,
+  type VibeItemRoleModelUpdateOutcome,
+} from "./VibeItemRoleModelChip";
+import {
+  useVibeItemSteer,
+  VibeItemSteerPanel,
+  VibeItemSteerTrigger,
+  type VibeItemSteerHandler,
+  type VibeItemSteerOutcome,
+} from "./VibeItemSteerControl";
+import { VibeItemDetailPanel, vibeItemCardFocusId } from "./VibeItemDetailPanel";
+import { VibeScheduleEditor } from "./VibeScheduleEditor";
+import { VibeManageTagsDialog } from "./VibeManageTagsDialog";
+import { VibeReleaseDialog } from "./VibeReleaseDialog";
+import {
+  VibeRequestComposer,
+  type VibeAttachmentFeedback,
+  type VibeDraftAttachment,
+} from "./VibeRequestComposer";
+import {
+  VibeBoardFastModeProvider,
+  VibeBoardFastModeSetting,
+  VibeFastModeBadge,
+  VibeFastModePicker,
+  useVibeBoardFastMode,
+} from "./VibeFastMode";
+import {
+  resolveVibeItemFastMode,
+  vibeFastModeOverrideOf,
+  type VibeFastModeChoice,
+} from "@t3tools/client-runtime/state/vibe-fast-mode";
+import {
+  activeVibeTagFilterCount,
+  EMPTY_VIBE_TAG_FILTER,
+  hasActiveVibeTagFilter,
+  itemMatchesVibeTagFilter,
+  VibeTagFilterBar,
+  type VibeTagFilterState,
+} from "./VibeTagFilterBar";
+import {
+  readImageFilesToUploads,
+  resolveItemTypePresentation,
+  resolvePriorityPresentation,
+  VIBE_ITEM_TYPE_META,
+  VIBE_PRIORITY_META,
+  vibeCustomTagClassName,
+} from "./vibeTags";
+import {
+  applyOptimisticQueueOrder,
+  DONE_DROPPABLE_ID,
+  IN_PROGRESS_DROPPABLE_ID,
+  isVibeItemSwappable,
+  QUEUE_DROPPABLE_ID,
+  reorderQueuedIds,
+  resolveVibeBoardCollision,
+  shouldClearOptimisticQueueOrder,
+  type OptimisticQueueOrder,
+  type VibeDragItemData,
+  type VibeDragItemKind,
+} from "./vibeBoardDnd";
+import { buildVibeRolePresets } from "./vibePresets";
+import { VibeHostResourcesSettingsSection, VibeHostResourcesStrip } from "./VibeHostResources";
+import { VibeSchedulerStallBanner } from "./VibeSchedulerStallBanner";
+import {
+  useVibeConnectionRetry,
+  VibeConnectionState,
+  VibeLiveDataChip,
+  vibeConnectionCopy,
+} from "./VibeLiveConnection";
+import { useVibeLiveDataStatus } from "./useVibeLiveDataStatus";
+import { VibeCardWorkflowChatActions } from "./VibeWorkflowChatLinks";
+import {
+  VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+  VIBE_CARD_META_PILL_CLASS,
+  VIBE_CARD_MONO_META_PILL_CLASS,
+  VIBE_CARD_STATUS_BADGE_CLASS,
+  VIBE_CARD_TAG_PILL_CLASS,
+} from "./vibeCardControls";
+
+const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
+type MobileColumnKey = "queue" | "needs-you" | "in-progress" | "in-review" | "done";
+
+const PRESET_AGENT_COUNTS = [1, 2, 3, 4] as const;
+const CUSTOM_AGENTS_VALUE = "__custom__";
+const FRESH_CHAT_TRADEOFF =
+  "New threads may reduce mistakes and prompt bias carried over from earlier rounds. They get fewer prompt cache hits and use more tokens.";
+const TICKET_CHAT_OPTION_CLASS =
+  "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring";
+const MOBILE_MENU_ROW_CLASS =
+  "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50";
+const VIBE_TOPBAR_ACTION_BASE_CLASS = "h-7 rounded-[10px] px-2.5 text-xs sm:text-xs";
+const VIBE_TOPBAR_OUTLINE_BUTTON_CLASS = cn(
+  VIBE_TOPBAR_ACTION_BASE_CLASS,
+  TOOLBAR_CONTROL_OUTLINE_SURFACE,
+  "[&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
+);
+const VIBE_LANE_MODE_PILL_BASE_CLASS =
+  "inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[10px] font-medium transition-colors";
+const VIBE_LANE_MODE_PILL_AUTO_CLASS =
+  "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300";
+const VIBE_LANE_MODE_PILL_AUTO_INACTIVE_CLASS =
+  "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-300";
+const VIBE_LANE_MODE_PILL_MANUAL_CLASS = "border-border/80 bg-background/70 text-muted-foreground";
+const VIBE_LANE_MODE_TOGGLE_BASE_CLASS = cn(
+  VIBE_LANE_MODE_PILL_BASE_CLASS,
+  "relative focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
+);
+const VIBE_LANE_MODE_TOGGLE_AUTO_CLASS = cn(
+  VIBE_LANE_MODE_PILL_AUTO_CLASS,
+  "hover:bg-emerald-500/20",
+);
+const VIBE_LANE_MODE_TOGGLE_AUTO_INACTIVE_CLASS = cn(
+  VIBE_LANE_MODE_PILL_AUTO_INACTIVE_CLASS,
+  "hover:bg-amber-500/20",
+);
+const VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS = cn(
+  VIBE_LANE_MODE_PILL_MANUAL_CLASS,
+  "hover:text-foreground",
+);
+const AUTO_INTAKE_MODEL_STORAGE_KEY = "solla:vibe:autoIntakeModels";
+const AUTO_INTAKE_MODEL_LEGACY_PREFIX = "solla:vibe:autoIntakeModel:";
+const AUTO_INTAKE_MODEL_MAX_ENTRIES = 32;
+
+type StorageUsage = Pick<VibeStorageCleanupResult, "usage" | "freeBytes" | "usageTruncated">;
+
+function parseStoredModelSelection(raw: unknown): ModelSelection | null {
+  if (!raw || typeof raw !== "object") return null;
+  const parsed = raw as Partial<ModelSelection>;
+  if (
+    typeof parsed.instanceId === "string" &&
+    parsed.instanceId.length > 0 &&
+    typeof parsed.model === "string" &&
+    parsed.model.length > 0
+  ) {
+    return createModelSelection(
+      parsed.instanceId as ProviderInstanceId,
+      parsed.model,
+      Array.isArray(parsed.options) ? parsed.options : undefined,
+    );
+  }
+  return null;
+}
+
+function readAutoIntakeModelMap(): Record<string, ModelSelection> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(AUTO_INTAKE_MODEL_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const entries: Record<string, ModelSelection> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      const selection = parseStoredModelSelection(value);
+      if (selection) entries[key] = selection;
+    }
+    return entries;
+  } catch {
+    return {};
+  }
+}
+
+function writeAutoIntakeModelMap(entries: Record<string, ModelSelection>): void {
+  if (typeof window === "undefined") return;
+  try {
+    const keys = Object.keys(entries);
+    const bounded =
+      keys.length <= AUTO_INTAKE_MODEL_MAX_ENTRIES
+        ? entries
+        : Object.fromEntries(
+            keys.slice(-AUTO_INTAKE_MODEL_MAX_ENTRIES).map((key) => [key, entries[key]!]),
+          );
+    window.localStorage.setItem(AUTO_INTAKE_MODEL_STORAGE_KEY, JSON.stringify(bounded));
+  } catch {
+    // Ignore storage quota / private-mode errors.
+  }
+}
+
+function readRememberedAutoIntakeModel(
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+): ModelSelection | null {
+  if (typeof window === "undefined") return null;
+  const mapKey = `${environmentId}:${projectId}`;
+  const map = readAutoIntakeModelMap();
+  if (map[mapKey]) return map[mapKey];
+  // Migrate any legacy per-project key into the single bounded map.
+  try {
+    const legacyKey = `${AUTO_INTAKE_MODEL_LEGACY_PREFIX}${mapKey}`;
+    const raw = window.localStorage.getItem(legacyKey);
+    if (!raw) return null;
+    const selection = parseStoredModelSelection(JSON.parse(raw));
+    window.localStorage.removeItem(legacyKey);
+    if (selection) {
+      map[mapKey] = selection;
+      writeAutoIntakeModelMap(map);
+      return selection;
+    }
+  } catch {
+    // Ignore corrupt localStorage entries.
+  }
+  return null;
+}
+
+function writeRememberedAutoIntakeModel(
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  selection: ModelSelection,
+): void {
+  if (typeof window === "undefined") return;
+  const mapKey = `${environmentId}:${projectId}`;
+  const map = readAutoIntakeModelMap();
+  delete map[mapKey];
+  map[mapKey] = selection;
+  writeAutoIntakeModelMap(map);
+}
+const COLUMN_BODY_CLASS =
+  "flex min-h-0 flex-1 flex-col gap-2.5 max-md:px-3 max-md:py-2.5 md:overflow-y-auto md:p-3";
+
+function selectionSignature(selection: ModelSelection | null): string {
+  if (selection === null) return "null";
+  const opts =
+    selection.options && selection.options.length > 0
+      ? [...selection.options]
+          .toSorted((left, right) => left.id.localeCompare(right.id))
+          .map((entry) => `${entry.id}=${JSON.stringify(entry.value)}`)
+          .join("&")
+      : "";
+  return `${selection.instanceId}::${selection.model}::${opts}`;
+}
+
+function sameNullableSelection(left: ModelSelection | null, right: ModelSelection | null): boolean {
+  return selectionSignature(left) === selectionSignature(right);
+}
+
+function formatCompactEffort(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  switch (value.toLowerCase()) {
+    case "minimal":
+      return "Min";
+    case "low":
+      return "Low";
+    case "medium":
+      return "Med";
+    case "high":
+      return "High";
+    case "xhigh":
+      return "XHigh";
+    case "max":
+      return "Max";
+    default:
+      return value.length > 0 ? value : null;
+  }
+}
+
+function formatCompactRoleModel(
+  selection: ModelSelection,
+  instanceEntries: ReadonlyArray<ProviderInstanceEntry>,
+): string {
+  const entry = instanceEntries.find((candidate) => candidate.instanceId === selection.instanceId);
+  const lower = selection.model.toLowerCase();
+  const model = entry?.models.find((candidate) => candidate.slug.toLowerCase() === lower);
+  const name = model?.shortName ?? model?.name ?? selection.model;
+  const effortOption = selection.options?.find((opt) =>
+    EFFORT_OPTION_DESCRIPTOR_IDS.includes(opt.id),
+  );
+  const effort = formatCompactEffort(effortOption?.value);
+  return effort ? `${name} (${effort})` : name;
+}
+
+type VibeClaudeAccountTarget =
+  | "builder"
+  | "advisor"
+  | "reviewer"
+  | "release"
+  | "deploy"
+  | "releaseDialog"
+  | "deployDialog"
+  | "autoIntake";
+
+function roleAccountSelectionContext(role: string, environmentLabel: string | undefined) {
+  const host = environmentLabel ? notificationDisplayText(environmentLabel) : "this environment";
+  return `Choose an account for ${role} on ${host}. Select Apply to save the draft.`;
+}
+
+function TicketChatModeSetting({
+  board,
+  environmentId,
+  projectId,
+  settingsScrollRef,
+  trailingSlot,
+}: {
+  readonly board: Pick<VibeBoard, "reuseChats" | "updatedAt">;
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly settingsScrollRef: RefObject<HTMLDivElement | null>;
+  readonly trailingSlot?: ReactNode;
+}) {
+  const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
+  const showInlineHelp = useMediaQuery("max-sm");
+  const chatModeId = useId();
+  const reuseChatDescriptionId = `${chatModeId}-reuse`;
+  const freshChatDescriptionId = `${chatModeId}-fresh`;
+  const [pending, setPending] = useState<{ readonly reuseChats: boolean } | null>(null);
+  const [receipt, setReceipt] = useState<typeof board | null>(null);
+  const saveTail = useRef(Promise.resolve());
+  const noteRef = useRef<HTMLDivElement>(null);
+  const revealNote = useRef(false);
+
+  // The save response can arrive before the board subscription publishes its next snapshot.
+  const savedMode = receipt && receipt.updatedAt >= board.updatedAt ? receipt : board;
+  const reuseChats = pending?.reuseChats ?? savedMode.reuseChats;
+
+  useLayoutEffect(() => {
+    if (reuseChats || !revealNote.current) return;
+    revealNote.current = false;
+    const note = noteRef.current;
+    const settings = settingsScrollRef.current;
+    if (!note || !settings) return;
+
+    // Reveal the new content before paint without scrolling the board or moving focus.
+    const bottom =
+      settings.getBoundingClientRect().top + settings.clientTop + settings.clientHeight;
+    const clipped = Math.ceil(note.getBoundingClientRect().bottom - bottom);
+    if (clipped > 0) settings.scrollTop += clipped;
+  }, [reuseChats, settingsScrollRef]);
+
+  function saveMode(reuseChats: boolean) {
+    const choice = { reuseChats };
+    revealNote.current = !reuseChats;
+    setPending(choice);
+    // Keep writes in input order when the user moves through the group during a save.
+    saveTail.current = saveTail.current.then(async () => {
+      const result = await updateBoard({ environmentId, input: { projectId, reuseChats } });
+      if (result._tag === "Success") {
+        const { reuseChats, updatedAt } = result.value.board;
+        setReceipt({ reuseChats, updatedAt });
+      } else {
+        toastManager.add({ type: "error", title: "Could not change ticket chat mode" });
+      }
+      setPending((current) => (current === choice ? null : current));
+    });
+  }
+
+  return (
+    <div
+      data-slot="vibe-board-secondary-settings"
+      className="flex flex-col gap-2 rounded-xl border border-border/65 bg-background/65 px-3 py-2"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-semibold text-foreground">Chat mode</span>
+            <span
+              className={cn(
+                "rounded-full border px-1.5 py-0.5 text-[10px] font-medium",
+                reuseChats
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+              )}
+            >
+              {reuseChats ? "Cache-friendly" : "Higher usage"}
+            </span>
+          </div>
+          <RadioGroup
+            aria-label="Ticket chat reuse mode"
+            value={reuseChats ? "reuse" : "fresh"}
+            onValueChange={(value) => saveMode(value === "reuse")}
+            className="inline-flex max-w-full flex-wrap items-center rounded-lg border border-border/80 bg-muted/40 p-0.5"
+          >
+            <Tooltip disabled={showInlineHelp}>
+              <TooltipTrigger
+                render={
+                  <Radio.Root
+                    render={<button type="button" />}
+                    nativeButton
+                    value="reuse"
+                    aria-describedby={reuseChatDescriptionId}
+                    className={cn(
+                      TICKET_CHAT_OPTION_CLASS,
+                      reuseChats
+                        ? "bg-background text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  />
+                }
+              >
+                Reuse chats
+              </TooltipTrigger>
+              <TooltipPopup
+                id={reuseChatDescriptionId}
+                role="tooltip"
+                keepMounted
+                className="max-w-72 leading-snug"
+              >
+                Default: reuses 1 Builder chat + Reviewer &amp; Advisor side chats per ticket so
+                prompt cache stays warm, settling once when Staged.
+              </TooltipPopup>
+            </Tooltip>
+            <Tooltip disabled={showInlineHelp}>
+              <TooltipTrigger
+                render={
+                  <Radio.Root
+                    render={<button type="button" />}
+                    nativeButton
+                    value="fresh"
+                    aria-describedby={freshChatDescriptionId}
+                    className={cn(
+                      TICKET_CHAT_OPTION_CLASS,
+                      !reuseChats
+                        ? "bg-amber-500/15 text-amber-900 shadow-xs dark:text-amber-200"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  />
+                }
+              >
+                Fresh per round
+              </TooltipTrigger>
+              <TooltipPopup
+                id={freshChatDescriptionId}
+                role="tooltip"
+                keepMounted
+                className="max-w-72 leading-snug"
+              >
+                {FRESH_CHAT_TRADEOFF}
+              </TooltipPopup>
+            </Tooltip>
+          </RadioGroup>
+        </div>
+        {trailingSlot}
+      </div>
+      {!reuseChats ? (
+        <div
+          ref={noteRef}
+          role="note"
+          className="flex items-start gap-1.5 border-t border-amber-500/25 pt-1.5 text-[11px] leading-snug text-amber-950 dark:text-amber-200"
+        >
+          <AlertTriangleIcon
+            aria-hidden="true"
+            className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+          />
+          <p>{FRESH_CHAT_TRADEOFF}</p>
+        </div>
+      ) : (
+        <p className="text-[11px] leading-snug text-muted-foreground sm:hidden">
+          {FRESH_CHAT_TRADEOFF}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Returns true when a single-line role subtitle is visually clipped by its box
+ * (`scrollWidth > clientWidth`), so a hover/focus tooltip can reveal the full text.
+ */
+export function isRoleSubtitleTruncated(
+  element: { readonly scrollWidth: number; readonly clientWidth: number } | null,
+): boolean {
+  return element !== null && element.scrollWidth > element.clientWidth;
+}
+
+function RoleModelSubtitle({ subtitle }: { readonly subtitle: string }) {
+  const subtitleRef = useRef<HTMLParagraphElement>(null);
+  const [isTruncated, setIsTruncated] = useState(false);
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  const isTruncatedRef = useRef(false);
+  const tooltipOpenRef = useRef(false);
+
+  const syncTruncation = useCallback(() => {
+    const truncated = isRoleSubtitleTruncated(subtitleRef.current);
+    if (truncated !== isTruncatedRef.current) {
+      isTruncatedRef.current = truncated;
+      setIsTruncated(truncated);
+    }
+    if (!truncated && tooltipOpenRef.current) {
+      tooltipOpenRef.current = false;
+      setTooltipOpen(false);
+    }
+    return truncated;
+  }, []);
+
+  useLayoutEffect(() => {
+    syncTruncation();
+    const element = subtitleRef.current;
+    if (!element) return;
+
+    let cancelled = false;
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => {
+        if (!cancelled) syncTruncation();
+      });
+      observer.observe(element);
+    }
+
+    const handleResize = () => {
+      if (!cancelled) syncTruncation();
+    };
+    window.addEventListener("resize", handleResize);
+
+    if (typeof document !== "undefined" && "fonts" in document && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) syncTruncation();
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+      window.removeEventListener("resize", handleResize);
+    };
+  }, [subtitle, syncTruncation]);
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      const nextVisible = nextOpen && syncTruncation();
+      if (nextVisible !== tooltipOpenRef.current) {
+        tooltipOpenRef.current = nextVisible;
+        setTooltipOpen(nextVisible);
+      }
+    },
+    [syncTruncation],
+  );
+
+  return (
+    <Tooltip open={tooltipOpen} onOpenChange={handleOpenChange}>
+      <TooltipTrigger
+        render={
+          <p
+            ref={subtitleRef}
+            data-slot="vibe-role-model-subtitle"
+            tabIndex={isTruncated ? 0 : undefined}
+            className={cn(
+              "max-md:wrap-anywhere md:truncate text-[11px] leading-tight text-muted-foreground",
+              isTruncated &&
+                "rounded-xs focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+            )}
+          />
+        }
+      >
+        {subtitle}
+      </TooltipTrigger>
+      <TooltipPopup
+        role="tooltip"
+        align="start"
+        side="top"
+        sideOffset={4}
+        className="max-w-72 whitespace-normal leading-snug"
+      >
+        {subtitle}
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
+
+function RoleModelCard({
+  environmentId,
+  environmentLabel,
+  role,
+  subtitle,
+  icon,
+  accentClassName,
+  savedSelection,
+  draftSelection,
+  fallbackSelection,
+  placeholderLabel,
+  defaultTag,
+  resetLabel,
+  resetIcon,
+  applying,
+  instanceEntries,
+  envProviders,
+  environmentSettings,
+  activeAccountSwitch,
+  onChangeDraft,
+  onApply,
+  onRevert,
+  onSwitchProviderAccount,
+  onSignInAccount,
+  addingAccount,
+  onAddAccount,
+  onRemoveAccount,
+  onManageAccounts,
+  onShowAccountSwitch,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string | undefined;
+  readonly role: string;
+  readonly subtitle: string;
+  readonly icon: ReactNode;
+  readonly accentClassName: string;
+  readonly savedSelection: ModelSelection | null;
+  readonly draftSelection: ModelSelection | null | undefined;
+  readonly fallbackSelection: ModelSelection;
+  readonly placeholderLabel?: string;
+  readonly defaultTag: string;
+  readonly resetLabel: string;
+  readonly resetIcon: "reset" | "off";
+  readonly applying: boolean;
+  readonly instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly envProviders: ReadonlyArray<ServerProvider>;
+  readonly environmentSettings: UnifiedSettings;
+  readonly activeAccountSwitch: ProviderAccountSwitchState | null;
+  readonly onChangeDraft: (next: ModelSelection | null) => void;
+  readonly onApply: () => void;
+  readonly onRevert: () => void;
+  readonly onSwitchProviderAccount: RequestProviderAccountAction;
+  readonly onSignInAccount: (instanceId: ProviderInstanceId) => void;
+  readonly addingAccount?: boolean;
+  readonly onAddAccount: (preferredModel: string) => Promise<boolean>;
+  readonly onRemoveAccount: (instanceId: ProviderInstanceId) => void;
+  readonly onManageAccounts: (() => void) | undefined;
+  readonly onShowAccountSwitch: () => void;
+}) {
+  const currentSelection = draftSelection !== undefined ? draftSelection : savedSelection;
+  const isDirty =
+    draftSelection !== undefined && !sameNullableSelection(draftSelection, savedSelection);
+  const effectiveSelection = currentSelection ?? fallbackSelection;
+  const isCustom = currentSelection !== null;
+
+  const modelOptionsByInstance = useMemo(
+    () =>
+      getCustomModelOptionsByInstance(
+        environmentSettings,
+        envProviders,
+        effectiveSelection.instanceId,
+        effectiveSelection.model,
+      ),
+    [effectiveSelection.instanceId, effectiveSelection.model, envProviders, environmentSettings],
+  );
+  const activeEntry = useMemo(
+    () =>
+      instanceEntries.find((entry) => entry.instanceId === effectiveSelection.instanceId) ?? null,
+    [effectiveSelection.instanceId, instanceEntries],
+  );
+  const activeProvider = useMemo(
+    () =>
+      envProviders.find((provider) => provider.instanceId === effectiveSelection.instanceId) ??
+      null,
+    [effectiveSelection.instanceId, envProviders],
+  );
+  const activeDriverKind = activeEntry?.driverKind ?? DEFAULT_DRIVER_KIND;
+  const showPlaceholder = !isCustom && Boolean(placeholderLabel);
+  const providerProblem =
+    environmentSettings.chatMode !== "shared-backend" && !showPlaceholder && activeProvider
+      ? providerNeedsAccountRepair(activeProvider)
+        ? "Sign-in needs repair"
+        : activeProvider.auth.status === "unauthenticated"
+          ? "Sign in required"
+          : activeProvider.status === "error"
+            ? "Provider error"
+            : null
+      : null;
+
+  return (
+    <div
+      data-slot="vibe-role-model-card"
+      data-role={role.toLowerCase()}
+      className={cn(
+        "flex min-w-0 flex-col gap-1.5 rounded-xl border px-2.5 py-2 shadow-2xs transition-colors",
+        isDirty
+          ? "border-primary/55 bg-primary/[0.04] ring-1 ring-primary/20"
+          : providerProblem
+            ? "border-amber-500/40 bg-amber-500/[0.04]"
+            : "border-border/75 bg-card/90 hover:border-border",
+      )}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex min-w-0 flex-[1_1_8rem] items-center gap-2">
+          <span
+            className={cn(
+              "inline-flex size-5 shrink-0 items-center justify-center rounded-md border",
+              accentClassName,
+            )}
+          >
+            {icon}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-semibold text-foreground">{role}</span>
+              {!isCustom ? (
+                <span className="truncate rounded-full bg-muted/80 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {defaultTag}
+                </span>
+              ) : null}
+              {providerProblem ? (
+                <span className="inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                  <AlertTriangleIcon className="size-2.5 shrink-0" />
+                  <span className="min-w-0 wrap-anywhere">{providerProblem}</span>
+                </span>
+              ) : null}
+            </div>
+            <RoleModelSubtitle subtitle={subtitle} />
+          </div>
+        </div>
+
+        {isDirty || isCustom ? (
+          <div className="flex shrink-0 items-center gap-1">
+            {isDirty ? (
+              <>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={applying}
+                  className={cn(
+                    VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                    "px-1.5 text-muted-foreground hover:text-foreground",
+                  )}
+                  onClick={onRevert}
+                >
+                  <Undo2Icon className="size-3" />
+                  Revert
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={applying}
+                  className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
+                  onClick={onApply}
+                >
+                  <CheckIcon className="size-3" />
+                  Apply
+                </Button>
+              </>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={resetLabel}
+                      className="shrink-0 text-muted-foreground hover:text-foreground"
+                      onClick={() => onChangeDraft(null)}
+                    />
+                  }
+                >
+                  {resetIcon === "off" ? (
+                    <XIcon className="size-3.5" />
+                  ) : (
+                    <RotateCcwIcon className="size-3" />
+                  )}
+                </TooltipTrigger>
+                <TooltipPopup>{resetLabel}</TooltipPopup>
+              </Tooltip>
+            )}
+          </div>
+        ) : null}
+      </div>
+
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        {environmentSettings.chatMode === "shared-backend" ? (
+          <VibeSharedProvider
+            settings={environmentSettings}
+            providers={envProviders}
+            assigned={effectiveSelection}
+            label={role}
+            off={showPlaceholder}
+            disabled={applying}
+            onSelect={onChangeDraft}
+          />
+        ) : (
+          <>
+            <ProviderModelPicker
+              environmentId={environmentId}
+              activeInstanceId={effectiveSelection.instanceId}
+              model={effectiveSelection.model}
+              lockedProvider={null}
+              instanceEntries={instanceEntries}
+              modelOptionsByInstance={modelOptionsByInstance}
+              {...(showPlaceholder && placeholderLabel ? { placeholderLabel } : {})}
+              triggerVariant="outline"
+              triggerClassName="h-8 max-md:min-h-9 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+              triggerAriaLabel={`${role} model`}
+              onSwitchProviderAccount={onSwitchProviderAccount}
+              onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
+                const nextSelection = selectAppModelWithHighEffort(
+                  effectiveSelection,
+                  createModelSelection(instanceId, model),
+                  envProviders,
+                );
+                onChangeDraft(nextSelection);
+              }}
+            />
+            {!showPlaceholder ? (
+              <>
+                <TraitsPicker
+                  provider={activeDriverKind}
+                  models={activeEntry?.models ?? []}
+                  model={effectiveSelection.model}
+                  prompt=""
+                  onPromptChange={() => {}}
+                  modelOptions={effectiveSelection.options}
+                  allowPromptInjectedEffort={false}
+                  triggerVariant="outline"
+                  triggerClassName="h-8 max-md:min-h-9 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+                  onModelOptionsChange={(nextOptions) => {
+                    onChangeDraft(
+                      createModelSelection(
+                        effectiveSelection.instanceId,
+                        effectiveSelection.model,
+                        nextOptions,
+                      ),
+                    );
+                  }}
+                />
+                <ProviderAccountSwitcher
+                  providers={envProviders}
+                  activeInstanceId={effectiveSelection.instanceId}
+                  triggerLabel={`${role} provider account`}
+                  activeSwitch={activeAccountSwitch}
+                  activeModel={effectiveSelection.model}
+                  environmentId={environmentId}
+                  side="bottom"
+                  onSwitchUser={onSwitchProviderAccount}
+                  onUseAccount={(instanceId, model) => {
+                    const nextSelection = selectAppModelWithHighEffort(
+                      effectiveSelection,
+                      createModelSelection(instanceId, model),
+                      envProviders,
+                    );
+                    onChangeDraft(nextSelection);
+                  }}
+                  onSignInAccount={onSignInAccount}
+                  addingAccount={addingAccount === true}
+                  onAddAccount={() => onAddAccount(effectiveSelection.model)}
+                  selectionContext={roleAccountSelectionContext(role, environmentLabel)}
+                  onRemoveAccount={onRemoveAccount}
+                  onManageAccounts={onManageAccounts}
+                  onShowAccountSwitch={onShowAccountSwitch}
+                />
+              </>
+            ) : null}{" "}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface MobileCardAction {
+  readonly id: string;
+  readonly label: string;
+  readonly icon: ReactNode;
+  readonly disabled?: boolean;
+  readonly separatorBefore?: boolean;
+  readonly onSelect: () => void;
+}
+
+/**
+ * Strips common Markdown tokens into plain single-paragraph preview text for
+ * Kanban cards, where mounting interactive Markdown elements inside the card
+ * selection `<button>` would violate HTML/a11y nesting rules.
+ */
+export function stripMarkdownPreview(text: string): string {
+  return text
+    .replace(/^```[^\n]*$/gm, "")
+    .replace(/^~~~[^\n]*$/gm, "")
+    .replace(/!\[([^\]]*)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, "$1")
+    .replace(/<\/?(?:details|summary)[^>]*>/gi, " ")
+    .replace(/^\s*#{1,6}\s+/gm, "")
+    .replace(/^\s*>\s?/gm, "")
+    .replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, "")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/(\*\*|__|~~)(.*?)\1/g, "$2")
+    .replace(/(^|[\s(])([*_])([^*\n_]+)\2(?=[\s).,!?:;]|$)/g, "$1$3")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+interface SwappableActiveOption {
+  readonly itemId: VibeItemId;
+  readonly title: string;
+  readonly status: VibeItem["status"];
+}
+
+function VibeItemCard({
+  environmentId,
+  item,
+  latestNote,
+  latestReview,
+  workflowChats,
+  tagStyles,
+  selected,
+  onSelect,
+  onStart,
+  startDisabled,
+  startTooltip,
+  swapOptions,
+  swapCapacityLabel,
+  onSwapStart,
+  onStop,
+  stopDisabled,
+  stopTooltip,
+  onClearMergeWait,
+  clearMergeWaitDisabled,
+  onSteer,
+  roleModelConfig,
+  dragHandleProps,
+  dragHandleLabel,
+  mobileActions,
+  mergeHoldTooltip,
+  scheduleNowMs,
+  isOverlay,
+}: {
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly item: VibeItem;
+  readonly latestNote: VibeNote | undefined;
+  readonly latestReview: VibeReview | undefined;
+  readonly workflowChats?: VibeItemWorkflowChats | undefined;
+  readonly tagStyles?: VibeTagStylesMap | undefined;
+  readonly selected: boolean;
+  readonly onSelect?: ((event: ReactMouseEvent<HTMLButtonElement>) => void) | undefined;
+  readonly onStart?: (() => void) | undefined;
+  readonly startDisabled?: boolean | undefined;
+  readonly startTooltip?: string | undefined;
+  readonly swapOptions?: ReadonlyArray<SwappableActiveOption> | undefined;
+  readonly swapCapacityLabel?: string | undefined;
+  readonly onSwapStart?: ((replaceItem: SwappableActiveOption) => void) | undefined;
+  readonly onStop?: (() => void) | undefined;
+  readonly stopDisabled?: boolean | undefined;
+  readonly stopTooltip?: string | undefined;
+  readonly onClearMergeWait?: (() => void) | undefined;
+  readonly clearMergeWaitDisabled?: boolean | undefined;
+  readonly onSteer?: VibeItemSteerHandler | undefined;
+  readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
+  readonly dragHandleProps?: Record<string, unknown> | undefined;
+  readonly dragHandleLabel?: string;
+  readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
+  readonly mergeHoldTooltip?: string | null | undefined;
+  readonly scheduleNowMs?: number | undefined;
+  readonly isOverlay?: boolean | undefined;
+}) {
+  const steer = useVibeItemSteer({
+    item,
+    environmentId,
+    onSteer: isOverlay ? undefined : onSteer,
+  });
+  const scheduleInfo = getVibeItemSchedulePresentation(item, scheduleNowMs ?? Date.now());
+  const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
+  const lowest =
+    latestReview &&
+    latestReview.status !== "invalid" &&
+    latestReview.status !== "paused" &&
+    !cancelled
+      ? lowestVibeGrade(latestReview.grades)
+      : null;
+  const isConsultingAdvisor = item.status === "working" && (item.advisorThreadId ?? null) !== null;
+  const tags = item.tags ?? [];
+  const attachmentsCount = item.attachments?.length ?? 0;
+  const resolvedFastMode = resolveVibeItemFastMode(item, { fastMode: useVibeBoardFastMode() });
+  // Done items run no more rounds, so a later board default says nothing about them.
+  const fastMode = item.status === "done" ? { ...resolvedFastMode, fast: false } : resolvedFastMode;
+  const hasOpenQuestion = (item.openQuestions?.length ?? 0) > 0;
+  const hasTagRow = Boolean(
+    item.priority || item.itemType || tags.length > 0 || fastMode.fast || hasOpenQuestion,
+  );
+  const hasMetadataRow = Boolean(
+    item.reviewRound > 0 ||
+    (lowest && item.status !== "done") ||
+    item.branch ||
+    attachmentsCount > 0,
+  );
+  const hasMobileActions = !isOverlay && (mobileActions?.length ?? 0) > 0;
+  const hasSwapMenu = !isOverlay && Boolean(onSwapStart && (swapOptions?.length ?? 0) > 0);
+  const hasQuickAction =
+    !isOverlay && Boolean(hasSwapMenu || onStart || onClearMergeWait || onStop || steer.eligible);
+  const hasWorkflowChats =
+    !isOverlay && Boolean(environmentId && workflowChats && workflowChats.chats.length > 0);
+  const hasModelChip = !isOverlay && Boolean(roleModelConfig);
+  const hasFooterRow = hasQuickAction || hasWorkflowChats || hasModelChip;
+
+  const cardBody = (
+    <>
+      <div className="flex w-full flex-wrap items-start justify-between gap-x-2 gap-y-1">
+        <span className="line-clamp-2 min-w-0 flex-[1_1_8rem] wrap-anywhere text-[13px] font-medium leading-snug text-foreground">
+          {item.title}
+        </span>
+        {cancelled ? (
+          <span
+            className={cn(VIBE_CARD_STATUS_BADGE_CLASS, "shrink-0 bg-muted text-muted-foreground")}
+          >
+            Cancelled
+          </span>
+        ) : item.status === "waiting-resource" ? (
+          <span
+            data-testid={`vibe-item-resource-wait-${item.itemId}`}
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "min-w-0 max-w-full border border-amber-500/35 bg-amber-500/12 font-semibold text-amber-800 dark:text-amber-200",
+            )}
+          >
+            <span className="truncate">{formatVibeResourceWaitLabel(item.resourceWait)}</span>
+          </span>
+        ) : item.status === "waiting-merge" ? (
+          <span
+            data-testid={`vibe-item-merge-wait-${item.itemId}`}
+            title={
+              item.mergeWait?.reason
+                ? `${formatVibeMergeWaitLabel(item.mergeWait)} — ${item.mergeWait.reason}`
+                : formatVibeMergeWaitLabel(item.mergeWait)
+            }
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "min-w-0 max-w-full border border-amber-500/35 bg-amber-500/12 font-semibold text-amber-800 dark:text-amber-200",
+            )}
+          >
+            <GitMergeIcon className="size-2.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">{formatVibeMergeWaitLabel(item.mergeWait)}</span>
+          </span>
+        ) : !isKnownVibeItemStatus(item.status) ? (
+          <span
+            data-testid={`vibe-item-unknown-status-${item.itemId}`}
+            data-vibe-status={item.status}
+            title={`Status "${item.status}" is not recognized by this version of Solla Code — update Solla Code for full support`}
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "min-w-0 max-w-full border border-border/80 bg-muted/80 text-foreground/80",
+            )}
+          >
+            <span className="truncate">{formatVibeItemStatusLabel(item.status)}</span>
+          </span>
+        ) : item.mergePriority && item.status !== "done" ? (
+          <span
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "min-w-0 max-w-full bg-rose-500/15 font-semibold text-rose-700 dark:text-rose-300",
+            )}
+          >
+            <AlertTriangleIcon className="size-2.5 shrink-0" />
+            Merge priority
+          </span>
+        ) : vibeItemHoldVetoed(item) && item.status !== "done" ? (
+          <span
+            data-testid={`vibe-item-hold-vetoed-${item.itemId}`}
+            title="The owner vetoed this deploy-recovery hold: other work continues, and this item waits until it is escalated or reinstated."
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "min-w-0 max-w-full border border-amber-500/35 bg-amber-500/12 font-semibold text-amber-800 dark:text-amber-200",
+            )}
+          >
+            <ShieldOffIcon className="size-2.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">Hold vetoed</span>
+          </span>
+        ) : isConsultingAdvisor ? (
+          <span
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "shrink-0 bg-violet-500/15 text-violet-700 dark:text-violet-300",
+            )}
+          >
+            <CompassIcon className="size-2.5 shrink-0" />
+            Advisor
+          </span>
+        ) : item.status === "ready-to-release" ? (
+          <span
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "shrink-0 bg-emerald-500/15 font-semibold text-emerald-700 dark:text-emerald-300",
+            )}
+          >
+            <RocketIcon className="size-2.5 shrink-0" />
+            Ready to release
+          </span>
+        ) : item.status === "merging" ? (
+          mergeHoldTooltip ? (
+            <span
+              title={mergeHoldTooltip}
+              className={cn(
+                VIBE_CARD_STATUS_BADGE_CLASS,
+                "shrink-0 bg-amber-500/15 text-amber-800 dark:text-amber-300",
+              )}
+            >
+              Waiting to merge
+            </span>
+          ) : (
+            <span
+              className={cn(
+                VIBE_CARD_STATUS_BADGE_CLASS,
+                "shrink-0 bg-sky-500/15 text-sky-700 dark:text-sky-300",
+              )}
+            >
+              {item.releaseThreadId ? "Release audit…" : "Merging…"}
+            </span>
+          )
+        ) : (item.status === "working" || item.status === "reviewing") &&
+          item.releaseApprovedAt != null ? (
+          <span
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "shrink-0 bg-sky-500/15 text-sky-700 dark:text-sky-300",
+            )}
+          >
+            Resolving merge…
+          </span>
+        ) : item.status === "done" ? (
+          <div className="flex min-w-0 max-w-full flex-[0_1_auto] items-center gap-1">
+            {item.releaseVersion ? (
+              <span
+                className={cn(
+                  VIBE_CARD_STATUS_BADGE_CLASS,
+                  "min-w-0 gap-0.5 border border-emerald-500/35 bg-emerald-500/12 font-mono font-semibold text-emerald-700 dark:text-emerald-300",
+                )}
+              >
+                <TagIcon className="size-2.5 shrink-0" />
+                <span className="min-w-0 truncate" title={item.releaseVersion}>
+                  {item.releaseVersion}
+                </span>
+              </span>
+            ) : null}
+            {lowest ? (
+              <span
+                className={cn(
+                  VIBE_CARD_STATUS_BADGE_CLASS,
+                  "shrink-0 bg-emerald-500/15 font-mono font-semibold text-emerald-700 dark:text-emerald-300",
+                )}
+              >
+                <CheckCircle2Icon className="size-2.5 shrink-0" />
+                {lowest}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      {scheduleInfo.hasSchedule && scheduleInfo.badgeLabel ? (
+        <div className="flex flex-wrap items-center gap-1">
+          <span
+            data-testid={`vibe-item-schedule-${item.itemId}`}
+            data-schedule-held={scheduleInfo.isFutureHeld ? "true" : undefined}
+            title={scheduleInfo.fullTooltip ?? undefined}
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "min-w-0 max-w-full border",
+              scheduleInfo.isPaused
+                ? "border-border bg-muted/70 text-muted-foreground"
+                : scheduleInfo.isDueNow
+                  ? "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-300"
+                  : "border-indigo-500/35 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
+            )}
+          >
+            {scheduleInfo.isPaused ? (
+              <PauseIcon className="size-2.5 shrink-0" aria-hidden="true" />
+            ) : scheduleInfo.isRecurring ? (
+              <RepeatIcon className="size-2.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <ClockIcon className="size-2.5 shrink-0" aria-hidden="true" />
+            )}
+            <span className="min-w-0 truncate">{scheduleInfo.badgeLabel}</span>
+          </span>
+        </div>
+      ) : null}
+
+      {hasTagRow ? (
+        <div className="flex flex-wrap items-center gap-1">
+          <VibeItemQuestionChip item={item} />
+          <VibeFastModeBadge fast={fastMode.fast} inherited={fastMode.inherited} />
+          {item.priority ? (
+            <span
+              className={cn(
+                VIBE_CARD_TAG_PILL_CLASS,
+                "font-semibold",
+                resolvePriorityPresentation(item.priority, tagStyles).badgeClassName,
+              )}
+            >
+              <span className="min-w-0 truncate">
+                {resolvePriorityPresentation(item.priority, tagStyles).label}
+              </span>
+            </span>
+          ) : null}
+          {item.itemType ? (
+            <span
+              className={cn(
+                VIBE_CARD_TAG_PILL_CLASS,
+                "font-semibold",
+                resolveItemTypePresentation(item.itemType, tagStyles).badgeClassName,
+              )}
+            >
+              <span className="min-w-0 truncate">
+                {resolveItemTypePresentation(item.itemType, tagStyles).label}
+              </span>
+            </span>
+          ) : null}
+          {tags.slice(0, 3).map((tag, index) => (
+            <span
+              key={tag}
+              className={cn(
+                VIBE_CARD_TAG_PILL_CLASS,
+                "md:max-w-[min(100%,7.5rem)] font-medium",
+                index >= 2 && "hidden md:inline-flex",
+                vibeCustomTagClassName(tag, tagStyles),
+              )}
+            >
+              <span className="min-w-0 truncate">{tag}</span>
+            </span>
+          ))}
+          {tags.length > 2 ? (
+            <span
+              className={cn(
+                VIBE_CARD_TAG_PILL_CLASS,
+                "border-transparent bg-muted font-medium text-muted-foreground",
+                tags.length === 3 && "md:hidden",
+              )}
+            >
+              <span className="md:hidden">+{tags.length - 2}</span>
+              {tags.length > 3 ? (
+                <span className="hidden md:inline">+{tags.length - 3}</span>
+              ) : null}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {item.attention ? (
+        <div
+          className={cn(
+            "flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed",
+            cancelled
+              ? "border-border bg-muted/40 text-muted-foreground"
+              : "border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+          )}
+        >
+          {cancelled ? null : <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />}
+          <span className="line-clamp-2 min-w-0 wrap-anywhere">
+            <RedactedInlineText text={item.attention.message} />
+          </span>
+        </div>
+      ) : latestNote ? (
+        <p className="line-clamp-2 wrap-anywhere text-xs leading-relaxed text-muted-foreground">
+          {stripMarkdownPreview(latestNote.text)}
+        </p>
+      ) : item.description ? (
+        <p className="line-clamp-2 wrap-anywhere text-xs leading-relaxed text-muted-foreground">
+          {stripMarkdownPreview(item.description)}
+        </p>
+      ) : null}
+
+      {hasMetadataRow && !hasFooterRow ? (
+        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          {item.reviewRound > 0 ? (
+            <span className={VIBE_CARD_META_PILL_CLASS}>Round {item.reviewRound}</span>
+          ) : null}
+          {lowest && item.status !== "done" ? (
+            <span className={cn(VIBE_CARD_MONO_META_PILL_CLASS, "shrink-0 bg-muted/65")}>
+              Last {lowest}
+            </span>
+          ) : null}
+          {attachmentsCount > 0 ? (
+            <span className={cn(VIBE_CARD_META_PILL_CLASS, "gap-0.5")}>
+              <PaperclipIcon className="size-2.5 shrink-0" />
+              {attachmentsCount}
+            </span>
+          ) : null}
+          {item.branch ? (
+            <span
+              data-slot="vibe-card-branch"
+              title={item.branch}
+              className={cn(
+                VIBE_CARD_MONO_META_PILL_CLASS,
+                "hidden min-w-0 max-w-[min(100%,11rem)] md:inline-flex",
+              )}
+            >
+              <GitBranchIcon className="size-2.5 shrink-0" />
+              <span className="min-w-0 truncate">{item.branch}</span>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  );
+
+  return (
+    <div
+      className={cn(
+        "group flex min-w-0 flex-col gap-2 rounded-xl border bg-card p-3.5 text-left shadow-2xs transition-[border-color,background-color,box-shadow]",
+        isOverlay
+          ? "border-primary/60 bg-card shadow-lg"
+          : selected
+            ? "border-primary/70 bg-primary/[0.04] ring-1 ring-primary/35 shadow-sm"
+            : scheduleInfo.isFutureHeld
+              ? "border-dashed border-indigo-500/35 bg-indigo-500/[0.025] hover:border-indigo-500/55 hover:shadow-xs dark:bg-indigo-500/[0.04]"
+              : "border-border/80 hover:border-primary/40 hover:shadow-xs",
+      )}
+    >
+      <div className="flex min-w-0 items-start gap-1.5">
+        {isOverlay ? (
+          <span
+            aria-hidden="true"
+            className="mt-0.5 hidden shrink-0 items-center justify-center rounded-md p-1 text-muted-foreground/70 md:flex"
+          >
+            <GripVerticalIcon className="size-3.5" />
+          </span>
+        ) : dragHandleProps ? (
+          <button
+            type="button"
+            aria-label={dragHandleLabel ?? `Drag ${item.title}`}
+            className={cn(
+              "mt-0.5 shrink-0 touch-none cursor-grab items-center justify-center rounded-md p-1 text-muted-foreground/70 hover:bg-muted/70 hover:text-foreground active:cursor-grabbing",
+              hasMobileActions ? "hidden md:flex" : "flex max-md:size-9",
+            )}
+            {...dragHandleProps}
+          >
+            <GripVerticalIcon className="size-3.5" />
+          </button>
+        ) : null}
+        {hasMobileActions ? (
+          <Menu>
+            <MenuTrigger
+              aria-label={`Reorder or move ${item.title}`}
+              className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground/75 hover:bg-muted/70 hover:text-foreground md:hidden"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <GripVerticalIcon className="size-4" />
+            </MenuTrigger>
+            <MenuPopup align="start" side="bottom" className="min-w-44">
+              {mobileActions?.map((action) => (
+                <div key={action.id}>
+                  {action.separatorBefore ? <MenuSeparator /> : null}
+                  <MenuItem
+                    disabled={action.disabled}
+                    onClick={() => {
+                      action.onSelect();
+                    }}
+                  >
+                    {action.icon}
+                    <span>{action.label}</span>
+                  </MenuItem>
+                </div>
+              ))}
+            </MenuPopup>
+          </Menu>
+        ) : null}
+        {isOverlay ? (
+          <div className="flex min-w-0 flex-1 flex-col gap-2 text-left">{cardBody}</div>
+        ) : (
+          <button
+            id={vibeItemCardFocusId(item.itemId)}
+            type="button"
+            onClick={onSelect}
+            className="flex min-w-0 flex-1 flex-col gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            {cardBody}
+          </button>
+        )}
+      </div>
+      {hasFooterRow ? (
+        <div
+          data-slot="vibe-card-footer"
+          className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/50 pt-2"
+        >
+          {hasWorkflowChats && environmentId && workflowChats ? (
+            <VibeCardWorkflowChatActions
+              environmentId={environmentId}
+              itemTitle={item.title}
+              workflowChats={workflowChats}
+            />
+          ) : null}
+          {hasModelChip && roleModelConfig ? (
+            <VibeItemRoleModelChip item={item} config={roleModelConfig} variant="card" />
+          ) : null}
+          {item.reviewRound > 0 ? (
+            <span className={VIBE_CARD_META_PILL_CLASS}>Round {item.reviewRound}</span>
+          ) : null}
+          {lowest && item.status !== "done" ? (
+            <span className={cn(VIBE_CARD_MONO_META_PILL_CLASS, "shrink-0 bg-muted/65")}>
+              Last {lowest}
+            </span>
+          ) : null}
+          {attachmentsCount > 0 ? (
+            <span className={cn(VIBE_CARD_META_PILL_CLASS, "gap-0.5")}>
+              <PaperclipIcon className="size-2.5 shrink-0" />
+              {attachmentsCount}
+            </span>
+          ) : null}
+          {item.branch ? (
+            <span
+              data-slot="vibe-card-branch"
+              title={item.branch}
+              className={cn(
+                VIBE_CARD_MONO_META_PILL_CLASS,
+                "hidden min-w-0 max-w-[min(100%,10rem)] md:inline-flex",
+              )}
+            >
+              <GitBranchIcon className="size-2.5 shrink-0" />
+              <span className="min-w-0 truncate">{item.branch}</span>
+            </span>
+          ) : null}
+          {hasQuickAction ? (
+            <div
+              data-slot="vibe-card-footer-actions"
+              className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1"
+            >
+              <VibeItemSteerTrigger item={item} steer={steer} variant="card" />
+              {onClearMergeWait ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid={`vibe-item-clear-merge-wait-${item.itemId}`}
+                  aria-label={`Clear merge wait and resume ${item.title}`}
+                  disabled={clearMergeWaitDisabled}
+                  title="Clear merge wait and resume on the next free slot"
+                  className={cn(
+                    VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                    "shrink-0 border-amber-500/45 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 dark:text-amber-200",
+                  )}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onClearMergeWait();
+                  }}
+                >
+                  <PlayIcon className="size-2.5" aria-hidden="true" />
+                  Resume
+                </Button>
+              ) : null}
+              {hasSwapMenu ? (
+                <Menu>
+                  <MenuTrigger
+                    render={
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        aria-label={`Start ${item.title}`}
+                        disabled={startDisabled}
+                        title={startTooltip}
+                        className={cn(
+                          VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                          "shrink-0 border-sky-500/40 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300",
+                        )}
+                        onClick={(event) => event.stopPropagation()}
+                      />
+                    }
+                  >
+                    <PlayIcon className="size-2.5" aria-hidden="true" />
+                    {scheduleInfo.isFutureHeld ? "Start now" : "Start"}
+                    <ChevronDownIcon className="size-2.5 opacity-75" aria-hidden="true" />
+                  </MenuTrigger>
+                  <MenuPopup align="end" side="bottom" className="min-w-52 max-w-72">
+                    <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                      {swapCapacityLabel
+                        ? `Slots full (${swapCapacityLabel}) — pause & swap:`
+                        : "Slots full — pause & swap:"}
+                    </div>
+                    <MenuSeparator />
+                    {swapOptions?.map((active) => (
+                      <MenuItem
+                        key={active.itemId}
+                        disabled={startDisabled}
+                        onClick={() => onSwapStart?.(active)}
+                      >
+                        <PlayIcon className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                        <span className="min-w-0 flex-1 truncate">{active.title}</span>
+                        <span className="shrink-0 text-[10px] text-muted-foreground">
+                          {active.status === "reviewing" ? "Review" : "Working"}
+                        </span>
+                      </MenuItem>
+                    ))}
+                  </MenuPopup>
+                </Menu>
+              ) : onStart ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  aria-label={`Start ${item.title}`}
+                  disabled={startDisabled}
+                  title={startTooltip}
+                  className={cn(
+                    VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                    "shrink-0 border-sky-500/40 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300",
+                  )}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onStart();
+                  }}
+                >
+                  <PlayIcon className="size-2.5" aria-hidden="true" />
+                  {scheduleInfo.isFutureHeld ? "Start now" : "Start"}
+                </Button>
+              ) : onStop ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  aria-label={`Stop ${item.title}`}
+                  disabled={stopDisabled}
+                  title={stopTooltip}
+                  className={cn(
+                    VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                    "shrink-0 border-border/80 bg-background/80 text-muted-foreground hover:border-amber-500/45 hover:bg-amber-500/10 hover:text-amber-800 dark:hover:text-amber-300",
+                  )}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onStop();
+                  }}
+                >
+                  <SquareIcon className="size-2 fill-current" aria-hidden="true" />
+                  Stop
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {!isOverlay ? <VibeItemSteerPanel item={item} steer={steer} variant="card" /> : null}
+    </div>
+  );
+}
+
+function SortableQueuedCard({
+  environmentId,
+  item,
+  latestNote,
+  latestReview,
+  workflowChats,
+  tagStyles,
+  selected,
+  onSelect,
+  onStart,
+  startDisabled,
+  startTooltip,
+  swapOptions,
+  swapCapacityLabel,
+  onSwapStart,
+  onSteer,
+  roleModelConfig,
+  mobileActions,
+  scheduleNowMs,
+}: {
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly item: VibeItem;
+  readonly latestNote: VibeNote | undefined;
+  readonly latestReview: VibeReview | undefined;
+  readonly workflowChats?: VibeItemWorkflowChats | undefined;
+  readonly tagStyles?: VibeTagStylesMap | undefined;
+  readonly selected: boolean;
+  readonly onSelect: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  readonly onStart?: (() => void) | undefined;
+  readonly startDisabled?: boolean | undefined;
+  readonly startTooltip?: string | undefined;
+  readonly swapOptions?: ReadonlyArray<SwappableActiveOption> | undefined;
+  readonly swapCapacityLabel?: string | undefined;
+  readonly onSwapStart?: ((replaceItem: SwappableActiveOption) => void) | undefined;
+  readonly onSteer?: VibeItemSteerHandler | undefined;
+  readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
+  readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
+  readonly scheduleNowMs?: number | undefined;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: item.itemId,
+    data: { kind: "queued" } satisfies VibeDragItemData,
+  });
+  const style = {
+    transform: CSS.Translate.toString(transform),
+    transition,
+  };
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      data-dragging={isDragging ? "true" : undefined}
+      className={cn(
+        isDragging &&
+          "opacity-30 [&>div]:border-dashed [&>div]:border-primary/45 [&>div]:bg-primary/[0.03]",
+      )}
+    >
+      <VibeItemCard
+        environmentId={environmentId}
+        item={item}
+        latestNote={latestNote}
+        latestReview={latestReview}
+        workflowChats={workflowChats}
+        tagStyles={tagStyles}
+        selected={selected}
+        onSelect={onSelect}
+        onStart={onStart}
+        startDisabled={startDisabled}
+        startTooltip={startTooltip}
+        swapOptions={swapOptions}
+        swapCapacityLabel={swapCapacityLabel}
+        onSwapStart={onSwapStart}
+        onSteer={onSteer}
+        roleModelConfig={roleModelConfig}
+        dragHandleProps={{ ...attributes, ...listeners }}
+        dragHandleLabel={`Reorder ${item.title}`}
+        mobileActions={mobileActions}
+        scheduleNowMs={scheduleNowMs}
+      />
+    </div>
+  );
+}
+
+export function selectVibeAttentionItem(items: readonly VibeItem[]): VibeItem | null {
+  return (
+    items.find(vibeItemAwaitsReviewerEditDecision) ??
+    items.find(
+      (item) => item.attention !== null && item.attention.kind !== "reviewer-edit-cancelled",
+    ) ??
+    null
+  );
+}
+
+function DraggableActiveCard({
+  environmentId,
+  item,
+  latestNote,
+  latestReview,
+  workflowChats,
+  tagStyles,
+  selected,
+  canAcceptToDone = true,
+  onSelect,
+  onStop,
+  stopDisabled,
+  stopTooltip,
+  onClearMergeWait,
+  clearMergeWaitDisabled,
+  onSteer,
+  roleModelConfig,
+  mobileActions,
+}: {
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly item: VibeItem;
+  readonly latestNote: VibeNote | undefined;
+  readonly latestReview: VibeReview | undefined;
+  readonly workflowChats?: VibeItemWorkflowChats | undefined;
+  readonly tagStyles?: VibeTagStylesMap | undefined;
+  readonly selected: boolean;
+  readonly canAcceptToDone?: boolean | undefined;
+  readonly onSelect: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  readonly onStop?: (() => void) | undefined;
+  readonly stopDisabled?: boolean | undefined;
+  readonly stopTooltip?: string | undefined;
+  readonly onClearMergeWait?: (() => void) | undefined;
+  readonly clearMergeWaitDisabled?: boolean | undefined;
+  readonly onSteer?: VibeItemSteerHandler | undefined;
+  readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
+  readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
+}) {
+  const isActiveStatus =
+    item.status === "working" ||
+    item.status === "reviewing" ||
+    item.status === "waiting-resource" ||
+    item.status === "waiting-merge";
+  const canDrag = isActiveStatus || (item.status === "needs-you" && canAcceptToDone);
+  const dragKind: VibeDragItemKind = isActiveStatus ? "active" : "needs-you";
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id: item.itemId,
+    disabled: !canDrag,
+    data: { kind: dragKind } satisfies VibeDragItemData,
+  });
+  const dragHandleLabel = isActiveStatus
+    ? canAcceptToDone
+      ? `Drag ${item.title} to Queue or Staged`
+      : `Drag ${item.title} to Queue`
+    : `Drag ${item.title} to Staged`;
+  return (
+    <div
+      ref={setNodeRef}
+      data-dragging={isDragging ? "true" : undefined}
+      className={cn(isDragging && "opacity-35 [&>div]:border-dashed [&>div]:border-primary/45")}
+    >
+      <VibeItemCard
+        environmentId={environmentId}
+        item={item}
+        latestNote={latestNote}
+        latestReview={latestReview}
+        workflowChats={workflowChats}
+        tagStyles={tagStyles}
+        selected={selected}
+        onSelect={onSelect}
+        onStop={onStop}
+        stopDisabled={stopDisabled}
+        stopTooltip={stopTooltip}
+        onClearMergeWait={onClearMergeWait}
+        clearMergeWaitDisabled={clearMergeWaitDisabled}
+        onSteer={onSteer}
+        roleModelConfig={roleModelConfig}
+        dragHandleProps={canDrag ? { ...attributes, ...listeners } : undefined}
+        dragHandleLabel={dragHandleLabel}
+        mobileActions={mobileActions}
+      />
+    </div>
+  );
+}
+
+function InProgressDropColumn({
+  hidden,
+  panelProps,
+  draggingQueuedItem,
+  dropHint,
+  header,
+  children,
+}: {
+  readonly hidden: boolean;
+  readonly panelProps: HTMLAttributes<HTMLDivElement> | undefined;
+  readonly draggingQueuedItem: boolean;
+  readonly dropHint?: string | undefined;
+  readonly header: ReactNode;
+  readonly children: ReactNode;
+}) {
+  const { isOver, setNodeRef } = useDroppable({
+    id: IN_PROGRESS_DROPPABLE_ID,
+    disabled: !draggingQueuedItem,
+  });
+  return (
+    <div
+      ref={setNodeRef}
+      {...panelProps}
+      className={cn(
+        "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:bg-card/60 md:shadow-2xs md:transition-[border-color,box-shadow,background-color] md:dark:bg-card/45",
+        draggingQueuedItem && isOver
+          ? "md:border-sky-500/70 md:bg-sky-500/[0.06] md:ring-2 md:ring-sky-500/30"
+          : draggingQueuedItem
+            ? "md:border-sky-500/40 md:border-dashed"
+            : "md:border-border/75",
+        hidden && "max-md:hidden",
+      )}
+    >
+      {header}
+      <div className={COLUMN_BODY_CLASS}>
+        {draggingQueuedItem ? (
+          <div className="rounded-xl border border-dashed border-sky-500/50 bg-sky-500/10 px-3 py-2 text-center text-[11px] font-medium text-sky-700 dark:text-sky-300">
+            {dropHint ?? "Drop here to start now"}
+          </div>
+        ) : null}
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function DoneDropColumn({
+  hidden,
+  panelProps,
+  draggingAcceptableItem,
+  header,
+  children,
+}: {
+  readonly hidden: boolean;
+  readonly panelProps: HTMLAttributes<HTMLDivElement> | undefined;
+  readonly draggingAcceptableItem: boolean;
+  readonly header: ReactNode;
+  readonly children: ReactNode;
+}) {
+  const { isOver, setNodeRef } = useDroppable({
+    id: DONE_DROPPABLE_ID,
+    disabled: !draggingAcceptableItem,
+  });
+  return (
+    <div
+      ref={setNodeRef}
+      {...panelProps}
+      className={cn(
+        "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:bg-card/60 md:shadow-2xs md:transition-[border-color,box-shadow,background-color] md:dark:bg-card/45",
+        draggingAcceptableItem && isOver
+          ? "md:border-emerald-500/70 md:bg-emerald-500/[0.06] md:ring-2 md:ring-emerald-500/30"
+          : draggingAcceptableItem
+            ? "md:border-emerald-500/40 md:border-dashed"
+            : "md:border-border/75",
+        hidden && "max-md:hidden",
+      )}
+    >
+      {header}
+      <div className={COLUMN_BODY_CLASS}>
+        {draggingAcceptableItem ? (
+          <div className="rounded-xl border border-dashed border-emerald-500/50 bg-emerald-500/10 px-3 py-2 text-center text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+            Drop here to accept as Staged
+          </div>
+        ) : null}
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function QueueDropColumn({
+  hidden,
+  panelProps,
+  draggingActiveItem,
+  dropHint,
+  header,
+  children,
+}: {
+  readonly hidden: boolean;
+  readonly panelProps: HTMLAttributes<HTMLDivElement> | undefined;
+  readonly draggingActiveItem: boolean;
+  readonly dropHint?: string | undefined;
+  readonly header: ReactNode;
+  readonly children: ReactNode;
+}) {
+  const { isOver, setNodeRef } = useDroppable({
+    id: QUEUE_DROPPABLE_ID,
+    disabled: !draggingActiveItem,
+  });
+  return (
+    <div
+      ref={setNodeRef}
+      {...panelProps}
+      className={cn(
+        "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:bg-card/60 md:shadow-2xs md:transition-[border-color,box-shadow,background-color] md:dark:bg-card/45",
+        draggingActiveItem && isOver
+          ? "md:border-primary/70 md:bg-primary/[0.05] md:ring-2 md:ring-primary/30"
+          : draggingActiveItem
+            ? "md:border-primary/40 md:border-dashed"
+            : "md:border-border/75",
+        hidden && "max-md:hidden",
+      )}
+    >
+      {header}
+      <div className={COLUMN_BODY_CLASS}>
+        {draggingActiveItem ? (
+          <div className="rounded-xl border border-dashed border-primary/50 bg-primary/10 px-3 py-2 text-center text-[11px] font-medium text-primary">
+            {dropHint ?? "Drop here to move back to Queue"}
+          </div>
+        ) : null}
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function ColumnEmptyState({
+  icon,
+  title,
+  description,
+  action,
+}: {
+  readonly icon: ReactNode;
+  readonly title: string;
+  readonly description: string;
+  readonly action?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border/70 px-4 py-8 text-center">
+      <div className="mb-2 flex size-8 items-center justify-center rounded-full bg-muted/70 text-muted-foreground/80">
+        {icon}
+      </div>
+      <div className="text-xs font-medium text-foreground/85">{title}</div>
+      <p className="mt-1 max-w-[15rem] text-[11px] leading-relaxed text-muted-foreground">
+        {description}
+      </p>
+      {action ? <div className="mt-3">{action}</div> : null}
+    </div>
+  );
+}
+
+export function VibeBoardPage({
+  environmentId,
+  projectId,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+}) {
+  const navigate = useNavigate();
+  const setLastBoard = useVibeNavigationStore((state) => state.setLastBoard);
+  const projects = useProjects();
+  const configs = useAtomValue(environmentServerConfigsAtom);
+  const config = configs.get(environmentId);
+  const environmentSettings = useEnvironmentSettings(environmentId);
+  const { timestampFormat } = useClientSettings();
+  const recordProviderUsage = useProviderUsageStore((state) => state.record);
+  const project = useMemo(
+    () =>
+      projects.find((entry) => entry.environmentId === environmentId && entry.id === projectId) ??
+      null,
+    [environmentId, projectId, projects],
+  );
+
+  useEffect(() => {
+    setLastBoard({ environmentId, projectId });
+  }, [environmentId, projectId, setLastBoard]);
+
+  const boardAtom = useMemo(
+    () => vibeEnvironment.board({ environmentId, input: { projectId } }),
+    [environmentId, projectId],
+  );
+  const boardResult = useAtomValue(boardAtom);
+  const refreshBoard = useAtomRefresh(boardAtom);
+  const snapshot = Option.getOrNull(AsyncResult.value(boardResult));
+  const boardLoadError = AsyncResult.isFailure(boardResult)
+    ? (() => {
+        const failure = squashAtomCommandFailure(boardResult);
+        return failure instanceof Error ? failure.message : String(failure);
+      })()
+    : null;
+  const boardEnvironment = useEnvironment(environmentId);
+  const boardConnection = boardEnvironment?.connection ?? null;
+  const boardLiveData = useVibeLiveDataStatus({
+    key: `${environmentId}:${projectId}`,
+    value: snapshot,
+    connection: boardConnection,
+  });
+  const retryBoardConnection = useVibeConnectionRetry(
+    environmentId,
+    boardConnection?.phase ?? null,
+    refreshBoard,
+  );
+  const openConnectionSettings = useCallback(() => {
+    void navigate({ to: "/settings/connections" });
+  }, [navigate]);
+
+  const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
+  const steerBoard = useAtomCommand(vibeEnvironment.steerBoard, { reportFailure: false });
+  const createItem = useAtomCommand(vibeEnvironment.createItem, { reportFailure: false });
+  const updateItem = useAtomCommand(vibeEnvironment.updateItem, { reportFailure: false });
+  const autoIntake = useAtomCommand(vibeEnvironment.autoIntake, { reportFailure: false });
+  const retryAutoIntake = useAtomCommand(vibeEnvironment.retryAutoIntake, {
+    reportFailure: false,
+  });
+  const dismissAutoIntake = useAtomCommand(vibeEnvironment.dismissAutoIntake, {
+    reportFailure: false,
+  });
+  const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
+    reportFailure: false,
+  });
+  const shipRelease = useAtomCommand(vibeEnvironment.shipRelease, { reportFailure: false });
+  const deployRelease = useAtomCommand(vibeEnvironment.deployRelease, { reportFailure: false });
+  const acceptItem = useAtomCommand(vibeEnvironment.acceptItem, { reportFailure: false });
+  const startItem = useAtomCommand(vibeEnvironment.startItem, { reportFailure: false });
+  const clearMergeWait = useAtomCommand(vibeEnvironment.clearMergeWait, { reportFailure: false });
+  const steerItem = useAtomCommand(vibeEnvironment.steerItem, { reportFailure: false });
+  const clearInterruptHold = useAtomCommand(vibeEnvironment.clearInterruptHold, {
+    reportFailure: false,
+  });
+  const clearDone = useAtomCommand(vibeEnvironment.clearDone, { reportFailure: false });
+  const cleanupStorage = useAtomCommand(vibeEnvironment.cleanupStorage, { reportFailure: false });
+  const saveRetention = useAtomCommand(vibeEnvironment.setWorktreeRetention, {
+    reportFailure: false,
+  });
+  const [savingRetention, setSavingRetention] = useState(false);
+  const [clearingInterruptHold, setClearingInterruptHold] = useState(false);
+  const [cleanupDialogOpen, setCleanupDialogOpen] = useState(false);
+  const [clearingDone, setClearingDone] = useState(false);
+  const [cleaningStorage, setCleaningStorage] = useState(false);
+  const [updatingDeployMode, setUpdatingDeployMode] = useState(false);
+  const [inspectingStorage, setInspectingStorage] = useState(false);
+  const [storageInspection, setStorageInspection] = useState<
+    | (StorageUsage & {
+        readonly cleanRemovableCount: number;
+        readonly keptWorktrees: number;
+        readonly keptDetails: ReadonlyArray<VibeKeptWorktreeDetail>;
+      })
+    | null
+  >(null);
+  const [storageInspectionError, setStorageInspectionError] = useState<string | null>(null);
+  const [confirmDiscardWorktree, setConfirmDiscardWorktree] = useState<string | null>(null);
+  const [discardingWorktree, setDiscardingWorktree] = useState(false);
+  const storageInspectSeqRef = useRef(0);
+  const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
+  const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
+  const consumeProviderUsageReset = useAtomCommand(serverEnvironment.consumeProviderUsageReset, {
+    reportFailure: false,
+  });
+  const openTerminal = useAtomCommand(terminalEnvironment.open, { reportFailure: false });
+  const writeTerminal = useAtomCommand(terminalEnvironment.write, { reportFailure: false });
+
+  const boardKeybindings = config?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS;
+  const boardTerminalThreadId = useMemo(() => vibeBoardTerminalThreadId(projectId), [projectId]);
+  const boardTerminalRef = useMemo(
+    () => scopeThreadRef(environmentId, boardTerminalThreadId),
+    [boardTerminalThreadId, environmentId],
+  );
+  const [terminalDrawerOpen, setTerminalDrawerOpen] = useState(false);
+  const [terminalFocusRequestId, setTerminalFocusRequestId] = useState(0);
+  const [lastInvokedScriptByProjectId, setLastInvokedScriptByProjectId] = useLocalStorage(
+    LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,
+    {},
+    LastInvokedScriptByProjectSchema,
+  );
+  const knownBoardTerminals = useKnownTerminalSessions({
+    environmentId,
+    threadId: boardTerminalThreadId,
+  });
+  const boardTerminalMetadataLoaded = useTerminalMetadataLoaded(environmentId);
+  const boardTerminalUiState = useTerminalUiStateStore((state) =>
+    selectThreadTerminalUiState(state.terminalUiStateByThreadKey, boardTerminalRef),
+  );
+  const serverBoardTerminalIds = useMemo(
+    () => knownBoardTerminals.map((session) => session.target.terminalId),
+    [knownBoardTerminals],
+  );
+  useTerminalSessionReconciliation(
+    boardTerminalRef,
+    serverBoardTerminalIds,
+    boardTerminalUiState.terminalIds,
+    boardTerminalMetadataLoaded,
+  );
+  const boardRunningTerminalIds = useMemo(
+    () => selectRunningSubprocessTerminalIds(knownBoardTerminals),
+    [knownBoardTerminals],
+  );
+  const boardTerminalWorking = useMemo(
+    () =>
+      knownBoardTerminals.some(
+        (session) => session.state.hasRunningSubprocess || session.state.working === true,
+      ),
+    [knownBoardTerminals],
+  );
+
+  const handleRunProjectScript = useCallback(
+    async (script: ProjectScript) => {
+      if (!project || isBuiltInProject(project)) return;
+      if (!scriptsForThread([script], project.id, null).length) return;
+      setLastInvokedScriptByProjectId((current) =>
+        current[project.id] === script.id ? current : { ...current, [project.id]: script.id },
+      );
+
+      const uiState = selectThreadTerminalUiState(
+        useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
+        boardTerminalRef,
+      );
+      const knownIds = Array.from(
+        new Set([
+          ...uiState.terminalIds,
+          ...knownBoardTerminals.map((session) => session.target.terminalId),
+        ]),
+      );
+      const { terminalId: targetTerminalId, shouldCreateNewTerminal } =
+        resolveProjectScriptTerminalTarget({
+          panelActiveTerminalId: null,
+          fallbackActiveTerminalId: uiState.activeTerminalId || null,
+          knownTerminalIds: knownIds,
+          panelTerminalIds: [],
+          runningTerminalIds: boardRunningTerminalIds,
+          defaultTerminalId: DEFAULT_THREAD_TERMINAL_ID,
+        });
+
+      const cwd = project.workspaceRoot;
+      const runtimeEnv = projectScriptRuntimeEnv({ project: { cwd } });
+      requestTerminalGeometryActivation(boardTerminalRef, targetTerminalId, "drawer");
+      if (shouldCreateNewTerminal) {
+        useTerminalUiStateStore.getState().newTerminal(boardTerminalRef, targetTerminalId);
+      } else {
+        useTerminalUiStateStore.getState().ensureTerminal(boardTerminalRef, targetTerminalId);
+      }
+      setTerminalDrawerOpen(true);
+      setTerminalFocusRequestId((value) => value + 1);
+
+      const openResult = await openTerminal({
+        environmentId,
+        input: shouldCreateNewTerminal
+          ? {
+              threadId: boardTerminalThreadId,
+              terminalId: targetTerminalId,
+              cwd,
+              env: runtimeEnv,
+              cols: 120,
+              rows: 30,
+            }
+          : {
+              threadId: boardTerminalThreadId,
+              terminalId: targetTerminalId,
+              cwd,
+              env: runtimeEnv,
+            },
+      });
+      if (openResult._tag === "Failure") {
+        if (shouldCreateNewTerminal) {
+          useTerminalUiStateStore
+            .getState()
+            .rejectPendingTerminalOpen(boardTerminalRef, targetTerminalId);
+        }
+        if (!isAtomCommandInterrupted(openResult)) {
+          const error = squashAtomCommandFailure(openResult);
+          toastManager.add({
+            type: "error",
+            title: `Failed to run "${script.name}"`,
+            description: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return;
+      }
+
+      const writeResult = await writeTerminal({
+        environmentId,
+        input: {
+          threadId: boardTerminalThreadId,
+          terminalId: targetTerminalId,
+          data: `${script.command}\r`,
+        },
+      });
+      if (writeResult._tag === "Failure" && !isAtomCommandInterrupted(writeResult)) {
+        const error = squashAtomCommandFailure(writeResult);
+        toastManager.add({
+          type: "error",
+          title: `Failed to run "${script.name}"`,
+          description: error instanceof Error ? error.message : String(error),
+        });
+      }
+    },
+    [
+      boardRunningTerminalIds,
+      boardTerminalRef,
+      boardTerminalThreadId,
+      environmentId,
+      knownBoardTerminals,
+      openTerminal,
+      project,
+      setLastInvokedScriptByProjectId,
+      writeTerminal,
+    ],
+  );
+
+  const mobileLayout = useIsMobile();
+  const settingsScrollRef = useRef<HTMLDivElement>(null);
+  const columnId = useId();
+  const [selectedItemId, setSelectedItemId] = useState<VibeItemId | null>(null);
+  const detailTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const mobileStatusLightRef = useRef<HTMLButtonElement>(null);
+  const mobileMenuToggleRef = useRef<HTMLButtonElement>(null);
+  const desktopReleaseRef = useRef<HTMLButtonElement>(null);
+  const releaseDetailFocusRef = useRef<(() => HTMLButtonElement | null) | null>(null);
+  const releaseFocusCleanupRef = useRef<(() => void) | null>(null);
+  const boardHeaderRef = useRef<HTMLElement>(null);
+  const deployHoldItemIds = useMemo(
+    () => new Set((snapshot?.deployHolds ?? []).map((hold) => hold.itemId)),
+    [snapshot?.deployHolds],
+  );
+  const clearableDoneCount = useMemo(
+    () =>
+      (snapshot?.items ?? []).filter(
+        (item) => item.status === "done" && !deployHoldItemIds.has(item.itemId),
+      ).length,
+    [deployHoldItemIds, snapshot?.items],
+  );
+  const heldDoneCount = useMemo(
+    () =>
+      (snapshot?.items ?? []).filter(
+        (item) => item.status === "done" && deployHoldItemIds.has(item.itemId),
+      ).length,
+    [deployHoldItemIds, snapshot?.items],
+  );
+  const keptWorktreeCount = snapshot?.keptWorktreeCount ?? 0;
+  const hasCleanupActions =
+    snapshot?.usesWorktrees || clearableDoneCount > 0 || keptWorktreeCount > 0;
+  const snapshotItemsRef = useLatestRef<ReadonlyArray<VibeItem>>(snapshot?.items ?? []);
+  const keptWorktreeCountRef = useLatestRef(keptWorktreeCount);
+  const usesWorktreesRef = useLatestRef(snapshot?.usesWorktrees === true);
+
+  const buildFallbackKeptDetails = useCallback(
+    (keptCount: number): ReadonlyArray<VibeKeptWorktreeDetail> => {
+      const doneWithPaths = snapshotItemsRef.current.filter(
+        (item) => item.status === "done" && item.worktreePath !== null,
+      );
+      if (doneWithPaths.length > 0) {
+        return doneWithPaths.map((item) => ({
+          itemId: item.itemId,
+          title: item.title,
+          worktreePath: item.worktreePath!,
+          branch: item.branch,
+          mergedCommit: item.mergedCommit,
+          discardable: false,
+          reason: keptCount > 0 ? ("remove-failed" as const) : null,
+          detail: keptCount > 0 ? "Inspection details unavailable." : "Clean and safe to remove.",
+          removableCleanly: keptCount === 0,
+        }));
+      }
+      return [];
+    },
+    [],
+  );
+
+  const inspectStorage = useCallback(async () => {
+    const seq = ++storageInspectSeqRef.current;
+    setInspectingStorage(true);
+    setStorageInspectionError(null);
+    try {
+      const result = await cleanupStorage({
+        environmentId,
+        input: { projectId, dryRun: true, measureUsage: true },
+      });
+      if (seq !== storageInspectSeqRef.current) return;
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        setStorageInspectionError(
+          failure instanceof Error ? failure.message : "Could not inspect kept worktrees.",
+        );
+        return;
+      }
+      const keptDetails =
+        result.value.keptDetails ?? buildFallbackKeptDetails(result.value.keptWorktrees);
+      const cleanRemovableCount =
+        result.value.cleanRemovableCount ??
+        keptDetails.filter((entry) => entry.removableCleanly).length;
+      setStorageInspection({
+        ...result.value,
+        cleanRemovableCount,
+        keptWorktrees: result.value.keptWorktrees,
+        keptDetails,
+      });
+    } finally {
+      if (seq === storageInspectSeqRef.current) {
+        setInspectingStorage(false);
+      }
+    }
+  }, [buildFallbackKeptDetails, cleanupStorage, environmentId, projectId]);
+
+  useEffect(() => {
+    if (!cleanupDialogOpen) {
+      storageInspectSeqRef.current += 1;
+      setConfirmDiscardWorktree(null);
+      setStorageInspectionError(null);
+      setStorageInspection(null);
+      return;
+    }
+    if (keptWorktreeCountRef.current > 0 || usesWorktreesRef.current) {
+      void inspectStorage();
+    } else {
+      setStorageInspection({
+        cleanRemovableCount: 0,
+        keptWorktrees: 0,
+        keptDetails: [],
+      });
+    }
+  }, [cleanupDialogOpen, inspectStorage]);
+
+  async function handleClearDone() {
+    if (clearingDone || clearableDoneCount === 0) return;
+    setClearingDone(true);
+    try {
+      const result = await clearDone({
+        environmentId,
+        input: { projectId },
+      });
+      if (result._tag === "Failure") {
+        toastManager.add({
+          type: "error",
+          title: "Could not clear finished items",
+          description:
+            squashAtomCommandFailure(result) instanceof Error
+              ? (squashAtomCommandFailure(result) as Error).message
+              : "Try again in a moment.",
+        });
+        return;
+      }
+      const count = result.value.deletedCount;
+      toastManager.add({
+        type: "success",
+        title:
+          count === 0
+            ? "No finished items to clear"
+            : `Cleared ${count} finished ${count === 1 ? "item" : "items"}`,
+        description:
+          heldDoneCount > 0
+            ? `${heldDoneCount} deploy-held ${heldDoneCount === 1 ? "item was" : "items were"} kept.`
+            : undefined,
+      });
+      const hasWorktreesToRecheck =
+        keptWorktreeCountRef.current > 0 || (storageInspection?.keptDetails.length ?? 0) > 0;
+      if (!hasWorktreesToRecheck) {
+        setCleanupDialogOpen(false);
+      } else {
+        void inspectStorage();
+      }
+    } finally {
+      setClearingDone(false);
+    }
+  }
+
+  async function handleCleanupStorage(onlyCleanPath?: string) {
+    if (cleaningStorage || discardingWorktree || inspectingStorage) return;
+    setCleaningStorage(true);
+    try {
+      const result = await cleanupStorage({
+        environmentId,
+        input: { projectId, ...(onlyCleanPath ? { onlyCleanPath } : {}) },
+      });
+      if (result._tag === "Failure") {
+        toastManager.add({
+          type: "error",
+          title: "Worktree cleanup failed",
+          description:
+            squashAtomCommandFailure(result) instanceof Error
+              ? (squashAtomCommandFailure(result) as Error).message
+              : "Try again in a moment.",
+        });
+        return;
+      }
+      const { removedWorktrees, removedBranches, keptWorktrees } = result.value;
+      const keptDetails =
+        result.value.keptDetails ?? buildFallbackKeptDetails(result.value.keptWorktrees);
+      const cleanRemovableCount =
+        result.value.cleanRemovableCount ??
+        keptDetails.filter((entry) => entry.removableCleanly).length;
+      setStorageInspection({
+        ...result.value,
+        cleanRemovableCount,
+        keptWorktrees,
+        keptDetails,
+      });
+      if (storageInspection?.usage) void inspectStorage();
+      toastManager.add({
+        type: "success",
+        title:
+          removedWorktrees > 0 || removedBranches > 0
+            ? `Removed ${removedWorktrees} ${removedWorktrees === 1 ? "worktree" : "worktrees"}`
+            : "No clean worktrees to remove",
+        description:
+          keptWorktrees > 0
+            ? `${keptWorktrees} ${keptWorktrees === 1 ? "worktree was" : "worktrees were"} kept for review.`
+            : undefined,
+      });
+    } finally {
+      setCleaningStorage(false);
+    }
+  }
+
+  async function handleDiscardKeptWorktrees(entries: ReadonlyArray<VibeKeptWorktreeDetail>) {
+    const discardTokens = entries.flatMap((entry) =>
+      entry.discardToken ? [entry.discardToken] : [],
+    );
+    if (discardingWorktree || !entries.length || discardTokens.length !== entries.length) return;
+    const itemIds = entries.flatMap((entry) => (entry.itemId ? [entry.itemId] : []));
+    const paths = entries.flatMap((entry) => (entry.itemId === null ? [entry.worktreePath] : []));
+    setDiscardingWorktree(true);
+    try {
+      const result = await cleanupStorage({
+        environmentId,
+        input: {
+          projectId,
+          discardTokens,
+          ...(itemIds.length > 0 ? { forceRemoveItemIds: [...itemIds] } : {}),
+          ...(paths.length > 0 ? { forceRemovePaths: [...paths] } : {}),
+        },
+      });
+      if (result._tag === "Failure") {
+        toastManager.add({
+          type: "error",
+          title: "Could not discard kept worktree",
+          description:
+            squashAtomCommandFailure(result) instanceof Error
+              ? (squashAtomCommandFailure(result) as Error).message
+              : "Try again in a moment.",
+        });
+        return;
+      }
+      setConfirmDiscardWorktree(null);
+      const { removedWorktrees, keptWorktrees } = result.value;
+      const keptDetails =
+        result.value.keptDetails ?? buildFallbackKeptDetails(result.value.keptWorktrees);
+      const cleanRemovableCount =
+        result.value.cleanRemovableCount ??
+        keptDetails.filter((entry) => entry.removableCleanly).length;
+      setStorageInspection({
+        ...result.value,
+        cleanRemovableCount,
+        keptWorktrees,
+        keptDetails,
+      });
+      if (storageInspection?.usage) void inspectStorage();
+      toastManager.add({
+        type: "success",
+        title:
+          removedWorktrees > 0
+            ? `Discarded ${removedWorktrees} kept ${removedWorktrees === 1 ? "worktree" : "worktrees"}`
+            : "No kept worktrees were removed",
+        description:
+          removedWorktrees < entries.length
+            ? "Some worktrees were skipped. Review the refreshed details before confirming again."
+            : "Merged commits in your Git repository and Release History remain intact.",
+      });
+    } finally {
+      setDiscardingWorktree(false);
+    }
+  }
+
+  async function handleCopyWorktreePath(worktreePath: string) {
+    try {
+      await navigator.clipboard?.writeText(worktreePath);
+      toastManager.add({
+        type: "success",
+        title: "Copied worktree path",
+      });
+    } catch {
+      toastManager.add({
+        type: "error",
+        title: "Could not copy path",
+      });
+    }
+  }
+
+  const openItem = (itemId: VibeItemId, trigger?: HTMLButtonElement) => {
+    detailTriggerRef.current = trigger ?? null;
+    releaseDetailFocusRef.current = null;
+    setSelectedItemId(itemId);
+  };
+  const [releaseOpen, setReleaseOpen] = useState(false);
+  const [detailMobileLayoutAtReleaseOpen, setDetailMobileLayoutAtReleaseOpen] =
+    useState(mobileLayout);
+  useEffect(() => () => releaseFocusCleanupRef.current?.(), []);
+  const handleReleaseCloseComplete = () => {
+    const resolveTarget = releaseDetailFocusRef.current;
+    releaseDetailFocusRef.current = null;
+    if (!resolveTarget) return;
+
+    // Resolve the control after the detail becomes interactive again.
+    releaseFocusCleanupRef.current = restoreFocusWhenBackgroundInteractive(() => {
+      syncAriaHiddenInert();
+      const target = resolveTarget();
+      if (!target || !focusElementIfAvailable(target) || document.activeElement !== target) {
+        return false;
+      }
+      target.scrollIntoView({ block: "nearest", inline: "nearest" });
+      return true;
+    });
+  };
+  const [releaseHistoryTarget, setReleaseHistoryTarget] = useState<{
+    readonly releaseId?: VibeReleaseId;
+    readonly holdItemId?: VibeItemId;
+  } | null>(null);
+  const [releaseInitialTab, setReleaseInitialTab] = useState<"current" | "deploy" | "history">(
+    "current",
+  );
+  const [quickShipping, setQuickShipping] = useState(false);
+  const [manualDeployingReleaseId, setManualDeployingReleaseId] = useState<VibeReleaseId | null>(
+    null,
+  );
+  const manualDeployingReleaseIdRef = useRef<VibeReleaseId | null>(null);
+  const [boardSteerOpen, setBoardSteerOpen] = useState(false);
+  const [stoppingBoardSteer, setStoppingBoardSteer] = useState(false);
+  const [customAgentsOpen, setCustomAgentsOpen] = useState(false);
+  const [customAgentsInput, setCustomAgentsInput] = useState("");
+  const [customAgentsError, setCustomAgentsError] = useState<string | null>(null);
+  const [pendingDoneDropItem, setPendingDoneDropItem] = useState<VibeItem | null>(null);
+  const [acceptingDoneDrop, setAcceptingDoneDrop] = useState(false);
+  const [tagFilter, setTagFilter] = useState<VibeTagFilterState>(EMPTY_VIBE_TAG_FILTER);
+  const [questionsOnly, setQuestionsOnly] = useState(false);
+  const [desktopFilterOpen, setDesktopFilterOpen] = useState(false);
+  const [mobileTagFilterOpen, setMobileTagFilterOpen] = useState(false);
+  const [manageTagsOpen, setManageTagsOpen] = useState(false);
+  const [mobileColumn, setMobileColumn] = useState<MobileColumnKey>("queue");
+  const [modelsSettingsOpen, setModelsSettingsOpen] = useState(false);
+  const [mobileStatusOpen, setMobileStatusOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileMenuHasOpened, setMobileMenuHasOpened] = useState(false);
+  const desktopSettingsToggleRef = useRef<HTMLButtonElement | null>(null);
+  const boardScrollportRef = useRef<HTMLDivElement>(null);
+  // Board scroll offset captured just before the phone settings panel hides the lanes. Keyed
+  // by board so switching projects while the panel is open never scrolls the next board.
+  const savedBoardScrollRef = useRef<{
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+    readonly top: number;
+  } | null>(null);
+  const settingsHeadingId = useId();
+  const desktopFilterToggleRef = useRef<HTMLButtonElement | null>(null);
+  const [draggingItemId, setDraggingItemId] = useState<VibeItemId | null>(null);
+  const [optimisticQueueOrder, setOptimisticQueueOrder] = useState<OptimisticQueueOrder | null>(
+    null,
+  );
+  const optimisticQueueGenRef = useRef(0);
+  const [pendingSwapItem, setPendingSwapItem] = useState<VibeItem | null>(null);
+  const [pendingItemIds, setPendingItemIds] = useState<ReadonlySet<VibeItemId>>(
+    () => new Set<VibeItemId>(),
+  );
+
+  // Local drafts for Builder, Advisor, Reviewer, and Release Agent (Apply / Revert workflow)
+  const [draftBuilder, setDraftBuilder] = useState<ModelSelection | null | undefined>(undefined);
+  const [draftAdvisor, setDraftAdvisor] = useState<ModelSelection | null | undefined>(undefined);
+  const [draftReviewer, setDraftReviewer] = useState<ModelSelection | null | undefined>(undefined);
+  const [draftRelease, setDraftRelease] = useState<ModelSelection | null | undefined>(undefined);
+  const [deployDraft, setDeployDraft] = useState<{
+    root: string;
+    selection: ModelSelection | null;
+  }>();
+  const deployModelRoot = snapshot?.deployWorkspaceRoot ?? snapshot?.workspaceRoot;
+  const draftDeploy = sameVibeWorkspacePath(deployDraft?.root, deployModelRoot)
+    ? deployDraft?.selection
+    : undefined;
+  const setDraftDeploy = useCallback(
+    (selection: ModelSelection | null | undefined) => {
+      if (selection === undefined) setDeployDraft(undefined);
+      else if (deployModelRoot) setDeployDraft({ root: deployModelRoot, selection });
+    },
+    [deployModelRoot],
+  );
+  const [applyingModels, setApplyingModels] = useState(false);
+  const [showShippedArchive, setShowShippedArchive] = useState(false);
+
+  // New item dialog state ("auto" quick triage vs "manual" structured card)
+  const [createOpen, setCreateOpen] = useState(false);
+  const [keepChoice, setKeepChoice] = useState<boolean>();
+  const [mobileModelControlsExpanded, setMobileModelControlsExpanded] = useState(false);
+  const [mobileManualMetaExpanded, setMobileManualMetaExpanded] = useState(false);
+  const [createDragOver, setCreateDragOver] = useState(false);
+  const createDragDepthRef = useRef(0);
+  const [attachmentFeedback, setAttachmentFeedback] = useState<
+    (VibeAttachmentFeedback & { readonly verb: "Pasted" | "Attached" }) | null
+  >(null);
+  const attachmentFeedbackRef = useRef<
+    (VibeAttachmentFeedback & { readonly verb: "Pasted" | "Attached" }) | null
+  >(null);
+  const [attachmentStatusMessage, setAttachmentStatusMessage] = useState("");
+  const attachmentFeedbackTimerRef = useRef<number | null>(null);
+  const attachmentFeedbackSeqRef = useRef(0);
+  const clearAttachmentFeedbackTimer = useCallback(() => {
+    if (attachmentFeedbackTimerRef.current !== null) {
+      window.clearTimeout(attachmentFeedbackTimerRef.current);
+      attachmentFeedbackTimerRef.current = null;
+    }
+  }, []);
+  const setAttachmentFeedbackState = useCallback(
+    (next: (VibeAttachmentFeedback & { readonly verb: "Pasted" | "Attached" }) | null) => {
+      attachmentFeedbackRef.current = next;
+      setAttachmentFeedback(next);
+    },
+    [],
+  );
+  useEffect(() => clearAttachmentFeedbackTimer, [clearAttachmentFeedbackTimer]);
+  useEffect(() => {
+    if (createOpen) {
+      setNewScheduleDraft((prev) =>
+        prev.mode === "none" ? createDefaultVibeScheduleDraft(Date.now()) : prev,
+      );
+      return;
+    }
+    setKeepChoice(undefined);
+    setMobileModelControlsExpanded(false);
+    setMobileManualMetaExpanded(false);
+    setCreateDragOver(false);
+    createDragDepthRef.current = 0;
+    clearAttachmentFeedbackTimer();
+    setAttachmentFeedbackState(null);
+    setAttachmentStatusMessage("");
+  }, [createOpen, clearAttachmentFeedbackTimer, setAttachmentFeedbackState]);
+  const projectKeep = snapshot?.board.keepWorktreeDefault;
+  const canChooseRetention = snapshot?.usesWorktrees && projectKeep !== undefined;
+  const keepInput =
+    canChooseRetention && keepChoice !== undefined ? { keepWorktree: keepChoice } : {};
+  const [createMode, setCreateMode] = useState<"auto" | "manual">("auto");
+  const [autoPrompt, setAutoPrompt] = useState("");
+  const [editingFailedIntakeRun, setEditingFailedIntakeRun] = useState<VibeAutoIntakeRun | null>(
+    null,
+  );
+  const [keptFailedAttachments, setKeptFailedAttachments] = useState<
+    ReadonlyArray<ChatImageAttachment>
+  >([]);
+  const [rememberedAutoModel, setRememberedAutoModel] = useState<ModelSelection | null>(() =>
+    readRememberedAutoIntakeModel(environmentId, projectId),
+  );
+  const [newTitle, setNewTitle] = useState("");
+  const [newDescription, setNewDescription] = useState("");
+  const [newItemType, setNewItemType] = useState<VibeItemType | null>(null);
+  const [newPriority, setNewPriority] = useState<VibeItemPriority | null>(null);
+  const [newFastMode, setNewFastMode] = useState<VibeFastModeChoice>("inherit");
+  const newFastModeLabelId = useId();
+  const [newTags, setNewTags] = useState<ReadonlyArray<VibeTag>>([]);
+  const [newScheduleOpen, setNewScheduleOpen] = useState(false);
+  const [newScheduleDraft, setNewScheduleDraft] = useState<VibeScheduleDraft>(() =>
+    createDefaultVibeScheduleDraft(Date.now()),
+  );
+  const [scheduleClockMs, setScheduleClockMs] = useState(() => Date.now());
+  const [newAttachments, setNewAttachments] = useState<ReadonlyArray<VibeDraftAttachment>>([]);
+  const newAttachmentsRef = useRef(newAttachments);
+  const draftAttachmentGenerationRef = useRef(0);
+  const nextDraftAttachmentIdRef = useRef(0);
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const createDialogPopupRef = useRef<HTMLDivElement | null>(null);
+  const createAutoPromptRef = useRef<HTMLTextAreaElement | null>(null);
+  const createManualTitleRef = useRef<HTMLInputElement | null>(null);
+  const createManualDescriptionRef = useRef<HTMLTextAreaElement | null>(null);
+  const createAttachmentInputRef = useRef<HTMLInputElement | null>(null);
+  const createAutoTabRef = useRef<HTMLButtonElement | null>(null);
+  const createManualTabRef = useRef<HTMLButtonElement | null>(null);
+  const newClaudeAccountLoginRef =
+    useRef<PendingClaudeAccountLogin<VibeClaudeAccountTarget> | null>(null);
+
+  useEffect(() => {
+    if (!mobileLayout) {
+      setMobileStatusOpen(false);
+      setMobileMenuOpen(false);
+    }
+  }, [mobileLayout]);
+
+  useEffect(() => {
+    setDraftBuilder(undefined);
+    setDraftAdvisor(undefined);
+    setDraftReviewer(undefined);
+    setDraftRelease(undefined);
+    setDeployDraft(undefined);
+    setShowShippedArchive(false);
+    setRememberedAutoModel(readRememberedAutoIntakeModel(environmentId, projectId));
+    setTagFilter(EMPTY_VIBE_TAG_FILTER);
+    setDesktopFilterOpen(false);
+    setModelsSettingsOpen(false);
+    setMobileStatusOpen(false);
+    setMobileMenuOpen(false);
+    setMobileMenuHasOpened(false);
+    setOptimisticQueueOrder(null);
+    setPendingSwapItem(null);
+    setPendingItemIds(new Set());
+    setTerminalDrawerOpen(false);
+  }, [environmentId, projectId]);
+
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+
+  const notesByItem = useMemo(() => {
+    const map = new Map<VibeItemId, VibeNote[]>();
+    for (const note of snapshot?.notes ?? []) {
+      const list = map.get(note.itemId) ?? [];
+      list.push(note);
+      map.set(note.itemId, list);
+    }
+    return map;
+  }, [snapshot?.notes]);
+
+  const reviewsByItem = useMemo(() => {
+    const map = new Map<VibeItemId, VibeReview[]>();
+    for (const review of snapshot?.reviews ?? []) {
+      const list = map.get(review.itemId) ?? [];
+      list.push(review);
+      map.set(review.itemId, list);
+    }
+    return map;
+  }, [snapshot?.reviews]);
+
+  /** Items with a role's question open, for the board's Questions filter. */
+  const openQuestionItemCount = useMemo(
+    () => (snapshot?.items ?? []).filter((item) => (item.openQuestions?.length ?? 0) > 0).length,
+    [snapshot?.items],
+  );
+  // The filter switches itself off once no question is left, so the board cannot sit empty.
+  const filteringQuestions = questionsOnly && openQuestionItemCount > 0;
+  const filteredItems = useMemo(() => {
+    const items = snapshot?.items ?? [];
+    const tagged = hasActiveVibeTagFilter(tagFilter)
+      ? items.filter((item) => itemMatchesVibeTagFilter(item, tagFilter))
+      : items;
+    return filteringQuestions
+      ? tagged.filter((item) => (item.openQuestions?.length ?? 0) > 0)
+      : tagged;
+  }, [filteringQuestions, snapshot?.items, tagFilter]);
+
+  const serverColumns = useMemo(() => {
+    const queued: VibeItem[] = [];
+    const inProgress: VibeItem[] = [];
+    const inReview: VibeItem[] = [];
+    const done: VibeItem[] = [];
+    const shippedArchive: VibeItem[] = [];
+    const needsYou: VibeItem[] = [];
+    for (const item of filteredItems) {
+      switch (vibeColumnForStatus(item.status)) {
+        case "queue":
+          queued.push(item);
+          break;
+        case "in-progress":
+          inProgress.push(item);
+          break;
+        case "in-review":
+          inReview.push(item);
+          break;
+        case "done":
+          if (
+            item.status === "done" &&
+            (snapshot?.usesWorktrees || isVibeItemInShippedArchive(item))
+          ) {
+            shippedArchive.push(item);
+          } else {
+            done.push(item);
+          }
+          break;
+        case "needs-you":
+          needsYou.push(item);
+          break;
+      }
+    }
+    queued.sort((a, b) => a.position - b.position);
+    shippedArchive.sort((a, b) =>
+      (b.completedAt ?? b.updatedAt).localeCompare(a.completedAt ?? a.updatedAt),
+    );
+    return { queued, inProgress, inReview, done, shippedArchive, needsYou };
+  }, [filteredItems, snapshot?.usesWorktrees]);
+
+  useEffect(() => {
+    if (
+      shouldClearOptimisticQueueOrder(
+        serverColumns.queued,
+        optimisticQueueOrder,
+        snapshot?.items ?? [],
+      )
+    ) {
+      setOptimisticQueueOrder(null);
+    }
+  }, [optimisticQueueOrder, serverColumns.queued, snapshot?.items]);
+
+  const displayedQueued = useMemo(
+    () => applyOptimisticQueueOrder(serverColumns.queued, optimisticQueueOrder?.orderedIds ?? null),
+    [optimisticQueueOrder?.orderedIds, serverColumns.queued],
+  );
+  const columns = useMemo(
+    () => ({ ...serverColumns, queued: displayedQueued }),
+    [displayedQueued, serverColumns],
+  );
+  const queuedItemIdSet = useMemo(
+    () => new Set<string>(columns.queued.map((item) => item.itemId)),
+    [columns.queued],
+  );
+
+  const selectedItem = useMemo(
+    () =>
+      selectedItemId
+        ? (snapshot?.items.find((item) => item.itemId === selectedItemId) ?? null)
+        : null,
+    [selectedItemId, snapshot?.items],
+  );
+
+  const selectedHeldDeployReleaseIds = useMemo(
+    () =>
+      selectedItemId
+        ? (snapshot?.deployHolds ?? [])
+            .filter((hold) => hold.itemId === selectedItemId)
+            .map((hold) => hold.releaseId)
+        : [],
+    [selectedItemId, snapshot?.deployHolds],
+  );
+
+  const blocker = useMemo(() => vibeActivationBlocker(snapshot?.items ?? []), [snapshot?.items]);
+  const pendingInterrupts = snapshot?.pendingInterrupts === true;
+  const interruptStopUnconfirmed = pendingInterrupts && snapshot?.interruptStopUnconfirmed === true;
+  const heldByBlocker = useCallback(
+    (item: VibeItem) =>
+      !vibeCanActivate({ blockerId: blocker?.itemId ?? null, pendingInterrupts }, item.itemId),
+    [blocker?.itemId, pendingInterrupts],
+  );
+  const acceptHoldMessage = pendingInterrupts
+    ? interruptStopUnconfirmed
+      ? "A provider stop could not be confirmed. Check the interrupted chats below, then confirm stopped to release the hold."
+      : "Waiting for the interrupted chats to stop."
+    : null;
+  const canAcceptBoardItem = useCallback(
+    (item: VibeItem) => canAcceptVibeItem(item) && !isVibeItemAcceptHeld(item, acceptHoldMessage),
+    [acceptHoldMessage],
+  );
+  const pendingDoneDropTarget = useMemo(() => {
+    if (pendingDoneDropItem === null) return null;
+    const live = snapshot?.items.find((entry) => entry.itemId === pendingDoneDropItem.itemId);
+    if (snapshot && !live) return null;
+    const resolved = live ?? pendingDoneDropItem;
+    return canAcceptVibeItem(resolved) ? resolved : null;
+  }, [pendingDoneDropItem, snapshot]);
+
+  useEffect(() => {
+    if (pendingDoneDropItem !== null && pendingDoneDropTarget === null) {
+      setPendingDoneDropItem(null);
+    }
+  }, [pendingDoneDropItem, pendingDoneDropTarget]);
+
+  const draggingItem = useMemo(
+    () =>
+      draggingItemId
+        ? (snapshot?.items.find((item) => item.itemId === draggingItemId) ?? null)
+        : null,
+    [draggingItemId, snapshot?.items],
+  );
+  const draggingQueuedItem = draggingItem?.status === "queued";
+  const draggingActiveItem =
+    draggingItem?.status === "working" ||
+    draggingItem?.status === "reviewing" ||
+    draggingItem?.status === "waiting-resource" ||
+    draggingItem?.status === "waiting-merge";
+  const draggingAcceptableItem = draggingItem !== null && canAcceptBoardItem(draggingItem);
+
+  const envProviders = useMemo(() => config?.providers ?? [], [config?.providers]);
+  const fallbackModelSelection = useMemo(
+    () => resolveAppModelSelectionState(environmentSettings, envProviders),
+    [envProviders, environmentSettings],
+  );
+  const projectDefaultSelection = project?.defaultModelSelection ?? fallbackModelSelection;
+  const board = snapshot?.board;
+  // On phones the open settings panel replaces the board lanes, so one flag drives both.
+  const settingsExpanded = Boolean(board) && modelsSettingsOpen;
+
+  // Hiding the lanes clamps the scrollport to the top; put the board back where it was on close.
+  useLayoutEffect(() => {
+    if (settingsExpanded) return;
+    const saved = savedBoardScrollRef.current;
+    savedBoardScrollRef.current = null;
+    if (
+      saved &&
+      saved.environmentId === environmentId &&
+      saved.projectId === projectId &&
+      boardScrollportRef.current
+    ) {
+      boardScrollportRef.current.scrollTop = saved.top;
+    }
+  }, [environmentId, projectId, settingsExpanded]);
+
+  const effectiveBuilderSelection =
+    (draftBuilder !== undefined ? draftBuilder : board?.modelSelection) ?? projectDefaultSelection;
+  const effectiveReviewerSelection =
+    (draftReviewer !== undefined ? draftReviewer : board?.reviewerModelSelection) ??
+    effectiveBuilderSelection;
+  const effectiveAutoIntakeSelection = rememberedAutoModel ?? effectiveBuilderSelection;
+  const autoIntakeModelOptionsByInstance = useMemo(
+    () =>
+      getCustomModelOptionsByInstance(
+        environmentSettings,
+        envProviders,
+        effectiveAutoIntakeSelection.instanceId,
+        effectiveAutoIntakeSelection.model,
+      ),
+    [
+      effectiveAutoIntakeSelection.instanceId,
+      effectiveAutoIntakeSelection.model,
+      envProviders,
+      environmentSettings,
+    ],
+  );
+  const updateAutoIntakeModel = useCallback(
+    (next: ModelSelection) => {
+      setRememberedAutoModel(next);
+      writeRememberedAutoIntakeModel(environmentId, projectId, next);
+    },
+    [environmentId, projectId],
+  );
+  const activeBuilderProvider = useMemo(
+    () =>
+      envProviders.find(
+        (provider) => provider.instanceId === effectiveBuilderSelection.instanceId,
+      ) ?? null,
+    [effectiveBuilderSelection.instanceId, envProviders],
+  );
+  const instanceEntries = useMemo(
+    () =>
+      sortProviderInstanceEntries(
+        applyProviderInstanceSettings(
+          deriveProviderInstanceEntries(envProviders),
+          environmentSettings,
+        ),
+      ),
+    [envProviders, environmentSettings],
+  );
+  const activeAutoIntakeEntry = useMemo(
+    () =>
+      instanceEntries.find(
+        (entry) => entry.instanceId === effectiveAutoIntakeSelection.instanceId,
+      ) ?? null,
+    [effectiveAutoIntakeSelection.instanceId, instanceEntries],
+  );
+  const roleLabel = useCallback(
+    (assigned: ModelSelection) =>
+      environmentSettings.chatMode === "shared-backend"
+        ? (vibeSharedRoute(environmentSettings, envProviders, assigned)?.model ?? "Unavailable")
+        : formatCompactRoleModel(assigned, instanceEntries),
+    [environmentSettings, envProviders, instanceEntries],
+  );
+  const autoIntakeCompactModelLabel = useMemo(
+    () => roleLabel(effectiveAutoIntakeSelection),
+    [effectiveAutoIntakeSelection, roleLabel],
+  );
+  const manualMetaCompactLabel = useMemo(() => {
+    const parts: string[] = [];
+    if (newItemType) parts.push(VIBE_ITEM_TYPE_META[newItemType].label);
+    if (newPriority) parts.push(VIBE_PRIORITY_META[newPriority].label);
+    return parts.length > 0 ? parts.join(" · ") : "Type & Priority";
+  }, [newItemType, newPriority]);
+  const isMacShortcuts =
+    typeof navigator !== "undefined" && isMacPlatform(navigator.platform || navigator.userAgent);
+  const rolePresets = useMemo(() => buildVibeRolePresets(instanceEntries), [instanceEntries]);
+
+  const boardDiscoveryInstanceIds = useMemo(
+    () =>
+      envProviders
+        .filter((provider) => provider.enabled && provider.supportsAccountSwitch)
+        .map((provider) => provider.instanceId),
+    [envProviders],
+  );
+  const accountSwitch = useChatProviderAccountSwitch({
+    environmentId,
+    providerStatuses: envProviders,
+    activeProviderStatus: activeBuilderProvider,
+    discoverInstanceIds: boardDiscoveryInstanceIds,
+    newClaudeAccountLoginRef,
+  });
+  const [pendingClaudeTarget, setPendingClaudeTarget] =
+    useState<VibeClaudeAccountTarget>("builder");
+  const { requestProviderAccountSwitch } = accountSwitch;
+  const roleSwitchHandlers = useMemo<
+    Record<VibeClaudeAccountTarget, RequestProviderAccountAction>
+  >(() => {
+    const makeHandler =
+      (target: VibeClaudeAccountTarget): RequestProviderAccountAction =>
+      (instanceId, intent) => {
+        setPendingClaudeTarget(target);
+        requestProviderAccountSwitch(instanceId, intent);
+      };
+    return {
+      builder: makeHandler("builder"),
+      advisor: makeHandler("advisor"),
+      reviewer: makeHandler("reviewer"),
+      release: makeHandler("release"),
+      deploy: makeHandler("deploy"),
+      releaseDialog: makeHandler("releaseDialog"),
+      deployDialog: makeHandler("deployDialog"),
+      autoIntake: makeHandler("autoIntake"),
+    };
+  }, [requestProviderAccountSwitch]);
+  const requestRoleProviderAccountSwitch = useCallback(
+    (target: VibeClaudeAccountTarget): RequestProviderAccountAction => roleSwitchHandlers[target],
+    [roleSwitchHandlers],
+  );
+
+  const boardEnvironmentLabel = boardEnvironment?.label ?? config?.environment.label ?? null;
+  const boardConnectionCopy =
+    boardLiveData.status === "loading" || boardLiveData.status === "live"
+      ? null
+      : vibeConnectionCopy({
+          status: boardLiveData.status,
+          phase: boardConnection?.phase ?? null,
+          hostLabel: boardEnvironmentLabel,
+          keepsDropping: boardLiveData.keepsDropping,
+          view: "board",
+        });
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const openProviderSettings = useCallback(() => {
+    void navigate({ to: "/settings/providers" });
+  }, [navigate]);
+  const manageProviderAccounts =
+    primaryEnvironmentId === environmentId ? openProviderSettings : undefined;
+
+  const releasePreviewAtom = useMemo(
+    () => vibeEnvironment.releasePreview({ environmentId, input: { projectId } }),
+    [environmentId, projectId],
+  );
+  const refreshReleasePreview = useAtomRefresh(releasePreviewAtom);
+
+  const applyingModelsCountRef = useRef(0);
+  const applyModelChanges = useCallback(
+    async (
+      patch: {
+        readonly modelSelection?: ModelSelection | null;
+        readonly advisorModelSelection?: ModelSelection | null;
+        readonly reviewerModelSelection?: ModelSelection | null;
+        readonly releaseModelSelection?: ModelSelection | null;
+        readonly deployModelSelection?: ModelSelection | null;
+      },
+      options?: {
+        readonly notifyRole?: "Release Agent" | "Deploy Agent";
+        readonly refreshReleasePreview?: boolean;
+      },
+    ) => {
+      const deployRoot = options?.notifyRole ? deployModelRoot : deployDraft?.root;
+      if (
+        (applyingModelsCountRef.current > 0 && !options?.notifyRole) ||
+        ("deployModelSelection" in patch &&
+          (!deployRoot || !sameVibeWorkspacePath(deployRoot, deployModelRoot)))
+      ) {
+        return;
+      }
+      applyingModelsCountRef.current += 1;
+      setApplyingModels(true);
+      try {
+        const result = await updateBoard({
+          environmentId,
+          input: {
+            projectId,
+            ...patch,
+            ...("deployModelSelection" in patch && deployRoot
+              ? { expectedWorkspaceRoot: deployRoot }
+              : {}),
+          },
+        });
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: options?.notifyRole
+              ? `Could not update ${options.notifyRole} model`
+              : "Could not save model changes",
+            description: failure instanceof Error ? failure.message : String(failure),
+          });
+        } else {
+          if ("modelSelection" in patch) setDraftBuilder(undefined);
+          if ("advisorModelSelection" in patch) setDraftAdvisor(undefined);
+          if ("reviewerModelSelection" in patch) setDraftReviewer(undefined);
+          if ("releaseModelSelection" in patch) setDraftRelease(undefined);
+          if ("deployModelSelection" in patch) {
+            if (options?.notifyRole) {
+              setDeployDraft((current) =>
+                sameVibeWorkspacePath(current?.root, deployRoot) ? undefined : current,
+              );
+            } else {
+              setDeployDraft((current) => (current === deployDraft ? undefined : current));
+            }
+          }
+          if (options?.notifyRole) {
+            toastManager.add({
+              type: "success",
+              title: `Updated ${options.notifyRole} model`,
+            });
+          }
+          if (options?.refreshReleasePreview) {
+            refreshReleasePreview();
+          }
+        }
+      } finally {
+        applyingModelsCountRef.current = Math.max(0, applyingModelsCountRef.current - 1);
+        setApplyingModels(applyingModelsCountRef.current > 0);
+      }
+    },
+    [deployDraft, deployModelRoot, environmentId, projectId, refreshReleasePreview, updateBoard],
+  );
+
+  const handleClaudeAccountAddedAndSignedIn = useCallback(
+    (
+      instanceId: ProviderInstanceId,
+      model: string,
+      target: VibeClaudeAccountTarget | undefined,
+    ) => {
+      const nextSelection = createModelSelection(instanceId, model);
+      switch (target) {
+        case "advisor": {
+          const base =
+            (draftAdvisor !== undefined ? draftAdvisor : board?.advisorModelSelection) ??
+            effectiveBuilderSelection;
+          setDraftAdvisor(selectAppModelWithHighEffort(base, nextSelection, envProviders));
+          break;
+        }
+        case "reviewer": {
+          setDraftReviewer(
+            selectAppModelWithHighEffort(effectiveReviewerSelection, nextSelection, envProviders),
+          );
+          break;
+        }
+        case "release": {
+          const base =
+            (draftRelease !== undefined ? draftRelease : board?.releaseModelSelection) ??
+            effectiveReviewerSelection;
+          setDraftRelease(selectAppModelWithHighEffort(base, nextSelection, envProviders));
+          break;
+        }
+        case "releaseDialog": {
+          const base = board?.releaseModelSelection ?? effectiveReviewerSelection;
+          void applyModelChanges(
+            {
+              releaseModelSelection: selectAppModelWithHighEffort(
+                base,
+                nextSelection,
+                envProviders,
+              ),
+            },
+            { notifyRole: "Release Agent" },
+          );
+          break;
+        }
+        case "deploy": {
+          const base =
+            (draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection) ??
+            board?.releaseModelSelection ??
+            effectiveReviewerSelection;
+          setDraftDeploy(selectAppModelWithHighEffort(base, nextSelection, envProviders));
+          break;
+        }
+        case "deployDialog": {
+          const base =
+            board?.deployModelSelection ??
+            board?.releaseModelSelection ??
+            effectiveReviewerSelection;
+          void applyModelChanges(
+            {
+              deployModelSelection: selectAppModelWithHighEffort(base, nextSelection, envProviders),
+            },
+            { notifyRole: "Deploy Agent", refreshReleasePreview: true },
+          );
+          break;
+        }
+        case "autoIntake": {
+          updateAutoIntakeModel(
+            selectAppModelWithHighEffort(effectiveAutoIntakeSelection, nextSelection, envProviders),
+          );
+          break;
+        }
+        case "builder": {
+          setDraftBuilder(
+            selectAppModelWithHighEffort(effectiveBuilderSelection, nextSelection, envProviders),
+          );
+          break;
+        }
+      }
+    },
+    [
+      applyModelChanges,
+      board?.advisorModelSelection,
+      board?.deployModelSelection,
+      board?.releaseModelSelection,
+      draftAdvisor,
+      draftDeploy,
+      draftRelease,
+      effectiveAutoIntakeSelection,
+      effectiveBuilderSelection,
+      effectiveReviewerSelection,
+      envProviders,
+      updateAutoIntakeModel,
+    ],
+  );
+
+  const claudeAccounts = useClaudeAccountManagement({
+    environmentId,
+    scopeKey: projectId,
+    onAccountAddedAndSignedIn: handleClaudeAccountAddedAndSignedIn,
+    providerStatuses: envProviders,
+    providerAccountSwitch: accountSwitch.providerAccountSwitch,
+    newClaudeAccountLoginRef,
+    beginProviderAccountSwitch: accountSwitch.beginProviderAccountSwitch,
+  });
+
+  const { addClaudeAccount } = claudeAccounts;
+  const triggerAddClaudeAccount = useCallback(
+    (target: VibeClaudeAccountTarget, preferredModel: string) =>
+      addClaudeAccount({ preferredModel, target }),
+    [addClaudeAccount],
+  );
+
+  const renderClaudeAccountsForTarget = useCallback(
+    (target: VibeClaudeAccountTarget) => (provider: ServerProvider, close: () => void) => {
+      const selection =
+        target === "advisor"
+          ? ((draftAdvisor !== undefined ? draftAdvisor : board?.advisorModelSelection) ??
+            effectiveBuilderSelection)
+          : target === "reviewer"
+            ? effectiveReviewerSelection
+            : target === "release"
+              ? ((draftRelease !== undefined ? draftRelease : board?.releaseModelSelection) ??
+                effectiveReviewerSelection)
+              : target === "releaseDialog"
+                ? (board?.releaseModelSelection ?? effectiveReviewerSelection)
+                : target === "deploy"
+                  ? ((draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection) ??
+                    board?.releaseModelSelection ??
+                    effectiveReviewerSelection)
+                  : target === "deployDialog"
+                    ? (board?.deployModelSelection ??
+                      board?.releaseModelSelection ??
+                      effectiveReviewerSelection)
+                    : target === "autoIntake"
+                      ? effectiveAutoIntakeSelection
+                      : effectiveBuilderSelection;
+      const roleLabel =
+        target === "advisor"
+          ? "Advisor"
+          : target === "reviewer"
+            ? "Reviewer"
+            : target === "release" || target === "releaseDialog"
+              ? "Release"
+              : target === "deploy" || target === "deployDialog"
+                ? "Deploy"
+                : target === "autoIntake"
+                  ? "Auto-route"
+                  : "Builder";
+      const savesImmediately =
+        target === "autoIntake" || target === "releaseDialog" || target === "deployDialog";
+      return (
+        <ClaudeAccountsPanel
+          providers={envProviders}
+          activeInstanceId={selection.instanceId}
+          activeModel={selection.model}
+          reauthInstanceId={provider.instanceId}
+          activeSwitch={accountSwitch.providerAccountSwitch}
+          environmentId={environmentId}
+          onUseAccount={(instanceId, model) =>
+            handleClaudeAccountAddedAndSignedIn(instanceId, model, target)
+          }
+          onSwitchUser={requestRoleProviderAccountSwitch(target)}
+          onSignInAccount={(instanceId) =>
+            void accountSwitch.beginProviderAccountSwitch(instanceId)
+          }
+          onAddAccount={() => triggerAddClaudeAccount(target, selection.model)}
+          addingAccount={claudeAccounts.addingClaudeAccount}
+          selectionContext={
+            savesImmediately
+              ? `Choose an account for ${roleLabel} on ${boardEnvironmentLabel ? notificationDisplayText(boardEnvironmentLabel) : "this environment"}. Your selection is saved for this project.`
+              : roleAccountSelectionContext(roleLabel, boardEnvironmentLabel ?? undefined)
+          }
+          onRemoveAccount={claudeAccounts.removeClaudeAccount}
+          onManageAccounts={manageProviderAccounts}
+          onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+          close={close}
+        />
+      );
+    },
+    [
+      accountSwitch.beginProviderAccountSwitch,
+      accountSwitch.providerAccountSwitch,
+      accountSwitch.showProviderAccountSwitch,
+      board?.advisorModelSelection,
+      board?.deployModelSelection,
+      board?.releaseModelSelection,
+      claudeAccounts.addingClaudeAccount,
+      claudeAccounts.removeClaudeAccount,
+      boardEnvironmentLabel,
+      draftAdvisor,
+      draftDeploy,
+      draftRelease,
+      effectiveAutoIntakeSelection,
+      effectiveBuilderSelection,
+      effectiveReviewerSelection,
+      envProviders,
+      environmentId,
+      handleClaudeAccountAddedAndSignedIn,
+      manageProviderAccounts,
+      requestRoleProviderAccountSwitch,
+      triggerAddClaudeAccount,
+    ],
+  );
+  const usageRoleSelections = useMemo<
+    ReadonlyArray<readonly [VibeClaudeAccountTarget, ModelSelection | null | undefined]>
+  >(
+    () => [
+      ["builder", effectiveBuilderSelection],
+      ["advisor", draftAdvisor !== undefined ? draftAdvisor : board?.advisorModelSelection],
+      ["reviewer", effectiveReviewerSelection],
+      ["release", draftRelease !== undefined ? draftRelease : board?.releaseModelSelection],
+      ["deploy", draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection],
+    ],
+    [
+      board?.advisorModelSelection,
+      board?.deployModelSelection,
+      board?.releaseModelSelection,
+      draftAdvisor,
+      draftDeploy,
+      draftRelease,
+      effectiveBuilderSelection,
+      effectiveReviewerSelection,
+    ],
+  );
+  const fallbackUsageHeaderTarget = useMemo<{
+    readonly target: VibeClaudeAccountTarget;
+    readonly selection: ModelSelection;
+  }>(() => {
+    const claudeRole = usageRoleSelections.find(([, selection]) => {
+      if (!selection) return false;
+      return (
+        envProviders.find((entry) => entry.instanceId === selection.instanceId)?.driver ===
+        "claudeAgent"
+      );
+    });
+    if (claudeRole && claudeRole[1]) {
+      return { target: claudeRole[0], selection: claudeRole[1] };
+    }
+    return { target: "builder", selection: effectiveBuilderSelection };
+  }, [effectiveBuilderSelection, envProviders, usageRoleSelections]);
+  const handleUsageSwitchUser = useCallback<RequestProviderAccountAction>(
+    (instanceId, intent) => {
+      const matchingRole = usageRoleSelections.find(
+        ([, selection]) => selection?.instanceId === instanceId,
+      );
+      const target = matchingRole ? matchingRole[0] : fallbackUsageHeaderTarget.target;
+      requestRoleProviderAccountSwitch(target)(instanceId, intent);
+    },
+    [fallbackUsageHeaderTarget.target, requestRoleProviderAccountSwitch, usageRoleSelections],
+  );
+  const renderUsageClaudeAccounts = useCallback(
+    (provider: ServerProvider, close: () => void) => {
+      const matchingRole = usageRoleSelections.find(
+        ([, selection]) => selection?.instanceId === provider.instanceId,
+      );
+      const target = matchingRole ? matchingRole[0] : fallbackUsageHeaderTarget.target;
+      return renderClaudeAccountsForTarget(target)(provider, close);
+    },
+    [fallbackUsageHeaderTarget.target, renderClaudeAccountsForTarget, usageRoleSelections],
+  );
+  const renderDialogClaudeAccounts = useMemo(
+    () => renderClaudeAccountsForTarget(pendingClaudeTarget),
+    [pendingClaudeTarget, renderClaudeAccountsForTarget],
+  );
+
+  const handleRefreshProvider = useCallback(
+    async (provider: ServerProvider) => {
+      const result = await refreshServerProviders({
+        environmentId,
+        input: { instanceId: provider.instanceId },
+      });
+      if (result._tag === "Failure") {
+        throw squashAtomCommandFailure(result);
+      }
+      for (const report of Object.values(
+        deriveProviderUsageReports(result.value.providers, [], environmentId),
+      )) {
+        recordProviderUsage(report);
+      }
+    },
+    [environmentId, recordProviderUsage, refreshServerProviders],
+  );
+
+  const handleUseProviderReset = useCallback(
+    async (provider: ServerProvider, creditId: string | undefined, idempotencyKey: string) => {
+      const result = await consumeProviderUsageReset({
+        environmentId,
+        input: {
+          instanceId: provider.instanceId,
+          idempotencyKey,
+          ...(creditId ? { creditId } : {}),
+        },
+      });
+      if (result._tag === "Failure") {
+        throw squashAtomCommandFailure(result);
+      }
+      for (const report of Object.values(
+        deriveProviderUsageReports(result.value.providers, [], environmentId),
+      )) {
+        recordProviderUsage(report);
+      }
+      return result.value.outcome;
+    },
+    [consumeProviderUsageReset, environmentId, recordProviderUsage],
+  );
+
+  const builderDirty =
+    board !== undefined &&
+    draftBuilder !== undefined &&
+    !sameNullableSelection(draftBuilder, board.modelSelection);
+  const advisorDirty =
+    board !== undefined &&
+    draftAdvisor !== undefined &&
+    !sameNullableSelection(draftAdvisor, board.advisorModelSelection ?? null);
+  const reviewerDirty =
+    board !== undefined &&
+    draftReviewer !== undefined &&
+    !sameNullableSelection(draftReviewer, board.reviewerModelSelection ?? null);
+  const releaseDirty =
+    board !== undefined &&
+    draftRelease !== undefined &&
+    !sameNullableSelection(draftRelease, board.releaseModelSelection ?? null);
+  const deployDirty =
+    board !== undefined &&
+    draftDeploy !== undefined &&
+    !sameNullableSelection(draftDeploy, board.deployModelSelection ?? null);
+  const dirtyRoleCount =
+    Number(builderDirty) +
+    Number(advisorDirty) +
+    Number(reviewerDirty) +
+    Number(releaseDirty) +
+    Number(deployDirty);
+
+  const effectiveAdvisorSelection =
+    draftAdvisor !== undefined ? draftAdvisor : (board?.advisorModelSelection ?? null);
+  const effectiveReleaseSelection =
+    (draftRelease !== undefined ? draftRelease : board?.releaseModelSelection) ??
+    effectiveReviewerSelection;
+  const effectiveDeploySelection =
+    (draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection) ??
+    board?.releaseModelSelection ??
+    effectiveReviewerSelection;
+
+  const matchingRolePreset = useMemo(() => {
+    if (!board || rolePresets.length === 0) return null;
+    const rawBuilder = draftBuilder !== undefined ? draftBuilder : board.modelSelection;
+    const rawAdvisor =
+      draftAdvisor !== undefined ? draftAdvisor : (board.advisorModelSelection ?? null);
+    const rawReviewer =
+      draftReviewer !== undefined ? draftReviewer : (board.reviewerModelSelection ?? null);
+    const rawRelease =
+      draftRelease !== undefined ? draftRelease : (board.releaseModelSelection ?? null);
+    const rawDeploy =
+      draftDeploy !== undefined ? draftDeploy : (board.deployModelSelection ?? null);
+    return (
+      rolePresets.find(
+        (preset) =>
+          sameNullableSelection(rawBuilder, preset.builder) &&
+          sameNullableSelection(rawAdvisor, preset.advisor) &&
+          sameNullableSelection(rawReviewer, preset.reviewer) &&
+          sameNullableSelection(rawRelease, preset.release) &&
+          (preset.deploy
+            ? sameNullableSelection(rawDeploy, preset.deploy)
+            : rawDeploy === null || sameNullableSelection(rawDeploy, preset.release)),
+      ) ?? null
+    );
+  }, [board, draftAdvisor, draftBuilder, draftDeploy, draftRelease, draftReviewer, rolePresets]);
+
+  const builderSummaryLabel = useMemo(
+    () => roleLabel(effectiveBuilderSelection),
+    [effectiveBuilderSelection, roleLabel],
+  );
+  const reviewerSummaryLabel = useMemo(
+    () => roleLabel(effectiveReviewerSelection),
+    [effectiveReviewerSelection, roleLabel],
+  );
+  const reviewerDiffersFromBuilder = !sameNullableSelection(
+    effectiveReviewerSelection,
+    effectiveBuilderSelection,
+  );
+  const builderProviderIcon = useMemo(() => {
+    const driver = instanceEntries.find(
+      (entry) => entry.instanceId === effectiveBuilderSelection.instanceId,
+    )?.driverKind;
+    return driver ? PROVIDER_ICON_BY_PROVIDER[driver] : undefined;
+  }, [effectiveBuilderSelection.instanceId, instanceEntries]);
+
+  const roleProblemCount = useMemo(() => {
+    const checked = new Set<ProviderInstanceId>();
+    let count = 0;
+    const activeSelections: ReadonlyArray<ModelSelection | null | undefined> = [
+      effectiveBuilderSelection,
+      effectiveAdvisorSelection,
+      effectiveReviewerSelection,
+      effectiveReleaseSelection,
+      effectiveDeploySelection,
+    ];
+    for (const selection of activeSelections) {
+      if (!selection || checked.has(selection.instanceId)) continue;
+      checked.add(selection.instanceId);
+      const provider = envProviders.find((entry) => entry.instanceId === selection.instanceId);
+      if (!provider) continue;
+      if (
+        providerNeedsAccountRepair(provider) ||
+        provider.auth.status === "unauthenticated" ||
+        provider.status === "error"
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [
+    effectiveAdvisorSelection,
+    effectiveBuilderSelection,
+    effectiveDeploySelection,
+    effectiveReleaseSelection,
+    effectiveReviewerSelection,
+    envProviders,
+  ]);
+
+  const revertAllModelDrafts = useCallback(() => {
+    setDraftBuilder(undefined);
+    setDraftAdvisor(undefined);
+    setDraftReviewer(undefined);
+    setDraftRelease(undefined);
+    setDraftDeploy(undefined);
+  }, [setDraftDeploy]);
+
+  const applyAllModelDrafts = useCallback(() => {
+    void applyModelChanges({
+      ...(builderDirty ? { modelSelection: draftBuilder ?? null } : {}),
+      ...(advisorDirty ? { advisorModelSelection: draftAdvisor ?? null } : {}),
+      ...(reviewerDirty ? { reviewerModelSelection: draftReviewer ?? null } : {}),
+      ...(releaseDirty ? { releaseModelSelection: draftRelease ?? null } : {}),
+      ...(deployDirty ? { deployModelSelection: draftDeploy ?? null } : {}),
+    });
+  }, [
+    advisorDirty,
+    applyModelChanges,
+    builderDirty,
+    deployDirty,
+    draftAdvisor,
+    draftBuilder,
+    draftDeploy,
+    draftRelease,
+    draftReviewer,
+    releaseDirty,
+    reviewerDirty,
+  ]);
+
+  const BuilderSummaryIcon = builderProviderIcon;
+
+  const effectiveAllowedTags = useMemo(
+    () => resolveVibeAllowedTags(board?.allowedTags),
+    [board?.allowedTags],
+  );
+  const availableManualCuratedTags = useMemo(() => {
+    const selected = new Set(newTags.map((tag) => tag.toLowerCase()));
+    return effectiveAllowedTags.filter((tag) => !selected.has(tag.toLowerCase()));
+  }, [effectiveAllowedTags, newTags]);
+
+  function addDraftTag(raw: string) {
+    const cleaned = raw.trim();
+    if (!cleaned || newTags.length >= VIBE_MAX_TAGS_PER_ITEM) return;
+    const matchedCanonical = effectiveAllowedTags.find(
+      (tag) => tag.toLowerCase() === cleaned.toLowerCase(),
+    );
+    const nextTag = matchedCanonical ?? (cleaned as VibeTag);
+    if (newTags.some((existing) => existing.toLowerCase() === nextTag.toLowerCase())) {
+      return;
+    }
+    setNewTags((prev) => [...prev, nextTag]);
+  }
+
+  function announceAttachmentFeedback(
+    verb: "Pasted" | "Attached",
+    message: string,
+    statusMessage: string,
+    addedIds: ReadonlyArray<string>,
+  ) {
+    clearAttachmentFeedbackTimer();
+    attachmentFeedbackSeqRef.current += 1;
+    const feedbackId = attachmentFeedbackSeqRef.current;
+    setAttachmentFeedbackState({ id: feedbackId, verb, message, addedIds });
+    setAttachmentStatusMessage(statusMessage);
+    attachmentFeedbackTimerRef.current = window.setTimeout(() => {
+      attachmentFeedbackTimerRef.current = null;
+      if (attachmentFeedbackRef.current?.id === feedbackId) {
+        setAttachmentFeedbackState(null);
+      }
+    }, 3500);
+  }
+
+  function clearNewAttachments() {
+    draftAttachmentGenerationRef.current += 1;
+    newAttachmentsRef.current = [];
+    setNewAttachments([]);
+    clearAttachmentFeedbackTimer();
+    setAttachmentFeedbackState(null);
+    setAttachmentStatusMessage("");
+  }
+
+  function removeNewAttachment(id: string) {
+    const removed = newAttachmentsRef.current.find((entry) => entry.id === id);
+    const next = newAttachmentsRef.current.filter((entry) => entry.id !== id);
+    newAttachmentsRef.current = next;
+    setNewAttachments(next);
+    const currentFeedback = attachmentFeedbackRef.current;
+    if (currentFeedback && currentFeedback.addedIds.includes(id)) {
+      const remainingEntries = currentFeedback.addedIds
+        .filter((addedId) => addedId !== id)
+        .map((addedId) => next.find((entry) => entry.id === addedId))
+        .filter((entry): entry is VibeDraftAttachment => entry !== undefined);
+      if (remainingEntries.length === 0) {
+        clearAttachmentFeedbackTimer();
+        setAttachmentFeedbackState(null);
+      } else {
+        const updatedMessage =
+          remainingEntries.length === 1
+            ? `${currentFeedback.verb} ${remainingEntries[0]!.upload.name}`
+            : `${currentFeedback.verb} ${remainingEntries.length} images`;
+        setAttachmentFeedbackState({
+          ...currentFeedback,
+          message: updatedMessage,
+          addedIds: remainingEntries.map((entry) => entry.id),
+        });
+      }
+    }
+    if (removed) {
+      setAttachmentStatusMessage(
+        `Removed ${removed.upload.name} (${next.length} of ${VIBE_MAX_ITEM_ATTACHMENTS} attached)`,
+      );
+    }
+  }
+
+  async function addNewItemFiles(
+    files: ReadonlyArray<File>,
+    source: "paste" | "drop" | "pick" = "pick",
+  ) {
+    if (files.length === 0 || creatingRef.current) return;
+    const generation = draftAttachmentGenerationRef.current;
+    const initialRemaining = Math.max(
+      0,
+      VIBE_MAX_ITEM_ATTACHMENTS - newAttachmentsRef.current.length,
+    );
+    if (initialRemaining === 0) {
+      setCreateError(`At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item.`);
+      return;
+    }
+    let uploads: ReadonlyArray<UploadChatImageAttachment>;
+    let rejectedReason: string | null;
+    try {
+      const result = await readImageFilesToUploads(files, initialRemaining, { environmentId });
+      uploads = result.uploads;
+      rejectedReason = result.rejectedReason;
+    } catch (error) {
+      if (draftAttachmentGenerationRef.current === generation) {
+        setCreateError(error instanceof Error ? error.message : "Could not read image file.");
+      }
+      return;
+    }
+    if (draftAttachmentGenerationRef.current !== generation || creatingRef.current) return;
+    const current = newAttachmentsRef.current;
+    const available = Math.max(0, VIBE_MAX_ITEM_ATTACHMENTS - current.length);
+    const acceptedUploads = uploads.slice(0, available);
+    const overflowed = uploads.length > available;
+    if (acceptedUploads.length > 0) {
+      const staged = acceptedUploads.map((upload) => ({
+        id: `draft-attachment-${(nextDraftAttachmentIdRef.current += 1)}`,
+        upload,
+      }));
+      const next = [...current, ...staged];
+      newAttachmentsRef.current = next;
+      setNewAttachments(next);
+      const verb = source === "paste" ? "Pasted" : "Attached";
+      const summary =
+        acceptedUploads.length === 1
+          ? `${verb} ${acceptedUploads[0]!.name}`
+          : `${verb} ${acceptedUploads.length} images`;
+      announceAttachmentFeedback(
+        verb,
+        summary,
+        `${summary} (${next.length} of ${VIBE_MAX_ITEM_ATTACHMENTS} attached)`,
+        staged.map((entry) => entry.id),
+      );
+    }
+    if (rejectedReason) {
+      setCreateError(rejectedReason);
+    } else if (overflowed) {
+      setCreateError(`At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item.`);
+    } else if (acceptedUploads.length > 0) {
+      setCreateError(null);
+    }
+  }
+
+  function handleCreateDialogPaste(event: ReactClipboardEvent<HTMLElement>) {
+    if (event.defaultPrevented) return;
+    const files = extractTransferImages(event.clipboardData);
+    if (files.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (creatingRef.current) return;
+    void addNewItemFiles(files, "paste");
+  }
+
+  function handleCreateDialogDrop(event: ReactDragEvent<HTMLElement>) {
+    if (event.defaultPrevented) return;
+    const files = readClipboardFiles(event.dataTransfer);
+    if (files.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (creatingRef.current) return;
+    void addNewItemFiles(files, "drop");
+  }
+
+  async function changeRetention(itemId: VibeItemId, keep: boolean, deletedCheckoutId?: string) {
+    if (savingRetention) return;
+    setSavingRetention(true);
+    setConfirmDiscardWorktree(null);
+    try {
+      const result = await saveRetention({
+        environmentId,
+        input: { projectId, itemId, keep, ...(deletedCheckoutId ? { deletedCheckoutId } : {}) },
+      });
+      if (result._tag === "Failure") {
+        toastManager.add({
+          type: "error",
+          title: "Could not change worktree retention",
+          description: "Refresh the board and try again.",
+        });
+      }
+      if (cleanupDialogOpen) await inspectStorage();
+    } finally {
+      setSavingRetention(false);
+    }
+  }
+
+  async function resetRetentionDefault() {
+    setSavingRetention(true);
+    try {
+      const result = await updateBoard({
+        environmentId,
+        input: { projectId, keepWorktreeDefault: null },
+      });
+      if (result._tag === "Failure") setCreateError("Could not reset the project default.");
+      else setKeepChoice(undefined);
+    } finally {
+      setSavingRetention(false);
+    }
+  }
+
+  async function handleAutoIntake() {
+    const trimmed = autoPrompt.trim();
+    const editingRun = editingFailedIntakeRun;
+    if (
+      (trimmed.length === 0 &&
+        newAttachments.length === 0 &&
+        (editingRun === null || keptFailedAttachments.length === 0)) ||
+      creatingRef.current
+    ) {
+      return;
+    }
+    draftAttachmentGenerationRef.current += 1;
+    creatingRef.current = true;
+    setCreating(true);
+    setCreateError(null);
+    try {
+      if (editingRun !== null) {
+        const result = await retryAutoIntake({
+          environmentId,
+          input: {
+            projectId,
+            intakeId: editingRun.intakeId,
+            ...keepInput,
+            prompt: trimmed,
+            keepAttachmentIds: keptFailedAttachments.map((attachment) => attachment.id),
+            modelSelection: effectiveAutoIntakeSelection,
+            ...(newAttachments.length > 0
+              ? { attachments: newAttachments.map((entry) => entry.upload) }
+              : {}),
+          },
+        });
+        if (result._tag === "Failure") {
+          const err = squashAtomCommandFailure(result);
+          setCreateError(err instanceof Error ? err.message : "Could not retry Auto intake.");
+          return;
+        }
+        setEditingFailedIntakeRun(null);
+        setKeptFailedAttachments([]);
+        setAutoPrompt("");
+        clearNewAttachments();
+        setCreateOpen(false);
+        const retryValue = result.value;
+        if (retryValue.status === "reconciled") {
+          const toastId = toastManager.add({
+            type: "info",
+            title: "Auto-route already finished",
+            description: "Your earlier request already routed cleanly — no duplicate was created.",
+            ...(retryValue.threadId
+              ? {
+                  actionProps: {
+                    children: "Open chat",
+                    onClick: () => {
+                      toastManager.close(toastId);
+                      void navigate({
+                        to: "/$environmentId/$threadId",
+                        params: buildThreadRouteParams(
+                          scopeThreadRef(environmentId, retryValue.threadId!),
+                        ),
+                      });
+                    },
+                  },
+                }
+              : {}),
+          });
+          return;
+        }
+        const triageThreadId = retryValue.threadId;
+        const toastId = toastManager.add({
+          type: "info",
+          title: "Retrying Auto-route",
+          description:
+            "Triage agent is matching your request to active work or creating a tagged Vibe item.",
+          ...(triageThreadId
+            ? {
+                actionProps: {
+                  children: "Open chat",
+                  onClick: () => {
+                    toastManager.close(toastId);
+                    void navigate({
+                      to: "/$environmentId/$threadId",
+                      params: buildThreadRouteParams(scopeThreadRef(environmentId, triageThreadId)),
+                    });
+                  },
+                },
+              }
+            : {}),
+        });
+        return;
+      }
+
+      const result = await autoIntake({
+        environmentId,
+        input: {
+          projectId,
+          ...keepInput,
+          prompt: trimmed,
+          modelSelection: effectiveAutoIntakeSelection,
+          ...(newAttachments.length > 0
+            ? { attachments: newAttachments.map((entry) => entry.upload) }
+            : {}),
+        },
+      });
+      if (result._tag === "Failure") {
+        const err = squashAtomCommandFailure(result);
+        setCreateError(err instanceof Error ? err.message : "Could not start Auto intake.");
+        return;
+      }
+      const triageThreadId = result.value.threadId;
+      setAutoPrompt("");
+      clearNewAttachments();
+      setCreateOpen(false);
+      const toastId = toastManager.add({
+        type: "info",
+        title: "Auto-routing request",
+        description:
+          "Triage agent is matching your request to active work or creating a tagged Vibe item.",
+        actionProps: {
+          children: "Open chat",
+          onClick: () => {
+            toastManager.close(toastId);
+            void navigate({
+              to: "/$environmentId/$threadId",
+              params: buildThreadRouteParams(scopeThreadRef(environmentId, triageThreadId)),
+            });
+          },
+        },
+      });
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
+    }
+  }
+
+  const hasAnyScheduledItem = useMemo(
+    () => (snapshot?.items ?? []).some((entry) => entry.schedule != null),
+    [snapshot?.items],
+  );
+  useEffect(() => {
+    if (!hasAnyScheduledItem) return;
+    setScheduleClockMs(Date.now());
+    const timer = window.setInterval(() => setScheduleClockMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [hasAnyScheduledItem]);
+
+  const scheduledQueuedCount = useMemo(
+    () => columns.queued.filter((entry) => isVibeItemHeldBySchedule(entry, scheduleClockMs)).length,
+    [columns.queued, scheduleClockMs],
+  );
+
+  async function handleCreateItem() {
+    const trimmed = newTitle.trim();
+    if (!trimmed || creatingRef.current) return;
+    let resolvedSchedule: VibeItem["schedule"] | undefined;
+    if (newScheduleDraft.mode !== "none") {
+      const converted = draftToVibeSchedule(newScheduleDraft, new Date().toISOString());
+      if (!converted.ok) {
+        setCreateError(converted.error);
+        return;
+      }
+      resolvedSchedule = converted.schedule;
+    }
+    draftAttachmentGenerationRef.current += 1;
+    creatingRef.current = true;
+    setCreating(true);
+    setCreateError(null);
+    try {
+      const result = await createItem({
+        environmentId,
+        input: {
+          projectId,
+          ...keepInput,
+          title: trimmed,
+          description: newDescription,
+          ...(newItemType !== null ? { itemType: newItemType } : {}),
+          ...(newPriority !== null ? { priority: newPriority } : {}),
+          ...(newFastMode !== "inherit" ? { fastMode: vibeFastModeOverrideOf(newFastMode) } : {}),
+          ...(newTags.length > 0 ? { tags: [...newTags] } : {}),
+          ...(newAttachments.length > 0
+            ? { attachments: newAttachments.map((entry) => entry.upload) }
+            : {}),
+          ...(resolvedSchedule != null ? { schedule: resolvedSchedule } : {}),
+        },
+      });
+      if (result._tag === "Failure") {
+        setCreateError("Could not create item.");
+        return;
+      }
+      setNewTitle("");
+      setNewDescription("");
+      setNewItemType(null);
+      setNewPriority(null);
+      setNewFastMode("inherit");
+      setNewTags([]);
+      setNewScheduleOpen(false);
+      setNewScheduleDraft(createDefaultVibeScheduleDraft(Date.now()));
+      clearNewAttachments();
+      setCreateOpen(false);
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
+    }
+  }
+
+  // Merges parked behind the hold run no agent and give their slots back,
+  // matching the server's pickup and its board summary counts.
+  const activeAgents = useMemo(
+    () => countActiveVibeAgentsFromItems(snapshot?.items ?? [], blocker?.itemId ?? null),
+    [blocker?.itemId, snapshot?.items],
+  );
+  const effectiveCapacity = useMemo(
+    () => (snapshot?.usesWorktrees ? Math.max(1, board?.maxConcurrentAgents ?? 1) : 1),
+    [board?.maxConcurrentAgents, snapshot?.usesWorktrees],
+  );
+  const slotsFull = activeAgents >= effectiveCapacity;
+  const capacityLabel = `${activeAgents}/${effectiveCapacity}`;
+  const swappableActiveItems = useMemo<ReadonlyArray<SwappableActiveOption>>(
+    () =>
+      (snapshot?.items ?? [])
+        .filter(isVibeItemSwappable)
+        .map((item) => ({ itemId: item.itemId, title: item.title, status: item.status })),
+    [snapshot?.items],
+  );
+  useEffect(() => {
+    if (!pendingSwapItem) return;
+    const latest = snapshot?.items.find((item) => item.itemId === pendingSwapItem.itemId);
+    if (!latest || latest.status !== "queued" || !slotsFull || swappableActiveItems.length === 0) {
+      setPendingSwapItem(null);
+    }
+  }, [pendingSwapItem, slotsFull, snapshot?.items, swappableActiveItems.length]);
+  const activeDeployCount = useMemo(
+    () =>
+      snapshot?.activeDeployCount ?? snapshot?.recentReleases.filter(isActiveDeploy).length ?? 0,
+    [snapshot?.activeDeployCount, snapshot?.recentReleases],
+  );
+  const pendingManualDeploy = useMemo(
+    () =>
+      snapshot
+        ? resolveVibePendingManualDeploy({
+            board: snapshot.board,
+            recentReleases: snapshot.recentReleases ?? [],
+            usesWorktrees: snapshot.usesWorktrees,
+            deployWorkspaceRoot: snapshot.deployWorkspaceRoot,
+            workspaceRoot: snapshot.workspaceRoot,
+            repositoryRoot: snapshot.repositoryRoot,
+            baseBranch: snapshot.baseBranch,
+          })
+        : null,
+    [snapshot],
+  );
+  const manualDeployLabel = pendingManualDeploy
+    ? formatVibeReleaseDeployLabel(pendingManualDeploy.latestRelease)
+    : null;
+  const manualDeploying =
+    pendingManualDeploy !== null &&
+    manualDeployingReleaseId === pendingManualDeploy.latestRelease.releaseId;
+  const displayStatus = useMemo(
+    () =>
+      resolveVibeBoardDisplayStatus({
+        boardStatus: board?.status ?? null,
+        activeAgents,
+        activeDeployCount,
+      }),
+    [activeAgents, activeDeployCount, board?.status],
+  );
+  const isSchedulerEnabled = displayStatus.isSchedulerEnabled;
+  const autoDequeue = board?.autoDequeue !== false;
+  const deployMode: VibeDeployMode = board?.deployMode ?? "manual";
+  const deployConfigured = hasVibeDeployConfig({
+    deployWorkflowFiles: board?.deployWorkflowFiles,
+    deployPrompt: board?.deployPrompt,
+  });
+  const deployWorkspaceMismatch = Boolean(
+    deployModelRoot &&
+    snapshot?.repositoryRoot &&
+    !sameVibeWorkspacePath(deployModelRoot, snapshot.repositoryRoot),
+  );
+  const canAutoDeploy = snapshot?.usesWorktrees === true && !deployWorkspaceMismatch;
+  const autoDeployInactive = deployMode === "auto" && !canAutoDeploy;
+  const deployToggleDisabled = updatingDeployMode || (deployMode === "manual" && !canAutoDeploy);
+  const deployModeTooltip = autoDeployInactive
+    ? "Auto-deploy is inactive because the deployment directory differs from the Release repository. Click to switch to Manual deploy."
+    : !canAutoDeploy
+      ? "Auto-deploy takes effect when the deployment directory matches the Release repository."
+      : deployMode === "auto"
+        ? deployConfigured
+          ? "Auto-deploy is on: shipped releases automatically launch the Deploy Agent. Click for manual deploy."
+          : "Auto-deploy is on: shipped releases automatically launch the Deploy Agent once deploy instructions are configured in Release → Deploy. Click for manual deploy."
+        : deployConfigured
+          ? "Manual deploy: shipped releases wait until you click Deploy. Click to enable auto-deploy."
+          : "Manual deploy: shipped releases wait until you deploy them on demand. Configure deploy instructions in Release → Deploy or click to enable auto-deploy.";
+  // Every non-deploy hold is a priority merge, whether it is running or stopped.
+  const isPriorityMergeBlocker = blocker !== undefined && !blocker.deployRecovery;
+  const canDropDraggedQueuedToInProgress =
+    Boolean(
+      draggingQueuedItem &&
+      draggingItem &&
+      !heldByBlocker(draggingItem) &&
+      !vibeItemHoldVetoed(draggingItem),
+    ) &&
+    (!slotsFull || swappableActiveItems.length > 0);
+  const inProgressDropHint = !slotsFull
+    ? "Drop here to start now"
+    : swappableActiveItems.length === 1
+      ? `Drop here to swap with "${swappableActiveItems[0]!.title}"`
+      : "Drop here to swap with an active item";
+
+  const collisionDetection = useCallback<CollisionDetection>(
+    (args) =>
+      resolveVibeBoardCollision(args, {
+        queuedItemIds: queuedItemIdSet,
+        canDropToInProgress: canDropDraggedQueuedToInProgress,
+        fallbackKind: draggingQueuedItem
+          ? "queued"
+          : draggingActiveItem
+            ? "active"
+            : draggingAcceptableItem
+              ? "needs-you"
+              : null,
+      }),
+    [
+      canDropDraggedQueuedToInProgress,
+      draggingAcceptableItem,
+      draggingActiveItem,
+      draggingQueuedItem,
+      queuedItemIdSet,
+    ],
+  );
+
+  const markItemPending = useCallback((itemId: VibeItemId, pending: boolean) => {
+    setPendingItemIds((current) => {
+      if (pending ? current.has(itemId) : !current.has(itemId)) return current;
+      const next = new Set(current);
+      if (pending) next.add(itemId);
+      else next.delete(itemId);
+      return next;
+    });
+  }, []);
+
+  const handleEnableAutoDequeue = useCallback(() => {
+    void updateBoard({
+      environmentId,
+      input: { projectId, autoDequeue: true },
+    });
+  }, [environmentId, projectId, updateBoard]);
+
+  const handleToggleDeployMode = useCallback(async () => {
+    if (updatingDeployMode) return;
+    const nextMode: VibeDeployMode = deployMode === "auto" ? "manual" : "auto";
+    if (nextMode === "auto" && !canAutoDeploy) return;
+    setUpdatingDeployMode(true);
+    try {
+      const result = await updateBoard({
+        environmentId,
+        input: {
+          projectId,
+          deployMode: nextMode,
+          ...(deployModelRoot ? { expectedWorkspaceRoot: deployModelRoot } : {}),
+        },
+      });
+      if (result?._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: "Could not update deploy mode",
+          description: redactSensitiveTextInline(
+            failure instanceof Error ? failure.message : String(failure),
+          ),
+        });
+      }
+    } finally {
+      setUpdatingDeployMode(false);
+    }
+  }, [
+    canAutoDeploy,
+    deployMode,
+    deployModelRoot,
+    environmentId,
+    projectId,
+    updateBoard,
+    updatingDeployMode,
+  ]);
+
+  async function handleReorderQueuedItem(activeId: VibeItemId, beforeItemId: VibeItemId | null) {
+    const currentDisplayedIds = columns.queued.map((item) => item.itemId);
+    const nextIds = reorderQueuedIds(currentDisplayedIds, activeId, beforeItemId);
+    if (nextIds === null) return;
+
+    const generation = ++optimisticQueueGenRef.current;
+    setOptimisticQueueOrder((current) => ({
+      orderedIds: nextIds,
+      generation,
+      inFlight: (current?.inFlight ?? 0) + 1,
+      settledItem: null,
+    }));
+
+    const result = await moveItem({
+      environmentId,
+      input: {
+        itemId: activeId,
+        beforeItemId,
+      },
+    });
+    if (result._tag === "Failure") {
+      const failure = squashAtomCommandFailure(result);
+      setOptimisticQueueOrder((current) => {
+        if (!current) return null;
+        if (current.generation === generation) return null;
+        return { ...current, inFlight: Math.max(0, current.inFlight - 1) };
+      });
+      toastManager.add({
+        type: "error",
+        title: "Could not reorder queue item",
+        description: failure instanceof Error ? failure.message : String(failure),
+      });
+      return;
+    }
+
+    const updatedItem = result.value;
+    setOptimisticQueueOrder((current) => {
+      if (!current) return null;
+      const nextInFlight = Math.max(0, current.inFlight - 1);
+      if (current.generation !== generation) {
+        return { ...current, inFlight: nextInFlight };
+      }
+      return {
+        ...current,
+        inFlight: nextInFlight,
+        settledItem: { itemId: updatedItem.itemId, updatedAt: updatedItem.updatedAt },
+      };
+    });
+  }
+
+  async function handleClearMergeWait(item: VibeItem) {
+    if (pendingItemIds.has(item.itemId)) return;
+    markItemPending(item.itemId, true);
+    try {
+      const result = await clearMergeWait({
+        environmentId,
+        input: { itemId: item.itemId },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: `Could not resume "${item.title}"`,
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+        return;
+      }
+      toastManager.add({
+        type: "success",
+        title: `Cleared merge wait on "${item.title}"`,
+        description: "Resuming on the next free slot ahead of queued items.",
+      });
+    } finally {
+      markItemPending(item.itemId, false);
+    }
+  }
+
+  async function handleStopActiveItem(item: VibeItem, beforeItemId: VibeItemId | null = null) {
+    if (pendingItemIds.has(item.itemId)) return;
+    const shouldPauseAuto = autoDequeue;
+    markItemPending(item.itemId, true);
+    try {
+      const result = await moveItem({
+        environmentId,
+        input: {
+          itemId: item.itemId,
+          beforeItemId,
+          ...(shouldPauseAuto ? { pauseAutoDequeue: true } : {}),
+        },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: `Could not stop "${item.title}"`,
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+        return;
+      }
+      if (shouldPauseAuto) {
+        const toastId = toastManager.add({
+          type: "info",
+          title: `Stopped "${item.title}"`,
+          description:
+            "Returned to queue. Switched dequeue to Manual so Auto won't start another item.",
+          actionProps: {
+            children: "Re-enable Auto",
+            onClick: () => {
+              toastManager.close(toastId);
+              handleEnableAutoDequeue();
+            },
+          },
+        });
+      } else {
+        toastManager.add({
+          type: "success",
+          title: `Stopped "${item.title}"`,
+          description: "Returned to queue.",
+        });
+      }
+    } finally {
+      markItemPending(item.itemId, false);
+    }
+  }
+
+  function handleDragStart(event: DragStartEvent) {
+    setDraggingItemId(event.active.id as VibeItemId);
+  }
+
+  function handleBoardDragEnd(event: DragEndEvent) {
+    setDraggingItemId(null);
+    const { active, over } = event;
+    if (!over) return;
+    const activeId = active.id as VibeItemId;
+    const overId = String(over.id);
+
+    const activeItem = snapshot?.items.find((item) => item.itemId === activeId);
+    if (!activeItem || vibeItemAwaitsReviewerEditDecision(activeItem)) return;
+
+    // Dropping an eligible in-progress, in-review, or needs-you card onto Done prompts confirmation.
+    if (overId === DONE_DROPPABLE_ID && canAcceptBoardItem(activeItem)) {
+      setPendingDoneDropItem(activeItem);
+      return;
+    }
+
+    // Moving an active item (in-progress, waiting-resource, waiting-merge, or in-review) back to the Queue
+    if (
+      activeItem.status === "working" ||
+      activeItem.status === "reviewing" ||
+      activeItem.status === "waiting-resource" ||
+      activeItem.status === "waiting-merge"
+    ) {
+      if (overId === QUEUE_DROPPABLE_ID) {
+        void handleStopActiveItem(activeItem, null);
+        return;
+      }
+      const targetQueued = columns.queued.find((item) => item.itemId === overId);
+      if (targetQueued) {
+        void handleStopActiveItem(activeItem, targetQueued.itemId);
+      }
+      return;
+    }
+
+    // Dragging a queued item directly into In progress starts or swaps it immediately
+    if (activeItem.status === "queued" && overId === IN_PROGRESS_DROPPABLE_ID) {
+      if (heldByBlocker(activeItem)) return;
+      if (slotsFull) {
+        if (swappableActiveItems.length === 1) {
+          void handleStartQueuedItem(activeItem, swappableActiveItems[0]);
+        } else if (swappableActiveItems.length > 1) {
+          setPendingSwapItem(activeItem);
+        }
+        return;
+      }
+      void handleStartQueuedItem(activeItem);
+      return;
+    }
+
+    // Reordering inside the Queue
+    if (activeItem.status !== "queued" || activeId === overId) return;
+    const oldIndex = columns.queued.findIndex((item) => item.itemId === activeId);
+    if (oldIndex === -1) return;
+    if (overId === QUEUE_DROPPABLE_ID) {
+      if (oldIndex === columns.queued.length - 1) return;
+      void handleReorderQueuedItem(activeId, null);
+      return;
+    }
+    const newIndex = columns.queued.findIndex((item) => item.itemId === overId);
+    if (newIndex === -1 || newIndex === oldIndex) return;
+    const remaining = columns.queued.filter((item) => item.itemId !== activeId);
+    const beforeItem = remaining[newIndex] ?? null;
+    void handleReorderQueuedItem(activeId, beforeItem ? beforeItem.itemId : null);
+  }
+  const unconfirmedInterruptThreads = useMemo(() => {
+    const threadIds = snapshot?.unconfirmedInterruptThreadIds ?? [];
+    if (threadIds.length === 0) return [];
+    const items = snapshot?.items ?? [];
+    const reviews = snapshot?.reviews ?? [];
+    return threadIds.map((threadId) => {
+      const workerItem = items.find((item) => item.workerThreadId === threadId);
+      if (workerItem) return { threadId, title: workerItem.title, roleSuffix: "(Builder)" };
+      const advisorItem = items.find((item) => item.advisorThreadId === threadId);
+      if (advisorItem) return { threadId, title: advisorItem.title, roleSuffix: "(Advisor)" };
+      const review = reviews.find((entry) => entry.reviewerThreadId === threadId);
+      if (review) {
+        const reviewItem = items.find((item) => item.itemId === review.itemId);
+        return reviewItem
+          ? { threadId, title: reviewItem.title, roleSuffix: "(Reviewer)" }
+          : { threadId, title: "Reviewer chat", roleSuffix: null };
+      }
+      return { threadId, title: `Chat ${threadId.slice(0, 12)}`, roleSuffix: null };
+    });
+  }, [snapshot?.items, snapshot?.reviews, snapshot?.unconfirmedInterruptThreadIds]);
+  const handleClearInterruptHold = async () => {
+    if (clearingInterruptHold) return;
+    setClearingInterruptHold(true);
+    try {
+      const result = await clearInterruptHold({
+        environmentId,
+        input: { projectId },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: "Could not release interrupt hold",
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      } else {
+        toastManager.add({
+          type: "success",
+          title: "Interrupt hold released",
+          description: "The queue can now continue with prioritized work.",
+        });
+      }
+    } finally {
+      setClearingInterruptHold(false);
+    }
+  };
+  const queueHoldMessage =
+    acceptHoldMessage ??
+    (blocker
+      ? describeVibeBoardHold({
+          blocker,
+          boardStatus: board?.status,
+          autoDequeue,
+          items: snapshot?.items ?? [],
+        })
+      : "Other board work is paused until the blocker is resolved.");
+  const namedHoldMessage =
+    acceptHoldMessage ??
+    (blocker
+      ? formatVibePriorityBlockerRefusal({
+          itemId: blocker.itemId,
+          title: blocker.title,
+          isDeployRecovery: blocker.deployRecovery != null,
+          isCapacityHold: blocker.deployRecovery?.capacityHold === true,
+          isActive: vibeItemHoldsAgentSlot(blocker.status),
+        })
+      : queueHoldMessage);
+  const handleStartQueuedItem = async (
+    item: VibeItem,
+    replaceItem?: Pick<SwappableActiveOption, "itemId" | "title">,
+  ) => {
+    if (heldByBlocker(item) || pendingItemIds.has(item.itemId)) return;
+    markItemPending(item.itemId, true);
+    try {
+      const result = await startItem({
+        environmentId,
+        input: {
+          itemId: item.itemId,
+          ...(replaceItem ? { replaceItemId: replaceItem.itemId } : {}),
+        },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: `Could not start "${item.title}"`,
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      } else {
+        setPendingSwapItem((current) => (current?.itemId === item.itemId ? null : current));
+        toastManager.add({
+          type: "success",
+          title: `Started "${item.title}"`,
+          description: replaceItem
+            ? `Paused "${replaceItem.title}" and returned it to the front of the queue.`
+            : "Moved from Queue into In progress.",
+        });
+      }
+    } finally {
+      markItemPending(item.itemId, false);
+    }
+  };
+  const handleSteerItem = useCallback(
+    async (
+      item: VibeItem,
+      message: string,
+      attachments?: ReadonlyArray<UploadChatImageAttachment>,
+    ): Promise<VibeItemSteerOutcome> => {
+      const result = await steerItem({
+        environmentId,
+        input: {
+          itemId: item.itemId,
+          message,
+          ...(attachments && attachments.length > 0 ? { attachments: [...attachments] } : {}),
+        },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        return {
+          ok: false,
+          error:
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not send steering instruction.",
+        };
+      }
+      return {
+        ok: true,
+        delivery: result.value.delivery,
+      };
+    },
+    [environmentId, steerItem],
+  );
+  const handleUpdateItemRoleModels = useCallback(
+    async (
+      itemId: VibeItemId,
+      patch: {
+        readonly builderModelSelection?: ModelSelection | null;
+        readonly reviewerModelSelection?: ModelSelection | null;
+        readonly advisorModelSelection?: ModelSelection | null;
+      },
+    ): Promise<VibeItemRoleModelUpdateOutcome> => {
+      const result = await updateItem({
+        environmentId,
+        input: { itemId, ...patch },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        return {
+          ok: false,
+          error:
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not save role model overrides.",
+        };
+      }
+      return { ok: true };
+    },
+    [environmentId, updateItem],
+  );
+  const itemRoleModelConfig = useMemo<VibeItemRoleModelConfig | undefined>(() => {
+    if (!board) return undefined;
+    return {
+      environmentId,
+      boardDefaults: {
+        builderModelSelection: board.modelSelection,
+        reviewerModelSelection: board.reviewerModelSelection ?? null,
+        advisorModelSelection: board.advisorModelSelection ?? null,
+      },
+      projectDefaultSelection,
+      instanceEntries,
+      envProviders,
+      environmentSettings,
+      onUpdateRoleModels: handleUpdateItemRoleModels,
+    };
+  }, [
+    board,
+    envProviders,
+    environmentId,
+    environmentSettings,
+    handleUpdateItemRoleModels,
+    instanceEntries,
+    projectDefaultSelection,
+  ]);
+  const projectRefs = useMemo(
+    () => [scopeProjectRef(environmentId, projectId)],
+    [environmentId, projectId],
+  );
+  const projectThreads = useThreadShellsForProjectRefs(projectRefs);
+  const snapshotSteering = snapshot?.steering ?? null;
+  const steeringThread = useMemo(() => {
+    if (!snapshotSteering) return null;
+    return projectThreads.find((thread) => thread.id === snapshotSteering.threadId) ?? null;
+  }, [projectThreads, snapshotSteering]);
+  const boardSteeringActive = useNowMinuteValue(
+    () =>
+      resolveEffectiveBoardSteering({
+        snapshotSteering,
+        threadShell: steeringThread,
+        nowMs: Date.now(),
+      })?.active ?? false,
+  );
+  const boardSteering = useMemo(
+    () => (snapshotSteering ? { ...snapshotSteering, active: boardSteeringActive } : null),
+    [boardSteeringActive, snapshotSteering],
+  );
+  useEffect(() => {
+    if (!boardSteeringActive) {
+      setStoppingBoardSteer(false);
+    }
+  }, [boardSteeringActive]);
+  const handleSteerBoard = useCallback(
+    async (
+      prompt: string,
+      attachments?: ReadonlyArray<UploadChatImageAttachment>,
+    ): Promise<VibeBoardSteerOutcome> => {
+      const result = await steerBoard({
+        environmentId,
+        input: {
+          projectId,
+          prompt,
+          ...(attachments && attachments.length > 0 ? { attachments: [...attachments] } : {}),
+        },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        return {
+          ok: false,
+          error:
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not start board steering.",
+        };
+      }
+      return { ok: true, steering: result.value.steering };
+    },
+    [environmentId, projectId, steerBoard],
+  );
+  const handleStopBoardSteer = useCallback(async () => {
+    if (!boardSteering?.active || stoppingBoardSteer) return;
+    setStoppingBoardSteer(true);
+    const result = await interruptThreadTurn({
+      environmentId,
+      input: steeringThread
+        ? buildThreadTurnInterruptInput(steeringThread)
+        : { threadId: boardSteering.threadId },
+    });
+    if (result._tag === "Failure") {
+      setStoppingBoardSteer(false);
+      if (!isAtomCommandInterrupted(result)) {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: "Could not stop board steering",
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      }
+    }
+  }, [boardSteering, environmentId, interruptThreadTurn, steeringThread, stoppingBoardSteer]);
+  const activeAutoIntakeKey = useNowMinuteValue(() =>
+    selectActiveAutoIntakeThreads(projectThreads, Date.now())
+      .map((thread) => thread.id)
+      .join("\0"),
+  );
+  const activeAutoIntakeThreads = useMemo(() => {
+    if (activeAutoIntakeKey.length === 0) return [];
+    const threadsById = new Map(projectThreads.map((thread) => [thread.id, thread] as const));
+    return activeAutoIntakeKey.split("\0").flatMap((id) => {
+      const thread = threadsById.get(id as ThreadId);
+      return thread ? [thread] : [];
+    });
+  }, [activeAutoIntakeKey, projectThreads]);
+  const [cancellingIntakeThreadIds, setCancellingIntakeThreadIds] = useState<ReadonlySet<ThreadId>>(
+    () => new Set(),
+  );
+  const cancellingIntakeRef = useRef<Set<ThreadId>>(new Set());
+
+  const failedAutoIntakeRuns = useMemo(
+    () => selectFailedAutoIntakeRuns(snapshot?.autoIntakeRuns),
+    [snapshot?.autoIntakeRuns],
+  );
+  const [retryingIntakeIds, setRetryingIntakeIds] = useState<ReadonlySet<string>>(() => new Set());
+  const retryingIntakeRef = useRef<Set<string>>(new Set());
+  const [dismissingIntakeIds, setDismissingIntakeIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const dismissingIntakeRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    cancellingIntakeRef.current.clear();
+    setCancellingIntakeThreadIds(new Set());
+    retryingIntakeRef.current.clear();
+    setRetryingIntakeIds(new Set());
+    dismissingIntakeRef.current.clear();
+    setDismissingIntakeIds(new Set());
+    setEditingFailedIntakeRun(null);
+    setKeptFailedAttachments([]);
+  }, [environmentId, projectId]);
+
+  useEffect(() => {
+    const activeIds =
+      activeAutoIntakeKey.length > 0 ? new Set(activeAutoIntakeKey.split("\0")) : new Set<string>();
+    let changed = false;
+    for (const id of cancellingIntakeRef.current) {
+      if (!activeIds.has(id)) {
+        cancellingIntakeRef.current.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      setCancellingIntakeThreadIds(new Set(cancellingIntakeRef.current));
+    }
+  }, [activeAutoIntakeKey]);
+
+  const handleCancelAutoIntake = useCallback(
+    async (thread: (typeof activeAutoIntakeThreads)[number]) => {
+      if (cancellingIntakeRef.current.has(thread.id)) return;
+      cancellingIntakeRef.current.add(thread.id);
+      setCancellingIntakeThreadIds(new Set(cancellingIntakeRef.current));
+      const result = await interruptThreadTurn({
+        environmentId,
+        input: buildThreadTurnInterruptInput(thread),
+      });
+      if (result._tag === "Failure") {
+        cancellingIntakeRef.current.delete(thread.id);
+        setCancellingIntakeThreadIds(new Set(cancellingIntakeRef.current));
+        if (!isAtomCommandInterrupted(result)) {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not cancel Auto-route",
+            description: failure instanceof Error ? failure.message : String(failure),
+          });
+        }
+      }
+    },
+    [environmentId, interruptThreadTurn],
+  );
+
+  const handleRetryFailedAutoIntake = useCallback(
+    async (run: VibeAutoIntakeRun) => {
+      if (retryingIntakeRef.current.has(run.intakeId)) return;
+      retryingIntakeRef.current.add(run.intakeId);
+      setRetryingIntakeIds(new Set(retryingIntakeRef.current));
+      try {
+        const result = await retryAutoIntake({
+          environmentId,
+          input: { projectId, intakeId: run.intakeId },
+        });
+        if (result._tag === "Failure") {
+          if (!isAtomCommandInterrupted(result)) {
+            const failure = squashAtomCommandFailure(result);
+            toastManager.add({
+              type: "error",
+              title: "Could not retry Auto-route",
+              description: failure instanceof Error ? failure.message : String(failure),
+            });
+          }
+          return;
+        }
+        const retryValue = result.value;
+        if (retryValue.status === "reconciled") {
+          const toastId = toastManager.add({
+            type: "info",
+            title: "Auto-route already finished",
+            description: "Your earlier request already routed cleanly — no duplicate was created.",
+            ...(retryValue.threadId
+              ? {
+                  actionProps: {
+                    children: "Open chat",
+                    onClick: () => {
+                      toastManager.close(toastId);
+                      void navigate({
+                        to: "/$environmentId/$threadId",
+                        params: buildThreadRouteParams(
+                          scopeThreadRef(environmentId, retryValue.threadId!),
+                        ),
+                      });
+                    },
+                  },
+                }
+              : {}),
+          });
+          return;
+        }
+        const triageThreadId = retryValue.threadId;
+        const toastId = toastManager.add({
+          type: "info",
+          title: "Retrying Auto-route",
+          description:
+            "Triage agent is matching your request to active work or creating a tagged Vibe item.",
+          ...(triageThreadId
+            ? {
+                actionProps: {
+                  children: "Open chat",
+                  onClick: () => {
+                    toastManager.close(toastId);
+                    void navigate({
+                      to: "/$environmentId/$threadId",
+                      params: buildThreadRouteParams(scopeThreadRef(environmentId, triageThreadId)),
+                    });
+                  },
+                },
+              }
+            : {}),
+        });
+      } finally {
+        retryingIntakeRef.current.delete(run.intakeId);
+        setRetryingIntakeIds(new Set(retryingIntakeRef.current));
+      }
+    },
+    [environmentId, navigate, projectId, retryAutoIntake],
+  );
+
+  const handleDismissFailedAutoIntake = useCallback(
+    async (run: VibeAutoIntakeRun) => {
+      if (dismissingIntakeRef.current.has(run.intakeId)) return;
+      dismissingIntakeRef.current.add(run.intakeId);
+      setDismissingIntakeIds(new Set(dismissingIntakeRef.current));
+      try {
+        const result = await dismissAutoIntake({
+          environmentId,
+          input: { projectId, intakeId: run.intakeId },
+        });
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not dismiss Auto-route error",
+            description: failure instanceof Error ? failure.message : String(failure),
+          });
+        }
+      } finally {
+        dismissingIntakeRef.current.delete(run.intakeId);
+        setDismissingIntakeIds(new Set(dismissingIntakeRef.current));
+      }
+    },
+    [dismissAutoIntake, environmentId, projectId],
+  );
+
+  const handleEditFailedAutoIntake = useCallback(
+    (run: VibeAutoIntakeRun) => {
+      setEditingFailedIntakeRun(run);
+      setKeptFailedAttachments(run.attachments);
+      setAutoPrompt(run.prompt);
+      clearNewAttachments();
+      setCreateMode("auto");
+      setCreateError(null);
+      if (run.keepWorktree !== null) {
+        setKeepChoice(run.keepWorktree);
+      }
+      if (run.modelSelection !== null) {
+        updateAutoIntakeModel(run.modelSelection);
+      }
+      setCreateOpen(true);
+    },
+    [clearNewAttachments, updateAutoIntakeModel],
+  );
+
+  const effectiveMobileColumn: MobileColumnKey =
+    mobileColumn === "needs-you" && columns.needsYou.length === 0 ? "queue" : mobileColumn;
+  const attentionItems = columns.needsYou.filter(
+    (item) => item.attention?.kind !== "reviewer-edit-cancelled",
+  );
+  const cancelledItems = columns.needsYou.filter(
+    (item) => item.attention?.kind === "reviewer-edit-cancelled",
+  );
+  const activeColumnFocus = useRef<HTMLButtonElement | null>(null);
+  const mobileColumnTabs: ReadonlyArray<{
+    readonly key: MobileColumnKey;
+    readonly label: string;
+    readonly count: number;
+    readonly warn?: boolean;
+    readonly routing?: boolean;
+  }> = [
+    {
+      key: "queue",
+      label: "Queue",
+      count: columns.queued.length,
+      routing: activeAutoIntakeThreads.length > 0,
+    },
+    ...(columns.needsYou.length > 0
+      ? [
+          {
+            key: "needs-you" as const,
+            label: attentionItems.length > 0 ? "Needs you" : "Cancelled",
+            count: attentionItems.length > 0 ? attentionItems.length : cancelledItems.length,
+            warn: attentionItems.length > 0,
+          },
+        ]
+      : []),
+    { key: "in-progress", label: "In progress", count: columns.inProgress.length },
+    { key: "in-review", label: "In review", count: columns.inReview.length },
+    { key: "done", label: "Staged", count: columns.done.length },
+  ];
+
+  const columnPanelProps = (key: MobileColumnKey) =>
+    mobileLayout
+      ? {
+          id: `${columnId}-panel-${key}`,
+          role: "tabpanel",
+          "aria-labelledby": `${columnId}-tab-${key}`,
+          tabIndex: 0,
+        }
+      : undefined;
+
+  const leadAttention = selectVibeAttentionItem(attentionItems);
+  const readyToReleaseItems = useMemo(
+    () =>
+      (snapshot?.items ?? []).filter(
+        (item) =>
+          item.status === "ready-to-release" &&
+          sameVibeWorkspacePath(item.repositoryRoot, snapshot?.repositoryRoot),
+      ),
+    [snapshot?.items, snapshot?.repositoryRoot],
+  );
+  const shippingItemsCount = useMemo(
+    () =>
+      (snapshot?.items ?? []).filter(
+        (item) =>
+          item.status === "merging" ||
+          ((item.status === "working" || item.status === "reviewing") &&
+            item.releaseApprovedAt != null),
+      ).length,
+    [snapshot?.items],
+  );
+  const recentReleases = snapshot?.recentReleases ?? [];
+  const failedDeployCount =
+    snapshot?.failedDeployCount ?? recentReleases.filter(hasUnacknowledgedDeployFailure).length;
+  const schedulerStall = snapshot?.schedulerStall;
+  // A running deploy is always among the recent releases, so they are enough to
+  // tell this board's deploy from another board's.
+  const stallBoard = useMemo(
+    () => ({
+      items: snapshot?.items ?? [],
+      releaseIds: new Set((snapshot?.recentReleases ?? []).map((release) => release.releaseId)),
+    }),
+    [snapshot?.items, snapshot?.recentReleases],
+  );
+  const showQueueHoldBanner = Boolean(blocker || pendingInterrupts);
+  const showAttentionBanner = Boolean(leadAttention?.attention);
+  const showReleaseBanner = Boolean(snapshot?.usesWorktrees && readyToReleaseItems.length > 0);
+  const hasBoardAlerts =
+    schedulerStall !== undefined || showQueueHoldBanner || showAttentionBanner || showReleaseBanner;
+  const openReleaseDialog = (
+    preferredTab?: "current" | "deploy" | "history",
+    resolveDetailFocus?: () => HTMLButtonElement | null,
+    historyTarget?: NonNullable<typeof releaseHistoryTarget>,
+  ) => {
+    const resolvedTab =
+      preferredTab ??
+      (readyToReleaseItems.length === 0 &&
+      shippingItemsCount === 0 &&
+      (failedDeployCount > 0 || activeDeployCount > 0)
+        ? "deploy"
+        : "current");
+    releaseFocusCleanupRef.current?.();
+    releaseFocusCleanupRef.current = null;
+    releaseDetailFocusRef.current = resolveDetailFocus ?? null;
+    setReleaseHistoryTarget(historyTarget ?? null);
+    setReleaseInitialTab(resolvedTab);
+    setDetailMobileLayoutAtReleaseOpen(mobileLayout);
+    setReleaseOpen(true);
+  };
+  const releaseApproval = board?.releaseApproval ?? VIBE_DEFAULT_RELEASE_APPROVAL;
+  const activeTagFilterCount = activeVibeTagFilterCount(tagFilter);
+  const hasAnyBoardTags = useMemo(
+    () =>
+      (snapshot?.items ?? []).some(
+        (item) => item.priority != null || item.itemType != null || (item.tags?.length ?? 0) > 0,
+      ),
+    [snapshot?.items],
+  );
+
+  const handleQuickShipAll = async () => {
+    if (readyToReleaseItems.length === 0 || quickShipping) return;
+    setQuickShipping(true);
+    try {
+      const result = await shipRelease({
+        environmentId,
+        input: {
+          projectId,
+          itemIds: readyToReleaseItems.map((item) => item.itemId),
+          ...(snapshot?.repositoryRoot ? { repositoryRoot: snapshot.repositoryRoot } : {}),
+        },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: "Could not ship release",
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      } else {
+        toastManager.add({
+          type: "success",
+          title: `Shipping ${readyToReleaseItems.length} ${readyToReleaseItems.length === 1 ? "item" : "items"}`,
+          description: "Merging sequentially with automatic conflict resolution.",
+        });
+      }
+    } finally {
+      setQuickShipping(false);
+    }
+  };
+
+  const handleManualDeployRelease = async (release: VibeReleaseHistoryEntry) => {
+    if (manualDeployingReleaseIdRef.current !== null) return;
+    manualDeployingReleaseIdRef.current = release.releaseId;
+    setManualDeployingReleaseId(release.releaseId);
+    try {
+      const result = await deployRelease({
+        environmentId,
+        input: { releaseId: release.releaseId },
+      });
+      if (result._tag === "Failure") {
+        if (!isAtomCommandInterrupted(result)) {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not start deployment",
+            description: redactSensitiveTextInline(
+              failure instanceof Error ? failure.message : String(failure),
+            ),
+          });
+        }
+      } else {
+        toastManager.add({
+          type: "success",
+          title: "Deploy Agent queued",
+        });
+      }
+    } finally {
+      if (manualDeployingReleaseIdRef.current === release.releaseId) {
+        manualDeployingReleaseIdRef.current = null;
+      }
+      setManualDeployingReleaseId((current) => (current === release.releaseId ? null : current));
+    }
+  };
+
+  const showProjectControls = project !== null && !isBuiltInProject(project);
+  const projectControls = showProjectControls ? (
+    <VibeBoardProjectControls
+      environmentId={environmentId}
+      project={project}
+      snapshot={snapshot}
+      board={board}
+      keybindings={boardKeybindings}
+      preferredScriptId={lastInvokedScriptByProjectId[project.id] ?? null}
+      onRunScript={(script) => {
+        setMobileMenuOpen(false);
+        void handleRunProjectScript(script);
+      }}
+      terminalSessionCount={knownBoardTerminals.length}
+      terminalWorking={boardTerminalWorking}
+      terminalDrawerOpen={terminalDrawerOpen}
+      onToggleTerminalDrawer={() => {
+        setMobileMenuOpen(false);
+        setTerminalDrawerOpen((open) => !open);
+      }}
+      showGitInfoChip={!mobileLayout}
+    />
+  ) : null;
+
+  const handleToggleScheduler = () => {
+    void updateBoard({
+      environmentId,
+      input: { projectId, status: isSchedulerEnabled ? "paused" : "running" },
+    });
+  };
+
+  const handleSelectConcurrentAgents = (value: string | null) => {
+    if (!board || !value) return;
+    if (value === CUSTOM_AGENTS_VALUE) {
+      setMobileMenuOpen(false);
+      setCustomAgentsInput(String(board.maxConcurrentAgents));
+      setCustomAgentsError(null);
+      setCustomAgentsOpen(true);
+      return;
+    }
+    const next = Number(value);
+    if (Number.isInteger(next) && next >= 1 && next <= VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD) {
+      void updateBoard({
+        environmentId,
+        input: { projectId, maxConcurrentAgents: next },
+      });
+    }
+  };
+
+  const handleSelectTargetGrade = (value: string | null) => {
+    if (!value) return;
+    void updateBoard({
+      environmentId,
+      input: { projectId, targetGrade: value as VibeGrade },
+    });
+  };
+
+  const mobileMenuIndicatorClass =
+    failedDeployCount > 0
+      ? "bg-rose-600"
+      : readyToReleaseItems.length > 0
+        ? "bg-emerald-600"
+        : dirtyRoleCount > 0 || activeTagFilterCount > 0
+          ? "bg-primary"
+          : activeDeployCount > 0 || boardSteeringActive || boardTerminalWorking
+            ? "bg-sky-500"
+            : null;
+
+  const mobileMenuAttentionNotes = [
+    failedDeployCount > 0 ? "deploy failed" : null,
+    readyToReleaseItems.length > 0 ? `${readyToReleaseItems.length} ready to release` : null,
+    dirtyRoleCount > 0
+      ? `${dirtyRoleCount} unsaved model ${dirtyRoleCount === 1 ? "change" : "changes"}`
+      : null,
+    activeTagFilterCount > 0
+      ? `${activeTagFilterCount} active ${activeTagFilterCount === 1 ? "filter" : "filters"}`
+      : null,
+    activeDeployCount > 0 ? "deploying" : null,
+    boardSteeringActive ? "steering active" : null,
+    boardTerminalWorking ? "project terminal running" : null,
+  ].filter((note): note is string => note !== null);
+  const mobileMenuAriaLabel =
+    mobileMenuAttentionNotes.length > 0
+      ? `Board menu (${mobileMenuAttentionNotes.join(", ")})`
+      : "Board menu";
+
+  const renderConcurrentAgentsSelect = (triggerClassName?: string) =>
+    board ? (
+      <Select
+        value={String(board.maxConcurrentAgents)}
+        onValueChange={handleSelectConcurrentAgents}
+      >
+        <SelectTrigger
+          variant="toolbar"
+          size="sm"
+          aria-label="Concurrent agents"
+          className={cn("shrink-0", triggerClassName)}
+        >
+          {board.maxConcurrentAgents} {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
+        </SelectTrigger>
+        <SelectPopup>
+          {PRESET_AGENT_COUNTS.map((count) => (
+            <SelectItem key={count} value={String(count)}>
+              {count} {count === 1 ? "agent" : "agents"}
+            </SelectItem>
+          ))}
+          {board.maxConcurrentAgents > 4 ? (
+            <SelectItem value={String(board.maxConcurrentAgents)}>
+              {board.maxConcurrentAgents} agents
+            </SelectItem>
+          ) : null}
+          <SelectItem value={CUSTOM_AGENTS_VALUE}>Custom…</SelectItem>
+        </SelectPopup>
+      </Select>
+    ) : null;
+
+  const renderTargetGradeSelect = (triggerClassName?: string) =>
+    board ? (
+      <Select value={board.targetGrade} onValueChange={handleSelectTargetGrade}>
+        <SelectTrigger
+          variant="toolbar"
+          size="sm"
+          aria-label="Target grade"
+          className={cn("shrink-0", triggerClassName)}
+        >
+          Target {board.targetGrade}
+        </SelectTrigger>
+        <SelectPopup>
+          {VIBE_GRADES.map((grade) => (
+            <SelectItem key={grade} value={grade}>
+              Target {grade}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+    ) : null;
+
+  const renderBoardLiveDataChip = (iconOnly: boolean) =>
+    (boardLiveData.status === "stale" || boardLiveData.status === "updated") &&
+    boardConnectionCopy ? (
+      <VibeLiveDataChip
+        status={boardLiveData.status}
+        copy={boardConnectionCopy}
+        iconOnly={iconOnly}
+        onRetry={retryBoardConnection}
+        onConnections={openConnectionSettings}
+      />
+    ) : null;
+  const boardLiveDataChip = renderBoardLiveDataChip(false);
+  const boardLiveDataChipIconOnly = renderBoardLiveDataChip(true);
+
+  // Return focus to whichever toggle opened the settings panel. On phones the toggle sits in
+  // the header at the top of the scrollport, so focusing it must not undo the scroll restore.
+  const collapseModelsSettings = () => {
+    setModelsSettingsOpen(false);
+    queueMicrotask(() => {
+      if (mobileLayout) {
+        mobileMenuToggleRef.current?.focus({ preventScroll: true });
+      } else {
+        desktopSettingsToggleRef.current?.focus();
+      }
+    });
+  };
+
+  const page = (
+    <div className="flex h-full min-h-0 flex-1 overflow-hidden bg-background">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-md:pb-safe">
+        <div
+          ref={boardScrollportRef}
+          data-slot="vibe-board-scrollport"
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto md:[[data-sidebar-state=collapsed]_&]:mt-[var(--workspace-topbar-height)]"
+        >
+          {/* Top bar: single-row on mobile (identity + status light + top-right overflow menu) and clean primary bar on desktop */}
+          <header
+            data-slot="vibe-project-header"
+            ref={boardHeaderRef}
+            tabIndex={-1}
+            className="@container/header-actions flex flex-nowrap items-center justify-between gap-1.5 border-b border-border/80 bg-card/40 px-2.5 py-1.5 max-md:pt-[max(env(safe-area-inset-top),0.375rem)] sm:px-3 md:flex-row md:flex-wrap md:gap-x-2 md:gap-y-2 md:px-4 md:py-2.5 2xl:px-5"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-1.5 md:flex-initial">
+              <SidebarTrigger
+                className="size-7 shrink-0 sm:size-7 md:hidden"
+                aria-label="Toggle sidebar"
+              />
+              <Link
+                to={"/vibe" as never}
+                aria-label="Projects"
+                className="vibe-projects-link relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:size-7 sm:h-7 sm:px-2 md:h-auto md:rounded-lg md:py-1 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8"
+              >
+                <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
+                <span className="max-sm:hidden">Projects</span>
+              </Link>
+              <div className="h-4 w-px shrink-0 bg-border/80 max-sm:hidden" />
+              {project ? (
+                <ProjectFavicon
+                  environmentId={environmentId}
+                  cwd={project.workspaceRoot}
+                  projectName={project.title}
+                  className="size-4 shrink-0 max-sm:ml-0.5"
+                />
+              ) : null}
+              <h1
+                title={project?.title ?? "Vibe board"}
+                className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground md:max-w-[14rem] @4xl/header-actions:max-w-[18rem] @6xl/header-actions:max-w-none"
+              >
+                {project?.title ?? "Vibe board"}
+              </h1>
+            </div>
+
+            {!board ? (
+              <div className="flex shrink-0 items-center gap-1 md:ml-auto md:gap-1.5">
+                {!mobileLayout ? projectControls : null}
+                <HostVitalsChip environmentId={environmentId} compact />
+              </div>
+            ) : (
+              <>
+                {/* Desktop live status & host vitals beside project identity */}
+                <div className="hidden shrink-0 items-center gap-2 md:mr-auto md:flex">
+                  <VibeBoardStatusBadge
+                    status={displayStatus}
+                    onClick={
+                      displayStatus.kind === "deploying"
+                        ? () => openReleaseDialog("deploy")
+                        : undefined
+                    }
+                    className="vibe-project-status"
+                  />
+                  {boardLiveDataChip}
+                  <HostVitalsChip environmentId={environmentId} compact popoverAlign="start" />
+                </div>
+
+                {/* Mobile right cluster: tappable status light + consolidated top-right three-dots menu */}
+                <div
+                  data-slot="vibe-board-mobile-actions"
+                  className="flex shrink-0 items-center gap-1 md:hidden"
+                >
+                  {boardLiveDataChipIconOnly}
+                  <VibeBoardStatusLight
+                    status={displayStatus}
+                    open={mobileStatusOpen}
+                    triggerRef={mobileStatusLightRef}
+                    maxConcurrentAgents={board.maxConcurrentAgents}
+                    targetGrade={board.targetGrade}
+                    autoDequeue={autoDequeue}
+                    usesWorktrees={snapshot?.usesWorktrees}
+                    boardSteeringActive={boardSteeringActive}
+                    failedDeployCount={failedDeployCount}
+                    onOpenDeployments={() =>
+                      openReleaseDialog("deploy", () => mobileStatusLightRef.current)
+                    }
+                    onOpenChange={(nextOpen) => {
+                      if (nextOpen) setMobileMenuOpen(false);
+                      setMobileStatusOpen(nextOpen);
+                    }}
+                  />
+
+                  <Popover
+                    open={mobileMenuOpen}
+                    onOpenChange={(nextOpen) => {
+                      if (nextOpen) {
+                        setMobileStatusOpen(false);
+                        setMobileMenuHasOpened(true);
+                      }
+                      setMobileMenuOpen(nextOpen);
+                    }}
+                  >
+                    <PopoverTrigger
+                      render={
+                        <Button
+                          ref={mobileMenuToggleRef}
+                          type="button"
+                          size="xs"
+                          variant={
+                            mobileMenuOpen ||
+                            failedDeployCount > 0 ||
+                            dirtyRoleCount > 0 ||
+                            activeTagFilterCount > 0
+                              ? "secondary"
+                              : "outline"
+                          }
+                          data-testid="vibe-board-mobile-menu-toggle"
+                          aria-label={mobileMenuAriaLabel}
+                          aria-expanded={mobileMenuOpen}
+                          aria-controls="vibe-board-mobile-menu"
+                          className={cn(
+                            "relative size-7 shrink-0 rounded-[10px] px-0 sm:h-7",
+                            mobileMenuOpen
+                              ? "border-primary/40 bg-primary/12 text-foreground"
+                              : failedDeployCount > 0
+                                ? "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200"
+                                : TOOLBAR_CONTROL_OUTLINE_SURFACE,
+                          )}
+                        />
+                      }
+                    >
+                      <EllipsisIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                      {mobileMenuIndicatorClass ? (
+                        <span
+                          aria-hidden="true"
+                          data-testid="vibe-board-mobile-menu-indicator"
+                          className={cn(
+                            "pointer-events-none absolute -top-0.5 -right-0.5 size-2 rounded-full ring-2 ring-background",
+                            mobileMenuIndicatorClass,
+                          )}
+                        />
+                      ) : null}
+                    </PopoverTrigger>
+                    <PopoverPopup
+                      id="vibe-board-mobile-menu"
+                      data-slot="vibe-board-mobile-menu"
+                      side="bottom"
+                      align="end"
+                      sideOffset={6}
+                      keepMounted={mobileLayout && mobileMenuHasOpened}
+                      className="w-[min(20rem,calc(100vw-1rem))] md:hidden"
+                      viewportClassName="p-0"
+                    >
+                      {/* Primary quick actions */}
+                      <div className="grid grid-cols-2 gap-1.5 border-b border-border/60 p-2.5">
+                        <Button
+                          type="button"
+                          size="xs"
+                          className="h-7 gap-1.5 rounded-[10px] text-xs"
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            setCreateOpen(true);
+                          }}
+                        >
+                          <PlusIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                          <span>New item</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={isSchedulerEnabled ? "outline" : "secondary"}
+                          aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
+                          className={cn(
+                            "h-7 gap-1.5 rounded-[10px] text-xs",
+                            isSchedulerEnabled
+                              ? TOOLBAR_CONTROL_OUTLINE_SURFACE
+                              : "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200",
+                          )}
+                          onClick={handleToggleScheduler}
+                        >
+                          {isSchedulerEnabled ? (
+                            <PauseIcon className="size-3 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <PlayIcon className="size-3 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>{isSchedulerEnabled ? "Pause" : "Resume"}</span>
+                        </Button>
+                      </div>
+
+                      {/* Board workflow actions */}
+                      <div className="flex flex-col gap-0.5 p-1.5">
+                        <button
+                          type="button"
+                          data-testid="vibe-board-mobile-release-button"
+                          className={MOBILE_MENU_ROW_CLASS}
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            openReleaseDialog(undefined, () => mobileMenuToggleRef.current);
+                          }}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <RocketIcon
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                            <span>Release</span>
+                          </span>
+                          <span className="flex shrink-0 items-center gap-1">
+                            {failedDeployCount > 0 ? (
+                              <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold leading-none text-white">
+                                Deploy failed
+                              </span>
+                            ) : readyToReleaseItems.length > 0 ? (
+                              <span className="inline-flex h-4 items-center rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
+                                {readyToReleaseItems.length}
+                              </span>
+                            ) : activeDeployCount > 0 ? (
+                              <span className="inline-flex h-4 items-center rounded-full bg-sky-500/18 px-1.5 text-[10px] font-semibold leading-none text-sky-700 dark:text-sky-300">
+                                Deploying
+                              </span>
+                            ) : shippingItemsCount > 0 ? (
+                              <span className="inline-flex h-4 items-center rounded-full bg-sky-500/18 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-sky-700 dark:text-sky-300">
+                                {shippingItemsCount}
+                              </span>
+                            ) : snapshot?.usesWorktrees && releaseApproval === "auto" ? (
+                              <span className="inline-flex h-4 items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 text-[10px] font-semibold leading-none text-emerald-700 dark:text-emerald-300">
+                                Auto-merge
+                              </span>
+                            ) : null}
+                            <ChevronRightIcon
+                              className="size-3.5 shrink-0 text-muted-foreground/70"
+                              aria-hidden="true"
+                            />
+                          </span>
+                        </button>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            data-testid="vibe-board-mobile-steer-button"
+                            aria-label={
+                              boardSteeringActive ? "Board steering is running" : "Steer Vibe board"
+                            }
+                            className={cn(MOBILE_MENU_ROW_CLASS, "min-w-0 flex-1")}
+                            onClick={() => {
+                              setMobileMenuOpen(false);
+                              setBoardSteerOpen(true);
+                            }}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <CompassIcon
+                                className={cn(
+                                  "size-3.5 shrink-0",
+                                  boardSteeringActive
+                                    ? "text-sky-600 dark:text-sky-400"
+                                    : "text-muted-foreground",
+                                )}
+                                aria-hidden="true"
+                              />
+                              <span>Steer board</span>
+                            </span>
+                            {boardSteeringActive ? (
+                              <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-sky-500/18 px-1.5 text-[10px] font-semibold leading-none text-sky-700 dark:text-sky-300">
+                                Active
+                              </span>
+                            ) : !boardSteering ? (
+                              <ChevronRightIcon
+                                className="size-3.5 shrink-0 text-muted-foreground/70"
+                                aria-hidden="true"
+                              />
+                            ) : null}
+                          </button>
+                          {boardSteering && !boardSteering.active ? (
+                            <Link
+                              to="/$environmentId/$threadId"
+                              params={buildThreadRouteParams(
+                                scopeThreadRef(environmentId, boardSteering.threadId),
+                              )}
+                              data-testid="vibe-board-steering-chat-link"
+                              aria-label="Open steering chat for follow-ups"
+                              onClick={() => setMobileMenuOpen(false)}
+                              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-border/75 bg-background/80 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-sky-800 dark:hover:text-sky-200"
+                            >
+                              <MessageSquareIcon className="size-3 shrink-0" aria-hidden="true" />
+                              <span>Chat</span>
+                              <ExternalLinkIcon
+                                className="size-2.5 shrink-0 opacity-70"
+                                aria-hidden="true"
+                              />
+                            </Link>
+                          ) : null}
+                        </div>
+
+                        {openQuestionItemCount > 0 ? (
+                          <button
+                            type="button"
+                            data-testid="vibe-board-mobile-questions-toggle"
+                            aria-pressed={filteringQuestions}
+                            className={MOBILE_MENU_ROW_CLASS}
+                            onClick={() => {
+                              setMobileMenuOpen(false);
+                              setQuestionsOnly((prev) => !prev);
+                            }}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <MessageCircleQuestionIcon
+                                className={cn(
+                                  "size-3.5 shrink-0",
+                                  filteringQuestions
+                                    ? "text-amber-700 dark:text-amber-300"
+                                    : "text-muted-foreground",
+                                )}
+                                aria-hidden="true"
+                              />
+                              <span>
+                                {filteringQuestions ? "Show every item" : "Only open questions"}
+                              </span>
+                            </span>
+                            <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-amber-500/20 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-amber-900 dark:text-amber-100">
+                              {openQuestionItemCount}
+                            </span>
+                          </button>
+                        ) : null}
+
+                        {hasAnyBoardTags || activeTagFilterCount > 0 ? (
+                          <button
+                            type="button"
+                            data-testid="vibe-board-mobile-filter-button"
+                            className={MOBILE_MENU_ROW_CLASS}
+                            onClick={() => {
+                              setMobileMenuOpen(false);
+                              setMobileTagFilterOpen(true);
+                            }}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <TagIcon
+                                className={cn(
+                                  "size-3.5 shrink-0",
+                                  activeTagFilterCount > 0
+                                    ? "text-primary"
+                                    : "text-muted-foreground",
+                                )}
+                                aria-hidden="true"
+                              />
+                              <span>Filter</span>
+                            </span>
+                            <span className="flex shrink-0 items-center gap-1">
+                              {activeTagFilterCount > 0 ? (
+                                <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                                  {activeTagFilterCount}
+                                </span>
+                              ) : null}
+                              <ChevronRightIcon
+                                className="size-3.5 shrink-0 text-muted-foreground/70"
+                                aria-hidden="true"
+                              />
+                            </span>
+                          </button>
+                        ) : null}
+                      </div>
+
+                      {/* Consolidated board settings (no duplicate controls in the models drawer) */}
+                      <div className="flex flex-col gap-2 border-t border-border/60 px-2.5 py-2">
+                        <div className="px-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          Board settings
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {renderConcurrentAgentsSelect(
+                            "w-full justify-between bg-background/80 dark:bg-background/80",
+                          )}
+                          {renderTargetGradeSelect(
+                            "w-full justify-between bg-background/80 dark:bg-background/80",
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={autoDequeue}
+                          aria-label="Toggle automatic dequeue"
+                          onClick={() =>
+                            void updateBoard({
+                              environmentId,
+                              input: { projectId, autoDequeue: !autoDequeue },
+                            })
+                          }
+                          className="flex h-7 w-full items-center justify-between rounded-[10px] border border-[var(--line-strong)] bg-background/80 px-2.5 text-xs transition-colors hover:border-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <span className="font-medium text-foreground">Queue dequeue</span>
+                          <span
+                            className={cn(
+                              VIBE_LANE_MODE_PILL_BASE_CLASS,
+                              autoDequeue
+                                ? VIBE_LANE_MODE_PILL_AUTO_CLASS
+                                : VIBE_LANE_MODE_PILL_MANUAL_CLASS,
+                            )}
+                          >
+                            {autoDequeue ? (
+                              <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                            )}
+                            {autoDequeue ? "Auto-dequeue" : "Manual dequeue"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Models and board settings"
+                          aria-expanded={modelsSettingsOpen}
+                          aria-controls="vibe-board-model-settings"
+                          className={cn(
+                            MOBILE_MENU_ROW_CLASS,
+                            "-mx-1 w-[calc(100%+0.5rem)]",
+                            (modelsSettingsOpen || dirtyRoleCount > 0) &&
+                              "bg-primary/[0.08] text-foreground",
+                          )}
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            if (!modelsSettingsOpen && boardScrollportRef.current) {
+                              savedBoardScrollRef.current = {
+                                environmentId,
+                                projectId,
+                                top: boardScrollportRef.current.scrollTop,
+                              };
+                            }
+                            setModelsSettingsOpen((prev) => !prev);
+                          }}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <SlidersHorizontalIcon
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                            <span className="min-w-0 truncate">Models &amp; settings</span>
+                          </span>
+                          <span className="flex shrink-0 items-center gap-1">
+                            {dirtyRoleCount > 0 ? (
+                              <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                                {dirtyRoleCount}
+                              </span>
+                            ) : roleProblemCount > 0 ? (
+                              <span className="inline-flex h-4 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 text-[10px] font-semibold leading-none text-amber-800 dark:text-amber-300">
+                                <AlertTriangleIcon
+                                  className="size-2.5 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                {roleProblemCount}
+                              </span>
+                            ) : (
+                              <span className="max-w-24 truncate text-[11px] font-normal text-muted-foreground">
+                                {builderSummaryLabel}
+                              </span>
+                            )}
+                            <ChevronRightIcon
+                              className="size-3.5 shrink-0 text-muted-foreground/70"
+                              aria-hidden="true"
+                            />
+                          </span>
+                        </button>
+                      </div>
+
+                      {/* Project tools & Host status footer */}
+                      <div className="flex flex-col gap-2 border-t border-border/60 bg-muted/20 px-2.5 py-2">
+                        {mobileLayout && projectControls ? (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-medium text-muted-foreground">
+                              Project
+                            </span>
+                            <div className="flex items-center gap-1">{projectControls}</div>
+                          </div>
+                        ) : null}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-muted-foreground">
+                            Host
+                          </span>
+                          <HostVitalsChip
+                            environmentId={environmentId}
+                            compact
+                            popoverAlign="end"
+                          />
+                        </div>
+                      </div>
+                    </PopoverPopup>
+                  </Popover>
+                </div>
+
+                {/* Desktop primary actions: project tools + Release / Pause / New item */}
+                <div className="hidden min-w-0 flex-wrap items-center gap-1.5 md:flex">
+                  {!mobileLayout && projectControls ? (
+                    <>
+                      <div className="flex items-center">{projectControls}</div>
+                      <div className="mx-0.5 h-5 w-px bg-border/80" />
+                    </>
+                  ) : null}
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid="vibe-board-desktop-release-button"
+                    variant={
+                      readyToReleaseItems.length > 0 ||
+                      failedDeployCount > 0 ||
+                      activeDeployCount > 0
+                        ? "secondary"
+                        : "outline"
+                    }
+                    className={cn(
+                      readyToReleaseItems.length > 0 ||
+                        failedDeployCount > 0 ||
+                        activeDeployCount > 0
+                        ? VIBE_TOPBAR_ACTION_BASE_CLASS
+                        : VIBE_TOPBAR_OUTLINE_BUTTON_CLASS,
+                      failedDeployCount > 0
+                        ? "border-rose-500/40 bg-rose-500/12 text-rose-800 hover:bg-rose-500/20 dark:text-rose-200"
+                        : readyToReleaseItems.length > 0
+                          ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200"
+                          : activeDeployCount > 0 &&
+                            "border-sky-500/40 bg-sky-500/12 text-sky-800 hover:bg-sky-500/20 dark:text-sky-200",
+                    )}
+                    ref={desktopReleaseRef}
+                    onClick={() => openReleaseDialog()}
+                  >
+                    <RocketIcon className="size-3.5" />
+                    Release
+                    {failedDeployCount > 0 ? (
+                      <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold leading-none text-white">
+                        Deploy failed
+                      </span>
+                    ) : readyToReleaseItems.length > 0 ? (
+                      <span className="inline-flex h-4 items-center rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
+                        {readyToReleaseItems.length}
+                      </span>
+                    ) : shippingItemsCount > 0 ? (
+                      <span className="inline-flex h-4 items-center rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-sky-700 dark:text-sky-300">
+                        {shippingItemsCount}
+                      </span>
+                    ) : snapshot?.usesWorktrees && releaseApproval === "auto" ? (
+                      <span className="inline-flex h-4 items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 text-[10px] font-semibold leading-none text-emerald-700 dark:text-emerald-300">
+                        <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                        Auto-merge
+                      </span>
+                    ) : null}
+                  </Button>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={isSchedulerEnabled ? "outline" : "default"}
+                    aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
+                    className={
+                      isSchedulerEnabled
+                        ? VIBE_TOPBAR_OUTLINE_BUTTON_CLASS
+                        : VIBE_TOPBAR_ACTION_BASE_CLASS
+                    }
+                    onClick={handleToggleScheduler}
+                  >
+                    {isSchedulerEnabled ? (
+                      <PauseIcon className="size-3.5" aria-hidden="true" />
+                    ) : (
+                      <PlayIcon className="size-3.5" aria-hidden="true" />
+                    )}
+                    {isSchedulerEnabled ? "Pause" : "Resume"}
+                  </Button>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    className={VIBE_TOPBAR_ACTION_BASE_CLASS}
+                    onClick={() => setCreateOpen(true)}
+                  >
+                    <PlusIcon className="size-3.5" />
+                    New item
+                  </Button>
+                </div>
+              </>
+            )}
+          </header>
+
+          {/* Compact desktop configuration & utility bar (models, concurrency/grade, usage, and board tools) */}
+          {board ? (
+            <div
+              data-slot="vibe-board-summary-bar"
+              className="hidden shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/70 bg-muted/20 px-4 py-1.5 md:flex 2xl:px-5"
+            >
+              <div
+                data-slot="vibe-board-summary-config"
+                className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"
+              >
+                <Tooltip disabled={modelsSettingsOpen}>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        ref={desktopSettingsToggleRef}
+                        type="button"
+                        data-testid="vibe-board-models-toggle"
+                        aria-expanded={modelsSettingsOpen}
+                        aria-controls="vibe-board-model-settings"
+                        onClick={() => setModelsSettingsOpen((prev) => !prev)}
+                        className={cn(
+                          "inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-[10px] border px-2.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                          modelsSettingsOpen || dirtyRoleCount > 0
+                            ? "border-primary/45 bg-primary/[0.08] text-foreground"
+                            : "border-[var(--line-strong)] bg-background/80 text-foreground hover:border-foreground/60 hover:bg-background",
+                        )}
+                      />
+                    }
+                  >
+                    <SlidersHorizontalIcon
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <span className="shrink-0 font-medium">Models</span>
+                    <span className="shrink-0 text-muted-foreground/50" aria-hidden="true">
+                      ·
+                    </span>
+                    {BuilderSummaryIcon ? (
+                      <BuilderSummaryIcon aria-hidden="true" className="size-3 shrink-0" />
+                    ) : null}
+                    <span className="min-w-0 truncate text-muted-foreground">
+                      {matchingRolePreset
+                        ? `${matchingRolePreset.label} · ${builderSummaryLabel}`
+                        : builderSummaryLabel}
+                    </span>
+                    {reviewerDiffersFromBuilder ? (
+                      <span className="hidden min-w-0 truncate text-muted-foreground xl:inline">
+                        · Rev {reviewerSummaryLabel}
+                      </span>
+                    ) : null}
+                    {effectiveAdvisorSelection !== null ? (
+                      <span className="hidden shrink-0 rounded-full bg-violet-500/12 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300 lg:inline-flex">
+                        +Advisor
+                      </span>
+                    ) : null}
+                    {!board.reuseChats ? (
+                      <span className="shrink-0 rounded-full border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                        Fresh chats
+                      </span>
+                    ) : null}
+                    {roleProblemCount > 0 ? (
+                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                        <AlertTriangleIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {roleProblemCount === 1 ? "1 issue" : `${roleProblemCount} issues`}
+                        </span>
+                      </span>
+                    ) : null}
+                    {dirtyRoleCount > 0 ? (
+                      <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                        {dirtyRoleCount} unsaved
+                      </span>
+                    ) : null}
+                    <ChevronDownIcon
+                      className={cn(
+                        "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                        modelsSettingsOpen && "rotate-180",
+                      )}
+                      aria-hidden="true"
+                    />
+                  </TooltipTrigger>
+                  <TooltipPopup
+                    align="start"
+                    side="bottom"
+                    className="max-w-xs space-y-0.5 text-[11px] leading-snug"
+                  >
+                    <div>
+                      <span className="font-medium">Builder:</span> {builderSummaryLabel}
+                    </div>
+                    <div>
+                      <span className="font-medium">Advisor:</span>{" "}
+                      {effectiveAdvisorSelection ? roleLabel(effectiveAdvisorSelection) : "Off"}
+                    </div>
+                    <div>
+                      <span className="font-medium">Reviewer:</span>{" "}
+                      {reviewerDiffersFromBuilder ? reviewerSummaryLabel : "Same as Builder"}
+                    </div>
+                    <div>
+                      <span className="font-medium">Release:</span>{" "}
+                      {roleLabel(effectiveReleaseSelection)}
+                    </div>
+                    <div>
+                      <span className="font-medium">Deploy:</span>{" "}
+                      {roleLabel(effectiveDeploySelection)}
+                    </div>
+                    <div>
+                      <span className="font-medium">Chat mode:</span>{" "}
+                      {board.reuseChats
+                        ? "Reuse chats (cache-friendly)"
+                        : "Fresh per round (higher usage)"}
+                    </div>
+                  </TooltipPopup>
+                </Tooltip>
+
+                {!modelsSettingsOpen && dirtyRoleCount > 0 ? (
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={applyingModels}
+                      className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
+                      onClick={revertAllModelDrafts}
+                    >
+                      <Undo2Icon className="size-3" aria-hidden="true" />
+                      Revert
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      disabled={applyingModels}
+                      className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
+                      onClick={applyAllModelDrafts}
+                    >
+                      <CheckIcon className="size-3" aria-hidden="true" />
+                      {dirtyRoleCount > 1 ? "Apply all" : "Apply"}
+                    </Button>
+                  </div>
+                ) : null}
+
+                {renderConcurrentAgentsSelect("bg-background/80 dark:bg-background/80")}
+                {renderTargetGradeSelect("bg-background/80 dark:bg-background/80")}
+
+                {!mobileLayout && envProviders.length > 0 ? (
+                  <div className="relative ml-0.5 flex min-w-0 max-w-full shrink-0 items-center pl-2.5 before:absolute before:left-0 before:top-1/2 before:h-4 before:w-px before:-translate-y-1/2 before:bg-border/75 empty:hidden">
+                    <ProviderUsageBar
+                      environmentId={environmentId}
+                      providers={envProviders}
+                      activities={[]}
+                      selectedModelSelection={
+                        vibeSharedRoute(
+                          environmentSettings,
+                          envProviders,
+                          fallbackUsageHeaderTarget.selection,
+                        )?.selection ?? fallbackUsageHeaderTarget.selection
+                      }
+                      detailsSide="bottom"
+                      onRefreshProvider={handleRefreshProvider}
+                      {...(environmentSettings.chatMode !== "shared-backend"
+                        ? {
+                            onSwitchUser: handleUsageSwitchUser,
+                            renderAccounts: renderUsageClaudeAccounts,
+                          }
+                        : {})}
+                      onUseReset={handleUseProviderReset}
+                      activeSwitch={accountSwitch.providerAccountSwitch}
+                      onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                    />
+                  </div>
+                ) : null}
+              </div>
+
+              <div
+                data-slot="vibe-board-summary-tools"
+                className="flex shrink-0 flex-wrap items-center gap-1.5"
+              >
+                <button
+                  type="button"
+                  data-testid="vibe-board-steer-button"
+                  aria-label={
+                    boardSteeringActive ? "Board steering is running" : "Steer Vibe board"
+                  }
+                  onClick={() => setBoardSteerOpen(true)}
+                  className={cn(
+                    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                    boardSteeringActive
+                      ? "border-sky-500/40 bg-sky-500/12 text-sky-800 hover:bg-sky-500/20 dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-200"
+                      : "border-[var(--line-strong)] bg-background/80 text-muted-foreground hover:border-foreground/60 hover:bg-background hover:text-foreground",
+                  )}
+                >
+                  <CompassIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Steer</span>
+                </button>
+                <VibeBoardSteeringChatLink environmentId={environmentId} steering={boardSteering} />
+                {openQuestionItemCount > 0 ? (
+                  <button
+                    type="button"
+                    data-testid="vibe-board-questions-toggle"
+                    aria-pressed={filteringQuestions}
+                    title={
+                      filteringQuestions
+                        ? "Show every item"
+                        : "Show only items with an open question"
+                    }
+                    onClick={() => setQuestionsOnly((prev) => !prev)}
+                    className={cn(
+                      "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                      filteringQuestions
+                        ? "border-amber-500/50 bg-amber-500/12 text-foreground"
+                        : "border-[var(--line-strong)] bg-background/80 text-muted-foreground hover:border-foreground/60 hover:bg-background hover:text-foreground",
+                    )}
+                  >
+                    <MessageCircleQuestionIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Questions</span>
+                    <span className="inline-flex h-4 items-center rounded-full bg-amber-500/20 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-amber-900 dark:text-amber-100">
+                      {openQuestionItemCount}
+                    </span>
+                  </button>
+                ) : null}
+                {hasAnyBoardTags || activeTagFilterCount > 0 ? (
+                  <button
+                    ref={desktopFilterToggleRef}
+                    type="button"
+                    data-testid="vibe-board-filter-toggle"
+                    aria-expanded={desktopFilterOpen}
+                    aria-controls="vibe-board-tag-filters"
+                    onClick={() => setDesktopFilterOpen((prev) => !prev)}
+                    className={cn(
+                      "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                      desktopFilterOpen || activeTagFilterCount > 0
+                        ? "border-primary/45 bg-primary/[0.08] text-foreground"
+                        : "border-[var(--line-strong)] bg-background/80 text-muted-foreground hover:border-foreground/60 hover:bg-background hover:text-foreground",
+                    )}
+                  >
+                    <TagIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Filter</span>
+                    {activeTagFilterCount > 0 ? (
+                      <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                        {activeTagFilterCount}
+                      </span>
+                    ) : null}
+                    <ChevronDownIcon
+                      className={cn(
+                        "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                        desktopFilterOpen && "rotate-180",
+                      )}
+                      aria-hidden="true"
+                    />
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          {board ? (
+            <VibeBoardSteeringStrip
+              environmentId={environmentId}
+              steering={boardSteering}
+              stopping={stoppingBoardSteer}
+              onStop={() => void handleStopBoardSteer()}
+            />
+          ) : null}
+
+          {/* Collapsible role model & board settings drawer (collapsed by default on desktop and mobile) */}
+          {/* Phones: the open panel fills the space below the header and the lanes below are hidden */}
+          {board && settingsExpanded ? (
+            <div
+              id="vibe-board-model-settings"
+              ref={settingsScrollRef}
+              role={mobileLayout ? "region" : undefined}
+              aria-labelledby={mobileLayout ? settingsHeadingId : undefined}
+              className="flex min-w-0 flex-col gap-2 border-b border-border/70 bg-muted/25 px-3 py-2 overflow-y-auto max-md:min-h-0 max-md:flex-1 max-md:overscroll-y-contain max-md:pt-0 max-md:scroll-pt-12 md:max-h-[min(42dvh,max(12rem,calc(100dvh-30rem)))] md:shrink-0 md:px-4 2xl:px-5"
+            >
+              {mobileLayout ? (
+                <div
+                  data-slot="vibe-board-settings-bar"
+                  className="sticky top-0 z-10 -mx-3 flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-background px-3"
+                >
+                  <h2 id={settingsHeadingId} className="text-xs font-semibold text-foreground">
+                    Models &amp; settings
+                  </h2>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    aria-label="Collapse models and board settings"
+                    className="shrink-0"
+                    onClick={collapseModelsSettings}
+                  >
+                    <ChevronUpIcon className="size-3.5" aria-hidden="true" />
+                    <span>Hide</span>
+                  </Button>
+                </div>
+              ) : null}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  {snapshot ? (
+                    <span
+                      data-slot="vibe-workspace-mode-badge"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/70 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+                    >
+                      {snapshot.usesWorktrees ? (
+                        <>
+                          <GitBranchIcon className="size-3 shrink-0" aria-hidden="true" />
+                          Worktrees
+                        </>
+                      ) : (
+                        <>
+                          <FolderIcon className="size-3 shrink-0" aria-hidden="true" />
+                          Shared folder
+                        </>
+                      )}
+                    </span>
+                  ) : null}
+
+                  {rolePresets.length > 0 ? (
+                    <div className="flex min-w-0 flex-wrap items-center gap-1">
+                      <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
+                        Presets
+                      </span>
+                      {rolePresets.map((preset) => {
+                        const matches = matchingRolePreset?.id === preset.id;
+                        const ProviderIcon = PROVIDER_ICON_BY_PROVIDER[preset.driverKind];
+                        return (
+                          <Tooltip key={preset.id}>
+                            <TooltipTrigger
+                              render={
+                                <button
+                                  type="button"
+                                  aria-pressed={matches}
+                                  onClick={() => {
+                                    setDraftBuilder(preset.builder);
+                                    setDraftAdvisor(preset.advisor);
+                                    setDraftReviewer(preset.reviewer);
+                                    setDraftRelease(preset.release);
+                                    setDraftDeploy(preset.deploy ?? null);
+                                  }}
+                                  className={cn(
+                                    "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                                    matches
+                                      ? "border-primary/60 bg-primary/12 text-foreground"
+                                      : "border-border/75 bg-background/75 text-muted-foreground hover:border-border hover:text-foreground",
+                                  )}
+                                />
+                              }
+                            >
+                              {ProviderIcon ? (
+                                <ProviderIcon aria-hidden className="size-3 shrink-0" />
+                              ) : null}
+                              <span>{preset.label}</span>
+                            </TooltipTrigger>
+                            <TooltipPopup>{preset.description}</TooltipPopup>
+                          </Tooltip>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+
+                  {mobileLayout && envProviders.length > 0 ? (
+                    <ProviderUsageBar
+                      environmentId={environmentId}
+                      providers={envProviders}
+                      activities={[]}
+                      selectedModelSelection={
+                        vibeSharedRoute(
+                          environmentSettings,
+                          envProviders,
+                          fallbackUsageHeaderTarget.selection,
+                        )?.selection ?? fallbackUsageHeaderTarget.selection
+                      }
+                      detailsSide="bottom"
+                      onRefreshProvider={handleRefreshProvider}
+                      {...(environmentSettings.chatMode !== "shared-backend"
+                        ? {
+                            onSwitchUser: handleUsageSwitchUser,
+                            renderAccounts: renderUsageClaudeAccounts,
+                          }
+                        : {})}
+                      onUseReset={handleUseProviderReset}
+                      activeSwitch={accountSwitch.providerAccountSwitch}
+                      onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                    />
+                  ) : null}
+                </div>
+
+                {!mobileLayout || dirtyRoleCount > 0 ? (
+                  <div className="ml-auto flex max-w-full flex-wrap items-center gap-1.5">
+                    {dirtyRoleCount > 0 ? (
+                      <div className="flex max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-primary/35 bg-primary/10 px-2.5 py-1 text-xs">
+                        <span className="font-medium text-foreground">
+                          {dirtyRoleCount === 1
+                            ? "1 role modified"
+                            : `${dirtyRoleCount} roles modified`}
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          disabled={applyingModels}
+                          className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
+                          onClick={revertAllModelDrafts}
+                        >
+                          <Undo2Icon className="size-3" />
+                          Revert
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          disabled={applyingModels}
+                          className={cn(VIBE_CARD_INTERACTIVE_CONTROL_CLASS, "px-2.5")}
+                          onClick={applyAllModelDrafts}
+                        >
+                          <CheckIcon className="size-3" />
+                          {dirtyRoleCount > 1 ? "Apply all" : "Apply"}
+                        </Button>
+                      </div>
+                    ) : null}
+                    {mobileLayout ? null : (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        aria-label="Collapse models and board settings"
+                        className={cn(
+                          VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                          "inline-flex px-1.5 text-muted-foreground hover:text-foreground",
+                        )}
+                        onClick={collapseModelsSettings}
+                      >
+                        <ChevronUpIcon className="size-3.5" aria-hidden="true" />
+                        <span>Hide</span>
+                      </Button>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+
+              <div
+                data-slot="vibe-role-model-grid"
+                className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-4"
+              >
+                <RoleModelCard
+                  environmentId={environmentId}
+                  environmentLabel={boardEnvironmentLabel ?? undefined}
+                  role="Builder"
+                  subtitle="Writes code and implements each item"
+                  icon={<HammerIcon className="size-3.5" />}
+                  accentClassName="border-sky-500/25 bg-sky-500/10 text-sky-600 dark:text-sky-400"
+                  savedSelection={board.modelSelection}
+                  draftSelection={draftBuilder}
+                  fallbackSelection={projectDefaultSelection}
+                  defaultTag="Project default"
+                  resetLabel="Reset Builder to project default model"
+                  resetIcon="reset"
+                  applying={applyingModels}
+                  instanceEntries={instanceEntries}
+                  envProviders={envProviders}
+                  environmentSettings={environmentSettings}
+                  activeAccountSwitch={accountSwitch.providerAccountSwitch}
+                  onChangeDraft={setDraftBuilder}
+                  onApply={() =>
+                    void applyModelChanges({
+                      modelSelection:
+                        draftBuilder !== undefined ? draftBuilder : board.modelSelection,
+                    })
+                  }
+                  onRevert={() => setDraftBuilder(undefined)}
+                  onSwitchProviderAccount={requestRoleProviderAccountSwitch("builder")}
+                  onSignInAccount={(instanceId) =>
+                    void accountSwitch.beginProviderAccountSwitch(instanceId)
+                  }
+                  addingAccount={claudeAccounts.addingClaudeAccount}
+                  onAddAccount={(model) => triggerAddClaudeAccount("builder", model)}
+                  onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                  onManageAccounts={manageProviderAccounts}
+                  onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                />
+
+                <RoleModelCard
+                  environmentId={environmentId}
+                  environmentLabel={boardEnvironmentLabel ?? undefined}
+                  role="Advisor"
+                  subtitle="Guides Builder on start & when grades stall"
+                  icon={<CompassIcon className="size-3.5" />}
+                  accentClassName="border-violet-500/25 bg-violet-500/10 text-violet-600 dark:text-violet-400"
+                  savedSelection={board.advisorModelSelection ?? null}
+                  draftSelection={draftAdvisor}
+                  fallbackSelection={effectiveBuilderSelection}
+                  placeholderLabel="Off — choose advisor model"
+                  defaultTag="Off"
+                  resetLabel="Turn Advisor off"
+                  resetIcon="off"
+                  applying={applyingModels}
+                  instanceEntries={instanceEntries}
+                  envProviders={envProviders}
+                  environmentSettings={environmentSettings}
+                  activeAccountSwitch={accountSwitch.providerAccountSwitch}
+                  onChangeDraft={setDraftAdvisor}
+                  onApply={() =>
+                    void applyModelChanges({
+                      advisorModelSelection:
+                        draftAdvisor !== undefined
+                          ? draftAdvisor
+                          : (board.advisorModelSelection ?? null),
+                    })
+                  }
+                  onRevert={() => setDraftAdvisor(undefined)}
+                  onSwitchProviderAccount={requestRoleProviderAccountSwitch("advisor")}
+                  onSignInAccount={(instanceId) =>
+                    void accountSwitch.beginProviderAccountSwitch(instanceId)
+                  }
+                  addingAccount={claudeAccounts.addingClaudeAccount}
+                  onAddAccount={(model) => triggerAddClaudeAccount("advisor", model)}
+                  onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                  onManageAccounts={manageProviderAccounts}
+                  onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                />
+
+                <RoleModelCard
+                  environmentId={environmentId}
+                  environmentLabel={boardEnvironmentLabel ?? undefined}
+                  role="Reviewer"
+                  subtitle="Independently grades every submitted round"
+                  icon={<ShieldCheckIcon className="size-3.5" />}
+                  accentClassName="border-emerald-500/25 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                  savedSelection={board.reviewerModelSelection ?? null}
+                  draftSelection={draftReviewer}
+                  fallbackSelection={effectiveBuilderSelection}
+                  defaultTag="Same as Builder"
+                  resetLabel="Reset Reviewer to match Builder model"
+                  resetIcon="reset"
+                  applying={applyingModels}
+                  instanceEntries={instanceEntries}
+                  envProviders={envProviders}
+                  environmentSettings={environmentSettings}
+                  activeAccountSwitch={accountSwitch.providerAccountSwitch}
+                  onChangeDraft={setDraftReviewer}
+                  onApply={() =>
+                    void applyModelChanges({
+                      reviewerModelSelection:
+                        draftReviewer !== undefined
+                          ? draftReviewer
+                          : (board.reviewerModelSelection ?? null),
+                    })
+                  }
+                  onRevert={() => setDraftReviewer(undefined)}
+                  onSwitchProviderAccount={requestRoleProviderAccountSwitch("reviewer")}
+                  onSignInAccount={(instanceId) =>
+                    void accountSwitch.beginProviderAccountSwitch(instanceId)
+                  }
+                  addingAccount={claudeAccounts.addingClaudeAccount}
+                  onAddAccount={(model) => triggerAddClaudeAccount("reviewer", model)}
+                  onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                  onManageAccounts={manageProviderAccounts}
+                  onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                />
+
+                <RoleModelCard
+                  environmentId={environmentId}
+                  environmentLabel={boardEnvironmentLabel ?? undefined}
+                  role="Release"
+                  subtitle="Audits final merges, conflicts & version tags"
+                  icon={<RocketIcon className="size-3.5" />}
+                  accentClassName="border-amber-500/25 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                  savedSelection={board.releaseModelSelection ?? null}
+                  draftSelection={draftRelease}
+                  fallbackSelection={effectiveReviewerSelection}
+                  defaultTag="Same as Reviewer"
+                  resetLabel="Reset Release Agent to match Reviewer model"
+                  resetIcon="reset"
+                  applying={applyingModels}
+                  instanceEntries={instanceEntries}
+                  envProviders={envProviders}
+                  environmentSettings={environmentSettings}
+                  activeAccountSwitch={accountSwitch.providerAccountSwitch}
+                  onChangeDraft={setDraftRelease}
+                  onApply={() =>
+                    void applyModelChanges({
+                      releaseModelSelection:
+                        draftRelease !== undefined
+                          ? draftRelease
+                          : (board.releaseModelSelection ?? null),
+                    })
+                  }
+                  onRevert={() => setDraftRelease(undefined)}
+                  onSwitchProviderAccount={requestRoleProviderAccountSwitch("release")}
+                  onSignInAccount={(instanceId) =>
+                    void accountSwitch.beginProviderAccountSwitch(instanceId)
+                  }
+                  addingAccount={claudeAccounts.addingClaudeAccount}
+                  onAddAccount={(model) => triggerAddClaudeAccount("release", model)}
+                  onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                  onManageAccounts={manageProviderAccounts}
+                  onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                />
+
+                <RoleModelCard
+                  environmentId={environmentId}
+                  environmentLabel={boardEnvironmentLabel ?? undefined}
+                  role="Deploy"
+                  subtitle="Runs workspace and release deployments"
+                  icon={<CloudUploadIcon className="size-3.5" />}
+                  accentClassName="border-teal-500/25 bg-teal-500/10 text-teal-600 dark:text-teal-400"
+                  savedSelection={board.deployModelSelection ?? null}
+                  draftSelection={draftDeploy}
+                  fallbackSelection={board.releaseModelSelection ?? effectiveReviewerSelection}
+                  defaultTag="Same as Release"
+                  resetLabel="Reset Deploy Agent to match Release model"
+                  resetIcon="reset"
+                  applying={applyingModels}
+                  instanceEntries={instanceEntries}
+                  envProviders={envProviders}
+                  environmentSettings={environmentSettings}
+                  activeAccountSwitch={accountSwitch.providerAccountSwitch}
+                  onChangeDraft={setDraftDeploy}
+                  onApply={() =>
+                    void applyModelChanges({
+                      deployModelSelection:
+                        draftDeploy !== undefined
+                          ? draftDeploy
+                          : (board.deployModelSelection ?? null),
+                    })
+                  }
+                  onRevert={() => setDraftDeploy(undefined)}
+                  onSwitchProviderAccount={requestRoleProviderAccountSwitch("deploy")}
+                  onSignInAccount={(instanceId) =>
+                    void accountSwitch.beginProviderAccountSwitch(instanceId)
+                  }
+                  addingAccount={claudeAccounts.addingClaudeAccount}
+                  onAddAccount={(model) => triggerAddClaudeAccount("deploy", model)}
+                  onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                  onManageAccounts={manageProviderAccounts}
+                  onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                />
+              </div>
+
+              <VibeBoardFastModeSetting
+                key={`fast:${JSON.stringify([environmentId, projectId])}`}
+                board={board}
+                environmentId={environmentId}
+                projectId={projectId}
+              />
+
+              <TicketChatModeSetting
+                key={JSON.stringify([environmentId, projectId])}
+                board={board}
+                environmentId={environmentId}
+                projectId={projectId}
+                settingsScrollRef={settingsScrollRef}
+                trailingSlot={
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-foreground">Curated tags</span>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <span
+                            tabIndex={0}
+                            className="cursor-default rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                          />
+                        }
+                      >
+                        {board.allowedTags != null
+                          ? `Custom (${effectiveAllowedTags.length})`
+                          : `Default (${effectiveAllowedTags.length})`}
+                      </TooltipTrigger>
+                      <TooltipPopup className="max-w-72 leading-snug">
+                        {effectiveAllowedTags.join(", ")}
+                      </TooltipPopup>
+                    </Tooltip>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      aria-label="Manage curated tags"
+                      className="h-6.5 shrink-0 text-xs"
+                      onClick={() => setManageTagsOpen(true)}
+                    >
+                      <TagIcon className="size-3" aria-hidden="true" />
+                      Manage tags
+                    </Button>
+                  </div>
+                }
+              />
+              <VibeHostResourcesSettingsSection
+                environmentId={environmentId}
+                projectId={projectId}
+                hostResources={board.hostResources ?? []}
+              />
+            </div>
+          ) : null}
+
+          {/* Unified board-level alerts and status banners, ordered by severity */}
+          {hasBoardAlerts ? (
+            <section
+              aria-label="Board alerts"
+              data-slot="vibe-board-alerts"
+              data-testid="vibe-board-alerts"
+              className={cn("flex shrink-0 flex-col", settingsExpanded && "max-md:hidden")}
+            >
+              {/* Priority 0: the scheduler loop is stuck, so no board on this host advances */}
+              {schedulerStall ? (
+                <VibeSchedulerStallBanner
+                  stall={schedulerStall}
+                  board={stallBoard}
+                  timestampFormat={timestampFormat}
+                />
+              ) : null}
+
+              {/* Priority 1: Queue hold / merge blocker banner */}
+              {showQueueHoldBanner ? (
+                <div
+                  data-testid="vibe-queue-hold-banner"
+                  className={cn(
+                    "flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b px-3 py-2 text-xs md:px-5",
+                    isPriorityMergeBlocker
+                      ? "border-rose-500/35 bg-rose-500/10 text-rose-950 dark:text-rose-100"
+                      : "border-amber-500/35 bg-amber-500/10 text-amber-950 dark:text-amber-100",
+                  )}
+                >
+                  <div className="flex min-w-0 max-w-full flex-[1_1_12rem] flex-col gap-1.5">
+                    <div
+                      role="status"
+                      aria-label="Queue hold"
+                      className="flex min-w-0 items-start gap-2"
+                    >
+                      <AlertTriangleIcon
+                        aria-hidden="true"
+                        className={cn(
+                          "mt-0.5 size-4 shrink-0",
+                          isPriorityMergeBlocker
+                            ? "text-rose-600 dark:text-rose-400"
+                            : "text-amber-600 dark:text-amber-400",
+                        )}
+                      />
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="line-clamp-2 font-semibold wrap-anywhere">
+                          {blocker
+                            ? isPriorityMergeBlocker
+                              ? `Priority merge blocker · ${blocker.title}`
+                              : `Queue held for ${blocker.title}`
+                            : "Queue held while chats stop"}
+                        </div>
+                        <div
+                          className={cn(
+                            isPriorityMergeBlocker
+                              ? "text-rose-900/80 dark:text-rose-200/85"
+                              : "text-amber-900/80 dark:text-amber-200/85",
+                          )}
+                        >
+                          {queueHoldMessage}
+                        </div>
+                        {isPriorityMergeBlocker &&
+                        acceptHoldMessage === null &&
+                        blocker?.status === "needs-you" &&
+                        blocker.attention ? (
+                          <div
+                            data-testid="vibe-queue-hold-reason"
+                            className="line-clamp-2 wrap-anywhere text-rose-900/80 dark:text-rose-200/85"
+                          >
+                            <span className="font-medium">Stopped: </span>
+                            <RedactedInlineText text={blocker.attention.message} />
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                    {interruptStopUnconfirmed && unconfirmedInterruptThreads.length > 0 ? (
+                      <div
+                        role="group"
+                        aria-label="Interrupted chats"
+                        className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 md:pl-6"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            "shrink-0 text-[11px] font-medium",
+                            isPriorityMergeBlocker
+                              ? "text-rose-900/75 dark:text-rose-200/80"
+                              : "text-amber-900/75 dark:text-amber-200/80",
+                          )}
+                        >
+                          Interrupted chats:
+                        </span>
+                        {unconfirmedInterruptThreads.map(({ threadId, title, roleSuffix }) => (
+                          <Link
+                            key={threadId}
+                            to="/$environmentId/$threadId"
+                            params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
+                            className={cn(
+                              "relative inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
+                              isPriorityMergeBlocker
+                                ? "border-rose-500/35 bg-rose-500/10 text-rose-950 hover:bg-rose-500/20 dark:border-rose-400/35 dark:bg-rose-400/15 dark:text-rose-100 dark:hover:bg-rose-400/25"
+                                : "border-amber-500/35 bg-amber-500/10 text-amber-950 hover:bg-amber-500/20 dark:border-amber-400/35 dark:bg-amber-400/15 dark:text-amber-100 dark:hover:bg-amber-400/25",
+                            )}
+                          >
+                            <span className="min-w-0 truncate">{title}</span>
+                            {roleSuffix ? (
+                              <span className="shrink-0 opacity-80">{roleSuffix}</span>
+                            ) : null}
+                            <ExternalLinkIcon
+                              aria-hidden="true"
+                              className="size-3 shrink-0 opacity-75"
+                            />
+                          </Link>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                  {interruptStopUnconfirmed || blocker ? (
+                    <div
+                      data-testid="vibe-queue-hold-actions"
+                      className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                    >
+                      {interruptStopUnconfirmed ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={clearingInterruptHold}
+                          className={cn(
+                            "bg-background/80 text-xs",
+                            isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
+                          )}
+                          onClick={() => void handleClearInterruptHold()}
+                        >
+                          Confirm stopped & release hold
+                        </Button>
+                      ) : null}
+                      {blocker ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className={cn(
+                            "bg-background/80 text-xs",
+                            isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
+                          )}
+                          onClick={(event) => openItem(blocker.itemId, event.currentTarget)}
+                        >
+                          Open blocker
+                        </Button>
+                      ) : null}
+                      {blocker?.deployRecovery || blocker?.mergeResolution ? (
+                        <VibeHoldDecisionControls
+                          environmentId={environmentId}
+                          item={blocker}
+                          variant="banner"
+                          slotsFull={slotsFull}
+                          swappableActiveItems={swappableActiveItems}
+                          buttonClassName={cn(
+                            "bg-background/80 text-xs",
+                            isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
+                          )}
+                        />
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {/* Priority 2: Actionable board alert banner when items need attention */}
+              {showAttentionBanner && leadAttention?.attention ? (
+                <div
+                  data-testid="vibe-board-attention-banner"
+                  className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100 md:px-5"
+                >
+                  <div
+                    role="status"
+                    aria-label="Board attention"
+                    className="flex min-w-0 max-w-full flex-[1_1_12rem] items-start gap-2"
+                  >
+                    <AlertTriangleIcon
+                      aria-hidden="true"
+                      className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
+                    />
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="line-clamp-2 font-semibold leading-snug wrap-anywhere">
+                        <RedactedInlineText text={leadAttention.attention.message} />
+                      </div>
+                      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-amber-900/80 dark:text-amber-200/85">
+                        {attentionItems.length > 1 ? (
+                          <span className="shrink-0">
+                            {attentionItems.length} items need attention
+                          </span>
+                        ) : null}
+                        <span className="min-w-0 flex-1 truncate" title={leadAttention.title}>
+                          {leadAttention.title}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="border-amber-500/40 bg-background/80 text-xs"
+                      onClick={(event) => openItem(leadAttention.itemId, event.currentTarget)}
+                    >
+                      Inspect item
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Priority 3: Actionable release banner when passed worktree items await approval */}
+              {showReleaseBanner ? (
+                <div
+                  data-testid="vibe-board-release-banner"
+                  className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-950 dark:text-emerald-100 md:px-5"
+                >
+                  <div
+                    role="status"
+                    aria-label="Ready to release"
+                    className="flex min-w-0 max-w-full flex-[1_1_24rem] items-start gap-2 md:items-center"
+                  >
+                    <RocketIcon
+                      aria-hidden="true"
+                      className="mt-0.5 size-4 shrink-0 text-emerald-600 md:mt-0 dark:text-emerald-400"
+                    />
+                    <div className="flex min-w-0 flex-col gap-0.5 md:flex-row md:items-center md:gap-2">
+                      <span className="shrink-0 font-semibold">
+                        {readyToReleaseItems.length === 1
+                          ? "Passed review and ready to ship."
+                          : `${readyToReleaseItems.length} items passed review and are ready to ship.`}
+                      </span>
+                      {readyToReleaseItems.length === 1 ? (
+                        <span
+                          className="min-w-0 truncate text-emerald-900/80 dark:text-emerald-200/85"
+                          title={readyToReleaseItems[0]?.title}
+                        >
+                          {readyToReleaseItems[0]?.title}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="border-emerald-500/40 bg-background/80 text-xs"
+                      onClick={() => openReleaseDialog("current")}
+                    >
+                      Review changes
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      disabled={quickShipping}
+                      onClick={() => void handleQuickShipAll()}
+                    >
+                      <RocketIcon aria-hidden="true" className="size-3" />
+                      {quickShipping ? "Shipping…" : "Approve & Ship"}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
+
+          <div className={cn("contents", settingsExpanded && "max-md:hidden")}>
+            {snapshot?.hostResources && snapshot.hostResources.length > 0 ? (
+              <VibeHostResourcesStrip
+                environmentId={environmentId}
+                projectId={projectId}
+                resources={snapshot.hostResources}
+                onSelectItem={(itemId) => openItem(itemId)}
+              />
+            ) : null}
+
+            {/* Filterable & editable tag bar (collapsible drawer + active strip on desktop, popup dialog on mobile) */}
+            {snapshot ? (
+              <VibeTagFilterBar
+                environmentId={environmentId}
+                projectId={projectId}
+                items={snapshot.items}
+                filteredCount={filteredItems.length}
+                tagStyles={board?.tagStyles}
+                allowedTags={board?.allowedTags}
+                filter={tagFilter}
+                onChangeFilter={setTagFilter}
+                onOpenManageTags={() => setManageTagsOpen(true)}
+                desktopOpen={desktopFilterOpen}
+                onDesktopOpenChange={setDesktopFilterOpen}
+                desktopToggleRef={desktopFilterToggleRef}
+                mobilePopupOpen={mobileTagFilterOpen}
+                onMobilePopupOpenChange={setMobileTagFilterOpen}
+              />
+            ) : null}
+          </div>
+
+          {/* Mobile column switcher */}
+          {snapshot ? (
+            <div
+              role="tablist"
+              aria-label="Board columns"
+              onKeyDown={(event) => {
+                const keys = mobileColumnTabs.map((tab) => tab.key);
+                const current = keys.indexOf(effectiveMobileColumn);
+                let next: MobileColumnKey | undefined;
+                switch (event.key) {
+                  case "ArrowRight":
+                  case "ArrowLeft": {
+                    const direction = event.key === "ArrowRight" ? 1 : -1;
+                    next = keys[(current + direction + keys.length) % keys.length];
+                    break;
+                  }
+                  case "Home":
+                    next = keys[0];
+                    break;
+                  case "End":
+                    next = keys.at(-1);
+                    break;
+                }
+                if (!next) return;
+                event.preventDefault();
+                setMobileColumn(next);
+                document.getElementById(`${columnId}-tab-${next}`)?.focus();
+              }}
+              className={cn(
+                "flex shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-border/80 bg-background px-3 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:hidden",
+                settingsExpanded && "max-md:hidden",
+              )}
+            >
+              {mobileColumnTabs.map((tab) => {
+                const active = effectiveMobileColumn === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    ref={active ? activeColumnFocus : undefined}
+                    type="button"
+                    role="tab"
+                    id={`${columnId}-tab-${tab.key}`}
+                    aria-selected={active}
+                    aria-controls={`${columnId}-panel-${tab.key}`}
+                    tabIndex={active ? 0 : -1}
+                    onClick={() => setMobileColumn(tab.key)}
+                    className={cn(
+                      "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
+                      active
+                        ? tab.warn
+                          ? "bg-amber-500/20 text-amber-700 dark:text-amber-300"
+                          : "bg-primary text-primary-foreground"
+                        : tab.warn
+                          ? "bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                          : "bg-muted/60 text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {tab.routing ? (
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "size-1.5 shrink-0 rounded-full",
+                          active ? "bg-primary-foreground/90" : "bg-sky-500",
+                        )}
+                      />
+                    ) : null}
+                    <span>{tab.label}</span>
+                    <span
+                      className={cn(
+                        "tabular-nums text-[11px]",
+                        active ? "opacity-90" : "opacity-70",
+                      )}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {/* Board columns wrapped in shared DndContext so in-progress & in-review items can be dragged back to Queue */}
+          <DndContext
+            sensors={sensors}
+            collisionDetection={collisionDetection}
+            measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
+            onDragStart={handleDragStart}
+            onDragCancel={() => setDraggingItemId(null)}
+            onDragEnd={handleBoardDragEnd}
+          >
+            <div
+              className={cn(
+                "flex min-h-0 min-w-0 flex-1 gap-3 bg-muted/[0.14] max-md:flex-[1_0_auto] max-md:p-0 md:min-h-64 md:overflow-x-auto dark:bg-background md:gap-4 md:p-5",
+                settingsExpanded && "max-md:hidden",
+              )}
+            >
+              {!snapshot ? (
+                boardLoadError ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-center">
+                    <div className="flex size-10 items-center justify-center rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                      <AlertTriangleIcon className="size-5" />
+                    </div>
+                    <div className="w-full min-w-0 max-w-md space-y-1">
+                      <p className="text-sm font-semibold text-foreground">
+                        Could not load Vibe board
+                      </p>
+                      <p className="wrap-anywhere text-xs leading-relaxed text-muted-foreground">
+                        {boardLoadError}
+                        {/[.!?]$/.test(boardLoadError.trim()) ? "" : "."} Either this app or the
+                        host running this project may need an update. Make sure both are updated and
+                        connected.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => refreshBoard()}
+                    >
+                      <RotateCcwIcon className="size-3.5" />
+                      Retry
+                    </Button>
+                  </div>
+                ) : (boardLiveData.status === "unreachable" ||
+                    boardLiveData.status === "waiting") &&
+                  boardConnectionCopy ? (
+                  <VibeConnectionState
+                    status={boardLiveData.status}
+                    copy={boardConnectionCopy}
+                    onRetry={retryBoardConnection}
+                    onConnections={openConnectionSettings}
+                  />
+                ) : (
+                  <div
+                    role="status"
+                    className="flex flex-1 items-center justify-center text-sm text-muted-foreground"
+                  >
+                    Loading Vibe board…
+                  </div>
+                )
+              ) : (
+                <>
+                  {/* Queue column (sortable + droppable target for active items) */}
+                  <QueueDropColumn
+                    hidden={effectiveMobileColumn !== "queue"}
+                    panelProps={columnPanelProps("queue")}
+                    draggingActiveItem={draggingActiveItem}
+                    dropHint={
+                      autoDequeue
+                        ? "Drop here to stop & return to Queue (switches to Manual)"
+                        : "Drop here to move back to Queue"
+                    }
+                    header={
+                      <div
+                        data-slot="vibe-queue-column-header"
+                        className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border/70 px-3 py-1.5 md:px-3.5 md:py-2.5"
+                      >
+                        <div className="hidden min-w-0 items-center gap-2 md:flex">
+                          <span className="size-2 shrink-0 rounded-full bg-muted-foreground/60" />
+                          <span className="text-xs font-semibold tracking-tight text-foreground">
+                            Queue
+                          </span>
+                          <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                            {columns.queued.length}
+                          </span>
+                          {scheduledQueuedCount > 0 ? (
+                            <span
+                              data-slot="vibe-queue-scheduled-count"
+                              title="Scheduled tickets are held out of automatic dequeue until their scheduled time arrives"
+                              className="inline-flex items-center gap-1 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-indigo-700 dark:text-indigo-300"
+                            >
+                              <ClockIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                              {scheduledQueuedCount}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={autoDequeue}
+                                  aria-label="Toggle automatic dequeue"
+                                  onClick={() =>
+                                    void updateBoard({
+                                      environmentId,
+                                      input: { projectId, autoDequeue: !autoDequeue },
+                                    })
+                                  }
+                                  className={cn(
+                                    VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
+                                    autoDequeue
+                                      ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
+                                      : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
+                                  )}
+                                />
+                              }
+                            >
+                              {autoDequeue ? (
+                                <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                              ) : (
+                                <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                              )}
+                              {autoDequeue ? "Auto-dequeue" : "Manual dequeue"}
+                            </TooltipTrigger>
+                            <TooltipPopup>
+                              {autoDequeue
+                                ? "Auto-dequeue is on: queued items start automatically as agent slots open. Click for manual dequeue."
+                                : "Manual dequeue: queued items wait until you click Start or drag them into In progress. Click to re-enable auto-dequeue."}
+                            </TooltipPopup>
+                          </Tooltip>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label="Add item to queue"
+                                  className="hidden text-muted-foreground hover:text-foreground md:inline-flex"
+                                  onClick={() => setCreateOpen(true)}
+                                />
+                              }
+                            >
+                              <PlusIcon className="size-3.5" />
+                            </TooltipTrigger>
+                            <TooltipPopup>Add item to queue</TooltipPopup>
+                          </Tooltip>
+                        </div>
+                      </div>
+                    }
+                  >
+                    {!autoDequeue ? (
+                      <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200 md:hidden">
+                        <span>
+                          {blocker || pendingInterrupts
+                            ? "Manual dequeue is on"
+                            : "Manual dequeue — tap Start on an item"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void updateBoard({
+                              environmentId,
+                              input: { projectId, autoDequeue: true },
+                            })
+                          }
+                          className="shrink-0 font-semibold text-amber-800 underline underline-offset-2 dark:text-amber-200"
+                        >
+                          Auto-dequeue
+                        </button>
+                      </div>
+                    ) : null}
+                    {failedAutoIntakeRuns.length > 0 ? (
+                      <section
+                        aria-label="Failed Auto-route requests"
+                        data-slot="vibe-failed-auto-intake-list"
+                        className="flex flex-col gap-2"
+                      >
+                        {failedAutoIntakeRuns.map((run) => (
+                          <VibeFailedAutoIntakeCard
+                            key={run.intakeId}
+                            environmentId={environmentId}
+                            run={run}
+                            retrying={retryingIntakeIds.has(run.intakeId)}
+                            dismissing={dismissingIntakeIds.has(run.intakeId)}
+                            onRetry={() => void handleRetryFailedAutoIntake(run)}
+                            onEditRetry={() => handleEditFailedAutoIntake(run)}
+                            onDismiss={() => void handleDismissFailedAutoIntake(run)}
+                          />
+                        ))}
+                      </section>
+                    ) : null}
+                    {activeAutoIntakeThreads.length > 0 ? (
+                      <section
+                        aria-label="Active Auto-route requests"
+                        data-slot="vibe-auto-intake-list"
+                        className="flex flex-col gap-2"
+                      >
+                        {activeAutoIntakeThreads.map((thread) => (
+                          <VibeAutoIntakeCard
+                            key={thread.id}
+                            environmentId={environmentId}
+                            thread={thread}
+                            cancelling={cancellingIntakeThreadIds.has(thread.id)}
+                            onCancel={() => void handleCancelAutoIntake(thread)}
+                          />
+                        ))}
+                      </section>
+                    ) : null}
+                    <SortableContext
+                      items={columns.queued.map((item) => item.itemId)}
+                      strategy={verticalListSortingStrategy}
+                    >
+                      {columns.queued.map((item, index) => {
+                        const isFirst = index === 0;
+                        const isLast = index === columns.queued.length - 1;
+                        const topTargetId = columns.queued[0]?.itemId ?? null;
+                        const prevTargetId =
+                          index > 0 ? (columns.queued[index - 1]?.itemId ?? null) : null;
+                        const afterNextTargetId =
+                          index + 2 < columns.queued.length
+                            ? (columns.queued[index + 2]?.itemId ?? null)
+                            : null;
+                        const queuedMobileActions: ReadonlyArray<MobileCardAction> = [
+                          {
+                            id: "move-top",
+                            label: "Move to top",
+                            icon: <ArrowUpToLineIcon className="size-4" />,
+                            disabled: isFirst,
+                            onSelect: () => {
+                              if (isFirst || !topTargetId || topTargetId === item.itemId) return;
+                              void handleReorderQueuedItem(item.itemId, topTargetId);
+                            },
+                          },
+                          {
+                            id: "move-up",
+                            label: "Move up",
+                            icon: <ArrowUpIcon className="size-4" />,
+                            disabled: isFirst,
+                            onSelect: () => {
+                              if (isFirst || !prevTargetId) return;
+                              void handleReorderQueuedItem(item.itemId, prevTargetId);
+                            },
+                          },
+                          {
+                            id: "move-down",
+                            label: "Move down",
+                            icon: <ArrowDownIcon className="size-4" />,
+                            disabled: isLast,
+                            onSelect: () => {
+                              if (isLast) return;
+                              void handleReorderQueuedItem(item.itemId, afterNextTargetId);
+                            },
+                          },
+                          {
+                            id: "move-bottom",
+                            label: "Move to bottom",
+                            icon: <ArrowDownToLineIcon className="size-4" />,
+                            disabled: isLast,
+                            onSelect: () => {
+                              if (isLast) return;
+                              void handleReorderQueuedItem(item.itemId, null);
+                            },
+                          },
+                          {
+                            id: "start-now",
+                            label:
+                              slotsFull && swappableActiveItems.length === 1
+                                ? `Swap with "${swappableActiveItems[0]!.title}"`
+                                : slotsFull && swappableActiveItems.length > 1
+                                  ? "Swap into active slot…"
+                                  : "Start now",
+                            icon: <PlayIcon className="size-4" />,
+                            separatorBefore: true,
+                            disabled:
+                              heldByBlocker(item) ||
+                              pendingItemIds.has(item.itemId) ||
+                              (slotsFull && swappableActiveItems.length === 0),
+                            onSelect: () => {
+                              if (slotsFull) {
+                                if (swappableActiveItems.length === 1) {
+                                  void handleStartQueuedItem(item, swappableActiveItems[0]);
+                                } else if (swappableActiveItems.length > 1) {
+                                  setPendingSwapItem(item);
+                                }
+                                return;
+                              }
+                              void handleStartQueuedItem(item);
+                            },
+                          },
+                        ];
+                        const itemHeld = heldByBlocker(item);
+                        // A vetoed hold is parked; Escalate or Reinstate resumes it.
+                        const itemParked = vibeItemHoldVetoed(item);
+                        const itemBusy = pendingItemIds.has(item.itemId);
+                        const canSwapStart =
+                          !itemHeld && !itemParked && slotsFull && swappableActiveItems.length > 0;
+                        const startDisabled =
+                          itemHeld ||
+                          itemParked ||
+                          itemBusy ||
+                          (slotsFull && swappableActiveItems.length === 0);
+                        const isFutureScheduled = isVibeItemHeldBySchedule(item, scheduleClockMs);
+                        const startTooltip = itemParked
+                          ? "The hold is vetoed. Open the item to escalate or reinstate it."
+                          : itemHeld
+                            ? namedHoldMessage
+                            : slotsFull && swappableActiveItems.length === 0
+                              ? "All agent slots are currently busy with items that cannot be swapped."
+                              : slotsFull
+                                ? `Slots full (${capacityLabel}) — click to pause an active item and start now`
+                                : isFutureScheduled
+                                  ? "Start immediately ahead of schedule"
+                                  : "Start this item now";
+                        return (
+                          <SortableQueuedCard
+                            key={item.itemId}
+                            environmentId={environmentId}
+                            item={item}
+                            latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                            latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                            workflowChats={resolveVibeItemWorkflowChats({
+                              item,
+                              reviews: reviewsByItem.get(item.itemId),
+                              recentReleases,
+                            })}
+                            tagStyles={board?.tagStyles}
+                            selected={selectedItemId === item.itemId}
+                            onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                            onStart={
+                              canSwapStart ? undefined : () => void handleStartQueuedItem(item)
+                            }
+                            startDisabled={startDisabled}
+                            startTooltip={startTooltip}
+                            swapOptions={canSwapStart ? swappableActiveItems : undefined}
+                            swapCapacityLabel={canSwapStart ? capacityLabel : undefined}
+                            onSwapStart={
+                              canSwapStart
+                                ? (replaceItem) => void handleStartQueuedItem(item, replaceItem)
+                                : undefined
+                            }
+                            onSteer={(message, attachments) =>
+                              handleSteerItem(item, message, attachments)
+                            }
+                            roleModelConfig={itemRoleModelConfig}
+                            mobileActions={queuedMobileActions}
+                            scheduleNowMs={scheduleClockMs}
+                          />
+                        );
+                      })}
+                    </SortableContext>
+                    {columns.queued.length === 0 && activeAutoIntakeThreads.length === 0 ? (
+                      <ColumnEmptyState
+                        icon={<InboxIcon className="size-4" />}
+                        title="Queue is empty"
+                        description="Add tasks here or drag an active item back to reprioritize."
+                        action={
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() => setCreateOpen(true)}
+                          >
+                            <PlusIcon className="size-3" />
+                            New item
+                          </Button>
+                        }
+                      />
+                    ) : null}
+                  </QueueDropColumn>
+
+                  {/* Needs you / Cancelled column (only when non-empty) */}
+                  {columns.needsYou.length > 0 ? (
+                    <div
+                      {...columnPanelProps("needs-you")}
+                      className={cn(
+                        "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:shadow-2xs",
+                        attentionItems.length > 0
+                          ? "md:border-amber-500/35 md:bg-amber-500/[0.04]"
+                          : "md:border-border/70 md:bg-muted/20",
+                        effectiveMobileColumn !== "needs-you" && "max-md:hidden",
+                      )}
+                    >
+                      <div
+                        className={cn(
+                          "hidden items-center justify-between border-b px-3.5 py-2.5 md:flex",
+                          attentionItems.length > 0 ? "border-amber-500/25" : "border-border/70",
+                        )}
+                      >
+                        <div className="flex items-center gap-2">
+                          {attentionItems.length > 0 ? (
+                            <span className="size-2 rounded-full bg-amber-500" />
+                          ) : null}
+                          <span
+                            className={cn(
+                              "text-xs font-semibold tracking-tight",
+                              attentionItems.length > 0
+                                ? "text-amber-800 dark:text-amber-300"
+                                : "text-muted-foreground",
+                            )}
+                          >
+                            {attentionItems.length > 0 ? "Needs you" : "Cancelled"}
+                          </span>
+                          <span
+                            className={cn(
+                              "rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums",
+                              attentionItems.length > 0
+                                ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                                : "bg-muted text-muted-foreground",
+                            )}
+                          >
+                            {attentionItems.length > 0
+                              ? attentionItems.length
+                              : cancelledItems.length}
+                          </span>
+                        </div>
+                      </div>
+                      <div className={COLUMN_BODY_CLASS}>
+                        {attentionItems.map((item) => {
+                          const acceptEligible = canAcceptBoardItem(item);
+                          return (
+                            <DraggableActiveCard
+                              key={item.itemId}
+                              environmentId={environmentId}
+                              item={item}
+                              latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                              latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                              workflowChats={resolveVibeItemWorkflowChats({
+                                item,
+                                reviews: reviewsByItem.get(item.itemId),
+                                recentReleases,
+                              })}
+                              tagStyles={board?.tagStyles}
+                              selected={selectedItemId === item.itemId}
+                              canAcceptToDone={acceptEligible}
+                              onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                              onSteer={(message, attachments) =>
+                                handleSteerItem(item, message, attachments)
+                              }
+                              roleModelConfig={itemRoleModelConfig}
+                              mobileActions={
+                                acceptEligible
+                                  ? [
+                                      {
+                                        id: "accept-done",
+                                        label: "Accept as Staged…",
+                                        icon: <CheckCircle2Icon className="size-4" />,
+                                        onSelect: () => setPendingDoneDropItem(item),
+                                      },
+                                    ]
+                                  : undefined
+                              }
+                            />
+                          );
+                        })}
+                        {cancelledItems.length > 0 ? (
+                          <section aria-label="Cancelled items" className="flex flex-col gap-2.5">
+                            {attentionItems.length > 0 ? (
+                              <h3 className="text-xs font-medium text-muted-foreground">
+                                Cancelled ({cancelledItems.length})
+                              </h3>
+                            ) : null}
+                            {cancelledItems.map((item) => (
+                              <VibeItemCard
+                                key={item.itemId}
+                                environmentId={environmentId}
+                                item={item}
+                                latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                                latestReview={undefined}
+                                workflowChats={resolveVibeItemWorkflowChats({
+                                  item,
+                                  reviews: reviewsByItem.get(item.itemId),
+                                  recentReleases,
+                                })}
+                                tagStyles={board?.tagStyles}
+                                selected={selectedItemId === item.itemId}
+                                roleModelConfig={itemRoleModelConfig}
+                                onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                              />
+                            ))}
+                          </section>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {/* In progress (draggable back to Queue; droppable from Queue to start/swap) */}
+                  <InProgressDropColumn
+                    hidden={effectiveMobileColumn !== "in-progress"}
+                    panelProps={columnPanelProps("in-progress")}
+                    draggingQueuedItem={canDropDraggedQueuedToInProgress}
+                    dropHint={inProgressDropHint}
+                    header={
+                      <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
+                        <div className="flex items-center gap-2">
+                          <span className="size-2 rounded-full bg-sky-500" />
+                          <span className="text-xs font-semibold tracking-tight text-foreground">
+                            In progress
+                          </span>
+                          <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                            {columns.inProgress.length}
+                          </span>
+                        </div>
+                      </div>
+                    }
+                  >
+                    {columns.inProgress.map((item) => {
+                      const hasKnownStatus = isKnownVibeItemStatus(item.status);
+                      const acceptEligible = canAcceptBoardItem(item);
+                      const canClearWait =
+                        item.status === "waiting-merge" && item.mergeWait?.state !== "ready";
+                      return (
+                        <DraggableActiveCard
+                          key={item.itemId}
+                          environmentId={environmentId}
+                          item={item}
+                          latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                          latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                          workflowChats={resolveVibeItemWorkflowChats({
+                            item,
+                            reviews: reviewsByItem.get(item.itemId),
+                            recentReleases,
+                          })}
+                          tagStyles={board?.tagStyles}
+                          selected={selectedItemId === item.itemId}
+                          canAcceptToDone={acceptEligible}
+                          onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                          onClearMergeWait={
+                            canClearWait ? () => void handleClearMergeWait(item) : undefined
+                          }
+                          clearMergeWaitDisabled={pendingItemIds.has(item.itemId)}
+                          onStop={
+                            hasKnownStatus ? () => void handleStopActiveItem(item) : undefined
+                          }
+                          stopDisabled={pendingItemIds.has(item.itemId)}
+                          stopTooltip={
+                            autoDequeue
+                              ? "Stop and return to queue (switches dequeue to Manual so Auto won't start another item)"
+                              : "Stop and return to queue"
+                          }
+                          onSteer={
+                            hasKnownStatus
+                              ? (message, attachments) =>
+                                  handleSteerItem(item, message, attachments)
+                              : undefined
+                          }
+                          roleModelConfig={itemRoleModelConfig}
+                          mobileActions={[
+                            ...(canClearWait
+                              ? [
+                                  {
+                                    id: "clear-merge-wait",
+                                    label: "Clear merge wait & resume",
+                                    icon: <PlayIcon className="size-4" />,
+                                    disabled: pendingItemIds.has(item.itemId),
+                                    onSelect: () => void handleClearMergeWait(item),
+                                  },
+                                ]
+                              : []),
+                            ...(hasKnownStatus
+                              ? [
+                                  {
+                                    id: "return-queue",
+                                    label: "Stop & return to queue",
+                                    icon: <Undo2Icon className="size-4" />,
+                                    disabled: pendingItemIds.has(item.itemId),
+                                    onSelect: () => void handleStopActiveItem(item),
+                                  },
+                                ]
+                              : []),
+                            ...(acceptEligible
+                              ? [
+                                  {
+                                    id: "accept-done",
+                                    label: "Accept as Staged…",
+                                    icon: <CheckCircle2Icon className="size-4" />,
+                                    separatorBefore: true,
+                                    onSelect: () => setPendingDoneDropItem(item),
+                                  },
+                                ]
+                              : []),
+                          ]}
+                        />
+                      );
+                    })}
+                    {columns.inProgress.length === 0 ? (
+                      <ColumnEmptyState
+                        icon={<HammerIcon className="size-4" />}
+                        title="No active builders"
+                        description={
+                          blocker || pendingInterrupts
+                            ? queueHoldMessage
+                            : !isSchedulerEnabled
+                              ? "Board is paused. Resume the board to start queued items automatically."
+                              : autoDequeue
+                                ? "Queued items start automatically while the board is enabled."
+                                : "Manual dequeue is on — click Start on a queued item or drag it here."
+                        }
+                      />
+                    ) : null}
+                  </InProgressDropColumn>
+
+                  {/* In review (draggable back to Queue) */}
+                  <div
+                    {...columnPanelProps("in-review")}
+                    className={cn(
+                      "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:border-border/75 md:bg-card/60 md:shadow-2xs md:dark:bg-card/45",
+                      effectiveMobileColumn !== "in-review" && "max-md:hidden",
+                    )}
+                  >
+                    <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
+                      <div className="flex items-center gap-2">
+                        <span className="size-2 rounded-full bg-violet-500" />
+                        <span className="text-xs font-semibold tracking-tight text-foreground">
+                          In review
+                        </span>
+                        <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                          {columns.inReview.length}
+                        </span>
+                      </div>
+                    </div>
+                    <div className={COLUMN_BODY_CLASS}>
+                      {columns.inReview.map((item) => {
+                        const acceptEligible = canAcceptBoardItem(item);
+                        return (
+                          <DraggableActiveCard
+                            key={item.itemId}
+                            environmentId={environmentId}
+                            item={item}
+                            latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                            latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                            workflowChats={resolveVibeItemWorkflowChats({
+                              item,
+                              reviews: reviewsByItem.get(item.itemId),
+                              recentReleases,
+                            })}
+                            tagStyles={board?.tagStyles}
+                            selected={selectedItemId === item.itemId}
+                            canAcceptToDone={acceptEligible}
+                            onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                            onStop={() => void handleStopActiveItem(item)}
+                            stopDisabled={pendingItemIds.has(item.itemId)}
+                            stopTooltip={
+                              autoDequeue
+                                ? "Stop review and return to queue (switches dequeue to Manual so Auto won't start another item)"
+                                : "Stop review and return to queue"
+                            }
+                            onSteer={(message, attachments) =>
+                              handleSteerItem(item, message, attachments)
+                            }
+                            roleModelConfig={itemRoleModelConfig}
+                            mobileActions={[
+                              {
+                                id: "return-queue",
+                                label: "Stop & return to queue",
+                                icon: <Undo2Icon className="size-4" />,
+                                disabled: pendingItemIds.has(item.itemId),
+                                onSelect: () => void handleStopActiveItem(item),
+                              },
+                              ...(acceptEligible
+                                ? [
+                                    {
+                                      id: "accept-done",
+                                      label: "Accept as Staged…",
+                                      icon: <CheckCircle2Icon className="size-4" />,
+                                      separatorBefore: true,
+                                      onSelect: () => setPendingDoneDropItem(item),
+                                    },
+                                  ]
+                                : []),
+                            ]}
+                          />
+                        );
+                      })}
+                      {columns.inReview.length === 0 ? (
+                        <ColumnEmptyState
+                          icon={<ShieldCheckIcon className="size-4" />}
+                          title="Nothing in review"
+                          description="Each submitted item gets a fresh independent reviewer."
+                        />
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {/* Done (also droppable to accept an in-progress / in-review / needs-you item as-is) */}
+                  <DoneDropColumn
+                    hidden={effectiveMobileColumn !== "done"}
+                    panelProps={columnPanelProps("done")}
+                    draggingAcceptableItem={draggingAcceptableItem}
+                    header={
+                      <div
+                        data-slot="vibe-done-column-header"
+                        className={cn(
+                          "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border/70 px-3 py-1.5 md:px-3.5 md:py-2.5",
+                          !(snapshot?.usesWorktrees && board) && "hidden md:flex",
+                        )}
+                      >
+                        <div className="hidden min-w-0 items-center gap-2 md:flex">
+                          <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
+                          <span className="text-xs font-semibold tracking-tight text-foreground">
+                            Staged
+                          </span>
+                          <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                            {columns.done.length}
+                          </span>
+                        </div>
+                        {snapshot?.usesWorktrees && board ? (
+                          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={releaseApproval === "auto"}
+                                    aria-label="Toggle automatic merge"
+                                    onClick={() =>
+                                      void updateBoard({
+                                        environmentId,
+                                        input: {
+                                          projectId,
+                                          releaseApproval:
+                                            releaseApproval === "auto" ? "manual" : "auto",
+                                        },
+                                      })
+                                    }
+                                    className={cn(
+                                      VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
+                                      releaseApproval === "auto"
+                                        ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
+                                        : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
+                                    )}
+                                  />
+                                }
+                              >
+                                {releaseApproval === "auto" ? (
+                                  <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                ) : (
+                                  <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                )}
+                                {releaseApproval === "auto" ? "Auto-merge" : "Manual release"}
+                              </TooltipTrigger>
+                              <TooltipPopup>
+                                {releaseApproval === "auto"
+                                  ? "Auto-merge (default): Staged items enter the Release workflow automatically. Click to hold Staged items on their worktrees until you release."
+                                  : "Manual release: Staged items stay on their worktrees until you ship a Release. Click to auto-merge."}
+                              </TooltipPopup>
+                            </Tooltip>
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={deployMode === "auto"}
+                                    aria-label="Toggle automatic deploy"
+                                    disabled={deployToggleDisabled}
+                                    title={deployToggleDisabled ? deployModeTooltip : undefined}
+                                    onClick={() => void handleToggleDeployMode()}
+                                    className={cn(
+                                      VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
+                                      autoDeployInactive
+                                        ? VIBE_LANE_MODE_TOGGLE_AUTO_INACTIVE_CLASS
+                                        : deployMode === "auto"
+                                          ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
+                                          : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
+                                    )}
+                                  />
+                                }
+                              >
+                                {deployMode === "auto" ? (
+                                  <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                ) : (
+                                  <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                )}
+                                {deployMode === "auto" ? "Auto-deploy" : "Manual deploy"}
+                              </TooltipTrigger>
+                              <TooltipPopup>{deployModeTooltip}</TooltipPopup>
+                            </Tooltip>
+                            <button
+                              type="button"
+                              onClick={() => openReleaseDialog("current")}
+                              title="Configure target merge branch and ship Release"
+                              className="relative inline-flex h-5 max-w-[7rem] shrink-0 items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 font-mono text-[10px] text-muted-foreground hover:border-primary/40 hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9"
+                            >
+                              <GitBranchIcon className="size-2.5 shrink-0" />
+                              <span className="truncate">
+                                <RedactedInlineText
+                                  text={board.targetBranch ?? snapshot.baseBranch ?? "main"}
+                                />
+                              </span>
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    }
+                  >
+                    {activeDeployCount > 0 ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 p-2 text-xs text-sky-900 dark:text-sky-200">
+                        <span
+                          role="status"
+                          className="inline-flex items-center gap-1.5 font-medium"
+                        >
+                          <RocketIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                          {activeDeployCount} active{" "}
+                          {activeDeployCount === 1 ? "deployment" : "deployments"}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          onClick={(event) => {
+                            const trigger = event.currentTarget;
+                            openReleaseDialog("deploy", () =>
+                              trigger.isConnected && trigger.offsetWidth
+                                ? trigger
+                                : mobileMenuToggleRef.current?.offsetWidth
+                                  ? mobileMenuToggleRef.current
+                                  : desktopReleaseRef.current,
+                            );
+                          }}
+                        >
+                          Open deployments
+                        </Button>
+                      </div>
+                    ) : null}
+                    {pendingManualDeploy && manualDeployLabel ? (
+                      <div
+                        data-slot="vibe-manual-deploy-banner"
+                        className={cn(
+                          "flex flex-wrap items-center justify-between gap-2 rounded-xl border p-2 text-xs",
+                          pendingManualDeploy.latestRelease.deployApprovalRequired
+                            ? "border-amber-500/35 bg-amber-500/10 text-amber-950 dark:text-amber-100"
+                            : "border-emerald-500/30 bg-emerald-500/10 text-emerald-950 dark:text-emerald-100",
+                        )}
+                      >
+                        <div
+                          role="status"
+                          aria-live="polite"
+                          className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1"
+                        >
+                          <CloudUploadIcon
+                            aria-hidden="true"
+                            className={cn(
+                              "size-3.5 shrink-0",
+                              pendingManualDeploy.latestRelease.deployApprovalRequired
+                                ? "text-amber-600 dark:text-amber-400"
+                                : "text-emerald-600 dark:text-emerald-400",
+                            )}
+                          />
+                          <span className="font-medium">
+                            {pendingManualDeploy.latestRelease.deployApprovalRequired
+                              ? "Deploy approval"
+                              : "Ready to deploy"}
+                          </span>
+                          <span
+                            className={cn(
+                              "inline-flex max-w-full items-center truncate rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none",
+                              pendingManualDeploy.latestRelease.deployApprovalRequired
+                                ? "border-amber-500/35 bg-background/75 text-amber-900 dark:bg-amber-500/15 dark:text-amber-200"
+                                : "border-emerald-500/35 bg-background/75 text-emerald-900 dark:bg-emerald-500/15 dark:text-emerald-200",
+                            )}
+                          >
+                            {manualDeployLabel}
+                          </span>
+                          {pendingManualDeploy.pendingCount > 1 ? (
+                            <span className="text-[11px] opacity-80">
+                              (+{pendingManualDeploy.pendingCount - 1} earlier)
+                            </span>
+                          ) : null}
+                        </div>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="default"
+                          disabled={manualDeploying}
+                          aria-busy={manualDeploying || undefined}
+                          aria-label={
+                            manualDeploying
+                              ? `Deploying ${manualDeployLabel}`
+                              : pendingManualDeploy.latestRelease.deployApprovalRequired
+                                ? `Approve deploy ${manualDeployLabel}`
+                                : `Deploy ${manualDeployLabel}`
+                          }
+                          onClick={() =>
+                            void handleManualDeployRelease(pendingManualDeploy.latestRelease)
+                          }
+                        >
+                          <CloudUploadIcon aria-hidden="true" className="size-3" />
+                          {manualDeploying
+                            ? "Deploying…"
+                            : pendingManualDeploy.latestRelease.deployApprovalRequired
+                              ? "Approve deploy"
+                              : "Deploy"}
+                        </Button>
+                      </div>
+                    ) : null}
+                    {columns.done.map((item) => (
+                      <VibeItemCard
+                        key={item.itemId}
+                        environmentId={environmentId}
+                        item={item}
+                        latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                        latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                        workflowChats={resolveVibeItemWorkflowChats({
+                          item,
+                          reviews: reviewsByItem.get(item.itemId),
+                          recentReleases,
+                        })}
+                        tagStyles={board?.tagStyles}
+                        selected={selectedItemId === item.itemId}
+                        mergeHoldTooltip={
+                          item.status === "merging" && heldByBlocker(item) ? namedHoldMessage : null
+                        }
+                        onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                        onSteer={(message, attachments) =>
+                          handleSteerItem(item, message, attachments)
+                        }
+                        roleModelConfig={itemRoleModelConfig}
+                      />
+                    ))}
+                    {columns.done.length === 0 ? (
+                      <ColumnEmptyState
+                        icon={<LayersIcon className="size-4" />}
+                        title={
+                          columns.shippedArchive.length > 0
+                            ? "All staged items shipped"
+                            : "Nothing staged yet"
+                        }
+                        description={
+                          snapshot?.usesWorktrees
+                            ? "Passed items stay here on their worktrees until Release merges and archives them."
+                            : "Items land here after meeting your target grade or being accepted."
+                        }
+                      />
+                    ) : null}
+                    {columns.shippedArchive.length > 0 || hasCleanupActions ? (
+                      <div className="mt-1 border-t border-border/60 pt-2">
+                        <div className="flex items-center gap-1">
+                          {columns.shippedArchive.length > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => setShowShippedArchive((prev) => !prev)}
+                              className="flex min-w-0 flex-1 items-center justify-between rounded-lg px-2 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                            >
+                              <span className="inline-flex min-w-0 items-center gap-1.5">
+                                <RocketIcon className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                                <span className="truncate">
+                                  Shipped archive ({columns.shippedArchive.length})
+                                </span>
+                              </span>
+                              <span className="shrink-0 text-[10px]">
+                                {showShippedArchive ? "Hide" : "View"}
+                              </span>
+                            </button>
+                          ) : (
+                            <span className="min-w-0 flex-1 truncate px-1 text-[11px] text-muted-foreground">
+                              {keptWorktreeCount > 0
+                                ? `${keptWorktreeCount} kept ${keptWorktreeCount === 1 ? "worktree" : "worktrees"}`
+                                : `${clearableDoneCount} finished ${clearableDoneCount === 1 ? "item" : "items"}`}
+                            </span>
+                          )}
+                          {hasCleanupActions ? (
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    type="button"
+                                    onClick={() => setCleanupDialogOpen(true)}
+                                    aria-label={
+                                      keptWorktreeCount > 0
+                                        ? `Clean up Staged archive and ${keptWorktreeCount} kept ${keptWorktreeCount === 1 ? "worktree" : "worktrees"}`
+                                        : clearableDoneCount
+                                          ? "Clean up Staged archive"
+                                          : "Worktree storage"
+                                    }
+                                    className={cn(
+                                      "inline-flex h-5 shrink-0 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors",
+                                      keptWorktreeCount > 0
+                                        ? "border-amber-500/40 bg-amber-500/10 text-amber-800 hover:bg-amber-500/15 dark:text-amber-200"
+                                        : "border-border/75 bg-background/70 text-muted-foreground hover:border-foreground/30 hover:text-foreground",
+                                    )}
+                                  />
+                                }
+                              >
+                                {keptWorktreeCount > 0 ? (
+                                  <span
+                                    className="size-1.5 shrink-0 rounded-full bg-amber-500"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <Trash2Icon className="size-2.5 shrink-0" aria-hidden="true" />
+                                )}
+                                {keptWorktreeCount === 0 && clearableDoneCount === 0
+                                  ? "Storage"
+                                  : "Clean up"}
+                              </TooltipTrigger>
+                              <TooltipPopup>
+                                {keptWorktreeCount > 0
+                                  ? `Inspect ${keptWorktreeCount} kept ${keptWorktreeCount === 1 ? "worktree" : "worktrees"} or clear finished items safely.`
+                                  : "Inspect worktree sizes and manage finished items."}
+                              </TooltipPopup>
+                            </Tooltip>
+                          ) : null}
+                        </div>
+                        {columns.shippedArchive.length > 0 && keptWorktreeCount > 0 ? (
+                          <p className="mt-1 px-2 text-[10px] text-amber-800 dark:text-amber-300">
+                            {keptWorktreeCount} kept{" "}
+                            {keptWorktreeCount === 1 ? "worktree" : "worktrees"} on disk — inspect
+                            or resolve in Clean up
+                          </p>
+                        ) : null}
+                        {columns.shippedArchive.length > 0 && showShippedArchive ? (
+                          <div className="mt-1.5 flex flex-col gap-2">
+                            {columns.shippedArchive.map((item) => (
+                              <VibeItemCard
+                                key={item.itemId}
+                                environmentId={environmentId}
+                                item={item}
+                                latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                                latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                                workflowChats={resolveVibeItemWorkflowChats({
+                                  item,
+                                  reviews: reviewsByItem.get(item.itemId),
+                                  recentReleases,
+                                })}
+                                tagStyles={board?.tagStyles}
+                                selected={selectedItemId === item.itemId}
+                                roleModelConfig={itemRoleModelConfig}
+                                onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                              />
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </DoneDropColumn>
+                </>
+              )}
+            </div>
+            {typeof document !== "undefined"
+              ? createPortal(
+                  <DragOverlay zIndex={150} dropAnimation={null}>
+                    {draggingItem ? (
+                      <div
+                        data-slot="vibe-drag-overlay"
+                        className="pointer-events-none cursor-grabbing rounded-xl shadow-xl ring-2 ring-primary/45"
+                      >
+                        <VibeItemCard
+                          item={draggingItem}
+                          latestNote={notesByItem.get(draggingItem.itemId)?.at(-1)}
+                          latestReview={reviewsByItem.get(draggingItem.itemId)?.at(-1)}
+                          tagStyles={board?.tagStyles}
+                          selected={selectedItemId === draggingItem.itemId}
+                          isOverlay
+                        />
+                      </div>
+                    ) : null}
+                  </DragOverlay>,
+                  document.body,
+                )
+              : null}
+          </DndContext>
+        </div>
+        {terminalDrawerOpen && project ? (
+          <VibeBoardTerminalDrawer
+            environmentId={environmentId}
+            threadId={boardTerminalThreadId}
+            cwd={project.workspaceRoot}
+            keybindings={boardKeybindings}
+            focusRequestId={terminalFocusRequestId}
+            onHide={() => setTerminalDrawerOpen(false)}
+          />
+        ) : null}
+      </div>
+
+      {selectedItem ? (
+        <VibeItemDetailPanel
+          key={selectedItem.itemId}
+          environmentId={environmentId}
+          workspaceRoot={project?.workspaceRoot}
+          item={selectedItem}
+          savingRetention={savingRetention}
+          onKeepWorktreeChange={
+            selectedItem.worktreePath || (snapshot?.usesWorktrees && selectedItem.status !== "done")
+              ? (keep) => void changeRetention(selectedItem.itemId, keep)
+              : undefined
+          }
+          activationHold={heldByBlocker(selectedItem) ? namedHoldMessage : null}
+          acceptHold={acceptHoldMessage}
+          releaseApproval={releaseApproval}
+          targetBranch={board?.targetBranch ?? snapshot?.baseBranch ?? null}
+          activeMergeCount={shippingItemsCount}
+          activeDeployCount={activeDeployCount}
+          autoDequeue={autoDequeue}
+          slotsFull={slotsFull}
+          capacityLabel={capacityLabel}
+          swappableActiveItems={swappableActiveItems}
+          onEnableAutoDequeue={handleEnableAutoDequeue}
+          notes={notesByItem.get(selectedItem.itemId) ?? []}
+          reviews={reviewsByItem.get(selectedItem.itemId) ?? []}
+          recentReleases={recentReleases}
+          heldDeployReleaseIds={selectedHeldDeployReleaseIds}
+          tagStyles={board?.tagStyles}
+          allowedTags={board?.allowedTags}
+          roleModelConfig={itemRoleModelConfig}
+          mobileLayoutOverride={releaseOpen ? detailMobileLayoutAtReleaseOpen : undefined}
+          onOpenRelease={(resolveTarget) => openReleaseDialog("current", resolveTarget)}
+          onOpenDeployHistory={(resolveTarget) => {
+            const recovery = selectedItem.deployRecovery;
+            if (!recovery) return;
+            openReleaseDialog(
+              "history",
+              resolveTarget,
+              recovery.capacityHold &&
+                snapshot?.deployHolds?.some((hold) => hold.itemId === selectedItem.itemId)
+                ? { holdItemId: selectedItem.itemId }
+                : { releaseId: recovery.releaseId },
+            );
+          }}
+          fallbackFocus={activeColumnFocus}
+          returnFocus={() => {
+            const candidates = [
+              detailTriggerRef.current,
+              document.getElementById(vibeItemCardFocusId(selectedItem.itemId)),
+              activeColumnFocus.current,
+              boardHeaderRef.current,
+            ];
+            return (
+              candidates.find(
+                (element): element is HTMLElement =>
+                  element instanceof HTMLElement &&
+                  element.isConnected &&
+                  !element.closest("[hidden]") &&
+                  element.getClientRects().length > 0,
+              ) ?? null
+            );
+          }}
+          onClose={() => setSelectedItemId(null)}
+        />
+      ) : null}
+
+      {snapshot ? (
+        <VibeManageTagsDialog
+          open={manageTagsOpen}
+          onOpenChange={setManageTagsOpen}
+          environmentId={environmentId}
+          projectId={projectId}
+          allowedTags={board?.allowedTags}
+          tagStyles={board?.tagStyles}
+          items={snapshot.items}
+        />
+      ) : null}
+
+      <Dialog
+        open={pendingSwapItem !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingSwapItem(null);
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Choose an active item to swap</DialogTitle>
+            <DialogDescription>
+              All {capacityLabel} agent slots are busy. Pick an active item to pause and return to
+              the front of the queue so{" "}
+              <span className="font-medium text-foreground">"{pendingSwapItem?.title}"</span> can
+              start now.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogPanel className="flex flex-col gap-2 py-1">
+            {swappableActiveItems.map((active) => (
+              <Button
+                key={active.itemId}
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={
+                  !pendingSwapItem ||
+                  pendingItemIds.has(pendingSwapItem.itemId) ||
+                  pendingItemIds.has(active.itemId)
+                }
+                className="h-auto justify-between gap-2 px-3 py-2 text-left"
+                onClick={() => {
+                  if (!pendingSwapItem) return;
+                  void handleStartQueuedItem(pendingSwapItem, active);
+                }}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <PlayIcon className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                  <span className="truncate text-xs font-medium">{active.title}</span>
+                </span>
+                <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {active.status === "reviewing" ? "In review" : "In progress"}
+                </span>
+              </Button>
+            ))}
+          </DialogPanel>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setPendingSwapItem(null)}
+            >
+              Cancel
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={cleanupDialogOpen} onOpenChange={setCleanupDialogOpen}>
+        <DialogContent className="sm:max-w-2xl">
+          {(() => {
+            const inspectedDetails = storageInspection?.keptDetails ?? [];
+            const isInitialInspecting = inspectingStorage && storageInspection === null;
+
+            const protectedBoardItems = (snapshot?.items ?? []).filter(
+              (item) => item.status !== "done" || deployHoldItemIds.has(item.itemId),
+            );
+            const isOwnedByProtectedBoardItem = (entry: VibeKeptWorktreeDetail): boolean => {
+              if (entry.itemId !== null) {
+                return protectedBoardItems.some((item) => item.itemId === entry.itemId);
+              }
+              const dirNameLower = (
+                entry.worktreePath.split(/[\\/]/u).at(-1) ?? entry.worktreePath
+              ).toLowerCase();
+              return protectedBoardItems.some((item) => {
+                if (
+                  item.worktreePath !== null &&
+                  sameVibeWorkspacePath(item.worktreePath, entry.worktreePath)
+                ) {
+                  return true;
+                }
+                if (item.branch !== null && entry.branch !== null && item.branch === entry.branch) {
+                  return true;
+                }
+                if (item.worktreePath === null) {
+                  const suffix = item.itemId
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]/gu, "")
+                    .slice(0, 8);
+                  if (suffix.length === 8 && dirNameLower.endsWith(`-${suffix}`)) {
+                    return true;
+                  }
+                }
+                return false;
+              });
+            };
+            const protectedPaths = new Set(
+              inspectedDetails
+                .filter(isOwnedByProtectedBoardItem)
+                .map((entry) => entry.worktreePath),
+            );
+            for (const item of protectedBoardItems)
+              if (item.worktreePath) protectedPaths.add(item.worktreePath);
+            const rows = storageRows(storageInspection?.usage, inspectedDetails, protectedPaths);
+            const cleanRemovableCount = storageInspection?.usage
+              ? rows.filter((row) => row.state === "clean").length
+              : (storageInspection?.cleanRemovableCount ?? 0);
+            const dirtyKeptDetails = rows.flatMap((row) =>
+              row.detail && !row.detail.removableCleanly ? [row.detail] : [],
+            );
+            const busy =
+              savingRetention ||
+              inspectingStorage ||
+              cleaningStorage ||
+              discardingWorktree ||
+              clearingDone;
+            const canDiscardEntry = (entry: VibeKeptWorktreeDetail) =>
+              entry.discardable === true &&
+              !!entry.discardToken &&
+              (entry.itemId !== null
+                ? !deployHoldItemIds.has(entry.itemId)
+                : !!entry.deletedItemId);
+            const shippedEntries = dirtyKeptDetails.filter(
+              (entry) =>
+                canDiscardEntry(entry) && entry.itemId !== null && entry.mergedCommit !== null,
+            );
+            const orphanedEntries = dirtyKeptDetails.filter(
+              (entry) => canDiscardEntry(entry) && entry.itemId === null,
+            );
+            // An inspection refresh must close any prompt whose targets changed.
+            const shippedKey =
+              "shipped:" + shippedEntries.map((entry) => entry.discardToken).join(",");
+            const orphanedKey =
+              "orphaned:" + orphanedEntries.map((entry) => entry.discardToken).join(",");
+            const discardPromptText = (entry: VibeKeptWorktreeDetail) => {
+              const files = entry.ignoredFileCount
+                ? "local files, including ignored files and directories"
+                : "local files";
+              if (entry.reason === "remove-failed") {
+                return "Discard this worktree? Git index flags, submodules, or unfinished Git metadata may hide local changes that will be lost. This cannot be undone.";
+              }
+              if (entry.reason === "unmerged-commits") {
+                return entry.dirtyFileCount
+                  ? `Discard this worktree? You will lose its unmerged commits and ${files}. This cannot be undone.`
+                  : "Discard this worktree and its unmerged commits? Those unmerged commits will be lost.";
+              }
+              return `Discard this worktree and its ${files}? This cannot be undone.`;
+            };
+            const protectedSignals = [
+              shippingItemsCount > 0
+                ? `${shippingItemsCount} active ${shippingItemsCount === 1 ? "merge" : "merges"}`
+                : null,
+              activeDeployCount > 0
+                ? `${activeDeployCount} active ${activeDeployCount === 1 ? "deploy" : "deploys"}`
+                : null,
+              failedDeployCount > 0
+                ? `${failedDeployCount} failed ${failedDeployCount === 1 ? "deploy" : "deploys"}`
+                : null,
+              heldDoneCount > 0
+                ? `${heldDoneCount} deploy-held ${heldDoneCount === 1 ? "item" : "items"}`
+                : null,
+              attentionItems.length > 0
+                ? `${attentionItems.length} ${attentionItems.length === 1 ? "item" : "items"} needing attention`
+                : null,
+            ].filter((entry): entry is string => entry !== null);
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle className="pr-8 text-base">Storage &amp; archive</DialogTitle>
+                  <DialogDescription className="flex items-start gap-1.5 text-xs leading-relaxed">
+                    <ShieldCheckIcon
+                      className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                      aria-hidden="true"
+                    />
+                    Active work, deployments and Release History stay protected.
+                  </DialogDescription>
+                </DialogHeader>
+                <DialogPanel className="space-y-4">
+                  {protectedSignals.length ? (
+                    <p className="text-xs text-muted-foreground">{protectedSignals.join(" · ")}</p>
+                  ) : null}
+                  {storageInspection?.usage && rows.length ? (
+                    <StorageSummary
+                      rows={rows}
+                      freeBytes={storageInspection.freeBytes}
+                      truncated={!!storageInspection.usageTruncated}
+                    />
+                  ) : null}
+                  {snapshot?.usesWorktrees || keptWorktreeCount > 0 || rows.length ? (
+                    <section aria-label="Kept worktrees on disk" className="min-w-0 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-36 flex-1">
+                          <h3 className="text-sm font-semibold">
+                            Worktrees{" "}
+                            {rows.length ? (
+                              <span className="ml-1 text-xs font-normal text-muted-foreground">
+                                {rows.length}
+                              </span>
+                            ) : null}
+                          </h3>
+                          <p role="status" className="text-xs text-muted-foreground">
+                            {inspectingStorage ? (
+                              "Checking worktrees…"
+                            ) : storageInspectionError ? (
+                              <RedactedInlineText text={storageInspectionError} />
+                            ) : cleanRemovableCount > 0 ? (
+                              "Shared files can reduce the space recovered."
+                            ) : rows.length ? (
+                              rows.some((row) => row.state === "review") ? (
+                                "Expand a row to see why it’s kept. Open any amber row to inspect or discard."
+                              ) : (
+                                "Expand a row to see why it’s kept."
+                              )
+                            ) : keptWorktreeCount > 0 ? (
+                              "Remaining worktrees are protected."
+                            ) : (
+                              "No managed worktrees found."
+                            )}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setConfirmDiscardWorktree(null);
+                              void inspectStorage();
+                            }}
+                          >
+                            <RotateCcwIcon className="size-3" aria-hidden="true" />
+                            {storageInspectionError ? "Retry check" : "Refresh"}
+                          </Button>
+                          {!storageInspectionError && cleanRemovableCount > 0 ? (
+                            <Button
+                              type="button"
+                              size="xs"
+                              disabled={busy}
+                              onClick={() => void handleCleanupStorage()}
+                            >
+                              {cleaningStorage
+                                ? "Removing…"
+                                : `Remove ${cleanRemovableCount} clean ${cleanRemovableCount === 1 ? "worktree" : "worktrees"}`}
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+                      {!isInitialInspecting && rows.length > 0 ? (
+                        <div className="space-y-2">
+                          <div
+                            aria-label="Worktree disk usage"
+                            role="region"
+                            className="divide-y divide-foreground/10 border-y border-foreground/10"
+                          >
+                            {rows.map((row) => {
+                              const entry = row.detail;
+                              const entryItemId = entry?.itemId;
+                              const ownerId =
+                                entryItemId ??
+                                (entry?.deletedCheckoutId ? entry.deletedItemId : undefined);
+                              const canDiscard = entry && canDiscardEntry(entry);
+                              const confirmingThis =
+                                canDiscard && confirmDiscardWorktree === entry.discardToken;
+                              return (
+                                <WorktreeRow
+                                  key={row.worktreePath}
+                                  row={row}
+                                  busy={busy}
+                                  onCopy={(path) => void handleCopyWorktreePath(path)}
+                                  onRemove={
+                                    storageInspection?.usage
+                                      ? (path) => void handleCleanupStorage(path)
+                                      : undefined
+                                  }
+                                  onCollapse={() => {
+                                    if (confirmingThis) setConfirmDiscardWorktree(null);
+                                  }}
+                                >
+                                  {ownerId && entry?.keepWorktree !== undefined ? (
+                                    <KeepWorktreeSwitch
+                                      checked={entry.keepWorktree}
+                                      disabled={busy}
+                                      onChange={(keep) =>
+                                        void changeRetention(ownerId, keep, entry.deletedCheckoutId)
+                                      }
+                                    >
+                                      {entry.keepWorktree
+                                        ? "Turning this off cleans up the checkout immediately if safe."
+                                        : "Exclude this checkout from cleanup."}
+                                    </KeepWorktreeSwitch>
+                                  ) : null}
+                                  {entry && !entry.removableCleanly ? (
+                                    <>
+                                      {confirmingThis ? (
+                                        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/[0.06] px-2 py-1.5 text-[11px]">
+                                          <span role="alert" className="min-w-0 text-destructive">
+                                            {discardPromptText(entry)}
+                                          </span>
+                                          <div className="flex shrink-0 items-center gap-1.5">
+                                            <Button
+                                              type="button"
+                                              size="xs"
+                                              variant="ghost"
+                                              disabled={busy}
+                                              onClick={() => setConfirmDiscardWorktree(null)}
+                                            >
+                                              Cancel
+                                            </Button>
+                                            <Button
+                                              type="button"
+                                              size="xs"
+                                              variant="destructive"
+                                              disabled={busy}
+                                              onClick={() =>
+                                                void handleDiscardKeptWorktrees([entry])
+                                              }
+                                            >
+                                              {discardingWorktree
+                                                ? "Discarding…"
+                                                : "Confirm discard"}
+                                            </Button>
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                                          {entryItemId ? (
+                                            <Button
+                                              type="button"
+                                              size="xs"
+                                              variant="outline"
+                                              className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
+                                              onClick={() => {
+                                                setCleanupDialogOpen(false);
+                                                openItem(entryItemId);
+                                              }}
+                                            >
+                                              Open item
+                                            </Button>
+                                          ) : null}
+                                          {canDiscard ? (
+                                            <Button
+                                              type="button"
+                                              size="xs"
+                                              variant="ghost"
+                                              className={cn(
+                                                VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                                                "text-destructive hover:bg-destructive/10 hover:text-destructive",
+                                              )}
+                                              disabled={busy}
+                                              onClick={() =>
+                                                setConfirmDiscardWorktree(
+                                                  entry.discardToken ?? null,
+                                                )
+                                              }
+                                            >
+                                              Discard worktree
+                                            </Button>
+                                          ) : null}
+                                        </div>
+                                      )}
+                                    </>
+                                  ) : null}
+                                </WorktreeRow>
+                              );
+                            })}
+                          </div>
+                          {shippedEntries.length > 1 ? (
+                            confirmDiscardWorktree === shippedKey ? (
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-2.5 py-2 text-[11px]">
+                                <span className="min-w-0 text-destructive">
+                                  Discard local files, including ignored files, and unmerged commits
+                                  in all {shippedEntries.length} shipped worktrees? Merged commits
+                                  in Git remain intact.
+                                </span>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="ghost"
+                                    disabled={discardingWorktree}
+                                    onClick={() => setConfirmDiscardWorktree(null)}
+                                  >
+                                    Cancel
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="destructive"
+                                    disabled={discardingWorktree}
+                                    onClick={() => void handleDiscardKeptWorktrees(shippedEntries)}
+                                  >
+                                    {discardingWorktree
+                                      ? "Discarding…"
+                                      : `Discard ${shippedEntries.length} shipped`}
+                                  </Button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex justify-end">
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  className={cn(
+                                    VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                                    "border-destructive/35 text-destructive hover:bg-destructive/10",
+                                  )}
+                                  disabled={busy}
+                                  onClick={() => setConfirmDiscardWorktree(shippedKey)}
+                                >
+                                  Discard all {shippedEntries.length} shipped worktrees…
+                                </Button>
+                              </div>
+                            )
+                          ) : null}
+
+                          {orphanedEntries.length > 1 ? (
+                            confirmDiscardWorktree === orphanedKey ? (
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-2.5 py-2 text-[11px]">
+                                <span className="min-w-0 text-destructive">
+                                  Discard all {orphanedEntries.length} orphaned worktrees on disk?
+                                  Local files, including ignored files, and unmerged commits will be
+                                  lost.
+                                </span>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="ghost"
+                                    disabled={discardingWorktree}
+                                    onClick={() => setConfirmDiscardWorktree(null)}
+                                  >
+                                    Cancel
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="destructive"
+                                    disabled={discardingWorktree}
+                                    onClick={() => void handleDiscardKeptWorktrees(orphanedEntries)}
+                                  >
+                                    {discardingWorktree
+                                      ? "Discarding…"
+                                      : `Discard ${orphanedEntries.length} orphaned`}
+                                  </Button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex justify-end">
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  className={cn(
+                                    VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                                    "border-destructive/35 text-destructive hover:bg-destructive/10",
+                                  )}
+                                  disabled={busy}
+                                  onClick={() => setConfirmDiscardWorktree(orphanedKey)}
+                                >
+                                  Discard all {orphanedEntries.length} orphaned worktrees…
+                                </Button>
+                              </div>
+                            )
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </section>
+                  ) : null}
+
+                  {clearableDoneCount > 0 || heldDoneCount > 0 ? (
+                    <section
+                      aria-label="Finished Staged archive"
+                      className="rounded-xl bg-muted/30 p-3 ring-1 ring-inset ring-foreground/10"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <h3 className="text-xs font-semibold text-foreground">
+                            Finished cards ({clearableDoneCount})
+                          </h3>
+                          <p className="text-[11px] leading-relaxed text-muted-foreground">
+                            {clearableDoneCount > 0
+                              ? "Clearing cards archives idle chats and removes unused attachments and clean worktrees."
+                              : "No finished items are currently clearable."}
+                          </p>
+                          {heldDoneCount > 0 ? (
+                            <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                              {heldDoneCount} finished {heldDoneCount === 1 ? "item" : "items"}{" "}
+                              linked to an active deploy hold will be kept.
+                            </p>
+                          ) : null}
+                          {dirtyKeptDetails.length > 0 ? (
+                            <p className="text-[11px] text-muted-foreground">
+                              Local changes and unmerged commits stay on disk.
+                            </p>
+                          ) : null}
+                        </div>
+                        {clearableDoneCount > 0 ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            disabled={busy}
+                            onClick={() => void handleClearDone()}
+                          >
+                            {clearingDone ? "Clearing…" : `Clear ${clearableDoneCount} finished`}
+                          </Button>
+                        ) : null}
+                      </div>
+                    </section>
+                  ) : null}
+                </DialogPanel>
+
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={clearingDone || cleaningStorage || discardingWorktree}
+                    onClick={() => setCleanupDialogOpen(false)}
+                  >
+                    Close
+                  </Button>
+                </DialogFooter>
+              </>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+
+      {snapshot ? (
+        <VibeReleaseDialog
+          open={releaseOpen}
+          initialTab={releaseInitialTab}
+          initialHistoryReleaseId={releaseHistoryTarget?.releaseId}
+          heldReleaseIds={
+            releaseHistoryTarget?.holdItemId
+              ? snapshot.deployHolds
+                  ?.filter((hold) => hold.itemId === releaseHistoryTarget.holdItemId)
+                  .map((hold) => hold.releaseId)
+              : undefined
+          }
+          onOpenChange={setReleaseOpen}
+          onCloseComplete={handleReleaseCloseComplete}
+          environmentId={environmentId}
+          projectId={projectId}
+          projectTitle={project?.title ?? "Vibe board"}
+          workspaceRoot={project?.workspaceRoot}
+          repositorySnapshot={snapshot}
+          releaseApproval={releaseApproval}
+          releaseModelSelection={board?.releaseModelSelection ?? null}
+          fallbackReleaseSelection={effectiveReviewerSelection}
+          deployQueuePolicy={board?.deployQueuePolicy}
+          autoDeploySettleMinutes={board?.autoDeploySettleMinutes}
+          preInstallDrainMinutes={board?.preInstallDrainMinutes}
+          deployMode={board?.deployMode ?? "manual"}
+          deployWorkflowFiles={board?.deployWorkflowFiles ?? []}
+          deployPrompt={board?.deployPrompt ?? null}
+          deployModelSelection={board?.deployModelSelection ?? null}
+          activeAccountSwitch={accountSwitch.providerAccountSwitch}
+          addingAccount={claudeAccounts.addingClaudeAccount}
+          environmentLabel={boardEnvironmentLabel}
+          onSwitchReleaseProviderAccount={requestRoleProviderAccountSwitch("releaseDialog")}
+          onSwitchDeployProviderAccount={requestRoleProviderAccountSwitch("deployDialog")}
+          onSignInAccount={(instanceId) =>
+            void accountSwitch.beginProviderAccountSwitch(instanceId)
+          }
+          onAddReleaseAccount={(model) => triggerAddClaudeAccount("releaseDialog", model)}
+          onAddDeployAccount={(model) => triggerAddClaudeAccount("deployDialog", model)}
+          onRemoveAccount={claudeAccounts.removeClaudeAccount}
+          onManageAccounts={manageProviderAccounts}
+          onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+          recentReleases={snapshot.recentReleases ?? []}
+          failedDeployTotal={snapshot.failedDeployCount}
+          activeDeployTotal={snapshot.activeDeployCount}
+          instanceEntries={instanceEntries}
+          envProviders={envProviders}
+          environmentSettings={environmentSettings}
+          tagStyles={board?.tagStyles}
+          onInspectItem={openItem}
+          onOpenThread={(threadId) =>
+            void navigate({
+              to: "/$environmentId/$threadId",
+              params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
+            })
+          }
+        />
+      ) : null}
+
+      <Dialog
+        open={pendingDoneDropTarget !== null}
+        onOpenChange={(open) => !open && setPendingDoneDropItem(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          {(() => {
+            const targetItem = pendingDoneDropTarget;
+            if (!targetItem) return null;
+            const graded = latestAcceptableVibeReview(
+              targetItem,
+              reviewsByItem.get(targetItem.itemId) ?? [],
+            );
+            const lowest = graded ? lowestVibeGrade(graded.grades) : null;
+            const outcome = describeVibeAcceptOutcome({
+              item: targetItem,
+              targetReview: graded,
+              releaseApproval,
+              targetBranch: board?.targetBranch ?? snapshot?.baseBranch ?? null,
+              activeMergeCount: shippingItemsCount,
+              activeDeployCount,
+            });
+            const needsCaution = outcome.willStopActiveTurn || outcome.willResetWorktree;
+            const dropAcceptHeld = isVibeItemAcceptHeld(targetItem, acceptHoldMessage);
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle className="flex items-start gap-2 pr-8 text-base">
+                    {needsCaution ? (
+                      <AlertTriangleIcon
+                        className="size-4 shrink-0 text-amber-500"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <CheckCircle2Icon
+                        className="size-4 shrink-0 text-emerald-500"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="min-w-0 wrap-anywhere">
+                      {graded
+                        ? `Accept Round ${graded.round}${lowest ? ` (min ${lowest})` : ""} for “${targetItem.title}”?`
+                        : `Accept “${targetItem.title}” as Staged?`}
+                    </span>
+                  </DialogTitle>
+                  <DialogDescription className="text-xs leading-relaxed">
+                    {outcome.snapshotSummary}
+                  </DialogDescription>
+                </DialogHeader>
+                <DialogPanel className="flex flex-col gap-3">
+                  <div className="space-y-2 rounded-xl border border-border/75 bg-muted/30 p-3 text-xs leading-relaxed">
+                    <div className="flex items-start gap-2 text-foreground">
+                      <RocketIcon
+                        className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0">{outcome.destinationSummary}</span>
+                    </div>
+                    <div className="flex items-start gap-2 text-muted-foreground">
+                      <ShieldCheckIcon
+                        className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0">{outcome.pipelineSafetySummary}</span>
+                    </div>
+                  </div>
+                  {dropAcceptHeld ? (
+                    <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+                      {queueHoldMessage}
+                    </p>
+                  ) : null}
+                </DialogPanel>
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={acceptingDoneDrop}
+                    onClick={() => setPendingDoneDropItem(null)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={acceptingDoneDrop || dropAcceptHeld || !canAcceptVibeItem(targetItem)}
+                    onClick={async () => {
+                      const ineligibilityReason = getVibeItemAcceptIneligibilityReason(targetItem);
+                      if (ineligibilityReason !== null) {
+                        setPendingDoneDropItem(null);
+                        toastManager.add({
+                          type: "error",
+                          title: "Could not accept item",
+                          description: ineligibilityReason,
+                        });
+                        return;
+                      }
+                      setAcceptingDoneDrop(true);
+                      try {
+                        const result = await acceptItem({
+                          environmentId,
+                          input: {
+                            itemId: targetItem.itemId,
+                            ...(graded ? { reviewId: graded.reviewId } : {}),
+                          },
+                        });
+                        if (result._tag === "Failure") {
+                          const failure = squashAtomCommandFailure(result);
+                          toastManager.add({
+                            type: "error",
+                            title: "Could not accept item",
+                            description:
+                              failure instanceof Error ? failure.message : String(failure),
+                          });
+                        } else {
+                          setPendingDoneDropItem(null);
+                          toastManager.add({
+                            type: "success",
+                            title: graded ? `Accepted Round ${graded.round}` : "Accepted as Staged",
+                            description:
+                              result.value.status === "merging"
+                                ? "Queued for Auto-merge into the target branch."
+                                : result.value.status === "ready-to-release"
+                                  ? "Staged in Release for final shipping."
+                                  : "Moved to Staged.",
+                          });
+                        }
+                      } finally {
+                        setAcceptingDoneDrop(false);
+                      }
+                    }}
+                  >
+                    <CheckCircle2Icon className="size-3.5" aria-hidden="true" />
+                    {acceptingDoneDrop
+                      ? "Accepting…"
+                      : outcome.willResetWorktree
+                        ? "Reset & Accept"
+                        : "Accept"}
+                  </Button>
+                </DialogFooter>
+              </>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={customAgentsOpen} onOpenChange={setCustomAgentsOpen}>
+        <DialogContent className="sm:max-w-xs">
+          <DialogHeader>
+            <DialogTitle className="text-base">Custom concurrent agents</DialogTitle>
+            <DialogDescription className="text-xs">
+              Choose how many agents can run simultaneously on this board (1–
+              {VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD}).
+            </DialogDescription>
+          </DialogHeader>
+          <DialogPanel className="flex flex-col gap-2">
+            <Input
+              type="number"
+              className="sm:max-md:[&_input]:text-base"
+              inputMode="numeric"
+              min={1}
+              max={VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD}
+              autoFocus={!isCoarsePointerDevice()}
+              value={customAgentsInput}
+              onChange={(event) => {
+                setCustomAgentsInput(event.target.value);
+                setCustomAgentsError(null);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  const parsed = Number.parseInt(customAgentsInput.trim(), 10);
+                  if (
+                    !Number.isInteger(parsed) ||
+                    parsed < 1 ||
+                    parsed > VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD
+                  ) {
+                    setCustomAgentsError(
+                      `Enter a whole number between 1 and ${VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD}.`,
+                    );
+                    return;
+                  }
+                  void updateBoard({
+                    environmentId,
+                    input: { projectId, maxConcurrentAgents: parsed },
+                  });
+                  setCustomAgentsOpen(false);
+                }
+              }}
+            />
+            {customAgentsError ? (
+              <p className="text-xs text-destructive">{customAgentsError}</p>
+            ) : null}
+          </DialogPanel>
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => setCustomAgentsOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                const parsed = Number.parseInt(customAgentsInput.trim(), 10);
+                if (
+                  !Number.isInteger(parsed) ||
+                  parsed < 1 ||
+                  parsed > VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD
+                ) {
+                  setCustomAgentsError(
+                    `Enter a whole number between 1 and ${VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD}.`,
+                  );
+                  return;
+                }
+                void updateBoard({
+                  environmentId,
+                  input: { projectId, maxConcurrentAgents: parsed },
+                });
+                setCustomAgentsOpen(false);
+              }}
+            >
+              Apply
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <ProviderAccountActionDialog
+        environmentId={environmentId}
+        environmentLabel={boardEnvironmentLabel}
+        providers={envProviders}
+        pending={accountSwitch.pendingProviderAccountAction}
+        onClose={accountSwitch.clearPendingProviderAccountSwitch}
+        onConfirm={accountSwitch.confirmProviderAccountSwitch}
+        renderClaudeAccounts={renderDialogClaudeAccounts}
+      />
+      {accountSwitch.providerAccountSwitch && !accountSwitch.providerAccountSwitchHidden ? (
+        <ProviderAccountSwitchOverlay
+          environmentLabel={boardEnvironmentLabel ?? undefined}
+          state={accountSwitch.providerAccountSwitch}
+          provider={
+            envProviders.find(
+              (provider) => provider.instanceId === accountSwitch.providerAccountSwitch?.instanceId,
+            ) ?? null
+          }
+          cancelling={accountSwitch.providerAccountSwitchCancelling}
+          submittingCode={accountSwitch.providerAccountSwitchSubmittingCode}
+          onCancel={() => void accountSwitch.cancelActiveProviderAccountSwitch()}
+          onDismiss={accountSwitch.dismissProviderAccountSwitch}
+          onOpenAuthLink={accountSwitch.openProviderAuthenticationLink}
+          onOpenAuthLinkHere={
+            accountSwitch.providerAuthOpensHere
+              ? accountSwitch.openProviderAuthenticationLinkHere
+              : undefined
+          }
+          onRetry={accountSwitch.retryProviderAccountSwitch}
+          onSubmitAuthCode={accountSwitch.submitActiveProviderAuthenticationCode}
+        />
+      ) : null}
+
+      {/* New Vibe item dialog with Auto triage + Manual tabs, tags, and media paste */}
+      <Dialog
+        open={createOpen}
+        onOpenChange={(nextOpen) => {
+          setCreateOpen(nextOpen);
+          if (!nextOpen) {
+            setEditingFailedIntakeRun(null);
+            setKeptFailedAttachments([]);
+            setCreateError(null);
+          }
+        }}
+      >
+        <DialogContent
+          ref={createDialogPopupRef}
+          initialFocus={() => {
+            if (isCoarsePointerDevice()) {
+              return createDialogPopupRef.current;
+            }
+            return createMode === "auto"
+              ? (createAutoPromptRef.current ?? createDialogPopupRef.current)
+              : (createManualTitleRef.current ?? createDialogPopupRef.current);
+          }}
+          className="max-w-lg"
+          onPaste={handleCreateDialogPaste}
+          onDragEnter={(event) => {
+            if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+            createDragDepthRef.current += 1;
+            setCreateDragOver(true);
+          }}
+          onDragOver={(event) => {
+            if (Array.from(event.dataTransfer.types).includes("Files")) {
+              event.preventDefault();
+            }
+          }}
+          onDragLeave={(event) => {
+            if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+            createDragDepthRef.current = Math.max(0, createDragDepthRef.current - 1);
+            if (createDragDepthRef.current === 0) {
+              setCreateDragOver(false);
+            }
+          }}
+          onDrop={(event) => {
+            createDragDepthRef.current = 0;
+            setCreateDragOver(false);
+            handleCreateDialogDrop(event);
+          }}
+        >
+          <DialogHeader className="shrink-0 max-sm:px-4 max-sm:pt-4 max-sm:pb-2.5 max-md:[[data-keyboard-open=true]_&]:gap-1 max-md:[[data-keyboard-open=true]_&]:px-4 max-md:[[data-keyboard-open=true]_&]:py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 pr-8 max-md:[[data-keyboard-open=true]_&]:flex-nowrap max-md:[[data-keyboard-open=true]_&]:gap-1.5">
+              <div className="flex min-w-0 items-center gap-2 max-md:[[data-keyboard-open=true]_&]:gap-1.5">
+                <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg border border-primary/25 bg-primary/10 text-primary max-sm:[[data-keyboard-open=true]_&]:hidden">
+                  <SparklesIcon className="size-3.5" />
+                </span>
+                <DialogTitle className="max-md:[[data-keyboard-open=true]_&]:truncate max-md:[[data-keyboard-open=true]_&]:text-[15px]">
+                  {editingFailedIntakeRun !== null && createMode === "auto"
+                    ? "Edit & retry Auto-route"
+                    : "New Vibe request"}
+                </DialogTitle>
+              </div>
+              <div
+                role="tablist"
+                aria-label="New request mode"
+                className="inline-flex max-w-full shrink-0 flex-wrap rounded-lg border border-border/80 bg-muted/50 p-0.5 text-xs"
+                onKeyDown={(event) => {
+                  let nextMode: "auto" | "manual" | null = null;
+                  if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+                    nextMode = createMode === "auto" ? "manual" : "auto";
+                  } else if (event.key === "Home") {
+                    nextMode = "auto";
+                  } else if (event.key === "End") {
+                    nextMode = "manual";
+                  }
+                  if (!nextMode) return;
+                  event.preventDefault();
+                  setCreateMode(nextMode);
+                  setCreateError(null);
+                  const nextTab =
+                    nextMode === "auto" ? createAutoTabRef.current : createManualTabRef.current;
+                  nextTab?.focus();
+                }}
+              >
+                <button
+                  ref={createAutoTabRef}
+                  id="vibe-create-tab-auto"
+                  type="button"
+                  role="tab"
+                  aria-selected={createMode === "auto"}
+                  aria-controls="vibe-create-tabpanel-auto"
+                  tabIndex={createMode === "auto" ? 0 : -1}
+                  onClick={() => {
+                    setCreateMode("auto");
+                    setCreateError(null);
+                  }}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors max-md:[[data-keyboard-open=true]_&]:px-2 max-md:[[data-keyboard-open=true]_&]:py-0.5",
+                    createMode === "auto"
+                      ? "bg-background text-foreground shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <SparklesIcon className="size-3" />
+                  Auto
+                </button>
+                <button
+                  ref={createManualTabRef}
+                  id="vibe-create-tab-manual"
+                  type="button"
+                  role="tab"
+                  aria-selected={createMode === "manual"}
+                  aria-controls="vibe-create-tabpanel-manual"
+                  tabIndex={createMode === "manual" ? 0 : -1}
+                  onClick={() => {
+                    setCreateMode("manual");
+                    setCreateError(null);
+                  }}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors max-md:[[data-keyboard-open=true]_&]:px-2 max-md:[[data-keyboard-open=true]_&]:py-0.5",
+                    createMode === "manual"
+                      ? "bg-background text-foreground shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <PlusIcon className="size-3" />
+                  Manual
+                </button>
+              </div>
+            </div>
+            <DialogDescription className="max-md:[[data-keyboard-open=true]_&]:hidden">
+              {createMode === "auto"
+                ? "Drop a quick bug report, tweak, or screenshots. An agent routes it to the right active thread/item or creates a new card with the right tags."
+                : "Add a structured task to the queue. The Builder implements it in its own chat, then an independent Reviewer grades the work before landing."}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogPanel className="flex flex-col gap-3.5 max-sm:px-4 max-sm:pb-3 max-md:[[data-keyboard-open=true]_&]:gap-2 max-md:[[data-keyboard-open=true]_&]:px-4 max-md:[[data-keyboard-open=true]_&]:pb-2">
+            <input
+              ref={createAttachmentInputRef}
+              type="file"
+              accept="image/*,.heic,.heif"
+              multiple
+              className="hidden"
+              disabled={creating || newAttachments.length >= VIBE_MAX_ITEM_ATTACHMENTS}
+              onChange={(event) => {
+                const files = Array.from(event.target.files ?? []);
+                event.target.value = "";
+                if (creatingRef.current) return;
+                void addNewItemFiles(files, "pick");
+              }}
+            />
+            {canChooseRetention ? (
+              <div className="max-md:[[data-keyboard-open=true]_&]:hidden">
+                <KeepWorktreeSwitch
+                  checked={
+                    keepChoice ?? projectKeep ?? environmentSettings.keepVibeWorktrees ?? false
+                  }
+                  disabled={creating || savingRetention}
+                  onChange={setKeepChoice}
+                >
+                  Keep after completion or deletion.{" "}
+                  {keepChoice !== undefined
+                    ? "This project will remember your choice."
+                    : projectKeep != null
+                      ? "Using this project’s last choice."
+                      : "Following Settings."}
+                  {projectKeep != null ? (
+                    <button
+                      type="button"
+                      disabled={creating || savingRetention}
+                      onClick={() => void resetRetentionDefault()}
+                      className="ml-1 font-medium text-foreground underline underline-offset-2"
+                    >
+                      Use Settings default
+                    </button>
+                  ) : null}
+                </KeepWorktreeSwitch>
+              </div>
+            ) : null}
+            {createError ? (
+              <div
+                role="alert"
+                className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-1.5 text-xs leading-snug text-destructive"
+              >
+                <VibeCollapsibleText text={createError} expandLabel="Show full error" />
+              </div>
+            ) : null}
+
+            {createMode === "auto" ? (
+              <div
+                id="vibe-create-tabpanel-auto"
+                role="tabpanel"
+                aria-labelledby="vibe-create-tab-auto"
+                className="flex flex-col gap-3 max-md:[[data-keyboard-open=true]_&]:gap-2"
+              >
+                {envProviders.length > 0 ? (
+                  <div className="flex flex-col gap-1.5">
+                    <button
+                      type="button"
+                      data-slot="vibe-auto-model-compact-toggle"
+                      aria-expanded={mobileModelControlsExpanded}
+                      aria-controls="vibe-auto-model-controls"
+                      onClick={() => setMobileModelControlsExpanded((prev) => !prev)}
+                      className="hidden h-7 w-full items-center justify-between gap-2 rounded-md border border-border/75 bg-muted/40 px-2.5 text-left text-xs text-foreground transition-colors hover:bg-muted/70 max-md:[[data-keyboard-open=true]_&]:inline-flex"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="shrink-0 text-[11px] text-muted-foreground">Model</span>
+                        <span className="min-w-0 truncate font-medium">
+                          {autoIntakeCompactModelLabel}
+                        </span>
+                      </span>
+                      <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
+                        <span>{mobileModelControlsExpanded ? "Hide" : "Change"}</span>
+                        {mobileModelControlsExpanded ? (
+                          <ChevronUpIcon className="size-3.5" aria-hidden="true" />
+                        ) : (
+                          <ChevronDownIcon className="size-3.5" aria-hidden="true" />
+                        )}
+                      </span>
+                    </button>
+                    <div
+                      id="vibe-auto-model-controls"
+                      className={cn(
+                        "flex flex-col gap-1.5",
+                        !mobileModelControlsExpanded &&
+                          "max-md:[[data-keyboard-open=true]_&]:hidden",
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-2 max-md:[[data-keyboard-open=true]_&]:hidden">
+                        <span className="text-xs font-medium text-foreground">
+                          {environmentSettings.chatMode === "shared-backend"
+                            ? "Auto-route provider"
+                            : "Auto-route model & account"}
+                        </span>
+                        <span className="text-[11px] text-muted-foreground">
+                          Remembered for this project
+                        </span>
+                      </div>
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        {environmentSettings.chatMode === "shared-backend" ? (
+                          <VibeSharedProvider
+                            settings={environmentSettings}
+                            providers={envProviders}
+                            assigned={effectiveAutoIntakeSelection}
+                            label="Auto-route"
+                            onSelect={updateAutoIntakeModel}
+                          />
+                        ) : (
+                          <>
+                            <ProviderModelPicker
+                              environmentId={environmentId}
+                              activeInstanceId={effectiveAutoIntakeSelection.instanceId}
+                              model={effectiveAutoIntakeSelection.model}
+                              lockedProvider={null}
+                              instanceEntries={instanceEntries}
+                              modelOptionsByInstance={autoIntakeModelOptionsByInstance}
+                              triggerVariant="outline"
+                              triggerClassName="h-9 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+                              triggerAriaLabel="Auto-route model"
+                              onSwitchProviderAccount={requestRoleProviderAccountSwitch(
+                                "autoIntake",
+                              )}
+                              onInstanceModelChange={(
+                                instanceId: ProviderInstanceId,
+                                model: string,
+                              ) => {
+                                const nextSelection = selectAppModelWithHighEffort(
+                                  effectiveAutoIntakeSelection,
+                                  createModelSelection(instanceId, model),
+                                  envProviders,
+                                );
+                                updateAutoIntakeModel(nextSelection);
+                              }}
+                            />
+                            <TraitsPicker
+                              provider={activeAutoIntakeEntry?.driverKind ?? DEFAULT_DRIVER_KIND}
+                              models={activeAutoIntakeEntry?.models ?? []}
+                              model={effectiveAutoIntakeSelection.model}
+                              prompt=""
+                              onPromptChange={() => {}}
+                              modelOptions={effectiveAutoIntakeSelection.options}
+                              allowPromptInjectedEffort={false}
+                              triggerVariant="outline"
+                              triggerClassName="h-9 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+                              onModelOptionsChange={(nextOptions) => {
+                                updateAutoIntakeModel(
+                                  createModelSelection(
+                                    effectiveAutoIntakeSelection.instanceId,
+                                    effectiveAutoIntakeSelection.model,
+                                    nextOptions,
+                                  ),
+                                );
+                              }}
+                            />
+                            <ProviderAccountSwitcher
+                              providers={envProviders}
+                              activeInstanceId={effectiveAutoIntakeSelection.instanceId}
+                              activeSwitch={accountSwitch.providerAccountSwitch}
+                              activeModel={effectiveAutoIntakeSelection.model}
+                              environmentId={environmentId}
+                              triggerLabel="Auto-route provider account"
+                              onSwitchUser={requestRoleProviderAccountSwitch("autoIntake")}
+                              onUseAccount={(instanceId, model) => {
+                                const nextSelection = selectAppModelWithHighEffort(
+                                  effectiveAutoIntakeSelection,
+                                  createModelSelection(instanceId, model),
+                                  envProviders,
+                                );
+                                updateAutoIntakeModel(nextSelection);
+                              }}
+                              onSignInAccount={(instanceId) =>
+                                void accountSwitch.beginProviderAccountSwitch(instanceId)
+                              }
+                              addingAccount={claudeAccounts.addingClaudeAccount}
+                              onAddAccount={() =>
+                                triggerAddClaudeAccount(
+                                  "autoIntake",
+                                  effectiveAutoIntakeSelection.model,
+                                )
+                              }
+                              selectionContext={`Choose an account for Auto-route on ${boardEnvironmentLabel ? notificationDisplayText(boardEnvironmentLabel) : "this environment"}. Your selection is saved for this project.`}
+                              onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                              onManageAccounts={manageProviderAccounts}
+                              onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                            />{" "}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="flex flex-col gap-1.5 max-md:[[data-keyboard-open=true]_&]:gap-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="vibe-auto-prompt"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      Request
+                    </label>
+                    {editingFailedIntakeRun !== null ? (
+                      <span className="text-[11px] text-muted-foreground">
+                        Retrying failed request
+                      </span>
+                    ) : null}
+                  </div>
+                  {editingFailedIntakeRun !== null && keptFailedAttachments.length > 0 ? (
+                    <div
+                      data-slot="vibe-retry-kept-attachments"
+                      aria-label={`Preserved attachments (${keptFailedAttachments.length})`}
+                      className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/70 bg-muted/35 px-2.5 py-1.5"
+                    >
+                      <span className="text-[11px] font-medium text-muted-foreground">
+                        Kept from failed request:
+                      </span>
+                      {keptFailedAttachments.map((attachment) => (
+                        <span
+                          key={attachment.id}
+                          className="inline-flex max-w-48 items-center gap-1 rounded-md border border-border/80 bg-background/90 px-2 py-0.5 text-[11px] text-foreground"
+                        >
+                          <span className="min-w-0 truncate" title={attachment.name}>
+                            {attachment.name}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`Remove preserved attachment ${attachment.name}`}
+                            disabled={creating}
+                            onClick={() =>
+                              setKeptFailedAttachments((prev) =>
+                                prev.filter((entry) => entry.id !== attachment.id),
+                              )
+                            }
+                            className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                          >
+                            <XIcon className="size-2.5" aria-hidden="true" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                  <VibeRequestComposer
+                    id="vibe-auto-prompt"
+                    textareaRef={createAutoPromptRef}
+                    value={autoPrompt}
+                    onChange={setAutoPrompt}
+                    onSubmitShortcut={() => void handleAutoIntake()}
+                    rows={4}
+                    disabled={creating}
+                    textareaClassName="min-h-28 max-sm:min-h-24 max-h-72 max-md:[[data-keyboard-open=true]_&]:min-h-20 max-md:[[data-keyboard-open=true]_&]:max-h-36"
+                    placeholder="e.g. Shadows flicker on the bridge at sunset — see screenshot. Check if an active task already owns lighting or queue a high-priority bug."
+                    ariaLabel="Auto request"
+                    attachments={newAttachments}
+                    maxAttachments={VIBE_MAX_ITEM_ATTACHMENTS}
+                    onPickFiles={() => createAttachmentInputRef.current?.click()}
+                    onRemoveAttachment={removeNewAttachment}
+                    attachmentFeedback={attachmentFeedback}
+                    statusAnnouncement={attachmentStatusMessage}
+                    isDragOver={createDragOver}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div
+                id="vibe-create-tabpanel-manual"
+                role="tabpanel"
+                aria-labelledby="vibe-create-tab-manual"
+                className="flex flex-col gap-3.5 max-md:[[data-keyboard-open=true]_&]:gap-2"
+              >
+                <div className="flex flex-col gap-1.5 max-md:[[data-keyboard-open=true]_&]:gap-1">
+                  <label htmlFor="vibe-new-title" className="text-xs font-medium text-foreground">
+                    Title
+                  </label>
+                  <Input
+                    ref={createManualTitleRef}
+                    id="vibe-new-title"
+                    value={newTitle}
+                    onChange={(event) => setNewTitle(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing) return;
+                      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                        event.preventDefault();
+                        void handleCreateItem();
+                        return;
+                      }
+                      if (
+                        event.key === "Enter" &&
+                        !event.shiftKey &&
+                        !event.altKey &&
+                        !event.metaKey &&
+                        !event.ctrlKey
+                      ) {
+                        event.preventDefault();
+                        createManualDescriptionRef.current?.focus();
+                      }
+                    }}
+                    enterKeyHint="next"
+                    placeholder="e.g. Add keyboard navigation to the Kanban board"
+                    aria-label="New item title"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <button
+                    type="button"
+                    data-slot="vibe-manual-meta-compact-toggle"
+                    aria-expanded={mobileManualMetaExpanded}
+                    aria-controls="vibe-manual-meta-controls"
+                    onClick={() => setMobileManualMetaExpanded((prev) => !prev)}
+                    className="hidden h-7 w-full items-center justify-between gap-2 rounded-md border border-border/75 bg-muted/40 px-2.5 text-left text-xs text-foreground transition-colors hover:bg-muted/70 max-md:[[data-keyboard-open=true]_&]:inline-flex"
+                  >
+                    <span className="min-w-0 truncate font-medium">{manualMetaCompactLabel}</span>
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
+                      <span>{mobileManualMetaExpanded ? "Hide" : "Options"}</span>
+                      {mobileManualMetaExpanded ? (
+                        <ChevronUpIcon className="size-3.5" aria-hidden="true" />
+                      ) : (
+                        <ChevronDownIcon className="size-3.5" aria-hidden="true" />
+                      )}
+                    </span>
+                  </button>
+                  <div
+                    id="vibe-manual-meta-controls"
+                    className={cn(
+                      "grid grid-cols-2 gap-2.5",
+                      !mobileManualMetaExpanded && "max-md:[[data-keyboard-open=true]_&]:hidden",
+                    )}
+                  >
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-xs font-medium text-foreground">Type</span>
+                      <Select
+                        value={newItemType ?? "__none__"}
+                        onValueChange={(value) =>
+                          setNewItemType(
+                            value && value !== "__none__" ? (value as VibeItemType) : null,
+                          )
+                        }
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          aria-label="New item type"
+                          className="w-full min-w-0 text-xs"
+                        >
+                          {newItemType ? VIBE_ITEM_TYPE_META[newItemType].label : "None"}
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem value="__none__">None</SelectItem>
+                          {VIBE_ITEM_TYPES.map((type) => (
+                            <SelectItem key={type} value={type}>
+                              {VIBE_ITEM_TYPE_META[type].label}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-xs font-medium text-foreground">Priority</span>
+                      <Select
+                        value={newPriority ?? "__none__"}
+                        onValueChange={(value) =>
+                          setNewPriority(
+                            value && value !== "__none__" ? (value as VibeItemPriority) : null,
+                          )
+                        }
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          aria-label="New item priority"
+                          className="w-full min-w-0 text-xs"
+                        >
+                          {newPriority ? VIBE_PRIORITY_META[newPriority].label : "None"}
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem value="__none__">None</SelectItem>
+                          {VIBE_ITEM_PRIORITIES.map((priority) => (
+                            <SelectItem key={priority} value={priority}>
+                              {VIBE_PRIORITY_META[priority].label}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5 max-md:[[data-keyboard-open=true]_&]:gap-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="vibe-new-description"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      Brief &amp; acceptance criteria
+                    </label>
+                    <span className="text-[11px] text-muted-foreground max-md:[[data-keyboard-open=true]_&]:hidden">
+                      Markdown supported
+                    </span>
+                  </div>
+                  <VibeRequestComposer
+                    id="vibe-new-description"
+                    textareaRef={createManualDescriptionRef}
+                    value={newDescription}
+                    onChange={setNewDescription}
+                    onSubmitShortcut={() => void handleCreateItem()}
+                    rows={4}
+                    disabled={creating}
+                    textareaClassName="min-h-26 max-sm:min-h-22 max-h-72 max-md:[[data-keyboard-open=true]_&]:min-h-18 max-md:[[data-keyboard-open=true]_&]:max-h-32"
+                    placeholder="Describe the goal, edge cases, constraints, and how it should be verified…"
+                    ariaLabel="New item description"
+                    attachments={newAttachments}
+                    maxAttachments={VIBE_MAX_ITEM_ATTACHMENTS}
+                    onPickFiles={() => createAttachmentInputRef.current?.click()}
+                    onRemoveAttachment={removeNewAttachment}
+                    attachmentFeedback={attachmentFeedback}
+                    statusAnnouncement={attachmentStatusMessage}
+                    isDragOver={createDragOver}
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <span id={newFastModeLabelId} className="text-xs font-medium text-foreground">
+                    Build &amp; review mode
+                  </span>
+                  <VibeFastModePicker
+                    value={newFastMode}
+                    onChange={setNewFastMode}
+                    board={board}
+                    disabled={creating}
+                    labelId={newFastModeLabelId}
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-xs font-medium text-foreground">Tags</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {newTags.map((tag) => (
+                      <span
+                        key={tag}
+                        className={cn(
+                          "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                          vibeCustomTagClassName(tag, board?.tagStyles),
+                        )}
+                      >
+                        <span className="min-w-0 truncate">{tag}</span>
+                        <button
+                          type="button"
+                          aria-label={`Remove tag ${tag}`}
+                          onClick={() =>
+                            setNewTags((prev) => prev.filter((entry) => entry !== tag))
+                          }
+                          className="grid size-4 shrink-0 place-items-center rounded-full opacity-70 hover:opacity-100"
+                        >
+                          <XIcon className="size-2.5" />
+                        </button>
+                      </span>
+                    ))}
+                    {newTags.length < VIBE_MAX_TAGS_PER_ITEM ? (
+                      <VibeInlineTagAdder
+                        onAddTag={addDraftTag}
+                        pillSize="sm"
+                        inputAriaLabel="Add tag"
+                        placeholder="Add tag…"
+                        resetKey={`${createOpen ? "open" : "closed"}:${createMode}`}
+                      />
+                    ) : null}
+                  </div>
+                  {availableManualCuratedTags.length > 0 &&
+                  newTags.length < VIBE_MAX_TAGS_PER_ITEM ? (
+                    <div
+                      role="group"
+                      aria-label="Curated tags"
+                      className="flex flex-wrap items-center gap-1"
+                    >
+                      {availableManualCuratedTags.map((tag) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          aria-label={`Add tag ${tag}`}
+                          onClick={() => addDraftTag(tag)}
+                          className="inline-flex items-center gap-0.5 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/45 hover:bg-accent hover:text-foreground"
+                        >
+                          <PlusIcon className="size-2.5 opacity-70" aria-hidden="true" />
+                          <span>{tag}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* Optional schedule / recurrence */}
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+                      <ClockIcon className="size-3 text-muted-foreground" aria-hidden="true" />
+                      Schedule
+                    </span>
+                    <button
+                      type="button"
+                      data-slot="vibe-create-schedule-toggle"
+                      aria-expanded={newScheduleOpen}
+                      onClick={() => {
+                        const nextOpen = !newScheduleOpen;
+                        setNewScheduleOpen(nextOpen);
+                        if (nextOpen && newScheduleDraft.mode === "none") {
+                          setNewScheduleDraft({
+                            ...createDefaultVibeScheduleDraft(Date.now()),
+                            mode: "once",
+                          });
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                    >
+                      {newScheduleOpen
+                        ? "Hide"
+                        : newScheduleDraft.mode === "none"
+                          ? "Schedule or repeat…"
+                          : "Edit schedule"}
+                    </button>
+                  </div>
+                  {newScheduleOpen ? (
+                    <VibeScheduleEditor
+                      draft={newScheduleDraft}
+                      onChange={setNewScheduleDraft}
+                      disabled={creating}
+                      compact
+                    />
+                  ) : newScheduleDraft.mode !== "none" ? (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/[0.06] px-2.5 py-1.5 text-[11px] text-indigo-800 dark:text-indigo-200">
+                      <span className="truncate">
+                        {(() => {
+                          const res = draftToVibeSchedule(
+                            newScheduleDraft,
+                            new Date().toISOString(),
+                          );
+                          if (!res.ok) return res.error;
+                          const info = getVibeItemSchedulePresentation(
+                            {
+                              status: "queued",
+                              startedAt: null,
+                              workerThreadId: null,
+                              schedule: res.schedule,
+                              nextRunAt: res.nextRunAt,
+                              lastTriggeredAt: null,
+                            },
+                            Date.now(),
+                          );
+                          return info.fullTooltip ?? "Scheduled";
+                        })()}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNewScheduleDraft(createDefaultVibeScheduleDraft(Date.now()))
+                        }
+                        className="shrink-0 font-medium underline underline-offset-2"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            )}
+          </DialogPanel>
+          <DialogFooter className="shrink-0 max-sm:px-4 max-sm:py-3 sm:items-center sm:justify-between max-md:[[data-keyboard-open=true]_&]:px-4 max-md:[[data-keyboard-open=true]_&]:py-2">
+            <span className="hidden text-[11px] text-muted-foreground sm:pointer-fine:inline">
+              Press{" "}
+              <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px]">
+                {isMacShortcuts ? "⌘↵" : "Ctrl+↵"}
+              </kbd>{" "}
+              {createMode === "auto" ? "to route" : "to queue"}
+            </span>
+            <div className="flex flex-col-reverse gap-2 sm:flex-row max-md:[[data-keyboard-open=true]_&]:flex-row max-md:[[data-keyboard-open=true]_&]:justify-end">
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={creating}
+                onClick={() => setCreateOpen(false)}
+              >
+                Cancel
+              </Button>
+              {createMode === "auto" ? (
+                <Button
+                  type="button"
+                  disabled={
+                    creating ||
+                    (autoPrompt.trim().length === 0 &&
+                      newAttachments.length === 0 &&
+                      (editingFailedIntakeRun === null || keptFailedAttachments.length === 0))
+                  }
+                  onClick={() => void handleAutoIntake()}
+                >
+                  <SparklesIcon className="size-3.5" />
+                  {creating
+                    ? "Routing…"
+                    : editingFailedIntakeRun !== null
+                      ? "Retry Auto-route"
+                      : "Auto-route"}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  disabled={creating || newTitle.trim().length === 0}
+                  onClick={() => void handleCreateItem()}
+                >
+                  {newScheduleDraft.mode !== "none" ? (
+                    <ClockIcon className="size-3.5" />
+                  ) : (
+                    <PlusIcon className="size-3.5" />
+                  )}
+                  {creating
+                    ? "Adding…"
+                    : newScheduleDraft.mode !== "none"
+                      ? "Schedule item"
+                      : "Add to queue"}
+                </Button>
+              )}
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <VibeBoardSteerDialog
+        open={boardSteerOpen}
+        onOpenChange={setBoardSteerOpen}
+        environmentId={environmentId}
+        projectTitle={project?.title ?? "Vibe"}
+        steering={boardSteering}
+        stopping={stoppingBoardSteer}
+        onStop={() => void handleStopBoardSteer()}
+        onSteer={handleSteerBoard}
+      />
+    </div>
+  );
+  return (
+    <VibeBoardFastModeProvider value={board?.fastMode === true}>{page}</VibeBoardFastModeProvider>
+  );
+}

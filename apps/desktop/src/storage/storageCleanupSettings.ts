@@ -11,8 +11,9 @@ const decode = Schema.decodeUnknownSync(
   ),
 );
 
-/** Missing settings use the default; unreadable or malformed settings stop cleanup. */
+/** Missing settings use the default; empty, unreadable, or malformed settings stop cleanup. */
 export async function storageCleanupEnabled(settingsPath: string): Promise<boolean> {
+  if (!settingsPath.trim()) return false;
   try {
     return (
       decode(await NodeFSP.readFile(settingsPath, "utf8")).automaticStorageCleanupEnabled ?? true

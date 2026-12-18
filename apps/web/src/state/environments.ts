@@ -41,8 +41,12 @@ export function useEnvironments() {
   const networkStatus = useAtomValue(environmentCatalog.networkStatusValueAtom);
   const presentationById = useAtomValue(environmentPresentations.presentationsAtom);
 
-  const environments = [...presentationById.entries()].map(([environmentId, presentation]) =>
-    projectEnvironmentPresentation(environmentId, presentation),
+  const environments = useMemo(
+    () =>
+      [...presentationById.entries()].map(([environmentId, presentation]) =>
+        projectEnvironmentPresentation(environmentId, presentation),
+      ),
+    [presentationById],
   );
 
   return {
@@ -78,6 +82,22 @@ export function useEnvironment(
   return environmentId === null || presentation === null
     ? null
     : projectEnvironmentPresentation(environmentId, presentation);
+}
+
+/**
+ * Narrow label map derived solely from the static environment catalog so
+ * views displaying sibling environment names or multi-environment indicators do
+ * not re-render on unrelated environments' live connection or server-config ticks.
+ */
+export function useEnvironmentLabelsById(): ReadonlyMap<EnvironmentId, string> {
+  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
+  return useMemo(() => {
+    const labels = new Map<EnvironmentId, string>();
+    for (const [environmentId, entry] of catalog.entries) {
+      labels.set(environmentId, entry.target.label);
+    }
+    return labels;
+  }, [catalog.entries]);
 }
 
 export function usePrimaryEnvironment(): EnvironmentPresentation | null {

@@ -9,8 +9,9 @@ import type { EnvironmentId, ThreadId, VmAgentId } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
+import { isIosWebKit } from "../../browser/isIosWebKit";
 import { isBrowserPushEnabled } from "../../browser/webPush";
 import { derivePendingUserInputs } from "../../session-logic";
 import {
@@ -31,6 +32,9 @@ import {
 } from "../useResponseApprovalNotice";
 
 const MAX_WATCHED_PENDING_THREADS = 8;
+// Each watched thread keeps a full `useThreadDetail` subscription and message
+// snapshot alive in JS memory; cap tightly on iOS WebKit to avoid Jetsam kills.
+const IOS_MAX_WATCHED_PENDING_THREADS = 2;
 
 export function showResponseApprovalToast(
   notice: ResponseApprovalNotice,
@@ -205,27 +209,41 @@ export function PendingResponseApprovalNotificationHost() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const navigate = useNavigate();
 
-  const seenRequestIdsRef = useRef<Set<string>>(new Set());
-  const seededBootRef = useRef(false);
-  const bootPendingThreadKeysRef = useRef<Set<string>>(new Set());
+  const [seenRequestIds] = useState<Set<string>>(() => new Set());
 
+  const maxWatchedPendingThreads = isIosWebKit()
+    ? IOS_MAX_WATCHED_PENDING_THREADS
+    : MAX_WATCHED_PENDING_THREADS;
   const candidateThreads = useMemo(
     () =>
       threads
         .filter((thread) => thread.hasPendingUserInput && thread.archivedAt === null)
         .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-        .slice(0, MAX_WATCHED_PENDING_THREADS),
-    [threads],
+        .slice(0, maxWatchedPendingThreads),
+    [maxWatchedPendingThreads, threads],
   );
 
   // Any thread already waiting at initial bootstrap is seeded silently so page
   // loads and reconnects never replay old approval alerts.
-  if (!seededBootRef.current) {
-    for (const thread of candidateThreads) {
-      bootPendingThreadKeysRef.current.add(`${thread.environmentId}:${thread.id}`);
-    }
-    if (bootstrapped) {
-      seededBootRef.current = true;
+  const [bootSeedState, setBootSeedState] = useState<{
+    readonly seeded: boolean;
+    readonly keys: ReadonlySet<string>;
+  }>(() => ({
+    seeded: bootstrapped,
+    keys: new Set(candidateThreads.map((thread) => `${thread.environmentId}:${thread.id}`)),
+  }));
+  let effectiveBootSeedState = bootSeedState;
+  if (!bootSeedState.seeded) {
+    const missingKeys = candidateThreads
+      .map((thread) => `${thread.environmentId}:${thread.id}`)
+      .filter((key) => !bootSeedState.keys.has(key));
+    if (bootstrapped || missingKeys.length > 0) {
+      const nextKeys = new Set(bootSeedState.keys);
+      for (const key of missingKeys) {
+        nextKeys.add(key);
+      }
+      effectiveBootSeedState = { seeded: bootstrapped, keys: nextKeys };
+      setBootSeedState(effectiveBootSeedState);
     }
   }
 
@@ -261,13 +279,13 @@ export function PendingResponseApprovalNotificationHost() {
     <>
       {candidateThreads.map((thread) => {
         const key = `${thread.environmentId}:${thread.id}`;
-        const seedSilently = !seededBootRef.current || bootPendingThreadKeysRef.current.has(key);
+        const seedSilently = !effectiveBootSeedState.seeded || effectiveBootSeedState.keys.has(key);
         return (
           <ThreadResponseApprovalWatcher
             key={key}
             thread={thread}
             seedSilently={seedSilently}
-            seenRequestIds={seenRequestIdsRef.current}
+            seenRequestIds={seenRequestIds}
             pathname={pathname}
             onOpenTarget={handleOpenTarget}
           />

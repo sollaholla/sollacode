@@ -8,7 +8,7 @@ import * as Fiber from "effect/Fiber";
 import * as Logger from "effect/Logger";
 import * as Scope from "effect/Scope";
 
-import { makeDrainableWorker } from "./DrainableWorker.ts";
+import { makeDrainableWorker, makeKeyedDrainableWorker } from "./DrainableWorker.ts";
 
 const captureErrorLogs = () => {
   const loggedErrors: Array<unknown> = [];
@@ -130,5 +130,100 @@ describe("makeDrainableWorker", () => {
         expect(processed).toEqual(["first", "second"]);
       }),
     ),
+  );
+});
+
+describe("makeKeyedDrainableWorker", () => {
+  it.effect("evicts idle per-key workers after drain and closes active workers on closeKey", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const processed: string[] = [];
+        const fibers = new Map<string, Fiber.Fiber<unknown, unknown>>();
+        const blockedStarted = yield* Deferred.make<void>();
+        const pool = yield* makeKeyedDrainableWorker<string, string, never, never>((item) =>
+          Effect.gen(function* () {
+            fibers.set(item, yield* Effect.fiber);
+            if (item === "hang") {
+              yield* Deferred.succeed(blockedStarted, undefined);
+              return yield* Effect.never;
+            }
+            processed.push(item);
+          }),
+        );
+
+        yield* pool.enqueue("thread-a", "a1");
+        yield* pool.enqueue("thread-a", "a2");
+        yield* pool.enqueue("thread-b", "b1");
+        yield* pool.drain;
+
+        expect(processed).toContain("a1");
+        expect(processed).toContain("a2");
+        expect(processed).toContain("b1");
+        expect(processed.indexOf("a1")).toBeLessThan(processed.indexOf("a2"));
+        expect(yield* pool.activeKeyCount).toBe(0);
+
+        const fiberA = fibers.get("a2");
+        const fiberB = fibers.get("b1");
+        expect(fiberA).toBeDefined();
+        expect(fiberB).toBeDefined();
+        expect(Exit.hasInterrupts(yield* Fiber.await(fiberA!))).toBe(true);
+        expect(Exit.hasInterrupts(yield* Fiber.await(fiberB!))).toBe(true);
+
+        yield* pool.enqueue("thread-c", "hang");
+        yield* Deferred.await(blockedStarted);
+        expect(yield* pool.activeKeyCount).toBe(1);
+        const fiberC = fibers.get("hang");
+        yield* pool.closeKey("thread-c");
+        expect(yield* pool.activeKeyCount).toBe(0);
+        expect(Exit.hasInterrupts(yield* Fiber.await(fiberC!))).toBe(true);
+      }),
+    ),
+  );
+
+  it.effect(
+    "serializes concurrent cold-key enqueue calls onto a single worker and evicts cleanly",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          let inFlight = 0;
+          let maxConcurrency = 0;
+          const workerFibers = new Set<Fiber.Fiber<unknown, unknown>>();
+          const processed: number[] = [];
+
+          const pool = yield* makeKeyedDrainableWorker<string, number, never, never>((item) =>
+            Effect.gen(function* () {
+              workerFibers.add(yield* Effect.fiber);
+              inFlight += 1;
+              maxConcurrency = Math.max(maxConcurrency, inFlight);
+              yield* Effect.yieldNow;
+              processed.push(item);
+              inFlight -= 1;
+            }),
+          );
+
+          const items = Array.from({ length: 16 }, (_, index) => index);
+          yield* Effect.forEach(items, (item) => pool.enqueue("cold-key", item), {
+            concurrency: "unbounded",
+            discard: true,
+          });
+          yield* pool.drain;
+
+          expect(maxConcurrency).toBe(1);
+          expect(processed).toHaveLength(16);
+          expect(workerFibers.size).toBe(1);
+          expect(yield* pool.activeKeyCount).toBe(0);
+          for (const fiber of workerFibers) {
+            expect(Exit.hasInterrupts(yield* Fiber.await(fiber))).toBe(true);
+          }
+
+          // Racing closeKey with concurrent enqueue must not deadlock or leave leaked entries.
+          yield* Effect.all(
+            [pool.enqueue("race-key", 1), pool.closeKey("race-key"), pool.enqueue("race-key", 2)],
+            { concurrency: "unbounded", discard: true },
+          );
+          yield* pool.drain;
+          expect(yield* pool.activeKeyCount).toBe(0);
+        }),
+      ),
   );
 });

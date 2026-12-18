@@ -90,11 +90,13 @@ const collectEventsDuring = <A, E, R>(
 ) =>
   Effect.gen(function* () {
     const queue = yield* Queue.unbounded<ProviderRuntimeEvent>();
+    // `startImmediately` runs the fiber synchronously until it subscribes to
+    // `ProviderService.streamEvents`'s PubSub and parks on its first take,
+    // guaranteeing no events emitted by `action` are missed.
     yield* Stream.runForEach(stream, (event) => Queue.offer(queue, event).pipe(Effect.asVoid)).pipe(
-      Effect.forkScoped,
+      Effect.forkScoped({ startImmediately: true }),
     );
 
-    yield* Effect.sleep("50 millis");
     yield* action;
 
     return yield* Effect.forEach(

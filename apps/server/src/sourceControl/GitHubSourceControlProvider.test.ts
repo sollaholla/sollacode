@@ -143,8 +143,7 @@ it.effect("uses gh json listing for non-open change request state queries", () =
     assert.deepStrictEqual(executeArgs, [
       "pr",
       "list",
-      "--head",
-      "feature/merged",
+      "--head=feature/merged",
       "--state",
       "all",
       "--limit",
@@ -176,6 +175,32 @@ it.effect("treats empty non-open change request listing output as no results", (
 
     assert.deepStrictEqual(changeRequests, []);
   }),
+);
+
+it.effect(
+  "rejects flag-prefixed headSelector on non-open change request queries before spawning gh",
+  () =>
+    Effect.gen(function* () {
+      let executed = false;
+      const provider = yield* makeProvider({
+        execute: () => {
+          executed = true;
+          return Effect.succeed(processResult("[]"));
+        },
+      });
+
+      const error = yield* provider
+        .listChangeRequests({
+          cwd: "/repo",
+          headSelector: "--repo=evil/repo",
+          state: "all",
+          limit: 10,
+        })
+        .pipe(Effect.flip);
+
+      assert.strictEqual(error._tag, "SourceControlProviderError");
+      assert.strictEqual(executed, false);
+    }),
 );
 
 it.effect("creates GitHub PRs through provider-neutral input names", () =>

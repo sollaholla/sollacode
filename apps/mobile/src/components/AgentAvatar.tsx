@@ -1,11 +1,12 @@
 import { agentOrb, type AgentAvatarMood } from "@t3tools/client-runtime/state/agent-appearance";
 import {
   agentAvatarMoodGesture,
+  hasAgentAvatarRestingMotion,
   isAgentAvatarMovingMood,
   scheduleAgentAvatarMotion,
   type AgentAvatarGesture,
 } from "@t3tools/client-runtime/state/agent-avatar-motion";
-import { memo, useCallback, useEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useLayoutEffect } from "react";
 import { AccessibilityInfo, Animated, AppState, Easing, Image, View } from "react-native";
 
 import { AGENT_ORB_IMAGES } from "./agentOrbImages";
@@ -82,8 +83,10 @@ export const AgentAvatar = memo(function AgentAvatar(props: {
   const activeRef = useRef(AppState.currentState === "active");
   const reducedRef = useRef(true);
   const sizeRef = useRef(props.size);
-  moodRef.current = mood;
-  sizeRef.current = props.size;
+  useLayoutEffect(() => {
+    moodRef.current = mood;
+    sizeRef.current = props.size;
+  });
 
   const deepStyle = useMemo(() => spinLayer(deep, flowDeep, ["0deg", "360deg"]), [deep, flowDeep]);
   const dustStyle = useMemo(() => spinLayer(dust, flowDust, ["0deg", "-360deg"]), [dust, flowDust]);
@@ -242,6 +245,11 @@ export const AgentAvatar = memo(function AgentAvatar(props: {
       }
       stopFlow?.();
       stopFlow = undefined;
+      if (!hasAgentAvatarRestingMotion(moodRef.current)) {
+        cancelDirector?.();
+        cancelDirector = undefined;
+        return;
+      }
       cancelDirector ??= scheduleAgentAvatarMotion(
         props.agentId,
         { rest, play },
@@ -279,6 +287,7 @@ export const AgentAvatar = memo(function AgentAvatar(props: {
     props.agentId,
     props.avatarColor,
     props.online,
+    props.mood,
     moving,
     play,
     deep,

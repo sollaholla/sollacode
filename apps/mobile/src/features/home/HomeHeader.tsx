@@ -215,7 +215,8 @@ function AndroidHomeHeader(props: HomeHeaderProps) {
               <Pressable
                 accessibilityLabel="Filter and sort threads"
                 accessibilityRole="button"
-                className="size-11 items-center justify-center rounded-full bg-subtle"
+                hitSlop={4}
+                className="size-9 items-center justify-center rounded-full bg-subtle"
               >
                 <SymbolView
                   name={
@@ -235,8 +236,9 @@ function AndroidHomeHeader(props: HomeHeaderProps) {
             <Pressable
               accessibilityLabel="Open settings"
               accessibilityRole="button"
+              hitSlop={4}
               onPress={props.onOpenSettings}
-              className="size-11 items-center justify-center rounded-full bg-subtle"
+              className="size-9 items-center justify-center rounded-full bg-subtle"
             >
               <SymbolView name="gearshape" size={18} tintColor={iconColor} type="monochrome" />
             </Pressable>
@@ -255,6 +257,7 @@ function AndroidHomeHeader(props: HomeHeaderProps) {
             />
             {props.searchQuery.length > 0 ? (
               <Pressable
+                accessibilityRole="button"
                 accessibilityLabel="Clear search"
                 hitSlop={10}
                 onPress={() => props.onSearchQueryChange("")}
@@ -310,7 +313,7 @@ function IosHomeHeader(props: HomeHeaderProps) {
               ? () => [
                   withNativeGlassHeaderItem({
                     accessibilityLabel: "Open settings",
-                    icon: { name: "ellipsis", type: "sfSymbol" } as const,
+                    icon: { name: "gearshape", type: "sfSymbol" } as const,
                     identifier: "home-settings",
                     label: "",
                     onPress: props.onOpenSettings,

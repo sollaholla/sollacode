@@ -56,7 +56,12 @@ const harness = (
         dispatch: (command) =>
           Effect.gen(function* () {
             dispatched.push(command as OrchestrationCommand);
-            const event = "threadId" in command ? answer(command.threadId) : null;
+            // Only a start gets an answer from the provider.
+            const event =
+              command.type === "thread.turn.start" ||
+              command.type === "thread.queued-message.send-now"
+                ? answer(command.threadId)
+                : null;
             if (event !== null) yield* PubSub.publish(events, event);
             return { sequence: dispatched.length };
           }),
@@ -170,9 +175,34 @@ describe("PausedThreadResumer", () => {
       const { resumer, dispatched } = yield* harness({ a: paused }, replied);
       yield* resumer.resume({ threadIds: ids("a"), modelSelection });
       yield* settle;
-      const [command] = dispatched;
+      const command = dispatched.find((entry) => entry.type === "thread.turn.start");
       if (command?.type !== "thread.turn.start") return assert.fail("expected a turn");
       assert.deepStrictEqual(command.modelSelection, modelSelection);
+    }).pipe(Effect.scoped),
+  );
+
+  // 2026-12-08: a run of 15 switched only the chats it reached, skipped the
+  // ones with a startup resume still retrying, and Stop left the rest behind.
+  it.effect("switches every chat up front, so Stop only stops the restarting", () =>
+    Effect.gen(function* () {
+      const modelSelection = { instanceId: "claude_work", model: "opus" } as never;
+      const { resumer, dispatched } = yield* harness(
+        {
+          a: paused,
+          b: { ...paused, pendingWork: { kind: "startup-resume" } },
+          c: { ...paused, session: { status: "running", activeTurnId: "t", lastError: null } },
+          d: { ...paused, modelSelection },
+        },
+        () => null,
+      );
+      yield* resumer.resume({ threadIds: ids("a", "b", "c", "d"), modelSelection });
+      assert.deepStrictEqual(yield* resumer.stop, { stopped: true });
+      yield* settle;
+      const switched = dispatched.flatMap((command) =>
+        command.type === "thread.meta.update" ? [command.threadId] : [],
+      );
+      assert.deepStrictEqual(switched, ["a", "b"]);
+      assert.deepStrictEqual(started(dispatched), []);
     }).pipe(Effect.scoped),
   );
 
@@ -225,6 +255,9 @@ describe("isPausedShell", () => {
     );
     assert.isFalse(isPausedShell({ ...paused, pendingWork: {} } as never));
     assert.isFalse(isPausedShell({ ...paused, archivedAt: "2026-11-01" } as never));
+    assert.isFalse(isPausedShell({ ...paused, settledOverride: "settled" } as never));
+    assert.isFalse(isPausedShell({ ...paused, id: "vibe-deploy:release-1" } as never));
+    assert.isFalse(isPausedShell({ ...paused, id: "vibe-item:item-1:worker" } as never));
     assert.isFalse(
       isPausedShell({
         ...paused,

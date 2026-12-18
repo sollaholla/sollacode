@@ -148,3 +148,18 @@ it.effect("closes an answered proposal without approving corrections or cancella
     }
   }).pipe(Effect.provide(ActionApprovalBroker.layer)),
 );
+
+it.effect("claims each nudge key once per thread until cleared", () =>
+  Effect.gen(function* () {
+    const broker = yield* ActionApprovalBroker.ActionApprovalBroker;
+    expect(yield* broker.claimNudge({ threadId, key: "google-session\ntab-1\nturn-1" })).toBe(true);
+    expect(yield* broker.claimNudge({ threadId, key: "google-session\ntab-1\nturn-1" })).toBe(
+      false,
+    );
+    expect(
+      yield* broker.claimNudge({ threadId: otherThreadId, key: "google-session\ntab-1\nturn-1" }),
+    ).toBe(true);
+    yield* broker.clearNudge({ threadId, key: "google-session\ntab-1\nturn-1" });
+    expect(yield* broker.claimNudge({ threadId, key: "google-session\ntab-1\nturn-1" })).toBe(true);
+  }).pipe(Effect.provide(ActionApprovalBroker.layer)),
+);

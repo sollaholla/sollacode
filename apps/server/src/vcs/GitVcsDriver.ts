@@ -33,6 +33,7 @@ import {
 import { makeGitVcsDriverCore } from "./GitVcsDriverCore.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
+import { gitOwnershipRefusal } from "./gitDriver/failureDetail.ts";
 
 export interface ExecuteGitInput {
   readonly operation: string;
@@ -44,6 +45,8 @@ export interface ExecuteGitInput {
   readonly timeoutMs?: number | null;
   readonly maxOutputBytes?: number;
   readonly appendTruncationMarker?: boolean;
+  /** Consume raw stdout instead of capturing text or emitting line progress. Stderr stays bounded. */
+  readonly consumeStdout?: (chunk: Uint8Array) => void;
   readonly progress?: ExecuteGitProgress;
 }
 
@@ -52,6 +55,12 @@ export interface ExecuteGitResult {
   readonly stdout: string;
   readonly stderr: string;
   readonly stdoutTruncated: boolean;
+  /**
+   * Stderr is always bounded (64 KiB, or `maxOutputBytes` when smaller): it
+   * keeps its first quarter and last three quarters, with a marker line
+   * where the middle was dropped, and never fails the command on volume.
+   * When this is true, don't parse `stderr` as a complete list.
+   */
   readonly stderrTruncated: boolean;
 }
 
@@ -372,21 +381,7 @@ function parseGitRemoteVerboseOutput(
   return remotes;
 }
 
-/**
- * Git refuses a repository owned by another account ("dubious ownership"),
- * which on Windows is any folder an elevated process created. It is still a
- * repository, so say why git won't use it and how to allow it rather than
- * reporting no repository at all.
- */
-export function gitOwnershipRefusal(stderr: string, cwd: string): string | null {
-  if (!/dubious ownership/iu.test(stderr)) return null;
-  const owner = /is owned by:\s*\n\s*(\S[^\n(]*?)\s*(?:\(|\n)/u.exec(stderr)?.[1]?.trim();
-  const path = cwd.replaceAll("\\", "/");
-  return [
-    `Git won't use this folder because it is owned by ${owner ? owner.replaceAll("/", "\\") : "another account"}, not the account Solla Code runs as.`,
-    `To allow it, run: git config --global --add safe.directory ${path}`,
-  ].join(" ");
-}
+export { gitOwnershipRefusal };
 
 const gitCommand = (
   process: VcsProcess.VcsProcess["Service"],
@@ -698,8 +693,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         gitCommonDir,
         `t3-checkpoint-index-${NodeCrypto.randomUUID()}`,
       );
+      // Pass only minimal checkpoint overrides so ProcessRunner supplies
+      // `scrubServerProcessEnv(hostEnv)` without leaking server secrets.
       const commitEnv: NodeJS.ProcessEnv = {
-        ...process.env,
         GIT_INDEX_FILE: tempIndexPath,
         GIT_AUTHOR_NAME: "Solla Code",
         GIT_AUTHOR_EMAIL: "t3code@users.noreply.github.com",
@@ -891,6 +887,32 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         );
       },
     ),
+
+    deleteCheckpointRefsByPrefix: Effect.fn(
+      "GitVcsDriver.checkpoints.deleteCheckpointRefsByPrefix",
+    )(function* (input) {
+      const prefix = input.refPrefix.trim();
+      if (!prefix.startsWith("refs/t3/checkpoints/")) return;
+      const listed = yield* execute({
+        operation: "GitVcsDriver.checkpoints.deleteCheckpointRefsByPrefix",
+        cwd: input.cwd,
+        args: ["for-each-ref", "--format=%(refname)", prefix],
+        allowNonZeroExit: true,
+      });
+      if (listed.exitCode !== 0) return;
+      const refs = listed.stdout
+        .split(/\r?\n/u)
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith(prefix));
+      if (refs.length === 0) return;
+      yield* execute({
+        operation: "GitVcsDriver.checkpoints.deleteCheckpointRefsByPrefix",
+        cwd: input.cwd,
+        args: ["update-ref", "--stdin"],
+        stdin: `${refs.map((ref) => `delete ${ref}`).join("\n")}\n`,
+        allowNonZeroExit: true,
+      });
+    }),
   };
 
   return {

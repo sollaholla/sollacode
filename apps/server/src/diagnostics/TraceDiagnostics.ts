@@ -16,6 +16,7 @@ import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 interface TraceRecordLike {
   readonly name?: unknown;
@@ -81,6 +82,8 @@ interface TraceDiagnosticsErrorSummary {
 const DEFAULT_SLOW_SPAN_THRESHOLD_MS = 1_000;
 const TOP_LIMIT = 10;
 const RECENT_LIMIT = 20;
+const MAX_FAILURE_KEY_ENTRIES = 512;
+const MAX_SPAN_NAME_ENTRIES = 512;
 function toRotatedTracePaths(traceFilePath: string, maxFiles: number): ReadonlyArray<string> {
   const backupCount = Math.max(0, Math.floor(maxFiles));
   const backups = Array.from(
@@ -168,22 +171,258 @@ function isNotFoundError(error: PlatformError.PlatformError): boolean {
   return error.reason._tag === "NotFound";
 }
 
-function insertBoundedSlowestSpan(
-  slowestSpans: ServerTraceDiagnosticsSpanOccurrence[],
-  span: ServerTraceDiagnosticsSpanOccurrence,
+function insertBoundedDescending<T>(
+  items: T[],
+  item: T,
+  limit: number,
+  score: (entry: T) => number,
 ): void {
-  if (
-    slowestSpans.length >= TOP_LIMIT &&
-    span.durationMs <= slowestSpans[slowestSpans.length - 1]!.durationMs
-  ) {
+  const itemScore = score(item);
+  if (items.length >= limit && itemScore <= score(items[items.length - 1]!)) {
     return;
   }
 
-  slowestSpans.push(span);
-  slowestSpans.sort((left, right) => right.durationMs - left.durationMs);
-  if (slowestSpans.length > TOP_LIMIT) {
-    slowestSpans.length = TOP_LIMIT;
+  items.push(item);
+  items.sort((left, right) => score(right) - score(left));
+  if (items.length > limit) {
+    items.length = limit;
   }
+}
+
+function pruneMapByTopEntries<K, V>(
+  map: Map<K, V>,
+  maxEntries: number,
+  compareDescending: (left: V, right: V) => number,
+): void {
+  if (map.size <= maxEntries * 2) return;
+  const kept = [...map.entries()]
+    .toSorted((left, right) => compareDescending(left[1], right[1]))
+    .slice(0, maxEntries);
+  map.clear();
+  for (const [key, value] of kept) {
+    map.set(key, value);
+  }
+}
+
+interface SpanAggregate {
+  count: number;
+  failureCount: number;
+  totalDurationMs: number;
+  maxDurationMs: number;
+}
+
+function createTraceDiagnosticsAccumulator(slowSpanThresholdMs: number) {
+  let parseErrorCount = 0;
+  let recordCount = 0;
+  let failureCount = 0;
+  let interruptionCount = 0;
+  let slowSpanCount = 0;
+  let firstSpanAt: DateTime.Utc | null = null;
+  let lastSpanAt: DateTime.Utc | null = null;
+
+  const spansByName = new Map<string, SpanAggregate>();
+  const failuresByKey = new Map<string, ServerTraceDiagnosticsFailureSummary>();
+  const latestFailures: ServerTraceDiagnosticsRecentFailure[] = [];
+  const slowestSpans: ServerTraceDiagnosticsSpanOccurrence[] = [];
+  const latestWarningAndErrorLogs: ServerTraceDiagnosticsLogEvent[] = [];
+  const logLevelCounts = new Map<string, number>();
+
+  const ingestLine = (line: string): void => {
+    if (line.trim().length === 0) return;
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      parseErrorCount += 1;
+      return;
+    }
+
+    if (!isRecordObject(parsed)) {
+      parseErrorCount += 1;
+      return;
+    }
+
+    const name = toStringValue(parsed.name);
+    const traceId = toStringValue(parsed.traceId);
+    const spanId = toStringValue(parsed.spanId);
+    const durationMs = toNumberValue(parsed.durationMs);
+    const endedAt = unixNanoToDateTime(parsed.endTimeUnixNano);
+    const startedAt = unixNanoToDateTime(parsed.startTimeUnixNano);
+
+    if (!name || !traceId || !spanId || durationMs === null || !endedAt) {
+      parseErrorCount += 1;
+      return;
+    }
+
+    recordCount += 1;
+    firstSpanAt =
+      startedAt && (firstSpanAt === null || DateTime.isLessThan(startedAt, firstSpanAt))
+        ? startedAt
+        : firstSpanAt;
+    lastSpanAt =
+      lastSpanAt === null || DateTime.isGreaterThan(endedAt, lastSpanAt) ? endedAt : lastSpanAt;
+
+    const exitTag = readExitTag(parsed.exit);
+    const isFailure = exitTag === "Failure";
+    const isInterrupted = exitTag === "Interrupted";
+    if (isFailure) failureCount += 1;
+    if (isInterrupted) interruptionCount += 1;
+
+    const spanSummary = spansByName.get(name) ?? {
+      count: 0,
+      failureCount: 0,
+      totalDurationMs: 0,
+      maxDurationMs: 0,
+    };
+    spanSummary.count += 1;
+    spanSummary.totalDurationMs += durationMs;
+    spanSummary.maxDurationMs = Math.max(spanSummary.maxDurationMs, durationMs);
+    if (isFailure) spanSummary.failureCount += 1;
+    spansByName.set(name, spanSummary);
+    pruneMapByTopEntries(
+      spansByName,
+      MAX_SPAN_NAME_ENTRIES,
+      (left, right) => right.count - left.count || right.maxDurationMs - left.maxDurationMs,
+    );
+
+    const spanItem = { name, durationMs, endedAt, traceId, spanId };
+    if (durationMs >= slowSpanThresholdMs) {
+      slowSpanCount += 1;
+    }
+    insertBoundedDescending(slowestSpans, spanItem, TOP_LIMIT, (entry) => entry.durationMs);
+
+    if (isFailure) {
+      const cause = readExitCause(parsed.exit);
+      insertBoundedDescending(latestFailures, { ...spanItem, cause }, RECENT_LIMIT, (entry) =>
+        DateTime.toEpochMillis(entry.endedAt),
+      );
+
+      const failureKey = `${name}\0${cause}`;
+      const existing = failuresByKey.get(failureKey);
+      const isLatestFailure = !existing || DateTime.isGreaterThan(endedAt, existing.lastSeenAt);
+      failuresByKey.set(failureKey, {
+        name,
+        cause,
+        count: (existing?.count ?? 0) + 1,
+        lastSeenAt: isLatestFailure ? endedAt : existing!.lastSeenAt,
+        traceId: isLatestFailure ? traceId : existing!.traceId,
+        spanId: isLatestFailure ? spanId : existing!.spanId,
+      });
+      pruneMapByTopEntries(
+        failuresByKey,
+        MAX_FAILURE_KEY_ENTRIES,
+        (left, right) =>
+          right.count - left.count ||
+          DateTime.toEpochMillis(right.lastSeenAt) - DateTime.toEpochMillis(left.lastSeenAt),
+      );
+    }
+
+    if (Array.isArray(parsed.events)) {
+      for (const rawEvent of parsed.events) {
+        if (!isTraceEvent(rawEvent)) continue;
+        const attributes = readEventAttributes(rawEvent);
+        const level = toStringValue(attributes["effect.logLevel"]);
+        if (!level) continue;
+
+        logLevelCounts.set(level, (logLevelCounts.get(level) ?? 0) + 1);
+        const normalizedLevel = level.toLowerCase();
+        if (
+          normalizedLevel !== "warning" &&
+          normalizedLevel !== "warn" &&
+          normalizedLevel !== "error" &&
+          normalizedLevel !== "fatal"
+        ) {
+          continue;
+        }
+
+        const seenAt = unixNanoToDateTime(rawEvent.timeUnixNano) ?? endedAt;
+        const message = toStringValue(rawEvent.name)?.trim() ?? "Log event";
+        insertBoundedDescending(
+          latestWarningAndErrorLogs,
+          {
+            spanName: name,
+            level,
+            message,
+            seenAt,
+            traceId,
+            spanId,
+          },
+          RECENT_LIMIT,
+          (entry) => DateTime.toEpochMillis(entry.seenAt),
+        );
+      }
+    }
+  };
+
+  const ingestText = (text: string): void => {
+    let start = 0;
+    while (start <= text.length) {
+      const newlineIndex = text.indexOf("\n", start);
+      const end = newlineIndex === -1 ? text.length : newlineIndex;
+      const line =
+        end > start && text.charCodeAt(end - 1) === 13
+          ? text.slice(start, end - 1)
+          : text.slice(start, end);
+      ingestLine(line);
+      if (newlineIndex === -1) break;
+      start = newlineIndex + 1;
+    }
+  };
+
+  const finalize = (meta: {
+    readonly traceFilePath: string;
+    readonly scannedFilePaths: ReadonlyArray<string>;
+    readonly readAt: DateTime.Utc;
+    readonly error?: TraceDiagnosticsErrorSummary;
+    readonly partialFailure?: boolean;
+  }): ServerTraceDiagnosticsResult => {
+    const topSpansByCount: ServerTraceDiagnosticsSpanSummary[] = [...spansByName.entries()]
+      .map(([name, span]) => ({
+        name,
+        count: span.count,
+        failureCount: span.failureCount,
+        totalDurationMs: span.totalDurationMs,
+        averageDurationMs: span.count > 0 ? span.totalDurationMs / span.count : 0,
+        maxDurationMs: span.maxDurationMs,
+      }))
+      .toSorted(
+        (left, right) => right.count - left.count || right.maxDurationMs - left.maxDurationMs,
+      )
+      .slice(0, TOP_LIMIT);
+
+    return {
+      traceFilePath: meta.traceFilePath,
+      scannedFilePaths: [...meta.scannedFilePaths],
+      readAt: meta.readAt,
+      recordCount,
+      parseErrorCount,
+      firstSpanAt: Option.fromNullishOr(firstSpanAt),
+      lastSpanAt: Option.fromNullishOr(lastSpanAt),
+      failureCount,
+      interruptionCount,
+      slowSpanThresholdMs,
+      slowSpanCount,
+      logLevelCounts: Object.fromEntries(
+        [...logLevelCounts.entries()].filter(([key]) => key !== "__proto__"),
+      ),
+      topSpansByCount,
+      slowestSpans,
+      commonFailures: [...failuresByKey.values()]
+        .toSorted(
+          (left, right) =>
+            right.count - left.count ||
+            DateTime.toEpochMillis(right.lastSeenAt) - DateTime.toEpochMillis(left.lastSeenAt),
+        )
+        .slice(0, TOP_LIMIT),
+      latestFailures,
+      latestWarningAndErrorLogs,
+      partialFailure: meta.partialFailure ? Option.some(true) : Option.none(),
+      error: Option.fromNullishOr(meta.error),
+    };
+  };
+
+  return { ingestLine, ingestText, finalize };
 }
 
 export function aggregateTraceDiagnostics(
@@ -206,200 +445,37 @@ export function aggregateTraceDiagnostics(
     });
   }
 
-  let parseErrorCount = 0;
-  let recordCount = 0;
-  let failureCount = 0;
-  let interruptionCount = 0;
-  let slowSpanCount = 0;
-  let firstSpanAt: DateTime.Utc | null = null;
-  let lastSpanAt: DateTime.Utc | null = null;
-
-  const spansByName = new Map<
-    string,
-    { count: number; failureCount: number; totalDurationMs: number; maxDurationMs: number }
-  >();
-  const failuresByKey = new Map<string, ServerTraceDiagnosticsFailureSummary>();
-  const latestFailures: ServerTraceDiagnosticsRecentFailure[] = [];
-  const slowestSpans: ServerTraceDiagnosticsSpanOccurrence[] = [];
-  const latestWarningAndErrorLogs: ServerTraceDiagnosticsLogEvent[] = [];
-  const logLevelCounts: Record<string, number> = {};
-
+  const accumulator = createTraceDiagnosticsAccumulator(slowSpanThresholdMs);
   for (const file of input.files) {
-    const lines = file.text.split(/\r?\n/);
-    for (const line of lines) {
-      if (line.trim().length === 0) continue;
-
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        parseErrorCount += 1;
-        continue;
-      }
-
-      if (!isRecordObject(parsed)) {
-        parseErrorCount += 1;
-        continue;
-      }
-
-      const name = toStringValue(parsed.name);
-      const traceId = toStringValue(parsed.traceId);
-      const spanId = toStringValue(parsed.spanId);
-      const durationMs = toNumberValue(parsed.durationMs);
-      const endedAt = unixNanoToDateTime(parsed.endTimeUnixNano);
-      const startedAt = unixNanoToDateTime(parsed.startTimeUnixNano);
-
-      if (!name || !traceId || !spanId || durationMs === null || !endedAt) {
-        parseErrorCount += 1;
-        continue;
-      }
-
-      recordCount += 1;
-      firstSpanAt =
-        startedAt && (firstSpanAt === null || DateTime.isLessThan(startedAt, firstSpanAt))
-          ? startedAt
-          : firstSpanAt;
-      lastSpanAt =
-        lastSpanAt === null || DateTime.isGreaterThan(endedAt, lastSpanAt) ? endedAt : lastSpanAt;
-
-      const exitTag = readExitTag(parsed.exit);
-      const isFailure = exitTag === "Failure";
-      const isInterrupted = exitTag === "Interrupted";
-      if (isFailure) failureCount += 1;
-      if (isInterrupted) interruptionCount += 1;
-
-      const spanSummary = spansByName.get(name) ?? {
-        count: 0,
-        failureCount: 0,
-        totalDurationMs: 0,
-        maxDurationMs: 0,
-      };
-      spanSummary.count += 1;
-      spanSummary.totalDurationMs += durationMs;
-      spanSummary.maxDurationMs = Math.max(spanSummary.maxDurationMs, durationMs);
-      if (isFailure) spanSummary.failureCount += 1;
-      spansByName.set(name, spanSummary);
-
-      const spanItem = { name, durationMs, endedAt, traceId, spanId };
-      if (durationMs >= slowSpanThresholdMs) {
-        slowSpanCount += 1;
-      }
-      insertBoundedSlowestSpan(slowestSpans, spanItem);
-
-      if (isFailure) {
-        const cause = readExitCause(parsed.exit);
-        latestFailures.push({ ...spanItem, cause });
-
-        const failureKey = `${name}\0${cause}`;
-        const existing = failuresByKey.get(failureKey);
-        const isLatestFailure = !existing || DateTime.isGreaterThan(endedAt, existing.lastSeenAt);
-        failuresByKey.set(failureKey, {
-          name,
-          cause,
-          count: (existing?.count ?? 0) + 1,
-          lastSeenAt: isLatestFailure ? endedAt : existing!.lastSeenAt,
-          traceId: isLatestFailure ? traceId : existing!.traceId,
-          spanId: isLatestFailure ? spanId : existing!.spanId,
-        });
-      }
-
-      if (Array.isArray(parsed.events)) {
-        for (const rawEvent of parsed.events) {
-          if (!isTraceEvent(rawEvent)) continue;
-          const attributes = readEventAttributes(rawEvent);
-          const level = toStringValue(attributes["effect.logLevel"]);
-          if (!level) continue;
-
-          logLevelCounts[level] = (logLevelCounts[level] ?? 0) + 1;
-          const normalizedLevel = level.toLowerCase();
-          if (
-            normalizedLevel !== "warning" &&
-            normalizedLevel !== "warn" &&
-            normalizedLevel !== "error" &&
-            normalizedLevel !== "fatal"
-          ) {
-            continue;
-          }
-
-          const seenAt = unixNanoToDateTime(rawEvent.timeUnixNano) ?? endedAt;
-          const message = toStringValue(rawEvent.name)?.trim() ?? "Log event";
-          latestWarningAndErrorLogs.push({
-            spanName: name,
-            level,
-            message,
-            seenAt,
-            traceId,
-            spanId,
-          });
-        }
-      }
-    }
+    accumulator.ingestText(file.text);
   }
-
-  const topSpansByCount: ServerTraceDiagnosticsSpanSummary[] = [...spansByName.entries()]
-    .map(([name, span]) => ({
-      name,
-      count: span.count,
-      failureCount: span.failureCount,
-      totalDurationMs: span.totalDurationMs,
-      averageDurationMs: span.count > 0 ? span.totalDurationMs / span.count : 0,
-      maxDurationMs: span.maxDurationMs,
-    }))
-    .toSorted((left, right) => right.count - left.count || right.maxDurationMs - left.maxDurationMs)
-    .slice(0, TOP_LIMIT);
-
-  return {
+  return accumulator.finalize({
     traceFilePath: input.traceFilePath,
     scannedFilePaths,
     readAt,
-    recordCount,
-    parseErrorCount,
-    firstSpanAt: Option.fromNullishOr(firstSpanAt),
-    lastSpanAt: Option.fromNullishOr(lastSpanAt),
-    failureCount,
-    interruptionCount,
-    slowSpanThresholdMs,
-    slowSpanCount,
-    logLevelCounts,
-    topSpansByCount,
-    slowestSpans,
-    commonFailures: [...failuresByKey.values()]
-      .toSorted(
-        (left, right) =>
-          right.count - left.count ||
-          DateTime.toEpochMillis(right.lastSeenAt) - DateTime.toEpochMillis(left.lastSeenAt),
-      )
-      .slice(0, TOP_LIMIT),
-    latestFailures: latestFailures
-      .toSorted(
-        (left, right) =>
-          DateTime.toEpochMillis(right.endedAt) - DateTime.toEpochMillis(left.endedAt),
-      )
-      .slice(0, RECENT_LIMIT),
-    latestWarningAndErrorLogs: latestWarningAndErrorLogs
-      .toSorted(
-        (left, right) => DateTime.toEpochMillis(right.seenAt) - DateTime.toEpochMillis(left.seenAt),
-      )
-      .slice(0, RECENT_LIMIT),
-    partialFailure: input.partialFailure ? Option.some(true) : Option.none(),
-    error: Option.fromNullishOr(input.error),
-  };
+    ...(input.error ? { error: input.error } : {}),
+    ...(input.partialFailure ? { partialFailure: true } : {}),
+  });
 }
 
-type TraceFileReadResult =
-  | { readonly _tag: "Loaded"; readonly path: string; readonly text: string }
+type TraceFileStreamResult =
+  | { readonly _tag: "Loaded"; readonly path: string }
   | { readonly _tag: "Missing"; readonly path: string };
 
-function readTraceFile(
+function streamTraceFileInto(
   fileSystem: FileSystem.FileSystem,
   path: string,
-): Effect.Effect<TraceFileReadResult, TraceFileReadError> {
-  return fileSystem.readFileString(path).pipe(
-    Effect.map((text): TraceFileReadResult => ({ _tag: "Loaded", path, text })),
+  ingestLine: (line: string) => void,
+): Effect.Effect<TraceFileStreamResult, TraceFileReadError> {
+  return fileSystem.stream(path).pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.runForEach((line) => Effect.sync(() => ingestLine(line))),
+    Effect.as<TraceFileStreamResult>({ _tag: "Loaded", path }),
     Effect.catchTags({
       PlatformError: (cause) =>
         isNotFoundError(cause)
-          ? Effect.succeed<TraceFileReadResult>({ _tag: "Missing", path })
+          ? Effect.succeed<TraceFileStreamResult>({ _tag: "Missing", path })
           : Effect.fail(
               new TraceFileReadError({
                 traceFilePath: path,
@@ -419,39 +495,42 @@ export const make = Effect.gen(function* () {
       const readAt = options.readAt ?? (yield* DateTime.now);
       const slowSpanThresholdMs = options.slowSpanThresholdMs ?? DEFAULT_SLOW_SPAN_THRESHOLD_MS;
       const paths = toRotatedTracePaths(options.traceFilePath, options.maxFiles);
-      const results = yield* Effect.all(
-        paths.map((path) =>
-          readTraceFile(fileSystem, path).pipe(
-            Effect.tapError((cause) =>
-              Effect.logWarning("Failed to read local trace file.").pipe(
-                Effect.annotateLogs({
-                  traceFilePath: cause.traceFilePath,
-                  errorTag: cause._tag,
-                  causeTag: cause.causeTag,
-                }),
-              ),
+      const accumulator = createTraceDiagnosticsAccumulator(slowSpanThresholdMs);
+      let loadedFileCount = 0;
+      let firstReadFailure: TraceFileReadError | undefined;
+
+      // Stream one rotated file at a time into the bounded accumulator so even
+      // full 110 MiB trace rotations keep heap usage constant.
+      for (const path of paths) {
+        const result = yield* streamTraceFileInto(fileSystem, path, accumulator.ingestLine).pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("Failed to read local trace file.").pipe(
+              Effect.annotateLogs({
+                traceFilePath: cause.traceFilePath,
+                errorTag: cause._tag,
+                causeTag: cause.causeTag,
+              }),
             ),
-            Effect.result,
           ),
-        ),
-        {
-          concurrency: 1,
-        },
-      );
-      const files = results.flatMap((result) =>
-        Result.isSuccess(result) && result.success._tag === "Loaded"
-          ? [{ path: result.success.path, text: result.success.text }]
-          : [],
-      );
-      const readFailure = results.find(Result.isFailure);
-      const readFailureError = readFailure
+          Effect.result,
+        );
+        if (Result.isSuccess(result)) {
+          if (result.success._tag === "Loaded") {
+            loadedFileCount += 1;
+          }
+        } else {
+          firstReadFailure ??= result.failure;
+        }
+      }
+
+      const readFailureError = firstReadFailure
         ? ({
             kind: "trace-file-read-failed",
-            message: readFailure.failure.message,
+            message: firstReadFailure.message,
           } satisfies TraceDiagnosticsErrorSummary)
         : undefined;
 
-      if (files.length === 0) {
+      if (loadedFileCount === 0) {
         return makeEmptyDiagnostics({
           traceFilePath: options.traceFilePath,
           scannedFilePaths: paths,
@@ -466,12 +545,10 @@ export const make = Effect.gen(function* () {
         });
       }
 
-      return aggregateTraceDiagnostics({
+      return accumulator.finalize({
         traceFilePath: options.traceFilePath,
-        files,
         scannedFilePaths: paths,
         readAt,
-        slowSpanThresholdMs,
         ...(readFailureError ? { partialFailure: true, error: readFailureError } : {}),
       });
     },

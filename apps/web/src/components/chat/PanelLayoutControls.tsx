@@ -1,4 +1,4 @@
-import { Maximize2Icon, Minimize2Icon, PanelRightIcon } from "lucide-react";
+import { Maximize2Icon, Minimize2Icon, PanelRightIcon, XIcon } from "lucide-react";
 import { memo } from "react";
 
 import { cn } from "~/lib/utils";
@@ -11,6 +11,12 @@ interface PanelLayoutControlsProps {
   rightPanelOpen: boolean;
   rightPanelShortcutLabel: string | null;
   onToggleRightPanel: () => void;
+  /**
+   * When rendered inside a full-screen mobile modal sheet, render an explicit
+   * close affordance (`XIcon` + `Close workspace panel`) rather than the
+   * desktop split-pane toggle.
+   */
+  mode?: "toggle" | "sheet-close";
 }
 
 /**
@@ -23,7 +29,9 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   rightPanelOpen,
   rightPanelShortcutLabel,
   onToggleRightPanel,
+  mode = "toggle",
 }: PanelLayoutControlsProps) {
+  const isSheetClose = mode === "sheet-close";
   return (
     <div
       className="flex h-full shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
@@ -36,22 +44,39 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
             <ToolbarControl
               size="icon-xs"
               className={cn(
-                "shrink-0 [-webkit-app-region:no-drag]",
-                rightPanelOpen && "border-gold-500",
+                "shrink-0 [-webkit-app-region:no-drag] max-sm:h-8 max-sm:w-8 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
+                !isSheetClose &&
+                  rightPanelOpen &&
+                  "sm:border-gold-600 sm:bg-[var(--gold-tint-strong)] sm:dark:border-gold-500",
               )}
-              aria-pressed={rightPanelOpen}
+              aria-pressed={isSheetClose ? undefined : rightPanelOpen}
               onClick={onToggleRightPanel}
-              aria-label="Toggle right panel"
+              aria-label={isSheetClose ? "Close workspace panel" : "Toggle right panel"}
               disabled={!rightPanelAvailable}
             >
-              <PanelRightIcon className="size-3.5" />
+              <span
+                className={cn(
+                  "max-sm:inline-flex max-sm:size-8 max-sm:items-center max-sm:justify-center max-sm:rounded-[9px] max-sm:border max-sm:border-[var(--line-strong)] sm:contents",
+                  !isSheetClose &&
+                    rightPanelOpen &&
+                    "max-sm:border-gold-600 max-sm:bg-[var(--gold-tint-strong)] max-sm:dark:border-gold-500",
+                )}
+              >
+                {isSheetClose ? (
+                  <XIcon className="size-3.5" />
+                ) : (
+                  <PanelRightIcon className="size-3.5" />
+                )}
+              </span>
             </ToolbarControl>
           }
         />
         <TooltipPopup side="bottom">
-          {rightPanelAvailable
-            ? `Toggle right panel${rightPanelShortcutLabel ? ` (${rightPanelShortcutLabel})` : ""}`
-            : "Right panel is unavailable"}
+          {isSheetClose
+            ? "Close workspace panel"
+            : rightPanelAvailable
+              ? `Toggle right panel${rightPanelShortcutLabel ? ` (${rightPanelShortcutLabel})` : ""}`
+              : "Right panel is unavailable"}
         </TooltipPopup>
       </Tooltip>
     </div>

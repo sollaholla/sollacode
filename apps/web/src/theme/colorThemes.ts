@@ -630,7 +630,7 @@ export const COLOR_THEMES = [
       onAccent: "#ffffff",
       ok: "#40a02b",
       danger: "#d20f39",
-      warn: "#fe640b",
+      warn: "#b84500",
       info: "#1e66f5",
     },
   },
@@ -669,9 +669,9 @@ export const THEME_CHOICE_GROUPS: ReadonlyArray<{
   {
     label: "Solla",
     choices: [
-      { value: "system", label: "System" },
-      { value: "solla-light", label: "Light" },
-      { value: "solla-dark", label: "Dark" },
+      { value: "system", label: "Solla System" },
+      { value: "solla-light", label: "Solla Light" },
+      { value: "solla-dark", label: "Solla Dark" },
     ],
   },
   {
@@ -693,7 +693,7 @@ export const THEME_CHOICE_GROUPS: ReadonlyArray<{
 export function themeChoiceLabel(choice: ThemeChoice): string {
   for (const group of THEME_CHOICE_GROUPS) {
     const match = group.choices.find((entry) => entry.value === choice);
-    if (match) return group.label === "Solla" ? `Solla ${match.label}` : match.label;
+    if (match) return match.label;
   }
   return choice;
 }

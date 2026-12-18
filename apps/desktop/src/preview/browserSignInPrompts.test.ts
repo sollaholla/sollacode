@@ -189,6 +189,50 @@ describe("remember this?", () => {
     expect(prompts).toEqual([]);
   });
 
+  it("isolates remembered usernames and unfinished attempts across multi-tenant public suffixes, schemes, and IPs", async () => {
+    const subject = makePrompts();
+    // Multi-tenant public suffix: evil.vercel.app must not leak to victim.vercel.app.
+    subject.noteUsername(1, "https://evil.vercel.app", "attacker@example.com", "tab");
+    subject.noteAttempt(attempt({ origin: "https://victim.vercel.app", username: "" }));
+    await subject.notePage(page("https://victim.vercel.app", false));
+    expect(prompts).toEqual([]);
+
+    // Multi-part public suffix: evil.co.uk vs victim.co.uk.
+    subject.noteUsername(2, "https://evil.co.uk", "attacker@example.com", "tab");
+    subject.noteAttempt({
+      ...attempt({ origin: "https://victim.co.uk", username: "" }),
+      webContentsId: 2,
+    });
+    await subject.notePage({ ...page("https://victim.co.uk", false), webContentsId: 2 });
+    expect(prompts).toEqual([]);
+
+    // Scheme boundary: http:// must not carry username onto https://.
+    subject.noteUsername(3, "http://login.example.com", "downgraded@example.com", "tab");
+    subject.noteAttempt({ ...attempt({ origin: SITE, username: "" }), webContentsId: 3 });
+    await subject.notePage({ ...page(SITE, false), webContentsId: 3 });
+    expect(prompts).toEqual([]);
+
+    // IP literal boundary: 127.0.0.1 vs 10.0.0.1.
+    subject.noteUsername(4, "http://127.0.0.1", "local@example.com", "tab");
+    subject.noteAttempt({
+      ...attempt({ origin: "http://10.0.0.1", username: "" }),
+      webContentsId: 4,
+    });
+    await subject.notePage({ ...page("http://10.0.0.1", false), webContentsId: 4 });
+    expect(prompts).toEqual([]);
+
+    // Forgetting a tab or guest evicts remembered usernames so they cannot carry over later.
+    subject.noteUsername(5, "https://login.example.com", "remembered@example.com", "tab-evict");
+    subject.forgetTab("tab-evict");
+    subject.noteAttempt({
+      ...attempt({ origin: SITE, username: "" }),
+      webContentsId: 5,
+      tabId: "tab-evict",
+    });
+    await subject.notePage({ ...page(SITE, false), webContentsId: 5, tabId: "tab-evict" });
+    expect(prompts).toEqual([]);
+  });
+
   it("waits for Google's 2FA, then asks after leaving the sign-in host", async () => {
     const subject = makePrompts();
     subject.noteAttempt(attempt({ origin: GOOGLE }));

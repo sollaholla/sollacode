@@ -583,4 +583,18 @@ describe("attachmentBytesByThreadSegment", () => {
       ]),
     );
   });
+
+  it("includes projectExtraAttachmentBytes (such as Vibe item attachments) in project storage", () => {
+    const result = assembleProjectStatistics({
+      rows,
+      attachmentBytes: () => 50,
+      projectExtraAttachmentBytes: (projectId) => (projectId === "project-busy" ? 1_234 : 0),
+      nowEpochMs: now,
+    });
+    const busy = result.projects.find((p) => p.projectId === "project-busy");
+    const empty = result.projects.find((p) => p.projectId === "project-empty");
+    // 2 threads * 50 bytes + 1234 extra Vibe item attachment bytes = 1334
+    expect(busy?.storage.attachmentBytes).toBe(1_334);
+    expect(empty?.storage.attachmentBytes).toBe(0);
+  });
 });

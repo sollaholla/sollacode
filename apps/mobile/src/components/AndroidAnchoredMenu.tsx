@@ -13,9 +13,8 @@ import { cn } from "../lib/cn";
 import { type AppSymbolName, SymbolView } from "./AppSymbol";
 import { AppText as Text } from "./AppText";
 import { OverlayPortal } from "./OverlayPortal";
+import { androidMenuBounds, MENU_MARGIN as SCREEN_MARGIN } from "./androidMenuLayout";
 
-const MENU_WIDTH = 250;
-const SCREEN_MARGIN = 12;
 const ANCHOR_GAP = 6;
 
 // Anchor position is snapshotted in window coordinates when the menu opens;
@@ -147,19 +146,7 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
           width: anchor.width,
           height: anchor.height,
         };
-  const preferredLeft =
-    local === null || overlay === null
-      ? 0
-      : local.x + local.width / 2 <= overlay.width / 2
-        ? local.x
-        : local.x + local.width - MENU_WIDTH;
-  const left =
-    overlay === null
-      ? 0
-      : Math.min(
-          Math.max(preferredLeft, SCREEN_MARGIN),
-          overlay.width - MENU_WIDTH - SCREEN_MARGIN,
-        );
+  const bounds = local && overlay ? androidMenuBounds(overlay.width, local.x, local.width) : null;
   // The keyboard stays up while the menu is open (in-window overlay, no
   // focus change), so the space it covers is not usable — without this the
   // composer-pill menus "open down" into the IME and can't be tapped.
@@ -202,6 +189,7 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
         <Pressable
           ref={anchorRef}
           accessibilityRole="button"
+          accessibilityLabel={props.title ?? "Open menu"}
           className={props.className}
           collapsable={false}
           style={props.style}
@@ -222,9 +210,9 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
             {!placeable || local === null ? null : (
               <Animated.View
                 entering={FadeIn.duration(120)}
-                className="absolute w-[250px] overflow-hidden rounded-[12px] border border-border shadow-2xl"
+                className="absolute overflow-hidden rounded-[12px] border border-border shadow-2xl"
                 style={{
-                  left,
+                  ...bounds,
                   maxHeight,
                   ...(opensDown
                     ? { top: local.y + local.height + ANCHOR_GAP }
@@ -253,6 +241,8 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
                     // Muted parent title as the submenu header; tapping it
                     // steps back, but it reads as a label, not a button.
                     <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Back to ${parent.title}`}
                       className="px-3.5 pb-1 pt-2.5"
                       onPress={() => setPath((current) => current.slice(0, -1))}
                     >
@@ -277,6 +267,9 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
                     return (
                       <Pressable
                         key={action.id ?? `${index}-${action.title}`}
+                        accessibilityRole="menuitem"
+                        accessibilityLabel={action.title}
+                        accessibilityState={{ disabled }}
                         android_ripple={{ color: rippleColor }}
                         disabled={disabled}
                         className={cn(

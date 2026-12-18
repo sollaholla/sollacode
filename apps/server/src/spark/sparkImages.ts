@@ -19,6 +19,7 @@ import {
   detectWorkspaceRasterMimeType,
   WORKSPACE_RASTER_IMAGE_MAX_BYTES,
 } from "../assets/AssetAccess.ts";
+import { hasGitMetadataSegment, isHardDeniedSensitiveHostPath, isUncPath } from "../fileView.ts";
 
 import {
   expandHostHomePath,
@@ -199,22 +200,81 @@ export interface SparkPdfFile {
   readonly contentType: "application/pdf";
 }
 
-/**
- * The picture at a host path, or none when it is gone, not a regular file,
- * over the size limit, or not a picture by its bytes. The bytes decide the
- * type: a PNG saved as `.jpg` still shows, and a script renamed `.png` never
- * goes out as anything.
- */
-export const readSparkImage = (path: string) =>
+export interface SparkPdfFileMeta {
+  readonly canonicalPath: string;
+  readonly size: number;
+  readonly contentType: "application/pdf";
+}
+
+const SPARK_PDF_HEADER_PROBE_BYTES = 1024;
+
+const readBoundedPrefix = (
+  fileSystem: FileSystem.FileSystem,
+  canonical: string,
+  maxBytes: number,
+) =>
+  Effect.scoped(
+    Effect.flatMap(fileSystem.open(canonical, { flag: "r" }), (file) => file.readAlloc(maxBytes)),
+  ).pipe(Effect.map(Option.getOrElse(() => new Uint8Array(0))));
+
+export interface SparkHostPathOptions {
+  readonly homeDirectory?: string;
+  readonly stateDir?: string;
+  readonly baseDir?: string;
+}
+
+const resolveCanonicalDir = (fileSystem: FileSystem.FileSystem, dir: string) =>
+  fileSystem.realPath(dir).pipe(Effect.orElseSucceed(() => dir));
+
+const checkSensitiveSparkPath = (
+  fileSystem: FileSystem.FileSystem,
+  canonical: string,
+  options?: SparkHostPathOptions,
+) =>
   Effect.gen(function* () {
+    const homeDir = yield* resolveCanonicalDir(
+      fileSystem,
+      options?.homeDirectory ?? NodeOS.homedir(),
+    );
+    const stateDir = options?.stateDir
+      ? yield* resolveCanonicalDir(fileSystem, options.stateDir)
+      : undefined;
+    const baseDir = options?.baseDir
+      ? yield* resolveCanonicalDir(fileSystem, options.baseDir)
+      : undefined;
+    return isHardDeniedSensitiveHostPath(canonical, {
+      homeDir,
+      ...(stateDir ? { stateDir } : {}),
+      ...(baseDir ? { baseDir } : {}),
+    });
+  });
+
+/**
+ * The picture at a host path, or none when it is gone, sensitive, not a regular
+ * file, over the size limit, or not a picture by its bytes. The bytes decide
+ * the type: a PNG saved as `.jpg` still shows, and a script renamed `.png`
+ * never goes out as anything.
+ */
+export const readSparkImage = (path: string, options?: SparkHostPathOptions) =>
+  Effect.gen(function* () {
+    if (isUncPath(path) || hasGitMetadataSegment(path)) {
+      return Option.none<SparkImageFile>();
+    }
     const fileSystem = yield* FileSystem.FileSystem;
     const canonical = yield* fileSystem.realPath(path);
+    if (yield* checkSensitiveSparkPath(fileSystem, canonical, options)) {
+      return Option.none<SparkImageFile>();
+    }
     const info = yield* fileSystem.stat(canonical);
     if (info.type !== "File" || Number(info.size) > WORKSPACE_RASTER_IMAGE_MAX_BYTES) {
       return Option.none<SparkImageFile>();
     }
-    const bytes = yield* fileSystem.readFile(canonical);
-    // The file can grow between the two looks.
+    // Cap the actual read so a file growing after stat cannot cause unbounded buffering.
+    const bytes = yield* readBoundedPrefix(
+      fileSystem,
+      canonical,
+      WORKSPACE_RASTER_IMAGE_MAX_BYTES + 1,
+    );
     if (bytes.byteLength > WORKSPACE_RASTER_IMAGE_MAX_BYTES) return Option.none<SparkImageFile>();
     const contentType = detectSparkImageMimeType(bytes);
     return contentType === null || contentType === "image/vnd.microsoft.icon"
@@ -223,18 +283,50 @@ export const readSparkImage = (path: string) =>
   }).pipe(Effect.orElseSucceed(() => Option.none<SparkImageFile>()));
 
 /**
- * The PDF at a host path, or none when it is gone, not a regular file, over
- * `SPARK_MESSAGE_PDF_MAX_BYTES`, or does not carry a `%PDF-` header.
+ * Validates a host PDF without buffering its full body into memory: checks
+ * sensitive host paths, regular file size limit, and the `%PDF-` header prefix
+ * so routes can stream it directly with HTTP Range support.
  */
-export const readSparkPdf = (path: string) =>
+export const resolveSparkPdfFile = (path: string, options?: SparkHostPathOptions) =>
   Effect.gen(function* () {
+    if (isUncPath(path) || hasGitMetadataSegment(path)) {
+      return Option.none<SparkPdfFileMeta>();
+    }
     const fileSystem = yield* FileSystem.FileSystem;
     const canonical = yield* fileSystem.realPath(path);
-    const info = yield* fileSystem.stat(canonical);
-    if (info.type !== "File" || Number(info.size) > SPARK_MESSAGE_PDF_MAX_BYTES) {
-      return Option.none<SparkPdfFile>();
+    if (yield* checkSensitiveSparkPath(fileSystem, canonical, options)) {
+      return Option.none<SparkPdfFileMeta>();
     }
-    const bytes = yield* fileSystem.readFile(canonical);
+    const info = yield* fileSystem.stat(canonical);
+    const size = Number(info.size);
+    if (info.type !== "File" || !Number.isSafeInteger(size) || size > SPARK_MESSAGE_PDF_MAX_BYTES) {
+      return Option.none<SparkPdfFileMeta>();
+    }
+    const head = yield* readBoundedPrefix(fileSystem, canonical, SPARK_PDF_HEADER_PROBE_BYTES);
+    if (!isPdfBytes(head)) {
+      return Option.none<SparkPdfFileMeta>();
+    }
+    return Option.some<SparkPdfFileMeta>({
+      canonicalPath: canonical,
+      size,
+      contentType: "application/pdf",
+    });
+  }).pipe(Effect.orElseSucceed(() => Option.none<SparkPdfFileMeta>()));
+
+/**
+ * The PDF at a host path, or none when it is gone, sensitive, not a regular
+ * file, over `SPARK_MESSAGE_PDF_MAX_BYTES`, or does not carry a `%PDF-` header.
+ */
+export const readSparkPdf = (path: string, options?: SparkHostPathOptions) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const resolved = yield* resolveSparkPdfFile(path, options);
+    if (Option.isNone(resolved)) return Option.none<SparkPdfFile>();
+    const bytes = yield* readBoundedPrefix(
+      fileSystem,
+      resolved.value.canonicalPath,
+      SPARK_MESSAGE_PDF_MAX_BYTES + 1,
+    );
     if (bytes.byteLength > SPARK_MESSAGE_PDF_MAX_BYTES || !isPdfBytes(bytes)) {
       return Option.none<SparkPdfFile>();
     }

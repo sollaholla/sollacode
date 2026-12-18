@@ -22,6 +22,7 @@ import {
   isMarkdownPreviewFile,
   RENDER_MARKDOWN_STORAGE_KEY,
 } from "./filePreviewMode";
+import { InlinePdfObject } from "./InlinePdfObject";
 
 /** Past this a text file is not read into the page; the link still opens it. */
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
@@ -307,12 +308,21 @@ export default function HostFilePreview(props: {
     );
   } else if (isWorkspacePdfPreviewPath(path)) {
     body = (
-      <object data={url} type="application/pdf" className="min-h-0 w-full flex-1">
+      <InlinePdfObject
+        url={url}
+        ariaLabel={path}
+        className="min-h-0 w-full flex-1"
+        loadingFallback={
+          <div className="flex min-h-0 flex-1 items-center justify-center text-muted-foreground">
+            <LoaderCircle className="size-5 animate-spin" />
+          </div>
+        }
+      >
         <CenteredNote>
           This PDF can’t be displayed here.
           <OpenLinkButton url={url} />
         </CenteredNote>
-      </object>
+      </InlinePdfObject>
     );
   } else {
     body = (

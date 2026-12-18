@@ -74,30 +74,35 @@ describe("sourceHighlightingState", () => {
   });
 
   it("recomputes highlighting after the idle cache entry expires", async () => {
-    const highlight = vi.fn(async () => highlightedTokens);
-    const sourceHighlightAtom = createSourceHighlightAtomFamily({ highlight, idleTtlMs: 5 });
-    const registry = AtomRegistry.make({ timeoutResolution: 1 });
-    const atom = sourceHighlightAtom({
-      path: "src/example.ts",
-      contents: "const value = 1;",
-      theme: "light",
-    });
-    const firstUnmount = registry.mount(atom);
+    vi.useFakeTimers();
+    try {
+      const highlight = vi.fn(async () => highlightedTokens);
+      const sourceHighlightAtom = createSourceHighlightAtomFamily({ highlight, idleTtlMs: 5 });
+      const registry = AtomRegistry.make({ timeoutResolution: 1 });
+      const atom = sourceHighlightAtom({
+        path: "src/example.ts",
+        contents: "const value = 1;",
+        theme: "light",
+      });
+      const firstUnmount = registry.mount(atom);
 
-    await vi.waitFor(() => {
-      expect(AsyncResult.isSuccess(registry.get(atom))).toBe(true);
-    });
-    firstUnmount();
-    await new Promise((resolve) => setTimeout(resolve, 100));
+      await vi.waitFor(() => {
+        expect(AsyncResult.isSuccess(registry.get(atom))).toBe(true);
+      });
+      firstUnmount();
+      await vi.advanceTimersByTimeAsync(20);
 
-    const secondUnmount = registry.mount(atom);
-    await vi.waitFor(() => {
-      expect(highlight).toHaveBeenCalledTimes(2);
-      expect(AsyncResult.isSuccess(registry.get(atom))).toBe(true);
-    });
+      const secondUnmount = registry.mount(atom);
+      await vi.waitFor(() => {
+        expect(highlight).toHaveBeenCalledTimes(2);
+        expect(AsyncResult.isSuccess(registry.get(atom))).toBe(true);
+      });
 
-    secondUnmount();
-    registry.dispose();
+      secondUnmount();
+      registry.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("exposes highlighter errors as a failed async result", async () => {

@@ -100,7 +100,7 @@ function rowToneClass(kind: ProviderUpdateRowStatusKind): string {
     case "unchanged":
       return "text-warning";
     case "success":
-      return "text-success";
+      return "text-success-foreground";
     default:
       return "text-muted-foreground";
   }
@@ -121,7 +121,7 @@ function EnvironmentUpdateRow({
       trailing = <Spinner className="size-4 text-muted-foreground" />;
       break;
     case "success":
-      trailing = <CheckIcon aria-hidden="true" className="size-4 text-success" />;
+      trailing = <CheckIcon aria-hidden="true" className="size-4 text-success-foreground" />;
       break;
     case "failed":
     case "unchanged":

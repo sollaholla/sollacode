@@ -204,7 +204,9 @@ describe("ProviderSessionReaper", () => {
       Layer.provide(runtimeRepositoryLayer),
     );
     const layer = makeProviderSessionReaperLive({
-      inactivityThresholdMs: 1_000,
+      // Keep well above in-memory SQLite migration startup time (~1s under CI load);
+      // stale-session fixtures use timestamps months in the past.
+      inactivityThresholdMs: 60_000,
       sweepIntervalMs: 60_000,
       // Keep the periodic reconcile dormant unless a test opts into a fast
       // interval; otherwise its first pass never fires within a test's lifetime.

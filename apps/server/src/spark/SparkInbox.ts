@@ -186,14 +186,17 @@ export const makeSparkInbox = Effect.gen(function* () {
       payload: string | null;
     }>`
       SELECT p.thread_id AS "threadId", p.request_id AS "requestId", p.created_at AS "createdAt",
-        (SELECT a.summary FROM projection_thread_activities a
-          WHERE a.thread_id = p.thread_id AND a.kind = 'approval.requested'
-            AND json_extract(a.payload_json, '$.requestId') = p.request_id LIMIT 1) AS summary,
-        (SELECT a.payload_json FROM projection_thread_activities a
-          WHERE a.thread_id = p.thread_id AND a.kind = 'approval.requested'
-            AND json_extract(a.payload_json, '$.requestId') = p.request_id LIMIT 1) AS payload
+        a.summary AS summary,
+        a.payload_json AS payload
       FROM projection_pending_approvals p
       JOIN projection_threads t ON t.thread_id = p.thread_id
+      LEFT JOIN projection_thread_activities a ON a.activity_id = (
+        SELECT a2.activity_id FROM projection_thread_activities a2
+        WHERE a2.thread_id = p.thread_id AND a2.kind = 'approval.requested'
+          AND json_extract(a2.payload_json, '$.requestId') = p.request_id
+        ORDER BY a2.created_at DESC, a2.activity_id DESC
+        LIMIT 1
+      )
       WHERE p.status = 'pending' AND t.deleted_at IS NULL
       ORDER BY p.created_at LIMIT ${MAX_APPROVALS}`;
     for (const row of approvals) {

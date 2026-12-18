@@ -2,12 +2,15 @@ import { agentOrb, type AgentAvatarMood } from "@t3tools/client-runtime/state/ag
 import {
   AGENT_AVATAR_TURN_EASING,
   agentAvatarMoodGesture,
+  hasAgentAvatarRestingMotion,
   isAgentAvatarMovingMood,
   scheduleAgentAvatarMotion,
   type AgentAvatarGesture,
 } from "@t3tools/client-runtime/state/agent-avatar-motion";
 import { memo, useEffect, useRef } from "react";
 
+import { isIosWebKit } from "../../browser/isIosWebKit";
+import { useReleaseImageOnUnmount } from "../../lib/useReleaseImageOnUnmount";
 import { cn } from "../../lib/utils";
 import { orbClipUrl, orbLayerUrl } from "./agentOrbAssets";
 
@@ -38,6 +41,21 @@ const prefersReducedMotion = () =>
   window.matchMedia("(prefers-reduced-motion: reduce)").matches === true;
 
 /**
+ * Releases a detached `<video>` element's media pipeline so Safari/WebKit
+ * immediately reclaims its AVPlayer decoder and IOSurface buffers.
+ */
+function releaseVideoDecoder(clip: HTMLVideoElement | null): void {
+  if (!clip || clip.isConnected) return;
+  try {
+    clip.pause();
+    clip.removeAttribute("src");
+    clip.load();
+  } catch {
+    // Minimal test DOM implementations may omit media reload hooks.
+  }
+}
+
+/**
  * Decorative identity; the adjacent agent name and presence label supply
  * accessible text. Stacked images, so at rest every move is a transform on the
  * compositor and nothing repaints. While `live`, working, or talking, the
@@ -56,15 +74,24 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
 }) {
   const { agentId, online, avatarColor } = props;
   const mood = props.mood ?? "idle";
-  const playClip = online && (props.live === true || isAgentAvatarMovingMood(mood));
+  const playClip =
+    online && !isIosWebKit() && (props.live === true || isAgentAvatarMovingMood(mood));
   const rootRef = useRef<HTMLSpanElement>(null);
   const deepRef = useRef<HTMLImageElement>(null);
   const dustRef = useRef<HTMLImageElement>(null);
+  const glassRef = useRef<HTMLImageElement>(null);
   const clipRef = useRef<HTMLVideoElement>(null);
   const playing = useRef<ReadonlyArray<Animation>>([]);
   const angles = useRef({ deep: 0, dust: 0 });
   const moodRef = useRef(mood);
   const orb = agentOrb(agentId, avatarColor).name;
+  const deepSrc = orbLayerUrl(orb, "deep");
+  const dustSrc = orbLayerUrl(orb, "dust");
+  const glassSrc = orbLayerUrl(orb, "glass");
+
+  useReleaseImageOnUnmount(deepRef, deepSrc);
+  useReleaseImageOnUnmount(dustRef, dustSrc);
+  useReleaseImageOnUnmount(glassRef, glassSrc);
 
   const play = useRef((gesture: AgentAvatarGesture) => {
     const root = rootRef.current;
@@ -104,9 +131,11 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
     if (gesture) play(gesture);
   }, [mood, online, play]);
 
+  const hasRestingMotion = hasAgentAvatarRestingMotion(mood);
+
   useEffect(() => {
     const root = rootRef.current;
-    if (!online || !root) {
+    if (!online || !root || (!playClip && !hasRestingMotion)) {
       for (const animation of playing.current) animation.cancel();
       playing.current = [];
       return;
@@ -123,7 +152,7 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
         else clip.pause();
         return;
       }
-      if (!shown || typeof root.animate !== "function") {
+      if (!shown || !hasRestingMotion || typeof root.animate !== "function") {
         cancel?.();
         cancel = undefined;
         return;
@@ -152,7 +181,19 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
       document.removeEventListener("visibilitychange", update);
       cancel?.();
     };
-  }, [agentId, avatarColor, playClip, online, play]);
+  }, [agentId, avatarColor, hasRestingMotion, playClip, online, play]);
+
+  useEffect(() => {
+    if (!playClip) return;
+    const clip = clipRef.current;
+    const clipSrc = orbClipUrl(orb);
+    if (clip && clip.getAttribute("src") !== clipSrc) {
+      clip.setAttribute("src", clipSrc);
+    }
+    return () => {
+      releaseVideoDecoder(clip);
+    };
+  }, [orb, playClip]);
 
   const image = "pointer-events-none absolute inset-0 size-full select-none object-contain";
   return (
@@ -174,8 +215,9 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
       >
         <img
           ref={deepRef}
-          src={orbLayerUrl(orb, "deep")}
+          src={deepSrc}
           fetchPriority="low"
+          decoding="async"
           alt=""
           draggable={false}
           width={80}
@@ -184,8 +226,9 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
         />
         <img
           ref={dustRef}
-          src={orbLayerUrl(orb, "dust")}
+          src={dustSrc}
           fetchPriority="low"
+          decoding="async"
           alt=""
           draggable={false}
           width={80}
@@ -199,14 +242,16 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
             muted
             loop
             playsInline
-            preload="auto"
+            preload="metadata"
             className="pointer-events-none absolute inset-0 size-full rounded-full object-cover"
           />
         ) : null}
       </span>
       <img
-        src={orbLayerUrl(orb, "glass")}
+        ref={glassRef}
+        src={glassSrc}
         fetchPriority="low"
+        decoding="async"
         alt=""
         draggable={false}
         width={80}

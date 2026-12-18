@@ -114,25 +114,27 @@ export function createNativeReviewDiffTheme(
   scheme: TerminalAppearanceScheme,
 ): NativeReviewDiffTheme {
   const terminalTheme = getPierreTerminalTheme(scheme);
-  const [, terminalRed, , , terminalBlue] = terminalTheme.palette;
+  const [, terminalRed] = terminalTheme.palette;
 
   if (scheme === "dark") {
     return {
       // Match the app surface (--color-sheet) so code views blend with the rest of
       // the app instead of using a distinct code-editor background.
       background: "#0e0e0e",
-      text: terminalTheme.foreground,
-      mutedText: terminalTheme.mutedForeground,
+      // `#d4d4d8` preserves >= 4.5:1 contrast even on plain/unhighlighted rows over
+      // dark word-diff highlights (`#095a4e` addWord = 5.65:1, `#701b21` deleteWord = 7.82:1).
+      text: "#d4d4d8",
+      mutedText: "#98989f",
       headerBackground: "#0e0e0e",
       border: terminalTheme.border,
       hunkBackground: "#071f28",
-      hunkText: terminalBlue ?? "#009fff",
+      hunkText: "#38bdf8",
       addBackground: "#0d2f28",
       deleteBackground: "#391415",
       addBar: "#00cab1",
       deleteBar: terminalRed ?? "#ff2e3f",
       addText: "#5ECC71",
-      deleteText: "#FF6762",
+      deleteText: "#FF7B77",
     };
   }
 
@@ -145,13 +147,13 @@ export function createNativeReviewDiffTheme(
     headerBackground: "#f2f2f7",
     border: terminalTheme.border,
     hunkBackground: "#e0f2ff",
-    hunkText: terminalBlue ?? "#009fff",
+    hunkText: "#005a9e",
     addBackground: "#e5f8f5",
     deleteBackground: "#ffe6e7",
     addBar: "#00cab1",
     deleteBar: terminalRed ?? "#ff2e3f",
-    addText: "#199F43",
-    deleteText: "#D52C36",
+    addText: "#0f6e33",
+    deleteText: "#b81d27",
   };
 }
 

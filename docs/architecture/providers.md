@@ -31,15 +31,19 @@ Grok models advertise reasoning-effort levels in ACP model metadata (`_meta.supp
 
 Deep Code runs `deepcode --exec --prompt` per turn and resumes with `--resume <sessionId>` after reading `~/.deepcode/projects/<projectCode>/sessions-index.json`. Model and effort ride on `DEEPCODE_MODEL` / `DEEPCODE_REASONING_EFFORT`. The CLI prints the final assistant reply only; there is no streamed tool protocol, and exec cannot confirm permission prompts.
 
-Claude sessions reach the API through a per-session relay (`ClaudeTokenOptimizerProxy`) on a
-loopback address. Claude Code keys first-party behavior off `ANTHROPIC_BASE_URL`: native 1M windows
+Claude sessions reach the API through a private route on a loopback relay
+(`ClaudeTokenOptimizerProxy`). [Shared Backend](./shared-backend.md) lets sessions on one
+provider instance reuse the listener while keeping request state separate. Claude Code keys first-party behavior off `ANTHROPIC_BASE_URL`: native 1M windows
 for models without a `[1m]` id, honoring `autoCompactWindow`, and deferring MCP tools behind tool
 search. `claudeSessionProxyEnvironment` (`packages/shared/src/claudeEnvironment.ts`) therefore sets
 `_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL=1` when the relay's upstream is unset or
 `https://api.anthropic.com`. It is never set for gateways or when any `CLAUDE_CODE_USE_*` provider
 mode is on; those flags are read with the CLI's own boolean rules.
-`restoreInheritedClaudeEnvironment` strips it with the rest of the relay tags, so descendant launches
-start from the configured upstream. The relay passes `defer_loading` tools and non-text
+On server startup and before applying provider overrides, `restoreInheritedClaudeEnvironment`
+strips the relay tags and first-party flag. When `ANTHROPIC_BASE_URL` matches the tagged relay,
+it restores the original upstream or unsets the URL for the default API. An untagged URL can
+be a user-configured gateway, so a loopback address alone is insufficient to discard it.
+The relay passes `defer_loading` tools and non-text
 `tool_result` blocks, such as `tool_reference`, through unchanged. The window applies to resumed
 sessions too, but Claude Code latches a resumed conversation's declared tools, so a session that
 started without tool search keeps sending every MCP schema; only new sessions defer them.
@@ -122,7 +126,7 @@ A Claude thread whose effort is `auto` runs each message at a level chosen for i
 
 **Keeping the cache.** Ground truth from Claude Code 2.1.322 against a local mock: on Fable 5.2, Fable 5.1 and Opus 5.5 a changed level is sent as an effort-only `system` message after the next user message (`{"role":"system","content":[],"output_config":{"effort":"low"}}`), and earlier ones stay in the transcript, including across a resume. That form leaves the prompt cache alone. The CLI also rewrites the request's own top-level `output_config.effort`, and a change there restarts the cache. Opus 5 and older get only the top-level change, so Auto is not offered on them.
 
-The per-session relay therefore holds the top-level value of an Auto session at a constant (`pinClaudeRequestEffort`), but only on requests whose conversation carries an effort message. A request without one is forwarded untouched, because there the top-level value is the only one.
+The session’s relay handler therefore holds the top-level value of an Auto session at a constant (`pinClaudeRequestEffort`), but only on requests whose conversation carries an effort message. A request without one is forwarded untouched, because there the top-level value is the only one.
 
 Two guards cover what cannot be tested without spending provider quota. The adapter lowers a level through a warm cache only after the relay has seen a request that carries effort in the conversation. And it judges the first request after a change by its `cache_read_input_tokens`: if a conversation of 100,000 tokens or more read back under 70 percent of the previous prompt within four minutes, the model is recorded as restarting the cache and levels are no longer lowered while the cache is warm. Raising is always allowed, since thinking harder about hard work is worth a rewrite and thinking less about one message is not. Both outcomes are logged (`claude.auto-effort.change-kept-cache`, `claude.auto-effort.change-restarted-cache`), and every turn logs its level and reason (`claude.auto-effort.turn`).
 

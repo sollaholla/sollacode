@@ -374,6 +374,9 @@ export function GitOverviewSheet(props: GitOverviewSheetProps) {
       {isInspector ? (
         <View className="gap-1 border-b border-border px-4 pb-4 pt-3">
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Refresh Git status"
+            hitSlop={4}
             className={
               busy
                 ? "absolute right-3 top-4 z-[1] h-9 w-9 items-center justify-center rounded-full bg-subtle opacity-[0.45]"

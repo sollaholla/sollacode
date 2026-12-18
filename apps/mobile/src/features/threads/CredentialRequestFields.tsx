@@ -39,13 +39,13 @@ function ToggleRow(props: {
       accessibilityLabel={props.label}
       accessibilityState={{ checked: props.checked }}
       disabled={props.disabled}
-      className="flex-row items-center gap-2 py-1"
+      className="min-h-11 flex-row items-center gap-2 py-2"
       onPress={props.onToggle}
     >
       <View
         className={cn(
           "size-5 items-center justify-center rounded-md border",
-          props.checked ? "border-blue-500 bg-blue-500" : "border-neutral-300 dark:border-white/20",
+          props.checked ? "border-blue-600 bg-blue-600" : "border-neutral-300 dark:border-white/20",
         )}
       >
         {props.checked ? <Text className="font-t3-bold text-xs text-white">✓</Text> : null}
@@ -122,7 +122,7 @@ function UsernameFields(
 
   return (
     <View className="gap-2">
-      <Text className="font-t3-bold text-sm text-amber-700 dark:text-amber-300">
+      <Text className="font-t3-bold text-sm text-amber-800 dark:text-amber-300">
         This is for username only. Do not enter your password here.
       </Text>
       <TextInput
@@ -151,7 +151,7 @@ function UsernameFields(
           onToggle={() => setSave((current) => !current)}
         />
       ) : null}
-      <Text className="font-sans text-xs text-neutral-500">
+      <Text className="font-sans text-xs text-neutral-600 dark:text-neutral-400">
         {protect
           ? save
             ? "Stored encrypted on your computer and filled only on this exact site. The agent never sees it."
@@ -159,19 +159,28 @@ function UsernameFields(
           : "The agent reads your username in the chat. Turn on Protected to keep it encrypted instead."}
       </Text>
       {error ? (
-        <Text accessibilityRole="alert" className="font-sans text-sm text-red-600">
+        <Text
+          accessibilityRole="alert"
+          className="font-sans text-sm text-red-700 dark:text-red-400"
+        >
           {error}
         </Text>
       ) : null}
       <Pressable
+        accessibilityRole="button"
         className={cn(
           "min-h-11 items-center justify-center rounded-2xl px-4 py-3.5",
-          canSubmit ? "bg-blue-500" : "bg-neutral-200 dark:bg-neutral-700/60",
+          canSubmit ? "bg-blue-600" : "bg-neutral-200 dark:bg-neutral-700/60",
         )}
         disabled={!canSubmit}
         onPress={() => void submit()}
       >
-        <Text className="font-t3-extrabold text-sm text-white">
+        <Text
+          className={cn(
+            "font-t3-extrabold text-sm",
+            canSubmit ? "text-white" : "text-neutral-600 dark:text-neutral-300",
+          )}
+        >
           {saving ? "Storing…" : "Continue"}
         </Text>
       </Pressable>
@@ -251,25 +260,34 @@ function SecretFields(
         disabled={saving || props.disabled}
         onToggle={() => setSave((current) => !current)}
       />
-      <Text className="font-sans text-xs text-neutral-500">
+      <Text className="font-sans text-xs text-neutral-600 dark:text-neutral-400">
         {save
           ? "Stored encrypted on your computer and filled only on this exact site. The agent never sees it."
           : "Kept in memory for up to an hour for this sign-in, then forgotten. The agent never sees it."}
       </Text>
       {error ? (
-        <Text accessibilityRole="alert" className="font-sans text-sm text-red-600">
+        <Text
+          accessibilityRole="alert"
+          className="font-sans text-sm text-red-700 dark:text-red-400"
+        >
           {error}
         </Text>
       ) : null}
       <Pressable
+        accessibilityRole="button"
         className={cn(
           "min-h-11 items-center justify-center rounded-2xl px-4 py-3.5",
-          canSubmit ? "bg-blue-500" : "bg-neutral-200 dark:bg-neutral-700/60",
+          canSubmit ? "bg-blue-600" : "bg-neutral-200 dark:bg-neutral-700/60",
         )}
         disabled={!canSubmit}
         onPress={() => void submit()}
       >
-        <Text className="font-t3-extrabold text-sm text-white">
+        <Text
+          className={cn(
+            "font-t3-extrabold text-sm",
+            canSubmit ? "text-white" : "text-neutral-600 dark:text-neutral-300",
+          )}
+        >
           {saving ? "Storing…" : "Continue"}
         </Text>
       </Pressable>
@@ -304,24 +322,33 @@ export function PasskeyRequestAction(props: {
   };
   return (
     <View className="gap-2">
-      <Text className="font-sans text-sm text-neutral-500">
+      <Text className="font-sans text-sm text-neutral-600 dark:text-neutral-400">
         Solla can hold a passkey for this site, encrypted on your computer. Passkeys in iCloud
         Keychain, Google Password Manager, or on this phone can't be used here.
       </Text>
       {error ? (
-        <Text accessibilityRole="alert" className="font-sans text-sm text-red-600">
+        <Text
+          accessibilityRole="alert"
+          className="font-sans text-sm text-red-700 dark:text-red-400"
+        >
           {error}
         </Text>
       ) : null}
       <Pressable
+        accessibilityRole="button"
         className={cn(
           "min-h-11 items-center justify-center rounded-2xl px-4 py-3.5",
-          busy || props.disabled ? "bg-neutral-200 dark:bg-neutral-700/60" : "bg-blue-500",
+          busy || props.disabled ? "bg-neutral-200 dark:bg-neutral-700/60" : "bg-blue-600",
         )}
         disabled={busy || props.disabled}
         onPress={() => void turnOn()}
       >
-        <Text className="font-t3-extrabold text-sm text-white">
+        <Text
+          className={cn(
+            "font-t3-extrabold text-sm",
+            busy || props.disabled ? "text-neutral-600 dark:text-neutral-300" : "text-white",
+          )}
+        >
           {busy ? "Turning on…" : `Use passkeys on ${credentialRequestSiteName(props.origin)}`}
         </Text>
       </Pressable>

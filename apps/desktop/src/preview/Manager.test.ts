@@ -109,6 +109,9 @@ describe("blank windows a page fills in later", () => {
     expect(PreviewManager.guestWindowOpenTarget({ ...request, url: "about:blank" })).toBe(
       "blank-handoff",
     );
+    expect(PreviewManager.guestWindowOpenTarget({ ...request, url: "ABOUT:BLANK" })).toBe(
+      "blank-handoff",
+    );
     expect(PreviewManager.guestWindowOpenTarget({ ...request, frameName: "_blank" })).toBe(
       "blank-handoff",
     );
@@ -307,17 +310,27 @@ const browserSessionLayer = Layer.succeed(
     recentDownloads: () => [],
     onDownload: (listener) => {
       downloadListener = listener;
+      return () => {
+        if (downloadListener === listener) downloadListener = null;
+      };
     },
     onDownloadApproval: (listener) => {
       downloadApprovalListener = listener;
+      return () => {
+        if (downloadApprovalListener === listener) downloadApprovalListener = null;
+      };
     },
     onNetworkEvent: (listener) => {
       networkEventListener = listener;
+      return () => {
+        if (networkEventListener === listener) networkEventListener = null;
+      };
     },
-    answerDownloadApproval: (id, decision) => {
-      answeredDownloadApprovals.push({ id, decision });
-    },
-    forgetDownloadDomains: () => undefined,
+    answerDownloadApproval: (id, decision) =>
+      Effect.sync(() => {
+        answeredDownloadApprovals.push({ id, decision });
+      }),
+    forgetDownloadDomains: () => Effect.void,
     getPartition: () => Effect.succeed("persist:t3code-preview-test"),
     isPartition: (partition) => partition.startsWith("persist:t3code-preview-"),
     reconcileProfiles: () => Effect.void,
@@ -334,9 +347,9 @@ const browserSessionLayer = Layer.succeed(
     },
     profileKind: () => null,
     maintainProfiles: () => Effect.void,
-    profileCounts: () => ({ profiles: 0, retired: 0, encrypted: 0 }),
+    profileCounts: () => Effect.succeed({ profiles: 0, retired: 0, encrypted: 0 }),
     directoryForScope: () => Effect.succeed("t3code-preview-test"),
-    onAccountEvent: () => undefined,
+    onAccountEvent: () => () => undefined,
     noteGuestThread: () => undefined,
     getSession: () => Effect.die("unexpected getSession"),
     clearCookies: () => Effect.void,
@@ -347,6 +360,9 @@ const browserSessionLayer = Layer.succeed(
 const environmentLayer = Layer.succeed(
   DesktopEnvironment.DesktopEnvironment,
   DesktopEnvironment.DesktopEnvironment.of({
+    homeDirectory: "/Users/me",
+    baseDir: "/tmp/t3",
+    stateDir: "/tmp/t3/dev",
     browserArtifactsDir: "/tmp/t3/dev/browser-artifacts",
     dirname: "/tmp/t3/desktop",
     path: {
@@ -364,6 +380,7 @@ const fileSystemLayer = FileSystem.layerNoop({
     Effect.sync(() => {
       writeFile(path, data);
     }),
+  realPath: (path) => Effect.succeed(path),
   stat: () => Effect.succeed({ type: "File", size: 1n } as never),
 });
 
@@ -460,6 +477,8 @@ const makeTestPictureInPictureWindow = (loadURL: () => Promise<void> = async () 
     }),
     webContents: {
       send,
+      setWindowOpenHandler: vi.fn(),
+      on: vi.fn(),
     },
   };
   return { pictureInPictureWindow, send };
@@ -517,6 +536,216 @@ describe("PreviewManager", () => {
         ]);
       }),
     ),
+  );
+
+  effectIt.effect(
+    "blocks disallowed URL schemes on guest window.open, will-navigate, will-redirect, and synchronous child popups",
+    () =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          const webContents = makeTestPreviewWebContents(() =>
+            Promise.reject(new Error("no capture in this test")),
+          ) as unknown as {
+            id: number;
+            on: ReturnType<typeof vi.fn>;
+            off: ReturnType<typeof vi.fn>;
+            setWindowOpenHandler: ReturnType<typeof vi.fn>;
+          };
+          fromId.mockImplementation((id) => (id === 42 ? (webContents as never) : null));
+          yield* manager.createTab("tab_guest_scheme_guard");
+          yield* manager.registerWebview("tab_guest_scheme_guard", 42);
+
+          const openHandler = webContents.setWindowOpenHandler.mock.calls[0]?.[0] as
+            | ((details: {
+                url: string;
+                disposition: string;
+                features: string;
+                frameName: string;
+              }) => { action: string })
+            | undefined;
+          expect(openHandler).toBeDefined();
+
+          for (const badUrl of [
+            "file:///etc/passwd",
+            "data:text/html,<script>alert(1)</script>",
+            "javascript:alert(1)",
+            "sollacode://app/settings",
+          ]) {
+            expect(
+              openHandler!({
+                url: badUrl,
+                disposition: "new-window",
+                features: "width=500,height=600",
+                frameName: "",
+              }),
+              `expected window.open(${badUrl}) to be denied`,
+            ).toEqual({ action: "deny" });
+          }
+
+          const willNavigateCall = webContents.on.mock.calls.find(
+            (call: ReadonlyArray<unknown>) => call[0] === "will-navigate",
+          );
+          const willRedirectCall = webContents.on.mock.calls.find(
+            (call: ReadonlyArray<unknown>) => call[0] === "will-redirect",
+          );
+          const willFrameNavigateCall = webContents.on.mock.calls.find(
+            (call: ReadonlyArray<unknown>) => call[0] === "will-frame-navigate",
+          );
+          const didCreateWindowCall = webContents.on.mock.calls.find(
+            (call: ReadonlyArray<unknown>) => call[0] === "did-create-window",
+          );
+          expect(willNavigateCall).toBeDefined();
+          expect(willRedirectCall).toBeDefined();
+          expect(willFrameNavigateCall).toBeDefined();
+          expect(didCreateWindowCall).toBeDefined();
+          const onWillNavigate = willNavigateCall![1] as (
+            event: { preventDefault: ReturnType<typeof vi.fn>; url?: string },
+            url?: string,
+          ) => void;
+          const onWillRedirect = willRedirectCall![1] as (
+            event: { preventDefault: ReturnType<typeof vi.fn>; url?: string },
+            url?: string,
+          ) => void;
+          const onWillFrameNavigate = willFrameNavigateCall![1] as (details: {
+            preventDefault: ReturnType<typeof vi.fn>;
+            url: string;
+            isMainFrame: boolean;
+          }) => void;
+          const onDidCreateWindow = didCreateWindowCall![1] as (
+            win: unknown,
+            details?: { options?: { show?: boolean } },
+          ) => void;
+
+          for (const badUrl of ["file:///etc/passwd", "javascript:alert(1)", "sollacode://app/"]) {
+            const navEvent = { preventDefault: vi.fn(), url: badUrl };
+            onWillNavigate(navEvent, badUrl);
+            expect(navEvent.preventDefault).toHaveBeenCalledOnce();
+
+            const redirEvent = { preventDefault: vi.fn(), url: badUrl };
+            onWillRedirect(redirEvent, badUrl);
+            expect(redirEvent.preventDefault).toHaveBeenCalledOnce();
+
+            const subframeEvent = {
+              preventDefault: vi.fn(),
+              url: badUrl,
+              isMainFrame: false,
+            };
+            onWillFrameNavigate(subframeEvent);
+            expect(subframeEvent.preventDefault).toHaveBeenCalledOnce();
+          }
+
+          const allowedEvent = { preventDefault: vi.fn(), url: "https://example.com/ok" };
+          onWillNavigate(allowedEvent, "https://example.com/ok");
+          onWillRedirect(allowedEvent, "https://example.com/ok");
+          expect(allowedEvent.preventDefault).not.toHaveBeenCalled();
+          const allowedSubframeEvent = {
+            preventDefault: vi.fn(),
+            url: "about:srcdoc",
+            isMainFrame: false,
+          };
+          onWillFrameNavigate(allowedSubframeEvent);
+          expect(allowedSubframeEvent.preventDefault).not.toHaveBeenCalled();
+
+          // Synchronous popup security guards must attach inside `did-create-window`
+          // BEFORE yielding to any async Effect fibers.
+          const makePopupMock = (popupId: number) => ({
+            id: popupId,
+            isDestroyed: () => false,
+            isMinimized: () => false,
+            show: vi.fn(),
+            focus: vi.fn(),
+            close: vi.fn(),
+            on: vi.fn(),
+            off: vi.fn(),
+            webContents: {
+              id: popupId,
+              isDestroyed: () => false,
+              getURL: () => "about:blank",
+              setWindowOpenHandler: vi.fn(),
+              on: vi.fn(),
+              off: vi.fn(),
+              ipc: { on: vi.fn(), off: vi.fn() },
+            },
+          });
+          const syncPopup = makePopupMock(901);
+          onDidCreateWindow(syncPopup, { options: { show: false } });
+          expect(syncPopup.webContents.setWindowOpenHandler).toHaveBeenCalledOnce();
+          expect(
+            syncPopup.webContents.on.mock.calls.some(
+              (call: ReadonlyArray<unknown>) => call[0] === "will-navigate",
+            ),
+          ).toBe(true);
+          expect(
+            syncPopup.webContents.on.mock.calls.some(
+              (call: ReadonlyArray<unknown>) => call[0] === "will-redirect",
+            ),
+          ).toBe(true);
+          expect(
+            syncPopup.webContents.on.mock.calls.some(
+              (call: ReadonlyArray<unknown>) => call[0] === "will-attach-webview",
+            ),
+          ).toBe(true);
+          expect(
+            syncPopup.webContents.on.mock.calls.some(
+              (call: ReadonlyArray<unknown>) => call[0] === "will-frame-navigate",
+            ),
+          ).toBe(true);
+
+          // If `attachPopupWindowListeners` throws mid-attachment, the failed
+          // popup window must force-destroy (bypassing `beforeunload`) AND keep
+          // its pre-attached security guards intact rather than leaving an
+          // unguarded window alive.
+          const failingPopup = { ...makePopupMock(903), destroy: vi.fn() };
+          failingPopup.webContents.ipc.on.mockImplementation(() => {
+            throw new Error("simulated ipc attach failure");
+          });
+          fromId.mockImplementation((id) =>
+            id === 42
+              ? (webContents as never)
+              : id === 903
+                ? (failingPopup.webContents as never)
+                : null,
+          );
+          onDidCreateWindow(failingPopup, { options: { show: false } });
+          yield* TestClock.adjust(1);
+          expect(failingPopup.webContents.ipc.on).toHaveBeenCalledOnce();
+          expect(failingPopup.destroy).toHaveBeenCalledOnce();
+          expect(failingPopup.close).not.toHaveBeenCalled();
+          expect(
+            failingPopup.webContents.off.mock.calls.some(
+              (call: ReadonlyArray<unknown>) => call[0] === "will-attach-webview",
+            ),
+          ).toBe(false);
+
+          // Closing the tab must detach all guest navigation guards via `wc.off`.
+          yield* manager.closeTab("tab_guest_scheme_guard");
+          expect(
+            webContents.off.mock.calls.some(
+              (call: ReadonlyArray<unknown>) =>
+                call[0] === "will-navigate" && call[1] === onWillNavigate,
+            ),
+          ).toBe(true);
+          expect(
+            webContents.off.mock.calls.some(
+              (call: ReadonlyArray<unknown>) =>
+                call[0] === "will-redirect" && call[1] === onWillRedirect,
+            ),
+          ).toBe(true);
+          expect(
+            webContents.off.mock.calls.some(
+              (call: ReadonlyArray<unknown>) =>
+                call[0] === "will-frame-navigate" && call[1] === onWillFrameNavigate,
+            ),
+          ).toBe(true);
+
+          // If `did-create-window` races after detach (`!listenersActive`), the
+          // orphaned popup must get deny-all guards and close immediately.
+          const orphanPopup = makePopupMock(902);
+          onDidCreateWindow(orphanPopup, { options: { show: true } });
+          expect(orphanPopup.webContents.setWindowOpenHandler).toHaveBeenCalledOnce();
+          expect(orphanPopup.close).toHaveBeenCalledOnce();
+        }),
+      ),
   );
 
   effectIt.effect("waits out a held download and reports the file the user allowed", () =>
@@ -1498,6 +1727,78 @@ describe("PreviewManager", () => {
                 method === "Emulation.setFocusEmulationEnabled" && params?.enabled === false,
             ),
           ).toBe(true);
+        }),
+      ),
+  );
+
+  effectIt.effect(
+    "reports googleSessionPresent in automationStatus without exposing cookie values",
+    () =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          const secretCookieValue = "super-secret-google-sid-value";
+          const makeGuestWithCookies = (
+            id: number,
+            cookies: ReadonlyArray<{ name: string; domain: string; value: string }>,
+          ) =>
+            ({
+              id,
+              isDestroyed: () => false,
+              getType: () => "webview",
+              getURL: () => "https://accounts.google.com/o/oauth2/v2/auth?client_id=acme",
+              getTitle: () => "Sign in - Google Accounts",
+              isLoading: () => false,
+              isDevToolsOpened: () => false,
+              getZoomFactor: () => 1,
+              setZoomFactor: vi.fn(),
+              setBackgroundThrottling: vi.fn(),
+              invalidate: vi.fn(),
+              executeJavaScript: vi.fn(async () => ({ width: 1280, height: 800 })),
+              session: {
+                storagePath: `/tmp/partitions/t3code-preview-guest-${id}`,
+                cookies: {
+                  get: vi.fn(async () => cookies),
+                },
+              },
+              on: vi.fn(),
+              once: vi.fn(),
+              off: vi.fn(),
+              ipc: { on: vi.fn(), off: vi.fn() },
+              send: webviewSend,
+              navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+              setWindowOpenHandler: vi.fn(),
+              debugger: {
+                isAttached: () => false,
+                attach: vi.fn(),
+                detach: vi.fn(),
+                sendCommand: vi.fn(async () => ({})),
+                on: vi.fn(),
+                off: vi.fn(),
+              },
+            }) as unknown as Electron.WebContents;
+
+          const signedInGuest = makeGuestWithCookies(61, [
+            { name: "SID", domain: ".google.com", value: secretCookieValue },
+          ]);
+          const signedOutGuest = makeGuestWithCookies(62, [
+            { name: "NID", domain: ".google.com", value: "anon" },
+          ]);
+          fromId.mockImplementation((id) =>
+            id === 61 ? signedInGuest : id === 62 ? signedOutGuest : null,
+          );
+
+          yield* manager.createTab("tab_google_signed_in");
+          yield* manager.registerWebview("tab_google_signed_in", 61);
+          yield* manager.createTab("tab_google_signed_out");
+          yield* manager.registerWebview("tab_google_signed_out", 62);
+
+          const signedInStatus = yield* manager.automationStatus("tab_google_signed_in");
+          expect(signedInStatus.googleSessionPresent).toBe(true);
+          expect(Object.values(signedInStatus)).not.toContain(secretCookieValue);
+          expect(Object.keys(signedInStatus)).not.toContain("cookies");
+
+          const signedOutStatus = yield* manager.automationStatus("tab_google_signed_out");
+          expect(signedOutStatus.googleSessionPresent).toBeUndefined();
         }),
       ),
   );
@@ -4033,6 +4334,7 @@ describe("PreviewManager", () => {
           executeJavaScript: vi.fn(async () => ({ width: 500, height: 600 })),
           loadURL: popupLoadURL,
           session: { clearCodeCaches: popupClearCodeCaches },
+          setWindowOpenHandler: vi.fn(),
           on: vi.fn((event: string, listener: typeof popupWillNavigate) => {
             if (event === "will-navigate") popupWillNavigate = listener;
           }),
@@ -4206,6 +4508,7 @@ describe("PreviewManager", () => {
             isLoading: () => false,
             isDevToolsOpened: () => false,
             executeJavaScript: vi.fn(async () => ({ width: 500, height: 600 })),
+            setWindowOpenHandler: vi.fn(),
             on: vi.fn(),
             off: vi.fn(),
             ipc: { on: vi.fn(), off: vi.fn() },
@@ -4337,6 +4640,7 @@ describe("PreviewManager", () => {
               isLoading: () => false,
               isDevToolsOpened: () => false,
               stop: vi.fn(),
+              setWindowOpenHandler: vi.fn(),
               on: vi.fn((event: string, listener: (...args: never[]) => void) => {
                 listeners.set(event, listener);
               }),
@@ -7309,6 +7613,8 @@ describe("PreviewManager", () => {
           }),
           webContents: {
             send: pictureInPictureSend,
+            setWindowOpenHandler: vi.fn(),
+            on: vi.fn(),
           },
         };
         browserWindowConstructor.mockImplementation(function () {
@@ -7767,6 +8073,76 @@ describe("PreviewManager", () => {
         });
       }),
     ),
+  );
+
+  effectIt.effect(
+    "rejects symlinked or .git browser artifact paths escaping the canonical artifact directory",
+    () => {
+      const symlinkFsLayer = FileSystem.layerNoop({
+        makeDirectory: (target) =>
+          Effect.sync(() => {
+            mkdir(target);
+          }),
+        writeFile: (target, data) =>
+          Effect.sync(() => {
+            writeFile(target, data);
+          }),
+        realPath: (target) =>
+          Effect.succeed(
+            target === "/tmp/t3/dev/browser-artifacts/escape.png"
+              ? "/tmp/t3/dev/secrets/token.json"
+              : target === "/tmp/t3/dev/browser-artifacts/git-link.png"
+                ? "/tmp/t3/dev/browser-artifacts/.git/config"
+                : target,
+          ),
+        stat: (target) =>
+          Effect.succeed(
+            (target === "/tmp/t3/dev/browser-artifacts/subdir"
+              ? { type: "Directory", size: 0n }
+              : { type: "File", size: 1n }) as never,
+          ),
+      });
+      const symlinkLayer = PreviewManager.layer.pipe(
+        Layer.provideMerge(browserSessionLayer),
+        Layer.provideMerge(passkeyVaultLayer),
+        Layer.provideMerge(environmentLayer),
+        Layer.provideMerge(symlinkFsLayer),
+        Layer.provideMerge(Path.layer),
+        Layer.provideMerge(Layer.succeed(HostProcessPlatform, "darwin")),
+      );
+      return Effect.gen(function* () {
+        const manager = yield* PreviewManager.PreviewManager;
+        for (const badPath of [
+          "/tmp/t3/dev/browser-artifacts/escape.png",
+          "/tmp/t3/dev/browser-artifacts/git-link.png",
+          "/tmp/t3/dev/browser-artifacts/.git/config",
+        ]) {
+          const revealExit = yield* Effect.exit(manager.revealArtifact(badPath));
+          expect(Exit.isFailure(revealExit)).toBe(true);
+          if (Exit.isFailure(revealExit)) {
+            expect(Option.getOrThrow(Cause.findErrorOption(revealExit.cause))).toMatchObject({
+              _tag: "PreviewArtifactPathOutsideDirectoryError",
+            });
+          }
+          const copyExit = yield* Effect.exit(manager.copyArtifactToClipboard(badPath));
+          expect(Exit.isFailure(copyExit)).toBe(true);
+          if (Exit.isFailure(copyExit)) {
+            expect(Option.getOrThrow(Cause.findErrorOption(copyExit.cause))).toMatchObject({
+              _tag: "PreviewArtifactPathOutsideDirectoryError",
+            });
+          }
+        }
+        const dirCopyExit = yield* Effect.exit(
+          manager.copyArtifactToClipboard("/tmp/t3/dev/browser-artifacts/subdir"),
+        );
+        expect(Exit.isFailure(dirCopyExit)).toBe(true);
+        if (Exit.isFailure(dirCopyExit)) {
+          expect(Option.getOrThrow(Cause.findErrorOption(dirCopyExit.cause))).toMatchObject({
+            _tag: "PreviewArtifactPathOutsideDirectoryError",
+          });
+        }
+      }).pipe(Effect.provide(symlinkLayer), Effect.scoped);
+    },
   );
 
   for (const zoomFactor of [0.8, 1, 1.25, 1.5])
@@ -10271,5 +10647,27 @@ describe("PreviewManager live diagnostics, DevTools toggle, and forwarded shortc
           expect(afterClose?.networkEntries).toEqual([]);
         }),
       ),
+  );
+
+  effectIt.effect(
+    "unsubscribes browser session listeners and sign-in signal listeners when PreviewManager scope closes",
+    () =>
+      Effect.gen(function* () {
+        yield* withManager((manager) =>
+          Effect.sync(() => {
+            expect(downloadListener).not.toBeNull();
+            expect(downloadApprovalListener).not.toBeNull();
+            expect(networkEventListener).not.toBeNull();
+
+            const unsubscribeSignIn = manager.subscribeSignInSignals(() => undefined);
+            expect(typeof unsubscribeSignIn).toBe("function");
+            unsubscribeSignIn();
+          }),
+        );
+
+        expect(downloadListener).toBeNull();
+        expect(downloadApprovalListener).toBeNull();
+        expect(networkEventListener).toBeNull();
+      }),
   );
 });

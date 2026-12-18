@@ -22,6 +22,7 @@ export const SOLLA_MCP_TOOL_NAMES = [
   "agent_workspace",
   "app_update",
   "ask_user_question",
+  "display_image",
   "jev_decide",
   "lookup_contact",
   "present_ship_it",
@@ -56,6 +57,16 @@ export const SOLLA_MCP_TOOL_NAMES = [
   "thread_collaboration",
   "thread_history_query",
   "thread_terminals",
+  "vibe_board",
+  "vibe_ci_receipts",
+  "vibe_merge_wait",
+  "vibe_report_progress",
+  "vibe_resource_lease",
+  "vibe_submit_deploy_result",
+  "vibe_submit_release_decision",
+  "vibe_submit_review",
+  "vibe_submit_work",
+  "vibe_verification",
   "workspace_consult",
   "workspace_orchestration",
 ] as const;
@@ -882,6 +893,115 @@ export function describeSollaToolCall(
       return described("chat", "Asked you a question");
     case "reply_to_message":
       return described("reply", "Replied to your message", text(args, "text"));
+    case "display_image":
+      return described(
+        "chat",
+        "Displayed an image in chat",
+        text(args, "caption") ?? text(args, "alt"),
+      );
+    case "vibe_board": {
+      const action = text(args, "action");
+      switch (action) {
+        case "list_boards":
+          return described("task", "Listed Vibe boards");
+        case "get_board":
+          return described("task", "Checked the Vibe board");
+        case "create_item":
+          return described("task", "Queued a Vibe board item", text(args, "title"));
+        case "update_item":
+          return described("task", "Updated a Vibe board item", text(args, "title"));
+        case "move_item":
+          return described("task", "Reordered the Vibe queue");
+        case "delete_item":
+          return described("task", "Removed a Vibe board item");
+        case "retry_item":
+          return described("task", "Retried a Vibe board item");
+        case "requeue_item":
+          return described("task", "Requeued a Vibe board item");
+        case "decide_hold": {
+          const decision = text(args, "holdDecision");
+          return described(
+            "task",
+            decision === "escalate"
+              ? "Escalated a Vibe board hold"
+              : decision === "cancel"
+                ? "Cancelled a Vibe board hold"
+                : decision === "veto"
+                  ? "Vetoed a Vibe board hold"
+                  : decision === "reinstate"
+                    ? "Reinstated a Vibe board hold"
+                    : "Decided on a Vibe board hold",
+          );
+        }
+        case "update_board":
+          return described("task", "Updated Vibe board settings");
+        case "deploy_release":
+          return described("rocket", "Triggered release deploy");
+        case "acknowledge_deploy_failure":
+          return described("task", "Acknowledged a release deploy failure");
+        case "revoke_resource_lease":
+          return described("task", "Revoked a host resource lease");
+        case "clear_merge_wait":
+          return described("task", "Cleared a merge wait");
+        case "check_verification_config":
+          return described("task", "Checked the verification runner settings");
+        default:
+          return described("task", "Updated the Vibe board");
+      }
+    }
+    case "vibe_ci_receipts":
+      return described("task", "Inspected attested CI receipts");
+    case "vibe_report_progress":
+      return described("task", "Noted progress on the board", text(args, "note"));
+    case "vibe_merge_wait": {
+      const waitAction = text(args, "action");
+      const targetItemId = text(args, "itemId");
+      const reason = text(args, "reason");
+      if (waitAction === "wait") {
+        return described("task", "Waiting on another item to merge", reason ?? targetItemId);
+      }
+      if (waitAction === "clear") {
+        return described("task", "Cleared merge wait");
+      }
+      return described("task", "Checked merge wait status");
+    }
+    case "vibe_resource_lease": {
+      const leaseAction = text(args, "action");
+      const resource = text(args, "resource");
+      if (leaseAction === "request") {
+        return described("task", "Requested a host resource lease", resource);
+      }
+      if (leaseAction === "release") {
+        return described("task", "Released a host resource lease", resource);
+      }
+      return described("task", "Checked host resource leases", resource);
+    }
+    case "vibe_submit_work":
+      return described("send", "Handed the work in for review", text(args, "summary"));
+    case "vibe_submit_review":
+      return described("approval", "Submitted the review grades", text(args, "summary"));
+    case "vibe_verification":
+      return text(args, "action") === "run"
+        ? described("task", "Ran a verification command", text(args, "commandId"))
+        : text(args, "action") === "get"
+          ? described("task", "Read a verification receipt")
+          : described("task", "Listed verification commands");
+    case "vibe_submit_deploy_result":
+      return described(
+        "rocket",
+        text(args, "status") === "succeeded"
+          ? "Completed release deployment"
+          : "Reported release deployment failure",
+        text(args, "summary"),
+      );
+    case "vibe_submit_release_decision":
+      return described(
+        "approval",
+        text(args, "verdict") === "approve"
+          ? "Approved the release merge"
+          : "Requested fixes before release",
+        text(args, "summary"),
+      );
     case "jev_decide":
       return described("decide", "Weighed a decision");
     case "lookup_contact":

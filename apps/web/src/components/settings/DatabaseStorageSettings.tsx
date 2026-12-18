@@ -1,6 +1,8 @@
 import {
   databaseCompactionConfirmMessage,
+  databaseReclaimConfirmMessage,
   describeDatabaseStorage,
+  describeReclaimResult,
   formatCompactionEstimate,
 } from "@t3tools/client-runtime/state/databaseStorage";
 import {
@@ -32,8 +34,9 @@ const describeFailure = (result: Parameters<typeof squashAtomCommandFailure>[0])
 
 /**
  * Settings → General → Storage: how big the primary environment's database is,
- * how much of it is free pages, and compaction at the next start (schedule,
- * cancel, restart now on desktop, and the last result). See
+ * how much of it is free pages, reclaiming space live (an incremental
+ * database, or a large write-ahead log), and compaction at the next start
+ * (schedule, cancel, restart now on desktop, and the last result). See
  * docs/user/storage.md.
  */
 export function DatabaseStorageSettingsSection() {
@@ -54,10 +57,13 @@ export function DatabaseStorageSettingsSection() {
   const cancelCompaction = useAtomCommand(serverEnvironment.cancelDatabaseCompaction, {
     reportFailure: false,
   });
+  const reclaimSpace = useAtomCommand(serverEnvironment.reclaimDatabaseSpace, {
+    reportFailure: false,
+  });
   // A command's reply is shown until the query catches up, so the row never
   // flips back to its old state in between.
   const [replied, setReplied] = useState<DatabaseStorageStatus | null>(null);
-  const [busy, setBusy] = useState<"schedule" | "cancel" | "restart" | null>(null);
+  const [busy, setBusy] = useState<"schedule" | "cancel" | "restart" | "reclaim" | null>(null);
   const queried = query.data;
   useEffect(() => setReplied(null), [queried]);
 
@@ -97,6 +103,31 @@ export function DatabaseStorageSettingsSection() {
     if (confirmed) await run("schedule", scheduleCompaction, "Could not schedule compaction");
   };
 
+  const reclaimNow = async () => {
+    if (status === null || busy !== null) return;
+    const confirmed = await confirmInApp(databaseReclaimConfirmMessage(status), {
+      confirmLabel: "Reclaim now",
+    });
+    if (!confirmed) return;
+    setBusy("reclaim");
+    const result = await reclaimSpace({ environmentId, input: {} });
+    setBusy(null);
+    if (result._tag === "Success") {
+      setReplied(result.value.status);
+      query.refresh();
+      const summary = describeReclaimResult(result.value);
+      toastManager.add({ type: "success", title: summary.title, description: summary.detail });
+      return;
+    }
+    if (!isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title: "Could not reclaim database space",
+        description: describeFailure(result),
+      });
+    }
+  };
+
   const restartNow = async () => {
     if (status === null || busy !== null || relaunch === undefined) return;
     const confirmed = await confirmInApp(
@@ -118,26 +149,50 @@ export function DatabaseStorageSettingsSection() {
   };
 
   const scheduled = status?.scheduled ?? null;
-  const control =
-    view === null ? null : scheduled === null ? (
+  const reclaimButton =
+    view?.reclaimNow === true ? (
       <Button
         size="xs"
         variant="outline"
-        disabled={busy !== null || !view.reclaimable}
-        onClick={() => void schedule()}
+        className="max-md:min-h-11 pointer-coarse:min-h-11"
+        disabled={busy !== null}
+        onClick={() => void reclaimNow()}
       >
-        {busy === "schedule" ? "Scheduling…" : "Compact database…"}
+        {busy === "reclaim" ? "Reclaiming…" : "Reclaim now…"}
       </Button>
+    ) : null;
+  const control =
+    view === null ? null : scheduled === null ? (
+      <>
+        {reclaimButton}
+        {view.compactionNeeded || !view.reclaimNow ? (
+          <Button
+            size="xs"
+            variant="outline"
+            className="max-md:min-h-11 pointer-coarse:min-h-11"
+            disabled={busy !== null || !view.compactionNeeded}
+            onClick={() => void schedule()}
+          >
+            {busy === "schedule" ? "Scheduling…" : "Compact database…"}
+          </Button>
+        ) : null}
+      </>
     ) : (
       <>
         {relaunch === undefined ? null : (
-          <Button size="xs" disabled={busy !== null} onClick={() => void restartNow()}>
+          <Button
+            size="xs"
+            className="max-md:min-h-11 pointer-coarse:min-h-11"
+            disabled={busy !== null}
+            onClick={() => void restartNow()}
+          >
             {busy === "restart" ? "Restarting…" : "Restart now"}
           </Button>
         )}
         <Button
           size="xs"
           variant="outline"
+          className="max-md:min-h-11 pointer-coarse:min-h-11"
           disabled={busy !== null}
           onClick={() =>
             void run("cancel", cancelCompaction, "Could not cancel the scheduled compaction")

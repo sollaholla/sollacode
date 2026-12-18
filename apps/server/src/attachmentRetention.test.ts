@@ -198,5 +198,120 @@ describe("attachment retention", () => {
         expect([...kept]).toEqual([SENT]);
       }),
     );
+
+    it.effect(
+      "keeps images attached to live Vibe items and live Vibe intake threads, but sweeps deleted items",
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const liveVibeImg = "vibe-item-live-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+          const deletedVibeImg = "vibe-item-gone-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+          const intakeImg = "vibe-intake-abc123-cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+          const intakeThreadId = "vibe-intake:project-acme:abc123";
+
+          yield* sql`
+          INSERT INTO vibe_boards (
+            project_id, status, max_concurrent_agents, target_grade, max_review_rounds, created_at, updated_at
+          ) VALUES (
+            'project-acme', 'running', 2, 'A', 6, '2026-08-25T00:00:00.000Z', '2026-08-25T00:00:00.000Z'
+          )
+        `;
+          yield* sql`
+          INSERT INTO vibe_items (
+            item_id, project_id, title, description, status, position, review_round_limit,
+            attachments_json, created_at, updated_at
+          ) VALUES (
+            'item-live', 'project-acme', 'Bug with screenshot', 'Details', 'queued', 1, 6,
+            ${`[{"type":"image","id":"${liveVibeImg}","name":"shot.png","mimeType":"image/png","sizeBytes":12}]`},
+            '2026-08-25T00:00:00.000Z', '2026-08-25T00:00:00.000Z'
+          )
+        `;
+          yield* insertThread(intakeThreadId, null);
+          yield* insertMessage(
+            "m-intake",
+            intakeThreadId,
+            "user",
+            `[{"type":"image","id":"${intakeImg}"}]`,
+          );
+
+          const kept = yield* personSentImageAttachmentIds([
+            liveVibeImg,
+            deletedVibeImg,
+            intakeImg,
+          ]);
+
+          expect(kept.has(liveVibeImg)).toBe(true);
+          expect(kept.has(intakeImg)).toBe(true);
+          expect(kept.has(deletedVibeImg)).toBe(false);
+        }),
+    );
+
+    it.effect(
+      "retains live Vibe board-steer images and item-referenced steer images, while sweeping deleted unreferenced steer images",
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const liveSteerImg = "vibe-steer-abc123-11111111-1111-4111-8111-111111111111";
+          const deletedReferencedSteerImg =
+            "vibe-steer-def456-22222222-2222-4222-8222-222222222222";
+          const deletedUnreferencedSteerImg =
+            "vibe-steer-7890ab-33333333-3333-4333-8333-333333333333";
+          const liveSteerThreadId = "vibe-steer:project-acme:abc123";
+          const deletedRefSteerThreadId = "vibe-steer:project-acme:def456";
+          const deletedUnrefSteerThreadId = "vibe-steer:project-acme:7890ab";
+
+          yield* sql`
+          INSERT OR IGNORE INTO vibe_boards (
+            project_id, status, max_concurrent_agents, target_grade, max_review_rounds, created_at, updated_at
+          ) VALUES (
+            'project-acme', 'running', 2, 'A', 6, '2026-08-25T00:00:00.000Z', '2026-08-25T00:00:00.000Z'
+          )
+        `;
+          yield* sql`
+          INSERT INTO vibe_items (
+            item_id, project_id, title, description, status, position, review_round_limit,
+            attachments_json, created_at, updated_at
+          ) VALUES (
+            'item-from-steer', 'project-acme', 'Created by steer', 'Details', 'queued', 1, 6,
+            ${`[{"type":"image","id":"${deletedReferencedSteerImg}","name":"overlap.png","mimeType":"image/png","sizeBytes":64}]`},
+            '2026-08-25T00:00:00.000Z', '2026-08-25T00:00:00.000Z'
+          )
+        `;
+
+          yield* insertThread(liveSteerThreadId, null);
+          yield* insertMessage(
+            "m-steer-live",
+            liveSteerThreadId,
+            "user",
+            `[{"type":"image","id":"${liveSteerImg}"}]`,
+          );
+
+          yield* insertThread(deletedRefSteerThreadId, "2026-08-25T01:00:00.000Z");
+          yield* insertMessage(
+            "m-steer-del-ref",
+            deletedRefSteerThreadId,
+            "user",
+            `[{"type":"image","id":"${deletedReferencedSteerImg}"}]`,
+          );
+
+          yield* insertThread(deletedUnrefSteerThreadId, "2026-08-25T01:00:00.000Z");
+          yield* insertMessage(
+            "m-steer-del-unref",
+            deletedUnrefSteerThreadId,
+            "user",
+            `[{"type":"image","id":"${deletedUnreferencedSteerImg}"}]`,
+          );
+
+          const kept = yield* personSentImageAttachmentIds([
+            liveSteerImg,
+            deletedReferencedSteerImg,
+            deletedUnreferencedSteerImg,
+          ]);
+
+          expect(kept.has(liveSteerImg)).toBe(true);
+          expect(kept.has(deletedReferencedSteerImg)).toBe(true);
+          expect(kept.has(deletedUnreferencedSteerImg)).toBe(false);
+        }),
+    );
   });
 });

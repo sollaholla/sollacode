@@ -19,6 +19,8 @@ type ChildProcessCommand = {
   readonly args: ReadonlyArray<string>;
   readonly options: {
     readonly shell?: boolean | string;
+    readonly env?: Record<string, string | undefined>;
+    readonly extendEnv?: boolean;
   };
 };
 
@@ -425,6 +427,87 @@ describe("runProcess", () => {
         stderrTruncated: false,
       });
     }),
+  );
+
+  it.effect("scrubs internal server env vars from default ProcessRunner spawns", () =>
+    Effect.gen(function* () {
+      const previousAuth = process.env.T3CODE_AUTH_TOKEN;
+      const previousAskpass = process.env.SOLLA_ASKPASS_TOKEN;
+      const previousNodeOpts = process.env.NODE_OPTIONS;
+      process.env.T3CODE_AUTH_TOKEN = "sentinel-auth";
+      process.env.SOLLA_ASKPASS_TOKEN = "sentinel-askpass";
+      process.env.NODE_OPTIONS = "--require /tmp/inject.js";
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (previousAuth === undefined) delete process.env.T3CODE_AUTH_TOKEN;
+          else process.env.T3CODE_AUTH_TOKEN = previousAuth;
+          if (previousAskpass === undefined) delete process.env.SOLLA_ASKPASS_TOKEN;
+          else process.env.SOLLA_ASKPASS_TOKEN = previousAskpass;
+          if (previousNodeOpts === undefined) delete process.env.NODE_OPTIONS;
+          else process.env.NODE_OPTIONS = previousNodeOpts;
+        }),
+      );
+
+      let capturedEnv: Record<string, string | undefined> | undefined;
+      let capturedExtendEnv: boolean | undefined;
+      const spawner = makeSpawner((command) =>
+        Effect.sync(() => {
+          capturedEnv = command.options.env;
+          capturedExtendEnv = command.options.extendEnv;
+          return makeHandle({ stdout: "ok" });
+        }),
+      );
+
+      yield* runWith(spawner)({
+        command: "fake",
+        args: ["--check"],
+        env: { CUSTOM_FLAG: "1" },
+      });
+
+      expect(capturedExtendEnv).toBe(false);
+      expect(capturedEnv?.CUSTOM_FLAG).toBe("1");
+      expect(capturedEnv?.T3CODE_AUTH_TOKEN).toBeUndefined();
+      expect(capturedEnv?.SOLLA_ASKPASS_TOKEN).toBeUndefined();
+      expect(capturedEnv?.NODE_OPTIONS).toBeUndefined();
+      expect(capturedEnv?.GIT_CONFIG_COUNT).toBeUndefined();
+    }),
+  );
+
+  it.effect(
+    "appends hardened Git config entries after merging host GIT_CONFIG_COUNT without clobbering existing entries",
+    () => {
+      let capturedEnv: Record<string, string | undefined> | undefined;
+      const spawner = makeSpawner((command) =>
+        Effect.sync(() => {
+          capturedEnv = command.options.env;
+          return makeHandle({ stdout: "ok" });
+        }),
+      );
+
+      return runWith(spawner)({
+        command: "git",
+        args: ["status", "--short"],
+        env: { CUSTOM_GIT_FLAG: "yes" },
+      }).pipe(
+        Effect.provideService(HostProcessEnvironment, {
+          PATH: "/usr/bin",
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "safe.directory",
+          GIT_CONFIG_VALUE_0: "*",
+        }),
+        Effect.map(() => {
+          expect(capturedEnv?.CUSTOM_GIT_FLAG).toBe("yes");
+          expect(capturedEnv?.GIT_OPTIONAL_LOCKS).toBe("0");
+          expect(capturedEnv?.GIT_CONFIG_COUNT).toBe("3");
+          expect(capturedEnv?.GIT_CONFIG_KEY_0).toBe("safe.directory");
+          expect(capturedEnv?.GIT_CONFIG_VALUE_0).toBe("*");
+          expect(capturedEnv?.GIT_CONFIG_KEY_1).toBe("core.fsmonitor");
+          expect(capturedEnv?.GIT_CONFIG_VALUE_1).toBe("false");
+          expect(capturedEnv?.GIT_CONFIG_KEY_2).toBe("protocol.ext.allow");
+          expect(capturedEnv?.GIT_CONFIG_VALUE_2).toBe("never");
+        }),
+      );
+    },
   );
 });
 

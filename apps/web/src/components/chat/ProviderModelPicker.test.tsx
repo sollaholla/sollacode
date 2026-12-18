@@ -34,6 +34,43 @@ const provider: ServerProvider = {
 };
 
 describe("ProviderModelPicker", () => {
+  it("shows the next shared choice and restores the chat label when sharing is off", () => {
+    const render = (shared: boolean) =>
+      renderToStaticMarkup(
+        <ProviderModelPicker
+          activeInstanceId={instanceId}
+          model={model.slug}
+          sharedDisplay={
+            shared
+              ? {
+                  title: "Claude",
+                  driver: provider.driver,
+                  model: "Opus 5",
+                  account: "Studio",
+                  alternatives: [],
+                  selection: {
+                    instanceId,
+                    model: model.slug,
+                    options: [{ id: "effort", value: "high" }],
+                  },
+                }
+              : undefined
+          }
+          lockedProvider={null}
+          instanceEntries={deriveProviderInstanceEntries([provider])}
+          modelOptionsByInstance={new Map([[instanceId, [model]]])}
+          onInstanceModelChange={() => undefined}
+        />,
+      );
+    const chip = render(true);
+    expect(chip).toContain('aria-label="Provider details, Claude"');
+    expect(chip).toContain('data-chat-composer-control-display="icon"');
+    expect(chip).not.toMatch(/Shared|Opus 5|Studio|High|effort/i);
+    expect(chip.match(/<svg/gu)).toHaveLength(1);
+    expect(render(false)).not.toContain("Shared ·");
+    expect(render(false)).toContain("Opus 5");
+  });
+
   it("renders an intentional, accessible provider icon in icon-only mode", () => {
     const markup = renderToStaticMarkup(
       <ProviderModelPicker

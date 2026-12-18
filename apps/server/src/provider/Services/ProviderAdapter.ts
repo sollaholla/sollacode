@@ -45,6 +45,10 @@ export type ProviderSessionModelSwitchMode = "in-session" | "unsupported";
 export type ProviderLiveSteeringMode = "native" | "unsupported";
 
 export interface ProviderAdapterCapabilities {
+  /** startSession returns the existing session whenever hasSession is true,
+   * including when requested runtime options differ. */
+  readonly reusesExistingSession?: boolean;
+
   /**
    * Declares whether changing the model on an existing session is supported.
    */
@@ -157,6 +161,13 @@ export interface ProviderAdapterShape<TError> {
     input: ProviderSessionForkInput,
   ) => Effect.Effect<ProviderSession, TError>;
 
+  /** Reserve capacity before validating and preparing a native send attempt. */
+  readonly withTurnAdmission?: <A extends { readonly turn: ProviderTurnStartResult }, E, R>(
+    input: ProviderSendTurnInput,
+    send: Effect.Effect<A, E, R>,
+    onCapacityWait?: (limit: number | null) => Effect.Effect<void>,
+  ) => Effect.Effect<A, E | TError, R>;
+
   /**
    * Send a turn to an active provider session.
    */
@@ -258,6 +269,13 @@ export interface ProviderAdapterShape<TError> {
    * Stop all sessions owned by this adapter.
    */
   readonly stopAll: () => Effect.Effect<void, TError>;
+
+  /**
+   * Close idle persistent provider processes and mark active ones to recycle
+   * once idle so subsequent turns pick up updated host credentials without
+   * interrupting in-flight turns or losing conversation cursors.
+   */
+  readonly recycleWarmSessions?: () => Effect.Effect<void>;
 
   /**
    * Canonical runtime event stream emitted by this adapter.

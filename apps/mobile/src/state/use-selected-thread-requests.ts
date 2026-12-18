@@ -86,8 +86,14 @@ export function useSelectedThreadRequests() {
   );
   const activePendingApproval = activePendingApprovals[0] ?? null;
   const activePendingUserInputs = useMemo(
-    () => (selectedThread ? derivePendingUserInputs(selectedThread.activities) : []),
-    [selectedThread],
+    () =>
+      selectedThread
+        ? derivePendingUserInputs(
+            selectedThread.activities,
+            selectedThread.latestTurn?.turnId ?? selectedThreadShell?.latestTurn?.turnId ?? null,
+          )
+        : [],
+    [selectedThread, selectedThreadShell?.latestTurn?.turnId],
   );
   const activePendingUserInput =
     prioritizeNotificationRequest(activePendingUserInputs, targetedInputId)[0] ?? null;

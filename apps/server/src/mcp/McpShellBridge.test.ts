@@ -12,6 +12,7 @@ import {
   createMcpShellBridge,
   mcpShellBridgePath,
   removeMcpShellBridge,
+  resolveWindowsConsoleNodePath,
 } from "./McpShellBridge.ts";
 
 const exec = NodeUtil.promisify(NodeChildProcess.execFile);
@@ -100,13 +101,28 @@ describe("provider-independent MCP shell bridge", () => {
         expect(JSON.parse(list.stdout)[0].name).toBe("thread_history_query");
         const result = await exec(process.execPath, [file, "call", "thread_history_query", "{}"]);
         expect(JSON.parse(result.stdout).content[0].text).toBe(`${thread} history`);
+        const base64Result = await exec(process.execPath, [
+          file,
+          "call-base64",
+          "thread_history_query",
+          Buffer.from("{}", "utf8").toString("base64"),
+        ]);
+        expect(JSON.parse(base64Result.stdout).content[0].text).toBe(`${thread} history`);
+        await expect(
+          exec(process.execPath, [file, "call", "thread_history_query", "{action:list}"]),
+        ).rejects.toThrow(/PowerShell 5\.1|call-base64/u);
         await removeMcpShellBridge(config, dir);
         await expect(NodeFSP.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
         await removeMcpShellBridge(config, dir);
       }
       expect(
         calls.filter((call) => call.method === "tools/call").map((call) => call.authorization),
-      ).toEqual(["Bearer first-thread", "Bearer second-thread"]);
+      ).toEqual([
+        "Bearer first-thread",
+        "Bearer first-thread",
+        "Bearer second-thread",
+        "Bearer second-thread",
+      ]);
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -131,6 +147,51 @@ describe("provider-independent MCP shell bridge", () => {
       expect(mcpShellBridgePath(config("session-2"), dir)).toBe(
         NodePath.join(dir, "mcp-tools", "thread-delegation-worker_abc.cjs"),
       );
+    } finally {
+      await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("uses console node.exe on Windows Electron when available and falls back to Out-String otherwise", async () => {
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-mcp-bridge-win-"));
+    try {
+      const config = {
+        environmentId: EnvironmentId.make("test"),
+        threadId: ThreadId.make("vibe-review:item-123"),
+        providerInstanceId: ProviderInstanceId.make("antigravity"),
+        providerSessionId: "session-1",
+        endpoint: "http://127.0.0.1:1/mcp",
+        authorizationHeader: "Bearer test",
+      };
+      const withNode = await createMcpShellBridge(config, dir, "win32", {
+        execPath: "C:\\Users\\me\\AppData\\Local\\Programs\\solla-code\\Solla Code.exe",
+        isElectron: true,
+        windowsConsoleNodePath: "C:\\Program Files\\nodejs\\node.exe",
+      });
+      expect(withNode).toContain('& "C:\\Program Files\\nodejs\\node.exe"');
+      expect(withNode).not.toContain("ELECTRON_RUN_AS_NODE");
+      expect(withNode).not.toContain("| Out-String");
+      expect(withNode).toContain('call vibe_verification \'{\\"action\\":\\"list\\"}\'');
+      expect(withNode).toContain("read-only vibe_board inspection");
+      expect(withNode).toContain("call-base64");
+
+      const withoutNode = await createMcpShellBridge(config, dir, "win32", {
+        execPath: "C:\\Users\\me\\AppData\\Local\\Programs\\solla-code\\Solla Code.exe",
+        isElectron: true,
+        windowsConsoleNodePath: null,
+      });
+      expect(withoutNode).toContain("$env:ELECTRON_RUN_AS_NODE='1'; &");
+      expect(withoutNode).toContain("| Out-String");
+
+      const resolved = await resolveWindowsConsoleNodePath(
+        {
+          ProgramW6432: "C:\\Program Files",
+          PATH: ".;C:\\Custom\\node",
+        },
+        (candidate) => candidate === "C:\\Custom\\node\\node.exe",
+        async () => true,
+      );
+      expect(resolved).toBe("C:\\Custom\\node\\node.exe");
     } finally {
       await NodeFSP.rm(dir, { recursive: true, force: true });
     }
