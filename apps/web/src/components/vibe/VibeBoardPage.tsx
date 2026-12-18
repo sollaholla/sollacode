@@ -7950,8 +7950,11 @@ export function VibeBoardPage({
                       </div>
                     }
                   >
-                    {activeDeployCount > 0 ? (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 p-2 text-xs text-sky-900 dark:text-sky-200">
+                    {activeDeployCount > 0 && manualDeployBannerStatus !== "running" ? (
+                      <div
+                        data-slot="vibe-active-deployments-banner"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 p-2 text-xs text-sky-900 dark:text-sky-200"
+                      >
                         <span
                           role="status"
                           className="inline-flex items-center gap-1.5 font-medium"
@@ -7959,6 +7962,37 @@ export function VibeBoardPage({
                           <RocketIcon aria-hidden="true" className="size-3.5 shrink-0" />
                           {activeDeployCount} active{" "}
                           {activeDeployCount === 1 ? "deployment" : "deployments"}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          onClick={(event) => {
+                            const trigger = event.currentTarget;
+                            openReleaseDialog("deploy", () =>
+                              trigger.isConnected && trigger.offsetWidth
+                                ? trigger
+                                : mobileMenuToggleRef.current?.offsetWidth
+                                  ? mobileMenuToggleRef.current
+                                  : desktopReleaseRef.current,
+                            );
+                          }}
+                        >
+                          Open deployments
+                        </Button>
+                      </div>
+                    ) : manualDeployBannerStatus === "running" && activeDeployCount > 1 ? (
+                      <div
+                        data-slot="vibe-active-deployments-banner"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 p-2 text-xs text-sky-900 dark:text-sky-200"
+                      >
+                        <span
+                          role="status"
+                          className="inline-flex items-center gap-1.5 font-medium"
+                        >
+                          <RocketIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                          {activeDeployCount - 1} other active{" "}
+                          {activeDeployCount - 1 === 1 ? "deployment" : "deployments"}
                         </span>
                         <Button
                           type="button"
@@ -8052,7 +8086,7 @@ export function VibeBoardPage({
                             </span>
                           ) : null}
                         </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                           {manualDeployBusy && manualDeployBanner.latestRelease.deployThreadId ? (
                             <Button
                               type="button"
@@ -8072,48 +8106,63 @@ export function VibeBoardPage({
                               }
                             >
                               <ExternalLinkIcon aria-hidden="true" className="size-3" />
-                              View
+                              Deploy chat
                             </Button>
                           ) : null}
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant={manualDeployBusy ? "secondary" : "default"}
-                            disabled={manualDeployBusy}
-                            aria-busy={manualDeployBusy || undefined}
-                            aria-label={
-                              manualDeployBannerStatus === "running"
-                                ? `Deploying ${manualDeployLabel}`
-                                : manualDeployBannerStatus === "pending"
+                          {manualDeployBannerStatus === "running" ? (
+                            activeDeployCount <= 1 ? (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                aria-label="Open deployments"
+                                onClick={(event) => {
+                                  const trigger = event.currentTarget;
+                                  openReleaseDialog("deploy", () =>
+                                    trigger.isConnected && trigger.offsetWidth
+                                      ? trigger
+                                      : mobileMenuToggleRef.current?.offsetWidth
+                                        ? mobileMenuToggleRef.current
+                                        : desktopReleaseRef.current,
+                                  );
+                                }}
+                              >
+                                <RocketIcon aria-hidden="true" className="size-3" />
+                                Deployments
+                              </Button>
+                            ) : null
+                          ) : (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant={manualDeployBusy ? "secondary" : "default"}
+                              disabled={manualDeployBusy}
+                              aria-busy={manualDeployBusy || undefined}
+                              aria-label={
+                                manualDeployBannerStatus === "pending"
                                   ? `Queueing deploy ${manualDeployLabel}`
                                   : manualDeployBannerStatus === "queued"
                                     ? `Deploy queued for ${manualDeployLabel}`
                                     : manualDeployBanner.latestRelease.deployApprovalRequired
                                       ? `Approve deploy ${manualDeployLabel}`
                                       : `Deploy ${manualDeployLabel}`
-                            }
-                            onClick={() =>
-                              void handleManualDeployRelease(manualDeployBanner.latestRelease)
-                            }
-                          >
-                            {manualDeployBusy ? (
-                              <LoaderCircleIcon
-                                aria-hidden="true"
-                                className="size-3 animate-spin"
-                              />
-                            ) : (
-                              <CloudUploadIcon aria-hidden="true" className="size-3" />
-                            )}
-                            {manualDeployBannerStatus === "running"
-                              ? "Deploying…"
-                              : manualDeployBannerStatus === "pending"
+                              }
+                              onClick={() =>
+                                void handleManualDeployRelease(manualDeployBanner.latestRelease)
+                              }
+                            >
+                              {manualDeployBusy ? null : (
+                                <CloudUploadIcon aria-hidden="true" className="size-3" />
+                              )}
+                              {manualDeployBannerStatus === "pending"
                                 ? "Queueing…"
                                 : manualDeployBannerStatus === "queued"
                                   ? "Queued…"
                                   : manualDeployBanner.latestRelease.deployApprovalRequired
                                     ? "Approve deploy"
                                     : "Deploy"}
-                          </Button>
+                            </Button>
+                          )}
                         </div>
                       </div>
                     ) : null}
