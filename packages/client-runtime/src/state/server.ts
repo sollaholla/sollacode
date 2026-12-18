@@ -164,6 +164,12 @@ export function applyServerConfigProjection(
         latestEvent: event,
         source: "live",
       }));
+    case "codexResetTweet":
+      return Option.map(current, (projection) => ({
+        config: projection.config,
+        latestEvent: event,
+        source: "live",
+      }));
   }
 }
 

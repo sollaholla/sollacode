@@ -78,6 +78,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ServerConfig } from "../config.ts";
+import { DatabaseStorage } from "../persistence/DatabaseCompaction.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VibeStoreLive } from "../persistence/Layers/VibeStore.ts";
@@ -23980,5 +23981,170 @@ describe("VibeBoards deploy-recovery hold decisions", () => {
         assert.strictEqual(failed.deployStatus, "failed");
       }),
     ),
+  );
+
+  it.effect(
+    "reclaimStorageUnderPressure enforces cooldowns, invokes DatabaseStorage.reclaim, and sweeps inactive caches",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-pressure-reclaim-"));
+      const stateDir = NodePath.join(scratch, "state");
+      const baseDir = NodePath.join(scratch, "base");
+      const voiceDownloads = NodePath.join(stateDir, "voice-runtime", "downloads");
+      NodeFS.mkdirSync(voiceDownloads, { recursive: true });
+      NodeFS.mkdirSync(baseDir, { recursive: true });
+      const staleVoice = NodePath.join(voiceDownloads, "stale-model.bin");
+      NodeFS.writeFileSync(staleVoice, "stale");
+      const oldSec = 1_700_000_000;
+      NodeFS.utimesSync(staleVoice, oldSec, oldSec);
+
+      let dbReclaimCalls = 0;
+      const dbStorageMock = Layer.succeed(DatabaseStorage, {
+        status: Effect.die("unused"),
+        schedule: Effect.die("unused"),
+        cancel: Effect.die("unused"),
+        reclaim: Effect.sync(() => {
+          dbReclaimCalls += 1;
+          return {
+            beforeBytes: 4 * 1024 * 1024,
+            afterBytes: 2 * 1024 * 1024,
+            reclaimedBytes: 2 * 1024 * 1024,
+            remainingFreeBytes: 0,
+            complete: true,
+            walTruncated: true,
+            status: {} as never,
+          };
+        }),
+      });
+      const configMock = Layer.succeed(ServerConfig, {
+        stateDir,
+        baseDir,
+        worktreesDir: NodePath.join(scratch, "worktrees"),
+        dbPath: NodePath.join(stateDir, "state.sqlite"),
+      } as never);
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        // Start from a non-zero epoch so initial forced-cooldown arithmetic behaves naturally.
+        yield* TestClock.adjust("10 minutes");
+
+        // Normal pressure reclaim runs once, sweeps stale host caches, and invokes DatabaseStorage.reclaim.
+        assert.isTrue(yield* boards.reclaimStorageUnderPressure());
+        assert.strictEqual(dbReclaimCalls, 1);
+        assert.isFalse(NodeFS.existsSync(staleVoice));
+
+        // Second normal call inside the 60s cooldown is skipped.
+        assert.isFalse(yield* boards.reclaimStorageUnderPressure());
+        assert.strictEqual(dbReclaimCalls, 1);
+
+        // Forced call bypasses the 60s normal cooldown.
+        assert.isTrue(yield* boards.reclaimStorageUnderPressure({ force: true }));
+        assert.strictEqual(dbReclaimCalls, 2);
+
+        // Immediate second forced call respects the 5s forced debounce.
+        assert.isFalse(yield* boards.reclaimStorageUnderPressure({ force: true }));
+        assert.strictEqual(dbReclaimCalls, 2);
+
+        // After 6s, forced reclaim can run again; after 61s, normal reclaim can run again.
+        yield* TestClock.adjust("6 seconds");
+        assert.isTrue(yield* boards.reclaimStorageUnderPressure({ force: true }));
+        assert.strictEqual(dbReclaimCalls, 3);
+
+        yield* TestClock.adjust("61 seconds");
+        assert.isTrue(yield* boards.reclaimStorageUnderPressure());
+        assert.strictEqual(dbReclaimCalls, 4);
+      }).pipe(
+        Effect.provide(
+          makeLayer(world).pipe(Layer.provide(Layer.mergeAll(configMock, dbStorageMock))),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "pauses reviewer low-disk turn errors with resumeStatus reviewing and auto-resumes reviewing and merging stages",
+    () => {
+      const world = newWorld();
+      const prevMinFree = process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = "1";
+
+        const started = yield* startItem(world, "Review low-disk recovery");
+        const initialLimit = started.reviewRoundLimit;
+        const review = yield* handInAndOpenReview(world, started.itemId);
+        assert.ok(review.promptMessageId);
+
+        // Simulate low-disk error on the reviewer turn while disk is tight.
+        process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = String(Number.MAX_SAFE_INTEGER);
+        yield* settleTurn(world, {
+          threadId: review.reviewerThreadId,
+          messageId: review.promptMessageId,
+          state: "error",
+          lastError: "Error: ENOSPC: no space left on device",
+        });
+        yield* drainSettled;
+
+        const paused = yield* getItem(started.itemId);
+        assert.strictEqual(paused.status, "needs-you");
+        assert.strictEqual(paused.attention?.kind, "low-disk");
+        assert.strictEqual(paused.attention?.resumeStatus, "reviewing");
+        assert.isNull(paused.activeReviewId);
+        assert.strictEqual(paused.reviewRoundLimit, initialLimit + 1);
+
+        // Also seed a merge-stage item paused for low disk with resumeStatus: "merging".
+        const mergeItem = yield* boards.createItem({
+          projectId,
+          title: "Merge low-disk recovery",
+          description: "",
+        });
+        const mergeRecord = Option.getOrThrow(yield* store.getItem(mergeItem.itemId));
+        yield* store.saveItem({
+          ...mergeRecord,
+          status: "needs-you",
+          attention: {
+            kind: "low-disk",
+            message: "Merge paused due to low disk space.",
+            at: mergeRecord.updatedAt,
+            resumeStatus: "merging",
+          },
+        });
+
+        // Once free disk headroom returns, reconcileNeedsYou restores each item to its exact paused stage
+        // without re-running the builder: the review item immediately opens a fresh review round, and the
+        // merge item resumes directly into merging.
+        const builderTurnsBeforeResume = world.commands.filter(
+          (cmd) => cmd.type === "thread.turn.start" && cmd.threadId === started.workerThreadId,
+        ).length;
+        process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = "1";
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(mergeItem.itemId)).status, "merging");
+        assert.isNull((yield* getItem(mergeItem.itemId)).attention);
+
+        yield* drainSettled;
+        const resumedReview = yield* getItem(started.itemId);
+        assert.strictEqual(resumedReview.status, "reviewing");
+        assert.isNull(resumedReview.attention);
+        assert.ok(resumedReview.activeReviewId);
+        assert.notStrictEqual(resumedReview.activeReviewId, review.reviewId);
+        const builderTurnsAfterResume = world.commands.filter(
+          (cmd) => cmd.type === "thread.turn.start" && cmd.threadId === started.workerThreadId,
+        ).length;
+        assert.strictEqual(builderTurnsAfterResume, builderTurnsBeforeResume);
+      }).pipe(
+        Effect.provide(makeLayer(world)),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (prevMinFree === undefined) delete process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
+            else process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = prevMinFree;
+          }),
+        ),
+      );
+    },
   );
 });
