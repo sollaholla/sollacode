@@ -4218,6 +4218,9 @@ describe("unregistered shipped checkouts", () => {
       const other = NodePath.join(scratch, "other");
       NodeFS.mkdirSync(other);
       git(other, "init", "--initial-branch=main");
+      git(other, "config", "user.name", "Test Author");
+      git(other, "config", "user.email", "work@example.com");
+      git(other, "config", "commit.gpgsign", "false");
       git(other, "commit", "--allow-empty", "--message", "other");
       const otherCheckout = NodePath.join(scratch, "other-checkout");
       git(other, "worktree", "add", "--detach", otherCheckout);

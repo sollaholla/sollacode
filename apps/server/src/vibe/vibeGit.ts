@@ -3656,6 +3656,41 @@ export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(func
     return removed.ok ? removed.result : keep(removed.reason);
   }
 
+  const beforeDotGitSnapshot = yield* Effect.tryPromise(async () => {
+    const dirStat = await NodeFSP.lstat(resolvedWorktree, { bigint: true });
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return null;
+    const dotGitPath = NodePath.join(resolvedWorktree, ".git");
+    const fileStat = await NodeFSP.lstat(dotGitPath);
+    if (!fileStat.isFile() || fileStat.isSymbolicLink()) return null;
+    const bytes = await NodeFSP.readFile(dotGitPath);
+    return { dirKey: `${dirStat.dev}:${dirStat.ino}`, bytes };
+  }).pipe(Effect.orElseSucceed(() => null));
+
+  const restoreDotGitIfUnlinked = Effect.gen(function* () {
+    if (!beforeDotGitSnapshot) return;
+    const currentDir = yield* Effect.tryPromise(() =>
+      NodeFSP.lstat(resolvedWorktree, { bigint: true }),
+    ).pipe(Effect.orElseSucceed(() => null));
+    if (
+      !currentDir ||
+      !currentDir.isDirectory() ||
+      currentDir.isSymbolicLink() ||
+      `${currentDir.dev}:${currentDir.ino}` !== beforeDotGitSnapshot.dirKey
+    ) {
+      return;
+    }
+    // On Linux ext4, `git worktree remove --force` can unlink `<wt>/.git`
+    // before hitting EACCES on a locked subdirectory. Restore the exact
+    // gitdir pointer (`wx` = never overwrite) so retry and deferred remnant
+    // checks still prove ownership of this exact directory inode.
+    yield* Effect.tryPromise(() =>
+      NodeFSP.writeFile(NodePath.join(resolvedWorktree, ".git"), beforeDotGitSnapshot.bytes, {
+        flag: "wx",
+        mode: 0o644,
+      }),
+    ).pipe(Effect.ignoreCause({ log: false }));
+  });
+
   let remove = yield* guardedRemove(
     input,
     () =>
@@ -3680,6 +3715,7 @@ export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(func
   // captured admin dir; handle both registered and unregistered partial states.
   let removedViaShellFallback = false;
   if (remove.exitCode !== 0 && isTransientWorktreeRemovalError(remove)) {
+    yield* restoreDotGitIfUnlinked;
     const expectedRef = `refs/heads/${input.branch}`;
     const allowForceRetry = inspection.requiresForce === true || input.allowFinishedDirty === true;
     const withLock = input.withRemovalLock ?? ((eff) => eff);
@@ -3765,6 +3801,7 @@ export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(func
       if (remove.exitCode === 0 || !isTransientWorktreeRemovalError(remove)) {
         break;
       }
+      yield* restoreDotGitIfUnlinked;
     }
   }
 
@@ -5210,6 +5247,33 @@ const resolveGitCommonDirKeysOnDisk = (repoRoot: string): Effect.Effect<Readonly
   });
 
 type CandidateRepoOwnership = "this-repo" | "this-repo-pruned" | "other-repo" | "unknown";
+
+/**
+ * True when `<worktree>/.git` is a regular gitdir pointer file targeting a
+ * pruned `<root>/.git/worktrees/<name>` admin directory of `root`.
+ */
+export const isPrunedVibeWorktreeOfRepository = Effect.fn(
+  "vibeGit.isPrunedVibeWorktreeOfRepository",
+)(function* (root: string, worktree: string): Effect.fn.Return<boolean> {
+  const dotGit = NodePath.join(worktree, ".git");
+  const stat = yield* Effect.tryPromise(() => NodeFSP.lstat(dotGit)).pipe(
+    Effect.orElseSucceed(() => null),
+  );
+  if (!stat || !stat.isFile() || stat.isSymbolicLink()) return false;
+  const rootCommonKeys = yield* resolveGitCommonDirKeysOnDisk(root).pipe(
+    Effect.orElseSucceed((): ReadonlySet<string> => new Set()),
+  );
+  if (rootCommonKeys.size === 0) return false;
+  const classified = yield* classifyCandidateRepoOwnership(rootCommonKeys, worktree).pipe(
+    Effect.orElseSucceed(() => null),
+  );
+  return (
+    classified !== null &&
+    classified.ownership === "this-repo-pruned" &&
+    classified.pointedAdminDir !== null &&
+    NodePath.basename(NodePath.dirname(classified.pointedAdminDir)) === "worktrees"
+  );
+});
 
 /**
  * Classifies whether a `<worktreesDir>/<repoName>/vibe-*` candidate belongs to

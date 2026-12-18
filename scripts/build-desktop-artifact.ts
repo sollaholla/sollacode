@@ -2338,7 +2338,15 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
       if (!options.skipBuild) {
         const buildStartMs = performance.now();
         yield* Effect.log("[desktop-artifact] Building desktop/server/web artifacts...");
-        const spawnCommand = localVpCommand(repoRoot, ["run", "build:desktop"]);
+        const spawnCommand = localVpCommand(repoRoot, [
+          "run",
+          ...(process.env.CI ? ["--no-cache"] : []),
+          "--filter",
+          "@t3tools/desktop",
+          "--filter",
+          "t3",
+          "build",
+        ]);
         yield* runCommand(
           ChildProcess.make(spawnCommand.command, spawnCommand.args, {
             cwd: repoRoot,
