@@ -239,6 +239,7 @@ const fixture = vi.hoisted(() => ({
     value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
   })),
   noopCommand: vi.fn(async () => ({ _tag: "Success" })),
+  navigate: vi.fn(),
   nowMs: Date.parse("2026-12-10T12:00:00.000Z"),
 }));
 
@@ -275,7 +276,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
       {children}
     </a>
   ),
-  useNavigate: () => vi.fn(),
+  useNavigate: () => fixture.navigate,
 }));
 
 vi.mock("../../hooks/useNowMinute", () => ({
@@ -943,6 +944,239 @@ describe("VibeBoardPage", () => {
         );
         if (inBrowser) expect(document.activeElement?.textContent).toContain("Release");
       } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  defineTest(
+    "consolidates running deployment progress once at compact width and keeps deploy chat and deployment list distinct across single and multiple active deployments",
+    async () => {
+      fixture.navigate.mockClear();
+      const runningRelease: VibeReleaseHistoryEntry = {
+        releaseId: "rel-running-1131" as VibeReleaseId,
+        projectId: PROJECT_ID,
+        baseBranch: "main",
+        releaseVersion: "v0.1.1131",
+        status: "shipped",
+        autoApproved: true,
+        itemIds: ["item-1" as VibeItemId],
+        itemTitles: ["Shipped change"],
+        landedCommits: ["abc1234567890"],
+        createdAt: "2026-12-18T12:00:00.000Z",
+        shippedAt: "2026-12-18T12:05:00.000Z",
+        deployStatus: "running",
+        deployApprovalRequired: false,
+        deployThreadId: "thread-deploy-1131" as ThreadId,
+        deploySummary: null,
+        deployError: null,
+        deployStartedAt: "2026-12-18T12:06:00.000Z",
+        deployCompletedAt: null,
+        deployFailureAcknowledgedAt: null,
+      };
+      const earlierRelease: VibeReleaseHistoryEntry = {
+        ...runningRelease,
+        releaseId: "rel-earlier-1130" as VibeReleaseId,
+        releaseVersion: "v0.1.1130",
+        createdAt: "2026-12-18T11:00:00.000Z",
+        shippedAt: "2026-12-18T11:05:00.000Z",
+        deployStatus: null,
+        deployThreadId: null,
+        deployStartedAt: null,
+        blockedByNewerDeploy: true,
+      };
+      const otherRunningRelease: VibeReleaseHistoryEntry = {
+        ...earlierRelease,
+        releaseId: "rel-other-1129" as VibeReleaseId,
+        releaseVersion: "v0.1.1129",
+        createdAt: "2026-12-18T10:00:00.000Z",
+        shippedAt: "2026-12-18T10:05:00.000Z",
+        deployStatus: "running",
+        deployThreadId: "thread-deploy-1129" as ThreadId,
+        deployStartedAt: "2026-12-18T10:10:00.000Z",
+        blockedByNewerDeploy: false,
+      };
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+
+      const assertCompactFit = (el: HTMLElement | null) => {
+        expect(el).not.toBeNull();
+        if (!inBrowser || !el) return;
+        const box = el.getBoundingClientRect();
+        expect(box.width).toBeGreaterThan(0);
+        expect(el.scrollWidth).toBeLessThanOrEqual(el.clientWidth + 1);
+        const buttons = [...el.querySelectorAll<HTMLButtonElement>("button")];
+        for (let i = 0; i < buttons.length; i += 1) {
+          const r = buttons[i]!.getBoundingClientRect();
+          expect(r.width).toBeGreaterThan(0);
+          expect(r.height).toBeGreaterThan(0);
+          expect(r.height).toBeLessThan(40);
+          expect(r.left).toBeGreaterThanOrEqual(box.left - 1);
+          expect(r.right).toBeLessThanOrEqual(box.right + 1);
+          for (let j = i + 1; j < buttons.length; j += 1) {
+            const other = buttons[j]!.getBoundingClientRect();
+            const overlaps =
+              r.left < other.right - 0.5 &&
+              r.right > other.left + 0.5 &&
+              r.top < other.bottom - 0.5 &&
+              r.bottom > other.top + 0.5;
+            expect(overlaps).toBe(false);
+          }
+        }
+      };
+
+      try {
+        if (inBrowser) {
+          const { page } = await import("vite-plus/test/browser");
+          await import("../../index.css");
+          await page.viewport(375, 760);
+        }
+
+        // Pictured state 1: release row alone (activeDeployCount = 0) shows one status,
+        // one spinner, (+1 earlier), no disabled Deploying… button, and both destinations.
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({
+            deployMode: "manual",
+            deployWorkflowFiles: ["scripts/deploy.sh"],
+            activeDeployCount: 0,
+            recentReleases: [runningRelease, earlierRelease],
+          }),
+        );
+        await render();
+        if (inBrowser) {
+          const { page } = await import("vite-plus/test/browser");
+          await act(async () => page.getByRole("tab", { name: /^Staged/ }).click());
+        }
+
+        expect(container.querySelector('[data-slot="vibe-active-deployments-banner"]')).toBeNull();
+        const aloneBanner = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-manual-deploy-banner"]',
+        );
+        expect(aloneBanner?.textContent).toContain("Deploying");
+        expect(aloneBanner?.textContent).toContain("v0.1.1131");
+        expect(aloneBanner?.textContent).toContain("(+1 earlier)");
+        expect(aloneBanner?.querySelectorAll(".animate-spin").length).toBe(1);
+        const aloneButtons = [
+          ...(aloneBanner?.querySelectorAll<HTMLButtonElement>("button") ?? []),
+        ];
+        expect(aloneButtons.some((btn) => btn.textContent?.includes("Deploying…"))).toBe(false);
+        expect(aloneButtons.some((btn) => btn.disabled)).toBe(false);
+        expect(aloneButtons.map((btn) => btn.textContent?.trim())).toEqual([
+          "Deploy chat",
+          "Deployments",
+        ]);
+        assertCompactFit(aloneBanner);
+
+        // Pictured state 2: both banners describe the same running deployment (activeDeployCount = 1)
+        // -> collapses into the exact same single banner without a redundant "1 active deployment" row.
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({
+            deployMode: "manual",
+            deployWorkflowFiles: ["scripts/deploy.sh"],
+            activeDeployCount: 1,
+            recentReleases: [runningRelease, earlierRelease],
+          }),
+        );
+        await render();
+
+        expect(container.querySelector('[data-slot="vibe-active-deployments-banner"]')).toBeNull();
+        const sameBanner = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-manual-deploy-banner"]',
+        );
+        expect(sameBanner?.querySelectorAll(".animate-spin").length).toBe(1);
+        expect(sameBanner?.textContent).toContain("v0.1.1131");
+        expect(sameBanner?.textContent).toContain("(+1 earlier)");
+        assertCompactFit(sameBanner);
+
+        const sameButtons = [...(sameBanner?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+        const deployChatBtn = sameButtons.find((btn) => btn.textContent?.trim() === "Deploy chat");
+        const deploymentsBtn = sameButtons.find((btn) => btn.textContent?.trim() === "Deployments");
+        expect(deployChatBtn).toBeDefined();
+        expect(deploymentsBtn).toBeDefined();
+
+        // Clicking Deploy chat navigates to the running release's deploy thread.
+        await act(async () => deployChatBtn!.click());
+        expect(fixture.navigate).toHaveBeenCalledWith(
+          expect.objectContaining({
+            to: "/$environmentId/$threadId",
+            params: expect.objectContaining({ threadId: "thread-deploy-1131" }),
+          }),
+        );
+
+        // Clicking Deployments opens the Release & Deploy dialog on the deploy tab.
+        await act(async () => deploymentsBtn!.click());
+        expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("deploy");
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('[aria-label="Release & Deploy"] button')
+            ?.click(),
+        );
+
+        // Multiple active deployments (activeDeployCount = 2): top banner surfaces the other
+        // active deployment without conflating it with v0.1.1131, and bottom banner keeps
+        // Deploying v0.1.1131 (+1 earlier) + Deploy chat without duplicating Deployments.
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({
+            deployMode: "manual",
+            deployWorkflowFiles: ["scripts/deploy.sh"],
+            activeDeployCount: 2,
+            recentReleases: [runningRelease, earlierRelease, otherRunningRelease],
+          }),
+        );
+        await render();
+
+        const otherBanner = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-active-deployments-banner"]',
+        );
+        const multiManualBanner = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-manual-deploy-banner"]',
+        );
+        expect(otherBanner?.textContent).toContain("1 other active deployment");
+        expect(otherBanner?.textContent).toContain("Open deployments");
+        expect(multiManualBanner?.textContent).toContain("Deploying");
+        expect(multiManualBanner?.textContent).toContain("v0.1.1131");
+        expect(multiManualBanner?.textContent).toContain("(+1 earlier)");
+        expect(multiManualBanner?.querySelectorAll(".animate-spin").length).toBe(1);
+        const multiManualButtons = [
+          ...(multiManualBanner?.querySelectorAll<HTMLButtonElement>("button") ?? []),
+        ];
+        expect(multiManualButtons.map((btn) => btn.textContent?.trim())).toEqual(["Deploy chat"]);
+        assertCompactFit(otherBanner);
+        assertCompactFit(multiManualBanner);
+
+        // Clicking Open deployments in the other-active banner opens the deploy list.
+        const openDeploymentsBtn = [
+          ...(otherBanner?.querySelectorAll<HTMLButtonElement>("button") ?? []),
+        ].find((btn) => btn.textContent?.trim() === "Open deployments");
+        expect(openDeploymentsBtn).toBeDefined();
+        await act(async () => openDeploymentsBtn!.click());
+        expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("deploy");
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('[aria-label="Release & Deploy"] button')
+            ?.click(),
+        );
+
+        // Also verify compact desktop Done column width (1024px) in dark theme.
+        if (inBrowser) {
+          const { page } = await import("vite-plus/test/browser");
+          document.documentElement.classList.add("dark");
+          await act(async () => page.viewport(1024, 800));
+          await render();
+          assertCompactFit(
+            container.querySelector<HTMLElement>('[data-slot="vibe-active-deployments-banner"]'),
+          );
+          assertCompactFit(
+            container.querySelector<HTMLElement>('[data-slot="vibe-manual-deploy-banner"]'),
+          );
+          document.documentElement.classList.remove("dark");
+        }
+      } finally {
+        document.documentElement.classList.remove("dark");
         await unmount();
         container.remove();
       }
@@ -10643,7 +10877,9 @@ describe("VibeBoardPage", () => {
       expect(container.textContent).toContain("1 active deployment");
       expect(container.textContent).toContain("Open deployments");
 
-      // Snapshot transition to running shows disabled Deploying… state and View chat action.
+      // Snapshot transition to running consolidates both banners into one compact status
+      // with a single spinner, no redundant disabled Deploying… action, and distinct
+      // Deploy chat + Deployments buttons.
       fixture.boardResult = AsyncResult.success(
         makeSnapshot({
           deployMode: "manual",
@@ -10662,20 +10898,22 @@ describe("VibeBoardPage", () => {
       );
       await render();
 
+      expect(container.querySelector('[data-slot="vibe-active-deployments-banner"]')).toBeNull();
       const runningBanner = container.querySelector<HTMLElement>(
         '[data-slot="vibe-manual-deploy-banner"]',
       );
       expect(runningBanner?.getAttribute("data-deploy-status")).toBe("running");
       expect(runningBanner?.textContent).toContain("Deploying");
+      expect(runningBanner?.textContent).toContain("v0.1.1200");
+      expect(runningBanner?.textContent).toContain("(+1 earlier)");
+      expect(runningBanner?.querySelectorAll(".animate-spin").length).toBe(1);
       const runningButtons = [
         ...(runningBanner?.querySelectorAll<HTMLButtonElement>("button") ?? []),
       ];
-      const runningStatusBtn = runningButtons.find((btn) =>
-        btn.textContent?.includes("Deploying…"),
-      );
-      expect(runningStatusBtn?.disabled).toBe(true);
-      expect(runningStatusBtn?.getAttribute("aria-busy")).toBe("true");
-      expect(runningButtons.some((btn) => btn.textContent?.trim() === "View")).toBe(true);
+      expect(runningButtons.some((btn) => btn.textContent?.includes("Deploying…"))).toBe(false);
+      expect(runningButtons.some((btn) => btn.disabled)).toBe(false);
+      expect(runningButtons.some((btn) => btn.textContent?.trim() === "Deploy chat")).toBe(true);
+      expect(runningButtons.some((btn) => btn.textContent?.trim() === "Deployments")).toBe(true);
 
       // Once deploy succeeds, the manual deploy banner hides cleanly.
       fixture.boardResult = AsyncResult.success(
