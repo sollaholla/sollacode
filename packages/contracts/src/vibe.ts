@@ -804,6 +804,16 @@ export const VibeItemQuestion = Schema.Struct({
 });
 export type VibeItemQuestion = typeof VibeItemQuestion.Type;
 
+export const VibeWorkerActivityState = Schema.Literals([
+  "running",
+  "queued",
+  "retrying",
+  "stalled",
+]);
+export type VibeWorkerActivityState = typeof VibeWorkerActivityState.Type;
+
+export const VIBE_NOTE_RECENT_TIMESTAMPS_MAX = 10;
+
 export const VibeItem = Schema.Struct({
   keepWorktree: Schema.optionalKey(Schema.Boolean),
   repositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -887,6 +897,10 @@ export const VibeItem = Schema.Struct({
   lastTriggeredAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   /** Total number of runs started for this scheduled/recurring ticket. */
   scheduleRunCount: Schema.optionalKey(NonNegativeInt),
+  /** Lightweight live worker telemetry (kept separate from lane-transition `updatedAt`). */
+  workerActivityState: Schema.optionalKey(Schema.NullOr(VibeWorkerActivityState)),
+  lastWorkerActivityAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  consecutiveInterruptCount: Schema.optionalKey(NonNegativeInt),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   startedAt: Schema.NullOr(IsoDateTime),
@@ -903,6 +917,16 @@ export const VibeNote = Schema.Struct({
   kind: VibeNoteKind,
   text: Schema.String,
   createdAt: IsoDateTime,
+  /** Number of consecutive identical system interrupt notices rolled into this row (omitted when 1). */
+  repeatCount: Schema.optionalKey(NonNegativeInt),
+  /** Earliest timestamp recorded in this interrupt rollup. */
+  firstCreatedAt: Schema.optionalKey(IsoDateTime),
+  /** Most recent timestamp recorded in this interrupt rollup. */
+  lastOccurredAt: Schema.optionalKey(IsoDateTime),
+  /** Bounded list of recent interrupt occurrence timestamps (oldest-to-newest, max 10). */
+  recentTimestamps: Schema.optionalKey(
+    Schema.Array(IsoDateTime).check(Schema.isMaxLength(VIBE_NOTE_RECENT_TIMESTAMPS_MAX)),
+  ),
 });
 export type VibeNote = typeof VibeNote.Type;
 

@@ -1010,6 +1010,127 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         assert.deepEqual(stopped, []);
       }),
   );
+
+  it.effect(
+    "rolls up consecutive identical interrupts, breaks on progress, and escalates to needs-you after 3 zero-progress strikes",
+    () =>
+      Effect.gen(function* () {
+        const { sql, registry, start, live } = yield* fixture;
+        const interruptOnce = Effect.fnUntraced(function* (epoch: string, pid: number) {
+          const token = yield* start("vibe-item:a", pid);
+          live.delete(token);
+          yield* registry(epoch).sweep;
+        });
+
+        yield* interruptOnce("r1", 301);
+        yield* interruptOnce("r2", 302);
+        const afterTwo = yield* sql<{
+          text: string;
+          repeat_count: number;
+          first_created_at: string;
+          last_occurred_at: string;
+        }>`
+          SELECT text, repeat_count, first_created_at, last_occurred_at
+          FROM vibe_item_notes WHERE item_id='a'
+        `;
+        assert.equal(afterTwo.length, 1);
+        assert.equal(afterTwo[0]?.repeat_count, 2);
+        assert.include(afterTwo[0]?.text, "(2 times)");
+        assert.isDefined(afterTwo[0]?.first_created_at);
+        assert.isDefined(afterTwo[0]?.last_occurred_at);
+        const [itemAfterTwo] = yield* sql<{
+          status: string;
+          worker_activity_state: string | null;
+          consecutive_interrupt_count: number;
+        }>`
+          SELECT status, worker_activity_state, consecutive_interrupt_count
+          FROM vibe_items WHERE item_id='a'
+        `;
+        assert.equal(itemAfterTwo?.status, "working");
+        assert.equal(itemAfterTwo?.worker_activity_state, "retrying");
+        assert.equal(itemAfterTwo?.consecutive_interrupt_count, 2);
+
+        // Third zero-progress interrupt escalates to needs-you / stalled.
+        yield* interruptOnce("r3", 303);
+        const [stalledItem] = yield* sql<{
+          status: string;
+          worker_activity_state: string | null;
+          consecutive_interrupt_count: number;
+          attention_kind: string | null;
+        }>`
+          SELECT status, worker_activity_state, consecutive_interrupt_count, attention_kind
+          FROM vibe_items WHERE item_id='a'
+        `;
+        assert.equal(stalledItem?.status, "needs-you");
+        assert.equal(stalledItem?.worker_activity_state, "stalled");
+        assert.equal(stalledItem?.consecutive_interrupt_count, 3);
+        assert.equal(stalledItem?.attention_kind, "turn-failed");
+
+        // Intervening progress note breaks the rollup sequence on next interrupt.
+        yield* sql`
+          UPDATE vibe_items
+          SET status='working', worker_activity_state='running', consecutive_interrupt_count=0, attention_kind=NULL
+          WHERE item_id='a'
+        `;
+        yield* sql`
+          INSERT INTO vibe_item_notes(note_id,item_id,kind,text,created_at,detail_only)
+          VALUES('progress-1','a','progress','Made progress','2099-01-01T00:00:00.000Z',0)
+        `;
+        yield* interruptOnce("r4", 304);
+        const notesAfterProgress = yield* sql<{ repeat_count: number; kind: string }>`
+          SELECT repeat_count, kind FROM vibe_item_notes WHERE item_id='a'
+        `;
+        assert.equal(notesAfterProgress.length, 3);
+      }),
+  );
+
+  it.effect(
+    "keeps re-reconciling the same unsettled token idempotent and does not stall an active review on a non-owner builder interrupt",
+    () =>
+      Effect.gen(function* () {
+        const { sql, registry, start, live } = yield* fixture;
+        // Start a builder session whose process survives across two sweeps (unsettled token).
+        const token = yield* start("vibe-item:a", 401);
+        yield* registry("idem-1").sweep;
+        yield* registry("idem-1").sweep;
+        const [afterRepeatSweep] = yield* sql<{
+          consecutive_interrupt_count: number;
+          worker_activity_state: string | null;
+        }>`
+          SELECT consecutive_interrupt_count, worker_activity_state
+          FROM vibe_items WHERE item_id='a'
+        `;
+        const notesAfterRepeat = yield* sql<{ repeat_count: number | null }>`
+          SELECT repeat_count FROM vibe_item_notes WHERE item_id='a'
+        `;
+        assert.equal(notesAfterRepeat.length, 1);
+        assert.equal(notesAfterRepeat[0]?.repeat_count, 1);
+        assert.equal(afterRepeatSweep?.consecutive_interrupt_count, 1);
+        assert.equal(afterRepeatSweep?.worker_activity_state, "retrying");
+
+        // Move the item into active review and ensure a stale builder interrupt does not increment or stall it.
+        live.delete(token);
+        yield* sql`
+          UPDATE vibe_items
+          SET status='reviewing', worker_activity_state='running', consecutive_interrupt_count=2
+          WHERE item_id='a'
+        `;
+        const staleBuilderToken = yield* start("vibe-item:a", 402);
+        live.delete(staleBuilderToken);
+        yield* registry("idem-2").sweep;
+        const [reviewingItem] = yield* sql<{
+          status: string;
+          worker_activity_state: string | null;
+          consecutive_interrupt_count: number;
+        }>`
+          SELECT status, worker_activity_state, consecutive_interrupt_count
+          FROM vibe_items WHERE item_id='a'
+        `;
+        assert.equal(reviewingItem?.status, "reviewing");
+        assert.equal(reviewingItem?.worker_activity_state, "running");
+        assert.equal(reviewingItem?.consecutive_interrupt_count, 2);
+      }),
+  );
 });
 it("revalidates the exact process before signaling a detached POSIX group", () => {
   const sent: number[] = [];

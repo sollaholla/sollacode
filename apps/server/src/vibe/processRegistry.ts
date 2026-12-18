@@ -180,6 +180,10 @@ const encodeEvidence = Schema.encodeSync(
     Schema.Array(Schema.Struct({ path: Schema.String, size: Schema.Number, tail: Schema.String })),
   ),
 );
+const decodeStringArrayJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(Schema.String)),
+);
+const encodeStringArrayJson = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 
 function role(id: string) {
   return isVibeReviewThreadId(id)
@@ -244,6 +248,8 @@ export function processLabel(p: Pick<JobProcess, "pid" | "executable">) {
     ? name + " (" + p.pid + ")"
     : String(p.pid);
 }
+
+export const VIBE_CONSECUTIVE_INTERRUPT_STALL_THRESHOLD = 3;
 
 function summary(live: readonly JobProcess[]) {
   return (
@@ -375,6 +381,9 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
         Effect.gen(function* () {
           if (!row.retiring && row.notice !== note) {
             const created = DateTime.formatIso(yield* DateTime.now);
+            const outcomeKey = `${role(row.thread_id)}|interrupted|${live.length > 0 ? "surviving" : "none"}|${interrupted.length > 0 ? "jobs" : "no-jobs"}`;
+            const isZeroProgressInterrupt =
+              row.notice === null && !isVibeDeployThreadId(row.thread_id);
             const items = yield* sql<{ item_id: string }>`
               SELECT item_id FROM vibe_items WHERE item_id=${row.item_id}
               OR item_id IN (
@@ -395,16 +404,109 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
                   WHERE note_id=${noteId} AND item_id=${item.item_id} AND kind='system'`;
                 continue;
               }
-              yield* sql`
-                INSERT OR IGNORE INTO vibe_item_notes(note_id,item_id,kind,text,created_at,detail_only)
-                VALUES (${noteId},${item.item_id},'system',${note},${created},0)
+              const [latestNote] = yield* sql<{
+                note_id: string;
+                kind: string;
+                created_at: string;
+                interrupt_key: string | null;
+                repeat_count: number | null;
+                first_created_at: string | null;
+                recent_timestamps_json: string | null;
+              }>`
+                SELECT note_id, kind, created_at, interrupt_key, repeat_count, first_created_at, recent_timestamps_json
+                FROM vibe_item_notes
+                WHERE item_id=${item.item_id}
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT 1
               `;
-              yield* sql`
-                DELETE FROM vibe_item_notes WHERE item_id=${item.item_id} AND note_id NOT IN (
-                  SELECT note_id FROM vibe_item_notes WHERE item_id=${item.item_id}
-                  ORDER BY created_at DESC,rowid DESC LIMIT ${VIBE_MAX_NOTES_PER_ITEM}
-                )
-              `;
+              if (
+                latestNote &&
+                latestNote.kind === "system" &&
+                latestNote.interrupt_key === outcomeKey
+              ) {
+                const nextCount = (latestNote.repeat_count ?? 1) + 1;
+                const firstAt = latestNote.first_created_at ?? latestNote.created_at;
+                const decodedRecent = latestNote.recent_timestamps_json
+                  ? Option.getOrUndefined(decodeStringArrayJson(latestNote.recent_timestamps_json))
+                  : undefined;
+                const parsed: Array<string> = decodedRecent ? [...decodedRecent] : [];
+                if (parsed.length === 0) parsed.push(firstAt);
+                parsed.push(created);
+                const recent = parsed.slice(-10);
+                const rolledNote = `${note} (${nextCount} times)`;
+                yield* sql`
+                  UPDATE vibe_item_notes
+                  SET text=${rolledNote},
+                      created_at=${created},
+                      repeat_count=${nextCount},
+                      first_created_at=${firstAt},
+                      last_occurred_at=${created},
+                      recent_timestamps_json=${encodeStringArrayJson(recent)}
+                  WHERE note_id=${latestNote.note_id} AND item_id=${item.item_id}
+                `;
+              } else {
+                const recent = encodeStringArrayJson([created]);
+                yield* sql`
+                  INSERT OR IGNORE INTO vibe_item_notes(
+                    note_id,item_id,kind,text,created_at,detail_only,
+                    repeat_count,first_created_at,last_occurred_at,recent_timestamps_json,interrupt_key
+                  )
+                  VALUES (
+                    ${noteId},${item.item_id},'system',${note},${created},0,
+                    1,${created},${created},${recent},${outcomeKey}
+                  )
+                `;
+                yield* sql`
+                  DELETE FROM vibe_item_notes WHERE item_id=${item.item_id} AND note_id NOT IN (
+                    SELECT note_id FROM vibe_item_notes WHERE item_id=${item.item_id}
+                    ORDER BY created_at DESC,rowid DESC LIMIT ${VIBE_MAX_NOTES_PER_ITEM}
+                  )
+                `;
+              }
+              if (isZeroProgressInterrupt) {
+                const [stateRow] = yield* sql<{
+                  status: string;
+                  consecutive_interrupt_count: number;
+                }>`
+                  SELECT status, consecutive_interrupt_count
+                  FROM vibe_items WHERE item_id=${item.item_id}
+                `;
+                if (stateRow) {
+                  const isActiveOwnerRole =
+                    ((isVibeWorkerThreadId(row.thread_id) ||
+                      isVibeAdvisorThreadId(row.thread_id)) &&
+                      stateRow.status === "working") ||
+                    (isVibeReviewThreadId(row.thread_id) && stateRow.status === "reviewing");
+                  if (!isActiveOwnerRole) {
+                    continue;
+                  }
+                  const nextInterrupts = (stateRow.consecutive_interrupt_count ?? 0) + 1;
+                  const shouldStall = nextInterrupts >= VIBE_CONSECUTIVE_INTERRUPT_STALL_THRESHOLD;
+                  if (shouldStall) {
+                    const stallMessage = `Interrupted ${nextInterrupts} consecutive times with no progress. Inspect the latest logs or click Retry to continue.`;
+                    yield* sql`
+                      UPDATE vibe_items
+                      SET status='needs-you',
+                          worker_activity_state='stalled',
+                          last_worker_activity_at=${created},
+                          consecutive_interrupt_count=${nextInterrupts},
+                          attention_kind='turn-failed',
+                          attention_message=${stallMessage},
+                          attention_at=${created},
+                          updated_at=${created}
+                      WHERE item_id=${item.item_id}
+                    `;
+                  } else {
+                    yield* sql`
+                      UPDATE vibe_items
+                      SET worker_activity_state='retrying',
+                          last_worker_activity_at=${created},
+                          consecutive_interrupt_count=${nextInterrupts}
+                      WHERE item_id=${item.item_id}
+                    `;
+                  }
+                }
+              }
             }
           }
           yield* sql`
