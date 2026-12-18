@@ -16,6 +16,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
@@ -33,6 +34,8 @@ import {
 
 const decodeEvent = Schema.decodeUnknownEffect(OrchestrationEvent);
 const UnknownFromJsonString = Schema.fromJsonString(Schema.Unknown);
+const decodeUnknownJsonOption = Schema.decodeUnknownOption(UnknownFromJsonString);
+const encodeUnknownJsonSync = Schema.encodeSync(UnknownFromJsonString);
 const EventMetadataFromJsonString = Schema.fromJsonString(OrchestrationEventMetadata);
 
 const AppendEventRequestSchema = Schema.Struct({
@@ -335,8 +338,13 @@ const makeEventStore = Effect.gen(function* () {
             WHERE aggregate_kind = 'thread'
               AND stream_id = ${row.aggregateId}
               AND event_type = 'thread.activity-appended'
-              AND sequence < ${row.sequence}
+              AND json_valid(payload_json)
+              AND json_extract(payload_json, '$.activity.kind') IN (
+                'context-window.updated',
+                'provider.usage.updated'
+              )
               AND json_extract(payload_json, '$.activity.kind') = ${kind}
+              AND sequence < ${row.sequence}
           `;
         } else if (kind === "tool.completed") {
           const toolCallId = toolCallIdOfToolActivityPayload(activity?.payload);
@@ -346,9 +354,11 @@ const makeEventStore = Effect.gen(function* () {
               WHERE aggregate_kind = 'thread'
                 AND stream_id = ${row.aggregateId}
                 AND event_type = 'thread.activity-appended'
-                AND sequence < ${row.sequence}
+                AND json_valid(payload_json)
                 AND json_extract(payload_json, '$.activity.kind') = 'tool.updated'
+                AND json_extract(payload_json, '$.activity.payload.data.toolCallId') IS NOT NULL
                 AND json_extract(payload_json, '$.activity.payload.data.toolCallId') = ${toolCallId}
+                AND sequence < ${row.sequence}
             `;
           }
         }
@@ -371,8 +381,10 @@ const makeEventStore = Effect.gen(function* () {
           WHERE aggregate_kind = 'thread'
             AND stream_id = ${row.aggregateId}
             AND event_type = 'thread.message-sent'
-            AND sequence < ${row.sequence}
+            AND json_valid(payload_json)
+            AND json_extract(payload_json, '$.messageId') IS NOT NULL
             AND json_extract(payload_json, '$.messageId') = ${messageId}
+            AND sequence < ${row.sequence}
           ORDER BY sequence ASC
         `;
         if (priorRows.length === 0) {
@@ -381,26 +393,21 @@ const makeEventStore = Effect.gen(function* () {
         const priorPayloads: Array<MessageSentPayloadShape> = [];
         let hasStreamingPrior = false;
         for (const prior of priorRows) {
-          let parsed: unknown;
-          try {
-            parsed = JSON.parse(prior.payloadJson);
-          } catch {
+          const decoded = decodeUnknownJsonOption(prior.payloadJson);
+          if (Option.isNone(decoded) || !isMessageSentPayloadShape(decoded.value)) {
             return row;
           }
-          if (!isMessageSentPayloadShape(parsed)) {
-            return row;
-          }
-          if (parsed.streaming) {
+          if (decoded.value.streaming) {
             hasStreamingPrior = true;
           }
-          priorPayloads.push(parsed);
+          priorPayloads.push(decoded.value);
         }
         if (!hasStreamingPrior) {
           return row;
         }
 
         const coalescedPayload = coalesceMessageSentPayloads(priorPayloads, row.payload);
-        const coalescedJson = JSON.stringify(coalescedPayload);
+        const coalescedJson = encodeUnknownJsonSync(coalescedPayload);
         yield* sql`
           UPDATE orchestration_events
           SET payload_json = ${coalescedJson}
@@ -411,8 +418,10 @@ const makeEventStore = Effect.gen(function* () {
           WHERE aggregate_kind = 'thread'
             AND stream_id = ${row.aggregateId}
             AND event_type = 'thread.message-sent'
-            AND sequence < ${row.sequence}
+            AND json_valid(payload_json)
+            AND json_extract(payload_json, '$.messageId') IS NOT NULL
             AND json_extract(payload_json, '$.messageId') = ${messageId}
+            AND sequence < ${row.sequence}
         `;
         return {
           ...row,

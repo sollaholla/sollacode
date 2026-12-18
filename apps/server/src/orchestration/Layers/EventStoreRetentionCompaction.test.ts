@@ -29,6 +29,7 @@ const RepoLayer = Layer.mergeAll(
 
 const layer = it.layer(RepoLayer);
 const encodeJson = Schema.encodeSync(Schema.UnknownFromJsonString);
+const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
 
 layer("EventStoreRetentionCompaction & bounded storage", (it) => {
   it.effect(
@@ -284,14 +285,15 @@ layer("EventStoreRetentionCompaction & bounded storage", (it) => {
   );
 
   it.effect(
-    "backfills legacy streaming chunks, superseded telemetry/tool updates, and expired command receipts",
+    "backfills legacy streaming chunks, superseded telemetry/tool updates across both tables, and expired receipts with durable cursor and indexes",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const receipts = yield* OrchestrationCommandReceiptRepository;
+        const activityRepo = yield* ProjectionThreadActivityRepository;
         yield* runMigrations({});
 
-        const threadId = "thread-legacy-1";
+        const threadId = ThreadId.make("thread-legacy-1");
         const insertRawEvent = (streamVersion: number, eventType: string, payload: unknown) =>
           sql`
             INSERT INTO orchestration_events (
@@ -384,10 +386,67 @@ layer("EventStoreRetentionCompaction & bounded storage", (it) => {
           updatedAt: "2026-11-01T00:00:07.000Z",
         });
 
+        // Seed legacy projection_thread_activities rows (ephemeral telemetry + superseded tool.updated + active tool.updated).
+        yield* activityRepo.upsert({
+          activityId: EventId.make("p-usage-1"),
+          threadId,
+          turnId: null,
+          tone: "info",
+          kind: "provider.usage.updated",
+          summary: "u1",
+          payload: {},
+          sequence: 1,
+          createdAt: "2026-11-01T00:00:01.000Z",
+        });
+        yield* activityRepo.upsert({
+          activityId: EventId.make("p-usage-2"),
+          threadId,
+          turnId: null,
+          tone: "info",
+          kind: "provider.usage.updated",
+          summary: "u2",
+          payload: {},
+          sequence: 2,
+          createdAt: "2026-11-01T00:00:02.000Z",
+        });
+        yield* activityRepo.upsert({
+          activityId: EventId.make("p-tu-1"),
+          threadId,
+          turnId: null,
+          tone: "tool",
+          kind: "tool.updated",
+          summary: "progress 1",
+          payload: { data: { toolCallId: "tc-legacy" } },
+          sequence: 3,
+          createdAt: "2026-11-01T00:00:03.000Z",
+        });
+        yield* activityRepo.upsert({
+          activityId: EventId.make("p-tc-1"),
+          threadId,
+          turnId: null,
+          tone: "tool",
+          kind: "tool.completed",
+          summary: "done",
+          payload: { data: { toolCallId: "tc-legacy" } },
+          sequence: 4,
+          createdAt: "2026-11-01T00:00:04.000Z",
+        });
+        yield* activityRepo.upsert({
+          activityId: EventId.make("p-tu-live"),
+          threadId,
+          turnId: null,
+          tone: "tool",
+          kind: "tool.updated",
+          summary: "in-flight tool without completion",
+          payload: { data: { toolCallId: "tc-still-running" } },
+          sequence: 5,
+          createdAt: "2026-11-01T00:00:05.000Z",
+        });
+
         yield* receipts.upsert({
           commandId: CommandId.make("cmd-old"),
           aggregateKind: "thread",
-          aggregateId: ThreadId.make(threadId),
+          aggregateId: threadId,
           acceptedAt: "2020-01-01T00:00:00.000Z",
           resultSequence: 1,
           status: "accepted",
@@ -396,7 +455,7 @@ layer("EventStoreRetentionCompaction & bounded storage", (it) => {
         yield* receipts.upsert({
           commandId: CommandId.make("cmd-recent"),
           aggregateKind: "thread",
-          aggregateId: ThreadId.make(threadId),
+          aggregateId: threadId,
           acceptedAt: "2099-01-01T00:00:00.000Z",
           resultSequence: 2,
           status: "accepted",
@@ -410,10 +469,22 @@ layer("EventStoreRetentionCompaction & bounded storage", (it) => {
         });
 
         assert.equal(stats.prunedEphemeralEventRows, 1);
+        assert.equal(stats.prunedEphemeralProjectionRows, 1);
         assert.equal(stats.prunedToolUpdateEventRows, 1);
+        assert.equal(stats.prunedToolUpdateProjectionRows, 1);
         assert.equal(stats.coalescedMessages, 1);
         assert.equal(stats.prunedStreamingMessageRows, 2);
         assert.equal(stats.prunedReceipts, 1);
+        assert.equal(stats.backfillCompleted, true);
+
+        const remainingProjectionIds = (yield* activityRepo.listByThreadId({ threadId })).map(
+          (entry) => entry.activityId,
+        );
+        assert.deepEqual(remainingProjectionIds, [
+          EventId.make("p-usage-2"),
+          EventId.make("p-tc-1"),
+          EventId.make("p-tu-live"),
+        ]);
 
         const msgRow = yield* sql<{ readonly payloadJson: string }>`
           SELECT payload_json AS "payloadJson"
@@ -422,7 +493,7 @@ layer("EventStoreRetentionCompaction & bounded storage", (it) => {
             AND event_type = 'thread.message-sent'
         `;
         assert.equal(msgRow.length, 1);
-        const parsed = JSON.parse(msgRow[0]!.payloadJson) as {
+        const parsed = decodeJson(msgRow[0]!.payloadJson) as {
           text: string;
           createdAt: string;
           streaming: boolean;
@@ -430,6 +501,66 @@ layer("EventStoreRetentionCompaction & bounded storage", (it) => {
         assert.equal(parsed.text, "Part A Part B");
         assert.equal(parsed.createdAt, "2026-11-01T00:00:05.000Z");
         assert.equal(parsed.streaming, false);
+
+        // Second pass skips completed historical backfill cleanly via durable cursor.
+        const secondPass = yield* runEventStoreRetentionPass({
+          batchLimit: 50,
+          batchPauseMs: 0,
+        });
+        assert.equal(secondPass.backfillCompleted, true);
+        assert.equal(secondPass.prunedEphemeralEventRows, 0);
+        assert.equal(secondPass.prunedToolUpdateProjectionRows, 0);
+        assert.equal(secondPass.prunedReceipts, 0);
+
+        // Verify query plans use Migration 152 partial indexes.
+        const receiptPlan = yield* sql<{ readonly detail: string }>`
+          EXPLAIN QUERY PLAN
+          SELECT command_id
+          FROM orchestration_command_receipts
+          WHERE status IN ('accepted', 'rejected')
+            AND accepted_at < '2026-12-11T00:00:00.000Z'
+          ORDER BY accepted_at ASC
+          LIMIT 200
+        `;
+        assert.include(
+          receiptPlan.map((row) => row.detail).join(" "),
+          "idx_orch_command_receipts_status_accepted_at",
+        );
+
+        const eventTelemetryPlan = yield* sql<{ readonly detail: string }>`
+          EXPLAIN QUERY PLAN
+          SELECT sequence
+          FROM orchestration_events
+          WHERE aggregate_kind = 'thread'
+            AND stream_id = ${threadId}
+            AND event_type = 'thread.activity-appended'
+            AND json_valid(payload_json)
+            AND json_extract(payload_json, '$.activity.kind') IN (
+              'context-window.updated',
+              'provider.usage.updated'
+            )
+            AND json_extract(payload_json, '$.activity.kind') = 'context-window.updated'
+            AND sequence < 100
+        `;
+        assert.include(
+          eventTelemetryPlan.map((row) => row.detail).join(" "),
+          "idx_orch_events_ephemeral_telemetry",
+        );
+
+        const projToolCompletedPlan = yield* sql<{ readonly detail: string }>`
+          EXPLAIN QUERY PLAN
+          SELECT 1
+          FROM projection_thread_activities
+          WHERE thread_id = ${threadId}
+            AND kind = 'tool.completed'
+            AND json_valid(payload_json)
+            AND json_extract(payload_json, '$.data.toolCallId') IS NOT NULL
+            AND json_extract(payload_json, '$.data.toolCallId') = 'tc-legacy'
+        `;
+        assert.include(
+          projToolCompletedPlan.map((row) => row.detail).join(" "),
+          "idx_projection_thread_activities_tool_completed_call",
+        );
       }),
   );
 
