@@ -2649,8 +2649,29 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  function configureIntakeProvider() {
+    const provider: ServerProvider = {
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-10T12:00:00.000Z",
+      models: [astraModel],
+      slashCommands: [],
+      skills: [],
+    };
+    fixture.configs.set(ENV_ID, { providers: [provider], environment: { label: "Studio Mac" } });
+    return { instanceId: provider.instanceId, model: astraModel.slug };
+  }
+
   it("handles non-image drops, concurrent cap overflow, FileReader errors, and creating/submit cancellation in the New Vibe dialog", async () => {
-    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [], builder: configureIntakeProvider() }),
+    );
 
     const container = document.createElement("div");
     document.body.append(container);
@@ -4714,6 +4735,7 @@ describe("VibeBoardPage", () => {
   );
 
   it("prefers Builder model over Advisor model for Auto intake and omits Max review rounds controls", async () => {
+    configureIntakeProvider();
     const builderSelection: ModelSelection = {
       instanceId: ProviderInstanceId.make("codex"),
       model: "gpt-builder",

@@ -32,6 +32,7 @@ vi.mock("@legendapp/list/react", () => ({
   ),
 }));
 
+import { autoIntakeRoute } from "./autoIntakeRoute";
 import { VibeSharedProvider } from "./VibeSharedProvider";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
@@ -213,6 +214,40 @@ async function renderChip(props: {
     },
   };
 }
+
+describe("Auto intake dispatch", () => {
+  const other = {
+    instanceId: claudeWorkProvider.instanceId,
+    model: claudeWorkProvider.models[0]!.slug,
+  };
+  const shared = { ...DEFAULT_UNIFIED_SETTINGS, chatMode: "shared-backend" as const };
+  const disabled = [codexProvider, { ...claudeWorkProvider, enabled: false }];
+  it("keeps an eligible original and only replaces a disabled route with an explicit choice", () => {
+    expect(
+      autoIntakeRoute(DEFAULT_UNIFIED_SETTINGS, envProviders, other, boardBuilderSelection),
+    ).toEqual(other);
+    expect(autoIntakeRoute(shared, disabled, other)).toBeUndefined();
+    expect(autoIntakeRoute(shared, disabled, other, boardBuilderSelection)?.instanceId).toBe(
+      codexInstanceId,
+    );
+    expect(autoIntakeRoute(shared, [], other, boardBuilderSelection)).toBeUndefined();
+  });
+  it("refuses unavailable or signed-out shared targets even when explicitly configured", () => {
+    const settings = {
+      ...shared,
+      sharedBackend: {
+        ...shared.sharedBackend,
+        providerSelections: { codex: boardBuilderSelection },
+      },
+    };
+    for (const provider of [
+      { ...codexProvider, availability: "unavailable" as const },
+      { ...codexProvider, auth: { status: "unauthenticated" as const } },
+    ]) {
+      expect(autoIntakeRoute(settings, [provider], boardBuilderSelection)).toBeUndefined();
+    }
+  });
+});
 
 describe("VibeItemRoleModelChip", () => {
   beforeEach(() => {
