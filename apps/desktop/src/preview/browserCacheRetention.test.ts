@@ -4,21 +4,36 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-const { browserSession } = vi.hoisted(() => ({
+const { browserSession, defaultSession } = vi.hoisted(() => ({
   browserSession: {
     clearCache: vi.fn(),
     clearCodeCaches: vi.fn(),
     clearStorageData: vi.fn(),
     clearAuthCache: vi.fn(),
   },
+  defaultSession: {
+    clearCache: vi.fn(),
+    clearCodeCaches: vi.fn(),
+    clearStorageData: vi.fn(),
+    clearAuthCache: vi.fn(),
+  },
 }));
-vi.mock("electron", () => ({ session: { fromPartition: vi.fn(() => browserSession) } }));
+vi.mock("electron", () => ({
+  session: {
+    fromPartition: vi.fn(() => browserSession),
+    defaultSession,
+  },
+}));
 
-import { clearPreviewCaches } from "./browserCacheMaintenance.ts";
+import { clearMainSessionCaches, clearPreviewCaches } from "./browserCacheMaintenance.ts";
 import {
   BROWSER_CACHE_POLICY,
+  CRASHPAD_DUMP_POLICY,
+  MAIN_SESSION_CACHE_POLICY,
   planBrowserCacheCleanup,
   sweepBrowserCaches,
+  sweepCrashpadDumps,
+  sweepMainSessionCaches,
 } from "./browserCacheRetention.ts";
 
 const DAY = 86_400_000;
@@ -195,4 +210,120 @@ it("continues past a failed cache clear and reports the failure", async () => {
   });
   expect(result.failures).toHaveLength(1);
   expect(result.removed).toEqual([]);
+});
+
+it("clears GPU/Dawn/Service Worker cache subdirectories and ignores parent directory mtime churn while preserving Service Worker/data and cookies", async () => {
+  const { root, profile, preserved } = await fixture();
+  const extraDisposable = [
+    "GPUCache/data_0",
+    "DawnWebGPUCache/shader.bin",
+    "Service Worker/CacheStorage/entry",
+    "Service Worker/ScriptCache/script.js",
+  ];
+  for (const relative of extraDisposable) {
+    const filePath = NodePath.join(profile, relative);
+    await NodeFSP.mkdir(NodePath.dirname(filePath), { recursive: true });
+    await NodeFSP.writeFile(filePath, "x".repeat(64));
+    await NodeFSP.utimes(filePath, 0, (NOW - 8 * DAY) / 1_000);
+  }
+  // Simulate startup directory metadata churn resetting Cache & GPUCache directory mtimes to NOW.
+  for (const dir of ["Cache", "Code Cache", "GPUCache", "DawnWebGPUCache"]) {
+    await NodeFSP.utimes(NodePath.join(profile, dir), 0, NOW / 1_000);
+  }
+  browserSession.clearCache.mockImplementation(() =>
+    NodeFSP.rm(NodePath.join(profile, "Cache"), { recursive: true }),
+  );
+  browserSession.clearCodeCaches.mockImplementation(() =>
+    NodeFSP.rm(NodePath.join(profile, "Code Cache"), { recursive: true }),
+  );
+
+  const result = await sweepBrowserCaches({
+    partitionsDir: root,
+    nowMs: NOW,
+    isEnabled: async () => true,
+    activeProfiles: () => new Set(),
+    clearCaches: clearPreviewCaches,
+  });
+  expect(result.removed).toHaveLength(1);
+  expect(result.removed[0]!.bytes).toBeGreaterThanOrEqual(256);
+  for (const relative of extraDisposable) {
+    await expect(NodeFSP.access(NodePath.join(profile, relative))).rejects.toThrow();
+  }
+  for (const relative of preserved) {
+    expect(await NodeFSP.readFile(NodePath.join(profile, relative), "utf8")).toBe(relative);
+  }
+});
+
+it("bounds main-session userData caches without touching cookies or storage", async () => {
+  const userDataDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-main-cache-"));
+  roots.push(userDataDir);
+  await NodeFSP.writeFile(NodePath.join(userDataDir, "Cookies"), "keep-cookies");
+  for (const relative of [
+    "Cache/entry",
+    "Code Cache/entry",
+    "GPUCache/entry",
+    "Service Worker/CacheStorage/entry",
+    "Service Worker/data",
+  ]) {
+    const target = NodePath.join(userDataDir, relative);
+    await NodeFSP.mkdir(NodePath.dirname(target), { recursive: true });
+    await NodeFSP.writeFile(target, "a".repeat(200));
+    await NodeFSP.utimes(target, 0, (NOW - 2 * DAY) / 1_000);
+  }
+  defaultSession.clearCache.mockImplementation(() =>
+    NodeFSP.rm(NodePath.join(userDataDir, "Cache"), { recursive: true }),
+  );
+  defaultSession.clearCodeCaches.mockImplementation(() =>
+    NodeFSP.rm(NodePath.join(userDataDir, "Code Cache"), { recursive: true }),
+  );
+
+  const result = await sweepMainSessionCaches({
+    userDataDir,
+    nowMs: NOW,
+    isEnabled: async () => true,
+    clearMainCaches: clearMainSessionCaches,
+    policy: { ...MAIN_SESSION_CACHE_POLICY, maxBytes: 100 },
+  });
+  expect(result.cleared).toBe(true);
+  expect(result.removedBytes).toBeGreaterThanOrEqual(800);
+  expect(defaultSession.clearCache).toHaveBeenCalledOnce();
+  expect(defaultSession.clearCodeCaches).toHaveBeenCalledWith({});
+  expect(defaultSession.clearStorageData).not.toHaveBeenCalled();
+  expect(defaultSession.clearAuthCache).not.toHaveBeenCalled();
+  expect(await NodeFSP.readFile(NodePath.join(userDataDir, "Cookies"), "utf8")).toBe(
+    "keep-cookies",
+  );
+  expect(await NodeFSP.readFile(NodePath.join(userDataDir, "Service Worker/data"), "utf8")).toBe(
+    "a".repeat(200),
+  );
+});
+
+it("bounds Crashpad dumps while keeping the newest dumps and rejecting symlinks", async () => {
+  const crashpadDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-crashpad-"));
+  roots.push(crashpadDir);
+  const completed = NodePath.join(crashpadDir, "completed");
+  await NodeFSP.mkdir(completed, { recursive: true });
+  const keepTarget = NodePath.join(crashpadDir, "outside.dmp");
+  await NodeFSP.writeFile(keepTarget, "outside");
+  await NodeFSP.symlink(keepTarget, NodePath.join(completed, "link.dmp"));
+
+  for (let i = 0; i < 4; i++) {
+    const file = NodePath.join(completed, `dump-${i}.dmp`);
+    await NodeFSP.writeFile(file, "d".repeat(100));
+    // dump-0 oldest (20 days), dump-3 newest (1 day)
+    await NodeFSP.utimes(file, 0, (NOW - (20 - i * 6) * DAY) / 1_000);
+  }
+
+  const result = await sweepCrashpadDumps({
+    crashpadDir,
+    nowMs: NOW,
+    isEnabled: async () => true,
+    policy: { ...CRASHPAD_DUMP_POLICY, keepRecentCount: 2, maxBytes: 150, maxAgeMs: 14 * DAY },
+  });
+  expect(result.removed).toHaveLength(2);
+  await expect(NodeFSP.access(NodePath.join(completed, "dump-0.dmp"))).rejects.toThrow();
+  await expect(NodeFSP.access(NodePath.join(completed, "dump-1.dmp"))).rejects.toThrow();
+  expect(await NodeFSP.readFile(NodePath.join(completed, "dump-2.dmp"), "utf8")).toHaveLength(100);
+  expect(await NodeFSP.readFile(NodePath.join(completed, "dump-3.dmp"), "utf8")).toHaveLength(100);
+  expect(await NodeFSP.readFile(keepTarget, "utf8")).toBe("outside");
 });

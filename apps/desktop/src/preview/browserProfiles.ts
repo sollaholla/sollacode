@@ -560,6 +560,16 @@ export async function foldThreadProfilesIntoProjects(input: {
   };
 }
 
+const IGNORED_ACTIVITY_CACHE_DIRS = new Set([
+  "Cache",
+  "Code Cache",
+  "GPUCache",
+  "DawnWebGPUCache",
+  "DawnGraphiteCache",
+  "GrShaderCache",
+  "ShaderCache",
+]);
+
 /** Newest write inside a profile, ignoring the caches that refill on their own. */
 async function profileActivityMs(profileDir: string): Promise<number> {
   let newest = 0;
@@ -567,7 +577,14 @@ async function profileActivityMs(profileDir: string): Promise<number> {
     const entries = await NodeFSP.readdir(directory, { withFileTypes: true });
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue;
-      if (depth === 0 && (entry.name === "Cache" || entry.name === "Code Cache")) continue;
+      if (depth === 0 && IGNORED_ACTIVITY_CACHE_DIRS.has(entry.name)) continue;
+      if (
+        depth === 1 &&
+        NodePath.basename(directory) === "Service Worker" &&
+        (entry.name === "CacheStorage" || entry.name === "ScriptCache")
+      ) {
+        continue;
+      }
       const entryPath = NodePath.join(directory, entry.name);
       if (entry.isDirectory()) {
         if (depth < 3) await visit(entryPath, depth + 1);
