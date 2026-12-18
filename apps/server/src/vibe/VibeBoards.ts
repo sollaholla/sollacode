@@ -979,6 +979,7 @@ export interface VibeBoardsShape {
     observed: VibeReleaseRecord,
     reason: string,
     detail?: string,
+    options?: { readonly createSourceDefectHold?: boolean },
   ) => Effect.Effect<void, VibeError>;
   /** Clears unconfirmed pending-interrupt holds after the person verifies the chats are stopped. */
   readonly clearInterruptHold: (projectId: ProjectId) => Effect.Effect<void, VibeError>;
@@ -1431,7 +1432,11 @@ export function makeInitialReleaseRecord(
  * Clears queued/crash-recovered deploy state for a superseded release while preserving the
  * existing Deploy Agent thread link and summary/error metadata if a thread had already started.
  */
-export function clearCancelledVibeDeploy(release: VibeReleaseRecord): VibeReleaseRecord {
+export function clearCancelledVibeDeploy(
+  release: VibeReleaseRecord,
+  stopIntent: "cancelled" | "superseded" = "superseded",
+  recordedAt?: IsoDateTime,
+): VibeReleaseRecord {
   const preserveThread = release.deployThreadId !== null;
   return {
     ...release,
@@ -1447,6 +1452,10 @@ export function clearCancelledVibeDeploy(release: VibeReleaseRecord): VibeReleas
     deployPromptDispatchedAt: null,
     deployPromptAttempts: NonNegativeInt.make(0),
     deployNudgedAt: null,
+    deployStopIntent: release.deployStopIntent ?? stopIntent,
+    ...(recordedAt !== undefined
+      ? { deployStopRecordedAt: release.deployStopRecordedAt ?? recordedAt }
+      : {}),
   };
 }
 
@@ -12792,7 +12801,7 @@ export const make = Effect.gen(function* () {
     return retired;
   });
 
-  /** Saves the deploy result and its board changes under the board lock. */
+  /** Saves the deploy result and its board changes under the board lock and atomic SQL CAS. */
   const completeDeploy = Effect.fn("vibe.completeDeploy")(function* (
     release: VibeReleaseRecord,
     result: {
@@ -12801,9 +12810,12 @@ export const make = Effect.gen(function* () {
       readonly error: string | null;
       readonly reason?: string;
       readonly failureCategory?: VibeDeployFailureCategory;
+      readonly createSourceDefectHold?: boolean;
     },
   ) {
     const now = yield* nowIso;
+    const expectedStatus = release.deployStatus === "queued" ? "queued" : "running";
+    const createSourceDefectHold = result.createSourceDefectHold !== false;
     const updated: VibeReleaseRecord = {
       ...release,
       deployStatus: result.status,
@@ -12814,7 +12826,10 @@ export const make = Effect.gen(function* () {
       deployAbandonedAt: null,
       deployAbandonNote: null,
     };
-    const storedBoard = result.status === "failed" ? yield* ensureBoard(release.projectId) : null;
+    const storedBoard =
+      result.status === "failed" && createSourceDefectHold
+        ? yield* ensureBoard(release.projectId)
+        : null;
     const context = storedBoard
       ? yield* projectContext(release.projectId, {
           gitRepoPath: storedBoard.gitRepoPath ?? null,
@@ -12861,7 +12876,7 @@ export const make = Effect.gen(function* () {
     }
     const releaseWorkspaceRoot =
       release.workspaceRoot ??
-      (result.status === "failed"
+      (result.status === "failed" && createSourceDefectHold
         ? (Option.getOrNull(
             yield* projectContext(release.projectId, {
               gitRepoPath: null,
@@ -12870,7 +12885,9 @@ export const make = Effect.gen(function* () {
           )?.deployWorkspaceRoot ?? null)
         : null);
     const holdOlder =
-      result.status === "failed" && release.deployExecution?.deployQueuePolicy === "newest";
+      result.status === "failed" &&
+      createSourceDefectHold &&
+      release.deployExecution?.deployQueuePolicy === "newest";
     const active = holdOlder
       ? yield* store
           .listProjectActiveDeploys(release.projectId)
@@ -12880,10 +12897,30 @@ export const make = Effect.gen(function* () {
       active.length && board && Option.isSome(context)
         ? (yield* resolveLegacyDeployScope(board, context.value, [release, ...active])).scope
         : undefined;
-    const retired = yield* store
+    const txResult = yield* store
       .withTransaction(
         Effect.gen(function* () {
-          yield* store.saveRelease(updated);
+          const atomic = yield* store.completeDeployAtomic({
+            projectId: release.projectId,
+            releaseId: release.releaseId,
+            deployThreadId: release.deployThreadId,
+            expectedStatus,
+            nextStatus: result.status,
+            summary: result.summary,
+            error: result.error,
+            completedAt: now,
+          });
+          if (atomic.outcome !== "applied") {
+            return {
+              outcome: atomic.outcome,
+              updated: atomic.current ?? updated,
+              retired: [] as ReadonlyArray<{
+                readonly item: VibeItemRecord;
+                readonly clearItemRecord: boolean;
+              }>,
+            };
+          }
+          const appliedRelease = atomic.current ?? updated;
           for (const older of active) {
             if (
               older.deployStatus === "queued" &&
@@ -12895,32 +12932,41 @@ export const make = Effect.gen(function* () {
             }
           }
           if (result.status === "succeeded") {
-            if (updated.deployedCommit && updated.deployExecution?.deployQueuePolicy === "newest") {
+            if (
+              appliedRelease.deployedCommit &&
+              appliedRelease.deployExecution?.deployQueuePolicy === "newest"
+            ) {
               const label = displayDeployRef(
-                (updated.releaseVersion ?? updated.releaseId).slice(0, 160),
+                (appliedRelease.releaseVersion ?? appliedRelease.releaseId).slice(0, 160),
               );
-              for (const carried of updated.deployExecution.carriedReleases ?? []) {
+              for (const carried of appliedRelease.deployExecution.carriedReleases ?? []) {
                 yield* store.recordCarrier(
-                  updated.projectId,
+                  appliedRelease.projectId,
                   carried.releaseId,
                   label ?? "newer release",
                 );
               }
             }
-            const retiredItems = yield* reconcileSuccessfulDeploy(updated, now, successScope);
+            const retiredItems = yield* reconcileSuccessfulDeploy(
+              appliedRelease,
+              now,
+              successScope,
+            );
             // The release record retains the deployment and commit history. Only
             // reconsider the exact landed items, never a reopened or held checkout.
             const retired = new Map(retiredItems.map((item) => [item.itemId, item]));
-            if (updated.status === "shipped" && updated.memberOutcomes?.length) {
+            if (appliedRelease.status === "shipped" && appliedRelease.memberOutcomes?.length) {
               const landed = new Map(
-                updated.memberOutcomes.flatMap((member) =>
+                appliedRelease.memberOutcomes.flatMap((member) =>
                   member.status === "landed" ? [[member.itemId, member.commit] as const] : [],
                 ),
               );
               const held = new Set(
-                (yield* store.listDeployHolds(updated.projectId)).map((hold) => hold.itemId),
+                (yield* store.listDeployHolds(appliedRelease.projectId)).map((hold) => hold.itemId),
               );
-              for (const item of yield* store.listDoneItemsWithWorktrees(updated.projectId)) {
+              for (const item of yield* store.listDoneItemsWithWorktrees(
+                appliedRelease.projectId,
+              )) {
                 if (
                   !held.has(item.itemId) &&
                   item.mergedCommit &&
@@ -12929,9 +12975,22 @@ export const make = Effect.gen(function* () {
                   retired.set(item.itemId, item);
               }
             }
-            return [...retired.values()].map((item) => ({ item, clearItemRecord: true }));
+            return {
+              outcome: "applied" as const,
+              updated: appliedRelease,
+              retired: [...retired.values()].map((item) => ({ item, clearItemRecord: true })),
+            };
           }
-          if (board === null || Option.isNone(context)) return [];
+          if (!createSourceDefectHold || board === null || Option.isNone(context)) {
+            return {
+              outcome: "applied" as const,
+              updated: appliedRelease,
+              retired: [] as ReadonlyArray<{
+                readonly item: VibeItemRecord;
+                readonly clearItemRecord: boolean;
+              }>,
+            };
+          }
           const isStandaloneWorkspaceDeploy =
             release.baseBranch === null && release.itemIds.length === 0;
           const matchesActiveRepo =
@@ -12943,7 +13002,7 @@ export const make = Effect.gen(function* () {
             release.baseBranch ??
             (matchesActiveRepo ? (board.targetBranch ?? context.value.detection.baseBranch) : null);
           const retiredPrior = yield* createDeployResolution(
-            updated,
+            appliedRelease,
             board,
             targetBranch,
             releaseWorkspaceRoot,
@@ -12951,11 +13010,15 @@ export const make = Effect.gen(function* () {
             result.reason ?? deployFailureReasons.other,
             result.failureCategory,
           );
-          return retiredPrior ? [{ item: retiredPrior, clearItemRecord: false }] : [];
+          return {
+            outcome: "applied" as const,
+            updated: appliedRelease,
+            retired: retiredPrior ? [{ item: retiredPrior, clearItemRecord: false }] : [],
+          };
         }),
       )
       .pipe(Effect.mapError(storeFailure("completing the release deploy")));
-    return { updated, retired };
+    return txResult;
   });
 
   const settleIdleRetiredItemThreads = (item: VibeItemRecord) =>
@@ -13037,7 +13100,7 @@ export const make = Effect.gen(function* () {
       { discard: true },
     );
 
-  const failDeploy: VibeBoardsShape["failDeploy"] = (observed, reason, detail) =>
+  const failDeploy: VibeBoardsShape["failDeploy"] = (observed, reason, detail, options) =>
     withLock(
       Effect.gen(function* () {
         const found = yield* store
@@ -13057,11 +13120,14 @@ export const make = Effect.gen(function* () {
           reason,
           summary: current.deploySummary,
           error: clip(detail ? `${reason} ${detail}` : reason, VIBE_DEPLOY_SUMMARY_MAX_LENGTH),
+          ...(options?.createSourceDefectHold !== undefined
+            ? { createSourceDefectHold: options.createSourceDefectHold }
+            : {}),
         });
       }),
     ).pipe(
       Effect.flatMap((outcome) =>
-        outcome === null
+        outcome === null || outcome.outcome !== "applied"
           ? Effect.void
           : cleanUpRetiredDeployWorktrees(outcome.retired).pipe(
               Effect.andThen(finishChange(outcome.updated.projectId)),
@@ -13143,11 +13209,6 @@ export const make = Effect.gen(function* () {
           });
         }
         const release = stored.value;
-        if (release.deployStatus !== "running" && release.deployStatus !== "queued") {
-          return yield* new VibeInvalidRequestError({
-            detail: "This release deploy has already completed.",
-          });
-        }
         const cleanSummary = clip(input.summary, VIBE_DEPLOY_SUMMARY_MAX_LENGTH);
         if (cleanSummary.length === 0) {
           return yield* new VibeInvalidRequestError({
@@ -13161,7 +13222,29 @@ export const make = Effect.gen(function* () {
                 VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
               )
             : null;
-        return yield* completeDeploy(release, {
+        if (release.deployStatus !== "running" && release.deployStatus !== "queued") {
+          // Idempotent retry: identical terminal submission for the same bound deploy thread
+          // succeeds without creating duplicate holds, resolutions, or notifications.
+          if (
+            release.deployStatus === input.status &&
+            release.deployThreadId === input.threadId &&
+            (release.deploySummary ?? null) === cleanSummary &&
+            (release.deployError ?? null) === cleanError
+          ) {
+            return {
+              outcome: "idempotent-duplicate" as const,
+              updated: release,
+              retired: [] as ReadonlyArray<{
+                readonly item: VibeItemRecord;
+                readonly clearItemRecord: boolean;
+              }>,
+            };
+          }
+          return yield* new VibeInvalidRequestError({
+            detail: "This release deploy has already completed.",
+          });
+        }
+        const completion = yield* completeDeploy(release, {
           status: input.status,
           reason: deployFailureReasons[input.failureCategory ?? "other"],
           summary: cleanSummary,
@@ -13170,12 +13253,20 @@ export const make = Effect.gen(function* () {
             ? { failureCategory: input.failureCategory }
             : {}),
         });
+        if (completion.outcome === "conflict-or-stale") {
+          return yield* new VibeInvalidRequestError({
+            detail: "This release deploy has already completed.",
+          });
+        }
+        return completion;
       }),
     ).pipe(
       Effect.flatMap((outcome) =>
-        cleanUpRetiredDeployWorktrees(outcome.retired).pipe(
-          Effect.andThen(finishChange(outcome.updated.projectId)),
-        ),
+        outcome.outcome !== "applied"
+          ? Effect.void
+          : cleanUpRetiredDeployWorktrees(outcome.retired).pipe(
+              Effect.andThen(finishChange(outcome.updated.projectId)),
+            ),
       ),
     );
 

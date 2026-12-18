@@ -44,6 +44,7 @@ import {
   isVibeWorkerThreadId,
 } from "@t3tools/contracts";
 import { describeRestartImpactEntry, holdsDrain, writeRestartImpactFile } from "./restartImpact.ts";
+import { decideDeployReconciliation, type DeployWorkerEvidence } from "./deployReconciliation.ts";
 import { pendingApprovalsFromActivities } from "../mcp/toolkits/consult/controlActions.ts";
 import {
   attestedCiAvailableFor,
@@ -7885,8 +7886,12 @@ export const make = Effect.gen(function* () {
         Effect.tap((saved) => (saved !== null ? boards.changed(release.projectId) : Effect.void)),
       );
 
-  const failDeploy = (release: VibeReleaseRecord, reason: string, detail?: string) =>
-    boards.failDeploy(release, reason, detail).pipe(Effect.ignoreCause({ log: true }));
+  const failDeploy = (
+    release: VibeReleaseRecord,
+    reason: string,
+    detail?: string,
+    options?: { readonly createSourceDefectHold?: boolean },
+  ) => boards.failDeploy(release, reason, detail, options).pipe(Effect.ignoreCause({ log: true }));
 
   const pinDeploy = Effect.fn("VibeScheduler.pinDeploy")(function* (
     release: VibeReleaseRecord,
@@ -8623,6 +8628,121 @@ export const make = Effect.gen(function* () {
         yield* failDeploy(release, "Deploy Agent prompt state was lost.");
         return;
       }
+
+      const reconcileInterruptedDeploy = Effect.fn("VibeScheduler.reconcileInterruptedDeploy")(
+        function* (fallbackReason: string) {
+          const intent = yield* store
+            .deployInterruption({
+              releaseId: release.releaseId,
+              threadId: deployThreadId,
+              messageId: release.deployPromptMessageId,
+            })
+            .pipe(Effect.orElseSucceed(() => "unknown" as const));
+
+          const evidence: ReadonlyArray<DeployWorkerEvidence> =
+            intent === "recoverable" && store.processes
+              ? yield* store.processes
+                  .inspectDeployWorkers({
+                    projectId: release.projectId,
+                    releaseId: release.releaseId,
+                    deployThreadId,
+                    deployedCommit: release.deployedCommit ?? null,
+                  })
+                  .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<DeployWorkerEvidence>))
+              : [];
+
+          const decision = decideDeployReconciliation({
+            stopIntent: intent,
+            projectId: release.projectId,
+            releaseId: release.releaseId,
+            deployThreadId,
+            deployedCommit: release.deployedCommit ?? null,
+            workspaceRoot,
+            superseded:
+              (release.deploySupersededBy ?? null) !== null ||
+              (release.duplicateOf ?? null) !== null,
+            evidence,
+          });
+
+          if (decision.kind === "retire-superseded") {
+            yield* boards.withLock(
+              Effect.gen(function* () {
+                const current = yield* store
+                  .getRelease(release.releaseId)
+                  .pipe(Effect.mapError(storeFailure("loading the release")));
+                if (
+                  Option.isNone(current) ||
+                  current.value.deployStatus !== release.deployStatus ||
+                  current.value.deployThreadId !== deployThreadId
+                ) {
+                  return;
+                }
+                yield* retireSupersededDeploy(
+                  current.value,
+                  current.value.deploySupersededBy ?? "newer release",
+                );
+              }),
+            );
+            return;
+          }
+
+          if (decision.kind === "reattach") {
+            // Keep deploy_status = 'running' and the same deployThreadId so the
+            // vibe_process_deploy trigger does not terminate the verified surviving worker.
+            const workerPrefix = `${deployThreadId}:${decision.token}:`;
+            if (release.deployReconcileToken?.startsWith(workerPrefix)) {
+              return;
+            }
+            const now = yield* nowIso;
+            const reconcileToken = `${workerPrefix}${randomSuffix()}`;
+            const claimed = yield* store
+              .claimDeployReconciliation({
+                projectId: release.projectId,
+                releaseId: release.releaseId,
+                deployThreadId,
+                deployedCommit: release.deployedCommit ?? null,
+                reconcileToken,
+                reconciledAt: now,
+                previousToken: release.deployReconcileToken ?? null,
+              })
+              .pipe(Effect.orElseSucceed(() => false));
+            if (!claimed) {
+              return;
+            }
+            if (!(yield* validateExecution(release))) return;
+            const reattachMsgId = MessageId.make(
+              `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-reattach:${release.releaseId}:${randomSuffix()}`,
+            );
+            const sent = yield* dispatchTurn({
+              commandId: `vibe-deploy-reattach:${deployThreadId}:${randomSuffix()}`,
+              threadId: deployThreadId,
+              messageId: reattachMsgId,
+              text: "A verified surviving deploy worker for this release and commit is still running after a host interruption. Reattach to that existing worker without launching a duplicate deployment, wait for its final status, then call `vibe_submit_deploy_result` and end with AGENT_STOP.",
+              modelSelection: deployModel,
+            }).pipe(Effect.result);
+            if (sent._tag === "Success") {
+              settleSeen.delete(deployThreadId);
+              yield* patchRelease(release, (latest, ts) =>
+                latest.deployStatus === "running" &&
+                latest.deployThreadId === deployThreadId &&
+                latest.deployReconcileToken === reconcileToken
+                  ? {
+                      ...latest,
+                      deployPromptMessageId: reattachMsgId,
+                      deployPromptDispatchedAt: ts,
+                    }
+                  : null,
+              );
+            }
+            return;
+          }
+
+          yield* failDeploy(release, decision.reason || fallbackReason, undefined, {
+            createSourceDefectHold: false,
+          });
+        },
+      );
+
       const observed = yield* observeChat({
         threadId: deployThreadId,
         messageId: release.deployPromptMessageId,
@@ -8635,11 +8755,17 @@ export const make = Effect.gen(function* () {
           deployState === "archived"
             ? "Deploy Agent chat was archived before completing."
             : "Deploy Agent chat was deleted before completing.",
+          undefined,
+          { createSourceDefectHold: false },
         );
         return;
       }
       if (observed.kind === "not-started") {
-        if (observed.cancelled || release.deployPromptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
+        if (observed.cancelled) {
+          yield* reconcileInterruptedDeploy("Deploy Agent chat was stopped before starting.");
+          return;
+        }
+        if (release.deployPromptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
           yield* failDeploy(
             release,
             "Deploy Agent could not start. Check its chat for provider errors before retrying.",
@@ -8749,37 +8875,15 @@ export const make = Effect.gen(function* () {
       }
       if (observed.state === "incomplete") {
         if (observed.settledForMs < VIBE_RESTART_RESUME_GRACE_MS) return;
-        const turnKey = observed.shell.latestTurn?.turnId ?? "incomplete";
-        if (resumedIncompleteTurns.get(deployThreadId) !== turnKey) {
-          if (!(yield* validateExecution(release))) return;
-          resumedIncompleteTurns.set(deployThreadId, turnKey);
-          const resumeMsgId = MessageId.make(
-            `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-resume:${release.releaseId}:${randomSuffix()}`,
-          );
-          const sent = yield* dispatchTurn({
-            commandId: `vibe-deploy-resume:${deployThreadId}:${randomSuffix()}`,
-            threadId: deployThreadId,
-            messageId: resumeMsgId,
-            text: "Continue the release deployment from where it was interrupted, then call `vibe_submit_deploy_result` and end with AGENT_STOP.",
-            modelSelection: deployModel,
-          }).pipe(Effect.result);
-          if (sent._tag === "Success") {
-            settleSeen.delete(deployThreadId);
-            yield* patchRelease(release, (latest, now) =>
-              latest.deployStatus === "running" && latest.deployThreadId === deployThreadId
-                ? {
-                    ...latest,
-                    deployPromptMessageId: resumeMsgId,
-                    deployPromptDispatchedAt: now,
-                  }
-                : null,
-            );
-            return;
-          }
-        }
+        yield* reconcileInterruptedDeploy(
+          "Deploy Agent chat was interrupted before submitting a result.",
+        );
+        return;
       }
       if (observed.state === "interrupted") {
-        yield* failDeploy(release, "Deploy Agent chat was stopped before submitting a result.");
+        yield* reconcileInterruptedDeploy(
+          "Deploy Agent chat was stopped before submitting a result.",
+        );
         return;
       }
 

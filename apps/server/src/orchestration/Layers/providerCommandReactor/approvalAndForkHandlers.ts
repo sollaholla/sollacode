@@ -2,6 +2,8 @@ import { USER_INPUT_RESPONSE_ID_PREFIX } from "@t3tools/shared/userMessagePresen
 import {
   CommandId,
   EventId,
+  IsoDateTime,
+  isVibeDeployThreadId,
   MessageId,
   ThreadId,
   RuntimeTaskId,
@@ -73,6 +75,7 @@ export function makeApprovalAndForkHandlers(
     orchestrationEngine,
     projectionSnapshotQuery,
     providerService,
+    vibeStore,
     actionApprovalBroker,
     textGeneration,
     serverSettingsService,
@@ -823,6 +826,17 @@ export function makeApprovalAndForkHandlers(
     event: Extract<ProviderIntentEvent, { type: "thread.session-stop-requested" }>,
   ) {
     forceSendBursts.delete(String(event.payload.threadId));
+    if (isVibeDeployThreadId(event.payload.threadId)) {
+      // Persist explicit cancellation BEFORE stopping the provider session so
+      // startup recovery never reattaches or restarts a cancelled deploy.
+      yield* vibeStore
+        .recordDeployStopIntent({
+          threadId: event.payload.threadId,
+          intent: "cancelled",
+          recordedAt: IsoDateTime.make(event.payload.createdAt),
+        })
+        .pipe(Effect.ignoreCause({ log: true }));
+    }
     const thread = yield* resolveThread(event.payload.threadId);
     if (!thread) {
       return;

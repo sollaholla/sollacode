@@ -15,6 +15,7 @@ import {
 } from "@t3tools/shared/projectScripts";
 import { isAgentBuilderThreadId } from "@t3tools/shared/vmAgents";
 import {
+  type IsoDateTime,
   type MessageId,
   type ModelSelection,
   type ProviderDriverKind,
@@ -930,6 +931,10 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
     finishProcessLaunch: (thread: ThreadId) =>
       vibeStore?.processes?.finishLaunch(thread) ?? Effect.void,
     stopProcesses: (thread: ThreadId) => vibeStore?.processes?.stop(thread) ?? Effect.void,
+    recordRecoverableStopAllDeploys: (recordedAt: IsoDateTime) =>
+      vibeStore
+        ?.recordRecoverableStopAllDeploys(recordedAt)
+        .pipe(Effect.ignoreCause({ log: true })) ?? Effect.void,
     processRecovery: (thread: ThreadId, turn?: { cwd: string | undefined }) =>
       vibeStore?.processes
         ?.recovery(thread, turn)

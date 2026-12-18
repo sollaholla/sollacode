@@ -4,7 +4,23 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { it as effectIt } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as SynchronizedRef from "effect/SynchronizedRef";
+import * as TestClock from "effect/testing/TestClock";
+import type { Session } from "electron";
+
+const encodeJsonSync = Schema.encodeSync(Schema.UnknownFromJsonString);
+
+let mockUserDataDir: string | null = null;
+
+vi.mock("electron", () => ({
+  app: {
+    getPath: () => mockUserDataDir ?? NodePath.dirname(partitionsDir),
+  },
+}));
 
 import {
   EMPTY_PROFILE_MANIFEST,
@@ -24,6 +40,7 @@ import {
   type BrowserProfileInventory,
   type GoogleSessionProbe,
 } from "./browserProfiles.ts";
+import { makeBrowserSessionProfiles } from "./browserSessionProfiles.ts";
 
 const ENVIRONMENT = "env-1";
 const FILETIME_OFFSET_MS = 11_644_473_600_000;
@@ -457,6 +474,114 @@ describe("planProfileSweep", () => {
     });
     expect(plan).toEqual({ retire: [], purge: [], forget: [] });
   });
+
+  it("ignores GPU/Dawn and Service Worker cache churn when deciding orphan partition idle age", async () => {
+    seedJar(unowned, [{ host: ".site.com", name: "a", value: "b", seenMs: NOW }]);
+    age(unowned, UNOWNED_PROFILE_MIN_AGE_MS + 1_000);
+    for (const rel of [
+      "GPUCache/data_0",
+      "DawnWebGPUCache/shader.bin",
+      "Service Worker/CacheStorage/entry",
+      "Service Worker/ScriptCache/script.js",
+    ]) {
+      const target = NodePath.join(partitionsDir, unowned, rel);
+      NodeFS.mkdirSync(NodePath.dirname(target), { recursive: true });
+      NodeFS.writeFileSync(target, "cache-churn");
+      NodeFS.utimesSync(target, new Date(NOW), new Date(NOW));
+    }
+    const plan = await planProfileSweep({
+      partitionsDir,
+      manifest: migrated,
+      inventories: inventories(),
+      hostedEnvironmentIds: [ENVIRONMENT],
+      openDirectories: new Set(),
+      nowMs: NOW,
+    });
+    expect(plan.retire).toEqual([unowned]);
+  });
+
+  effectIt.effect(
+    "reconcileProfiles sweeps dead-owner and orphan partitions before opening live owned profiles and preserves live cookies",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW);
+        const fakeUserData = NodePath.join(NodePath.dirname(partitionsDir), "reconcile-userdata");
+        const realPartitionsDir = NodePath.join(fakeUserData, "Partitions");
+        NodeFS.mkdirSync(realPartitionsDir, { recursive: true });
+        mockUserDataDir = fakeUserData;
+        const previousPartitionsDir = partitionsDir;
+        partitionsDir = realPartitionsDir;
+        try {
+          const liveDir = projectDirectory("project-a");
+          const deadDir = projectDirectory("project-gone");
+          seedJar(liveDir, [
+            { host: ".site-a.com", name: "session", value: "keep-me", seenMs: NOW },
+          ]);
+          seedJar(deadDir, [
+            { host: ".gone.com", name: "session", value: "retire-me", seenMs: NOW },
+          ]);
+          seedJar(unowned, [
+            { host: ".orphan.com", name: "session", value: "orphan", seenMs: NOW },
+          ]);
+          age(unowned, UNOWNED_PROFILE_MIN_AGE_MS + 1_000);
+
+          NodeFS.writeFileSync(
+            NodePath.join(realPartitionsDir, PROFILE_MANIFEST_FILE),
+            encodeJsonSync({
+              version: 1,
+              migratedEnvironments: [ENVIRONMENT],
+              profiles: {
+                [liveDir]: { environmentId: ENVIRONMENT, kind: "project", ownerId: "project-a" },
+                [deadDir]: { environmentId: ENVIRONMENT, kind: "project", ownerId: "project-gone" },
+              },
+              encryptedJars: [liveDir, deadDir],
+              pendingScrub: [],
+              accountLinks: [],
+            }),
+          );
+
+          const openedScopes: Array<string> = [];
+          const sessionsRef = SynchronizedRef.makeUnsafe<ReadonlyMap<string, Session>>(new Map());
+          const fakeSession = {
+            cookies: {
+              get: async () => [],
+              set: async () => undefined,
+              flushStore: async () => undefined,
+            },
+          } as unknown as Session;
+          const settingsPath = NodePath.join(fakeUserData, "settings.json");
+          NodeFS.writeFileSync(settingsPath, encodeJsonSync({ storageCleanupEnabled: true }));
+
+          const manager = yield* makeBrowserSessionProfiles({
+            logDir: fakeUserData,
+            serverSettingsPath: settingsPath,
+            runFork: () => undefined,
+            sessionsRef,
+            directoryOfPartition: (partition) => partition.replace(/^persist:/u, ""),
+            openSession: (scope) =>
+              Effect.sync(() => {
+                openedScopes.push(scope);
+                return fakeSession;
+              }),
+          });
+
+          yield* manager.reconcileProfiles(inventory());
+
+          // Dead-owner and orphan partitions must be retired BEFORE live profiles open and must NEVER be opened.
+          expect(openedScopes).toEqual([projectProfileScope(ENVIRONMENT, "project-a")]);
+          expect(NodeFS.existsSync(NodePath.join(realPartitionsDir, deadDir))).toBe(false);
+          expect(NodeFS.existsSync(NodePath.join(realPartitionsDir, unowned))).toBe(false);
+          // Live owned profile and its cookies remain intact.
+          expect(cookiesIn(liveDir)).toEqual([
+            { host_key: ".site-a.com", name: "session", value: "keep-me" },
+          ]);
+        } finally {
+          partitionsDir = previousPartitionsDir;
+          mockUserDataDir = null;
+          NodeFS.rmSync(fakeUserData, { recursive: true, force: true });
+        }
+      }),
+  );
 });
 
 describe("cookie verification helpers", () => {
