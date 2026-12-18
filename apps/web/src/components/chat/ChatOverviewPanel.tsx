@@ -1380,7 +1380,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                     onClick={props.onOpenNewTerminal}
                     className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <TerminalSquareIcon className="size-3" strokeWidth={1.5} aria-hidden />
+                    <TerminalSquareIcon className="size-3" aria-hidden />
                     <span>Terminal</span>
                   </button>
                 ) : null}

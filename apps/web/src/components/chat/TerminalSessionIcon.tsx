@@ -14,7 +14,7 @@ export const TerminalSessionIcon = memo(function TerminalSessionIcon({
   driverKind,
   displayName,
   className = "size-3.5",
-  strokeWidth = 1.5,
+  strokeWidth = 1.85,
   workingLabel = "Terminal working",
 }: {
   readonly working: boolean;
