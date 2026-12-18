@@ -60,6 +60,7 @@ import {
   GitBranchIcon,
   GitCommitHorizontalIcon,
   HistoryIcon,
+  LoaderCircleIcon,
   PlayIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -86,6 +87,7 @@ import ChatMarkdown from "../ChatMarkdown";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { ReleaseHistoryRow, VibeReleaseHistoryPages } from "./VibeReleaseHistory";
+import { usePendingActionGuard } from "./usePendingActionGuard";
 import { VibeRepositoryPicker } from "./VibeRepositoryPicker";
 import { VibeWorkflowChatStrip } from "./VibeWorkflowChatLinks";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
@@ -970,6 +972,15 @@ export function VibeReleaseDialog({
   const drainFocusPendingRef = useRef(false);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<VibeItemId>>(new Set());
   const [busy, setBusy] = useState(false);
+  const actionGuard = usePendingActionGuard();
+  const [deployingReleaseId, setDeployingReleaseId] = useState<VibeReleaseId | null>(null);
+  const [optimisticQueuedReleaseIds, setOptimisticQueuedReleaseIds] = useState<
+    ReadonlySet<VibeReleaseId>
+  >(() => new Set());
+  const optimisticQueuedReleaseSigsRef = useRef<Map<VibeReleaseId, string>>(new Map());
+  const [optimisticWorkspaceDeployQueued, setOptimisticWorkspaceDeployQueued] = useState(false);
+  const optimisticWorkspaceDeployRef = useRef(false);
+  const optimisticTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const [checkingRepository, setCheckingRepository] = useState(false);
   const [updatedRepository, setUpdatedRepository] = useState<VibeBoardSnapshot | null>(null);
   const [customBranchMode, setCustomBranchMode] = useState(false);
@@ -1465,70 +1476,74 @@ export function VibeReleaseDialog({
 
   const handleShip = async (itemIds?: ReadonlyArray<VibeItemId>) => {
     const targets = itemIds ?? [...selectedIds];
-    if (targets.length === 0 || busy || checkingRepository || !canRelease) return;
-    setBusy(true);
-    try {
-      const trimmedVersion = versionInput.trim();
-      const result = await shipRelease({
+    if (targets.length === 0 || checkingRepository || !canRelease) return;
+    await actionGuard.run("ship-release", async () => {
+      setBusy(true);
+      try {
+        const trimmedVersion = versionInput.trim();
+        const result = await shipRelease({
+          environmentId,
+          input: {
+            projectId,
+            itemIds: [...targets],
+            ...(preview?.repositoryRoot ? { repositoryRoot: preview.repositoryRoot } : {}),
+            ...(effectiveTargetBranch ? { targetBranch: effectiveTargetBranch } : {}),
+            ...(trimmedVersion.length > 0 ? { releaseVersion: trimmedVersion } : {}),
+          },
+        });
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not ship release",
+            description: redactSensitiveTextInline(
+              failure instanceof Error ? failure.message : String(failure),
+            ),
+          });
+        } else {
+          setVersionInput("");
+          toastManager.add({
+            type: "success",
+            title: `Releasing ${targets.length} ${targets.length === 1 ? "item" : "items"} → ${redactSensitiveTextInline(effectiveTargetBranch ?? "base branch")}`,
+            description: effectiveAutoReleaseReview
+              ? "Release Agent is auditing each candidate merge, checking conflicts & prior reviews, and assigning the version tag."
+              : "Merging directly into the target branch.",
+          });
+          refreshPreview();
+        }
+      } finally {
+        setBusy(false);
+      }
+    });
+  };
+
+  const handleReject = async (itemId: VibeItemId, feedback: string) => {
+    await actionGuard.run(`reject-item:${itemId}`, async () => {
+      const result = await rejectReleaseItem({
         environmentId,
         input: {
-          projectId,
-          itemIds: [...targets],
-          ...(preview?.repositoryRoot ? { repositoryRoot: preview.repositoryRoot } : {}),
-          ...(effectiveTargetBranch ? { targetBranch: effectiveTargetBranch } : {}),
-          ...(trimmedVersion.length > 0 ? { releaseVersion: trimmedVersion } : {}),
+          itemId,
+          ...(feedback.trim().length > 0 ? { feedback: feedback.trim() } : {}),
         },
       });
       if (result._tag === "Failure") {
         const failure = squashAtomCommandFailure(result);
         toastManager.add({
           type: "error",
-          title: "Could not ship release",
+          title: "Could not send item back",
           description: redactSensitiveTextInline(
             failure instanceof Error ? failure.message : String(failure),
           ),
         });
       } else {
-        setVersionInput("");
         toastManager.add({
-          type: "success",
-          title: `Releasing ${targets.length} ${targets.length === 1 ? "item" : "items"} → ${redactSensitiveTextInline(effectiveTargetBranch ?? "base branch")}`,
-          description: effectiveAutoReleaseReview
-            ? "Release Agent is auditing each candidate merge, checking conflicts & prior reviews, and assigning the version tag."
-            : "Merging directly into the target branch.",
+          type: "info",
+          title: "Sent back to Builder",
+          description: "The Builder will apply your feedback and resubmit for review.",
         });
         refreshPreview();
       }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleReject = async (itemId: VibeItemId, feedback: string) => {
-    const result = await rejectReleaseItem({
-      environmentId,
-      input: {
-        itemId,
-        ...(feedback.trim().length > 0 ? { feedback: feedback.trim() } : {}),
-      },
     });
-    if (result._tag === "Failure") {
-      const failure = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: "Could not send item back",
-        description: redactSensitiveTextInline(
-          failure instanceof Error ? failure.message : String(failure),
-        ),
-      });
-    } else {
-      toastManager.add({
-        type: "info",
-        title: "Sent back to Builder",
-        description: "The Builder will apply your feedback and resubmit for review.",
-      });
-      refreshPreview();
-    }
   };
 
   const saveDeploySettings = async (
@@ -1792,58 +1807,179 @@ export function VibeReleaseDialog({
     }
   };
 
-  const handleAcknowledgeDeployFailure = async (entry: VibeReleaseHistoryEntry) => {
-    const result = await acknowledgeDeployFailure({
-      environmentId,
-      input: {
-        projectId,
-        releaseId: entry.releaseId,
-        deployCompletedAt: entry.deployCompletedAt,
-        deployThreadId: entry.deployThreadId,
-      },
-    });
-    if (result._tag === "Failure") {
-      const failure = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: "Could not clear deploy alert",
-        description: failure instanceof Error ? failure.message : String(failure),
-      });
+  const releaseDeploySignature = (entry: VibeReleaseHistoryEntry | undefined): string =>
+    entry
+      ? `${entry.deployStatus ?? "none"}|${entry.deployNotBefore ?? ""}|${entry.deployStartedAt ?? ""}|${entry.deployCompletedAt ?? ""}|${entry.deployThreadId ?? ""}|${entry.deployApprovalRequired ? "1" : "0"}`
+      : "missing";
+
+  const clearOptimisticReleaseQueued = (releaseId: VibeReleaseId) => {
+    const timer = optimisticTimersRef.current.get(releaseId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      optimisticTimersRef.current.delete(releaseId);
+    }
+    if (optimisticQueuedReleaseSigsRef.current.delete(releaseId)) {
+      setOptimisticQueuedReleaseIds(new Set(optimisticQueuedReleaseSigsRef.current.keys()));
     }
   };
 
-  const handleDeployRelease = async (releaseId?: VibeReleaseId, cancelPending = false) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const result = await deployRelease({
+  const latchOptimisticReleaseQueued = (releaseId: VibeReleaseId, baselineSignature: string) => {
+    const existingTimer = optimisticTimersRef.current.get(releaseId);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+    }
+    optimisticQueuedReleaseSigsRef.current.set(releaseId, baselineSignature);
+    setOptimisticQueuedReleaseIds(new Set(optimisticQueuedReleaseSigsRef.current.keys()));
+    const timer = setTimeout(() => {
+      clearOptimisticReleaseQueued(releaseId);
+    }, 20_000);
+    optimisticTimersRef.current.set(releaseId, timer);
+  };
+
+  const clearOptimisticWorkspaceQueued = () => {
+    const timer = optimisticTimersRef.current.get("__workspace__");
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      optimisticTimersRef.current.delete("__workspace__");
+    }
+    optimisticWorkspaceDeployRef.current = false;
+    setOptimisticWorkspaceDeployQueued(false);
+  };
+
+  const latchOptimisticWorkspaceQueued = () => {
+    const existingTimer = optimisticTimersRef.current.get("__workspace__");
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+    }
+    optimisticWorkspaceDeployRef.current = true;
+    setOptimisticWorkspaceDeployQueued(true);
+    const timer = setTimeout(() => {
+      clearOptimisticWorkspaceQueued();
+    }, 20_000);
+    optimisticTimersRef.current.set("__workspace__", timer);
+  };
+
+  useEffect(() => {
+    return () => {
+      for (const timer of optimisticTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+      optimisticTimersRef.current.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (optimisticWorkspaceDeployRef.current && activeDeployCount > 0) {
+      clearOptimisticWorkspaceQueued();
+    }
+  }, [activeDeployCount]);
+
+  useEffect(() => {
+    if (optimisticQueuedReleaseSigsRef.current.size === 0) return;
+    const byId = new Map(recentReleases.map((entry) => [entry.releaseId, entry] as const));
+    let changed = false;
+    for (const [releaseId, baselineSignature] of Array.from(
+      optimisticQueuedReleaseSigsRef.current.entries(),
+    )) {
+      const entry = byId.get(releaseId);
+      const isActiveNonSettling =
+        entry !== undefined &&
+        ((entry.deployStatus === "queued" && !entry.deployNotBefore) ||
+          entry.deployStatus === "running");
+      if (!entry || isActiveNonSettling || releaseDeploySignature(entry) !== baselineSignature) {
+        const timer = optimisticTimersRef.current.get(releaseId);
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          optimisticTimersRef.current.delete(releaseId);
+        }
+        optimisticQueuedReleaseSigsRef.current.delete(releaseId);
+        changed = true;
+      }
+    }
+    if (changed) {
+      setOptimisticQueuedReleaseIds(new Set(optimisticQueuedReleaseSigsRef.current.keys()));
+    }
+  }, [recentReleases]);
+
+  const handleAcknowledgeDeployFailure = async (entry: VibeReleaseHistoryEntry) => {
+    await actionGuard.run(`ack-deploy-failure:${entry.releaseId}`, async () => {
+      const result = await acknowledgeDeployFailure({
         environmentId,
-        input: releaseId
-          ? { releaseId, ...(cancelPending ? { cancelPending: true as const } : {}) }
-          : {
-              projectId,
-              ...(deployRoot ? { workspaceRoot: deployRoot } : {}),
-            },
+        input: {
+          projectId,
+          releaseId: entry.releaseId,
+          deployCompletedAt: entry.deployCompletedAt,
+          deployThreadId: entry.deployThreadId,
+        },
       });
       if (result._tag === "Failure") {
         const failure = squashAtomCommandFailure(result);
         toastManager.add({
           type: "error",
-          title: cancelPending ? "Could not cancel auto-deploy" : "Could not start deployment",
-          description: redactSensitiveTextInline(
-            failure instanceof Error ? failure.message : String(failure),
-          ),
+          title: "Could not clear deploy alert",
+          description: failure instanceof Error ? failure.message : String(failure),
         });
-      } else {
-        toastManager.add({
-          type: "success",
-          title: cancelPending ? "Auto-deploy canceled" : "Deploy Agent queued",
-        });
-        refreshPreview();
       }
-    } finally {
-      setBusy(false);
+    });
+  };
+
+  const handleDeployRelease = async (releaseId?: VibeReleaseId, cancelPending = false) => {
+    if (!cancelPending) {
+      if (releaseId && optimisticQueuedReleaseSigsRef.current.has(releaseId)) return;
+      if (!releaseId && optimisticWorkspaceDeployRef.current) return;
     }
+    const baselineSignature = releaseId
+      ? releaseDeploySignature(recentReleases.find((entry) => entry.releaseId === releaseId))
+      : "";
+    const guardKey = cancelPending
+      ? `cancel-auto-deploy:${releaseId ?? "workspace"}`
+      : `deploy:${releaseId ?? "workspace"}`;
+    await actionGuard.run(guardKey, async () => {
+      setBusy(true);
+      if (!cancelPending && releaseId) {
+        setDeployingReleaseId(releaseId);
+      }
+      try {
+        const result = await deployRelease({
+          environmentId,
+          input: releaseId
+            ? { releaseId, ...(cancelPending ? { cancelPending: true as const } : {}) }
+            : {
+                projectId,
+                ...(deployRoot ? { workspaceRoot: deployRoot } : {}),
+              },
+        });
+        if (result._tag === "Failure") {
+          if (!cancelPending) {
+            if (releaseId) clearOptimisticReleaseQueued(releaseId);
+            else clearOptimisticWorkspaceQueued();
+          }
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: cancelPending ? "Could not cancel auto-deploy" : "Could not start deployment",
+            description: redactSensitiveTextInline(
+              failure instanceof Error ? failure.message : String(failure),
+            ),
+          });
+        } else {
+          if (!cancelPending) {
+            if (releaseId) latchOptimisticReleaseQueued(releaseId, baselineSignature);
+            else latchOptimisticWorkspaceQueued();
+          }
+          toastManager.add({
+            type: "success",
+            title: cancelPending ? "Auto-deploy canceled" : "Deploy Agent queued",
+          });
+          refreshPreview();
+        }
+      } finally {
+        if (!cancelPending && releaseId) {
+          setDeployingReleaseId((current) => (current === releaseId ? null : current));
+        }
+        setBusy(false);
+      }
+    });
   };
 
   const legacyFallbackScope = useMemo(
@@ -1938,6 +2074,8 @@ export function VibeReleaseDialog({
         supersededByDeploy={supersededByDeploy}
         blockedByNewerDeploy={blockedByNewerDeploy}
         busy={busy}
+        deployingReleaseId={deployingReleaseId}
+        optimisticallyQueuedReleaseIds={optimisticQueuedReleaseIds}
         releaseChats={releaseChats}
         afterRemovalFocus={() => tabButtonRefs.current[tab]}
         onViewDetails={
@@ -2235,7 +2373,13 @@ export function VibeReleaseDialog({
                 <Button
                   type="button"
                   size="sm"
-                  variant="default"
+                  variant={
+                    actionGuard.isPending("deploy:workspace") ||
+                    optimisticWorkspaceDeployQueued ||
+                    activeDeployCount > 0
+                      ? "secondary"
+                      : "default"
+                  }
                   className="shrink-0"
                   disabled={
                     busy ||
@@ -2243,16 +2387,35 @@ export function VibeReleaseDialog({
                     !deployConfigured ||
                     deployInstructionsDirty ||
                     activeDeployCount > 0 ||
+                    optimisticWorkspaceDeployQueued ||
                     Boolean(
                       repository?.gitRepoPath &&
                       !repository.usesWorktrees &&
                       !repository.deployWorkspacePath,
                     )
                   }
+                  aria-busy={
+                    actionGuard.isPending("deploy:workspace") ||
+                    optimisticWorkspaceDeployQueued ||
+                    activeDeployCount > 0 ||
+                    undefined
+                  }
                   onClick={() => void handleDeployRelease()}
                 >
-                  <CloudUploadIcon aria-hidden="true" className="size-4" />
-                  Deploy workspace
+                  {actionGuard.isPending("deploy:workspace") ||
+                  optimisticWorkspaceDeployQueued ||
+                  activeDeployCount > 0 ? (
+                    <LoaderCircleIcon aria-hidden="true" className="size-4 animate-spin" />
+                  ) : (
+                    <CloudUploadIcon aria-hidden="true" className="size-4" />
+                  )}
+                  {actionGuard.isPending("deploy:workspace")
+                    ? "Queueing…"
+                    : optimisticWorkspaceDeployQueued || activeDeployCount > 0
+                      ? recentReleases.some((entry) => entry.deployStatus === "running")
+                        ? "Deploying…"
+                        : "Queued…"
+                      : "Deploy workspace"}
                 </Button>
               </div>
 

@@ -530,6 +530,30 @@ export interface VibePendingManualDeploy {
   readonly pendingCount: number;
 }
 
+export type VibeManualDeployBannerStatus = "ready" | "queued" | "running";
+
+export interface VibeManualDeployBannerState {
+  /** Whether the newest deployable release in scope is ready for manual deploy, queued, or actively deploying. */
+  readonly status: VibeManualDeployBannerStatus;
+  /** The newest shipped release targeted by the Staged tab manual deploy banner. */
+  readonly latestRelease: VibeReleaseHistoryEntry;
+  /** Number of shipped releases represented by this deploy banner state (at least 1). */
+  readonly pendingCount: number;
+}
+
+export interface ResolveVibePendingManualDeployInput {
+  readonly board:
+    | Pick<VibeBoard, "deployMode" | "deployWorkflowFiles" | "deployPrompt" | "targetBranch">
+    | null
+    | undefined;
+  readonly recentReleases: ReadonlyArray<VibeReleaseHistoryEntry>;
+  readonly usesWorktrees?: boolean | undefined;
+  readonly deployWorkspaceRoot?: string | null | undefined;
+  readonly workspaceRoot?: string | null | undefined;
+  readonly repositoryRoot?: string | null | undefined;
+  readonly baseBranch?: string | null | undefined;
+}
+
 /** Short user-facing label for a release (version badge, short commit SHA, or release ID prefix). */
 export function formatVibeReleaseDeployLabel(
   entry: Pick<VibeReleaseHistoryEntry, "releaseId" | "releaseVersion" | "landedCommits">,
@@ -547,18 +571,26 @@ export function formatVibeReleaseDeployLabel(
  * Returns `null` when the board is not in manual mode, deploy is unconfigured, or no newer
  * undeployed versioned shipped release is waiting.
  */
-export function resolveVibePendingManualDeploy(input: {
-  readonly board:
-    | Pick<VibeBoard, "deployMode" | "deployWorkflowFiles" | "deployPrompt" | "targetBranch">
-    | null
-    | undefined;
-  readonly recentReleases: ReadonlyArray<VibeReleaseHistoryEntry>;
-  readonly usesWorktrees?: boolean | undefined;
-  readonly deployWorkspaceRoot?: string | null | undefined;
-  readonly workspaceRoot?: string | null | undefined;
-  readonly repositoryRoot?: string | null | undefined;
-  readonly baseBranch?: string | null | undefined;
-}): VibePendingManualDeploy | null {
+export function resolveVibePendingManualDeploy(
+  input: ResolveVibePendingManualDeployInput,
+): VibePendingManualDeploy | null {
+  const banner = resolveVibeManualDeployBannerState(input, { includeActive: false });
+  return banner && banner.status === "ready"
+    ? { latestRelease: banner.latestRelease, pendingCount: banner.pendingCount }
+    : null;
+}
+
+/**
+ * Resolves the Staged tab manual-deploy banner state for a board in manual deploy mode.
+ * Returns `"ready"` when the newest versioned shipped release in scope awaits manual deploy,
+ * or `"queued"` / `"running"` while that newest release's deploy is queued or actively running
+ * so the UI transitions cleanly from an active Deploy button into a disabled progress state
+ * instead of flickering or allowing duplicate clicks.
+ */
+export function resolveVibeManualDeployBannerState(
+  input: ResolveVibePendingManualDeployInput,
+  options?: { readonly includeActive?: boolean | undefined },
+): VibeManualDeployBannerState | null {
   const board = input.board;
   if (!board || board.deployMode !== "manual") return null;
   if (
@@ -571,6 +603,7 @@ export function resolveVibePendingManualDeploy(input: {
   }
   if (input.recentReleases.length === 0) return null;
 
+  const includeActive = options?.includeActive !== false;
   const legacyFallbackScope = resolveVibeReleaseLegacyFallbackScope({
     usesWorktrees: input.usesWorktrees === true,
     deployWorkspaceRoot: input.deployWorkspaceRoot ?? input.workspaceRoot ?? null,
@@ -615,20 +648,46 @@ export function resolveVibePendingManualDeploy(input: {
     else shippedByScope.set(key, [entry]);
   }
 
-  let best: VibePendingManualDeploy | null = null;
+  let best: VibeManualDeployBannerState | null = null;
   for (const entries of shippedByScope.values()) {
     entries.sort((left, right) => compareVibeReleaseOrder(right, left));
-    let latestRelease: VibeReleaseHistoryEntry | null = null;
-    let pendingCount = 0;
-    for (const entry of entries) {
-      if (entry.deployStatus !== null) break;
-      if (isSuperseded(entry) || isBlockedByActive(entry)) continue;
-      if (latestRelease === null) latestRelease = entry;
-      pendingCount += 1;
+    const head = entries[0];
+    if (!head) continue;
+
+    let candidate: VibeManualDeployBannerState | null = null;
+    if (includeActive && isActiveDeploy(head) && !isSuperseded(head)) {
+      let pendingCount = 1;
+      for (let index = 1; index < entries.length; index += 1) {
+        const entry = entries[index]!;
+        if (entry.deployStatus !== null) break;
+        if (isSuperseded(entry)) continue;
+        pendingCount += 1;
+      }
+      candidate = {
+        status: head.deployStatus,
+        latestRelease: head,
+        pendingCount,
+      };
+    } else if (head.deployStatus === null) {
+      let latestRelease: VibeReleaseHistoryEntry | null = null;
+      let pendingCount = 0;
+      for (const entry of entries) {
+        if (entry.deployStatus !== null) break;
+        if (isSuperseded(entry) || isBlockedByActive(entry)) continue;
+        if (latestRelease === null) latestRelease = entry;
+        pendingCount += 1;
+      }
+      if (latestRelease !== null) {
+        candidate = {
+          status: "ready",
+          latestRelease,
+          pendingCount,
+        };
+      }
     }
-    if (latestRelease === null) continue;
-    if (best === null || compareVibeReleaseOrder(latestRelease, best.latestRelease) > 0) {
-      best = { latestRelease, pendingCount };
+    if (candidate === null) continue;
+    if (best === null || compareVibeReleaseOrder(candidate.latestRelease, best.latestRelease) > 0) {
+      best = candidate;
     }
   }
   return best;
