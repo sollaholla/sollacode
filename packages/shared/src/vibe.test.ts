@@ -43,6 +43,7 @@ import {
   isVibeReleaseSupersededByDeploy,
   isVibeReviewAcceptable,
   isVibeReviewInvalidatedForAccept,
+  resolveVibeManualDeployBannerState,
   isVibeTagAllowed,
   latestAcceptableVibeReview,
   lowestVibeGrade,
@@ -2012,5 +2013,105 @@ describe("vibe merge-priority board hold", () => {
       "This item does not hold the board.",
     );
     expect(vibeActivationBlocker([item("vetoed", vetoed)])).toBe(undefined);
+  });
+});
+
+describe("resolveVibeManualDeployBannerState", () => {
+  const baseBoard = {
+    deployMode: "manual" as const,
+    deployWorkflowFiles: ["scripts/deploy.sh"],
+    deployPrompt: null,
+    targetBranch: "main",
+  };
+  const makeRelease = (
+    id: string,
+    version: string,
+    shippedAt: string,
+    overrides: Partial<VibeReleaseHistoryEntry> = {},
+  ): VibeReleaseHistoryEntry => ({
+    releaseId: VibeReleaseId.make(id),
+    projectId: "proj-1" as ProjectId,
+    baseBranch: "main",
+    releaseVersion: version,
+    status: "shipped",
+    autoApproved: true,
+    itemIds: [VibeItemId.make("item-1")],
+    itemTitles: ["Shipped feature"],
+    landedCommits: ["1111111111111111"],
+    createdAt: shippedAt,
+    shippedAt,
+    deployStatus: null,
+    deployThreadId: null,
+    deploySummary: null,
+    deployError: null,
+    deployStartedAt: null,
+    deployCompletedAt: null,
+    deployFailureAcknowledgedAt: null,
+    deployConfigured: true,
+    ...overrides,
+  });
+
+  it("returns ready, queued, and running states for manual deploy boards and hides once deployed", () => {
+    const r1 = makeRelease("rel-1", "v0.1.1", "2026-12-18T10:00:00.000Z");
+    const r2 = makeRelease("rel-2", "v0.1.2", "2026-12-18T11:00:00.000Z");
+
+    const ready = resolveVibeManualDeployBannerState({
+      board: baseBoard,
+      recentReleases: [r2, r1],
+      repositoryRoot: "/repo",
+    });
+    expect(ready?.status).toBe("ready");
+    expect(ready?.latestRelease.releaseId).toBe(r2.releaseId);
+    expect(ready?.pendingCount).toBe(2);
+
+    const queued = resolveVibeManualDeployBannerState({
+      board: baseBoard,
+      recentReleases: [{ ...r2, deployStatus: "queued" }, r1],
+      repositoryRoot: "/repo",
+    });
+    expect(queued?.status).toBe("queued");
+    expect(queued?.latestRelease.releaseId).toBe(r2.releaseId);
+    expect(queued?.pendingCount).toBe(2);
+
+    const running = resolveVibeManualDeployBannerState({
+      board: baseBoard,
+      recentReleases: [
+        { ...r2, deployStatus: "running", deployThreadId: ThreadId.make("t-1") },
+        r1,
+      ],
+      repositoryRoot: "/repo",
+    });
+    expect(running?.status).toBe("running");
+    expect(running?.latestRelease.deployThreadId).toBe("t-1");
+
+    expect(
+      resolveVibeManualDeployBannerState(
+        {
+          board: baseBoard,
+          recentReleases: [{ ...r2, deployStatus: "running" }, r1],
+          repositoryRoot: "/repo",
+        },
+        { includeActive: false },
+      ),
+    ).toBeNull();
+
+    expect(
+      resolveVibeManualDeployBannerState({
+        board: baseBoard,
+        recentReleases: [
+          { ...r2, deployStatus: "succeeded" },
+          { ...r1, supersededByDeploy: true },
+        ],
+        repositoryRoot: "/repo",
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveVibeManualDeployBannerState({
+        board: { ...baseBoard, deployMode: "auto" },
+        recentReleases: [r2],
+        repositoryRoot: "/repo",
+      }),
+    ).toBeNull();
   });
 });

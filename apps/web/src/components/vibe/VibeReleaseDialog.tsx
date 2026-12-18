@@ -1392,86 +1392,90 @@ export function VibeReleaseDialog({
   };
 
   const handleToggleReleaseReview = async (enabled: boolean) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const result = await updateBoard({
-        environmentId,
-        input: { projectId, autoReleaseReview: enabled },
-      });
-      if (result._tag === "Failure") {
-        const failure = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: "Could not update Release Agent setting",
-          description: redactSensitiveTextInline(
-            failure instanceof Error ? failure.message : String(failure),
-          ),
+    await actionGuard.run("release-settings", async () => {
+      setBusy(true);
+      try {
+        const result = await updateBoard({
+          environmentId,
+          input: { projectId, autoReleaseReview: enabled },
         });
-      } else {
-        refreshPreview();
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not update Release Agent setting",
+            description: redactSensitiveTextInline(
+              failure instanceof Error ? failure.message : String(failure),
+            ),
+          });
+        } else {
+          refreshPreview();
+        }
+      } finally {
+        setBusy(false);
       }
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const handleToggleFastRelease = async (enabled: boolean) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const result = await updateBoard({
-        environmentId,
-        input: { projectId, fastRelease: enabled },
-      });
-      if (result._tag === "Failure") {
-        const failure = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: "Could not update the release audit mode",
-          description: redactSensitiveTextInline(
-            failure instanceof Error ? failure.message : String(failure),
-          ),
+    await actionGuard.run("release-settings", async () => {
+      setBusy(true);
+      try {
+        const result = await updateBoard({
+          environmentId,
+          input: { projectId, fastRelease: enabled },
         });
-      } else {
-        refreshPreview();
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not update the release audit mode",
+            description: redactSensitiveTextInline(
+              failure instanceof Error ? failure.message : String(failure),
+            ),
+          });
+        } else {
+          refreshPreview();
+        }
+      } finally {
+        setBusy(false);
       }
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const handleToggleApproval = async (mode: VibeReleaseApprovalMode) => {
-    if (mode === effectiveApproval || busy) return;
-    setBusy(true);
-    try {
-      const result = await updateBoard({
-        environmentId,
-        input: { projectId, releaseApproval: mode },
-      });
-      if (result._tag === "Failure") {
-        const failure = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: "Could not update release mode",
-          description: redactSensitiveTextInline(
-            failure instanceof Error ? failure.message : String(failure),
-          ),
+    if (mode === effectiveApproval) return;
+    await actionGuard.run("release-settings", async () => {
+      setBusy(true);
+      try {
+        const result = await updateBoard({
+          environmentId,
+          input: { projectId, releaseApproval: mode },
         });
-      } else {
-        toastManager.add({
-          type: "success",
-          title: mode === "auto" ? "Auto-merge enabled" : "Manual release enabled",
-          description:
-            mode === "auto"
-              ? "Staged items will automatically enter the Release workflow and merge."
-              : "Staged items stay on their worktrees in the Staged lane until you ship a Release.",
-        });
-        refreshPreview();
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not update release mode",
+            description: redactSensitiveTextInline(
+              failure instanceof Error ? failure.message : String(failure),
+            ),
+          });
+        } else {
+          toastManager.add({
+            type: "success",
+            title: mode === "auto" ? "Auto-merge enabled" : "Manual release enabled",
+            description:
+              mode === "auto"
+                ? "Staged items will automatically enter the Release workflow and merge."
+                : "Staged items stay on their worktrees in the Staged lane until you ship a Release.",
+          });
+          refreshPreview();
+        }
+      } finally {
+        setBusy(false);
       }
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const handleShip = async (itemIds?: ReadonlyArray<VibeItemId>) => {
@@ -1555,100 +1559,103 @@ export function VibeReleaseDialog({
       | { fastDeploy: boolean },
   ) => {
     const mode = "deployMode" in change ? change.deployMode : undefined;
-    if (busy || (mode && mode === effectiveDeployMode) || (!mode && !deployRoot)) return;
-    setBusy(true);
-    try {
-      const result = await updateBoard({
-        environmentId,
-        input: {
-          projectId,
-          ...change,
-          ...(deployRoot ? { expectedWorkspaceRoot: deployRoot } : {}),
-        },
-      });
-      if (result._tag === "Failure") {
-        const failure = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: mode ? "Could not update deploy mode" : "Could not update deploy queue",
-          description: redactSensitiveTextInline(
-            failure instanceof Error ? failure.message : String(failure),
-          ),
+    if ((mode && mode === effectiveDeployMode) || (!mode && !deployRoot)) return;
+    await actionGuard.run("deploy-settings", async () => {
+      setBusy(true);
+      try {
+        const result = await updateBoard({
+          environmentId,
+          input: {
+            projectId,
+            ...change,
+            ...(deployRoot ? { expectedWorkspaceRoot: deployRoot } : {}),
+          },
         });
-      } else {
-        toastManager.add({
-          type: "success",
-          title: !mode
-            ? "fastDeploy" in change
-              ? change.fastDeploy
-                ? "Fast deploys on"
-                : "Standard deploys on"
-              : "preInstallDrainMinutes" in change
-                ? change.preInstallDrainMinutes > 0
-                  ? `Deploys wait up to ${change.preInstallDrainMinutes} min for running Vibe work`
-                  : "Deploys start without waiting"
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: mode ? "Could not update deploy mode" : "Could not update deploy queue",
+            description: redactSensitiveTextInline(
+              failure instanceof Error ? failure.message : String(failure),
+            ),
+          });
+        } else {
+          toastManager.add({
+            type: "success",
+            title: !mode
+              ? "fastDeploy" in change
+                ? change.fastDeploy
+                  ? "Fast deploys on"
+                  : "Standard deploys on"
+                : "preInstallDrainMinutes" in change
+                  ? change.preInstallDrainMinutes > 0
+                    ? `Deploys wait up to ${change.preInstallDrainMinutes} min for running Vibe work`
+                    : "Deploys start without waiting"
+                  : "autoDeploySettleMinutes" in change
+                    ? change.autoDeploySettleMinutes > 0
+                      ? `Auto-deploy delay set to ${change.autoDeploySettleMinutes} min`
+                      : "Auto-deploy delay removed"
+                    : "Deploy queue saved"
+              : mode === "auto"
+                ? "Auto-deploy enabled"
+                : "Manual deploy enabled",
+            description: !mode
+              ? "fastDeploy" in change
+                ? change.fastDeploy
+                  ? "The Deploy Agent skips optional tests and verification in this directory."
+                  : "The Deploy Agent runs every workflow step, including tests and verification."
                 : "autoDeploySettleMinutes" in change
                   ? change.autoDeploySettleMinutes > 0
-                    ? `Auto-deploy delay set to ${change.autoDeploySettleMinutes} min`
-                    : "Auto-deploy delay removed"
-                  : "Deploy queue saved"
-            : mode === "auto"
-              ? "Auto-deploy enabled"
-              : "Manual deploy enabled",
-          description: !mode
-            ? "fastDeploy" in change
-              ? change.fastDeploy
-                ? "The Deploy Agent skips optional tests and verification in this directory."
-                : "The Deploy Agent runs every workflow step, including tests and verification."
-              : "autoDeploySettleMinutes" in change
-                ? change.autoDeploySettleMinutes > 0
-                  ? "Updated waiting deploys and future auto-deploys in this directory."
-                  : "Waiting deploys in this directory can start immediately."
-                : "deployQueuePolicy" in change && change.deployQueuePolicy === "every"
-                  ? "Waiting deploys in this directory can start immediately."
-                  : "Applies to future approvals in this directory."
-            : mode === "auto"
-              ? "Shipped releases will automatically launch the Deploy Agent when deploy instructions are configured."
-              : "Pending auto-deploys for this directory are disarmed while their releases are still shipping.",
-        });
-        refreshPreview();
+                    ? "Updated waiting deploys and future auto-deploys in this directory."
+                    : "Waiting deploys in this directory can start immediately."
+                  : "deployQueuePolicy" in change && change.deployQueuePolicy === "every"
+                    ? "Waiting deploys in this directory can start immediately."
+                    : "Applies to future approvals in this directory."
+              : mode === "auto"
+                ? "Shipped releases will automatically launch the Deploy Agent when deploy instructions are configured."
+                : "Pending auto-deploys for this directory are disarmed while their releases are still shipping.",
+          });
+          refreshPreview();
+        }
+      } finally {
+        setBusy(false);
       }
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const handleSaveDeployModel = async (next: ModelSelection | null) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const result = await updateBoard({
-        environmentId,
-        input: {
-          projectId,
-          deployModelSelection: next,
-          ...(deployRoot ? { expectedWorkspaceRoot: deployRoot } : {}),
-        },
-      });
-      if (result._tag === "Failure") {
-        const failure = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: "Could not update Deploy Agent model",
-          description: redactSensitiveTextInline(
-            failure instanceof Error ? failure.message : String(failure),
-          ),
+    await actionGuard.run("deploy-settings", async () => {
+      setBusy(true);
+      try {
+        const result = await updateBoard({
+          environmentId,
+          input: {
+            projectId,
+            deployModelSelection: next,
+            ...(deployRoot ? { expectedWorkspaceRoot: deployRoot } : {}),
+          },
         });
-      } else {
-        toastManager.add({
-          type: "success",
-          title: next ? "Updated Deploy Agent model" : "Deploy Agent set to match Release Agent",
-        });
-        refreshPreview();
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not update Deploy Agent model",
+            description: redactSensitiveTextInline(
+              failure instanceof Error ? failure.message : String(failure),
+            ),
+          });
+        } else {
+          toastManager.add({
+            type: "success",
+            title: next ? "Updated Deploy Agent model" : "Deploy Agent set to match Release Agent",
+          });
+          refreshPreview();
+        }
+      } finally {
+        setBusy(false);
       }
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const handleAddWorkflowFile = () => {
@@ -1686,105 +1693,110 @@ export function VibeReleaseDialog({
   };
 
   const handleSaveDeployInstructions = async () => {
-    if (busy || !deployRoot) return;
-    let nextWorkflowFiles = draftWorkflowFiles;
-    const pendingPath = workflowFileInput.trim();
-    if (pendingPath.length > 0) {
-      const checked = validateVibeDeployWorkflowPath(pendingPath);
-      if (!checked.ok) {
-        setWorkflowFileError(checked.detail);
-        return;
-      }
-      if (!nextWorkflowFiles.includes(checked.normalized)) {
-        if (nextWorkflowFiles.length >= VIBE_MAX_DEPLOY_WORKFLOW_FILES) {
-          setWorkflowFileError(
-            `At most ${VIBE_MAX_DEPLOY_WORKFLOW_FILES} deploy workflow files are allowed.`,
-          );
+    if (!deployRoot) return;
+    await actionGuard.run("deploy-settings", async () => {
+      let nextWorkflowFiles = draftWorkflowFiles;
+      const pendingPath = workflowFileInput.trim();
+      if (pendingPath.length > 0) {
+        const checked = validateVibeDeployWorkflowPath(pendingPath);
+        if (!checked.ok) {
+          setWorkflowFileError(checked.detail);
           return;
         }
-        nextWorkflowFiles = [...nextWorkflowFiles, checked.normalized];
+        if (!nextWorkflowFiles.includes(checked.normalized)) {
+          if (nextWorkflowFiles.length >= VIBE_MAX_DEPLOY_WORKFLOW_FILES) {
+            setWorkflowFileError(
+              `At most ${VIBE_MAX_DEPLOY_WORKFLOW_FILES} deploy workflow files are allowed.`,
+            );
+            return;
+          }
+          nextWorkflowFiles = [...nextWorkflowFiles, checked.normalized];
+        }
+        setDraftWorkflowFiles(nextWorkflowFiles);
+        setWorkflowFileInput("");
+        setWorkflowFileError(null);
       }
-      setDraftWorkflowFiles(nextWorkflowFiles);
-      setWorkflowFileInput("");
-      setWorkflowFileError(null);
-    }
-    setBusy(true);
-    try {
-      const trimmedPrompt = draftDeployPrompt.trim();
-      const result = await updateBoard({
-        environmentId,
-        input: {
-          projectId,
-          expectedWorkspaceRoot: deployRoot,
-          deployWorkflowFiles: nextWorkflowFiles as ReadonlyArray<VibeDeployWorkflowFile>,
-          deployPrompt: trimmedPrompt.length > 0 ? trimmedPrompt : null,
-        },
-      });
-      if (result._tag === "Failure") {
-        const failure = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: "Could not save deploy instructions",
-          description: redactSensitiveTextInline(
-            failure instanceof Error ? failure.message : String(failure),
-          ),
+      setBusy(true);
+      try {
+        const trimmedPrompt = draftDeployPrompt.trim();
+        const result = await updateBoard({
+          environmentId,
+          input: {
+            projectId,
+            expectedWorkspaceRoot: deployRoot,
+            deployWorkflowFiles: nextWorkflowFiles as ReadonlyArray<VibeDeployWorkflowFile>,
+            deployPrompt: trimmedPrompt.length > 0 ? trimmedPrompt : null,
+          },
         });
-      } else {
-        if (result.value?.board) setUpdatedRepository(result.value);
-        clearDraft();
-        setClearDeployRoot(undefined);
-        toastManager.add({
-          type: "success",
-          title: "Saved deploy instructions",
-        });
-        refreshPreview();
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not save deploy instructions",
+            description: redactSensitiveTextInline(
+              failure instanceof Error ? failure.message : String(failure),
+            ),
+          });
+        } else {
+          if (result.value?.board) setUpdatedRepository(result.value);
+          clearDraft();
+          setClearDeployRoot(undefined);
+          toastManager.add({
+            type: "success",
+            title: "Saved deploy instructions",
+          });
+          refreshPreview();
+        }
+      } finally {
+        setBusy(false);
       }
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const handleClearDeployConfig = async () => {
-    if (busy || !clearDeployRoot || !sameVibeWorkspacePath(clearDeployRoot, deployRoot)) return;
-    setClearDeployRoot(undefined);
-    setBusy(true);
-    try {
-      const result = await updateBoard({
-        environmentId,
-        input: {
-          projectId,
-          expectedWorkspaceRoot: clearDeployRoot,
-          deployMode: "manual",
-          deployQueuePolicy: "every",
-          autoDeploySettleMinutes: 0,
-          preInstallDrainMinutes: 0,
-          deployWorkflowFiles: [],
-          deployPrompt: null,
-          deployModelSelection: null,
-          fastDeploy: false,
-        },
-      });
-      if (result._tag === "Failure") {
-        const failure = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: "Could not clear deploy configuration",
-          description: redactSensitiveTextInline(
-            failure instanceof Error ? failure.message : String(failure),
-          ),
+    if (!clearDeployRoot || !sameVibeWorkspacePath(clearDeployRoot, deployRoot)) return;
+    const targetRoot = clearDeployRoot;
+    await actionGuard.run("deploy-settings", async () => {
+      setClearDeployRoot(undefined);
+      setBusy(true);
+      try {
+        const result = await updateBoard({
+          environmentId,
+          input: {
+            projectId,
+            expectedWorkspaceRoot: targetRoot,
+            deployMode: "manual",
+            deployQueuePolicy: "every",
+            autoDeploySettleMinutes: 0,
+            preInstallDrainMinutes: 0,
+            deployWorkflowFiles: [],
+            deployPrompt: null,
+            deployModelSelection: null,
+            fastDeploy: false,
+          },
         });
-      } else {
-        if (result.value?.board) setUpdatedRepository(result.value);
-        clearDraft();
-        toastManager.add({
-          type: "success",
-          title: "Cleared deploy configuration",
-        });
-        refreshPreview();
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not clear deploy configuration",
+            description: redactSensitiveTextInline(
+              failure instanceof Error ? failure.message : String(failure),
+            ),
+          });
+        } else {
+          if (result.value?.board) setUpdatedRepository(result.value);
+          clearDraft();
+          toastManager.add({
+            type: "success",
+            title: "Cleared deploy configuration",
+          });
+          refreshPreview();
+        }
+      } finally {
+        setBusy(false);
       }
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {

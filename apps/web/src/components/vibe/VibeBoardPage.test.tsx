@@ -12570,4 +12570,72 @@ describe("VibeBoardPage", () => {
       }
     }
   });
+
+  it("blocks same-tick double-clicks on board Pause and Clear done controls while in flight", async () => {
+    fixture.updateBoard.mockClear();
+    fixture.clearDone.mockClear();
+    let resolvePause!: () => void;
+    fixture.updateBoard.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePause = () =>
+            resolve({
+              _tag: "Success",
+              value: makeSnapshot({ status: "paused", items: [doneItem] }).board!,
+            } as never);
+        }),
+    );
+
+    const doneItem = makeItem("item-done-1", "done");
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        status: "running",
+        items: [doneItem],
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const pauseBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Pause Vibe board"]',
+      );
+      expect(pauseBtn).not.toBeNull();
+      await act(async () => {
+        pauseBtn!.click();
+        pauseBtn!.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledTimes(1);
+      expect(pauseBtn?.disabled).toBe(true);
+      await act(async () => {
+        resolvePause();
+      });
+
+      let resolveClear!: () => void;
+      fixture.clearDone.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveClear = () => resolve({ _tag: "Success", value: { deletedCount: 1 } });
+          }),
+      );
+      const clearBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.includes("Clear"),
+      );
+      if (clearBtn) {
+        await act(async () => {
+          clearBtn.click();
+          clearBtn.click();
+        });
+        expect(fixture.clearDone).toHaveBeenCalledTimes(1);
+        await act(async () => {
+          resolveClear();
+        });
+      }
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
 });

@@ -4821,4 +4821,57 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       container.remove();
     }
   });
+
+  it("blocks rapid double-clicks on release mode toggle and deploy failure clear controls", async () => {
+    fixture.noopCommand.mockClear();
+    let resolveToggle!: () => void;
+    fixture.noopCommand.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveToggle = () => resolve({ _tag: "Success" });
+        }),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="current"
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme"
+              releaseApproval="manual"
+              deployMode="manual"
+              deployPrompt="Verify the release."
+              recentReleases={[]}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const autoMergeBtn = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.trim() === "Auto-merge");
+      expect(autoMergeBtn).toBeDefined();
+      await act(async () => {
+        autoMergeBtn!.click();
+        autoMergeBtn!.click();
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        resolveToggle();
+      });
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
 });

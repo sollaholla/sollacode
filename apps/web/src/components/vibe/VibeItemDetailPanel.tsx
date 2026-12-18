@@ -1450,94 +1450,112 @@ export function VibeItemDetailPanel({
 
   async function handleSaveBrief() {
     const trimmed = title.trim();
-    if (!trimmed || saving) return;
-    setSaving(true);
-    setError(null);
-    const result = await updateItem({
-      environmentId,
-      input: { itemId: item.itemId, title: trimmed, description },
+    if (!trimmed) return;
+    await detailActionGuard.run("save-brief", async () => {
+      setSaving(true);
+      setError(null);
+      try {
+        const result = await updateItem({
+          environmentId,
+          input: { itemId: item.itemId, title: trimmed, description },
+        });
+        if (result._tag === "Failure") {
+          setError("Could not save changes.");
+          return;
+        }
+        setEditingBrief(false);
+      } finally {
+        setSaving(false);
+      }
     });
-    setSaving(false);
-    if (result._tag === "Failure") {
-      setError("Could not save changes.");
-      return;
-    }
-    setEditingBrief(false);
   }
 
   async function handleSaveSchedule() {
-    if (savingSchedule) return;
     const nowIso = new Date().toISOString();
     const converted = draftToVibeSchedule(scheduleDraft, nowIso);
     if (!converted.ok) {
       setError(converted.error);
       return;
     }
-    setSavingSchedule(true);
-    setError(null);
-    const result = await updateItem({
-      environmentId,
-      input: { itemId: item.itemId, schedule: converted.schedule },
-    });
-    setSavingSchedule(false);
-    if (result._tag === "Failure") {
-      setError("Could not update schedule.");
-      return;
-    }
-    setEditingSchedule(false);
-    toastManager.add({
-      type: "success",
-      title: converted.schedule ? "Schedule saved" : "Schedule cleared",
-      description: converted.schedule
-        ? "This ticket will trigger automatically on its schedule without duplicating in the queue."
-        : "This ticket is no longer scheduled.",
+    await detailActionGuard.run("schedule", async () => {
+      setSavingSchedule(true);
+      setError(null);
+      try {
+        const result = await updateItem({
+          environmentId,
+          input: { itemId: item.itemId, schedule: converted.schedule },
+        });
+        if (result._tag === "Failure") {
+          setError("Could not update schedule.");
+          return;
+        }
+        setEditingSchedule(false);
+        toastManager.add({
+          type: "success",
+          title: converted.schedule ? "Schedule saved" : "Schedule cleared",
+          description: converted.schedule
+            ? "This ticket will trigger automatically on its schedule without duplicating in the queue."
+            : "This ticket is no longer scheduled.",
+        });
+      } finally {
+        setSavingSchedule(false);
+      }
     });
   }
 
   async function handleToggleScheduleEnabled() {
-    if (!item.schedule || savingSchedule) return;
+    if (!item.schedule) return;
     const nextEnabled = item.schedule.enabled === false;
     const nextSchedule = nextEnabled
       ? { ...item.schedule, enabled: true }
       : { ...item.schedule, enabled: false };
-    setSavingSchedule(true);
-    setError(null);
-    const result = await updateItem({
-      environmentId,
-      input: { itemId: item.itemId, schedule: nextSchedule },
-    });
-    setSavingSchedule(false);
-    if (result._tag === "Failure") {
-      setError(nextEnabled ? "Could not resume schedule." : "Could not pause schedule.");
-      return;
-    }
-    toastManager.add({
-      type: "success",
-      title: nextEnabled ? "Schedule resumed" : "Schedule paused",
-      description: nextEnabled
-        ? "Upcoming scheduled runs are enabled."
-        : "Automatic scheduled runs are paused until you resume or start manually.",
+    await detailActionGuard.run("schedule", async () => {
+      setSavingSchedule(true);
+      setError(null);
+      try {
+        const result = await updateItem({
+          environmentId,
+          input: { itemId: item.itemId, schedule: nextSchedule },
+        });
+        if (result._tag === "Failure") {
+          setError(nextEnabled ? "Could not resume schedule." : "Could not pause schedule.");
+          return;
+        }
+        toastManager.add({
+          type: "success",
+          title: nextEnabled ? "Schedule resumed" : "Schedule paused",
+          description: nextEnabled
+            ? "Upcoming scheduled runs are enabled."
+            : "Automatic scheduled runs are paused until you resume or start manually.",
+        });
+      } finally {
+        setSavingSchedule(false);
+      }
     });
   }
 
   async function handleClearSchedule() {
-    if (savingSchedule) return;
-    setSavingSchedule(true);
-    setError(null);
-    const result = await updateItem({
-      environmentId,
-      input: { itemId: item.itemId, schedule: null },
-    });
-    setSavingSchedule(false);
-    if (result._tag === "Failure") {
-      setError("Could not clear schedule.");
-      return;
-    }
-    setEditingSchedule(false);
-    toastManager.add({
-      type: "success",
-      title: "Schedule cleared",
-      description: "Removed schedule from this ticket.",
+    await detailActionGuard.run("schedule", async () => {
+      setSavingSchedule(true);
+      setError(null);
+      try {
+        const result = await updateItem({
+          environmentId,
+          input: { itemId: item.itemId, schedule: null },
+        });
+        if (result._tag === "Failure") {
+          setError("Could not clear schedule.");
+          return;
+        }
+        setEditingSchedule(false);
+        toastManager.add({
+          type: "success",
+          title: "Schedule cleared",
+          description: "Removed schedule from this ticket.",
+        });
+      } finally {
+        setSavingSchedule(false);
+      }
     });
   }
 
@@ -1546,14 +1564,22 @@ export function VibeItemDetailPanel({
     readonly priority?: VibeItemPriority | null;
     readonly tags?: ReadonlyArray<VibeTag>;
   }) {
-    setError(null);
-    const result = await updateItem({
-      environmentId,
-      input: { itemId: item.itemId, ...patch },
+    const key =
+      patch.tags !== undefined
+        ? "update-tags"
+        : patch.priority !== undefined
+          ? "update-priority"
+          : "update-item-type";
+    await detailActionGuard.run(key, async () => {
+      setError(null);
+      const result = await updateItem({
+        environmentId,
+        input: { itemId: item.itemId, ...patch },
+      });
+      if (result._tag === "Failure") {
+        setError("Could not update tags.");
+      }
     });
-    if (result._tag === "Failure") {
-      setError("Could not update tags.");
-    }
   }
 
   async function handleAddTag(raw: string) {
@@ -1679,41 +1705,46 @@ export function VibeItemDetailPanel({
   }
 
   async function handleReturnToQueue() {
-    setSaving(true);
-    setError(null);
-    const shouldPauseAuto = autoDequeue === true;
-    const result = await moveItem({
-      environmentId,
-      input: {
-        itemId: item.itemId,
-        beforeItemId: null,
-        ...(shouldPauseAuto ? { pauseAutoDequeue: true } : {}),
-      },
+    await detailActionGuard.run("return-to-queue", async () => {
+      setSaving(true);
+      setError(null);
+      const shouldPauseAuto = autoDequeue === true;
+      try {
+        const result = await moveItem({
+          environmentId,
+          input: {
+            itemId: item.itemId,
+            beforeItemId: null,
+            ...(shouldPauseAuto ? { pauseAutoDequeue: true } : {}),
+          },
+        });
+        if (result._tag === "Failure") {
+          setError("Could not return this item to the queue.");
+          return;
+        }
+        if (shouldPauseAuto) {
+          const toastId = toastManager.add({
+            type: "info",
+            title: `Stopped "${item.title}"`,
+            description:
+              "Returned to queue. Switched dequeue to Manual so Auto won't start another item.",
+            ...(onEnableAutoDequeue
+              ? {
+                  actionProps: {
+                    children: "Re-enable Auto",
+                    onClick: () => {
+                      toastManager.close(toastId);
+                      onEnableAutoDequeue();
+                    },
+                  },
+                }
+              : {}),
+          });
+        }
+      } finally {
+        setSaving(false);
+      }
     });
-    setSaving(false);
-    if (result._tag === "Failure") {
-      setError("Could not return this item to the queue.");
-      return;
-    }
-    if (shouldPauseAuto) {
-      const toastId = toastManager.add({
-        type: "info",
-        title: `Stopped "${item.title}"`,
-        description:
-          "Returned to queue. Switched dequeue to Manual so Auto won't start another item.",
-        ...(onEnableAutoDequeue
-          ? {
-              actionProps: {
-                children: "Re-enable Auto",
-                onClick: () => {
-                  toastManager.close(toastId);
-                  onEnableAutoDequeue();
-                },
-              },
-            }
-          : {}),
-      });
-    }
   }
 
   async function handleInspectReviewerEdit() {
