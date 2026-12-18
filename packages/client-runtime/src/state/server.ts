@@ -1,5 +1,6 @@
 import {
   type EnvironmentId,
+  type ProviderNewModelsAlert,
   type ServerConfig,
   type ServerConfigProviderStatusesPatchPayload,
   type ServerConfigStreamEvent,
@@ -28,10 +29,27 @@ import { EnvironmentCacheStore } from "../platform/persistence.ts";
 import { subscribe, type EnvironmentRpcInput } from "../rpc/client.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 
+const MAX_PROVIDER_NEW_MODEL_ALERTS = 30;
+
 export interface ServerConfigProjection {
   readonly config: ServerConfig;
   readonly latestEvent: ServerConfigStreamEvent;
+  readonly providerNewModelAlerts?: ReadonlyArray<ProviderNewModelsAlert>;
   readonly source: "cache" | "live";
+}
+
+function appendProviderNewModelAlert(
+  existing: ReadonlyArray<ProviderNewModelsAlert> | undefined,
+  incoming: ProviderNewModelsAlert,
+): ReadonlyArray<ProviderNewModelsAlert> {
+  const current = existing ?? [];
+  if (current.some((alert) => alert.id === incoming.id)) {
+    return current;
+  }
+  const combined = [...current, incoming];
+  return combined.length > MAX_PROVIDER_NEW_MODEL_ALERTS
+    ? combined.slice(combined.length - MAX_PROVIDER_NEW_MODEL_ALERTS)
+    : combined;
 }
 
 /**
@@ -110,10 +128,14 @@ export function applyServerConfigProjection(
           ? reuseUnchanged(current.value.config, event.config)
           : event.config,
         latestEvent: event,
+        ...(Option.isSome(current) && current.value.providerNewModelAlerts
+          ? { providerNewModelAlerts: current.value.providerNewModelAlerts }
+          : {}),
         source: "live",
       });
     case "keybindingsUpdated":
       return Option.map(current, (projection) => ({
+        ...projection,
         config: {
           ...projection.config,
           keybindings: reuseUnchanged(projection.config.keybindings, event.payload.keybindings),
@@ -124,6 +146,7 @@ export function applyServerConfigProjection(
       }));
     case "providerStatuses":
       return Option.map(current, (projection) => ({
+        ...projection,
         config: {
           ...projection.config,
           providers: reuseUnchanged(projection.config.providers, event.payload.providers),
@@ -133,6 +156,7 @@ export function applyServerConfigProjection(
       }));
     case "providerStatusesPatch":
       return Option.map(current, (projection) => ({
+        ...projection,
         config: {
           ...projection.config,
           providers: reuseUnchanged(
@@ -145,6 +169,7 @@ export function applyServerConfigProjection(
       }));
     case "settingsUpdated":
       return Option.map(current, (projection) => ({
+        ...projection,
         config: {
           ...projection.config,
           settings: reuseUnchanged(projection.config.settings, event.payload.settings),
@@ -154,6 +179,7 @@ export function applyServerConfigProjection(
       }));
     case "editorsUpdated":
       return Option.map(current, (projection) => ({
+        ...projection,
         config: {
           ...projection.config,
           availableEditors: reuseUnchanged(
@@ -166,8 +192,20 @@ export function applyServerConfigProjection(
       }));
     case "codexResetTweet":
       return Option.map(current, (projection) => ({
+        ...projection,
         config: projection.config,
         latestEvent: event,
+        source: "live",
+      }));
+    case "providerNewModels":
+      return Option.map(current, (projection) => ({
+        ...projection,
+        config: projection.config,
+        latestEvent: event,
+        providerNewModelAlerts: appendProviderNewModelAlert(
+          projection.providerNewModelAlerts,
+          event.payload.alert,
+        ),
         source: "live",
       }));
   }

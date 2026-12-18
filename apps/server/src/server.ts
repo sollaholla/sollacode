@@ -128,6 +128,7 @@ import { ResponseApprovalReactorLive } from "./orchestration/Layers/ResponseAppr
 import { ThreadDeletionReactorLive } from "./orchestration/Layers/ThreadDeletionReactor.ts";
 import { ProviderRegistryLive } from "./provider/Layers/ProviderRegistry.ts";
 import { CodexResetFeedWatcherLive } from "./provider/CodexResetFeedWatcher.ts";
+import { ProviderNewModelWatcherLive } from "./provider/ProviderNewModelWatcher.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "./project/T3ProjectFileLoader.ts";
@@ -537,7 +538,12 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   Layer.provideMerge(Layer.merge(VmAgentTaskSchedulerLayerLive, VibeLayerLive)),
   Layer.provideMerge(PersistenceLayerLive),
   Layer.provideMerge(Keybindings.layer),
-  Layer.provideMerge(Layer.merge(ProviderRegistryLive, CodexResetFeedWatcherLive)),
+  Layer.provideMerge(
+    Layer.merge(
+      ProviderNewModelWatcherLive.pipe(Layer.provideMerge(ProviderRegistryLive)),
+      CodexResetFeedWatcherLive,
+    ),
+  ),
   // The instance registry is the new routing keystone — text generation,
   // adapter lookup, and runtime ingestion all resolve `ProviderInstanceId`
   // through this layer. Built-in drivers come from `BUILT_IN_DRIVERS`;

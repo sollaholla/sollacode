@@ -819,6 +819,26 @@ export const ServerConfigCodexResetTweetPayload = Schema.Struct({
 });
 export type ServerConfigCodexResetTweetPayload = typeof ServerConfigCodexResetTweetPayload.Type;
 
+export const ProviderNewModelEntry = Schema.Struct({
+  slug: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+});
+export type ProviderNewModelEntry = typeof ProviderNewModelEntry.Type;
+
+export const ProviderNewModelsAlert = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  providerDriver: ProviderDriverKind,
+  providerName: TrimmedNonEmptyString,
+  models: Schema.Array(ProviderNewModelEntry).check(Schema.isMinLength(1)),
+  detectedAt: IsoDateTime,
+});
+export type ProviderNewModelsAlert = typeof ProviderNewModelsAlert.Type;
+
+export const ServerConfigProviderNewModelsPayload = Schema.Struct({
+  alert: ProviderNewModelsAlert,
+});
+export type ServerConfigProviderNewModelsPayload = typeof ServerConfigProviderNewModelsPayload.Type;
+
 export const ServerConfigStreamSnapshotEvent = Schema.Struct({
   version: Schema.Literal(1),
   type: Schema.Literal("snapshot"),
@@ -890,6 +910,14 @@ export const ServerConfigStreamCodexResetTweetEvent = Schema.Struct({
 export type ServerConfigStreamCodexResetTweetEvent =
   typeof ServerConfigStreamCodexResetTweetEvent.Type;
 
+export const ServerConfigStreamProviderNewModelsEvent = Schema.Struct({
+  version: Schema.Literal(1),
+  type: Schema.Literal("providerNewModels"),
+  payload: ServerConfigProviderNewModelsPayload,
+});
+export type ServerConfigStreamProviderNewModelsEvent =
+  typeof ServerConfigStreamProviderNewModelsEvent.Type;
+
 export const ServerConfigStreamEvent = Schema.Union([
   ServerConfigStreamSnapshotEvent,
   ServerConfigStreamKeybindingsUpdatedEvent,
@@ -898,6 +926,7 @@ export const ServerConfigStreamEvent = Schema.Union([
   ServerConfigStreamSettingsUpdatedEvent,
   ServerConfigStreamEditorsUpdatedEvent,
   ServerConfigStreamCodexResetTweetEvent,
+  ServerConfigStreamProviderNewModelsEvent,
 ]);
 export type ServerConfigStreamEvent = typeof ServerConfigStreamEvent.Type;
 
