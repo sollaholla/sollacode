@@ -17,6 +17,7 @@ import {
 } from "react";
 
 import { isLoopbackHostname } from "~/environments/primary/target";
+import { useLatestRef } from "~/hooks/useLatestRef";
 import { safeHttpsExternalUrl } from "./providerModelAccess";
 import { useProviderSignInRequestStore } from "../../providerSignInRequestStore";
 import { serverEnvironment } from "../../state/server";
@@ -611,8 +612,7 @@ export function useChatProviderAccountSwitch(
     readonly environmentId: EnvironmentId;
     readonly untilMs: number;
   } | null>(null);
-  const hasActiveSwitchRef = useRef(providerAccountSwitch !== null);
-  hasActiveSwitchRef.current = providerAccountSwitch !== null;
+  const hasActiveSwitchRef = useLatestRef(providerAccountSwitch !== null);
   useEffect(() => {
     if (discoveryBackoffRef.current?.environmentId !== environmentId) {
       discoveryBackoffRef.current = null;

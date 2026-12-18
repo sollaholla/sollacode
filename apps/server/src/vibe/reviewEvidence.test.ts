@@ -1547,10 +1547,14 @@ describe("cross-platform reviewer verification veto", () => {
       evidencePrompt(item, round),
       evidencePrompt(item, { ...round, fastMode: true }),
     ]) {
-      expect(prompt).toContain("Scope all verification to this change.");
-      expect(prompt).toContain("never treat them as blanket mandates");
+      expect(prompt).toContain(
+        "Scope verification to the reviewed revision's diff against its base",
+      );
+      expect(prompt).toContain(
+        'Apply conditional project rules ("when touching X, do Y") only when touching X.',
+      );
       expect(prompt).toContain("Distinguish pre-existing failures from regressions");
-      expect(prompt).toContain("never fix it here, rerun or re-report it in later rounds");
+      expect(prompt).toContain("never fix, rerun, block, or downgrade for it.");
       expect(prompt).toContain("Honor explicit owner waivers");
     }
   });

@@ -7,15 +7,26 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 const fixture = vi.hoisted(() => ({
   configs: new Map([["env", { vibeBoards: true }]]),
   overview: {} as unknown,
+  listeners: new Set<() => void>(),
   add: vi.fn(() => "warning"),
   close: vi.fn(),
   update: vi.fn(),
   navigate: vi.fn(),
 }));
 
-vi.mock("@effect/atom-react", () => ({
-  useAtomValue: (atom: unknown) => (atom === fixture.configs ? atom : fixture.overview),
-}));
+vi.mock("@effect/atom-react", async () => {
+  const React = await import("react");
+  return {
+    useAtomValue: (atom: unknown) =>
+      React.useSyncExternalStore(
+        (listener) => {
+          fixture.listeners.add(listener);
+          return () => fixture.listeners.delete(listener);
+        },
+        () => (atom === fixture.configs ? atom : fixture.overview),
+      ),
+  };
+});
 vi.mock("@tanstack/react-router", () => ({
   useLocation: () => "/chat",
   useNavigate: () => fixture.navigate,
@@ -80,7 +91,10 @@ it.each([true, false])(
                 ],
               })),
             });
-      await act(async () => root.render(<VibeNotificationHost />));
+      await act(async () => {
+        for (const listener of fixture.listeners) listener();
+        root.render(<VibeNotificationHost />);
+      });
     };
     try {
       await render([]);

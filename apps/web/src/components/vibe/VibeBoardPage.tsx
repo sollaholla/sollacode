@@ -172,6 +172,7 @@ import {
   type RefObject,
 } from "react";
 
+import { useLatestRef } from "../../hooks/useLatestRef";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useIsMobile, useMediaQuery } from "../../hooks/useMediaQuery";
 import { useNowMinuteValue } from "../../hooks/useNowMinute";
@@ -2227,9 +2228,6 @@ export function VibeBoardPage({
   const [confirmDiscardWorktree, setConfirmDiscardWorktree] = useState<string | null>(null);
   const [discardingWorktree, setDiscardingWorktree] = useState(false);
   const storageInspectSeqRef = useRef(0);
-  const snapshotItemsRef = useRef<ReadonlyArray<VibeItem>>([]);
-  const keptWorktreeCountRef = useRef(0);
-  const usesWorktreesRef = useRef(false);
   const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
@@ -2419,9 +2417,9 @@ export function VibeBoardPage({
   const keptWorktreeCount = snapshot?.keptWorktreeCount ?? 0;
   const hasCleanupActions =
     snapshot?.usesWorktrees || clearableDoneCount > 0 || keptWorktreeCount > 0;
-  snapshotItemsRef.current = snapshot?.items ?? [];
-  keptWorktreeCountRef.current = keptWorktreeCount;
-  usesWorktreesRef.current = snapshot?.usesWorktrees === true;
+  const snapshotItemsRef = useLatestRef<ReadonlyArray<VibeItem>>(snapshot?.items ?? []);
+  const keptWorktreeCountRef = useLatestRef(keptWorktreeCount);
+  const usesWorktreesRef = useLatestRef(snapshot?.usesWorktrees === true);
 
   const buildFallbackKeptDetails = useCallback(
     (keptCount: number): ReadonlyArray<VibeKeptWorktreeDetail> => {

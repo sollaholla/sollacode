@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import { wasImageDisplayed } from "~/assets/assetUrls";
+import { useLatestRef } from "~/hooks/useLatestRef";
 import { useReleaseImageOnUnmount } from "~/lib/useReleaseImageOnUnmount";
 import { cn } from "~/lib/utils";
 import {
@@ -167,10 +168,8 @@ export function ZoomableImage(props: {
   const imageRef = useRef<HTMLImageElement>(null);
   const zoomRef = useRef<ImageZoom>(IMAGE_ZOOM_RESET);
   const lastReportedPercentRef = useRef(100);
-  const onZoomChangeRef = useRef(props.onZoomChange);
-  onZoomChangeRef.current = props.onZoomChange;
-  const wheelZoomRef = useRef(props.wheelZoom === true);
-  wheelZoomRef.current = props.wheelZoom === true;
+  const onZoomChangeRef = useLatestRef(props.onZoomChange);
+  const wheelZoomRef = useLatestRef(props.wheelZoom === true);
   const pointersRef = useRef(new Map<number, ImageZoomPoint>());
   const gestureRef = useRef<Gesture | null>(null);
   const pressRef = useRef<{ readonly at: number; readonly origin: ImageZoomPoint } | null>(null);

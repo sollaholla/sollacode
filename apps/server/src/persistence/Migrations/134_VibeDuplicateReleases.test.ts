@@ -140,7 +140,12 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))
         const pruned = yield* store.pruneOldReleases(project, 200);
         assert.deepStrictEqual(
           yield* archived,
-          priorAttempts.map((row) => ({ ...row, deploy_drain_json: null })),
+          priorAttempts.map((row) => ({
+            ...row,
+            deploy_drain_json: null,
+            deploy_abandoned_at: null,
+            deploy_abandon_note: null,
+          })),
         );
         assert.deepStrictEqual(Option.getOrThrow(yield* store.getRelease(first.releaseId)), first);
         const canonical = Option.getOrThrow(

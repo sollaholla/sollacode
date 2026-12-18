@@ -2760,7 +2760,7 @@ export const make = Effect.gen(function* () {
       }
       const isFreshThread = workerShell.value.latestTurn === null;
       const openFindings =
-        item.promptSeq > 0 && !isFreshThread
+        item.promptSeq > 0
           ? yield* store.latestReview(item.itemId).pipe(
               Effect.map((latest) =>
                 Option.isSome(latest) &&

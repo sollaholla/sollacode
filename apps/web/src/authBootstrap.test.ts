@@ -94,7 +94,7 @@ function sequence<A>(...values: ReadonlyArray<A>) {
 let disposeHttpTest: (() => Promise<void>) | undefined;
 
 async function installAuthApi(input: {
-  readonly session?: () => AuthSessionState;
+  readonly session?: () => AuthSessionState | Effect.Effect<AuthSessionState>;
   readonly browserSession?: (
     credential: string,
   ) => Effect.Effect<AuthBrowserSessionResult, EnvironmentAuthInvalidError>;
@@ -106,7 +106,14 @@ async function installAuthApi(input: {
   }>;
 }) {
   const testApi = await installEnvironmentHttpTest({
-    ...(input.session ? { session: () => Effect.succeed(input.session!()) } : {}),
+    ...(input.session
+      ? {
+          session: () => {
+            const result = input.session!();
+            return Effect.isEffect(result) ? result : Effect.succeed(result);
+          },
+        }
+      : {}),
     ...(input.browserSession
       ? { browserSession: (payload) => input.browserSession!(payload.credential) }
       : {}),

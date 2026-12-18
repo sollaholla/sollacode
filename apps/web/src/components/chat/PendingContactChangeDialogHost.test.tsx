@@ -42,6 +42,7 @@ const mocks = vi.hoisted(() => ({
   pathname: "/",
   navigate: vi.fn(),
   threads: [] as EnvironmentThreadShell[],
+  listeners: new Set<() => void>(),
   agentsResult: null as unknown as AsyncResult.AsyncResult<
     {
       readonly type: "snapshot";
@@ -62,9 +63,19 @@ vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => mocks.navigate,
 }));
 
-vi.mock("@effect/atom-react", () => ({
-  useAtomValue: () => mocks.agentsResult,
-}));
+vi.mock("@effect/atom-react", async () => {
+  const React = await import("react");
+  return {
+    useAtomValue: () =>
+      React.useSyncExternalStore(
+        (listener) => {
+          mocks.listeners.add(listener);
+          return () => mocks.listeners.delete(listener);
+        },
+        () => mocks.agentsResult,
+      ),
+  };
+});
 
 vi.mock("../../state/entities", () => ({
   useThreadShells: () => mocks.threads,
@@ -200,7 +211,10 @@ describe("PendingContactChangeDialogHost", () => {
       type: "snapshot",
       agents: [{ vmAgentId: agentId, threadId: agentThreadId, name: "Ops Agent" }],
     });
-    act(() => root.render(<PendingContactChangeDialogHost />));
+    act(() => {
+      for (const listener of mocks.listeners) listener();
+      root.render(<PendingContactChangeDialogHost />);
+    });
     expect(container.querySelector('[role="dialog"]')).toBeNull();
 
     // 4. Navigating to a DIFFERENT agent route shows the modal and "Open chat" targets the owning agent.

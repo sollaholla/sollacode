@@ -51,7 +51,7 @@ it("confirms account reveal inside the usage popup without dismissing it", async
     await click("Reveal");
     expect(document.body.textContent).toContain("Codex usage");
     expect(document.body.textContent).toContain("fixture@example.com");
-    await click("Codex account");
+    await click("fixture@example.com");
     expect(document.body.textContent).not.toContain("fixture@example.com");
   } finally {
     await act(async () => root.unmount());

@@ -17,6 +17,7 @@ import {
 
 import { useComposerHandleContext } from "../composerHandleContext";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
+import { useLatestRef } from "../hooks/useLatestRef";
 import { useOnScreenKeyboard } from "../hooks/useOnScreenKeyboard";
 import { useClientSettings } from "../hooks/useSettings";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
@@ -72,8 +73,7 @@ export function CommandPaletteOverlay(props: {
 }) {
   const [renameTarget, setRenameTarget] = useState<AgentRenameTarget | null>(null);
   const restoreFocusOnCompleteRef = useRef<(() => boolean) | null>(null);
-  const openRef = useRef(props.open);
-  openRef.current = props.open;
+  const openRef = useLatestRef(props.open);
   return (
     <>
       <CommandDialog
@@ -126,8 +126,7 @@ function CommandPaletteDialog(props: {
   const usesOnScreenKeyboard = useOnScreenKeyboard();
   const localFocusedBeforeOpenRef = useRef<HTMLElement | null>(null);
   const lastFocusedBeforeOpenRef = props.restoreFocusRef ?? localFocusedBeforeOpenRef;
-  const openRef = useRef(props.open);
-  openRef.current = props.open;
+  const openRef = useLatestRef(props.open);
   const wasOpenRef = useRef(props.open);
   const [prevOpenForSession, setPrevOpenForSession] = useState(props.open);
   const [openSession, setOpenSession] = useState(0);

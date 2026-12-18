@@ -25,6 +25,7 @@ import {
   type RefObject,
 } from "react";
 
+import { useLatestRef } from "~/hooks/useLatestRef";
 import { extractTrailingElementContexts } from "~/lib/elementContext";
 import { extractTrailingInterruptedTasksNotice } from "../../../lib/interruptedTasksNotice";
 import { extractTrailingPreviewAnnotation } from "~/lib/previewAnnotation";
@@ -231,14 +232,10 @@ export function useChatLocalSearch({
   const isActive = open && available;
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const previousThreadKeyRef = useRef(routeThreadKey);
-  const openRef = useRef(isActive);
-  openRef.current = isActive;
-  const availableRef = useRef(available);
-  availableRef.current = available;
-  const paneRef = useRef(paneElement);
-  paneRef.current = paneElement;
-  const externalRootRef = useRef(rootRef);
-  externalRootRef.current = rootRef;
+  const openRef = useLatestRef(isActive);
+  const availableRef = useLatestRef(available);
+  const paneRef = useLatestRef(paneElement);
+  const externalRootRef = useLatestRef(rootRef);
 
   // Keep reactive command-palette and mobile-menu availability synced with `available`.
   useEffect(() => {
@@ -291,8 +288,7 @@ export function useChatLocalSearch({
 
   const matches = searchResult.matches;
   const matchCount = matches.length;
-  const matchesRef = useRef(matches);
-  matchesRef.current = matches;
+  const matchesRef = useLatestRef(matches);
 
   // Derive active index synchronously on render 1 when query/options change (zero double-scroll).
   const queryOptionsKey = `${deferredQuery}\u0000${mode}\u0000${caseSensitive}\u0000${markdownSource}`;
@@ -308,8 +304,7 @@ export function useChatLocalSearch({
     resolvedActiveIndex >= 0 && resolvedActiveIndex < matchCount
       ? (matches[resolvedActiveIndex] ?? null)
       : null;
-  const activeMatchRef = useRef(activeMatch);
-  activeMatchRef.current = activeMatch;
+  const activeMatchRef = useLatestRef(activeMatch);
   const activeMatchId = activeMatch?.id ?? null;
   const activeRowId = isActive ? (activeMatch?.rowId ?? null) : null;
 
@@ -388,8 +383,7 @@ export function useChatLocalSearch({
 
   const nextMatch = useCallback(() => stepMatch(1), [stepMatch]);
   const previousMatch = useCallback(() => stepMatch(-1), [stepMatch]);
-  const stepMatchRef = useRef(stepMatch);
-  stepMatchRef.current = stepMatch;
+  const stepMatchRef = useLatestRef(stepMatch);
 
   // Register this chat pane for hover-first / focus-second `Cmd+F` & `Cmd+G` targeting.
   useEffect(() => {

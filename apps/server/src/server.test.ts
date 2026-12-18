@@ -262,6 +262,24 @@ const registeredWorkspaceProjectionLayer = (...workspaceRoots: ReadonlyArray<str
     }),
 });
 
+const defaultProjectProjectionLayer = (workspaceRoot: string) => {
+  const project = {
+    ...makeDefaultOrchestrationReadModel().projects[0]!,
+    workspaceRoot,
+  };
+  return {
+    getShellSnapshot: () =>
+      Effect.succeed({
+        snapshotSequence: 1,
+        projects: [project],
+        threads: [],
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      }),
+    getProjectShellById: (projectId: ProjectId) =>
+      Effect.succeed(projectId === defaultProjectId ? Option.some(project) : Option.none()),
+  };
+};
+
 const makeDefaultOrchestrationThreadShell = (
   overrides: Partial<OrchestrationThreadShell> = {},
 ): OrchestrationThreadShell => {
@@ -1749,7 +1767,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         headers,
         body: jsonRequestBody({ ...report, excess: "x".repeat(WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES) }),
       });
-      assert.equal(oversized.status, 400);
+      assert.equal(oversized.status, 413);
       const unauthenticated = yield* fetchEffect(url, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -2013,42 +2031,46 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
-  it.effect("ignores forwarded host headers when validating token exchange DPoP URLs", () =>
-    Effect.gen(function* () {
-      yield* buildAppUnderTest();
+  it.effect(
+    "honors rightmost forwarded host headers from a trusted loopback proxy when validating token exchange DPoP URLs",
+    () =>
+      Effect.gen(function* () {
+        yield* buildAppUnderTest();
 
-      const ownerCookie = yield* getAuthenticatedSessionCookieHeader();
-      const credentialResponse = yield* HttpClient.post("/api/auth/pairing-token", {
-        headers: {
-          cookie: ownerCookie,
-        },
-        body: yield* HttpBody.json({}),
-      });
-      const credential = (yield* credentialResponse.json) as {
-        readonly credential: string;
-      };
-      const tokenUrl = yield* getHttpServerUrl("/oauth/token");
-      const now = yield* DateTime.now;
-      const dpop = makeDpopProof({
-        method: "POST",
-        url: tokenUrl,
-        iat: Math.floor(now.epochMilliseconds / 1_000),
-      });
+        const ownerCookie = yield* getAuthenticatedSessionCookieHeader();
+        const credentialResponse = yield* HttpClient.post("/api/auth/pairing-token", {
+          headers: {
+            cookie: ownerCookie,
+          },
+          body: yield* HttpBody.json({}),
+        });
+        const credential = (yield* credentialResponse.json) as {
+          readonly credential: string;
+        };
+        const tokenUrl = yield* getHttpServerUrl("/oauth/token");
+        const publicUrl = new URL(tokenUrl);
+        publicUrl.host = "environment.example.test";
+        const now = yield* DateTime.now;
+        const dpop = makeDpopProof({
+          method: "POST",
+          url: publicUrl.href,
+          iat: Math.floor(now.epochMilliseconds / 1_000),
+        });
 
-      const bootstrap = yield* exchangeAccessToken(credential.credential, {
-        headers: {
-          dpop: dpop.proof,
-          "x-forwarded-host": "environment.example.test",
-        },
-        scope: "orchestration:read orchestration:operate terminal:operate review:write",
-      });
+        const bootstrap = yield* exchangeAccessToken(credential.credential, {
+          headers: {
+            dpop: dpop.proof,
+            "x-forwarded-host": `spoof.example, ${publicUrl.host}`,
+          },
+          scope: "orchestration:read orchestration:operate terminal:operate review:write",
+        });
 
-      assert.equal(bootstrap.response.status, 200);
-      assert.equal(bootstrap.body.token_type, "DPoP");
-    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+        assert.equal(bootstrap.response.status, 200);
+        assert.equal(bootstrap.body.token_type, "DPoP");
+      }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
-  it.effect("rejects token exchange DPoP proofs bound to spoofed forwarded hosts", () =>
+  it.effect("rejects token exchange DPoP proofs bound to leftmost spoofed forwarded hosts", () =>
     Effect.gen(function* () {
       yield* buildAppUnderTest();
 
@@ -2064,7 +2086,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       };
       const tokenUrl = yield* getHttpServerUrl("/oauth/token");
       const spoofedUrl = new URL(tokenUrl);
-      spoofedUrl.hostname = "environment.example.test";
+      spoofedUrl.host = "spoof.example";
       const now = yield* DateTime.now;
       const dpop = makeDpopProof({
         method: "POST",
@@ -2075,7 +2097,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       const bootstrap = yield* exchangeAccessToken(credential.credential, {
         headers: {
           dpop: dpop.proof,
-          "x-forwarded-host": spoofedUrl.host,
+          "x-forwarded-host": `${spoofedUrl.host}, environment.example.test`,
         },
         scope: "orchestration:read orchestration:operate terminal:operate review:write",
       });
@@ -3256,7 +3278,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                 const snapshot = yield* Queue.take(updates);
                 assert.equal(snapshot.failedDeployCount, 0);
                 assert.equal(snapshot.activeDeployCount, 1);
-                assert.isFalse(
+                assert.isTrue(
                   snapshot.recentReleases.some((entry) => entry.releaseId === releaseId),
                 );
               }
@@ -3925,6 +3947,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
               issues: [],
             }),
             streamChanges: Stream.succeed(changeEvent),
+            subscribeChanges: Effect.succeed(Stream.succeed(changeEvent)),
           },
           providerRegistry: {
             getProviders: Effect.succeed(providers),
@@ -4304,20 +4327,27 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             },
           },
         ] as const;
-        const liveEvents = Stream.make({
+        const readyEvent = {
           version: 1 as const,
           sequence: 2,
           type: "ready" as const,
           payload: { at: "2026-01-01T00:00:00.000Z", environment: testEnvironmentDescriptor },
-        });
+        };
+        const lifecyclePubSub = yield* PubSub.unbounded<
+          (typeof lifecycleEvents)[number] | typeof readyEvent
+        >();
+        const liveEvents = Stream.make(readyEvent);
 
         yield* buildAppUnderTest({
           layers: {
             serverLifecycleEvents: {
-              snapshot: Effect.succeed({
-                sequence: 1,
-                events: lifecycleEvents,
-              }),
+              subscribe: PubSub.subscribe(lifecyclePubSub),
+              snapshot: PubSub.publish(lifecyclePubSub, readyEvent).pipe(
+                Effect.as({
+                  sequence: 1,
+                  events: lifecycleEvents,
+                }),
+              ),
               stream: liveEvents,
             },
           },
@@ -8424,6 +8454,10 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     "bootstraps first-send worktree turns on the server before dispatching turn start",
     () =>
       Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const projectCwd = yield* fs
+          .makeTempDirectoryScoped({ prefix: "t3-bootstrap-project-" })
+          .pipe(Effect.flatMap((dir) => fs.realPath(dir)));
         const dispatchedCommands: Array<OrchestrationCommand> = [];
         const bootstrapGitOperations: string[] = [];
         const refreshStatus = vi.fn((_: string) =>
@@ -8509,6 +8543,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             projectSetupScriptRunner: {
               runForThread,
             },
+            projectionSnapshotQuery: defaultProjectProjectionLayer(projectCwd),
           },
         });
 
@@ -8541,7 +8576,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                   createdAt,
                 },
                 prepareWorktree: {
-                  projectCwd: "/tmp/project",
+                  projectCwd,
                   baseBranch: "main",
                   branch: "t3code/bootstrap-refName",
                   startFromOrigin: true,
@@ -8565,18 +8600,18 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
           ],
         );
         assert.deepEqual(createWorktree.mock.calls[0]?.[0], {
-          cwd: "/tmp/project",
+          cwd: projectCwd,
           refName: fetchedOriginCommit,
           newRefName: "t3code/bootstrap-refName",
           baseRefName: "main",
           path: null,
         });
         assert.deepEqual(fetchRemote.mock.calls[0]?.[0], {
-          cwd: "/tmp/project",
+          cwd: projectCwd,
           remoteName: "origin",
         });
         assert.deepEqual(resolveRemoteTrackingCommit.mock.calls[0]?.[0], {
-          cwd: "/tmp/project",
+          cwd: projectCwd,
           refName: "main",
           fallbackRemoteName: "origin",
         });
@@ -8588,7 +8623,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         assert.deepEqual(runForThread.mock.calls[0]?.[0], {
           threadId: ThreadId.make("thread-bootstrap"),
           projectId: defaultProjectId,
-          projectCwd: "/tmp/project",
+          projectCwd,
           worktreePath: "/tmp/bootstrap-worktree",
         });
         assert.deepEqual(refreshStatus.mock.calls[0]?.[0], "/tmp/bootstrap-worktree");
@@ -8696,6 +8731,10 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
 
   it.effect("records setup-script failures without aborting bootstrap turn start", () =>
     Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const projectCwd = yield* fs
+        .makeTempDirectoryScoped({ prefix: "t3-bootstrap-project-" })
+        .pipe(Effect.flatMap((dir) => fs.realPath(dir)));
       const dispatchedCommands: Array<OrchestrationCommand> = [];
       const createWorktree = vi.fn(
         (_: Parameters<GitVcsDriver.GitVcsDriver["Service"]["createWorktree"]>[0]) =>
@@ -8738,6 +8777,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
           projectSetupScriptRunner: {
             runForThread,
           },
+          projectionSnapshotQuery: defaultProjectProjectionLayer(projectCwd),
         },
       });
 
@@ -8770,7 +8810,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                 createdAt,
               },
               prepareWorktree: {
-                projectCwd: "/tmp/project",
+                projectCwd,
                 baseBranch: "main",
                 branch: "t3code/bootstrap-refName",
               },
@@ -8801,6 +8841,10 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
 
   it.effect("does not misattribute setup activity dispatch failures as setup launch failures", () =>
     Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const projectCwd = yield* fs
+        .makeTempDirectoryScoped({ prefix: "t3-bootstrap-project-" })
+        .pipe(Effect.flatMap((dir) => fs.realPath(dir)));
       const dispatchedCommands: Array<OrchestrationCommand> = [];
       const createWorktree = vi.fn(
         (_: Parameters<GitVcsDriver.GitVcsDriver["Service"]["createWorktree"]>[0]) =>
@@ -8859,6 +8903,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
           projectSetupScriptRunner: {
             runForThread,
           },
+          projectionSnapshotQuery: defaultProjectProjectionLayer(projectCwd),
         },
       });
 
@@ -8891,7 +8936,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                 createdAt,
               },
               prepareWorktree: {
-                projectCwd: "/tmp/project",
+                projectCwd,
                 baseBranch: "main",
                 branch: "t3code/bootstrap-refName",
               },
@@ -8924,6 +8969,10 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
 
   it.effect("cleans up created bootstrap threads when worktree creation defects", () =>
     Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const projectCwd = yield* fs
+        .makeTempDirectoryScoped({ prefix: "t3-bootstrap-project-" })
+        .pipe(Effect.flatMap((dir) => fs.realPath(dir)));
       const dispatchedCommands: Array<OrchestrationCommand> = [];
       const createWorktree = vi.fn(
         (_: Parameters<GitVcsDriver.GitVcsDriver["Service"]["createWorktree"]>[0]) =>
@@ -8943,6 +8992,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
               }),
             readEvents: () => Stream.empty,
           },
+          projectionSnapshotQuery: defaultProjectProjectionLayer(projectCwd),
         },
       });
 
@@ -8975,7 +9025,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                 createdAt,
               },
               prepareWorktree: {
-                projectCwd: "/tmp/project",
+                projectCwd,
                 baseBranch: "main",
                 branch: "t3code/bootstrap-refName",
               },

@@ -15,6 +15,7 @@ import {
   type RefObject,
 } from "react";
 
+import { useLatestRef } from "../../hooks/useLatestRef";
 import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
 import { cn } from "../../lib/utils";
 import { readImageFilesToDraftUploads } from "./vibeTags";
@@ -100,18 +101,12 @@ export function useVibeSteerAttachments({
   const generationRef = useRef(0);
   const mountedRef = useRef(true);
 
-  const maxAttachmentsRef = useRef(maxAttachments);
-  maxAttachmentsRef.current = maxAttachments;
-  const disabledRef = useRef(disabled);
-  disabledRef.current = disabled;
-  const environmentIdRef = useRef(environmentId);
-  environmentIdRef.current = environmentId;
-  const limitMessageRef = useRef(limitMessage);
-  limitMessageRef.current = limitMessage;
-  const onErrorRef = useRef(onError);
-  onErrorRef.current = onError;
-  const onClearErrorRef = useRef(onClearError);
-  onClearErrorRef.current = onClearError;
+  const maxAttachmentsRef = useLatestRef(maxAttachments);
+  const disabledRef = useLatestRef(disabled);
+  const environmentIdRef = useLatestRef(environmentId);
+  const limitMessageRef = useLatestRef(limitMessage);
+  const onErrorRef = useLatestRef(onError);
+  const onClearErrorRef = useLatestRef(onClearError);
 
   useEffect(() => {
     mountedRef.current = true;

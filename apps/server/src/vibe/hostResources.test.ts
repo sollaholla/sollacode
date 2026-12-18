@@ -990,7 +990,7 @@ describe("Vibe host resource leases", () => {
               description: "Must not steal reserved slot",
             });
 
-            yield* drainTimes(scheduler, 2);
+            yield* drainTimes(scheduler, 3);
             let snap = yield* boards.snapshot(projectA);
             const thread1 = snap.items.find((i) => i.itemId === item1.itemId)!.workerThreadId!;
             const thread2 = snap.items.find((i) => i.itemId === item2.itemId)!.workerThreadId!;

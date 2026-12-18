@@ -10,6 +10,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { useLatestRef } from "../../hooks/useLatestRef";
 import { cn } from "../../lib/utils";
 
 /**
@@ -69,10 +70,8 @@ export function VibeInlineTagAdder({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
-  const onAddTagRef = useRef(onAddTag);
-  onAddTagRef.current = onAddTag;
+  const draftRef = useLatestRef(draft);
+  const onAddTagRef = useLatestRef(onAddTag);
   const suppressBlurCommitRef = useRef(false);
   const outsidePointerActiveRef = useRef(false);
   const pendingOutsideBlurRef = useRef(false);

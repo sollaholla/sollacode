@@ -78,7 +78,12 @@ describe("useLatestRef", () => {
 
     const violations: string[] = [];
     for (const file of files) {
-      const lines = NodeFS.readFileSync(file, "utf8").split("\n");
+      const source = NodeFS.readFileSync(file, "utf8");
+      // Skip non-React imperative modules (no JSX file extension and no React hook calls).
+      if (!file.endsWith(".tsx") && !/\buse[A-Z]\w*\s*\(/.test(source)) {
+        continue;
+      }
+      const lines = source.split("\n");
       for (let index = 0; index < lines.length; index += 1) {
         const line = lines[index] ?? "";
         if (/^ {2}[a-zA-Z0-9_]+\.current\s*=/.test(line)) {

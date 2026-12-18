@@ -92,6 +92,7 @@ export function BackupWorktreesDirRow(props: { environmentId: EnvironmentId; lab
             accessibilityRole="button"
             className="rounded-full px-2.5 py-1.5 disabled:opacity-40"
             disabled={saving || !settings}
+            hitSlop={8}
             onPress={() => void commit(trimmed)}
           >
             <Text className="font-t3-medium text-primary">{saving ? "Saving…" : "Save"}</Text>
@@ -101,6 +102,7 @@ export function BackupWorktreesDirRow(props: { environmentId: EnvironmentId; lab
             accessibilityRole="button"
             className="rounded-full px-2.5 py-1.5 disabled:opacity-40"
             disabled={saving || !settings}
+            hitSlop={8}
             onPress={() => void commit("")}
           >
             <Text className="font-t3-medium text-foreground-muted">Clear</Text>

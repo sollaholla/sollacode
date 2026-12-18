@@ -25,6 +25,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { useLatestRef } from "../../hooks/useLatestRef";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import {
@@ -143,10 +144,8 @@ export function useVibeItemSteer({
   const mountedRef = useRef(true);
   const activeItemIdRef = useRef(item.itemId);
   const confirmTimerRef = useRef<number | null>(null);
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
-  const onSteerRef = useRef(onSteer);
-  onSteerRef.current = onSteer;
+  const draftRef = useLatestRef(draft);
+  const onSteerRef = useLatestRef(onSteer);
 
   const clearError = useCallback(() => {
     setError((current) => (current ? null : current));

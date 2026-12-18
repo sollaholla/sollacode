@@ -23,10 +23,12 @@ describe("ThreadTitle", () => {
     const root = createRoot(container);
     await act(async () => root.render(<ThreadTitle title={title} />));
     const trigger = container.querySelector<HTMLButtonElement>("[data-slot=popover-trigger]")!;
-    Object.defineProperty(trigger, "scrollWidth", { configurable: true, value: widths.scroll });
-    Object.defineProperty(trigger, "clientWidth", { configurable: true, value: widths.client });
+    const titleText = trigger.firstElementChild as HTMLElement;
+    Object.defineProperty(titleText, "scrollWidth", { configurable: true, value: widths.scroll });
+    Object.defineProperty(titleText, "clientWidth", { configurable: true, value: widths.client });
     return {
       trigger,
+      titleText,
       cleanup: async () => {
         await act(async () => root.unmount());
         container.remove();
@@ -39,13 +41,13 @@ describe("ThreadTitle", () => {
     );
 
   it("keeps the accessible name on the heading and one line in the header", async () => {
-    const { trigger, cleanup } = await mountWithWidths("Fix missing Sonnet 5.5", {
+    const { trigger, titleText, cleanup } = await mountWithWidths("Fix missing Sonnet 5.5", {
       scroll: 100,
       client: 100,
     });
     try {
       expect(trigger.closest("h1")?.getAttribute("aria-label")).toBe("Fix missing Sonnet 5.5");
-      expect(trigger.className).toContain("truncate");
+      expect(titleText.className).toContain("truncate");
     } finally {
       await cleanup();
     }

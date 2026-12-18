@@ -278,8 +278,6 @@ function useMergedSettingsAtom<T>(
   selector: ((settings: UnifiedSettings) => T) | undefined,
 ): T {
   const registry = useContext(RegistryContext);
-  const selectorRef = useRef(selector);
-  selectorRef.current = selector;
   const cacheRef = useRef<{
     readonly server: ServerSettings;
     readonly client: ClientSettings;
@@ -303,23 +301,22 @@ function useMergedSettingsAtom<T>(
   const getSnapshot = useCallback((): T => {
     const server = registry.get(serverSettingsAtom) ?? DEFAULT_SERVER_SETTINGS;
     const client = getClientSettingsSnapshot();
-    const sel = selectorRef.current;
     const cached = cacheRef.current;
     const sameInputs =
       cached !== null && Object.is(cached.server, server) && Object.is(cached.client, client);
 
-    if (sameInputs && Object.is(cached.selector, sel)) {
+    if (sameInputs && Object.is(cached.selector, selector)) {
       return cached.selected;
     }
 
     const merged = sameInputs ? cached.merged : mergeEnvironmentSettings(server, client);
-    const nextSelected = sel ? sel(merged) : (merged as T);
+    const nextSelected = selector ? selector(merged) : (merged as T);
     if (cached !== null && Object.is(cached.selected, nextSelected)) {
       cacheRef.current = {
         server,
         client,
         merged,
-        selector: sel,
+        selector,
         selected: cached.selected,
       };
       return cached.selected;
@@ -329,17 +326,16 @@ function useMergedSettingsAtom<T>(
       server,
       client,
       merged,
-      selector: sel,
+      selector,
       selected: nextSelected,
     };
     return nextSelected;
-  }, [registry, serverSettingsAtom]);
+  }, [registry, selector, serverSettingsAtom]);
 
   const getServerSnapshot = useCallback((): T => {
     const merged = mergeEnvironmentSettings(DEFAULT_SERVER_SETTINGS, DEFAULT_CLIENT_SETTINGS);
-    const sel = selectorRef.current;
-    return sel ? sel(merged) : (merged as T);
-  }, []);
+    return selector ? selector(merged) : (merged as T);
+  }, [selector]);
 
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 }
@@ -347,8 +343,6 @@ function useMergedSettingsAtom<T>(
 export function useClientSettings<T = ClientSettings>(
   selector?: (settings: ClientSettings) => T,
 ): T {
-  const selectorRef = useRef(selector);
-  selectorRef.current = selector;
   const cacheRef = useRef<{
     readonly source: ClientSettings;
     readonly selector: ((settings: ClientSettings) => T) | undefined;
@@ -357,24 +351,26 @@ export function useClientSettings<T = ClientSettings>(
 
   const getSnapshot = useCallback((): T => {
     const source = getClientSettingsSnapshot();
-    const sel = selectorRef.current;
     const cached = cacheRef.current;
-    if (cached !== null && Object.is(cached.source, source) && Object.is(cached.selector, sel)) {
+    if (
+      cached !== null &&
+      Object.is(cached.source, source) &&
+      Object.is(cached.selector, selector)
+    ) {
       return cached.selected;
     }
-    const nextSelected = sel ? sel(source) : (source as T);
+    const nextSelected = selector ? selector(source) : (source as T);
     if (cached !== null && Object.is(cached.selected, nextSelected)) {
-      cacheRef.current = { source, selector: sel, selected: cached.selected };
+      cacheRef.current = { source, selector, selected: cached.selected };
       return cached.selected;
     }
-    cacheRef.current = { source, selector: sel, selected: nextSelected };
+    cacheRef.current = { source, selector, selected: nextSelected };
     return nextSelected;
-  }, []);
+  }, [selector]);
 
   const getServerSnapshot = useCallback((): T => {
-    const sel = selectorRef.current;
-    return sel ? sel(DEFAULT_CLIENT_SETTINGS) : (DEFAULT_CLIENT_SETTINGS as T);
-  }, []);
+    return selector ? selector(DEFAULT_CLIENT_SETTINGS) : (DEFAULT_CLIENT_SETTINGS as T);
+  }, [selector]);
 
   return useSyncExternalStore(subscribeClientSettings, getSnapshot, getServerSnapshot);
 }

@@ -10,6 +10,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { vibeEnvironment } from "../../state/vibe";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
+import { randomUUID } from "~/lib/utils";
 
 type Request = DurableJobInput["request"];
 
@@ -153,7 +154,7 @@ export function DurableJobs({
                   placeholder={'["/usr/bin/make","test"]'}
                   onChange={(event) => {
                     setCommand(event.target.value);
-                    setJobId(crypto.randomUUID());
+                    setJobId(randomUUID());
                   }}
                 />
               </label>

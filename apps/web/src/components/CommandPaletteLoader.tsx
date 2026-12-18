@@ -3,6 +3,7 @@ import { useCallback, useEffect, useReducer, useRef, type ReactNode, type RefObj
 
 import { onOpenCommandPalette } from "../commandPaletteBus";
 import { ComposerHandleContext } from "../composerHandleContext";
+import { useLatestRef } from "../hooks/useLatestRef";
 import { useRouteThreadTarget } from "../hooks/useRouteThreadTarget";
 import { resolveShortcutCommand } from "../keybindings";
 import { isPreviewFocused } from "../lib/previewFocus";
@@ -61,8 +62,7 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
   const [hasLoadedPalette, markPaletteLoaded] = useReducer(() => true, false);
   const composerHandleRef = useRef<ChatComposerHandle | null>(null);
   const lastFocusedBeforeOpenRef = useRef<HTMLElement | null>(null);
-  const openRef = useRef(state.open);
-  openRef.current = state.open;
+  const openRef = useLatestRef(state.open);
   const setOpen = useCallback((open: boolean) => dispatch({ _tag: "SetOpen", open }), []);
   const toggleMode = useCallback(
     (mode: SearchOverlayMode) => dispatch({ _tag: "ToggleMode", mode }),

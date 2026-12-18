@@ -4383,10 +4383,10 @@ describe("ProviderCommandReactor", () => {
         leaseExpiresAt: "2099-01-01T00:00:00.000Z",
       });
       if (!claimed) throw new Error("the delivery obligation could not be claimed");
-      const startedAt = DateTime.toEpochMillis(DateTime.nowUnsafe());
       const outcome = await harness.attemptWork(
         handlers.get("active-turn-recovery")!({ ...claimed, state: "executing", blockedReason }),
       );
+      const finishedAt = DateTime.toEpochMillis(DateTime.nowUnsafe());
       if (outcome.state !== "sleeping") throw new Error(`expected sleeping, got ${outcome.state}`);
       // Put the row back so the next attempt can claim it again.
       await harness.transitionObligation({
@@ -4400,7 +4400,7 @@ describe("ProviderCommandReactor", () => {
         blockedReason: outcome.reason ?? null,
         updatedAt: "2026-10-11T15:42:14.000Z",
       });
-      return { reason: outcome.reason, waitMs: Date.parse(outcome.nextAttemptAt) - startedAt };
+      return { reason: outcome.reason, waitMs: Date.parse(outcome.nextAttemptAt) - finishedAt };
     };
 
     // The first time, the turn may really have just ended: retry at once.

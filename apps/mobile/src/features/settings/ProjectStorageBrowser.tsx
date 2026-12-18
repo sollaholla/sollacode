@@ -299,6 +299,7 @@ export function ProjectStorageBrowser({
                           accessibilityLabel={entry.path + ", " + label}
                           accessibilityState={{ selected: checked, disabled }}
                           disabled={disabled}
+                          hitSlop={8}
                           onPress={() => browser.toggle(entry.path)}
                           className="gap-1 py-1"
                         >

@@ -27,6 +27,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { useLatestRef } from "../../hooks/useLatestRef";
 import { cn, isMacPlatform } from "../../lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
@@ -297,10 +298,8 @@ export function VibeBoardSteerDialog({
   const submittingRef = useRef(false);
   const mountedRef = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
-  const onSteerRef = useRef(onSteer);
-  onSteerRef.current = onSteer;
+  const draftRef = useLatestRef(draft);
+  const onSteerRef = useLatestRef(onSteer);
 
   const clearError = useCallback(() => {
     setError((current) => (current ? null : current));

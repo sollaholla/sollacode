@@ -461,7 +461,7 @@ describe("composer push-to-talk action", () => {
     });
     expect(markup).not.toContain("<span>Apply changes</span>");
     expect(markup).toContain('class="sr-only">Apply changes</span>');
-    expect(markup).toContain("w-9 px-0 sm:w-8");
+    expect(markup).toContain("w-8 px-0");
     expect(markup).toContain(
       'aria-label="Apply conversation changes: gpt-6-astra with high effort"',
     );

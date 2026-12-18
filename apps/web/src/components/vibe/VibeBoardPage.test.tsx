@@ -1444,7 +1444,7 @@ describe("VibeBoardPage", () => {
         '[data-testid="vibe-board-status-popover"]',
       )!;
       expect(statusPopover).not.toBeNull();
-      expect(statusPopover.textContent).toContain("Idle");
+      expect(statusPopover.textContent).toContain("Running");
       expect(statusPopover.textContent).toContain("Deploy failed");
       expect(statusPopover.textContent).toContain("View deploy failure");
       // Status light popover does not duplicate Pause/Resume controls from the three-dots menu.

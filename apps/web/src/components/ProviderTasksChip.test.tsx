@@ -130,7 +130,7 @@ describe("ProviderTasksChip", () => {
 
     expect(markup).toContain('data-chat-composer-status-chip="background-tasks"');
     expect(markup).toContain('aria-label="1 background task active. Show background tasks."');
-    expect(markup).toContain("text-gold-600");
+    expect(markup).toContain("text-gold-700");
     // The rows live in the popup, which stays closed until the chip is tapped.
     expect(markup).not.toContain(task.title);
   });
@@ -147,6 +147,6 @@ describe("ProviderTasksChip", () => {
 
     expect(markup).toContain('aria-label="2 background tasks need a look. Show background tasks."');
     expect(markup).toContain("text-muted-foreground");
-    expect(markup).not.toContain("text-gold-600");
+    expect(markup).not.toContain("text-gold-700");
   });
 });

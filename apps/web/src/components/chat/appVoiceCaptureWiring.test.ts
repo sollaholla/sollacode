@@ -19,7 +19,7 @@ import { describe, expect, it } from "vite-plus/test";
 const WEB_SRC = NodePath.join(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..", "..");
 
 const CALL_SITES = [
-  NodePath.join(WEB_SRC, "components", "ChatView.tsx"),
+  NodePath.join(WEB_SRC, "components", "chatView", "useChatViewThreadState.tsx"),
   NodePath.join(WEB_SRC, "components", "chat", "ComposerPrimaryActions.tsx"),
 ];
 

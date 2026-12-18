@@ -619,7 +619,8 @@ describe("MessagesTimeline mounted scroll ownership", () => {
     );
     const closedWork = container.querySelector('[data-timeline-row-id="before-switch"]');
     expect(closedWork?.getAttribute("data-work-card-edge")).toBe("solo");
-    expect(closedWork?.closest("[data-timeline-root]")?.classList.contains("pb-4")).toBe(true);
+    expect(closedWork?.closest("[data-timeline-root]")?.classList.contains("pb-2")).toBe(true);
+    expect(closedWork?.closest("[data-timeline-root]")?.classList.contains("sm:pb-4")).toBe(true);
     expect(
       container
         .querySelector('[role="separator"]')

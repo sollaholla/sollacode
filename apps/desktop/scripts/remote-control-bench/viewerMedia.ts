@@ -142,7 +142,7 @@ export async function startMediaViewer(options: {
     stats: () => ({
       codecs,
       fatal,
-      ...(subscriber?.stats() ?? {}),
+      ...subscriber?.stats(),
       ...(nativeFrame ? { nativeFrame } : {}),
     }),
     stop: async () => {

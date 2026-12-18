@@ -1,4 +1,5 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 const FOCUSABLE_SELECTOR =
   'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"]), [tabindex="-1"]';
@@ -550,8 +551,7 @@ export function useModalEscapeDismiss(
   onDismiss: () => void,
   enabled = true,
 ): void {
-  const onDismissRef = useRef(onDismiss);
-  onDismissRef.current = onDismiss;
+  const onDismissRef = useLatestRef(onDismiss);
 
   useEffect(() => {
     if (!enabled || typeof document === "undefined") return;
@@ -587,8 +587,7 @@ export function useModalFocusTrap(
       : null,
   );
   const previouslyFocusedRef = useRef<HTMLElement | null>(initialPreviouslyFocused);
-  const enabledRef = useRef(enabled);
-  enabledRef.current = enabled;
+  const enabledRef = useLatestRef(enabled);
 
   // Capture trigger focus and move focus into the modal synchronously before
   // paint (and before passive `useModalInertBackground` sets `inert` on the

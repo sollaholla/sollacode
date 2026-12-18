@@ -27,6 +27,7 @@ import {
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { useOpenInPreferredEditor } from "~/editorPreferences";
+import { useLatestRef } from "~/hooks/useLatestRef";
 import { useIsMobile } from "~/hooks/useMediaQuery";
 import { openPullRequestLink } from "~/lib/openPullRequestLink";
 import {
@@ -269,8 +270,7 @@ export default function GitActionsControl({
   const initAction = useVcsInitAction(sourceControlScope);
   const [gitInitDialogOpen, setGitInitDialogOpen] = useState(false);
   const activeScopeKey = `${activeEnvironmentId ?? ""}:${activeThreadRef?.threadId ?? ""}:${gitCwd ?? ""}`;
-  const activeScopeKeyRef = useRef(activeScopeKey);
-  activeScopeKeyRef.current = activeScopeKey;
+  const activeScopeKeyRef = useLatestRef(activeScopeKey);
   useEffect(() => {
     setGitInitDialogOpen(false);
   }, [activeScopeKey]);

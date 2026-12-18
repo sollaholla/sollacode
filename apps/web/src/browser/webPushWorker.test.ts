@@ -277,7 +277,12 @@ describe("offline screen", () => {
       caches: {
         match: vi.fn(async () => saved?.clone() ?? undefined),
         open: vi.fn(async () => ({ add })),
-        keys: vi.fn(async () => ["solla-offline-v0", "solla-offline-v1", "other"]),
+        keys: vi.fn(async () => [
+          "solla-offline-v0",
+          "solla-offline-v1",
+          "solla-offline-v2",
+          "other",
+        ]),
         delete: vi.fn(async () => true),
       },
     };
@@ -384,6 +389,7 @@ describe("offline screen", () => {
     const w = worker([], undefined, env);
     await w.dispatch("activate", {});
     expect(env.caches.delete).toHaveBeenCalledWith("solla-offline-v0");
-    expect(env.caches.delete).toHaveBeenCalledTimes(1);
+    expect(env.caches.delete).toHaveBeenCalledWith("solla-offline-v1");
+    expect(env.caches.delete).toHaveBeenCalledTimes(2);
   });
 });

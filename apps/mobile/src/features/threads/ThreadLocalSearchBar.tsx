@@ -24,6 +24,7 @@ import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/AppText";
+import { useLatestRef } from "../../hooks/useLatestRef";
 import type { ThreadFeedEntry } from "../../lib/threadActivity";
 import { useThemeColor } from "../../lib/useThemeColor";
 import {
@@ -96,8 +97,7 @@ export function ThreadLocalSearchBar(props: {
 
   const matches = result.matches;
   const matchCount = matches.length;
-  const matchesRef = useRef(matches);
-  matchesRef.current = matches;
+  const matchesRef = useLatestRef(matches);
 
   const queryKey = `${deferredQuery}\u0000${mode}\u0000${caseSensitive}\u0000${markdownSource}`;
   const resolvedActiveIndex = useMemo(() => {
@@ -112,8 +112,7 @@ export function ThreadLocalSearchBar(props: {
     resolvedActiveIndex >= 0 && resolvedActiveIndex < matchCount
       ? (matches[resolvedActiveIndex] ?? null)
       : null;
-  const activeMatchRef = useRef(activeMatch);
-  activeMatchRef.current = activeMatch;
+  const activeMatchRef = useLatestRef(activeMatch);
 
   useEffect(() => {
     onActiveRowIdChange?.(activeMatch?.rowId ?? null);

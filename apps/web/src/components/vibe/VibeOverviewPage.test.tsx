@@ -1569,14 +1569,14 @@ describe("VibeOverviewPage", () => {
         ]),
       );
 
-      // Active-agent board sorts first, actively deploying board tie-breaks ahead of idle needsYou, then idle boards.
+      // Boards holding active slots (including needsYou) sort first, ahead of deploying and idle boards.
       const orderedTitles = cards.map(
         (card) => card.querySelector('[data-testid="vibe-overview-project-title"]')?.textContent,
       );
       expect(orderedTitles).toEqual([
+        "Acme Needs You",
         "Acme Merging",
         "Acme Deploying",
-        "Acme Needs You",
         "Acme Revised Only",
         "Acme Shipped",
       ]);

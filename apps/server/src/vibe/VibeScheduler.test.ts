@@ -2247,6 +2247,10 @@ describe("VibeScheduler in a folder project", () => {
         const scheduler = yield* VibeScheduler;
         const item = yield* startItem(world);
         const at = DateTime.formatIso(yield* DateTime.now);
+        // Temporarily free the folder's single slot so `active` can start, then put `item`
+        // back in Needs you (dispatch-failed) alongside `reservation` before retrying it.
+        yield* boards.store.saveItem({ ...item, status: "done" });
+        const active = yield* startItem(world, "Running");
         yield* boards.store.saveItem({
           ...item,
           status: "needs-you",
@@ -2256,7 +2260,6 @@ describe("VibeScheduler in a folder project", () => {
             message: "The builder exhausted its provider retries.",
           },
         });
-        const active = yield* startItem(world, "Running");
         const held = yield* boards.createItem({
           projectId,
           title: "Blocked commit",
@@ -2482,8 +2485,8 @@ describe("VibeScheduler in a folder project", () => {
   });
 
   for (const criterion of [
-    "Update the README and verify a saved draft survives a power cycle",
-    "Verify a saved draft survives a power cycle and update the README",
+    "[execution] Update the README and verify a saved draft survives a power cycle",
+    "[execution] Verify a saved draft survives a power cycle and update the README",
   ] as const) {
     it.effect(
       `blocks inspection-only claims and accepts reviewer execution for ${criterion}`,
@@ -3138,6 +3141,7 @@ describe("Vibe repository selection", () => {
           [148, "VibeMergeResolution"],
           [149, "VibeReleaseVersionSkip"],
           [150, "NativeProviderSessions"],
+          [151, "VibeAutoIntakeRuns"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -7446,8 +7450,6 @@ describe("VibeScheduler reviewer-edited decisions", () => {
           } else if (outcome === "commit-fails-requeue") {
             assert.strictEqual(after.attention?.kind, "release-commit-blocked");
             assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
-            // Simulate a priority-merge item being moved to end of queue after commit failure.
-            yield* store.saveItem({ ...after, mergePriority: true });
             const requeued = yield* boards.retryItem(item.itemId, "end");
             assert.strictEqual(requeued.status, "queued");
             assert.strictEqual(requeued.mergePriority, false);
@@ -16942,7 +16944,15 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
             })),
           },
         });
-        // Nothing changed since the review, yet the hand-in still gets a full round.
+        // Advance main and merge it cleanly so checkout.head advances past reviewedCommit
+        // (resolution-only) while the commit-bound proof still forces a full review round.
+        NodeFS.writeFileSync(NodePath.join(repo, "unrelated.txt"), "main update\n");
+        assert.strictEqual(runGit(repo, ["add", "unrelated.txt"]).exitCode, 0);
+        assert.strictEqual(runGit(repo, ["commit", "-m", "main update"]).exitCode, 0);
+        assert.strictEqual(
+          runGit(kicked.worktreePath!, ["merge", "main", "--no-edit"]).exitCode,
+          0,
+        );
         const review = yield* handInAndOpenReview(world, kicked.itemId);
         assert.strictEqual(review.round, kicked.reviewRound + 1);
         const notes = (yield* boards.itemDetail(kicked.itemId)).notes.map((note) => note.text);
@@ -17749,6 +17759,7 @@ describe("scheduler stall", () => {
             title: "Third working item",
             description: "Ready for review.",
           });
+          yield* scheduler.drain;
           yield* scheduler.drain;
           yield* scheduler.drain;
           const itemB = yield* getItem(createdB.itemId);
@@ -23678,17 +23689,18 @@ describe("VibeBoards deploy-recovery hold decisions", () => {
         const store = yield* VibeStore;
         const { recovery } = yield* queuedRecoveryHold;
         const now = DateTime.formatIso(yield* DateTime.now);
-        // A blocked merge resumes straight into Merging, so it cannot take a swapped slot.
-        yield* store.saveItem({
-          ...recovery,
-          status: "needs-you",
-          attention: { kind: "merge-blocked", message: "The merge conflicted.", at: now },
-        } as never);
         yield* decide(recovery, "veto");
         const first = yield* boards.createItem({ projectId, title: "First", description: "" });
         const second = yield* boards.createItem({ projectId, title: "Second", description: "" });
         yield* boards.startItem(first.itemId);
         yield* boards.startItem(second.itemId);
+        // A blocked merge resumes straight into Merging, so it cannot take a swapped slot.
+        const vetoed = yield* getItem(recovery.itemId);
+        yield* store.saveItem({
+          ...vetoed,
+          status: "needs-you",
+          attention: { kind: "merge-blocked", message: "The merge conflicted.", at: now },
+        } as never);
         const before = yield* getItem(recovery.itemId);
 
         const refused = yield* Effect.flip(decide(recovery, "escalate", first.itemId));

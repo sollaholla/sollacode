@@ -2,6 +2,7 @@ import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contract
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts";
 import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useLatestRef } from "~/hooks/useLatestRef";
 import {
   canDropComposerFiles,
   fileFromComposerImageDrop,
@@ -155,8 +156,7 @@ export function useComposerAttachmentsAndTransfer(
   } = params;
 
   const pendingImageDropsRef = useRef(new Map<string, PendingImageDrop>());
-  const currentDraftKeyRef = useRef(draftKey);
-  currentDraftKeyRef.current = draftKey;
+  const currentDraftKeyRef = useLatestRef(draftKey);
   const isMountedRef = useRef(true);
   const [pendingImageDrops, setPendingImageDrops] = useState<ReadonlyMap<string, PendingImageDrop>>(
     () => new Map(),

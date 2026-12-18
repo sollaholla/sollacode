@@ -140,7 +140,7 @@ export function resolveVibeWorkflowBadge(
       return {
         ...info,
         pillClassName: "bg-emerald-500/12 dark:bg-emerald-500/18",
-        textClassName: "text-emerald-700 dark:text-emerald-300",
+        textClassName: "text-emerald-800 dark:text-emerald-300",
       };
     case "deploy":
     case "steer":
@@ -153,7 +153,7 @@ export function resolveVibeWorkflowBadge(
     case "tag":
       return {
         ...info,
-        pillClassName: "bg-muted",
+        pillClassName: "bg-subtle",
         textClassName: "text-foreground-muted",
       };
   }

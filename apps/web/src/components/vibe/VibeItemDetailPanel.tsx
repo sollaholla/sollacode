@@ -101,6 +101,7 @@ import {
 } from "react";
 
 import { displayAssetThumbnailUrl, markDisplayedImage, useAssetUrl } from "../../assets/assetUrls";
+import { useLatestRef } from "../../hooks/useLatestRef";
 import { useIsMobile, useMediaQuery } from "../../hooks/useMediaQuery";
 import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
 import { cn } from "../../lib/utils";
@@ -968,8 +969,7 @@ export function VibeItemDetailPanel({
       ) ?? false
     );
   }, [fallbackFocus, initialOpener, item.itemId, returnFocus]);
-  const resolveFinalFocusRef = useRef(resolveFinalFocus);
-  resolveFinalFocusRef.current = resolveFinalFocus;
+  const resolveFinalFocusRef = useLatestRef(resolveFinalFocus);
   useEffect(() => {
     if (!isMobile) return;
     return () => {

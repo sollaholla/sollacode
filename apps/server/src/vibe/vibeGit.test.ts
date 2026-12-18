@@ -200,7 +200,7 @@ describe("Vibe worker verification inputs", () => {
     );
     const lookup = ["worktree", "list", "--porcelain", "-z"];
     expect(guidance).toContain(`git ${lookup.join(" ")}`);
-    expect(guidance).toContain("same project's main checkout read-only");
+    expect(guidance).toContain("check the project's primary checkout read-only");
     expect(guidance).toContain("Never access peer worktrees");
     const first = git(worktree, ...lookup).split("\0")[0]!;
     expect(first).toBe(`worktree ${NodeFS.realpathSync(repo)}`);
@@ -222,8 +222,8 @@ describe("Vibe worker verification inputs", () => {
     const denied = verify(NodeFS.realpathSync(worktree));
     expect(denied.status).toBe(1);
     expect(denied.stderr).toContain("ERR_ACCESS_DENIED");
-    expect(guidance).toContain("sandbox denials and mandatory approvals");
-    expect(guidance).toContain("ask once for the specific missing access or decision");
+    expect(guidance).toContain("sandbox denials, and mandatory approvals");
+    expect(guidance).toContain("ask once via the required approval flow");
     expect(read(repo, asset)).toBe("glTF");
     expect(git(repo, "status", "--porcelain")).toBe(before);
     expect(NodeFS.existsSync(NodePath.join(worktree, asset))).toBe(false);
