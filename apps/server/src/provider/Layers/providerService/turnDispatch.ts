@@ -72,7 +72,7 @@ import {
   withSollaKnownToolsForProvider,
   type ProviderServiceMethod,
 } from "./bindingHelpers.ts";
-import type { ProviderServiceRuntime } from "./serviceRuntime.ts";
+import { deliveryAttemptSuffix, type ProviderServiceRuntime } from "./serviceRuntime.ts";
 import type { ProviderSessionLifecycle } from "./sessionLifecycle.ts";
 
 export function makeProviderTurnDispatch(
@@ -516,7 +516,7 @@ export function makeProviderTurnDispatch(
                 yield* publishRuntimeEvent({
                   type: "message.delivered",
                   eventId: EventId.make(
-                    `provider-service-delivered:${instanceId}:${input.threadId}:${input.messageId}`,
+                    `provider-service-delivered:${instanceId}:${input.threadId}:${input.messageId}${deliveryAttemptSuffix(input.threadId, input.messageId, turn.turnId)}`,
                   ),
                   provider: adapter.provider,
                   providerInstanceId: instanceId,

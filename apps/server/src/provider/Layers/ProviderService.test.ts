@@ -837,7 +837,7 @@ it.effect("keeps a missing final visible when the same submission update repeats
     assert.equal((yield* next("turn.completed")).threadId, b);
   }),
 );
-it.effect("keeps answered checks quiet and spaces status-only reminders five minutes apart", () =>
+it.effect("refreshes only the answering turn and spaces probes five minutes apart", () =>
   Effect.gen(function* () {
     const { fake, a, b, start, send, delta, next, reply } = yield* sharedFixture();
     yield* start(a);
@@ -852,7 +852,15 @@ it.effect("keeps answered checks quiet and spaces status-only reminders five min
     const initial = fake.sendTurn.mock.calls.length;
     yield* TestClock.adjust("90 seconds");
     assert.equal(fake.sendTurn.mock.calls.length, initial + 1);
-    delta(reply(a, first.turnId, "working") + reply(b, second.turnId, "waiting"));
+    delta(
+      reply(a, first.turnId, "working") +
+        reply(a, first.turnId, "working") +
+        reply(b, second.turnId, "waiting"),
+    );
+    const heartbeat = yield* next("session.state.changed");
+    assert.equal(heartbeat.threadId, a);
+    assert.equal(heartbeat.turnId, first.turnId);
+    assert.deepEqual(heartbeat.payload, { state: "running" });
     const waiting = yield* next("session.state.changed");
     assert.equal(waiting.threadId, b);
     assert.deepInclude(waiting.payload, { sharedState: "waiting" });
@@ -867,7 +875,9 @@ it.effect("keeps answered checks quiet and spaces status-only reminders five min
       { chatId: a, requestId: first.turnId },
     ]);
     yield* TestClock.adjust("30 seconds");
-    assert.deepInclude((yield* next("session.state.changed")).payload, { sharedState: "checking" });
+    assert.deepInclude((yield* next("session.state.changed")).payload, {
+      sharedState: "checking",
+    });
     yield* TestClock.adjust("480 seconds");
     assert.deepInclude((yield* next("turn.completed")).payload, { state: "failed" });
     assert.equal(fake.sendTurn.mock.calls.length, initial + 4);
@@ -5152,6 +5162,46 @@ routing.layer("ProviderServiceLive routing", (it) => {
       assert.equal(admittedRoute.providerInstanceId, codexInstanceId);
       assert.equal(admittedRoute.sessionGeneration, readSessionGeneration(binding));
       assert.equal(admittedRoute.messageDeliveryReceipts, false);
+      yield* provider.stopSession({ threadId });
+    }),
+  );
+
+  it.effect("publishes a distinct recovery receipt for each accepted turn", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService;
+      const threadId = asThreadId("test-review:receipt");
+      const messageId = asMessageId(`active-turn-recovery-delivery:${threadId}:vibe:review:round`);
+      yield* provider.startSession(threadId, {
+        provider: CLAUDE_AGENT_DRIVER,
+        providerInstanceId: claudeAgentInstanceId,
+        threadId,
+        cwd: "/tmp/project-recovery-receipt",
+        runtimeMode: "full-access",
+      });
+      const receipts = yield* provider.streamEvents.pipe(
+        Stream.filter(
+          (event) => event.type === "message.delivered" && event.payload.messageId === messageId,
+        ),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* Effect.yieldNow;
+      for (const id of ["first", "second"]) {
+        routing.claude.sendTurn.mockImplementationOnce((_input, options) =>
+          Effect.gen(function* () {
+            yield* options?.onNativeDispatch ?? Effect.void;
+            return { threadId, turnId: asTurnId(id) };
+          }),
+        );
+        yield* provider.sendTurn({ threadId, messageId, input: "recover", attachments: [] });
+      }
+      const events = Array.from(yield* Fiber.join(receipts));
+      assert.deepEqual(
+        events.map((e) => e.turnId),
+        [asTurnId("first"), asTurnId("second")],
+      );
+      assert.equal(new Set(events.map((e) => e.eventId)).size, 2);
       yield* provider.stopSession({ threadId });
     }),
   );

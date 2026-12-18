@@ -1,3 +1,4 @@
+import { recoveryDeliverySourceMessageId } from "../../agentModeContinuation.ts";
 import {
   ApprovalRequestId,
   PROVIDER_SHARED_TURN_KIND,
@@ -738,11 +739,10 @@ export function runtimeEventToActivities(
       // messageId that embeds the origin message. Clients key the delivery
       // indicator on the origin id, so without unwrapping it here the user's
       // message reads "Queued" forever after any recovered turn.
-      const originMessageId =
-        typeof event.payload.messageId === "string"
-          ? /^active-turn-recovery-delivery:[^:]+:(.+)$/.exec(event.payload.messageId)?.[1]
-          : undefined;
-      if (originMessageId === undefined) return [receipt];
+      const originMessageId = event.payload.messageId.startsWith("active-turn-recovery-delivery:")
+        ? recoveryDeliverySourceMessageId(event.threadId, event.payload.messageId)
+        : null;
+      if (originMessageId === null) return [receipt];
       return [
         receipt,
         {

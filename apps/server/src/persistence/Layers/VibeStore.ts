@@ -468,8 +468,15 @@ type ReviewDbRow = typeof ReviewDbRow.Type;
 const nonEmptyOrNull = (value: string | null) =>
   value !== null && value.trim().length > 0 ? value : null;
 
+// Older notices attributed every interruption to a person, even provider timeouts.
+const attentionText = (row: Pick<ItemDbRow, "attentionMessage" | "attentionKind">) =>
+  row.attentionKind === "stopped" &&
+  row.attentionMessage === "Someone stopped the agent in its chat."
+    ? "The agent was interrupted. The original notice didn’t record why."
+    : nonEmptyOrNull(row.attentionMessage);
+
 const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
-  const attentionMessage = nonEmptyOrNull(row.attentionMessage);
+  const attentionMessage = attentionText(row);
   return {
     itemId: row.itemId,
     projectId: row.projectId,
@@ -3074,7 +3081,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         attentionItemRows(undefined).pipe(
           Effect.map((rows) =>
             rows.flatMap((row) => {
-              const message = nonEmptyOrNull(row.attentionMessage);
+              const message = attentionText(row);
               return row.attentionKind !== null && message !== null && row.attentionAt !== null
                 ? [
                     {

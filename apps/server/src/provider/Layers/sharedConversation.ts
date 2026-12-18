@@ -204,10 +204,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   ) {
     const previous = reports.get(threadId);
     if (!previous) return;
+    const answeredProbe = state !== "checking" && previous.probeAt !== undefined;
     if (state !== "checking") {
       // A reply to our silence probe is stronger than an unsolicited status loop.
       // Credit only this request when answering an explicit statusCheck probe.
-      if (previous.probeAt !== undefined) {
+      if (answeredProbe) {
         previous.answeredCheck = true;
         previous.statusOnly = true;
         delete previous.probeAt;
@@ -216,7 +217,18 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       previous.last = yield* Clock.currentTimeMillis;
       previous.hints = 0;
     }
-    if (previous.state === state) return;
+    if (previous.state === state) {
+      // Refresh this turn's watchdog once per answered probe. Omit sharedState
+      // so an unchanged reply does not append another visible activity.
+      if (answeredProbe && !substantive) {
+        yield* emit({
+          ...base(threadId, turnId, yield* now),
+          type: "session.state.changed",
+          payload: { state: "running" },
+        });
+      }
+      return;
+    }
     previous.state = state;
     yield* emit({
       ...base(threadId, turnId, yield* now),

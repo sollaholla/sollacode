@@ -5,6 +5,7 @@
  *
  * @module providerService/serviceRuntime
  */
+import { recoveryDeliverySourceMessageId } from "../../../orchestration/agentModeContinuation.ts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import {
@@ -100,6 +101,14 @@ import {
 export interface PendingTurnAnalyticsEntry {
   readonly adeInjection: ProviderTurnAdeInjection;
   readonly automatedKind?: string;
+}
+
+// A recovery reuses its source message across distinct native attempts.
+// Keep adapter echoes idempotent within each attempt.
+export function deliveryAttemptSuffix(threadId: string, messageId: string, turnId?: string) {
+  return turnId && recoveryDeliverySourceMessageId(threadId, messageId) !== null
+    ? `:${turnId}`
+    : "";
 }
 
 export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
@@ -569,7 +578,7 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
 
   const publishRuntimeEvent = (event: ProviderRuntimeEvent): Effect.Effect<void> => {
     if (event.type !== "message.delivered") return publishRuntimeEventUnchecked(event);
-    const key = `${event.providerInstanceId ?? event.provider}\u0000${event.threadId}\u0000${event.payload.messageId}`;
+    const key = `${event.providerInstanceId ?? event.provider}\u0000${event.threadId}\u0000${event.payload.messageId}${deliveryAttemptSuffix(event.threadId, event.payload.messageId, event.turnId)}`;
     return deliveryReceiptPublicationLock.withPermit(
       Effect.gen(function* () {
         if (publishedDeliveryReceiptKeys.has(key)) return;
