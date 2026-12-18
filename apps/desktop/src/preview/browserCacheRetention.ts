@@ -97,31 +97,53 @@ async function assertNoSymlinkPath(baseDir: string, relativePath: string): Promi
 async function removeDisposableDiskCaches(
   baseDir: string,
   relativeDirs: ReadonlyArray<string> = DISPOSABLE_DISK_CACHE_DIRECTORIES,
-): Promise<void> {
+): Promise<{
+  readonly removed: Array<string>;
+  readonly failures: Array<{ readonly path: string; readonly message: string }>;
+}> {
+  const removed: Array<string> = [];
+  const failures: Array<{ readonly path: string; readonly message: string }> = [];
   for (const relative of relativeDirs) {
-    const exists = await assertNoSymlinkPath(baseDir, relative);
-    if (!exists) continue;
     const target = NodePath.join(baseDir, relative);
-    // Validate subtree contains no symlinks before removing.
-    await measureCache(target);
-    await NodeFSP.rm(target, { recursive: true, force: true });
+    try {
+      const exists = await assertNoSymlinkPath(baseDir, relative);
+      if (!exists) continue;
+      // Validate subtree contains no symlinks before removing.
+      await measureCache(target);
+      await NodeFSP.rm(target, { recursive: true, force: true });
+      removed.push(relative);
+    } catch (error) {
+      failures.push({ path: target, message: String(error) });
+    }
   }
+  return { removed, failures };
 }
 
 async function measureCacheDirectories(
   baseDir: string,
   directories: ReadonlyArray<string> = CACHE_DIRECTORIES,
-): Promise<{ bytes: number; modifiedAtMs: number }> {
+  options?: { readonly tolerateErrors?: boolean },
+): Promise<{
+  bytes: number;
+  modifiedAtMs: number;
+  failures: Array<{ readonly path: string; readonly message: string }>;
+}> {
   let bytes = 0;
   let modifiedAtMs = 0;
+  const failures: Array<{ readonly path: string; readonly message: string }> = [];
   for (const cache of directories) {
-    const exists = await assertNoSymlinkPath(baseDir, cache);
-    if (!exists) continue;
-    const measured = await measureCache(NodePath.join(baseDir, cache));
-    bytes += measured.bytes;
-    modifiedAtMs = Math.max(modifiedAtMs, measured.modifiedAtMs);
+    try {
+      const exists = await assertNoSymlinkPath(baseDir, cache);
+      if (!exists) continue;
+      const measured = await measureCache(NodePath.join(baseDir, cache));
+      bytes += measured.bytes;
+      modifiedAtMs = Math.max(modifiedAtMs, measured.modifiedAtMs);
+    } catch (error) {
+      if (!options?.tolerateErrors) throw error;
+      failures.push({ path: NodePath.join(baseDir, cache), message: String(error) });
+    }
   }
-  return { bytes, modifiedAtMs };
+  return { bytes, modifiedAtMs, failures };
 }
 
 async function measureProfile(partitionsDir: string, name: string): Promise<BrowserCacheEntry> {
@@ -179,7 +201,12 @@ export async function sweepBrowserCaches(input: {
       )
         continue;
       await input.clearCaches(entry.name);
-      await removeDisposableDiskCaches(NodePath.join(input.partitionsDir, entry.name));
+      const diskResult = await removeDisposableDiskCaches(
+        NodePath.join(input.partitionsDir, entry.name),
+      );
+      for (const failure of diskResult.failures) {
+        failures.push({ profile: entry.name, message: `${failure.path}: ${failure.message}` });
+      }
       const after = await measureProfile(input.partitionsDir, entry.name);
       removed.push({ profile: entry.name, bytes: Math.max(0, current.bytes - after.bytes) });
     } catch (error) {
@@ -193,7 +220,12 @@ export async function sweepBrowserCaches(input: {
   };
 }
 
-/** Bound disposable caches in the main Electron userData directory without touching cookies or storage. */
+/**
+ * Bound disposable HTTP/code caches in the live Electron userData directory via
+ * Electron's cache-only session APIs without unlinking open GPU/Dawn/Service
+ * Worker directories underneath a running Chromium process and without touching
+ * cookies or site storage.
+ */
 export async function sweepMainSessionCaches(input: {
   readonly userDataDir: string;
   readonly nowMs: number;
@@ -212,7 +244,7 @@ export async function sweepMainSessionCaches(input: {
     return { scannedBytes: 0, removedBytes: 0, cleared: false };
   }
   const policy = input.policy ?? MAIN_SESSION_CACHE_POLICY;
-  const before = await measureCacheDirectories(input.userDataDir, CACHE_DIRECTORIES);
+  const before = await measureCacheDirectories(input.userDataDir, ELECTRON_CACHE_DIRECTORIES);
   if (before.bytes === 0) {
     return { scannedBytes: 0, removedBytes: 0, cleared: false };
   }
@@ -225,12 +257,71 @@ export async function sweepMainSessionCaches(input: {
     return { scannedBytes: before.bytes, removedBytes: 0, cleared: false };
   }
   await input.clearMainCaches();
-  await removeDisposableDiskCaches(input.userDataDir);
-  const after = await measureCacheDirectories(input.userDataDir, CACHE_DIRECTORIES);
+  const after = await measureCacheDirectories(input.userDataDir, ELECTRON_CACHE_DIRECTORIES);
   return {
     scannedBytes: before.bytes,
     removedBytes: Math.max(0, before.bytes - after.bytes),
     cleared: true,
+  };
+}
+
+/**
+ * Bound disposable GPU/Dawn/Service Worker cache subdirectories inside
+ * `userDataDir` strictly before Chromium initializes its default session and
+ * GPU/Service Worker processes (never during live runtime). Never touches
+ * Cookies, Login Data, Local Storage, IndexedDB, Session Storage, or
+ * Service Worker/data.
+ */
+export async function sweepPreReadyMainSessionDiskCaches(input: {
+  readonly userDataDir: string;
+  readonly nowMs: number;
+  readonly isEnabled: () => Promise<boolean>;
+  readonly policy?: typeof MAIN_SESSION_CACHE_POLICY;
+}) {
+  const failures: Array<{ readonly path: string; readonly message: string }> = [];
+  if (!(await input.isEnabled())) {
+    return { scannedBytes: 0, removedBytes: 0, cleared: false, failures };
+  }
+  const root = await NodeFSP.lstat(input.userDataDir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (!root || root.isSymbolicLink() || !root.isDirectory()) {
+    return { scannedBytes: 0, removedBytes: 0, cleared: false, failures };
+  }
+  const policy = input.policy ?? MAIN_SESSION_CACHE_POLICY;
+  const before = await measureCacheDirectories(
+    input.userDataDir,
+    DISPOSABLE_DISK_CACHE_DIRECTORIES,
+    { tolerateErrors: true },
+  );
+  failures.push(...before.failures);
+  if (before.bytes === 0) {
+    return { scannedBytes: 0, removedBytes: 0, cleared: false, failures };
+  }
+  const overBudget = before.bytes > policy.maxBytes;
+  const expired = before.modifiedAtMs > 0 && before.modifiedAtMs <= input.nowMs - policy.maxAgeMs;
+  if (!overBudget && !expired) {
+    return { scannedBytes: before.bytes, removedBytes: 0, cleared: false, failures };
+  }
+  if (!(await input.isEnabled())) {
+    return { scannedBytes: before.bytes, removedBytes: 0, cleared: false, failures };
+  }
+  const diskResult = await removeDisposableDiskCaches(
+    input.userDataDir,
+    DISPOSABLE_DISK_CACHE_DIRECTORIES,
+  );
+  failures.push(...diskResult.failures);
+  const after = await measureCacheDirectories(
+    input.userDataDir,
+    DISPOSABLE_DISK_CACHE_DIRECTORIES,
+    { tolerateErrors: true },
+  );
+  return {
+    scannedBytes: before.bytes,
+    removedBytes: Math.max(0, before.bytes - after.bytes),
+    cleared: diskResult.removed.length > 0,
+    failures,
   };
 }
 

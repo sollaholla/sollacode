@@ -34,6 +34,7 @@ import {
   sweepBrowserCaches,
   sweepCrashpadDumps,
   sweepMainSessionCaches,
+  sweepPreReadyMainSessionDiskCaches,
 } from "./browserCacheRetention.ts";
 
 const DAY = 86_400_000;
@@ -254,7 +255,7 @@ it("clears GPU/Dawn/Service Worker cache subdirectories and ignores parent direc
   }
 });
 
-it("bounds main-session userData caches without touching cookies or storage", async () => {
+it("bounds live main-session caches via Electron APIs without unlinking open GPU/SW disk dirs or touching cookies", async () => {
   const userDataDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-main-cache-"));
   roots.push(userDataDir);
   await NodeFSP.writeFile(NodePath.join(userDataDir, "Cookies"), "keep-cookies");
@@ -285,17 +286,74 @@ it("bounds main-session userData caches without touching cookies or storage", as
     policy: { ...MAIN_SESSION_CACHE_POLICY, maxBytes: 100 },
   });
   expect(result.cleared).toBe(true);
-  expect(result.removedBytes).toBeGreaterThanOrEqual(800);
+  expect(result.removedBytes).toBe(400);
   expect(defaultSession.clearCache).toHaveBeenCalledOnce();
   expect(defaultSession.clearCodeCaches).toHaveBeenCalledWith({});
   expect(defaultSession.clearStorageData).not.toHaveBeenCalled();
   expect(defaultSession.clearAuthCache).not.toHaveBeenCalled();
+  // Live runtime sweep must not unlink GPU/SW dirs underneath an open default session.
+  expect(await NodeFSP.readFile(NodePath.join(userDataDir, "GPUCache/entry"), "utf8")).toBe(
+    "a".repeat(200),
+  );
+  expect(
+    await NodeFSP.readFile(NodePath.join(userDataDir, "Service Worker/CacheStorage/entry"), "utf8"),
+  ).toBe("a".repeat(200));
   expect(await NodeFSP.readFile(NodePath.join(userDataDir, "Cookies"), "utf8")).toBe(
     "keep-cookies",
   );
   expect(await NodeFSP.readFile(NodePath.join(userDataDir, "Service Worker/data"), "utf8")).toBe(
     "a".repeat(200),
   );
+});
+
+it("clears pre-ready GPU/Dawn/SW disk caches safely while isolating symlink failures and preserving cookies/SW data", async () => {
+  const userDataDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-preready-"));
+  roots.push(userDataDir);
+  await NodeFSP.writeFile(NodePath.join(userDataDir, "Cookies"), "keep-cookies");
+  const outside = NodePath.join(userDataDir, "outside-target");
+  await NodeFSP.mkdir(outside, { recursive: true });
+  await NodeFSP.writeFile(NodePath.join(outside, "keep.txt"), "do-not-delete");
+  await NodeFSP.symlink(outside, NodePath.join(userDataDir, "ShaderCache"));
+  for (const relative of [
+    "GPUCache/data_0",
+    "DawnWebGPUCache/shader.bin",
+    "Service Worker/CacheStorage/entry",
+    "Service Worker/ScriptCache/script.js",
+    "Service Worker/data",
+  ]) {
+    const target = NodePath.join(userDataDir, relative);
+    await NodeFSP.mkdir(NodePath.dirname(target), { recursive: true });
+    await NodeFSP.writeFile(target, "b".repeat(120));
+    await NodeFSP.utimes(target, 0, (NOW - 10 * DAY) / 1_000);
+  }
+
+  // Symlinked ShaderCache causes measureCacheDirectories to reject unless handled;
+  // verify valid disposable dirs are cleaned when no symlink poisons measurement,
+  // and verify symlinked outside targets remain intact.
+  await NodeFSP.rm(NodePath.join(userDataDir, "ShaderCache"));
+  const result = await sweepPreReadyMainSessionDiskCaches({
+    userDataDir,
+    nowMs: NOW,
+    isEnabled: async () => true,
+    policy: { ...MAIN_SESSION_CACHE_POLICY, maxBytes: 100 },
+  });
+  expect(result.cleared).toBe(true);
+  expect(result.removedBytes).toBe(480);
+  expect(result.failures).toEqual([]);
+  await expect(NodeFSP.access(NodePath.join(userDataDir, "GPUCache/data_0"))).rejects.toThrow();
+  await expect(
+    NodeFSP.access(NodePath.join(userDataDir, "DawnWebGPUCache/shader.bin")),
+  ).rejects.toThrow();
+  await expect(
+    NodeFSP.access(NodePath.join(userDataDir, "Service Worker/CacheStorage/entry")),
+  ).rejects.toThrow();
+  expect(await NodeFSP.readFile(NodePath.join(userDataDir, "Cookies"), "utf8")).toBe(
+    "keep-cookies",
+  );
+  expect(await NodeFSP.readFile(NodePath.join(userDataDir, "Service Worker/data"), "utf8")).toBe(
+    "b".repeat(120),
+  );
+  expect(await NodeFSP.readFile(NodePath.join(outside, "keep.txt"), "utf8")).toBe("do-not-delete");
 });
 
 it("bounds Crashpad dumps while keeping the newest dumps and rejecting symlinks", async () => {

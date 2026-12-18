@@ -36,7 +36,7 @@ export const layer = Layer.effectDiscard(
       const userDataDir = app.getPath("userData");
       const beforeBytes = yield* Effect.tryPromise(() => availableStorageBytes(userDataDir));
       const isEnabled = () => storageCleanupEnabled(environment.serverSettingsPath);
-      const result = yield* Effect.tryPromise(() =>
+      const partitionsResult = yield* Effect.tryPromise(() =>
         sweepBrowserCaches({
           partitionsDir: environment.path.join(userDataDir, "Partitions"),
           nowMs,
@@ -50,6 +50,12 @@ export const layer = Layer.effectDiscard(
             ),
           clearCaches: clearPreviewCaches,
         }),
+      ).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("preview partition cache sweep failed", { error }).pipe(
+            Effect.as(null),
+          ),
+        ),
       );
       const mainResult = yield* Effect.tryPromise(() =>
         sweepMainSessionCaches({
@@ -58,6 +64,10 @@ export const layer = Layer.effectDiscard(
           isEnabled,
           clearMainCaches: clearMainSessionCaches,
         }),
+      ).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("main session cache sweep failed", { error }).pipe(Effect.as(null)),
+        ),
       );
       const crashpadResult = yield* Effect.tryPromise(() =>
         sweepCrashpadDumps({
@@ -65,10 +75,14 @@ export const layer = Layer.effectDiscard(
           nowMs,
           isEnabled,
         }),
+      ).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("crashpad dump sweep failed", { error }).pipe(Effect.as(null)),
+        ),
       );
       const afterBytes = yield* Effect.tryPromise(() => availableStorageBytes(userDataDir));
       yield* Effect.logInfo("browser cache cleanup complete", {
-        ...result,
+        ...(partitionsResult ?? { scannedBytes: 0, removed: [], skippedActive: [], failures: [] }),
         mainSession: mainResult,
         crashpad: crashpadResult,
         availableBytesDelta: afterBytes - beforeBytes,
