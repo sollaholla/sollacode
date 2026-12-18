@@ -16,8 +16,11 @@ import {
   enforceBoundedArtifactRetention,
   extractManagedVibeWorktreePath,
   provisionManagedScratchDir,
+  pruneWorktreeSollaCache,
+  resolveDefaultExternalWorktreeCacheRules,
   resolveManagedScratchRoot,
   resolveObsoletePreRenameCacheRoots,
+  retireExternalWorktreeCaches,
   retireManagedScratchDir,
   SOLLA_SCRATCH_DIR_ENV,
   sweepObsoletePreRenameCaches,
@@ -424,5 +427,92 @@ describe("vibeScratch", () => {
     expect(new Set(res.removedPaths)).toEqual(new Set([oldExpired, oldOverBudget]));
     await expect(NodeFSP.access(activeProtected)).resolves.toBeUndefined();
     await expect(NodeFSP.access(freshProtected)).resolves.toBeUndefined();
+  });
+
+  it("prunes worktree .solla-cache safely while skipping symlinks and open handles", async () => {
+    const worktree = await makeTempDir("vibe-wt-solla-cache-");
+    const cacheDir = NodePath.join(worktree, ".solla-cache");
+    await NodeFSP.mkdir(NodePath.join(cacheDir, "build"), { recursive: true });
+    await NodeFSP.writeFile(NodePath.join(cacheDir, "build", "artifact.bin"), "x".repeat(512));
+
+    const busy = await pruneWorktreeSollaCache(worktree, {
+      hasOpenHandles: async () => true,
+    });
+    expect(busy).toEqual({ removed: false, reclaimedBytes: 0, skippedReason: "open-handles" });
+
+    const pruned = await pruneWorktreeSollaCache(worktree, {
+      hasOpenHandles: async () => false,
+    });
+    expect(pruned.removed).toBe(true);
+    expect(pruned.reclaimedBytes).toBeGreaterThanOrEqual(512);
+    await expect(NodeFSP.access(cacheDir)).rejects.toThrow();
+
+    // Symlinked .solla-cache must never be traversed or deleted.
+    const outside = await makeTempDir("vibe-outside-target-");
+    await NodeFSP.writeFile(NodePath.join(outside, "keep.txt"), "keep", "utf8");
+    await NodeFSP.symlink(outside, cacheDir);
+    const symlinkRes = await pruneWorktreeSollaCache(worktree, {
+      hasOpenHandles: async () => false,
+    });
+    expect(symlinkRes).toEqual({ removed: false, reclaimedBytes: 0, skippedReason: "symlink" });
+    expect(await NodeFSP.readFile(NodePath.join(outside, "keep.txt"), "utf8")).toBe("keep");
+  });
+
+  it("retires external per-worktree caches only for inactive worktrees inside canonical cache root", async () => {
+    const homeDir = await makeTempDir("vibe-ext-cache-home-");
+    const rules = resolveDefaultExternalWorktreeCacheRules({ homeDir, platform: "darwin" });
+    expect(rules.length).toBeGreaterThan(0);
+    const rule = rules[0]!;
+    await NodeFSP.mkdir(rule.cacheRoot, { recursive: true });
+
+    const retiredWt = "/tmp/worktrees/demo-retired";
+    const activeWt = "/tmp/worktrees/demo-active";
+    const retiredEntry = rule.entryNameForWorktree(retiredWt)!;
+    const activeEntry = rule.entryNameForWorktree(activeWt)!;
+    const retiredDir = NodePath.join(rule.cacheRoot, retiredEntry);
+    const activeDir = NodePath.join(rule.cacheRoot, activeEntry);
+    await NodeFSP.mkdir(retiredDir, { recursive: true });
+    await NodeFSP.writeFile(NodePath.join(retiredDir, "shader.bin"), "a".repeat(300));
+    await NodeFSP.mkdir(activeDir, { recursive: true });
+    await NodeFSP.writeFile(NodePath.join(activeDir, "shader.bin"), "b".repeat(300));
+
+    // Active worktree cache must never be retired.
+    const skipActive = await retireExternalWorktreeCaches({
+      worktreePath: activeWt,
+      rules,
+      activeWorktreePaths: new Set([activeWt]),
+      platform: "darwin",
+      hasOpenHandles: async () => false,
+    });
+    expect(skipActive.removedPaths).toEqual([]);
+    await expect(NodeFSP.access(activeDir)).resolves.toBeUndefined();
+
+    // Retired worktree cache is safely reclaimed while sibling active cache remains intact.
+    const retired = await retireExternalWorktreeCaches({
+      worktreePath: retiredWt,
+      rules,
+      activeWorktreePaths: new Set([activeWt]),
+      platform: "darwin",
+      hasOpenHandles: async () => false,
+    });
+    expect(retired.removedPaths.length).toBe(1);
+    expect(retired.reclaimedBytes).toBeGreaterThanOrEqual(300);
+    await expect(NodeFSP.access(retiredDir)).rejects.toThrow();
+    await expect(NodeFSP.access(activeDir)).resolves.toBeUndefined();
+
+    // Symlinked cache entry must be skipped and target preserved.
+    const outside = await makeTempDir("vibe-ext-outside-");
+    await NodeFSP.writeFile(NodePath.join(outside, "safe.txt"), "safe", "utf8");
+    await NodeFSP.symlink(outside, retiredDir);
+    const symlinkSkip = await retireExternalWorktreeCaches({
+      worktreePath: retiredWt,
+      rules,
+      activeWorktreePaths: new Set([activeWt]),
+      platform: "darwin",
+      hasOpenHandles: async () => false,
+    });
+    expect(symlinkSkip.removedPaths).toEqual([]);
+    expect(symlinkSkip.skippedPaths.length).toBe(1);
+    expect(await NodeFSP.readFile(NodePath.join(outside, "safe.txt"), "utf8")).toBe("safe");
   });
 });

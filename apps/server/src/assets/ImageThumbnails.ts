@@ -55,6 +55,52 @@ const THUMBNAIL_TIMEOUT = Duration.seconds(10);
 const THUMBNAIL_CONCURRENCY = 2;
 /** Thumbnails are rebuilt on demand, so old ones only take space. */
 const THUMBNAIL_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const THUMBNAIL_MAX_BYTES = 512 * 1024 * 1024;
+const TEMP_THUMBNAIL_MAX_AGE_MS = 10 * 60 * 1000;
+const TEMP_THUMBNAIL_SUFFIX = ".tmp.jpg";
+
+export interface ThumbnailCacheEntry {
+  readonly file: string;
+  readonly size: number;
+  readonly modifiedMs: number;
+}
+
+export function planThumbnailCachePrune(
+  entries: ReadonlyArray<ThumbnailCacheEntry>,
+  options: {
+    readonly nowMs: number;
+    readonly maxAgeMs?: number;
+    readonly tempMaxAgeMs?: number;
+    readonly maxBytes?: number;
+  },
+): ReadonlyArray<string> {
+  const maxAgeMs = options.maxAgeMs ?? THUMBNAIL_MAX_AGE_MS;
+  const tempMaxAgeMs = options.tempMaxAgeMs ?? TEMP_THUMBNAIL_MAX_AGE_MS;
+  const maxBytes = options.maxBytes ?? THUMBNAIL_MAX_BYTES;
+  const toRemove: Array<string> = [];
+  const retained: Array<ThumbnailCacheEntry> = [];
+  for (const entry of entries) {
+    const ageMs = options.nowMs - entry.modifiedMs;
+    const expiredTemp = entry.file.endsWith(TEMP_THUMBNAIL_SUFFIX) && ageMs > tempMaxAgeMs;
+    if (expiredTemp || ageMs > maxAgeMs) {
+      toRemove.push(entry.file);
+    } else {
+      retained.push(entry);
+    }
+  }
+  let totalBytes = retained.reduce((sum, entry) => sum + entry.size, 0);
+  if (totalBytes > maxBytes) {
+    const oldestFirst = retained.toSorted(
+      (a, b) => a.modifiedMs - b.modifiedMs || a.file.localeCompare(b.file),
+    );
+    for (const entry of oldestFirst) {
+      if (totalBytes <= maxBytes) break;
+      toRemove.push(entry.file);
+      totalBytes -= entry.size;
+    }
+  }
+  return toRemove;
+}
 
 export class ImageThumbnails extends Context.Service<
   ImageThumbnails,
@@ -400,22 +446,31 @@ export const layer = Layer.effect(
     const prune = Effect.gen(function* () {
       const nowMs = yield* Clock.currentTimeMillis;
       const names = yield* fileSystem.readDirectory(directory);
+      const entries: Array<ThumbnailCacheEntry> = [];
       yield* Effect.forEach(
         names,
         (name) => {
           const file = path.join(directory, name);
           return fileSystem.stat(file).pipe(
             Effect.flatMap((info) => {
+              if (info.type !== "File") return Effect.void;
               const modifiedMs = Option.getOrUndefined(info.mtime)?.getTime() ?? 0;
-              return nowMs - modifiedMs > THUMBNAIL_MAX_AGE_MS
-                ? fileSystem.remove(file)
-                : Effect.void;
+              entries.push({
+                file,
+                size: Number(info.size),
+                modifiedMs,
+              });
+              return Effect.void;
             }),
             Effect.ignore,
           );
         },
         { concurrency: 4, discard: true },
       );
+      const doomed = planThumbnailCachePrune(entries, { nowMs });
+      for (const file of doomed) {
+        yield* fileSystem.remove(file).pipe(Effect.ignore);
+      }
     }).pipe(Effect.ignore);
     yield* fileSystem.makeDirectory(directory, { recursive: true }).pipe(Effect.ignore);
     yield* Effect.forkScoped(prune);

@@ -914,3 +914,179 @@ export async function enforceBoundedArtifactRetention(input: {
 
   return { removedPaths, reclaimedBytes, skippedUnsafe };
 }
+
+export interface PruneSollaCacheResult {
+  readonly removed: boolean;
+  readonly reclaimedBytes: number;
+  readonly skippedReason?: "missing" | "symlink" | "open-handles" | "unsafe";
+}
+
+/**
+ * Safely prunes disposable `.solla-cache` inside a Vibe worktree (e.g. on
+ * review/merge handoff or reviewer worktree teardown). Rejects symlinks and
+ * skips directories with live open handles.
+ */
+export async function pruneWorktreeSollaCache(
+  worktreePath: string,
+  options: {
+    readonly dryRun?: boolean;
+    readonly hasOpenHandles?: OpenHandleChecker;
+  } = {},
+): Promise<PruneSollaCacheResult> {
+  const cacheDir = NodePath.join(worktreePath, ".solla-cache");
+  const stat = await NodeFSP.lstat(cacheDir).catch(() => null);
+  if (!stat) return { removed: false, reclaimedBytes: 0, skippedReason: "missing" };
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    return { removed: false, reclaimedBytes: 0, skippedReason: "symlink" };
+  }
+  const bytes = await measureDirectoryNoSymlink(cacheDir);
+  if (bytes === null) {
+    return { removed: false, reclaimedBytes: 0, skippedReason: "unsafe" };
+  }
+  const checkOpen = options.hasOpenHandles ?? defaultHasOpenHandlesInDir;
+  if (await checkOpen(cacheDir)) {
+    return { removed: false, reclaimedBytes: 0, skippedReason: "open-handles" };
+  }
+  if (!options.dryRun) {
+    await NodeFSP.rm(cacheDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+  return { removed: true, reclaimedBytes: bytes };
+}
+
+export interface ExternalWorktreeCacheRule {
+  /** Human-readable identifier (e.g., "heist-project-cache"). */
+  readonly id: string;
+  /** Parent directory containing per-worktree external cache directories. */
+  readonly cacheRoot: string;
+  /**
+   * Computes the exact single-segment subdirectory name under `cacheRoot` owned
+   * by `worktreePath`, or `null` when this rule does not apply.
+   */
+  readonly entryNameForWorktree: (worktreePath: string) => string | null;
+}
+
+export interface ExternalWorktreeCacheRetirementResult {
+  readonly removedPaths: ReadonlyArray<string>;
+  readonly reclaimedBytes: number;
+  readonly skippedPaths: ReadonlyArray<string>;
+}
+
+function isSinglePathSegment(segment: string): boolean {
+  return (
+    segment.length > 0 &&
+    segment !== "." &&
+    segment !== ".." &&
+    !segment.includes("/") &&
+    !segment.includes("\\")
+  );
+}
+
+/**
+ * Default opt-in external per-worktree cache rules for known local engine
+ * caches keyed by worktree path (never touches user data, saves, or active
+ * main-checkout caches). Callers must pass explicit `rules` or opt in via
+ * `resolveDefaultExternalWorktreeCacheRules`.
+ */
+export function resolveDefaultExternalWorktreeCacheRules(
+  options: {
+    readonly homeDir?: string;
+    readonly platform?: NodeJS.Platform;
+  } = {},
+): ReadonlyArray<ExternalWorktreeCacheRule> {
+  const platform = options.platform ?? defaultHostPlatform();
+  const homeDir = options.homeDir ?? NodeOS.homedir();
+  if (platform !== "darwin") return [];
+  const heistProjectsRoot = NodePath.join(homeDir, "Library", "Caches", "Heist", "projects");
+  return [
+    {
+      id: "heist-project-cache",
+      cacheRoot: heistProjectsRoot,
+      entryNameForWorktree: (worktreePath) => {
+        const normalized = worktreePath.replace(/\/+$/u, "");
+        if (!normalized) return null;
+        return NodeCrypto.createHash("sha256").update(normalized).digest("hex").slice(0, 16);
+      },
+    },
+  ];
+}
+
+/**
+ * Safely retires external per-worktree cache subdirectories matching a retired
+ * Vibe worktree path. Guarantees canonical parent containment inside each
+ * rule's `cacheRoot`, rejects symlinks, skips any path still referenced by
+ * `activeWorktreePaths`, and skips directories with open handles.
+ */
+export async function retireExternalWorktreeCaches(input: {
+  readonly worktreePath: string;
+  readonly rules: ReadonlyArray<ExternalWorktreeCacheRule>;
+  readonly activeWorktreePaths?: ReadonlySet<string>;
+  readonly platform?: NodeJS.Platform;
+  readonly dryRun?: boolean;
+  readonly hasOpenHandles?: OpenHandleChecker;
+}): Promise<ExternalWorktreeCacheRetirementResult> {
+  const removedPaths: Array<string> = [];
+  const skippedPaths: Array<string> = [];
+  let reclaimedBytes = 0;
+  const windows = (input.platform ?? defaultHostPlatform()) === "win32";
+  const normalizedWorktree = normalizeComparePath(input.worktreePath, windows);
+  const activeNormalized = new Set(
+    [...(input.activeWorktreePaths ?? [])].map((entry) => normalizeComparePath(entry, windows)),
+  );
+  if (activeNormalized.has(normalizedWorktree)) {
+    return { removedPaths, reclaimedBytes, skippedPaths };
+  }
+
+  const checkOpen = input.hasOpenHandles ?? defaultHasOpenHandlesInDir;
+  for (const rule of input.rules) {
+    const entryName = rule.entryNameForWorktree(input.worktreePath);
+    if (!entryName || !isSinglePathSegment(entryName)) continue;
+
+    // Never collide with an active worktree that hashes to the same cache dir.
+    let ownedByActive = false;
+    for (const activePath of input.activeWorktreePaths ?? []) {
+      if (rule.entryNameForWorktree(activePath) === entryName) {
+        ownedByActive = true;
+        break;
+      }
+    }
+    if (ownedByActive) continue;
+
+    const rootStat = await NodeFSP.lstat(rule.cacheRoot).catch(() => null);
+    if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) continue;
+    const canonicalRoot = await NodeFSP.realpath(rule.cacheRoot).catch(() => null);
+    if (!canonicalRoot) continue;
+
+    const candidate = NodePath.join(canonicalRoot, entryName);
+    const stat = await NodeFSP.lstat(candidate).catch(() => null);
+    if (!stat) continue;
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      skippedPaths.push(candidate);
+      continue;
+    }
+    const canonicalParent = await NodeFSP.realpath(NodePath.dirname(candidate)).catch(() => null);
+    if (
+      !canonicalParent ||
+      normalizeComparePath(canonicalParent, windows) !==
+        normalizeComparePath(canonicalRoot, windows)
+    ) {
+      skippedPaths.push(candidate);
+      continue;
+    }
+    const bytes = await measureDirectoryNoSymlink(candidate);
+    if (bytes === null) {
+      skippedPaths.push(candidate);
+      continue;
+    }
+    if (await checkOpen(candidate)) {
+      skippedPaths.push(candidate);
+      continue;
+    }
+    if (!input.dryRun) {
+      await NodeFSP.rm(candidate, { recursive: true, force: true }).catch(() => undefined);
+    }
+    removedPaths.push(candidate);
+    reclaimedBytes += bytes;
+  }
+
+  return { removedPaths, reclaimedBytes, skippedPaths };
+}

@@ -20,6 +20,7 @@ import {
   imagePixelSize,
   isThumbnailSourcePath,
   layer,
+  planThumbnailCachePrune,
 } from "./ImageThumbnails.ts";
 
 /** A noisy RGB PNG, so it compresses poorly and is well over the thumbnail threshold. */
@@ -437,6 +438,26 @@ describe("image thumbnails", () => {
         }
       }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it("prunes stale temp files, expired thumbnails, and oldest entries over byte budget", () => {
+    const nowMs = 100 * 24 * 60 * 60 * 1000;
+    const minute = 60 * 1000;
+    const day = 24 * 60 * minute;
+    const doomed = planThumbnailCachePrune(
+      [
+        { file: "stale.tmp.jpg", size: 100, modifiedMs: nowMs - 15 * minute },
+        { file: "fresh.tmp.jpg", size: 100, modifiedMs: nowMs - 2 * minute },
+        { file: "expired.jpg", size: 100, modifiedMs: nowMs - 40 * day },
+        { file: "oldest.jpg", size: 300, modifiedMs: nowMs - 10 * day },
+        { file: "middle.jpg", size: 300, modifiedMs: nowMs - 5 * day },
+        { file: "newest.jpg", size: 300, modifiedMs: nowMs - 1 * day },
+      ],
+      { nowMs, maxBytes: 500 },
+    );
+    expect(new Set(doomed)).toEqual(
+      new Set(["stale.tmp.jpg", "expired.jpg", "oldest.jpg", "middle.jpg"]),
+    );
+  });
 });
 
 /** Width and height from a baseline JPEG's frame header. */

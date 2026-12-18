@@ -60,7 +60,11 @@ export function planBrowserArtifactSweep(
   return entries.filter((entry) => doomed.has(entry));
 }
 
-async function listFiles(directory: string): Promise<ReadonlyArray<BrowserArtifactEntry>> {
+async function listFilesRecursive(
+  directory: string,
+  depth = 0,
+): Promise<ReadonlyArray<BrowserArtifactEntry>> {
+  if (depth > 8) return [];
   let names: ReadonlyArray<string>;
   try {
     names = await NodeFSP.readdir(directory);
@@ -72,8 +76,11 @@ async function listFiles(directory: string): Promise<ReadonlyArray<BrowserArtifa
     const entryPath = NodePath.join(directory, name);
     try {
       const info = await NodeFSP.lstat(entryPath);
+      if (info.isSymbolicLink()) continue;
       if (info.isFile()) {
         entries.push({ path: entryPath, sizeBytes: info.size, modifiedAtMs: info.mtimeMs });
+      } else if (info.isDirectory()) {
+        entries.push(...(await listFilesRecursive(entryPath, depth + 1)));
       }
     } catch {
       // Vanished between readdir and stat.
@@ -82,26 +89,54 @@ async function listFiles(directory: string): Promise<ReadonlyArray<BrowserArtifa
   return entries;
 }
 
+async function pruneEmptySubdirs(directory: string, rootDir: string, depth = 0): Promise<void> {
+  if (depth > 8) return;
+  let names: ReadonlyArray<string>;
+  try {
+    names = await NodeFSP.readdir(directory);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const entryPath = NodePath.join(directory, name);
+    try {
+      const info = await NodeFSP.lstat(entryPath);
+      if (info.isSymbolicLink() || !info.isDirectory()) continue;
+      await pruneEmptySubdirs(entryPath, rootDir, depth + 1);
+      if (entryPath !== rootDir) {
+        const remaining = await NodeFSP.readdir(entryPath).catch(() => null);
+        if (remaining !== null && remaining.length === 0) {
+          await NodeFSP.rmdir(entryPath).catch(() => undefined);
+        }
+      }
+    } catch {
+      // Skip unreadable or racing subdirectories.
+    }
+  }
+}
+
 export const sweepBrowserArtifacts = Effect.fn("sweepBrowserArtifacts")(function* (input: {
   readonly artifactsDir: string;
 }) {
   const nowMs = yield* Clock.currentTimeMillis;
   return yield* Effect.promise(async () => {
-    const entries = [
-      ...(await listFiles(input.artifactsDir)),
-      ...(await listFiles(NodePath.join(input.artifactsDir, "downloads"))),
-    ];
+    const entries = await listFilesRecursive(input.artifactsDir);
     const doomed = planBrowserArtifactSweep(entries, { nowMs, ...BROWSER_ARTIFACT_RETENTION });
     let removedFiles = 0;
     let removedBytes = 0;
     for (const entry of doomed) {
       try {
+        const stat = await NodeFSP.lstat(entry.path);
+        if (stat.isSymbolicLink() || !stat.isFile()) continue;
         await NodeFSP.unlink(entry.path);
         removedFiles += 1;
         removedBytes += entry.sizeBytes;
       } catch {
         // Already gone, or held open on Windows; the next sweep retries.
       }
+    }
+    if (removedFiles > 0) {
+      await pruneEmptySubdirs(input.artifactsDir, input.artifactsDir);
     }
     return { scannedFiles: entries.length, removedFiles, removedBytes };
   });

@@ -304,11 +304,15 @@ import {
   DEFAULT_EPHEMERAL_ARTIFACT_POLICIES,
   deriveWorktreeScratchDir,
   enforceBoundedArtifactRetention,
+  pruneWorktreeSollaCache,
+  resolveDefaultExternalWorktreeCacheRules,
   resolveManagedScratchRoot,
+  retireExternalWorktreeCaches,
   retireManagedScratchDir,
   sweepObsoletePreRenameCaches,
   sweepOrphanedScratchDirs,
 } from "./vibeScratch.ts";
+import { pruneStaleVoiceMlxDownloads } from "../voiceNoteMlxRuntime.ts";
 import {
   buildWorktreePathMatcher,
   cleanUpOrphanedVibeWorktree,
@@ -1831,10 +1835,33 @@ export const make = Effect.gen(function* () {
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
       if (!worktreePath) return;
+      yield* Effect.tryPromise(() => pruneWorktreeSollaCache(worktreePath)).pipe(
+        Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+        Effect.ignoreCause({ log: false }),
+      );
       const scratchRootDir = configuredScratchRoot();
       if (scratchRootDir) {
         const scratchDir = deriveWorktreeScratchDir(scratchRootDir, worktreePath);
         yield* Effect.tryPromise(() => retireManagedScratchDir(scratchDir)).pipe(
+          Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+          Effect.ignoreCause({ log: false }),
+        );
+      }
+      const externalRules = resolveDefaultExternalWorktreeCacheRules(
+        hostPlatform ? { platform: hostPlatform } : {},
+      );
+      if (externalRules.length > 0) {
+        const ownership = yield* loadWorktreeOwnershipState.pipe(Effect.orElseSucceed(() => null));
+        const activeWorktreePaths = new Set<string>(ownership?.orphanScanExcludedPaths ?? []);
+        activeWorktreePaths.delete(worktreePath);
+        yield* Effect.tryPromise(() =>
+          retireExternalWorktreeCaches({
+            worktreePath,
+            rules: externalRules,
+            activeWorktreePaths,
+            ...(hostPlatform ? { platform: hostPlatform } : {}),
+          }),
+        ).pipe(
           Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
           Effect.ignoreCause({ log: false }),
         );
@@ -1940,6 +1967,38 @@ export const make = Effect.gen(function* () {
       }
       if (options?.includeNotes && prunedArtifacts > 0) {
         notes.push(`Pruned ${prunedArtifacts} expired ephemeral artifact(s) under Solla storage.`);
+      }
+
+      const mlxPruned = yield* Effect.tryPromise(() =>
+        pruneStaleVoiceMlxDownloads({ baseDir: stateDir }),
+      ).pipe(
+        Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+        Effect.orElseSucceed(() => null),
+      );
+      if (options?.includeNotes && mlxPruned && mlxPruned.removed && mlxPruned.removedBytes > 0) {
+        notes.push("Removed stale voice-note MLX download cache.");
+      }
+
+      const defaultRunsDir = resolveVerificationRunsDirectory(stateDir, serverConfig.value.baseDir);
+      const runsDirs = new Set<string>([
+        defaultRunsDir,
+        NodePath.join(stateDir, "vibe-verification", "runs"),
+      ]);
+      let removedRuns = 0;
+      for (const runsDir of runsDirs) {
+        const swept = yield* Effect.promise(() =>
+          sweepRunsDirectoryEntries(runsDir, {
+            active: activeRunPaths,
+            ...(hostPlatform ? { windows: hostPlatform === "win32" } : {}),
+          }),
+        ).pipe(
+          Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+          Effect.orElseSucceed(() => null),
+        );
+        if (swept) removedRuns += swept.removed.length;
+      }
+      if (options?.includeNotes && removedRuns > 0) {
+        notes.push(`Removed ${removedRuns} inactive verification sandbox folder(s).`);
       }
 
       return notes;
