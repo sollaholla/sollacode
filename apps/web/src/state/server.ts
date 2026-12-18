@@ -2,6 +2,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   type EditorId,
   type EnvironmentId,
+  type ProviderNewModelsAlert,
   type ServerConfig,
   type ServerConfigStreamEvent,
   type ServerLifecycleWelcomePayload,
@@ -94,14 +95,17 @@ export const environmentSidebarServerMetaAtom = Atom.make((get) => {
 interface PrimaryServerState {
   readonly config: ServerConfig | null;
   readonly latestEvent: ServerConfigStreamEvent | null;
+  readonly providerNewModelAlerts: ReadonlyArray<ProviderNewModelsAlert>;
   readonly welcome: ServerLifecycleWelcomePayload | null;
 }
 
 const EMPTY_AVAILABLE_EDITORS: ReadonlyArray<EditorId> = [];
 const EMPTY_SERVER_PROVIDERS: ReadonlyArray<ServerProvider> = [];
+const EMPTY_PROVIDER_NEW_MODEL_ALERTS: ReadonlyArray<ProviderNewModelsAlert> = [];
 const EMPTY_PRIMARY_SERVER_STATE: PrimaryServerState = {
   config: null,
   latestEvent: null,
+  providerNewModelAlerts: EMPTY_PROVIDER_NEW_MODEL_ALERTS,
   welcome: null,
 };
 
@@ -120,6 +124,8 @@ export const primaryServerStateAtom = Atom.make((get): PrimaryServerState => {
   return {
     config: get(serverEnvironment.configValueAtom(environmentId)),
     latestEvent: configProjection?.latestEvent ?? null,
+    providerNewModelAlerts:
+      configProjection?.providerNewModelAlerts ?? EMPTY_PROVIDER_NEW_MODEL_ALERTS,
     welcome,
   };
 }).pipe(Atom.withLabel("web-primary-server-state"));
@@ -131,6 +137,11 @@ export const primaryServerConfigAtom = Atom.make(
 export const primaryServerConfigEventAtom = Atom.make(
   (get): ServerConfigStreamEvent | null => get(primaryServerStateAtom).latestEvent,
 ).pipe(Atom.withLabel("web-primary-server-config-event"));
+
+export const primaryProviderNewModelAlertsAtom = Atom.make(
+  (get): ReadonlyArray<ProviderNewModelsAlert> =>
+    get(primaryServerStateAtom).providerNewModelAlerts,
+).pipe(Atom.withLabel("web-primary-provider-new-model-alerts"));
 
 export const primaryServerWelcomeAtom = Atom.make(
   (get): ServerLifecycleWelcomePayload | null => get(primaryServerStateAtom).welcome,

@@ -409,7 +409,7 @@ function Request-AppQuit {
   }
 }
 
-function Get-LocalHttpStatus {
+function Get-LocalHttpProbe {
   Add-Type -AssemblyName System.Net.Http
   $client = [System.Net.Http.HttpClient]::new()
   $client.Timeout = [TimeSpan]::FromSeconds(5)
@@ -419,15 +419,41 @@ function Get-LocalHttpStatus {
       [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead
     ).GetAwaiter().GetResult()
     try {
-      [int]$response.StatusCode
+      $startupStage = $null
+      [System.Collections.Generic.IEnumerable[string]]$headerValues = $null
+      if ($response.Headers.TryGetValues('x-solla-startup-stage', [ref]$headerValues)) {
+        $first = ($headerValues | Select-Object -First 1)
+        if (-not [string]::IsNullOrWhiteSpace($first)) {
+          $startupStage = $first.Trim()
+        }
+      }
+      [pscustomobject]@{
+        StatusCode = [int]$response.StatusCode
+        StartupStage = $startupStage
+        Error = $null
+      }
     } finally {
       $response.Dispose()
     }
   } catch {
-    0
+    $baseException = $_.Exception.GetBaseException()
+    $errorMessage = if ($null -ne $baseException -and -not [string]::IsNullOrWhiteSpace($baseException.Message)) {
+      $baseException.Message.Trim()
+    } else {
+      $_.Exception.Message.Trim()
+    }
+    [pscustomobject]@{
+      StatusCode = 0
+      StartupStage = $null
+      Error = $errorMessage
+    }
   } finally {
     $client.Dispose()
   }
+}
+
+function Get-LocalHttpStatus {
+  (Get-LocalHttpProbe).StatusCode
 }
 
 function Get-DisplayDiagnostic {
@@ -474,7 +500,14 @@ function Get-ReadyState {
     Get-NetTCPConnection -State Listen -LocalPort 3773 -ErrorAction SilentlyContinue |
       Select-Object -ExpandProperty OwningProcess -Unique
   )
-  $httpStatus = if ($listenerProcessIds.Count -eq 1) { Get-LocalHttpStatus } else { 0 }
+  $httpProbe = if ($listenerProcessIds.Count -eq 1) {
+    Get-LocalHttpProbe
+  } else {
+    [pscustomobject]@{ StatusCode = 0; StartupStage = $null; Error = $null }
+  }
+  $httpStatus = [int]$httpProbe.StatusCode
+  $httpStartupStage = $httpProbe.StartupStage
+  $httpError = $httpProbe.Error
   $rootSessionId = if ($roots.Count -eq 1) { [int]$roots[0].SessionId } else { $null }
   $rootParent = if ($roots.Count -eq 1) {
     Get-CimInstance Win32_Process -Filter ("ProcessId = {0}" -f $roots[0].ParentProcessId) -ErrorAction SilentlyContinue
@@ -494,6 +527,8 @@ function Get-ReadyState {
     elseif ($listenerProcessIds.Count -ne 1) { "$($listenerProcessIds.Count) listeners" }
     elseif ($null -eq $listenerProcess -or $listenerProcess.ExecutablePath -ne $appExecutable) { 'listener is not the app' }
     elseif ([int]$listenerProcess.ParentProcessId -ne [int]$roots[0].ProcessId) { 'listener is not a child of the root' }
+    elseif ($httpStatus -eq 503 -and -not [string]::IsNullOrWhiteSpace($httpStartupStage)) { "HTTP 503 ($httpStartupStage)" }
+    elseif ($httpStatus -eq 0 -and -not [string]::IsNullOrWhiteSpace($httpError)) { "HTTP 0 ($httpError)" }
     elseif ($httpStatus -ne 200) { "HTTP $httpStatus" }
     else { $null }
   $ready = $null -eq $notReady
@@ -506,8 +541,69 @@ function Get-ReadyState {
     RootSessionId = $rootSessionId
     ExplorerSessionIds = $explorerSessionIds
     ListenerProcessIds = $listenerProcessIds
+    ListenerProcess = $listenerProcess
     HttpStatus = $httpStatus
+    HttpStartupStage = $httpStartupStage
+    HttpError = $httpError
   }
+}
+
+# Only extend readiness waiting when the exact installed root in the desktop
+# session owns the single listener and explicitly reports long-running database
+# startup maintenance via HTTP 503 + x-solla-startup-stage.
+function Test-StartupMaintenanceInProgress($State) {
+  if ($null -eq $State) { return $false }
+  if (@($State.Roots).Count -ne 1) { return $false }
+  if ($State.Roots[0].CommandLine -notmatch '(?:^|\s)--auto-resume(?:\s|$)') { return $false }
+  if ($State.ExplorerSessionIds -notcontains $State.RootSessionId) { return $false }
+  if (@($State.ListenerProcessIds).Count -ne 1) { return $false }
+  if ($null -eq $State.ListenerProcess -or $State.ListenerProcess.ExecutablePath -ne $appExecutable) { return $false }
+  if ([int]$State.ListenerProcess.ParentProcessId -ne [int]$State.Roots[0].ProcessId) { return $false }
+  $State.HttpStatus -eq 503 -and $State.HttpStartupStage -in @('compacting-database', 'running-migrations')
+}
+
+function Wait-AppReady(
+  [int]$BaseTimeoutSeconds = 120,
+  [int]$MaintenanceMaxSeconds = 600,
+  [int]$PostMaintenanceGraceSeconds = 60
+) {
+  $startedAt = Get-Date
+  $deadline = $startedAt.AddSeconds($BaseTimeoutSeconds)
+  $maxDeadline = $startedAt.AddSeconds($MaintenanceMaxSeconds)
+  do {
+    Start-Sleep -Milliseconds 500
+    $state = Get-ReadyState
+    if (-not $state.Ready -and (Test-StartupMaintenanceInProgress $state)) {
+      $extended = (Get-Date).AddSeconds($PostMaintenanceGraceSeconds)
+      if ($extended -gt $maxDeadline) { $extended = $maxDeadline }
+      if ($extended -gt $deadline) { $deadline = $extended }
+    }
+  } while (-not $state.Ready -and (Get-Date) -lt $deadline)
+  $state
+}
+
+function Format-ReadyStateDiagnostic($State) {
+  $rootSummary = @($State.Roots | ForEach-Object {
+    "PID $($_.ProcessId), session $($_.SessionId), parent $($_.ParentProcessId): $($_.CommandLine)"
+  }) -join '; '
+  $listenerSummary = if ($null -ne $State.ListenerProcess) {
+    "PID $($State.ListenerProcess.ProcessId) (parent $($State.ListenerProcess.ParentProcessId), path $($State.ListenerProcess.ExecutablePath))"
+  } else {
+    $State.ListenerProcessIds -join ','
+  }
+  $httpDetails = @()
+  if (-not [string]::IsNullOrWhiteSpace($State.HttpStartupStage)) {
+    $httpDetails += "stage=$($State.HttpStartupStage)"
+  }
+  if (-not [string]::IsNullOrWhiteSpace($State.HttpError)) {
+    $httpDetails += "error=$($State.HttpError)"
+  }
+  $httpSummary = if ($httpDetails.Count -gt 0) {
+    "$($State.HttpStatus) ($($httpDetails -join ', '))"
+  } else {
+    "$($State.HttpStatus)"
+  }
+  "NotReady: $($State.NotReady); Roots: $rootSummary; Explorer sessions: $($State.ExplorerSessionIds -join ','); listeners: $listenerSummary; HTTP: $httpSummary"
 }
 
 function Start-InteractiveAppTask([string]$Arguments = '--auto-resume') {
@@ -613,11 +709,7 @@ function Restore-InstalledApp {
   $restoreTask = $null
   try {
     $restoreTask = Start-InteractiveAppTask
-    $restoreDeadline = (Get-Date).AddSeconds(120)
-    do {
-      Start-Sleep -Milliseconds 500
-      $restoreState = Get-ReadyState
-    } while (-not $restoreState.Ready -and (Get-Date) -lt $restoreDeadline)
+    $null = Wait-AppReady
   } catch {
     Write-Warning "Could not relaunch the installed Solla Code: $($_.Exception.Message)"
   } finally {
@@ -806,15 +898,10 @@ try {
 $interactiveTask = $null
 try {
   $interactiveTask = Start-InteractiveAppTask
-  $readyDeadline = (Get-Date).AddSeconds(120)
-  do {
-    Start-Sleep -Milliseconds 500
-    $state = Get-ReadyState
-  } while (-not $state.Ready -and (Get-Date) -lt $readyDeadline)
+  $state = Wait-AppReady
   if (-not $state.Ready) {
-    $rootSummary = @($state.Roots | ForEach-Object { "PID $($_.ProcessId), session $($_.SessionId), parent $($_.ParentProcessId): $($_.CommandLine)" }) -join '; '
     $displaySummary = Get-DisplayDiagnostic
-    throw "Windows release did not become ready. Roots: $rootSummary; Explorer sessions: $($state.ExplorerSessionIds -join ','); listeners: $($state.ListenerProcessIds -join ','); HTTP: $($state.HttpStatus); displays: $displaySummary"
+    throw "Windows release did not become ready. $(Format-ReadyStateDiagnostic $state); displays: $displaySummary"
   }
 } finally {
   if ($null -ne $interactiveTask) {
@@ -847,8 +934,7 @@ do {
   }
 } while ($consecutiveStableChecks -lt 6 -and (Get-Date) -lt $stableDeadline)
 if ($consecutiveStableChecks -lt 6) {
-  $rootSummary = @($stableState.Roots | ForEach-Object { "PID $($_.ProcessId), session $($_.SessionId), parent $($_.ParentProcessId): $($_.CommandLine)" }) -join '; '
-  throw "Windows release lost its durable --auto-resume process or health check ($consecutiveStableChecks of 6 consecutive healthy samples, $missedStableChecks missed: $(@($missedReasons.Keys | ForEach-Object { "$_ x$($missedReasons[$_])" }) -join ', ')). Roots: $rootSummary; Explorer sessions: $($stableState.ExplorerSessionIds -join ','); listeners: $($stableState.ListenerProcessIds -join ','); HTTP: $($stableState.HttpStatus)"
+  throw "Windows release lost its durable --auto-resume process or health check ($consecutiveStableChecks of 6 consecutive healthy samples, $missedStableChecks missed: $(@($missedReasons.Keys | ForEach-Object { "$_ x$($missedReasons[$_])" }) -join ', ')). $(Format-ReadyStateDiagnostic $stableState)"
 }
 
 [pscustomobject]@{

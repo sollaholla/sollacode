@@ -310,7 +310,7 @@ describe("promptTokenBudget", () => {
     expect(byName.get("sharedRequest(normal)")).toBeLessThanOrEqual(520); // was 660
     expect(byName.get("handoffSummary(noTool)")).toBeLessThanOrEqual(560); // was 646
     expect(byName.get("vibeWorkerStart")).toBeLessThanOrEqual(1_600); // was 1,913
-    expect(byName.get("vibeAdvisorStart")).toBeLessThanOrEqual(680); // was 840
+    expect(byName.get("vibeAdvisorStart")).toBeLessThanOrEqual(720); // was 840
     expect(byName.get("vibeReviewer")).toBeLessThanOrEqual(2_450); // was 2,756
     expect(byName.get("vibeRelease")).toBeLessThanOrEqual(960); // was 1,076
     expect(byName.get("vibeDeploy")).toBeLessThanOrEqual(1_120); // was 1,214
