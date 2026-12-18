@@ -9,6 +9,7 @@ import type {
 import { SparklesIcon } from "lucide-react";
 import { useCallback, useEffect, useRef } from "react";
 
+import { useLatestRef } from "../hooks/useLatestRef";
 import { useDismissedProviderNewModelKeys } from "../providerNewModelsDismissal";
 import { primaryProviderNewModelAlertsAtom } from "../state/server";
 import { PROVIDER_ICON_BY_PROVIDER } from "./chat/providerIconUtils";
@@ -57,8 +58,7 @@ function ProviderNewModelToastIcon({ provider }: { readonly provider: ProviderDr
 export function ProviderNewModelsNotificationHost() {
   const providerNewModelAlerts = useAtomValue(primaryProviderNewModelAlertsAtom);
   const { dismissedNewModelKeys, dismissNewModelKeys } = useDismissedProviderNewModelKeys();
-  const dismissedKeysRef = useRef(dismissedNewModelKeys);
-  dismissedKeysRef.current = dismissedNewModelKeys;
+  const dismissedKeysRef = useLatestRef(dismissedNewModelKeys);
 
   const processedAlertIdsRef = useRef<Set<string>>(new Set());
   const activeByProviderRef = useRef<Map<ProviderDriverKind, ActiveProviderNewModelsToast>>(
