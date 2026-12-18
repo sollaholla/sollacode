@@ -21,6 +21,7 @@ import {
   isThumbnailSourcePath,
   layer,
   planThumbnailCachePrune,
+  pruneThumbnailCacheDir,
 } from "./ImageThumbnails.ts";
 
 /** A noisy RGB PNG, so it compresses poorly and is well over the thumbnail threshold. */
@@ -458,6 +459,61 @@ describe("image thumbnails", () => {
       new Set(["stale.tmp.jpg", "expired.jpg", "oldest.jpg", "middle.jpg"]),
     );
   });
+
+  it.live(
+    "sweeps orphaned thumbnails whose source attachment was deleted while keeping active ones",
+    () =>
+      Effect.gen(function* () {
+        const baseDir = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-thumb-orphans-")),
+        );
+        try {
+          const keepSource = NodePath.join(baseDir, "keep.png");
+          const orphanSource = NodePath.join(baseDir, "orphan.png");
+          yield* Effect.promise(() => NodeFSP.writeFile(keepSource, noisyPng(400, 300)));
+          yield* Effect.promise(() => NodeFSP.writeFile(orphanSource, noisyPng(400, 300)));
+
+          const configLayer = ServerConfig.layerTest(baseDir, baseDir);
+          const { thumbnails, stateDir } = yield* Effect.gen(function* () {
+            const config = yield* ServerConfig.ServerConfig;
+            const service = yield* ImageThumbnails;
+            return { thumbnails: service, stateDir: config.stateDir };
+          }).pipe(
+            Effect.provide(
+              Layer.merge(
+                configLayer,
+                layer.pipe(Layer.provide(configLayer), Layer.provide(NodeServices.layer)),
+              ),
+            ),
+          );
+
+          const keepThumb = yield* thumbnails.thumbnail(keepSource, 320);
+          const orphanThumb = yield* thumbnails.thumbnail(orphanSource, 320);
+          expect(keepThumb).not.toBeNull();
+          expect(orphanThumb).not.toBeNull();
+
+          const thumbDir = NodePath.join(stateDir, "thumbnails");
+          const beforeFiles = yield* Effect.promise(() => NodeFSP.readdir(thumbDir));
+          expect(beforeFiles.filter((name) => name.endsWith(".jpg")).length).toBe(2);
+          expect(beforeFiles.filter((name) => name.endsWith(".src")).length).toBe(2);
+
+          // Delete one source image; pruning must evict only its orphaned thumbnail + sidecar.
+          yield* Effect.promise(() => NodeFSP.rm(orphanSource, { force: true }));
+          const pruned = yield* Effect.promise(() =>
+            pruneThumbnailCacheDir({ directory: thumbDir }),
+          );
+          expect(pruned.removedOrphans).toBe(1);
+          expect(pruned.reclaimedBytes).toBeGreaterThan(0);
+
+          const afterFiles = yield* Effect.promise(() => NodeFSP.readdir(thumbDir));
+          expect(afterFiles.filter((name) => name.endsWith(".jpg")).length).toBe(1);
+          expect(afterFiles.filter((name) => name.endsWith(".src")).length).toBe(1);
+          expect(yield* thumbnails.thumbnail(keepSource, 320)).toEqual(keepThumb);
+        } finally {
+          yield* Effect.promise(() => NodeFSP.rm(baseDir, { recursive: true, force: true }));
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
 
 /** Width and height from a baseline JPEG's frame header. */

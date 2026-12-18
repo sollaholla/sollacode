@@ -310,8 +310,10 @@ import {
   retireExternalWorktreeCaches,
   retireManagedScratchDir,
   sweepObsoletePreRenameCaches,
+  sweepOrphanedExternalWorktreeCaches,
   sweepOrphanedScratchDirs,
 } from "./vibeScratch.ts";
+import { pruneThumbnailCacheDir } from "../assets/ImageThumbnails.ts";
 import { pruneStaleVoiceMlxDownloads } from "../voiceNoteMlxRuntime.ts";
 import {
   buildWorktreePathMatcher,
@@ -1970,13 +1972,54 @@ export const make = Effect.gen(function* () {
       }
 
       const mlxPruned = yield* Effect.tryPromise(() =>
-        pruneStaleVoiceMlxDownloads({ baseDir: stateDir }),
+        pruneStaleVoiceMlxDownloads({ baseDir: serverConfig.value.baseDir }),
       ).pipe(
         Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
         Effect.orElseSucceed(() => null),
       );
       if (options?.includeNotes && mlxPruned && mlxPruned.removed && mlxPruned.removedBytes > 0) {
         notes.push("Removed stale voice-note MLX download cache.");
+      }
+
+      const thumbPruned = yield* Effect.tryPromise(() =>
+        pruneThumbnailCacheDir({ directory: NodePath.join(stateDir, "thumbnails") }),
+      ).pipe(
+        Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+        Effect.orElseSucceed(() => null),
+      );
+      if (options?.includeNotes && thumbPruned && thumbPruned.removedOrphans > 0) {
+        notes.push(`Removed ${thumbPruned.removedOrphans} orphaned thumbnail cache file(s).`);
+      }
+
+      const externalRules = resolveDefaultExternalWorktreeCacheRules(
+        hostPlatform ? { platform: hostPlatform } : {},
+      );
+      if (externalRules.length > 0) {
+        const protectedExternalPaths = new Set<string>(activeWorktreePaths);
+        const allBoards = yield* store.listBoards().pipe(Effect.orElseSucceed(() => []));
+        for (const board of allBoards) {
+          const ctx = yield* projectContext(board.projectId).pipe(
+            Effect.orElseSucceed(() => Option.none()),
+          );
+          if (Option.isSome(ctx)) {
+            protectedExternalPaths.add(ctx.value.workspaceRoot);
+          }
+        }
+        const externalSwept = yield* Effect.tryPromise(() =>
+          sweepOrphanedExternalWorktreeCaches({
+            rules: externalRules,
+            activeWorktreePaths: protectedExternalPaths,
+            ...(hostPlatform ? { platform: hostPlatform } : {}),
+          }),
+        ).pipe(
+          Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS * 2)),
+          Effect.orElseSucceed(() => null),
+        );
+        if (options?.includeNotes && externalSwept && externalSwept.removedPaths.length > 0) {
+          notes.push(
+            `Reclaimed ${externalSwept.removedPaths.length} orphaned external per-worktree cache directory(ies).`,
+          );
+        }
       }
 
       const defaultRunsDir = resolveVerificationRunsDirectory(stateDir, serverConfig.value.baseDir);
@@ -5254,6 +5297,12 @@ export const make = Effect.gen(function* () {
           );
           yield* promoteRelease(prepared, promotions);
           for (const promoted of promotions) {
+            if (promoted.worktreePath) {
+              yield* Effect.tryPromise(() => pruneWorktreeSollaCache(promoted.worktreePath!)).pipe(
+                Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+                Effect.ignoreCause({ log: false }),
+              );
+            }
             yield* addNote({
               item: promoted,
               kind: "system",
@@ -11495,6 +11544,12 @@ export const make = Effect.gen(function* () {
         );
         const recorded = yield* promoteRelease(prepared, promotions, updatedSettings);
         for (const next of promotions) {
+          if (next.worktreePath) {
+            yield* Effect.tryPromise(() => pruneWorktreeSollaCache(next.worktreePath!)).pipe(
+              Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+              Effect.ignoreCause({ log: false }),
+            );
+          }
           yield* addNote({
             item: next,
             kind: "system",

@@ -24,6 +24,7 @@ import {
   retireManagedScratchDir,
   SOLLA_SCRATCH_DIR_ENV,
   sweepObsoletePreRenameCaches,
+  sweepOrphanedExternalWorktreeCaches,
   sweepOrphanedScratchDirs,
   withSollaScratchEnv,
 } from "./vibeScratch.ts";
@@ -514,5 +515,59 @@ describe("vibeScratch", () => {
     expect(symlinkSkip.removedPaths).toEqual([]);
     expect(symlinkSkip.skippedPaths.length).toBe(1);
     expect(await NodeFSP.readFile(NodePath.join(outside, "safe.txt"), "utf8")).toBe("safe");
+  });
+
+  it("sweeps aged orphaned external caches while preserving active checkouts, fresh caches, open handles, and symlinks", async () => {
+    const homeDir = await makeTempDir("vibe-ext-sweep-home-");
+    const rules = resolveDefaultExternalWorktreeCacheRules({ homeDir, platform: "darwin" });
+    const rule = rules[0]!;
+    await NodeFSP.mkdir(rule.cacheRoot, { recursive: true });
+
+    const nowMs = Date.now();
+    const hour = 60 * 60 * 1_000;
+    const activeMain = await makeTempDir("vibe-active-main-");
+    const activeEntry = rule.entryNameForWorktree(activeMain)!;
+    const orphanAgedEntry = "0000000000000001";
+    const orphanFreshEntry = "0000000000000002";
+    const orphanBusyEntry = "0000000000000003";
+    const orphanLinkEntry = "0000000000000004";
+
+    const activeDir = NodePath.join(rule.cacheRoot, activeEntry);
+    const agedDir = NodePath.join(rule.cacheRoot, orphanAgedEntry);
+    const freshDir = NodePath.join(rule.cacheRoot, orphanFreshEntry);
+    const busyDir = NodePath.join(rule.cacheRoot, orphanBusyEntry);
+    const linkDir = NodePath.join(rule.cacheRoot, orphanLinkEntry);
+    const outside = await makeTempDir("vibe-ext-sweep-outside-");
+
+    for (const dir of [activeDir, agedDir, freshDir, busyDir]) {
+      await NodeFSP.mkdir(dir, { recursive: true });
+      await NodeFSP.writeFile(NodePath.join(dir, "cache.bin"), "z".repeat(400));
+    }
+    await NodeFSP.writeFile(NodePath.join(outside, "keep.txt"), "keep", "utf8");
+    await NodeFSP.symlink(outside, linkDir);
+
+    const oldTime = new Date(nowMs - 3 * hour);
+    for (const dir of [activeDir, agedDir, busyDir]) {
+      await NodeFSP.utimes(NodePath.join(dir, "cache.bin"), oldTime, oldTime);
+      await NodeFSP.utimes(dir, oldTime, oldTime);
+    }
+
+    const canonicalAgedDir = await NodeFSP.realpath(agedDir);
+    const swept = await sweepOrphanedExternalWorktreeCaches({
+      rules,
+      activeWorktreePaths: new Set([activeMain]),
+      minAgeMs: hour,
+      nowMs,
+      platform: "darwin",
+      hasOpenHandles: async (dir) => dir.endsWith(orphanBusyEntry),
+    });
+
+    expect(swept.removedPaths).toEqual([canonicalAgedDir]);
+    expect(swept.reclaimedBytes).toBeGreaterThanOrEqual(400);
+    await expect(NodeFSP.access(agedDir)).rejects.toThrow();
+    await expect(NodeFSP.access(activeDir)).resolves.toBeUndefined();
+    await expect(NodeFSP.access(freshDir)).resolves.toBeUndefined();
+    await expect(NodeFSP.access(busyDir)).resolves.toBeUndefined();
+    expect(await NodeFSP.readFile(NodePath.join(outside, "keep.txt"), "utf8")).toBe("keep");
   });
 });

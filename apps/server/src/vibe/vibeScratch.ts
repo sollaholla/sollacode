@@ -1090,3 +1090,122 @@ export async function retireExternalWorktreeCaches(input: {
 
   return { removedPaths, reclaimedBytes, skippedPaths };
 }
+
+async function measureDirectoryNoSymlinkWithNewestMtime(
+  dir: string,
+  depth = 0,
+): Promise<{ readonly bytes: number; readonly newestMtimeMs: number } | null> {
+  if (depth > 16) return null;
+  const rootStat = await NodeFSP.lstat(dir).catch(() => null);
+  if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return null;
+  let bytes = 0;
+  let newestMtimeMs = rootStat.mtimeMs;
+  const entries = await NodeFSP.readdir(dir, { withFileTypes: true }).catch(() => null);
+  if (!entries) return null;
+  for (const entry of entries) {
+    const fullPath = NodePath.join(dir, entry.name);
+    const stat = await NodeFSP.lstat(fullPath).catch(() => null);
+    if (!stat) continue;
+    if (stat.isSymbolicLink()) return null;
+    if (stat.mtimeMs > newestMtimeMs) newestMtimeMs = stat.mtimeMs;
+    if (stat.isDirectory()) {
+      const sub = await measureDirectoryNoSymlinkWithNewestMtime(fullPath, depth + 1);
+      if (sub === null) return null;
+      bytes += sub.bytes;
+      if (sub.newestMtimeMs > newestMtimeMs) newestMtimeMs = sub.newestMtimeMs;
+    } else if (stat.isFile()) {
+      bytes += stat.size;
+    }
+  }
+  return { bytes, newestMtimeMs };
+}
+
+const DEFAULT_ORPHAN_EXTERNAL_CACHE_MIN_AGE_MS = 60 * 60 * 1_000;
+
+/**
+ * Periodically sweeps already-orphaned external per-worktree cache directories
+ * under each configured rule's `cacheRoot`. Preserves any entry belonging to
+ * `activeWorktreePaths` (both raw and canonical paths), skips entries touched
+ * within `minAgeMs` (default 1 hour), rejects symlinks, enforces canonical
+ * parent containment, and skips directories with open handles.
+ */
+export async function sweepOrphanedExternalWorktreeCaches(input: {
+  readonly rules: ReadonlyArray<ExternalWorktreeCacheRule>;
+  readonly activeWorktreePaths?: ReadonlySet<string>;
+  readonly minAgeMs?: number;
+  readonly nowMs?: number;
+  readonly platform?: NodeJS.Platform;
+  readonly dryRun?: boolean;
+  readonly hasOpenHandles?: OpenHandleChecker;
+}): Promise<ExternalWorktreeCacheRetirementResult> {
+  const removedPaths: Array<string> = [];
+  const skippedPaths: Array<string> = [];
+  let reclaimedBytes = 0;
+  const windows = (input.platform ?? defaultHostPlatform()) === "win32";
+  // @effect-diagnostics-next-line globalDate:off
+  const nowMs = input.nowMs ?? Date.now();
+  const minAgeMs = input.minAgeMs ?? DEFAULT_ORPHAN_EXTERNAL_CACHE_MIN_AGE_MS;
+  const checkOpen = input.hasOpenHandles ?? defaultHasOpenHandlesInDir;
+
+  const expandedActivePaths = new Set<string>(input.activeWorktreePaths ?? []);
+  for (const activePath of input.activeWorktreePaths ?? []) {
+    const resolved = await NodeFSP.realpath(activePath).catch(() => null);
+    if (resolved) expandedActivePaths.add(resolved);
+  }
+
+  for (const rule of input.rules) {
+    const rootStat = await NodeFSP.lstat(rule.cacheRoot).catch(() => null);
+    if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) continue;
+    const canonicalRoot = await NodeFSP.realpath(rule.cacheRoot).catch(() => null);
+    if (!canonicalRoot) continue;
+
+    const activeEntries = new Set<string>();
+    for (const activePath of expandedActivePaths) {
+      const name = rule.entryNameForWorktree(activePath);
+      if (name && isSinglePathSegment(name)) activeEntries.add(name);
+    }
+
+    const entries = await NodeFSP.readdir(canonicalRoot, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!isSinglePathSegment(entry.name)) continue;
+      const candidate = NodePath.join(canonicalRoot, entry.name);
+      if (activeEntries.has(entry.name)) continue;
+
+      const stat = await NodeFSP.lstat(candidate).catch(() => null);
+      if (!stat) continue;
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        skippedPaths.push(candidate);
+        continue;
+      }
+      const canonicalParent = await NodeFSP.realpath(NodePath.dirname(candidate)).catch(() => null);
+      if (
+        !canonicalParent ||
+        normalizeComparePath(canonicalParent, windows) !==
+          normalizeComparePath(canonicalRoot, windows)
+      ) {
+        skippedPaths.push(candidate);
+        continue;
+      }
+      const measured = await measureDirectoryNoSymlinkWithNewestMtime(candidate);
+      if (measured === null) {
+        skippedPaths.push(candidate);
+        continue;
+      }
+      if (nowMs - measured.newestMtimeMs < minAgeMs) {
+        skippedPaths.push(candidate);
+        continue;
+      }
+      if (await checkOpen(candidate)) {
+        skippedPaths.push(candidate);
+        continue;
+      }
+      if (!input.dryRun) {
+        await NodeFSP.rm(candidate, { recursive: true, force: true }).catch(() => undefined);
+      }
+      removedPaths.push(candidate);
+      reclaimedBytes += measured.bytes;
+    }
+  }
+
+  return { removedPaths, reclaimedBytes, skippedPaths };
+}

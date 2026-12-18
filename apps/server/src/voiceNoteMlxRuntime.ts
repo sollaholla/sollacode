@@ -344,7 +344,10 @@ export function makeVoiceMlxRuntimeManager(
     const run = (async () => {
       const ready = await resolveVoiceMlxRuntime(input);
       cancellation.signal.throwIfAborted();
-      if (ready) return ready;
+      if (ready) {
+        await pruneStaleVoiceMlxDownloads({ baseDir: input.baseDir }).catch(() => undefined);
+        return ready;
+      }
       await NodeFSP.mkdir(paths.root, { recursive: true });
       await acquireSetupLock(paths.root, paths.lockPath);
       try {
@@ -460,9 +463,9 @@ export function makeVoiceMlxRuntimeManager(
 
 /**
  * Lock-safe maintenance sweep for stale MLX voice-runtime download caches.
- * Removes `voice-mlx/downloads` only when the verified runtime is ready and no
- * install lock is active, rejecting symlinks so nothing outside the state dir
- * can ever be touched.
+ * Removes `voice-runtime/downloads` only when the verified runtime is ready and
+ * no install lock is active, rejecting symlinks so nothing outside the runtime
+ * dir can ever be touched.
  */
 export async function pruneStaleVoiceMlxDownloads(input: {
   readonly baseDir: string;

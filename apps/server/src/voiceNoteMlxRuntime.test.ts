@@ -310,6 +310,14 @@ describe("managed local speech runtime", () => {
     expect(cleaned.removedBytes).toBeGreaterThanOrEqual(400);
     await expect(NodeFSP.access(downloadsDir)).rejects.toThrow();
     expect(await NodeFSP.readFile(NodePath.join(outside, "keep.txt"), "utf8")).toBe("keep");
+
+    // Re-running startup ensure() on an already-ready runtime also sweeps leftover downloads.
+    await NodeFSP.mkdir(downloadsDir, { recursive: true });
+    await NodeFSP.writeFile(NodePath.join(downloadsDir, "leftover.whl"), "y".repeat(250));
+    const again = await ensure(location(baseDir));
+    expect(again.pythonPath).toContain(NodePath.join(baseDir, "voice-runtime"));
+    await expect(NodeFSP.access(downloadsDir)).rejects.toThrow();
+    expect(await resolveVoiceMlxRuntime(location(baseDir))).toEqual(again);
   });
 });
 
