@@ -161,10 +161,41 @@ jobs:
             --current-tag "${{ steps.release_meta.outputs.tag }}" \
             --github-output
 
-  checks:
-    name: Check and typecheck
+  check_ci:
+    name: Check if CI already passed
     needs: [preflight]
     if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      ci_passed: ${{ steps.ci.outputs.ci_passed }}
+    steps:
+      - id: ci
+        name: Check successful CI run for exact commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ needs.preflight.outputs.ref }}
+        run: |
+          set -euo pipefail
+          count="$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&status=completed&per_page=20" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length' 2>/dev/null || echo 0)"
+          if [[ "${count}" =~ ^[0-9]+$ ]] && [[ "${count}" -gt 0 ]]; then
+            echo "Found ${count} passing CI run(s) for ${SHA}; skipping duplicate release checks and tests."
+            echo "ci_passed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No completed passing CI run found for ${SHA}; running release checks and tests."
+            echo "ci_passed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  checks:
+    name: Check and typecheck
+    needs: [preflight, check_ci]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.check_ci.outputs.ci_passed != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -197,8 +228,8 @@ jobs:
 
   test:
     name: Test ${{ matrix.label }}
-    needs: [preflight]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
+    needs: [preflight, check_ci]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.check_ci.outputs.ci_passed != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -623,10 +654,10 @@ jobs:
 
   publish_cli:
     name: Publish CLI to npm
-    needs: [preflight, checks, test, build]
+    needs: [preflight, check_ci, checks, test, build]
     # Publishing targets the `t3` package on npm, which only the upstream project
     # owns. Forks leave RELEASE_PUBLISH_CLI unset and ship desktop artifacts only.
-    if: ${{ !failure() && !cancelled() && vars.RELEASE_PUBLISH_CLI == 'true' && needs.preflight.result == 'success' && needs.build.result == 'success' }}
+    if: ${{ !failure() && !cancelled() && vars.RELEASE_PUBLISH_CLI == 'true' && needs.preflight.result == 'success' && (needs.checks.result == 'success' || (needs.checks.result == 'skipped' && needs.check_ci.outputs.ci_passed == 'true')) && (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.check_ci.outputs.ci_passed == 'true')) && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -681,8 +712,8 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [preflight, checks, test, build, publish_cli]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.checks.result == 'success' && needs.test.result == 'success' && needs.build.result == 'success' && (needs.publish_cli.result == 'success' || needs.publish_cli.result == 'skipped') }}
+    needs: [preflight, check_ci, checks, test, build, publish_cli]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && (needs.checks.result == 'success' || (needs.checks.result == 'skipped' && needs.check_ci.outputs.ci_passed == 'true')) && (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.check_ci.outputs.ci_passed == 'true')) && needs.build.result == 'success' && (needs.publish_cli.result == 'success' || needs.publish_cli.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # Needed so the release can be cut with the built-in GITHUB_TOKEN when no

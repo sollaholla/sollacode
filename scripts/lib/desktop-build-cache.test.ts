@@ -16,6 +16,7 @@ import {
   populateCacheDirAtomic,
   pruneCacheEntries,
   resolveDesktopCacheDir,
+  resolveGitCommonRepoRoot,
 } from "./desktop-build-cache.ts";
 
 const tempDirs: Array<string> = [];
@@ -35,10 +36,14 @@ afterEach(() => {
 describe("desktop-build-cache", () => {
   it("resolves default, custom, and disabled cache directories", () => {
     expect(resolveDesktopCacheDir({ repoRoot: "/repo" })).toBe("/repo/.solla-cache/desktop-build");
+    expect(resolveDesktopCacheDir({ repoRoot: "/tmp/worktree", commonRepoRoot: "/repo" })).toBe(
+      "/repo/.solla-cache/desktop-build",
+    );
     expect(resolveDesktopCacheDir({ repoRoot: "/repo", noCache: true })).toBeUndefined();
     expect(resolveDesktopCacheDir({ repoRoot: "/repo", cacheDir: "custom/cache" })).toBe(
       "/repo/custom/cache",
     );
+    expect(resolveGitCommonRepoRoot(makeTempDir("solla-no-git-"))).toBeUndefined();
   });
 
   it("produces canonical hashes independent of object key order", () => {
