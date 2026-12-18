@@ -721,9 +721,43 @@ describe("MessagesTimeline", () => {
         />,
       );
     const start = "2026-01-01T00:00:00Z";
-    expect(render(true, start)).toContain("Antigravity · Working… · <span");
-    expect(render(true, null)).not.toContain("Working… · ");
-    expect(render(false, start)).not.toContain("Working… · ");
+    const sharedWithStart = render(true, start);
+    expect(sharedWithStart).toContain('data-working-status-label="true"');
+    expect(sharedWithStart).toContain("Antigravity · Working…</span>");
+    expect(sharedWithStart).toContain(
+      'data-working-status-timer="true"><span aria-hidden="true" data-working-status-separator="true">·</span><span class="tabular-nums">',
+    );
+    expect(render(true, null)).not.toContain('data-working-status-timer="true"');
+    expect(render(false, start)).not.toContain('data-working-status-timer="true"');
+  });
+
+  it("keeps Received by grouped with Working for without a dangling separator", () => {
+    const start = "2026-01-01T00:00:00Z";
+    const receivedMarkup = renderToStaticMarkup(
+      <MessagesTimeline
+        {...buildProps()}
+        isWorking
+        receivedBy="Antigravity"
+        activeTurnStartedAt={start}
+        timelineEntries={[]}
+      />,
+    );
+    expect(receivedMarkup).toContain('data-working-received-by="true"');
+    expect(receivedMarkup).toContain("Received by Antigravity</span>");
+    expect(receivedMarkup).toContain(
+      'data-working-status-timer="true"><span aria-hidden="true" data-working-status-separator="true">·</span><span>Working for <span class="tabular-nums">',
+    );
+
+    const plainMarkup = renderToStaticMarkup(
+      <MessagesTimeline
+        {...buildProps()}
+        isWorking
+        activeTurnStartedAt={start}
+        timelineEntries={[]}
+      />,
+    );
+    expect(plainMarkup).not.toContain('data-working-status-separator="true"');
+    expect(plainMarkup).toContain('Working for <span class="tabular-nums">');
   });
 
   it("labels compaction and continuation work explicitly without fake percentages", () => {
