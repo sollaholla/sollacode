@@ -27,6 +27,7 @@ import {
   BotIcon,
   CheckCircle2Icon,
   CloudUploadIcon,
+  ClockIcon,
   KanbanSquareIcon,
   RefreshCwIcon,
   RotateCcwIcon,
@@ -280,6 +281,9 @@ function VibeProjectCard({
   } = entry;
   const activeAgents = displayStatus?.activeAgents ?? 0;
   const maxAgents = board?.maxConcurrentAgents ?? 1;
+  const scheduled = board?.counts.scheduled ?? 0;
+  // Future and paused schedules are a subset of the server's queued rows.
+  const ready = Math.max(0, (board?.counts.queued ?? 0) - scheduled);
 
   return (
     <button
@@ -355,6 +359,12 @@ function VibeProjectCard({
           <span className="tabular-nums font-semibold text-foreground">{activeAgents}</span>
           <span>/ {maxAgents} agents</span>
         </span>
+        {scheduled > 0 && (
+          <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground">
+            <ClockIcon className="size-3" aria-hidden />
+            {scheduled} scheduled
+          </span>
+        )}
         <span className="tabular-nums">
           <span className="font-medium text-foreground">{formatTokenCount(tokens30d)}</span>{" "}
           <span className="opacity-75">tokens · 30d</span>
@@ -370,22 +380,9 @@ function VibeProjectCard({
       )}
 
       <div className="grid grid-cols-4 gap-1.5 wrap-anywhere text-center text-[11px]">
-        <div
-          className="rounded-lg bg-muted/45 px-1.5 py-1.5"
-          title={
-            (board?.counts.scheduled ?? 0) > 0
-              ? `${board?.counts.scheduled} scheduled for later`
-              : undefined
-          }
-        >
-          <div className="tabular-nums font-semibold text-foreground">
-            {board?.counts.queued ?? 0}
-          </div>
-          <div className="text-[10px] text-muted-foreground">
-            {(board?.counts.scheduled ?? 0) > 0
-              ? `Queue (${board?.counts.scheduled} sched.)`
-              : "Queue"}
-          </div>
+        <div className="rounded-lg bg-muted/45 px-1.5 py-1.5">
+          <div className="tabular-nums font-semibold text-foreground">{ready}</div>
+          <div className="text-[10px] text-muted-foreground">Queue</div>
         </div>
         <div
           className={cn(

@@ -32,6 +32,7 @@ vi.mock("@legendapp/list/react", () => ({
   ),
 }));
 
+import { VibeSharedProvider } from "./VibeSharedProvider";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
   VibeItemRoleModelChip,
@@ -244,6 +245,47 @@ describe("VibeItemRoleModelChip", () => {
   afterEach(() => {
     document.body.innerHTML = "";
     vi.restoreAllMocks();
+  });
+
+  it("lets Auto-route recover a missing assignment when a shared provider becomes available", async () => {
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    const onSelect = vi.fn();
+    const render = (providers: readonly ServerProvider[], disabled = false) =>
+      act(async () =>
+        root.render(
+          <VibeSharedProvider
+            settings={{ ...DEFAULT_UNIFIED_SETTINGS, chatMode: "shared-backend" }}
+            providers={providers}
+            assigned={{ instanceId: ProviderInstanceId.make("removed-account"), model: "missing" }}
+            label="Auto-route"
+            disabled={disabled}
+            onSelect={onSelect}
+          />,
+        ),
+      );
+    try {
+      await render([]);
+      const selector = document.querySelector<HTMLSelectElement>(
+        'select[aria-label="Auto-route provider"]',
+      )!;
+      expect(selector.disabled).toBe(true);
+      await render(envProviders, true);
+      expect(selector.disabled).toBe(true);
+      await render([codexProvider, { ...claudeWorkProvider, enabled: false }]);
+      expect(selector.disabled).toBe(false);
+      expect(selector.value).toBe("");
+      expect(Array.from(selector.options, (option) => option.value)).toEqual(["", "codex"]);
+      expect(onSelect).not.toHaveBeenCalled();
+      await act(async () => {
+        selector.value = "codex";
+        selector.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ instanceId: codexInstanceId }),
+      );
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
   it("shows the shared route while preserving the saved model and advisor off state", async () => {

@@ -316,6 +316,38 @@ describe("VibeOverviewPage", () => {
     }
   });
 
+  it.each([0, 1, 12])("separates %i scheduled items from the ready queue", async (scheduled) => {
+    const environmentId = "env-1" as EnvironmentId;
+    const projectId = "proj-scheduled" as ProjectId;
+    fixture.projects = [
+      { environmentId, id: projectId, title: "Studio", workspaceRoot: "/studio" },
+    ];
+    const board = makeBoardSummary(projectId);
+    fixture.overviewResult = AsyncResult.success({
+      boards: [{ ...board, counts: { ...board.counts, queued: 2 + scheduled, scheduled } }],
+    });
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      const card = container
+        .querySelector('[data-testid="vibe-overview-project-title"]')!
+        .closest("button")!;
+      expect(card.textContent).toContain("2Queue");
+      expect(card.textContent).not.toContain("Queue (");
+      expect(card.textContent?.includes(`${scheduled} scheduled`)).toBe(scheduled > 0);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   it("bounds long project and environment labels and opens the same scoped board", async () => {
     const environmentId = "env-1" as EnvironmentId;
     const projectId = "proj-long-name" as ProjectId;
