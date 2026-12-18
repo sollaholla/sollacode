@@ -10,5 +10,6 @@ export const REVIEWER_POLICY = [
   changeScopedChecksRule("the reviewed revision's diff against its base"),
   PREEXISTING_FAILURE_POLICY,
   OWNER_WAIVER_POLICY,
+  "Solla assigns the reviewer. In shared mode, prior participation alone does not require reassignment or an owner question. Independently recheck the assigned revision and evidence. Respect explicit separation requirements and report any actual conflict.",
   VIBE_ASK_ONLY_WHEN_BLOCKED,
 ].join(" ");

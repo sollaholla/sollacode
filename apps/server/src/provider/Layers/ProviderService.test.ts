@@ -723,7 +723,7 @@ for (const kind of [
       const secondInput = fake.sendTurn.mock.calls[1]![0];
       assert.include(
         String(readSharedInput(secondInput.input!).protocol),
-        "never spawn subagents, delegate, or open chats",
+        "never spawn subagents, delegate to them or open chats",
       );
       assert.equal(secondInput.liveSteerTarget?.activeTurnId, "turn-" + host());
       assert.deepInclude(readSharedInput(secondInput.input!), {
@@ -770,6 +770,12 @@ it.effect("keeps the independent review role on shared Vibe requests and follow-
       frames.map((frame) => frame.type),
       ["request", "followUp", "request"],
     );
+    for (const frame of frames) {
+      assert.include(String(frame.protocol), "Only with explicit authorization");
+      assert.include(String(frame.protocol), "workspace_consult with an existing threadId");
+      assert.include(String(frame.protocol), "never projectId");
+      assert.include(String(frame.protocol), "handoffs or independent reviews");
+    }
     for (const frame of frames.slice(0, 2)) {
       assert.include(
         String(frame.protocol),

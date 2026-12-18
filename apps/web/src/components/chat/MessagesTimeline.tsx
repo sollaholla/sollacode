@@ -113,6 +113,8 @@ interface MessagesTimelineProps {
   onDeleteMessage?: (messageId: MessageId) => void;
   isRevertingCheckpoint: boolean;
   onImageExpand: (preview: ExpandedImagePreview) => void;
+  unavailableImageIds?: ReadonlySet<string>;
+  onMarkImageUnavailable?: (imageId: string) => void;
   activeThreadEnvironmentId: EnvironmentId;
   markdownCwd: string | undefined;
   resolvedTheme: "light" | "dark";
@@ -199,6 +201,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   onDeleteMessage,
   isRevertingCheckpoint,
   onImageExpand,
+  unavailableImageIds: sharedUnavailableImageIds,
+  onMarkImageUnavailable: sharedOnMarkImageUnavailable,
   activeThreadEnvironmentId,
   markdownCwd,
   resolvedTheme,
@@ -513,22 +517,28 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   useLayoutEffect(() => {
     timelineEntriesRef.current = timelineEntries;
   }, [timelineEntries]);
-  const [unavailableImageIds, setUnavailableImageIds] = useState<ReadonlySet<string>>(
+  const [localUnavailableImageIds, setLocalUnavailableImageIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   useEffect(() => {
-    setUnavailableImageIds(new Set());
+    setLocalUnavailableImageIds(new Set());
   }, [routeThreadKey]);
+  const unavailableImageIds = sharedUnavailableImageIds ?? localUnavailableImageIds;
   const unavailableImageIdsRef = useRef(unavailableImageIds);
   useLayoutEffect(() => {
     unavailableImageIdsRef.current = unavailableImageIds;
   }, [unavailableImageIds]);
   const onMarkImageUnavailable = useCallback(
-    (imageId: string) =>
-      setUnavailableImageIds((previous) =>
+    (imageId: string) => {
+      if (sharedOnMarkImageUnavailable) {
+        sharedOnMarkImageUnavailable(imageId);
+        return;
+      }
+      setLocalUnavailableImageIds((previous) =>
         previous.has(imageId) ? previous : new Set(previous).add(imageId),
-      ),
-    [],
+      );
+    },
+    [sharedOnMarkImageUnavailable],
   );
   const onOpenTimelineImage = useCallback(
     (imageId: string, fallback: ExpandedImagePreview) =>

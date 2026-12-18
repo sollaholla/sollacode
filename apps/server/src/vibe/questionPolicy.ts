@@ -212,6 +212,25 @@ export function vibeQuestionDecision(payload: unknown): VibeQuestionDecision {
   const inBrief = (question: ParsedQuestion) =>
     IN_BRIEF.test(`${question.header}\n${question.question}`.normalize("NFKC").toLowerCase());
   if (!questions.every(inBrief)) return { kind: "owner", reason: "outside-brief" };
+  // Never answer a partial card or choose between conflicting recommendations.
+  // The wire response is keyed by the original question ID.
+  const raw = (payload as { questions: unknown[] }).questions;
+  const ids = new Set<string>();
+  if (!requestId.trim() || raw.length !== questions.length)
+    return { kind: "owner", reason: "unsupported" };
+  for (const [index, question] of questions.entries()) {
+    const original = raw[index] as Record<string, unknown>;
+    if (
+      original.id !== question.id ||
+      ids.has(question.id) ||
+      !Object.hasOwn(agentAnswer.answers, question.id) ||
+      !Array.isArray(original.options) ||
+      original.options.length !== question.options.length ||
+      question.options.filter((option) => selectRecommendedOption([option])).length !== 1
+    )
+      return { kind: "owner", reason: "unsupported" };
+    ids.add(question.id);
+  }
   return { kind: "answer", requestId, answers: agentAnswer.answers };
 }
 
