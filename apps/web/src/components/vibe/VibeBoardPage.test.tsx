@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import {
+  DEFAULT_SERVER_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
   VIBE_INTAKE_THREAD_ID_PREFIX,
@@ -66,6 +67,11 @@ const fixture = vi.hoisted(() => ({
     }
   >(),
   providerInstances: {} as Record<string, ProviderInstanceConfig>,
+  chatMode: "standard" as ServerSettings["chatMode"],
+  sharedBackend: {
+    maxActiveThreads: 6,
+    instances: {},
+  } as ServerSettings["sharedBackend"],
   keyAccountsByEnvironment: new Map<string, ServerSettings["providerApiKeyAccounts"]>(),
   updateProviderSettings: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
   createClaudeAccount: vi.fn(async (_args?: unknown) => ({
@@ -282,13 +288,18 @@ vi.mock("../../hooks/useSettings", async (importOriginal) => ({
   useEnvironmentSettings: (
     id: EnvironmentId,
     select?: (
-      settings: Pick<ServerSettings, "providers" | "providerInstances" | "providerApiKeyAccounts">,
+      settings: Pick<
+        ServerSettings,
+        "providers" | "providerInstances" | "providerApiKeyAccounts" | "chatMode" | "sharedBackend"
+      >,
     ) => unknown,
   ) => {
     const settings = {
       providers: {} as ServerSettings["providers"],
       providerInstances: fixture.providerInstances,
       providerApiKeyAccounts: fixture.keyAccountsByEnvironment.get(id) ?? {},
+      chatMode: fixture.chatMode,
+      sharedBackend: fixture.sharedBackend,
     };
     return select ? select(settings) : settings;
   },
@@ -758,6 +769,8 @@ describe("VibeBoardPage", () => {
     }
     vi.spyOn(Date, "now").mockImplementation(() => fixture.nowMs);
     fixture.providerInstances = {};
+    fixture.chatMode = "standard";
+    fixture.sharedBackend = DEFAULT_SERVER_SETTINGS.sharedBackend;
     fixture.keyAccountsByEnvironment.clear();
     fixture.updateProviderSettings.mockClear();
     fixture.createClaudeAccount.mockClear();
@@ -851,6 +864,7 @@ describe("VibeBoardPage", () => {
     fixture.refreshFileScripts.mockClear();
     if (typeof window.localStorage?.removeItem === "function") {
       window.localStorage.removeItem("t3code:last-invoked-script-by-project");
+      window.localStorage.removeItem("solla:vibe:autoIntakeModels");
     }
     fixture.nowMs = Date.parse("2026-12-10T12:00:00.000Z");
   });
@@ -2649,8 +2663,29 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  function configureIntakeProvider() {
+    const provider: ServerProvider = {
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-10T12:00:00.000Z",
+      models: [astraModel],
+      slashCommands: [],
+      skills: [],
+    };
+    fixture.configs.set(ENV_ID, { providers: [provider], environment: { label: "Studio Mac" } });
+    return { instanceId: provider.instanceId, model: astraModel.slug };
+  }
+
   it("handles non-image drops, concurrent cap overflow, FileReader errors, and creating/submit cancellation in the New Vibe dialog", async () => {
-    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [], builder: configureIntakeProvider() }),
+    );
 
     const container = document.createElement("div");
     document.body.append(container);
@@ -4714,6 +4749,7 @@ describe("VibeBoardPage", () => {
   );
 
   it("prefers Builder model over Advisor model for Auto intake and omits Max review rounds controls", async () => {
+    configureIntakeProvider();
     const builderSelection: ModelSelection = {
       instanceId: ProviderInstanceId.make("codex"),
       model: "gpt-builder",
@@ -10559,7 +10595,7 @@ describe("VibeBoardPage", () => {
       });
       expect(deployBtn?.disabled).toBe(true);
       expect(deployBtn?.getAttribute("aria-busy")).toBe("true");
-      expect(deployBtn?.textContent).toContain("Deploying…");
+      expect(deployBtn?.textContent).toContain("Queueing…");
 
       // Second click while in flight is ignored.
       await act(async () => {
@@ -10567,10 +10603,19 @@ describe("VibeBoardPage", () => {
       });
       expect(fixture.deployRelease).toHaveBeenCalledTimes(1);
 
-      // Resolve deploy and simulate live snapshot transition to active deployment.
+      // Resolve deploy before snapshot arrives: stays optimistically queued and disabled to prevent spam.
       await act(async () => {
         resolveDeploy({ _tag: "Success" });
       });
+      expect(deployBtn?.disabled).toBe(true);
+      expect(deployBtn?.getAttribute("aria-busy")).toBe("true");
+      expect(deployBtn?.textContent).toContain("Queued…");
+      await act(async () => {
+        deployBtn!.click();
+      });
+      expect(fixture.deployRelease).toHaveBeenCalledTimes(1);
+
+      // Snapshot transition to queued keeps the banner visible in disabled Queued… state.
       fixture.boardResult = AsyncResult.success(
         makeSnapshot({
           deployMode: "manual",
@@ -10585,9 +10630,68 @@ describe("VibeBoardPage", () => {
       );
       await render();
 
-      expect(container.querySelector('[data-slot="vibe-manual-deploy-banner"]')).toBeNull();
+      const queuedBanner = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-manual-deploy-banner"]',
+      );
+      expect(queuedBanner).not.toBeNull();
+      expect(queuedBanner?.getAttribute("data-deploy-status")).toBe("queued");
+      expect(queuedBanner?.textContent).toContain("Deploy queued");
+      expect(queuedBanner?.querySelector<HTMLButtonElement>("button")?.disabled).toBe(true);
+      expect(queuedBanner?.querySelector<HTMLButtonElement>("button")?.textContent).toContain(
+        "Queued…",
+      );
       expect(container.textContent).toContain("1 active deployment");
       expect(container.textContent).toContain("Open deployments");
+
+      // Snapshot transition to running shows disabled Deploying… state and View chat action.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 1,
+          recentReleases: [
+            {
+              ...newestPending,
+              deployStatus: "running",
+              deployThreadId: "thread-deploy-live" as ThreadId,
+            },
+            { ...olderPending, blockedByNewerDeploy: true },
+            deployedEarlier,
+          ],
+        }),
+      );
+      await render();
+
+      const runningBanner = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-manual-deploy-banner"]',
+      );
+      expect(runningBanner?.getAttribute("data-deploy-status")).toBe("running");
+      expect(runningBanner?.textContent).toContain("Deploying");
+      const runningButtons = [
+        ...(runningBanner?.querySelectorAll<HTMLButtonElement>("button") ?? []),
+      ];
+      const runningStatusBtn = runningButtons.find((btn) =>
+        btn.textContent?.includes("Deploying…"),
+      );
+      expect(runningStatusBtn?.disabled).toBe(true);
+      expect(runningStatusBtn?.getAttribute("aria-busy")).toBe("true");
+      expect(runningButtons.some((btn) => btn.textContent?.trim() === "View")).toBe(true);
+
+      // Once deploy succeeds, the manual deploy banner hides cleanly.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 0,
+          recentReleases: [
+            { ...newestPending, deployStatus: "succeeded" },
+            { ...olderPending, supersededByDeploy: true },
+            deployedEarlier,
+          ],
+        }),
+      );
+      await render();
+      expect(container.querySelector('[data-slot="vibe-manual-deploy-banner"]')).toBeNull();
     } finally {
       await unmount();
       container.remove();
@@ -10728,15 +10832,6 @@ describe("VibeBoardPage", () => {
           deployMode: "manual",
           deployWorkflowFiles: ["scripts/deploy.sh"],
           recentReleases: [baseRelease({ supersededByDeploy: true })],
-        }),
-      },
-      {
-        label: "latest release already actively deploying",
-        snapshot: makeSnapshot({
-          deployMode: "manual",
-          deployWorkflowFiles: ["scripts/deploy.sh"],
-          activeDeployCount: 1,
-          recentReleases: [baseRelease({ deployStatus: "running" })],
         }),
       },
       {
@@ -12198,6 +12293,346 @@ describe("VibeBoardPage", () => {
         'The Builder asked: "Keep the existing timeout?"',
       );
       expect(container.textContent).toContain("Fix build-and-launch timing");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("recovers an unknown shared Auto-route provider from New Vibe request, persists per project on reopen, and handles disabled/empty states without silent switching", async () => {
+    const store = new Map<string, string>();
+    const memoryStorage: Storage = {
+      get length() {
+        return store.size;
+      },
+      clear: () => store.clear(),
+      getItem: (key) => store.get(key) ?? null,
+      key: (index) => Array.from(store.keys())[index] ?? null,
+      removeItem: (key) => {
+        store.delete(key);
+      },
+      setItem: (key, value) => {
+        store.set(key, String(value));
+      },
+    };
+    const originalStorageDesc = Object.getOwnPropertyDescriptor(window, "localStorage");
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      value: memoryStorage,
+    });
+    try {
+      const codexId = ProviderInstanceId.make("codex");
+      const claudePrimaryId = ProviderInstanceId.make("claudeAgent");
+      const claudeBackupId = ProviderInstanceId.make("claudeAgent-backup");
+      const removedId = ProviderInstanceId.make("removed-account");
+      const otherProjectKey = `${ENV_ID}:proj-other`;
+      const currentProjectKey = `${ENV_ID}:${PROJECT_ID}`;
+      const otherSelection = {
+        instanceId: claudeBackupId,
+        model: "claude-sonnet-4-6",
+      };
+      const removedSelection = {
+        instanceId: removedId,
+        model: "legacy-model",
+      };
+
+      const codexProvider: ServerProvider = {
+        instanceId: codexId,
+        driver: ProviderDriverKind.make("codex"),
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-10T12:00:00.000Z",
+        models: [astraModel],
+        slashCommands: [],
+        skills: [],
+      };
+      const claudeDisabledProvider: ServerProvider = {
+        instanceId: claudePrimaryId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        displayName: "Claude Primary",
+        enabled: false,
+        installed: true,
+        version: "1.0.0",
+        status: "disabled",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-10T12:00:00.000Z",
+        models: [
+          {
+            slug: "claude-sonnet-4-6",
+            name: "Claude Sonnet 4.6",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+      const claudeHealthyBackup: ServerProvider = {
+        ...claudeDisabledProvider,
+        instanceId: claudeBackupId,
+        displayName: "Claude Backup",
+        enabled: true,
+        status: "ready",
+      };
+
+      fixture.chatMode = "shared-backend";
+      fixture.providerInstances = {
+        [claudeBackupId]: { driver: ProviderDriverKind.make("claudeAgent") },
+      };
+      fixture.sharedBackend = {
+        ...DEFAULT_SERVER_SETTINGS.sharedBackend,
+        providerSelections: {
+          [ProviderDriverKind.make("claudeAgent")]: {
+            instanceId: claudePrimaryId,
+            model: "claude-sonnet-4-6",
+          },
+        },
+      };
+      fixture.configs.set(ENV_ID, {
+        providers: [codexProvider, claudeDisabledProvider, claudeHealthyBackup],
+        environment: { label: "Studio Mac" },
+      });
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+
+      // Persist an unknown/removed Auto-route selection for this project plus an independent selection for another project.
+      window.localStorage.setItem(
+        "solla:vibe:autoIntakeModels",
+        JSON.stringify({
+          [currentProjectKey]: removedSelection,
+          [otherProjectKey]: otherSelection,
+        }),
+      );
+
+      let resolveSubmit:
+        | ((value: {
+            readonly _tag: "Success";
+            readonly value: { readonly threadId: ThreadId };
+          }) => void)
+        | null = null;
+      fixture.autoIntake.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveSubmit = resolve;
+          }),
+      );
+
+      const openNewItemModal = async (rootEl: HTMLElement) => {
+        const addButton = Array.from(rootEl.querySelectorAll<HTMLButtonElement>("button")).find(
+          (button) => button.textContent?.includes("New item"),
+        );
+        expect(addButton).toBeDefined();
+        await act(async () => {
+          addButton?.click();
+        });
+      };
+
+      // Pass 1: unknown persisted provider shows Choose provider without silently switching accounts or overwriting storage.
+      const container1 = document.createElement("div");
+      document.body.append(container1);
+      const board1 = renderBoard(container1);
+      try {
+        await board1.render();
+        await openNewItemModal(container1);
+
+        const compactToggle = document.querySelector<HTMLButtonElement>(
+          '[data-slot="vibe-auto-model-compact-toggle"]',
+        );
+        expect(compactToggle?.textContent).toContain("Unavailable");
+
+        const select = document.querySelector<HTMLSelectElement>(
+          'select[aria-label="Auto-route provider"]',
+        );
+        expect(select).not.toBeNull();
+        const triggerLabel = select!.closest("label")!;
+        expect(select!.disabled).toBe(false);
+        expect(triggerLabel.hasAttribute("data-disabled")).toBe(false);
+        expect(triggerLabel.textContent).toContain("Choose provider");
+        expect(select!.value).toBe("");
+        // Claude's saved shared account is disabled, so only codex is offered — never silently switching to claudeBackup.
+        expect(Array.from(select!.options, (option) => option.value)).toEqual(["", "codex"]);
+
+        // Storage must remain untouched before the user chooses a replacement.
+        const beforeStored = JSON.parse(
+          window.localStorage.getItem("solla:vibe:autoIntakeModels") ?? "{}",
+        );
+        expect(beforeStored[currentProjectKey]).toEqual(removedSelection);
+        expect(beforeStored[otherProjectKey]).toEqual(otherSelection);
+
+        // Pick the eligible replacement provider.
+        await act(async () => {
+          select!.value = "codex";
+          select!.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        expect(select!.value).toBe("codex");
+        expect(triggerLabel.textContent).toContain("Codex");
+        expect(compactToggle?.textContent).toContain(astraModel.name);
+
+        // Verify localStorage updated for this project only and preserved other project's saved selection.
+        const afterStored = JSON.parse(
+          window.localStorage.getItem("solla:vibe:autoIntakeModels") ?? "{}",
+        );
+        expect(afterStored[currentProjectKey]).toMatchObject({
+          instanceId: codexId,
+          model: astraModel.slug,
+        });
+        expect(afterStored[otherProjectKey]).toEqual(otherSelection);
+
+        // While creating a request, VibeSharedProvider is visibly and functionally disabled.
+        const autoTextarea = document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt")!;
+        await act(async () => {
+          const setter = Object.getOwnPropertyDescriptor(
+            HTMLTextAreaElement.prototype,
+            "value",
+          )?.set;
+          setter?.call(autoTextarea, "Verify provider recovery");
+          autoTextarea.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        const submitButton = Array.from(
+          document.querySelectorAll<HTMLButtonElement>("button"),
+        ).find((button) => button.textContent?.includes("Auto-route"))!;
+        await act(async () => {
+          submitButton.click();
+        });
+        expect(select!.disabled).toBe(true);
+        expect(triggerLabel.hasAttribute("data-disabled")).toBe(true);
+
+        await act(async () => {
+          resolveSubmit?.({
+            _tag: "Success",
+            value: { threadId: "thread-intake-recovered" as ThreadId },
+          });
+        });
+      } finally {
+        await board1.unmount();
+        container1.remove();
+      }
+
+      // Pass 2: remounting VibeBoardPage and reopening New Vibe request restores the chosen provider/model/account.
+      const container2 = document.createElement("div");
+      document.body.append(container2);
+      const board2 = renderBoard(container2);
+      try {
+        await board2.render();
+        await openNewItemModal(container2);
+
+        const select = document.querySelector<HTMLSelectElement>(
+          'select[aria-label="Auto-route provider"]',
+        )!;
+        const triggerLabel = select.closest("label")!;
+        expect(select.disabled).toBe(false);
+        expect(select.value).toBe("codex");
+        expect(triggerLabel.textContent).toContain("Codex");
+        const wrapper = select.closest('[data-slot="vibe-shared-provider"]')!;
+        expect(wrapper.textContent).toContain(astraModel.name);
+        expect(wrapper.textContent).toContain("Codex");
+      } finally {
+        await board2.unmount();
+        container2.remove();
+      }
+
+      // Pass 3: when zero eligible providers exist, control stays cleanly disabled with No providers available.
+      window.localStorage.setItem(
+        "solla:vibe:autoIntakeModels",
+        JSON.stringify({ [currentProjectKey]: removedSelection }),
+      );
+      fixture.configs.set(ENV_ID, {
+        providers: [claudeDisabledProvider],
+        environment: { label: "Studio Mac" },
+      });
+      const container3 = document.createElement("div");
+      document.body.append(container3);
+      const board3 = renderBoard(container3);
+      try {
+        await board3.render();
+        await openNewItemModal(container3);
+
+        const select = document.querySelector<HTMLSelectElement>(
+          'select[aria-label="Auto-route provider"]',
+        )!;
+        const triggerLabel = select.closest("label")!;
+        expect(select.disabled).toBe(true);
+        expect(triggerLabel.hasAttribute("data-disabled")).toBe(true);
+        expect(triggerLabel.textContent).toContain("No providers available");
+      } finally {
+        await board3.unmount();
+        container3.remove();
+      }
+    } finally {
+      if (originalStorageDesc) {
+        Object.defineProperty(window, "localStorage", originalStorageDesc);
+      } else {
+        delete (window as { localStorage?: Storage }).localStorage;
+      }
+    }
+  });
+
+  it("blocks same-tick double-clicks on board Pause and Clear done controls while in flight", async () => {
+    fixture.updateBoard.mockClear();
+    fixture.clearDone.mockClear();
+    let resolvePause!: () => void;
+    fixture.updateBoard.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePause = () =>
+            resolve({
+              _tag: "Success",
+              value: makeSnapshot({ status: "paused", items: [doneItem] }).board!,
+            } as never);
+        }),
+    );
+
+    const doneItem = makeItem("item-done-1", "done");
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        status: "running",
+        items: [doneItem],
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const pauseBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Pause Vibe board"]',
+      );
+      expect(pauseBtn).not.toBeNull();
+      await act(async () => {
+        pauseBtn!.click();
+        pauseBtn!.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledTimes(1);
+      expect(pauseBtn?.disabled).toBe(true);
+      await act(async () => {
+        resolvePause();
+      });
+
+      let resolveClear!: () => void;
+      fixture.clearDone.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveClear = () => resolve({ _tag: "Success", value: { deletedCount: 1 } });
+          }),
+      );
+      const clearBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.includes("Clear"),
+      );
+      if (clearBtn) {
+        await act(async () => {
+          clearBtn.click();
+          clearBtn.click();
+        });
+        expect(fixture.clearDone).toHaveBeenCalledTimes(1);
+        await act(async () => {
+          resolveClear();
+        });
+      }
     } finally {
       await unmount();
       container.remove();

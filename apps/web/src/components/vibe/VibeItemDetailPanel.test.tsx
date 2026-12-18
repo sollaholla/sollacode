@@ -4770,4 +4770,87 @@ describe("VibeItemDetailPanel merge resolution", () => {
     expect(section?.querySelector('[role="group"]')).toBeNull();
     await view.unmount();
   });
+
+  it("blocks same-tick double-clicks across Return to queue, Retry, Requeue, and Start now", async () => {
+    fixture.moveItem.mockClear();
+    fixture.retryItem.mockClear();
+    fixture.startItem.mockClear();
+    let resolveMove!: (value: unknown) => void;
+    fixture.moveItem.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveMove = resolve;
+        }),
+    );
+    const workingView = await renderPanel({
+      item: makeItem({ status: "working" }),
+    });
+    const returnBtn = Array.from(workingView.container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("Return to queue"),
+    )!;
+    expect(returnBtn).toBeDefined();
+    await act(async () => {
+      returnBtn.click();
+      returnBtn.click();
+    });
+    expect(fixture.moveItem).toHaveBeenCalledTimes(1);
+    expect(returnBtn.disabled).toBe(true);
+    await act(async () => {
+      resolveMove({ _tag: "Success" });
+    });
+    await workingView.unmount();
+
+    let resolveRetry!: (value: unknown) => void;
+    fixture.retryItem.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRetry = resolve;
+        }),
+    );
+    const needsYouView = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        attention: { kind: "turn-failed", message: "Provider error.", at: resolution.since },
+      }),
+    });
+    const retryBtn = Array.from(needsYouView.container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("Retry"),
+    )!;
+    expect(retryBtn).toBeDefined();
+    await act(async () => {
+      retryBtn.click();
+      retryBtn.click();
+    });
+    expect(fixture.retryItem).toHaveBeenCalledTimes(1);
+    expect(retryBtn.disabled).toBe(true);
+    await act(async () => {
+      resolveRetry({ _tag: "Success" });
+    });
+    await needsYouView.unmount();
+
+    let resolveStart!: (value: unknown) => void;
+    fixture.startItem.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStart = resolve;
+        }),
+    );
+    const queuedView = await renderPanel({
+      item: makeItem({ status: "queued" }),
+    });
+    const startBtn = Array.from(queuedView.container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("Start now"),
+    )!;
+    expect(startBtn).toBeDefined();
+    await act(async () => {
+      startBtn.click();
+      startBtn.click();
+    });
+    expect(fixture.startItem).toHaveBeenCalledTimes(1);
+    expect(startBtn.disabled).toBe(true);
+    await act(async () => {
+      resolveStart({ _tag: "Success" });
+    });
+    await queuedView.unmount();
+  });
 });

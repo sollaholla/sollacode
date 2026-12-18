@@ -5,7 +5,7 @@ import { RegistryContext } from "@effect/atom-react";
 import { ImageOffIcon } from "lucide-react";
 import { use, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { displayAssetThumbnailUrl } from "../../../assets/assetUrls";
+import { displayAssetThumbnailUrl, useAssetUrlState } from "../../../assets/assetUrls";
 import { cn } from "~/lib/utils";
 import { useReleaseImageOnUnmount } from "~/lib/useReleaseImageOnUnmount";
 import { assetEnvironment } from "../../../state/assets";
@@ -21,6 +21,30 @@ type TimelineImageAttachment = Extract<
   NonNullable<TimelineMessage["attachments"]>[number],
   { readonly type: "image" }
 >;
+
+function ResolvedAssistantBubbleImage(props: {
+  readonly attachmentId: string;
+  readonly environmentId: EnvironmentId;
+  readonly name: string;
+  readonly isSingle: boolean;
+  readonly onClick: (resolvedUrl: string | undefined) => void;
+  readonly onRefreshLink: () => void;
+}) {
+  const asset = useAssetUrlState(props.environmentId, {
+    _tag: "attachment",
+    attachmentId: props.attachmentId,
+  });
+  const resolvedUrl = asset._tag === "Success" ? asset.url : undefined;
+  return (
+    <AssistantBubbleImage
+      name={props.name}
+      previewUrl={resolvedUrl}
+      isSingle={props.isSingle}
+      onClick={() => props.onClick(resolvedUrl)}
+      onRefreshLink={props.onRefreshLink}
+    />
+  );
+}
 
 /**
  * Renders assistant-displayed images inline as iOS Messages-style media bubbles:
@@ -66,6 +90,29 @@ export function AssistantMessageImageBubbles(props: {
                   }),
                 );
 
+        const openImage = (resolvedUrl?: string) => {
+          const fallbackPreview =
+            buildExpandedImagePreview(visibleImages, image.id) ??
+            (resolvedUrl
+              ? { images: [{ name: image.name, src: resolvedUrl }], index: 0 }
+              : environmentId !== undefined
+                ? {
+                    images: [
+                      {
+                        name: image.name,
+                        asset: {
+                          environmentId,
+                          resource: { _tag: "attachment" as const, attachmentId: image.id },
+                          revision: image.id,
+                        },
+                      },
+                    ],
+                    index: 0,
+                  }
+                : null);
+          if (fallbackPreview) props.onOpenImage(galleryId, fallbackPreview);
+        };
+
         return (
           <div
             key={image.id}
@@ -77,16 +124,24 @@ export function AssistantMessageImageBubbles(props: {
                 : "aspect-[4/3] w-full rounded-[14px]",
             )}
           >
-            <AssistantBubbleImage
-              name={image.name}
-              previewUrl={image.previewUrl}
-              isSingle={isSingle}
-              onClick={() => {
-                const preview = buildExpandedImagePreview(visibleImages, image.id);
-                if (preview) props.onOpenImage(galleryId, preview);
-              }}
-              onRefreshLink={refreshLink}
-            />
+            {image.previewUrl === undefined && environmentId !== undefined && refreshLink ? (
+              <ResolvedAssistantBubbleImage
+                attachmentId={image.id}
+                environmentId={environmentId}
+                name={image.name}
+                isSingle={isSingle}
+                onClick={openImage}
+                onRefreshLink={refreshLink}
+              />
+            ) : (
+              <AssistantBubbleImage
+                name={image.name}
+                previewUrl={image.previewUrl}
+                isSingle={isSingle}
+                onClick={() => openImage(image.previewUrl)}
+                onRefreshLink={refreshLink}
+              />
+            )}
           </div>
         );
       })}

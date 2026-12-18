@@ -863,6 +863,29 @@ const IDLE_RECLAIM_INTERVAL = Duration.minutes(10);
 const IDLE_RECLAIM_BUDGET = Duration.seconds(3);
 const IDLE_RECLAIM_THRESHOLD_BYTES = 64 * 1024 * 1024;
 const IDLE_RECLAIM_MAX_BYTES = 256 * 1024 * 1024;
+/**
+ * Legacy `auto_vacuum = NONE` databases cannot reclaim free pages live via
+ * `incremental_vacuum`. Automatically schedule one safe startup compaction
+ * (converting to `INCREMENTAL`) when dead pages exceed 1 GiB or >= 20% of the
+ * file (at least 64 MiB) and disk headroom covers the rewrite.
+ */
+const AUTO_SCHEDULE_COMPACTION_MIN_BYTES = 64 * 1024 * 1024;
+const AUTO_SCHEDULE_COMPACTION_ABS_BYTES = 1024 * 1024 * 1024;
+const AUTO_SCHEDULE_COMPACTION_RATIO = 0.2;
+
+export function shouldAutoScheduleLegacyCompaction(status: DatabaseStorageStatus): boolean {
+  if (status.autoVacuum === undefined || status.autoVacuum === "incremental") return false;
+  if (status.scheduled !== null) return false;
+  if (status.availableDiskBytes === null || status.availableDiskBytes < status.requiredFreeBytes) {
+    return false;
+  }
+  if (status.reclaimableBytes >= AUTO_SCHEDULE_COMPACTION_ABS_BYTES) return true;
+  return (
+    status.reclaimableBytes >= AUTO_SCHEDULE_COMPACTION_MIN_BYTES &&
+    status.fileBytes > 0 &&
+    status.reclaimableBytes / status.fileBytes >= AUTO_SCHEDULE_COMPACTION_RATIO
+  );
+}
 
 export class DatabaseStorage extends Context.Service<
   DatabaseStorage,
@@ -931,12 +954,27 @@ export const layer = Layer.effect(
       }),
     );
 
-    // The idle pass: small and periodic, only on an incremental database
-    // with a meaningful amount of free space. It never fails the server.
+    // The idle pass: returns free pages live on incremental databases, and
+    // automatically schedules a one-time startup compaction on legacy
+    // auto_vacuum=NONE databases once reclaimable space warrants upgrading to
+    // INCREMENTAL (assuming disk headroom allows). It never fails the server.
     const idlePass = withServices(
       Effect.gen(function* () {
         const current = yield* readDatabaseStorageStatus(dbPath);
-        if (current.autoVacuum !== "incremental") return;
+        if (current.autoVacuum !== "incremental") {
+          if (shouldAutoScheduleLegacyCompaction(current)) {
+            yield* requestDatabaseCompaction(dbPath);
+            yield* Effect.logInfo(
+              "Automatically scheduled startup database compaction to enable incremental auto_vacuum.",
+              {
+                reclaimableBytes: current.reclaimableBytes,
+                fileBytes: current.fileBytes,
+                autoVacuum: current.autoVacuum,
+              },
+            );
+          }
+          return;
+        }
         if (current.reclaimableBytes < IDLE_RECLAIM_THRESHOLD_BYTES) return;
         const outcome = yield* runReclaim({
           budget: IDLE_RECLAIM_BUDGET,

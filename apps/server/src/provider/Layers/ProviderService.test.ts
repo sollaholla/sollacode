@@ -723,7 +723,7 @@ for (const kind of [
       const secondInput = fake.sendTurn.mock.calls[1]![0];
       assert.include(
         String(readSharedInput(secondInput.input!).protocol),
-        "never spawn subagents, delegate, or open chats",
+        "never spawn subagents, delegate to them or open chats",
       );
       assert.equal(secondInput.liveSteerTarget?.activeTurnId, "turn-" + host());
       assert.deepInclude(readSharedInput(secondInput.input!), {
@@ -770,6 +770,12 @@ it.effect("keeps the independent review role on shared Vibe requests and follow-
       frames.map((frame) => frame.type),
       ["request", "followUp", "request"],
     );
+    for (const frame of frames) {
+      assert.include(String(frame.protocol), "Only with explicit authorization");
+      assert.include(String(frame.protocol), "workspace_consult with an existing threadId");
+      assert.include(String(frame.protocol), "never projectId");
+      assert.include(String(frame.protocol), "handoffs or independent reviews");
+    }
     for (const frame of frames.slice(0, 2)) {
       assert.include(
         String(frame.protocol),
@@ -778,6 +784,62 @@ it.effect("keeps the independent review role on shared Vibe requests and follow-
     }
     assert.notInclude(String(frames[2]!.protocol), "independent Vibe reviewer");
   }),
+);
+it.effect(
+  "withholds shared-host tool and item events from Solla chats while forwarding account and auth updates",
+  () =>
+    Effect.gen(function* () {
+      const { a, b, start, send, emit, delta, reply, queue } = yield* sharedFixture();
+      yield* start(a);
+      yield* start(b);
+      const turnA = yield* send(a);
+      const turnB = yield* send(b);
+
+      // Emit host-level tool/item events that could otherwise project stale or leaked latestToolSummary text.
+      emit("item.started", {
+        itemType: "command_execution",
+        title: "Ran command: secret-chat-a-cmd",
+        detail: "secret-chat-a-cmd",
+      });
+      emit("item.updated", {
+        itemType: "command_execution",
+        title: "Ran command: secret-chat-a-cmd",
+        detail: "secret-chat-a-cmd",
+      });
+      emit("item.completed", {
+        itemType: "command_execution",
+        title: "Ran command: secret-chat-a-cmd",
+        detail: "secret-chat-a-cmd",
+      });
+      emit("account.rate-limits.updated", {
+        planType: "pro",
+        windows: [],
+      });
+      emit("auth.status", {
+        status: "authenticated",
+      });
+
+      delta(reply(a, turnA.turnId, "final", "ok-a") + reply(b, turnB.turnId, "final", "ok-b"));
+
+      const observed: ProviderRuntimeEvent[] = [];
+      while (observed.filter((event) => event.type === "turn.completed").length < 2) {
+        observed.push(yield* Queue.take(queue));
+      }
+
+      // Zero shared-host tool/command item events ever surface on the adapter stream or leak onto chat a / chat b.
+      const leakedToolItemEvents = observed.filter(
+        (event) =>
+          (event.type === "item.started" ||
+            event.type === "item.updated" ||
+            event.type === "item.completed") &&
+          event.payload.itemType !== "assistant_message",
+      );
+      assert.deepEqual(leakedToolItemEvents, []);
+      assert.isFalse(observed.some((event) => JSON.stringify(event).includes("secret-chat-a-cmd")));
+      // Account and auth events from the shared host continue to pass through.
+      assert.isTrue(observed.some((event) => event.type === "account.rate-limits.updated"));
+      assert.isTrue(observed.some((event) => event.type === "auth.status"));
+    }),
 );
 it.effect("preserves sibling requests while shared model handoffs arrive separately", () =>
   Effect.gen(function* () {

@@ -99,8 +99,11 @@ import * as VmManager from "./vm/VmManager.ts";
 import * as VmAgentWorkspace from "./vm/VmAgentWorkspace.ts";
 import { VmAgentTaskSchedulerLive } from "./vm/VmAgentTaskScheduler.ts";
 import { VibeStoreLive } from "./persistence/Layers/VibeStore.ts";
-import { VibeBoardsLive } from "./vibe/VibeBoards.ts";
-import { VibeVerificationLive } from "./vibe/verification/VibeVerification.ts";
+import { VibeBoards, VibeBoardsLive } from "./vibe/VibeBoards.ts";
+import {
+  VibeVerification,
+  makeWith as makeVibeVerification,
+} from "./vibe/verification/VibeVerification.ts";
 import { VibeSchedulerLive } from "./vibe/VibeScheduler.ts";
 import { VmAgentStoreLive } from "./persistence/Layers/VmAgents.ts";
 import { PreviewSessionStoreLive } from "./persistence/Layers/PreviewSessions.ts";
@@ -114,6 +117,7 @@ import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import { ActivityFullOutputCompressionLive } from "./orchestration/Layers/ActivityFullOutputCompression.ts";
 import { ActivityPayloadCompactionLive } from "./orchestration/Layers/ActivityPayloadCompaction.ts";
+import { EventStoreRetentionCompactionLive } from "./orchestration/Layers/EventStoreRetentionCompaction.ts";
 import { OrchestrationReactorLive } from "./orchestration/Layers/OrchestrationReactor.ts";
 import { RuntimeReceiptBusLive } from "./orchestration/Layers/RuntimeReceiptBus.ts";
 import { ThreadWorkSchedulerLive } from "./orchestration/Layers/ThreadWorkScheduler.ts";
@@ -126,6 +130,7 @@ import { ProjectCheckReactorLive } from "./orchestration/Layers/ProjectCheckReac
 import { ResponseApprovalReactorLive } from "./orchestration/Layers/ResponseApprovalReactor.ts";
 import { ThreadDeletionReactorLive } from "./orchestration/Layers/ThreadDeletionReactor.ts";
 import { ProviderRegistryLive } from "./provider/Layers/ProviderRegistry.ts";
+import { CodexResetFeedWatcherLive } from "./provider/CodexResetFeedWatcher.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "./project/T3ProjectFileLoader.ts";
@@ -470,13 +475,26 @@ const VmAgentTaskSchedulerLayerLive = VmAgentTaskSchedulerLive.pipe(
   Layer.provide(VmAgentTaskSchedulerDependenciesLive),
 );
 
+const VibeVerificationWithReclaimLive = Layer.effect(
+  VibeVerification,
+  Effect.gen(function* () {
+    const boards = yield* VibeBoards;
+    return yield* makeVibeVerification({
+      onLowDisk: () =>
+        Effect.runPromise(
+          boards.reclaimStorageUnderPressure({ force: true }).pipe(Effect.asVoid, Effect.ignore),
+        ),
+    });
+  }),
+);
+
 // Vibe boards: the store, the board service and the loop that runs items.
 // Self-contained like the agent task scheduler, so the runtime chain's type
 // stays small enough for the compiler to resolve.
+const VibeBoardsWithPersistenceLive = VibeBoardsLive.pipe(Layer.provideMerge(VibePersistenceLive));
 const VibeLayerLive = VibeSchedulerLive.pipe(
-  Layer.provideMerge(VibeBoardsLive),
-  Layer.provideMerge(VibeVerificationLive),
-  Layer.provideMerge(VibePersistenceLive),
+  Layer.provideMerge(VibeVerificationWithReclaimLive),
+  Layer.provideMerge(VibeBoardsWithPersistenceLive),
   Layer.provide(
     Layer.mergeAll(
       OrchestrationLayerLive,
@@ -535,7 +553,7 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   Layer.provideMerge(Layer.merge(VmAgentTaskSchedulerLayerLive, VibeLayerLive)),
   Layer.provideMerge(PersistenceLayerLive),
   Layer.provideMerge(Keybindings.layer),
-  Layer.provideMerge(ProviderRegistryLive),
+  Layer.provideMerge(Layer.merge(ProviderRegistryLive, CodexResetFeedWatcherLive)),
   // The instance registry is the new routing keystone — text generation,
   // adapter lookup, and runtime ingestion all resolve `ProviderInstanceId`
   // through this layer. Built-in drivers come from `BUILT_IN_DRIVERS`;
@@ -803,6 +821,7 @@ export const makeServerLayer = Layer.unwrap(
       }),
       ActivityPayloadCompactionLive,
       ActivityFullOutputCompressionLive,
+      EventStoreRetentionCompactionLive,
     );
 
     return serverApplicationLayer.pipe(

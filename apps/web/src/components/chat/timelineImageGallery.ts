@@ -1,5 +1,7 @@
 import {
   collectThreadImages,
+  isThreadImageUnavailable,
+  matchesThreadImageId,
   messageImageId,
   workLogThreadImage,
   type ThreadImage,
@@ -36,8 +38,10 @@ export function expandedImageItem(
 }
 
 /**
- * Every image the conversation shows, oldest first: what people attached and
- * what the agent looked at, each once.
+ * Every image the conversation shows, oldest first: what people attached,
+ * what the assistant displayed inline via `display_image`, and what the agent
+ * previewed/read, deduplicated by canonical host attachment id (never by
+ * filename).
  */
 export function collectTimelineImages(
   entries: ReadonlyArray<TimelineEntry>,
@@ -52,19 +56,26 @@ export function collectTimelineImages(
         );
       }
       if (entry.kind !== "message") return [];
-      return (entry.message.attachments ?? []).flatMap((attachment) =>
-        attachment.type === "image" && attachment.previewUrl && !attachment.previewUnavailable
-          ? [
-              {
-                id: messageImageId(attachment.id),
-                name: attachment.name,
-                source: { kind: "src" as const, src: attachment.previewUrl },
-              },
-            ]
-          : [],
-      );
+      return (entry.message.attachments ?? []).flatMap((attachment) => {
+        if (attachment.type !== "image" || attachment.previewUnavailable) return [];
+        if (!attachment.previewUrl && entry.message.role !== "assistant") return [];
+        const source = attachment.previewUrl
+          ? { kind: "src" as const, src: attachment.previewUrl }
+          : {
+              kind: "asset" as const,
+              resource: { _tag: "attachment" as const, attachmentId: attachment.id },
+              revision: attachment.id,
+            };
+        return [
+          {
+            id: messageImageId(attachment.id),
+            name: attachment.name,
+            source,
+          },
+        ];
+      });
     }),
-  ).filter((image) => !unavailableIds?.has(image.id));
+  ).filter((image) => !isThreadImageUnavailable(image, unavailableIds));
 }
 
 /**
@@ -79,7 +90,7 @@ export function timelineImagePreview(
   unavailableIds?: ReadonlySet<string>,
 ): ExpandedImagePreview {
   const images = collectTimelineImages(entries, context.threadId, unavailableIds);
-  const index = images.findIndex((image) => image.id === imageId);
+  const index = images.findIndex((image) => matchesThreadImageId(image, imageId));
   if (index < 0) return fallback;
   return { images: images.map((image) => expandedImageItem(image, context.environmentId)), index };
 }

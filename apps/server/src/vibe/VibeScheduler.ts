@@ -44,6 +44,7 @@ import {
   isVibeWorkerThreadId,
 } from "@t3tools/contracts";
 import { describeRestartImpactEntry, holdsDrain, writeRestartImpactFile } from "./restartImpact.ts";
+import { decideDeployReconciliation, type DeployWorkerEvidence } from "./deployReconciliation.ts";
 import { pendingApprovalsFromActivities } from "../mcp/toolkits/consult/controlActions.ts";
 import {
   attestedCiAvailableFor,
@@ -139,6 +140,8 @@ import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import {
   builderDiskPause,
   destinationFreeBytes,
+  formatVibeLowDiskPauseMessage,
+  isLowDiskErrorText,
   listExistingManagedWorktreesDirs,
   makeWorktreeBudget,
   matchingWorktreesDir,
@@ -375,6 +378,9 @@ const SHARED_RECOVERY =
 const VIBE_DEPLOY_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-shared-recovery:`;
 const VIBE_DEPLOY_SHARED_RECOVERY =
   "The shared provider ended without an addressed reply. Continue the release deployment in this thread. Check persisted history, live state, and your deploy workflow's resume/idempotency check first. Never repeat an already-triggered install or `vibe_submit_deploy_result`. Finish any remaining work, then call `vibe_submit_deploy_result` once and end with AGENT_STOP.";
+const VIBE_RELEASE_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}release-shared-recovery:`;
+const VIBE_RELEASE_SHARED_RECOVERY =
+  "The shared provider ended without an addressed reply. Continue your release audit in this thread. Check persisted history and live git state first, never repeat a recorded `vibe_submit_release_decision`, then submit your decision once and end with AGENT_STOP.";
 /**
  * An incomplete turn (cut short by a Solla restart or crash) waits this long
  * so Solla's startup auto-resume gets first dibs before Vibe resumes it directly.
@@ -695,19 +701,12 @@ export const make = Effect.gen(function* () {
       )
     : Effect.succeed<ReadonlyArray<string>>([]);
 
-  let nextPressureCleanup = 0;
-  const reclaimStorageUnderPressure = Effect.gen(function* () {
-    const now = yield* Clock.currentTimeMillis;
-    if (now < nextPressureCleanup) return false;
-    nextPressureCleanup = now + 60_000;
-    yield* boards
-      .retireDoneWorktrees()
-      .pipe(
-        Effect.timeoutOption(Duration.millis(VIBE_STORAGE_RECLAIM_TIMEOUT_MS)),
-        Effect.ignoreCause({ log: false }),
-      );
-    return true;
-  });
+  const reclaimStorageUnderPressure = (options?: { readonly force?: boolean }) =>
+    boards.reclaimStorageUnderPressure(options).pipe(
+      Effect.timeoutOption(Duration.millis(VIBE_STORAGE_RECLAIM_TIMEOUT_MS)),
+      Effect.map(Option.getOrElse(() => false)),
+      Effect.orElseSucceed(() => false),
+    );
   const budget = makeWorktreeBudget(boards.git);
   const chooseWorktreeDestination = (
     root: string,
@@ -1293,6 +1292,8 @@ export const make = Effect.gen(function* () {
       readonly invalidateReviews?: boolean;
       readonly builderAttempt?: boolean;
       readonly reviewId?: VibeReviewId;
+      /** Stage to restore automatically once a transient pause (such as low-disk) clears. */
+      readonly resumeStatus?: "queued" | "reviewing" | "merging";
       /** Markdown for the item's notes when `message` (plain text) would render badly there. */
       readonly noteText?: string;
     },
@@ -1310,7 +1311,12 @@ export const make = Effect.gen(function* () {
               ...(options?.invalidateReviews
                 ? { reviewInvalidatedThroughRound: nextInvalidatedReviewRound(current) }
                 : {}),
-              attention: { kind, message, at: now },
+              attention: {
+                kind,
+                message,
+                at: now,
+                ...(options?.resumeStatus ? { resumeStatus: options.resumeStatus } : {}),
+              },
               updatedAt: now,
             }
           : null,
@@ -2629,8 +2635,11 @@ export const make = Effect.gen(function* () {
             );
           }).pipe(withWorktreeDisk);
           let setupResult = yield* attemptWorktreeSetup;
-          if (setupResult.kind === "paused") {
-            const reclaimed = yield* reclaimStorageUnderPressure;
+          if (
+            setupResult.kind === "paused" ||
+            (setupResult.kind === "failed" && isLowDiskErrorText(setupResult.detail))
+          ) {
+            const reclaimed = yield* reclaimStorageUnderPressure({ force: true });
             if (reclaimed) {
               setupResult = yield* attemptWorktreeSetup;
             }
@@ -2640,6 +2649,14 @@ export const make = Effect.gen(function* () {
             return;
           }
           if (setupResult.kind === "failed") {
+            if (isLowDiskErrorText(setupResult.detail)) {
+              yield* needsYou(
+                current,
+                "low-disk",
+                formatVibeLowDiskPauseMessage("builder", setupResult.detail),
+              );
+              return;
+            }
             // The reason leads: the card and banner show two lines. Git's own
             // words follow, fenced in the notes so paths can't turn into Markdown.
             const { summary, gitSaid } = splitGitFailureDetail(setupResult.detail);
@@ -3533,6 +3550,15 @@ export const make = Effect.gen(function* () {
           }
           if (observed.state === "error") {
             const lastError = observed.shell.session?.lastError ?? null;
+            if (isLowDiskErrorText(lastError)) {
+              yield* reclaimStorageUnderPressure({ force: true });
+              yield* needsYou(
+                item,
+                "low-disk",
+                formatVibeLowDiskPauseMessage("builder", lastError),
+              );
+              return;
+            }
             if (isUsageLockedError(lastError)) {
               yield* needsYou(
                 item,
@@ -3832,7 +3858,7 @@ export const make = Effect.gen(function* () {
         const dir = workingDirectory(item, context);
         const running = item.promptDispatchedAt !== null;
         let pause = yield* checkBuilderDisk(dir, running);
-        if (pause && (yield* reclaimStorageUnderPressure)) {
+        if (pause && (yield* reclaimStorageUnderPressure({ force: true }))) {
           pause = yield* checkBuilderDisk(dir, running);
         }
         if (pause) {
@@ -4144,6 +4170,67 @@ export const make = Effect.gen(function* () {
               return;
             }
             if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
+            const latestTurnId = observed.shell.latestTurn?.turnId ?? null;
+            if (
+              board.status === "running" &&
+              board.autoDequeue !== false &&
+              lastError === missingSharedReply &&
+              item.submittedAt === null &&
+              !item.activeReviewId &&
+              !item.releaseThreadId &&
+              !item.deployRecovery &&
+              !item.mergePriority &&
+              item.promptMessageId ===
+                `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${item.itemId}:${item.promptSeq}` &&
+              !item.promptText?.startsWith(LEGACY_SHARED_RECOVERY) &&
+              !item.promptText?.startsWith(SHARED_RECOVERY) &&
+              canContinueSharedTurn(observed.shell) &&
+              latestTurnId !== null &&
+              (yield* store
+                .failedAutomaticBuilderTurn(item.workerThreadId, latestTurnId, item.promptMessageId)
+                .pipe(Effect.orElseSucceed(() => false)))
+            ) {
+              const busy = yield* providerBusy(item.workerThreadId).pipe(Effect.result);
+              if (busy._tag === "Success" && busy.success) return;
+              if (busy._tag === "Success") {
+                const threadId = item.workerThreadId;
+                const recovered = yield* patchItem(
+                  item,
+                  (latest, now) =>
+                    sameBuilderAttempt(latest, item)
+                      ? {
+                          ...latest,
+                          attention: null,
+                          promptMessageId: null,
+                          promptText: SHARED_RECOVERY,
+                          promptDispatchedAt: null,
+                          promptAttempts: 0,
+                          updatedAt: now,
+                        }
+                      : null,
+                  (current) =>
+                    Effect.gen(function* () {
+                      const fresh = yield* getShell(threadId);
+                      if (
+                        Option.isNone(fresh) ||
+                        fresh.value.latestTurn?.turnId !== latestTurnId ||
+                        !canContinueSharedTurn(fresh.value)
+                      )
+                        return false;
+                      return yield* boards.canStartBuilderRecovery(current);
+                    }),
+                );
+                if (recovered !== null) {
+                  settleSeen.delete(threadId);
+                  yield* note(
+                    recovered,
+                    "Continuing the existing builder once after the shared provider dropped its addressed reply.",
+                  );
+                  yield* sendWorkerPrompt(recovered, board, context);
+                  return;
+                }
+              }
+            }
             yield* needsYou(item, "turn-failed", lastError ?? "The agent's turn failed.", {
               builderAttempt: true,
             });
@@ -4348,6 +4435,20 @@ export const make = Effect.gen(function* () {
         });
         const blockers = reviewBlockers(item, review, runner);
         if (blockers.length) {
+          const lowDiskBlocker = blockers.find((blocker) => isLowDiskErrorText(blocker));
+          if (lowDiskBlocker) {
+            yield* reclaimStorageUnderPressure({ force: true });
+            yield* closeReviewToNeedsYou({
+              item,
+              review,
+              kind: "low-disk",
+              message: formatVibeLowDiskPauseMessage("verification", lowDiskBlocker),
+              clearActiveReview: true,
+              bumpReviewRoundLimit: true,
+              resumeStatus: "reviewing",
+            });
+            return;
+          }
           yield* invalidateVerdict(
             item,
             review,
@@ -5092,6 +5193,7 @@ export const make = Effect.gen(function* () {
     readonly clearActiveReview?: boolean;
     readonly bumpReviewRoundLimit?: boolean;
     readonly requireUngraded?: boolean;
+    readonly resumeStatus?: "queued" | "reviewing" | "merging";
   }) {
     const saved = yield* boards
       .withLock(
@@ -5121,7 +5223,12 @@ export const make = Effect.gen(function* () {
               ...(input.bumpReviewRoundLimit && current.reviewRoundLimit > 0
                 ? { reviewRoundLimit: current.reviewRoundLimit + 1 }
                 : {}),
-              attention: { kind: input.kind, message: input.message, at: now },
+              attention: {
+                kind: input.kind,
+                message: input.message,
+                at: now,
+                ...(input.resumeStatus ? { resumeStatus: input.resumeStatus } : {}),
+              },
               updatedAt: now,
             };
             yield* store.saveItem(next);
@@ -5267,6 +5374,23 @@ export const make = Effect.gen(function* () {
               created._tag === "Success" ? yield* getShell(targetReviewerThreadId) : Option.none();
           }
           if (created._tag === "Failure" || Option.isNone(createdShell)) {
+            const lowDiskDetail =
+              created._tag === "Failure" && isLowDiskErrorText(created.failure.message)
+                ? created.failure.message
+                : null;
+            if (lowDiskDetail !== null) {
+              yield* reclaimStorageUnderPressure({ force: true });
+              yield* closeReviewToNeedsYou({
+                item,
+                review,
+                kind: "low-disk",
+                message: formatVibeLowDiskPauseMessage("review", lowDiskDetail),
+                clearActiveReview: true,
+                bumpReviewRoundLimit: true,
+                resumeStatus: "reviewing",
+              });
+              return;
+            }
             yield* closeReviewToNeedsYou({
               item,
               review,
@@ -5535,6 +5659,19 @@ export const make = Effect.gen(function* () {
           };
           if (observed.state === "error") {
             const lastError = observed.shell.session?.lastError ?? null;
+            if (isLowDiskErrorText(lastError)) {
+              yield* reclaimStorageUnderPressure({ force: true });
+              yield* closeReviewToNeedsYou({
+                item,
+                review,
+                kind: "low-disk",
+                message: formatVibeLowDiskPauseMessage("review", lastError),
+                clearActiveReview: true,
+                bumpReviewRoundLimit: true,
+                resumeStatus: "reviewing",
+              });
+              return;
+            }
             if (isUsageLockedError(lastError)) {
               yield* closeReviewToNeedsYou({
                 item,
@@ -6096,6 +6233,16 @@ export const make = Effect.gen(function* () {
           title: item.title,
         }).pipe(Effect.result);
         if (landed._tag === "Failure") {
+          if (isLowDiskErrorText(landed.failure.detail)) {
+            yield* reclaimStorageUnderPressure({ force: true });
+            yield* needsYou(
+              item,
+              "low-disk",
+              formatVibeLowDiskPauseMessage("merge", landed.failure.detail),
+              { resumeStatus: "merging" },
+            );
+            return;
+          }
           yield* needsYou(
             item,
             "merge-blocked",
@@ -6120,6 +6267,16 @@ export const make = Effect.gen(function* () {
           }
           case "target-moved":
           case "blocked":
+            if (isLowDiskErrorText(result.detail)) {
+              yield* reclaimStorageUnderPressure({ force: true });
+              yield* needsYou(
+                item,
+                "low-disk",
+                formatVibeLowDiskPauseMessage("merge", result.detail),
+                { resumeStatus: "merging" },
+              );
+              return;
+            }
             yield* needsYou(item, "merge-blocked", result.detail);
             return;
         }
@@ -6552,6 +6709,16 @@ export const make = Effect.gen(function* () {
           title: item.title,
         }).pipe(Effect.result);
         if (prepared._tag === "Failure") {
+          if (isLowDiskErrorText(prepared.failure.detail)) {
+            yield* reclaimStorageUnderPressure({ force: true });
+            yield* needsYou(
+              item,
+              "low-disk",
+              formatVibeLowDiskPauseMessage("merge", prepared.failure.detail),
+              { resumeStatus: "merging" },
+            );
+            return;
+          }
           yield* needsYou(
             item,
             "merge-blocked",
@@ -6560,6 +6727,16 @@ export const make = Effect.gen(function* () {
           return;
         }
         if (prepared.success.kind === "blocked") {
+          if (isLowDiskErrorText(prepared.success.detail)) {
+            yield* reclaimStorageUnderPressure({ force: true });
+            yield* needsYou(
+              item,
+              "low-disk",
+              formatVibeLowDiskPauseMessage("merge", prepared.success.detail),
+              { resumeStatus: "merging" },
+            );
+            return;
+          }
           yield* needsYou(item, "merge-blocked", prepared.success.detail);
           return;
         }
@@ -7004,6 +7181,51 @@ export const make = Effect.gen(function* () {
       if (observed.state === "error" || isPausedFailedSession(observed.shell)) {
         if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
         if (yield* checkReleaseEditsBeforePause()) return;
+        if (
+          board.status === "running" &&
+          lastError === missingSharedReply &&
+          canContinueSharedTurn(observed.shell) &&
+          !(item.releasePromptMessageId?.startsWith(VIBE_RELEASE_SHARED_RECOVERY_PREFIX) ?? false)
+        ) {
+          const busy = yield* providerBusy(releaseThreadId).pipe(Effect.result);
+          if (busy._tag === "Success" && busy.success) return;
+          if (busy._tag === "Success") {
+            const baseModel = yield* resolveModel(board, context);
+            const releaseModel =
+              board.releaseModelSelection ?? board.reviewerModelSelection ?? baseModel;
+            if (releaseModel) {
+              const recoveryMsgId = MessageId.make(
+                `${VIBE_RELEASE_SHARED_RECOVERY_PREFIX}${item.itemId}:${randomSuffix()}`,
+              );
+              const sent = yield* dispatchTurn({
+                commandId: `vibe-release-shared-recovery:${releaseThreadId}:${randomSuffix()}`,
+                threadId: releaseThreadId,
+                messageId: recoveryMsgId,
+                text: VIBE_RELEASE_SHARED_RECOVERY,
+                modelSelection: releaseModel,
+              }).pipe(Effect.result);
+              if (sent._tag === "Success") {
+                settleSeen.delete(releaseThreadId);
+                yield* patchItem(item, (latest, now) =>
+                  latest.status === "merging" && latest.releaseThreadId === releaseThreadId
+                    ? {
+                        ...latest,
+                        releasePromptMessageId: recoveryMsgId,
+                        releasePromptDispatchedAt: now,
+                        releasePromptAttempts: latest.releasePromptAttempts + 1,
+                        updatedAt: now,
+                      }
+                    : null,
+                );
+                yield* note(
+                  item,
+                  "Continuing Release Agent once after the shared provider dropped its addressed reply.",
+                );
+                return;
+              }
+            }
+          }
+        }
         yield* needsYou(
           item,
           "turn-failed",
@@ -7263,7 +7485,7 @@ export const make = Effect.gen(function* () {
         }
       });
     yield* probeWorktreeHeadroom(allBoards);
-    if (spaceBlockedBoards.size > 0 && (yield* reclaimStorageUnderPressure)) {
+    if (spaceBlockedBoards.size > 0 && (yield* reclaimStorageUnderPressure())) {
       yield* probeWorktreeHeadroom(
         allBoards.filter((board) => spaceBlockedBoards.has(board.projectId)),
       );
@@ -7606,7 +7828,7 @@ export const make = Effect.gen(function* () {
       // 0. Automatically re-queue items paused for low disk once sufficient space returns.
       const lowDiskWaiting = waiting.filter((item) => item.attention?.kind === "low-disk");
       if (board.status === "running" && lowDiskWaiting.length > 0) {
-        yield* reclaimStorageUnderPressure;
+        yield* reclaimStorageUnderPressure();
         const { workspaceRoot, detection } = context.value;
         // Match setup's repository-specific target. A different (smaller)
         // default tree could otherwise requeue a blocked card on every drain.
@@ -7654,20 +7876,29 @@ export const make = Effect.gen(function* () {
               );
             if (checked.get(branch) !== null) continue;
           }
-          const saved = yield* patchItem(item, (latest, now) =>
-            latest.status === "needs-you" &&
-            latest.attention?.kind === "low-disk" &&
-            latest.updatedAt === item.updatedAt
-              ? {
-                  ...latest,
-                  status: "queued",
-                  attention: null,
-                  updatedAt: now,
-                }
-              : null,
-          );
+          const saved = yield* patchItem(item, (latest, now) => {
+            if (
+              latest.status !== "needs-you" ||
+              latest.attention?.kind !== "low-disk" ||
+              latest.updatedAt !== item.updatedAt
+            ) {
+              return null;
+            }
+            const nextStatus = latest.attention.resumeStatus ?? "queued";
+            return {
+              ...latest,
+              status: nextStatus,
+              attention: null,
+              updatedAt: now,
+            };
+          });
           if (saved !== null) {
-            yield* note(saved, "Disk headroom recovered. Re-queued automatically.");
+            yield* note(
+              saved,
+              saved.status === "queued"
+                ? "Disk headroom recovered. Re-queued automatically."
+                : `Disk headroom recovered. Resumed ${saved.status} automatically.`,
+            );
           }
         }
       }
@@ -7885,8 +8116,12 @@ export const make = Effect.gen(function* () {
         Effect.tap((saved) => (saved !== null ? boards.changed(release.projectId) : Effect.void)),
       );
 
-  const failDeploy = (release: VibeReleaseRecord, reason: string, detail?: string) =>
-    boards.failDeploy(release, reason, detail).pipe(Effect.ignoreCause({ log: true }));
+  const failDeploy = (
+    release: VibeReleaseRecord,
+    reason: string,
+    detail?: string,
+    options?: { readonly createSourceDefectHold?: boolean },
+  ) => boards.failDeploy(release, reason, detail, options).pipe(Effect.ignoreCause({ log: true }));
 
   const pinDeploy = Effect.fn("VibeScheduler.pinDeploy")(function* (
     release: VibeReleaseRecord,
@@ -8623,6 +8858,121 @@ export const make = Effect.gen(function* () {
         yield* failDeploy(release, "Deploy Agent prompt state was lost.");
         return;
       }
+
+      const reconcileInterruptedDeploy = Effect.fn("VibeScheduler.reconcileInterruptedDeploy")(
+        function* (fallbackReason: string) {
+          const intent = yield* store
+            .deployInterruption({
+              releaseId: release.releaseId,
+              threadId: deployThreadId,
+              messageId: release.deployPromptMessageId,
+            })
+            .pipe(Effect.orElseSucceed(() => "unknown" as const));
+
+          const evidence: ReadonlyArray<DeployWorkerEvidence> =
+            intent === "recoverable" && store.processes
+              ? yield* store.processes
+                  .inspectDeployWorkers({
+                    projectId: release.projectId,
+                    releaseId: release.releaseId,
+                    deployThreadId,
+                    deployedCommit: release.deployedCommit ?? null,
+                  })
+                  .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<DeployWorkerEvidence>))
+              : [];
+
+          const decision = decideDeployReconciliation({
+            stopIntent: intent,
+            projectId: release.projectId,
+            releaseId: release.releaseId,
+            deployThreadId,
+            deployedCommit: release.deployedCommit ?? null,
+            workspaceRoot,
+            superseded:
+              (release.deploySupersededBy ?? null) !== null ||
+              (release.duplicateOf ?? null) !== null,
+            evidence,
+          });
+
+          if (decision.kind === "retire-superseded") {
+            yield* boards.withLock(
+              Effect.gen(function* () {
+                const current = yield* store
+                  .getRelease(release.releaseId)
+                  .pipe(Effect.mapError(storeFailure("loading the release")));
+                if (
+                  Option.isNone(current) ||
+                  current.value.deployStatus !== release.deployStatus ||
+                  current.value.deployThreadId !== deployThreadId
+                ) {
+                  return;
+                }
+                yield* retireSupersededDeploy(
+                  current.value,
+                  current.value.deploySupersededBy ?? "newer release",
+                );
+              }),
+            );
+            return;
+          }
+
+          if (decision.kind === "reattach") {
+            // Keep deploy_status = 'running' and the same deployThreadId so the
+            // vibe_process_deploy trigger does not terminate the verified surviving worker.
+            const workerPrefix = `${deployThreadId}:${decision.token}:`;
+            if (release.deployReconcileToken?.startsWith(workerPrefix)) {
+              return;
+            }
+            const now = yield* nowIso;
+            const reconcileToken = `${workerPrefix}${randomSuffix()}`;
+            const claimed = yield* store
+              .claimDeployReconciliation({
+                projectId: release.projectId,
+                releaseId: release.releaseId,
+                deployThreadId,
+                deployedCommit: release.deployedCommit ?? null,
+                reconcileToken,
+                reconciledAt: now,
+                previousToken: release.deployReconcileToken ?? null,
+              })
+              .pipe(Effect.orElseSucceed(() => false));
+            if (!claimed) {
+              return;
+            }
+            if (!(yield* validateExecution(release))) return;
+            const reattachMsgId = MessageId.make(
+              `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-reattach:${release.releaseId}:${randomSuffix()}`,
+            );
+            const sent = yield* dispatchTurn({
+              commandId: `vibe-deploy-reattach:${deployThreadId}:${randomSuffix()}`,
+              threadId: deployThreadId,
+              messageId: reattachMsgId,
+              text: "A verified surviving deploy worker for this release and commit is still running after a host interruption. Reattach to that existing worker without launching a duplicate deployment, wait for its final status, then call `vibe_submit_deploy_result` and end with AGENT_STOP.",
+              modelSelection: deployModel,
+            }).pipe(Effect.result);
+            if (sent._tag === "Success") {
+              settleSeen.delete(deployThreadId);
+              yield* patchRelease(release, (latest, ts) =>
+                latest.deployStatus === "running" &&
+                latest.deployThreadId === deployThreadId &&
+                latest.deployReconcileToken === reconcileToken
+                  ? {
+                      ...latest,
+                      deployPromptMessageId: reattachMsgId,
+                      deployPromptDispatchedAt: ts,
+                    }
+                  : null,
+              );
+            }
+            return;
+          }
+
+          yield* failDeploy(release, decision.reason || fallbackReason, undefined, {
+            createSourceDefectHold: false,
+          });
+        },
+      );
+
       const observed = yield* observeChat({
         threadId: deployThreadId,
         messageId: release.deployPromptMessageId,
@@ -8635,11 +8985,17 @@ export const make = Effect.gen(function* () {
           deployState === "archived"
             ? "Deploy Agent chat was archived before completing."
             : "Deploy Agent chat was deleted before completing.",
+          undefined,
+          { createSourceDefectHold: false },
         );
         return;
       }
       if (observed.kind === "not-started") {
-        if (observed.cancelled || release.deployPromptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
+        if (observed.cancelled) {
+          yield* reconcileInterruptedDeploy("Deploy Agent chat was stopped before starting.");
+          return;
+        }
+        if (release.deployPromptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
           yield* failDeploy(
             release,
             "Deploy Agent could not start. Check its chat for provider errors before retrying.",
@@ -8749,37 +9105,15 @@ export const make = Effect.gen(function* () {
       }
       if (observed.state === "incomplete") {
         if (observed.settledForMs < VIBE_RESTART_RESUME_GRACE_MS) return;
-        const turnKey = observed.shell.latestTurn?.turnId ?? "incomplete";
-        if (resumedIncompleteTurns.get(deployThreadId) !== turnKey) {
-          if (!(yield* validateExecution(release))) return;
-          resumedIncompleteTurns.set(deployThreadId, turnKey);
-          const resumeMsgId = MessageId.make(
-            `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-resume:${release.releaseId}:${randomSuffix()}`,
-          );
-          const sent = yield* dispatchTurn({
-            commandId: `vibe-deploy-resume:${deployThreadId}:${randomSuffix()}`,
-            threadId: deployThreadId,
-            messageId: resumeMsgId,
-            text: "Continue the release deployment from where it was interrupted, then call `vibe_submit_deploy_result` and end with AGENT_STOP.",
-            modelSelection: deployModel,
-          }).pipe(Effect.result);
-          if (sent._tag === "Success") {
-            settleSeen.delete(deployThreadId);
-            yield* patchRelease(release, (latest, now) =>
-              latest.deployStatus === "running" && latest.deployThreadId === deployThreadId
-                ? {
-                    ...latest,
-                    deployPromptMessageId: resumeMsgId,
-                    deployPromptDispatchedAt: now,
-                  }
-                : null,
-            );
-            return;
-          }
-        }
+        yield* reconcileInterruptedDeploy(
+          "Deploy Agent chat was interrupted before submitting a result.",
+        );
+        return;
       }
       if (observed.state === "interrupted") {
-        yield* failDeploy(release, "Deploy Agent chat was stopped before submitting a result.");
+        yield* reconcileInterruptedDeploy(
+          "Deploy Agent chat was stopped before submitting a result.",
+        );
         return;
       }
 
@@ -9396,7 +9730,7 @@ export const make = Effect.gen(function* () {
           for (const dir of activeDirs) {
             const free = yield* destinationFreeBytes(dir);
             if (free !== null && free < VIBE_PROACTIVE_STORAGE_RECLAIM_BYTES) {
-              yield* reclaimStorageUnderPressure;
+              yield* reclaimStorageUnderPressure();
             }
             yield* monitorFor(dir);
           }

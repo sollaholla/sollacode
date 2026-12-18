@@ -4,9 +4,11 @@ import {
   type ProviderDescriptorLike,
 } from "@t3tools/shared/providerDriver";
 import { terminalCommandProviderDriver } from "@t3tools/shared/terminalProvider";
+import type { UnifiedSettings } from "@t3tools/contracts";
 import { useEffect, useMemo } from "react";
 
 import { useConnectionLossShown } from "../../../hooks/useConnectionLossShown";
+import { useEnvironmentSettings } from "../../../hooks/useSettings";
 import type { ProviderInstanceEntry } from "../../../providerInstances";
 import type { WorkingSideChatActivity } from "../../../sideChat";
 import { useEnvironment } from "../../../state/environments";
@@ -35,6 +37,8 @@ import {
   resolveThreadPr,
   settledPrHoverColorClass,
 } from "../../ThreadStatusIndicators";
+
+const selectChatMode = (settings: UnifiedSettings) => settings.chatMode;
 
 export interface UseSidebarV2RowModelInput {
   readonly thread: SidebarThreadSummary;
@@ -81,6 +85,8 @@ export function useSidebarV2RowModel(input: UseSidebarV2RowModelInput) {
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
   // Connection actions still use live reachability; activity uses the retained snapshot.
   const rowEnvironment = useEnvironment(thread.environmentId);
+  const chatMode = useEnvironmentSettings(thread.environmentId, selectChatMode);
+  const isSharedMode = chatMode === "shared-backend";
   // Display only: a brief reconnect does not flash the row as unreachable.
   const environmentUnreachable = useConnectionLossShown(rowEnvironment?.connection);
   const knownTerminals = useKnownTerminalSessions({
@@ -278,5 +284,6 @@ export function useSidebarV2RowModel(input: UseSidebarV2RowModelInput) {
     soleTerminalDriverKind,
     modelLabel,
     isRemote,
+    isSharedMode,
   };
 }

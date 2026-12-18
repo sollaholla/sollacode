@@ -620,7 +620,15 @@ function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "workin
             <span className="text-foreground/80">Received by {receivedBy} · </span>
           )}
           {workingStatusLabel ? (
-            <>{workingStatusLabel}…</>
+            <>
+              {workingStatusLabel}…
+              {sharedModeActive && row.createdAt && (
+                <>
+                  {" · "}
+                  <WorkingTimer createdAt={row.createdAt} />
+                </>
+              )}
+            </>
           ) : row.createdAt ? (
             <>
               Working for <WorkingTimer createdAt={row.createdAt} />

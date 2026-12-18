@@ -32,6 +32,8 @@ vi.mock("@legendapp/list/react", () => ({
   ),
 }));
 
+import { autoIntakeRoute } from "./autoIntakeRoute";
+import { VibeSharedProvider } from "./VibeSharedProvider";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
   VibeItemRoleModelChip,
@@ -213,6 +215,40 @@ async function renderChip(props: {
   };
 }
 
+describe("Auto intake dispatch", () => {
+  const other = {
+    instanceId: claudeWorkProvider.instanceId,
+    model: claudeWorkProvider.models[0]!.slug,
+  };
+  const shared = { ...DEFAULT_UNIFIED_SETTINGS, chatMode: "shared-backend" as const };
+  const disabled = [codexProvider, { ...claudeWorkProvider, enabled: false }];
+  it("keeps an eligible original and only replaces a disabled route with an explicit choice", () => {
+    expect(
+      autoIntakeRoute(DEFAULT_UNIFIED_SETTINGS, envProviders, other, boardBuilderSelection),
+    ).toEqual(other);
+    expect(autoIntakeRoute(shared, disabled, other)).toBeUndefined();
+    expect(autoIntakeRoute(shared, disabled, other, boardBuilderSelection)?.instanceId).toBe(
+      codexInstanceId,
+    );
+    expect(autoIntakeRoute(shared, [], other, boardBuilderSelection)).toBeUndefined();
+  });
+  it("refuses unavailable or signed-out shared targets even when explicitly configured", () => {
+    const settings = {
+      ...shared,
+      sharedBackend: {
+        ...shared.sharedBackend,
+        providerSelections: { codex: boardBuilderSelection },
+      },
+    };
+    for (const provider of [
+      { ...codexProvider, availability: "unavailable" as const },
+      { ...codexProvider, auth: { status: "unauthenticated" as const } },
+    ]) {
+      expect(autoIntakeRoute(settings, [provider], boardBuilderSelection)).toBeUndefined();
+    }
+  });
+});
+
 describe("VibeItemRoleModelChip", () => {
   beforeEach(() => {
     (
@@ -244,6 +280,88 @@ describe("VibeItemRoleModelChip", () => {
   afterEach(() => {
     document.body.innerHTML = "";
     vi.restoreAllMocks();
+  });
+
+  it("lets Auto-route recover a missing assignment when a shared provider becomes available", async () => {
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    const onSelect = vi.fn();
+    const render = (providers: readonly ServerProvider[], disabled = false) =>
+      act(async () =>
+        root.render(
+          <VibeSharedProvider
+            settings={{ ...DEFAULT_UNIFIED_SETTINGS, chatMode: "shared-backend" }}
+            providers={providers}
+            assigned={{ instanceId: ProviderInstanceId.make("removed-account"), model: "missing" }}
+            label="Auto-route"
+            disabled={disabled}
+            onSelect={onSelect}
+          />,
+        ),
+      );
+    try {
+      await render([]);
+      const selector = document.querySelector<HTMLSelectElement>(
+        'select[aria-label="Auto-route provider"]',
+      )!;
+      const triggerLabel = selector.closest("label")!;
+      expect(selector.disabled).toBe(true);
+      expect(triggerLabel.hasAttribute("data-disabled")).toBe(true);
+      expect(triggerLabel.textContent).toContain("No providers available");
+      await render(envProviders, true);
+      expect(selector.disabled).toBe(true);
+      expect(triggerLabel.hasAttribute("data-disabled")).toBe(true);
+      await render([codexProvider, { ...claudeWorkProvider, enabled: false }]);
+      expect(selector.disabled).toBe(false);
+      expect(triggerLabel.hasAttribute("data-disabled")).toBe(false);
+      expect(triggerLabel.textContent).toContain("Choose provider");
+      expect(selector.value).toBe("");
+      expect(Array.from(selector.options, (option) => option.value)).toEqual(["", "codex"]);
+      expect(onSelect).not.toHaveBeenCalled();
+      await act(async () => {
+        selector.value = "codex";
+        selector.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ instanceId: codexInstanceId }),
+      );
+
+      // Known driver whose saved shared account is unavailable with zero eligible alternatives stays disabled without silent switch.
+      onSelect.mockClear();
+      await act(async () =>
+        root.render(
+          <VibeSharedProvider
+            settings={{
+              ...DEFAULT_UNIFIED_SETTINGS,
+              chatMode: "shared-backend",
+              sharedBackend: {
+                ...DEFAULT_UNIFIED_SETTINGS.sharedBackend,
+                providerSelections: {
+                  [ProviderDriverKind.make("claudeAgent")]: {
+                    instanceId: claudeWorkInstanceId,
+                    model: "claude-sonnet-4-6",
+                  },
+                },
+              },
+              providerInstances: {
+                [claudeWorkInstanceId]: {
+                  driver: ProviderDriverKind.make("claudeAgent"),
+                },
+              },
+            }}
+            providers={[{ ...claudeWorkProvider, enabled: false }]}
+            assigned={{ instanceId: claudeWorkInstanceId, model: "claude-sonnet-4-6" }}
+            label="Auto-route"
+            onSelect={onSelect}
+          />,
+        ),
+      );
+      expect(selector.disabled).toBe(true);
+      expect(triggerLabel.hasAttribute("data-disabled")).toBe(true);
+      expect(document.body.textContent).toContain("Unavailable");
+      expect(onSelect).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
   it("shows the shared route while preserving the saved model and advisor off state", async () => {

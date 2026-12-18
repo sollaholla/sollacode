@@ -388,6 +388,8 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         homePath: "/Users/julius/.codex",
         shadowHomePath: "",
         launchArgs: "",
+        resetFeedEnabled: false,
+        resetFeedHandle: "thsottiaux",
         customModels: [],
       });
       assert.deepEqual(next.providers.claudeAgent, {
@@ -868,6 +870,8 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         homePath: "",
         shadowHomePath: "",
         launchArgs: "",
+        resetFeedEnabled: false,
+        resetFeedHandle: "thsottiaux",
         customModels: [],
       });
       assert.deepEqual(next.providers.claudeAgent, {

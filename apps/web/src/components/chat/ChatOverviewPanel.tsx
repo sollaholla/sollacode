@@ -1,16 +1,21 @@
+import { withLoadAttempt } from "@t3tools/client-runtime/state/assets";
 import {
   isPendingThreadArtifact,
   isRevisingThreadArtifact,
 } from "@t3tools/client-runtime/state/thread-artifacts";
+import type { ThreadImage } from "@t3tools/client-runtime/state/thread-images";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { formatPreviewTitle } from "@t3tools/client-runtime/preview/title";
 import type {
+  AssetResource,
   DiscoveredLocalServer,
+  EnvironmentId,
   PreviewSessionSnapshot,
   ScopedThreadRef,
   ThreadArtifactSummary,
   VcsStatusResult,
 } from "@t3tools/contracts";
+import { useAtomRefresh } from "@effect/atom-react";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabels";
 import { formatPreviousThreadTitlesTooltip } from "@t3tools/shared/threadTitleAliases";
 import * as Option from "effect/Option";
@@ -25,6 +30,8 @@ import {
   GitBranchIcon,
   GitPullRequestIcon,
   Globe2Icon,
+  ImageIcon,
+  ImageOffIcon,
   MessagesSquareIcon,
   PackagePlusIcon,
   PanelRightCloseIcon,
@@ -33,16 +40,24 @@ import {
   RadioIcon,
   TerminalSquareIcon,
 } from "lucide-react";
-import { memo, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import {
+  displayAssetThumbnailUrl,
+  markDisplayedImage,
+  useAssetUrlState,
+  withAssetRevision,
+} from "~/assets/assetUrls";
 import { resolvePreviewTabAgentIndicator } from "~/components/preview/previewTabAgentIndicator";
 import { useOpenPrLink } from "~/lib/openPullRequestLink";
+import { useReleaseImageOnUnmount } from "~/lib/useReleaseImageOnUnmount";
 import { cn } from "~/lib/utils";
 import { useThreadDiscoveredPorts } from "~/portDiscoveryState";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import type { ProviderTask } from "~/providerTasks";
 import { sideChatDisplayTitle, sideChatParentActivityKey } from "~/sideChat";
 import { useStartupResumeStore } from "~/startupResumeStore";
+import { assetEnvironment } from "~/state/assets";
 import { useEnvironmentThread } from "~/state/threads";
 import type { ThreadShell } from "~/types";
 import { useUiStateStore } from "~/uiStateStore";
@@ -64,11 +79,16 @@ import {
 } from "./ChatOverviewPanel.logic";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { TerminalSessionIcon } from "./TerminalSessionIcon";
+import type { ExpandedImagePreview } from "./ExpandedImagePreview";
+import { ImageThumbnailLoading } from "./ImageThumbnailLoading";
+import { expandedImageItem } from "./timelineImageGallery";
 
 const INITIAL_VISIBLE_SIDE_CHATS = 6;
 const MAX_OVERVIEW_FILES = 4;
 const MAX_OVERVIEW_ARTIFACTS = 4;
 const MAX_OVERVIEW_TASKS = 3;
+const OVERVIEW_IMAGE_RETRY_DELAYS_MS = [1_000, 4_000] as const;
+const EMPTY_OVERVIEW_IMAGES: ReadonlyArray<ThreadImage> = [];
 
 export interface ChatOverviewTerminalEntry {
   readonly terminalId: string;
@@ -92,6 +112,7 @@ export interface ChatOverviewPanelProps {
   readonly hasProposedPlan: boolean;
   readonly planSidebarLabel: string;
   readonly runningBackgroundTasks: ReadonlyArray<ProviderTask>;
+  readonly images?: ReadonlyArray<ThreadImage>;
   readonly terminals: ReadonlyArray<ChatOverviewTerminalEntry>;
   readonly browserTabs: ReadonlyArray<PreviewSessionSnapshot>;
   readonly browserControllerByTabId?: Readonly<
@@ -116,6 +137,8 @@ export interface ChatOverviewPanelProps {
   readonly onOpenNewTerminal?: () => void;
   readonly onOpenPort: (port: DiscoveredLocalServer) => void;
   readonly onOpenBrowserTab: (tabId: string) => void;
+  readonly onOpenImage?: (imageId: string, fallback: ExpandedImagePreview) => void;
+  readonly onImageUnavailable?: (imageId: string) => void;
   /** Optional overrides for deterministic rendering in tests without live subscriptions. */
   readonly sideChatPreviewOverrides?: Readonly<Record<string, SideChatOutputPreview>>;
   readonly artifactsOverride?: ReadonlyArray<ThreadArtifactSummary>;
@@ -407,9 +430,330 @@ const ChatOverviewArtifactsContent = memo(function ChatOverviewArtifactsContent(
   );
 });
 
+const OverviewSrcImageTile = memo(function OverviewSrcImageTile(props: {
+  readonly image: ThreadImage & { readonly source: { readonly kind: "src"; readonly src: string } };
+  readonly onOpenImage?: (imageId: string, fallback: ExpandedImagePreview) => void;
+  readonly onImageUnavailable?: (imageId: string) => void;
+}) {
+  const { image, onOpenImage, onImageUnavailable } = props;
+  const [attempt, setAttempt] = useState(0);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+
+  const thumbnailUrl = withLoadAttempt(displayAssetThumbnailUrl(image.source.src, "tile"), attempt);
+  const loaded = loadedSrc === thumbnailUrl;
+  const failed = failedSrc === thumbnailUrl;
+  const retriesExhausted = attempt >= OVERVIEW_IMAGE_RETRY_DELAYS_MS.length;
+  const imgRef = useRef<HTMLImageElement>(null);
+  useReleaseImageOnUnmount(imgRef, failed && retriesExhausted ? null : thumbnailUrl);
+
+  useEffect(() => {
+    if (!failed || retriesExhausted) return;
+    const delay = OVERVIEW_IMAGE_RETRY_DELAYS_MS[attempt];
+    if (delay === undefined) return;
+    const timer = globalThis.setTimeout(() => {
+      setAttempt((current) => current + 1);
+    }, delay);
+    return () => globalThis.clearTimeout(timer);
+  }, [attempt, failed, retriesExhausted]);
+
+  useEffect(() => {
+    if (failed && retriesExhausted) {
+      onImageUnavailable?.(image.id);
+    }
+  }, [failed, image.id, onImageUnavailable, retriesExhausted]);
+
+  const handleOpen = useCallback(() => {
+    onOpenImage?.(image.id, {
+      images: [{ name: image.name, src: image.source.src }],
+      index: 0,
+    });
+  }, [image.id, image.name, image.source.src, onOpenImage]);
+
+  if (failed && retriesExhausted) {
+    return null;
+  }
+
+  return (
+    <button
+      type="button"
+      data-chat-overview-image={image.id}
+      aria-label={`Open image ${image.name}`}
+      title={image.name}
+      onClick={handleOpen}
+      className="group relative aspect-square w-full overflow-hidden rounded-md border border-border/50 bg-muted/40 transition-colors hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {loaded ? null : <ImageThumbnailLoading />}
+      <img
+        ref={imgRef}
+        src={thumbnailUrl}
+        alt={image.name}
+        loading="lazy"
+        decoding="async"
+        className={cn(
+          "block size-full object-cover transition-transform duration-150 group-hover:scale-[1.03]",
+          !loaded && "opacity-0",
+        )}
+        onLoad={(event) => {
+          markDisplayedImage(event.currentTarget.currentSrc || thumbnailUrl);
+          setLoadedSrc(thumbnailUrl);
+        }}
+        onError={() => setFailedSrc(thumbnailUrl)}
+      />
+    </button>
+  );
+});
+
+const OverviewResolvedAssetTile = memo(function OverviewResolvedAssetTile(props: {
+  readonly environmentId: EnvironmentId;
+  readonly image: ThreadImage & {
+    readonly source: Extract<ThreadImage["source"], { readonly kind: "asset" }>;
+  };
+  readonly resource: AssetResource;
+  readonly onPrimaryFailed?: () => void;
+  readonly onOpenImage?: (imageId: string, fallback: ExpandedImagePreview) => void;
+  readonly onImageUnavailable?: (imageId: string) => void;
+}) {
+  const { environmentId, image, resource, onPrimaryFailed, onOpenImage, onImageUnavailable } =
+    props;
+  const asset = useAssetUrlState(environmentId, resource);
+  const refreshAssetUrl = useAtomRefresh(
+    assetEnvironment.createUrl({
+      environmentId,
+      input: { resource },
+    }),
+  );
+  const [attempt, setAttempt] = useState(0);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [fallbackSrcFailed, setFallbackSrcFailed] = useState(false);
+
+  const gone = asset._tag === "Failure" && asset.notFound === true;
+  const assetTransientFailure = asset._tag === "Failure" && !gone;
+  const originalUrl =
+    asset._tag === "Success" ? withAssetRevision(asset.url, image.source.revision) : null;
+  const thumbnailUrl =
+    originalUrl === null
+      ? null
+      : withLoadAttempt(displayAssetThumbnailUrl(originalUrl, "tile"), attempt);
+  const retriesExhausted = attempt >= OVERVIEW_IMAGE_RETRY_DELAYS_MS.length;
+  const imageFailed = thumbnailUrl !== null && failedSrc === thumbnailUrl;
+  const imageExhausted = imageFailed && retriesExhausted;
+  const assetExhausted = assetTransientFailure && retriesExhausted;
+  const primaryExhausted = gone || imageExhausted || assetExhausted;
+
+  useEffect(() => {
+    if (onPrimaryFailed && primaryExhausted) {
+      onPrimaryFailed();
+    }
+  }, [onPrimaryFailed, primaryExhausted]);
+
+  const shouldAutoRetry = !gone && (assetTransientFailure || imageFailed) && !retriesExhausted;
+  useEffect(() => {
+    if (!shouldAutoRetry) return;
+    const delay = OVERVIEW_IMAGE_RETRY_DELAYS_MS[attempt];
+    if (delay === undefined) return;
+    const timer = globalThis.setTimeout(() => {
+      refreshAssetUrl();
+      setAttempt((current) => current + 1);
+    }, delay);
+    return () => globalThis.clearTimeout(timer);
+  }, [attempt, refreshAssetUrl, shouldAutoRetry]);
+
+  const fallbackInlineSrc =
+    onPrimaryFailed === undefined && !fallbackSrcFailed ? (image.source.fallbackSrc ?? null) : null;
+  const unavailable =
+    onPrimaryFailed === undefined &&
+    ((gone && fallbackInlineSrc === null) ||
+      (primaryExhausted && image.source.fallbackSrc !== undefined && fallbackSrcFailed));
+
+  useEffect(() => {
+    if (unavailable) {
+      onImageUnavailable?.(image.id);
+    }
+  }, [image.id, onImageUnavailable, unavailable]);
+
+  const activeSrc =
+    thumbnailUrl !== null && !imageExhausted
+      ? thumbnailUrl
+      : primaryExhausted && fallbackInlineSrc !== null
+        ? fallbackInlineSrc
+        : null;
+  const loaded = activeSrc !== null && loadedSrc === activeSrc;
+  const imgRef = useRef<HTMLImageElement>(null);
+  useReleaseImageOnUnmount(imgRef, activeSrc);
+
+  const retry = useCallback(() => {
+    setFailedSrc(null);
+    setAttempt(0);
+    refreshAssetUrl();
+  }, [refreshAssetUrl]);
+
+  const handleOpen = useCallback(() => {
+    const openUrl = originalUrl ?? (primaryExhausted ? fallbackInlineSrc : null);
+    onOpenImage?.(image.id, {
+      images: [
+        openUrl ? { name: image.name, src: openUrl } : expandedImageItem(image, environmentId),
+      ],
+      index: 0,
+    });
+  }, [environmentId, fallbackInlineSrc, image, onOpenImage, originalUrl, primaryExhausted]);
+
+  if (unavailable || (onPrimaryFailed && primaryExhausted)) {
+    return null;
+  }
+
+  if (primaryExhausted && fallbackInlineSrc === null) {
+    return (
+      <button
+        type="button"
+        data-chat-overview-image={image.id}
+        aria-label={`Retry loading image ${image.name}`}
+        title={`Retry loading ${image.name}`}
+        onClick={retry}
+        className="flex aspect-square w-full items-center justify-center rounded-md border border-border/50 bg-muted/40 text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <ImageOffIcon className="size-3.5" aria-hidden />
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      data-chat-overview-image={image.id}
+      aria-label={`Open image ${image.name}`}
+      title={image.name}
+      onClick={handleOpen}
+      className="group relative aspect-square w-full overflow-hidden rounded-md border border-border/50 bg-muted/40 transition-colors hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {loaded ? null : <ImageThumbnailLoading />}
+      {activeSrc !== null ? (
+        <img
+          ref={imgRef}
+          src={activeSrc}
+          alt={image.name}
+          loading="lazy"
+          decoding="async"
+          className={cn(
+            "block size-full object-cover transition-transform duration-150 group-hover:scale-[1.03]",
+            !loaded && "opacity-0",
+          )}
+          onLoad={(event) => {
+            markDisplayedImage(event.currentTarget.currentSrc || activeSrc);
+            setLoadedSrc(activeSrc);
+          }}
+          onError={() => {
+            if (activeSrc === fallbackInlineSrc) {
+              setFallbackSrcFailed(true);
+            } else {
+              setFailedSrc(activeSrc);
+            }
+          }}
+        />
+      ) : null}
+    </button>
+  );
+});
+
+const OverviewAssetImageTile = memo(function OverviewAssetImageTile(props: {
+  readonly environmentId: EnvironmentId;
+  readonly image: ThreadImage & {
+    readonly source: Extract<ThreadImage["source"], { readonly kind: "asset" }>;
+  };
+  readonly onOpenImage?: (imageId: string, fallback: ExpandedImagePreview) => void;
+  readonly onImageUnavailable?: (imageId: string) => void;
+}) {
+  const [primaryFailed, setPrimaryFailed] = useState(false);
+  const { fallbackResource } = props.image.source;
+  const activeResource =
+    primaryFailed && fallbackResource ? fallbackResource : props.image.source.resource;
+  const usingFallback = primaryFailed && fallbackResource !== undefined;
+  return (
+    <OverviewResolvedAssetTile
+      key={usingFallback ? "fallback" : "primary"}
+      environmentId={props.environmentId}
+      image={props.image}
+      resource={activeResource}
+      {...(fallbackResource && !usingFallback
+        ? { onPrimaryFailed: () => setPrimaryFailed(true) }
+        : {})}
+      {...(props.onOpenImage ? { onOpenImage: props.onOpenImage } : {})}
+      {...(props.onImageUnavailable ? { onImageUnavailable: props.onImageUnavailable } : {})}
+    />
+  );
+});
+
+const ChatOverviewImagesSection = memo(function ChatOverviewImagesSection(props: {
+  readonly environmentId: EnvironmentId;
+  readonly images: ReadonlyArray<ThreadImage>;
+  readonly onOpenImage?: (imageId: string, fallback: ExpandedImagePreview) => void;
+  readonly onImageUnavailable?: (imageId: string) => void;
+}) {
+  if (props.images.length === 0) {
+    return null;
+  }
+
+  return (
+    <section
+      aria-label="Images"
+      data-chat-overview-images="true"
+      className="border-t border-border/50 px-2.5 py-2.5"
+    >
+      <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <ImageIcon className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />
+          <span className="text-[11px] font-medium text-muted-foreground">Images</span>
+          <span className="rounded bg-muted/70 px-1 py-0.2 text-[10px] font-medium tabular-nums text-muted-foreground">
+            {props.images.length}
+          </span>
+        </div>
+      </div>
+      <div
+        className={cn(
+          "grid grid-cols-3 gap-1.5",
+          props.images.length > 9 && "max-h-56 overflow-y-auto overscroll-contain pr-0.5",
+        )}
+      >
+        {props.images.map((image) =>
+          image.source.kind === "src" ? (
+            <OverviewSrcImageTile
+              key={image.id}
+              image={
+                image as ThreadImage & {
+                  readonly source: { readonly kind: "src"; readonly src: string };
+                }
+              }
+              {...(props.onOpenImage ? { onOpenImage: props.onOpenImage } : {})}
+              {...(props.onImageUnavailable
+                ? { onImageUnavailable: props.onImageUnavailable }
+                : {})}
+            />
+          ) : (
+            <OverviewAssetImageTile
+              key={image.id}
+              environmentId={props.environmentId}
+              image={
+                image as ThreadImage & {
+                  readonly source: Extract<ThreadImage["source"], { readonly kind: "asset" }>;
+                }
+              }
+              {...(props.onOpenImage ? { onOpenImage: props.onOpenImage } : {})}
+              {...(props.onImageUnavailable
+                ? { onImageUnavailable: props.onImageUnavailable }
+                : {})}
+            />
+          ),
+        )}
+      </div>
+    </section>
+  );
+});
+
 const ChatOverviewWorkspaceLive = memo(function ChatOverviewWorkspaceLive(props: {
   readonly threadRef: ScopedThreadRef;
   readonly runningBackgroundTasks: ReadonlyArray<ProviderTask>;
+  readonly images?: ReadonlyArray<ThreadImage>;
   readonly terminals: ReadonlyArray<ChatOverviewTerminalEntry>;
   readonly browserTabs: ReadonlyArray<PreviewSessionSnapshot>;
   readonly browserControllerByTabId?: Readonly<
@@ -441,6 +785,7 @@ const ChatOverviewWorkspaceLive = memo(function ChatOverviewWorkspaceLive(props:
 
 const ChatOverviewWorkspaceContent = memo(function ChatOverviewWorkspaceContent(props: {
   readonly runningBackgroundTasks: ReadonlyArray<ProviderTask>;
+  readonly images?: ReadonlyArray<ThreadImage>;
   readonly terminals: ReadonlyArray<ChatOverviewTerminalEntry>;
   readonly discoveredPorts: ReadonlyArray<DiscoveredLocalServer>;
   readonly browserTabs: ReadonlyArray<PreviewSessionSnapshot>;
@@ -613,6 +958,8 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
       )}
     </>
   );
+  const overviewImages = props.images ?? EMPTY_OVERVIEW_IMAGES;
+  const showImagesSection = overviewImages.length > 0;
   const showSideChatsSection = props.sideChats.length > 0;
   const showQuickSideChatAction = props.sideChatAvailable && props.sideChats.length === 0;
   const showQuickFilesAction = props.filesAvailable;
@@ -635,6 +982,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
     gitStatus !== null ||
     showSideChatsSection ||
     showTasksSection ||
+    showImagesSection ||
     hasWorkspaceItems ||
     (props.artifactsOverride?.some((entry) => entry.artifact.archivedAt === null) ?? false) ||
     hasFooterMeta ||
@@ -943,6 +1291,15 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
           />
         ) : null}
 
+        {showImagesSection ? (
+          <ChatOverviewImagesSection
+            environmentId={props.threadRef.environmentId}
+            images={overviewImages}
+            {...(props.onOpenImage ? { onOpenImage: props.onOpenImage } : {})}
+            {...(props.onImageUnavailable ? { onImageUnavailable: props.onImageUnavailable } : {})}
+          />
+        ) : null}
+
         {props.discoveredPortsOverride ? (
           <ChatOverviewWorkspaceContent
             runningBackgroundTasks={props.runningBackgroundTasks}
@@ -1023,7 +1380,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                     onClick={props.onOpenNewTerminal}
                     className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <TerminalSquareIcon className="size-3" strokeWidth={1.5} aria-hidden />
+                    <TerminalSquareIcon className="size-3" aria-hidden />
                     <span>Terminal</span>
                   </button>
                 ) : null}

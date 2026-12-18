@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderDriverKind } from "@t3tools/contracts";
+import {
+  CodexResetFeedHandleSchema,
+  ProviderDriverKind,
+  normalizeCodexResetFeedHandle,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 
 import { DRIVER_OPTION_BY_VALUE } from "./providerDriverMeta";
 import {
@@ -20,7 +25,38 @@ describe("ProviderSettingsForm helpers", () => {
       "homePath",
       "shadowHomePath",
       "launchArgs",
+      "resetFeedEnabled",
+      "resetFeedHandle",
     ]);
+
+    const resetEnabled = deriveProviderSettingsFields(codex!).find(
+      (field) => field.key === "resetFeedEnabled",
+    );
+    const resetHandle = deriveProviderSettingsFields(codex!).find(
+      (field) => field.key === "resetFeedHandle",
+    );
+    expect(resetEnabled?.control).toBe("switch");
+    expect(resetHandle?.control).toBe("text");
+
+    const claude = DRIVER_OPTION_BY_VALUE[ProviderDriverKind.make("claudeAgent")];
+    expect(claude).toBeDefined();
+    const claudeKeys = deriveProviderSettingsFields(claude!).map((field) => field.key);
+    expect(claudeKeys).not.toContain("resetFeedEnabled");
+    expect(claudeKeys).not.toContain("resetFeedHandle");
+  });
+
+  it("normalizes valid Codex reset feed handles and rejects invalid handles", () => {
+    expect(normalizeCodexResetFeedHandle("  @OpenAI  ")).toBe("OpenAI");
+    expect(normalizeCodexResetFeedHandle("codex_team1")).toBe("codex_team1");
+    expect(normalizeCodexResetFeedHandle("   ")).toBe("thsottiaux");
+
+    const decodeHandle = Schema.decodeUnknownSync(CodexResetFeedHandleSchema);
+    expect(decodeHandle(" @OpenAI ")).toBe(" @OpenAI ");
+    expect(decodeHandle("codex_team1")).toBe("codex_team1");
+    expect(decodeHandle("   ")).toBe("   ");
+    expect(() => decodeHandle("bad handle!")).toThrow();
+    expect(() => decodeHandle("https://x.com/openai")).toThrow();
+    expect(() => decodeHandle("a".repeat(16))).toThrow();
   });
 
   it("sources labels and descriptions from schema annotations", () => {

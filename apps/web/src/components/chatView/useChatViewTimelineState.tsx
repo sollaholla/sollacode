@@ -36,6 +36,7 @@ import {
   sumPaneTopChromeHeights,
 } from "../chat/mobileComposerViewport";
 import { resolveProviderUsagePlacement } from "../chat/ProviderUsageBar";
+import { collectTimelineImages } from "../chat/timelineImageGallery";
 import { useChatPendingRequests } from "../chat/useChatPendingRequests";
 import { useChatPushToTalk } from "../chat/useChatPushToTalk";
 import { useStartupAutoResumeStalled } from "../chat/useChatViewTimers";
@@ -82,6 +83,7 @@ export function useChatViewTimelineState(
     terminalMainSurfaceActive,
     activeThread,
     activeThreadKey,
+    routeThreadKey,
     activeProviderAuthenticationPaused,
     threadError,
     interactionMode,
@@ -667,6 +669,24 @@ export function useChatViewTimelineState(
     turnDiffSummaryByAssistantMessageId,
   ]);
 
+  const [unavailableImageIds, setUnavailableImageIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  useEffect(() => {
+    setUnavailableImageIds(new Set());
+  }, [routeThreadKey]);
+  const onMarkImageUnavailable = useCallback(
+    (imageId: string) =>
+      setUnavailableImageIds((previous) =>
+        previous.has(imageId) ? previous : new Set(previous).add(imageId),
+      ),
+    [],
+  );
+  const timelineImages = useMemo(
+    () => collectTimelineImages(timelineEntries, activeThreadId ?? null, unavailableImageIds),
+    [activeThreadId, timelineEntries, unavailableImageIds],
+  );
+
   return {
     ...providerStatusAndUsage,
     phase,
@@ -752,6 +772,9 @@ export function useChatViewTimelineState(
     showsBackgroundWork,
     timelineWorkStartedAt,
     timelineEntries,
+    timelineImages,
+    unavailableImageIds,
+    onMarkImageUnavailable,
     resumableRuntimeErrorActivityId,
     dockedDraftHeroThreadKey,
     setDockedDraftHeroThreadKey,

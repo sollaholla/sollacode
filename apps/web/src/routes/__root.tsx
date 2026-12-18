@@ -29,6 +29,7 @@ import { AppConfirmHost } from "../components/ui/appConfirm";
 import { PendingContactChangeDialogHost } from "../components/chat/PendingContactChangeDialogHost";
 import { PendingResponseApprovalNotificationHost } from "../components/chat/PendingResponseApprovalNotificationHost";
 import { UsageLimitNotificationHost } from "../components/chat/UsageLimitNotificationHost";
+import { CodexResetTweetNotificationHost } from "../components/CodexResetTweetNotification";
 import { VibeNotificationHost } from "../components/vibe/VibeNotificationHost";
 import {
   AnchoredToastProvider,
@@ -300,6 +301,7 @@ function RootRouteView() {
           {primaryEnvironmentAuthenticated ? <PendingContactChangeDialogHost /> : null}
           {primaryEnvironmentAuthenticated ? <PendingResponseApprovalNotificationHost /> : null}
           {primaryEnvironmentAuthenticated ? <UsageLimitNotificationHost /> : null}
+          {primaryEnvironmentAuthenticated ? <CodexResetTweetNotificationHost /> : null}
           {primaryEnvironmentAuthenticated ? <VibeNotificationHost /> : null}
           {appShell}
         </DesktopPermissionsGate>

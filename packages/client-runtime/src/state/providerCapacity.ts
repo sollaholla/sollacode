@@ -146,25 +146,14 @@ export function sharedProviderRows(
     .map((driver) => providerRow(driver, providers, settings.providerSelections?.[driver]));
 }
 
-export function sharedProviderDisplay(
+/** Eligible shared routes, even when the current assignment no longer resolves. */
+export function sharedProviderChoices(
   settings: Pick<ServerSettings, "chatMode" | "sharedBackend" | "providerInstances">,
   providers: readonly ServerProvider[],
-  instanceId: ProviderInstanceId,
-  turnState?: ProviderSharedTurnState | "unconfirmed",
+  exclude?: ProviderDriverKind,
 ) {
-  if (settings.chatMode !== "shared-backend") return undefined;
-  const selection = sharedProviderSelection(settings, instanceId, providers);
-  if (!selection) return undefined;
-  const target = providers.find((entry) => entry.instanceId === selection.instanceId);
-  const driver =
-    target?.driver ??
-    settings.providerInstances[selection.instanceId]?.driver ??
-    ProviderDriverKind.make(selection.instanceId);
-  const accounts = providers.filter(
-    (entry) => entry.driver === driver && assignableProvider(entry),
-  );
   const alternatives = [];
-  const seen = new Set([driver]);
+  const seen = new Set<ProviderDriverKind>(exclude ? [exclude] : []);
   for (const provider of providers) {
     if (seen.has(provider.driver) || !assignableProvider(provider)) continue;
     seen.add(provider.driver);
@@ -182,15 +171,37 @@ export function sharedProviderDisplay(
       selection: choice,
     });
   }
+  return alternatives;
+}
+
+export function sharedProviderDisplay(
+  settings: Pick<ServerSettings, "chatMode" | "sharedBackend" | "providerInstances">,
+  providers: readonly ServerProvider[],
+  instanceId: ProviderInstanceId,
+  turnState?: ProviderSharedTurnState | "unconfirmed",
+) {
+  if (settings.chatMode !== "shared-backend") return undefined;
+  const selection = sharedProviderSelection(settings, instanceId, providers);
+  if (!selection) return undefined;
+  const target = providers.find((entry) => entry.instanceId === selection.instanceId);
+  const driver =
+    target?.driver ??
+    settings.providerInstances[selection.instanceId]?.driver ??
+    ProviderDriverKind.make(selection.instanceId);
+  const accounts = providers.filter(
+    (entry) => entry.driver === driver && assignableProvider(entry),
+  );
+  const available = Boolean(target && accounts.includes(target));
+  const alternatives = sharedProviderChoices(settings, providers, driver);
   return {
     driver,
     title: formatAssignmentProviderName(driver),
     ...(turnState ? { turnState } : {}),
     selection,
-    account:
-      target && accounts.includes(target)
-        ? redactSensitiveTextInline(formatAssignmentAccountName(target, accounts))
-        : "Unavailable",
+    available,
+    account: available
+      ? redactSensitiveTextInline(formatAssignmentAccountName(target!, accounts))
+      : "Unavailable",
     model: redactSensitiveTextInline(
       target?.models.find((m) => m.slug === selection.model)?.name ?? selection.model,
     ),

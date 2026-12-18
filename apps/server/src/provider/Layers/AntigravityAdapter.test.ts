@@ -3696,6 +3696,8 @@ describe("Antigravity ACP adapter lifecycle", () => {
         NodeFSP.readFile(NodePath.join(dir, "prompt.txt"), "utf8"),
       );
       expect(prompt).toContain("<proposed_plan>");
+      expect(prompt).toContain("After about a minute without a visible update");
+      expect(prompt).toContain("use an addressed update for that request only");
       const plans = events.flatMap((e) =>
         e.type === "turn.proposed.completed" ? [[e.itemId, e.payload.planMarkdown]] : [],
       );

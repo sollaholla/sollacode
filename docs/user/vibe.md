@@ -42,6 +42,10 @@ If the builder cannot start after recovery ends, open the item under **Needs you
 
 ## Ask fewer questions
 
+Auto-route checks the selected provider before sending a new or edited request. Quick retry keeps a usable assignment. If it is unavailable, retry can use the replacement you chose for this project. With no usable selection the request and images stay available while you choose a provider. Shared mode uses the configured shared account for that provider.
+
+Vibe roles check the brief, project conventions and existing receipts before asking for help. A shared reviewer can independently reassess earlier work unless the brief requires separate people.
+
 Turn on **Ask fewer questions** on a regular Codex or Claude question card. The choice applies to the connected environment. The web and desktop apps carry an existing opt-in over to each connected environment that has no saved choice. An explicit opt-out on another computer stays off. Turn it off on the same kind of card to stop adding the guidance to future turns.
 
 The switch adds a note to your answer. Solla also sends the current preference to Vibe Builders across providers when they start or resume work. If generated exports are missing from a worktree, Builders are asked to check compatible files in the same project's primary checkout read-only before asking you to stage anything. Writes stay in the assigned worktree or a folder the Builder creates in the OS temp dir.
@@ -70,7 +74,7 @@ When a Builder, Reviewer or Advisor asks you something, the item stays in its la
 With **Agent mode answers for you** on (Settings › General › Threads), Agent mode can answer a role's question the way it answers any Agent-mode chat: after its 30-second countdown it picks the option the agent marked **(Recommended)**. Agent mode can't read the brief itself, so for Vibe roles it answers only when all of these hold:
 
 - the role marked every question **(In brief)**, saying the brief and acceptance criteria already settle it. A product or scope choice the brief leaves open is never guessed;
-- every question has a recommended option;
+- every question has a distinct ID and exactly one recommended option, and the card is complete;
 - nothing in the card, including its options, names a place or a sensitive change. That means a folder, directory, cache, scratch area, drive, path, machine, server or any absolute path, or something "instead of" the checkout. It also means deleting, clearing, replacing, resetting or overwriting, live userdata, databases or production, and pushing, publishing, deploying, merging, spending, sending messages, or accounts. Keys, vaults, tokens, secrets, passwords or sign-ins count too (sign-ins keep their own cards), and so do your own decisions: `[owner]` or other acceptance criteria, scope, waivers, deferring, approving, or reversing something you decided.
 
 A marked card that names any of these still waits for you: the marker is only the agent's own claim. Action-approval cards from Vibe roles are never approved for you either, whatever the chat's access mode. Every automatic answer is written to the item's activity as "Answered automatically" with the question and the answer, and shows in the role's chat like any answer. If it was wrong, **Steer** the role. Turn the setting off and every question waits for you on the board.
@@ -468,6 +472,8 @@ When an active Builder discovers that its work depends on another in-flight or q
 You can defer a Vibe ticket to start at a future date and time or configure a recurring maintenance/audit schedule—without risking duplicate tickets flooding the queue.
 
 - **One-time & recurring cadences**: When creating a ticket in **New Vibe request → Manual** (or editing any ticket under **Schedule** in item details, or via `vibe_board` `create_item` / `update_item`), choose **One-time**, **Interval** (every N minutes with quick presets like 15m/30m/1h/6h/12h/24h and an optional first run time), **Daily**, **Weekly** (selected weekdays at a local time), or a 5-field **Cron** expression with an explicit IANA timezone.
+  The overview shows the ready queue count and a separate scheduled chip for future and paused items. Both remain in the board’s Queue column.
+
 - **Future gating & manual controls**: Tickets scheduled in the future (or with a paused schedule) are visually distinguished in **Queue** with a dashed tint and next-run/recurrence badge, and are held out of automatic dequeue while unscheduled queued items behind them continue normally. You can **Start now** to run a scheduled ticket ahead of schedule, **Pause** / **Resume** its schedule, reschedule it, or **Clear** the schedule at any time.
 - **Anti-flood non-duplication**: Scheduled and recurring tickets always stay a single item in place rather than spawning stacked copies. When a recurring ticket finishes a run, it stays visible in **Staged** (and is protected from bulk **Clear finished** / `clear_done` while active) until its next trigger arrives, when the server re-arms the same ticket in place. If a scheduled trigger fires while the ticket is already queued, in progress, in review, waiting, or in **Needs you**, Solla coalesces/skips the overlapping trigger and advances `nextRunAt` to the next future occurrence.
 - **Restart & downtime catch-up without bursts**: Schedule configuration and `nextRunAt` are persisted in SQLite and survive server restarts, respecting board **Paused** and **Manual dequeue** states. After server downtime, machine sleep, or resuming a paused board, missed triggers coalesce to at most one due run and advance cleanly to the next future slot without burst-firing a backlog.

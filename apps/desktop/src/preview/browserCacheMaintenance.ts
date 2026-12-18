@@ -9,7 +9,11 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { storageCleanupEnabled } from "../storage/storageCleanupSettings.ts";
 import { availableStorageBytes } from "../storage/availableStorage.ts";
 import * as BrowserSession from "./BrowserSession.ts";
-import { sweepBrowserCaches } from "./browserCacheRetention.ts";
+import {
+  sweepBrowserCaches,
+  sweepCrashpadDumps,
+  sweepMainSessionCaches,
+} from "./browserCacheRetention.ts";
 
 /** Explicit cache-only APIs. Account/storage reset APIs must never be used here. */
 export async function clearPreviewCaches(profile: string) {
@@ -18,19 +22,25 @@ export async function clearPreviewCaches(profile: string) {
   await browserSession.clearCodeCaches({});
 }
 
+/** Explicit cache-only APIs for Electron's default session. Never clears cookies or storage. */
+export async function clearMainSessionCaches() {
+  await session.defaultSession.clearCache();
+  await session.defaultSession.clearCodeCaches({});
+}
+
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const sweep = Effect.fn("browserCacheMaintenance.sweep")(function* () {
       const nowMs = yield* Clock.currentTimeMillis;
-      const beforeBytes = yield* Effect.tryPromise(() =>
-        availableStorageBytes(app.getPath("userData")),
-      );
-      const result = yield* Effect.tryPromise(() =>
+      const userDataDir = app.getPath("userData");
+      const beforeBytes = yield* Effect.tryPromise(() => availableStorageBytes(userDataDir));
+      const isEnabled = () => storageCleanupEnabled(environment.serverSettingsPath);
+      const partitionsResult = yield* Effect.tryPromise(() =>
         sweepBrowserCaches({
-          partitionsDir: environment.path.join(app.getPath("userData"), "Partitions"),
+          partitionsDir: environment.path.join(userDataDir, "Partitions"),
           nowMs,
-          isEnabled: () => storageCleanupEnabled(environment.serverSettingsPath),
+          isEnabled,
           activeProfiles: () =>
             new Set(
               webContents.getAllWebContents().flatMap((contents) => {
@@ -40,12 +50,41 @@ export const layer = Layer.effectDiscard(
             ),
           clearCaches: clearPreviewCaches,
         }),
+      ).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("preview partition cache sweep failed", { error }).pipe(
+            Effect.as(null),
+          ),
+        ),
       );
-      const afterBytes = yield* Effect.tryPromise(() =>
-        availableStorageBytes(app.getPath("userData")),
+      const mainResult = yield* Effect.tryPromise(() =>
+        sweepMainSessionCaches({
+          userDataDir,
+          nowMs,
+          isEnabled,
+          clearMainCaches: clearMainSessionCaches,
+        }),
+      ).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("main session cache sweep failed", { error }).pipe(Effect.as(null)),
+        ),
       );
+      const crashpadResult = yield* Effect.tryPromise(() =>
+        sweepCrashpadDumps({
+          crashpadDir: environment.path.join(userDataDir, "Crashpad"),
+          nowMs,
+          isEnabled,
+        }),
+      ).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("crashpad dump sweep failed", { error }).pipe(Effect.as(null)),
+        ),
+      );
+      const afterBytes = yield* Effect.tryPromise(() => availableStorageBytes(userDataDir));
       yield* Effect.logInfo("browser cache cleanup complete", {
-        ...result,
+        ...(partitionsResult ?? { scannedBytes: 0, removed: [], skippedActive: [], failures: [] }),
+        mainSession: mainResult,
+        crashpad: crashpadResult,
         availableBytesDelta: afterBytes - beforeBytes,
       });
     });

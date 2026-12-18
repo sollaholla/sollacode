@@ -316,6 +316,53 @@ describe("VibeOverviewPage", () => {
     }
   });
 
+  it.each([
+    { queued: 2, scheduled: 0, expectedReady: 2 },
+    { queued: 1, scheduled: 1, expectedReady: 0 },
+    { queued: 3, scheduled: 1, expectedReady: 2 },
+    { queued: 14, scheduled: 12, expectedReady: 2 },
+    { queued: 1, scheduled: 3, expectedReady: 0 },
+  ])(
+    "separates $scheduled scheduled items from $queued queued without double counting (ready=$expectedReady)",
+    async ({ queued, scheduled, expectedReady }) => {
+      const environmentId = "env-1" as EnvironmentId;
+      const projectId = "proj-scheduled" as ProjectId;
+      fixture.projects = [
+        { environmentId, id: projectId, title: "Studio", workspaceRoot: "/studio" },
+      ];
+      const board = makeBoardSummary(projectId);
+      fixture.overviewResult = AsyncResult.success({
+        boards: [{ ...board, counts: { ...board.counts, queued, scheduled } }],
+      });
+      const container = document.body.appendChild(document.createElement("div"));
+      const root = createRoot(container);
+      try {
+        await act(async () =>
+          root.render(
+            <SidebarProvider>
+              <VibeOverviewPage />
+            </SidebarProvider>,
+          ),
+        );
+        const card = container
+          .querySelector('[data-testid="vibe-overview-project-title"]')!
+          .closest("button")!;
+        const queueTile = card.querySelector('[data-slot="vibe-overview-queue-tile"]')!;
+        expect(queueTile.textContent).toBe(`${expectedReady}Queue`);
+        expect(card.textContent).not.toContain("Queue (");
+        const scheduledChip = card.querySelector('[data-slot="vibe-overview-scheduled-chip"]');
+        if (scheduled > 0) {
+          expect(scheduledChip?.textContent).toBe(`${scheduled} scheduled`);
+        } else {
+          expect(scheduledChip).toBeNull();
+        }
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    },
+  );
+
   it("bounds long project and environment labels and opens the same scoped board", async () => {
     const environmentId = "env-1" as EnvironmentId;
     const projectId = "proj-long-name" as ProjectId;
@@ -1972,4 +2019,144 @@ describe("VibeOverviewPage", () => {
       container.remove();
     }
   });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps Queue readable and scheduled chips single-line and unclipped on narrow cards and desktop grids",
+    async () => {
+      const environmentId = "env-1" as EnvironmentId;
+      fixture.projects = [
+        {
+          environmentId,
+          id: "proj-zero" as ProjectId,
+          title: "Acme",
+          workspaceRoot: "/Users/me/acme",
+        },
+        {
+          environmentId,
+          id: "proj-one" as ProjectId,
+          title: "Studio",
+          workspaceRoot: "/Users/me/studio",
+        },
+        {
+          environmentId,
+          id: "proj-many" as ProjectId,
+          title: "Harbor",
+          workspaceRoot: "/Users/me/harbor",
+        },
+      ];
+      fixture.overviewResult = AsyncResult.success({
+        boards: [
+          makeBoardSummary("proj-zero", {
+            counts: { queued: 2, working: 1, reviewing: 0, done: 0, needsYou: 0, scheduled: 0 },
+          }),
+          makeBoardSummary("proj-one", {
+            counts: { queued: 1, working: 1, reviewing: 0, done: 0, needsYou: 0, scheduled: 1 },
+            activeTitles: ["Verify narrow card counts without clipping or wrapping"],
+          }),
+          makeBoardSummary("proj-many", {
+            counts: { queued: 14, working: 0, reviewing: 1, done: 3, needsYou: 0, scheduled: 12 },
+          }),
+        ],
+      });
+      await import("../../index.css");
+      const { page } = await import("vite-plus/test/browser");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const root = createRoot(container);
+      const wasDark = document.documentElement.classList.contains("dark");
+      try {
+        for (const theme of ["light", "dark"] as const) {
+          document.documentElement.classList.toggle("dark", theme === "dark");
+          for (const [width, height] of [
+            [320, 812],
+            [375, 812],
+            [1280, 900],
+          ] as const) {
+            await page.viewport(width, height);
+            await act(async () =>
+              root.render(
+                <TooltipProvider>
+                  <SidebarProvider className="h-full">
+                    <VibeOverviewPage />
+                  </SidebarProvider>
+                </TooltipProvider>,
+              ),
+            );
+            await act(async () => {
+              await new Promise((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(resolve)),
+              );
+            });
+
+            const cards = [...container.querySelectorAll<HTMLButtonElement>("button")].filter(
+              (btn) => btn.querySelector('[data-testid="vibe-overview-project-title"]'),
+            );
+            expect(cards).toHaveLength(3);
+
+            const byTitle = new Map(
+              cards.map((card) => [
+                card.querySelector('[data-testid="vibe-overview-project-title"]')?.textContent ??
+                  "",
+                card,
+              ]),
+            );
+
+            const expectations = [
+              { title: "Acme", ready: "2", scheduled: 0 },
+              { title: "Studio", ready: "0", scheduled: 1 },
+              { title: "Harbor", ready: "2", scheduled: 12 },
+            ] as const;
+
+            for (const item of expectations) {
+              const card = byTitle.get(item.title)!;
+              const cardRect = card.getBoundingClientRect();
+              expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth + 1);
+
+              const queueTile = card.querySelector<HTMLElement>(
+                '[data-slot="vibe-overview-queue-tile"]',
+              )!;
+              expect(queueTile.children[0]?.textContent).toBe(item.ready);
+              const queueLabel = queueTile.children[1] as HTMLElement;
+              expect(queueLabel.textContent).toBe("Queue");
+              // Single-line Queue label with zero horizontal clipping.
+              expect(queueLabel.scrollWidth).toBeLessThanOrEqual(queueLabel.clientWidth + 1);
+              const queueLineHeight = Number.parseFloat(getComputedStyle(queueLabel).lineHeight);
+              expect(queueLabel.getBoundingClientRect().height).toBeLessThanOrEqual(
+                (Number.isFinite(queueLineHeight) ? queueLineHeight : 16) * 1.4,
+              );
+
+              const chip = card.querySelector<HTMLElement>(
+                '[data-slot="vibe-overview-scheduled-chip"]',
+              );
+              if (item.scheduled === 0) {
+                expect(chip).toBeNull();
+              } else {
+                expect(chip).not.toBeNull();
+                expect(chip!.textContent).toBe(`${item.scheduled} scheduled`);
+                const chipRect = chip!.getBoundingClientRect();
+                expect(chip!.scrollWidth).toBeLessThanOrEqual(chip!.clientWidth + 1);
+                // Dedicated single-line pill stays within card bounds and never overlaps siblings.
+                expect(chipRect.height).toBeLessThanOrEqual(26);
+                expect(chipRect.left).toBeGreaterThanOrEqual(cardRect.left - 1);
+                expect(chipRect.right).toBeLessThanOrEqual(cardRect.right + 1);
+                const statsRow = chip!.parentElement!;
+                expectSeparateTargets([...statsRow.children] as HTMLElement[], []);
+              }
+            }
+
+            if (width === 1280) {
+              // Desktop layout places all 3 project cards side by side in the 3-column grid.
+              const tops = cards.map((card) => Math.round(card.getBoundingClientRect().top));
+              expect(new Set(tops).size).toBe(1);
+            }
+          }
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", wasDark);
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    },
+  );
 });

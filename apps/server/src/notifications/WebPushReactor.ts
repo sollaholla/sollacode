@@ -228,18 +228,20 @@ export const WebPushReactorLive = Layer.effectDiscard(
 
     const vibeBoards = yield* Effect.serviceOption(VibeBoards);
     if (Option.isSome(vibeBoards)) {
-      const activeVibeAlertTags = new Set<string>();
+      const activeVibeAlertKeys = new Map<string, string>();
       yield* vibeBoards.value.overviewStream.pipe(
         Stream.runForEach(
           Effect.fn("WebPush.onVibeOverview")(
             function* (event) {
-              const currentTags = new Set<string>();
+              const currentKeys = new Map<string, string>();
               for (const board of event.overview.boards) {
                 for (const item of board.attentionItems ?? []) {
+                  if (item.kind === "reviewer-edit-cancelled") continue;
                   const tag = `vibe-item:${item.itemId}`;
-                  currentTags.add(tag);
+                  const key = `vibe:${item.itemId}:${item.at}`;
+                  currentKeys.set(tag, key);
                   yield* push.publish({
-                    key: `vibe:${item.itemId}:${item.at}`,
+                    key,
                     tag,
                     kind: "request",
                     title:
@@ -252,13 +254,13 @@ export const WebPushReactorLive = Layer.effectDiscard(
                   });
                 }
               }
-              for (const tag of activeVibeAlertTags) {
-                if (!currentTags.has(tag)) {
-                  yield* push.cancel(tag);
+              for (const [tag, previousKey] of activeVibeAlertKeys) {
+                if (currentKeys.get(tag) !== previousKey) {
+                  yield* push.cancel(previousKey);
                 }
               }
-              activeVibeAlertTags.clear();
-              for (const tag of currentTags) activeVibeAlertTags.add(tag);
+              activeVibeAlertKeys.clear();
+              for (const [tag, key] of currentKeys) activeVibeAlertKeys.set(tag, key);
             },
             Effect.ignoreCause({ log: true }),
           ),

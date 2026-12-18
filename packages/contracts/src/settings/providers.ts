@@ -56,6 +56,26 @@ export function makeProviderSettingsSchema<const Fields extends Schema.Struct.Fi
   );
 }
 
+export const DEFAULT_CODEX_RESET_FEED_HANDLE = "thsottiaux";
+export const CODEX_RESET_FEED_HANDLE_PATTERN = /^[A-Za-z0-9_]{1,15}$/;
+
+export function normalizeCodexResetFeedHandle(raw: string): string {
+  const trimmed = raw.trim().replace(/^@+/, "");
+  return trimmed.length === 0 ? DEFAULT_CODEX_RESET_FEED_HANDLE : trimmed;
+}
+
+export const CodexResetFeedHandleSchema = Schema.String.check(
+  Schema.makeFilter(
+    (value) => {
+      const trimmed = value.trim();
+      if (trimmed.length === 0) return true;
+      const stripped = trimmed.replace(/^@+/, "");
+      return CODEX_RESET_FEED_HANDLE_PATTERN.test(stripped);
+    },
+    { message: "Enter a valid X handle (1-15 letters, numbers, or underscores)." },
+  ),
+);
+
 export const CodexSettings = makeProviderSettingsSchema(
   {
     enabled: Schema.Boolean.pipe(
@@ -99,13 +119,39 @@ export const CodexSettings = makeProviderSettingsSchema(
         description: "Additional CLI arguments passed to codex app-server on session start.",
       }),
     ),
+    resetFeedEnabled: Schema.Boolean.pipe(
+      Schema.withDecodingDefault(Effect.succeed(false)),
+      Schema.annotateKey({
+        title: "Watch X feed for usage resets",
+        description:
+          "Notify when the configured X account posts a reset announcement for Codex usage.",
+        providerSettingsForm: { control: "switch" },
+      }),
+    ),
+    resetFeedHandle: CodexResetFeedHandleSchema.pipe(
+      Schema.withDecodingDefault(Effect.succeed(DEFAULT_CODEX_RESET_FEED_HANDLE)),
+      Schema.annotateKey({
+        title: "Reset announcement X handle",
+        description: "X handle to monitor for reset announcements (defaults to @thsottiaux).",
+        providerSettingsForm: {
+          placeholder: "@thsottiaux",
+        },
+      }),
+    ),
     customModels: Schema.Array(Schema.String).pipe(
       Schema.withDecodingDefault(Effect.succeed([])),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
   },
   {
-    order: ["binaryPath", "homePath", "shadowHomePath", "launchArgs"],
+    order: [
+      "binaryPath",
+      "homePath",
+      "shadowHomePath",
+      "launchArgs",
+      "resetFeedEnabled",
+      "resetFeedHandle",
+    ],
   },
 );
 export type CodexSettings = typeof CodexSettings.Type;
@@ -477,6 +523,8 @@ export const CodexSettingsPatch = Schema.Struct({
   homePath: Schema.optionalKey(TrimmedString),
   shadowHomePath: Schema.optionalKey(TrimmedString),
   launchArgs: Schema.optionalKey(TrimmedString),
+  resetFeedEnabled: Schema.optionalKey(Schema.Boolean),
+  resetFeedHandle: Schema.optionalKey(CodexResetFeedHandleSchema),
   customModels: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 

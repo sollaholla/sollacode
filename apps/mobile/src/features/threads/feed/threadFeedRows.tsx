@@ -163,21 +163,20 @@ export const WorkingTimelineRow = memo(function WorkingTimelineRow(props: {
   readonly sharedModeActive: boolean;
   readonly iconColor: ColorValue;
   readonly startedAt: string;
-  /** Replaces the elapsed label, as on web. */
+  /** Shared turns keep elapsed time alongside the status. */
   readonly label: string | null;
 }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
-    // A label has no elapsed time to keep current.
-    if (props.label !== null) return;
+    if (props.label !== null && !props.sharedModeActive) return;
     const intervalId = setInterval(() => {
       setNowMs(Date.now());
     }, 1_000);
     return () => clearInterval(intervalId);
-  }, [props.label, props.startedAt]);
+  }, [props.label, props.sharedModeActive, props.startedAt]);
 
-  const durationLabel = formatElapsed(props.startedAt, new Date(nowMs).toISOString()) ?? "0s";
+  const durationLabel = formatElapsed(props.startedAt, new Date(nowMs).toISOString());
 
   return (
     <View className="mb-2.5 flex-row items-center gap-2 px-1.5 py-0.5">
@@ -187,7 +186,9 @@ export const WorkingTimelineRow = memo(function WorkingTimelineRow(props: {
         <View className="h-1 w-1 rounded-full bg-neutral-400/60 dark:bg-neutral-500/60" />
       </View>
       <Text className="shrink font-t3-medium text-xs tabular-nums text-neutral-600 dark:text-neutral-400">
-        {props.label === null ? `Working for ${durationLabel}` : `${props.label}…`}
+        {props.label === null
+          ? `Working for ${durationLabel ?? "0s"}`
+          : `${props.label}…${props.sharedModeActive && durationLabel ? ` · ${durationLabel}` : ""}`}
       </Text>
       {props.sharedModeActive && (
         <Pressable

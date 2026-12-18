@@ -343,6 +343,36 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
     }).pipe(Effect.provide(makeTestLayer(world)));
   });
 
+  it.effect("releases the board lock after retrying with a changed worktree preference", () => {
+    const world: TestWorld = {
+      commands: [],
+      shells: new Map(),
+      defaultModel: model,
+      failTurnStart: true,
+    };
+    return Effect.gen(function* () {
+      yield* runMigrations();
+      const boards = yield* VibeBoards;
+      yield* boards.autoIntake({ projectId: projectA, prompt: "Add a chip" }).pipe(Effect.exit);
+      const failed = (yield* boards.snapshot(projectA)).autoIntakeRuns?.[0];
+      assert.isDefined(failed);
+      world.failTurnStart = false;
+      const retry = yield* boards.retryAutoIntake({
+        projectId: projectA,
+        intakeId: failed!.intakeId,
+        keepWorktree: false,
+      });
+      assert.equal(retry.status, "started");
+      assert.equal((yield* boards.snapshot(projectA)).board.keepWorktreeDefault, false);
+      const item = yield* boards.createItem(
+        { projectId: projectA, title: "Add a chip", description: "" },
+        { intakeThreadId: retry.threadId! },
+      );
+      assert.equal(item.keepWorktree, false);
+      yield* boards.createItem({ projectId: projectB, title: "Second board", description: "" });
+    }).pipe(Effect.provide(makeTestLayer(world)));
+  });
+
   it.effect(
     "preserves attachments on edit-and-retry and clears dismissed runs across reloads",
     () => {

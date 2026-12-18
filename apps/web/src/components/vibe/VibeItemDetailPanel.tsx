@@ -48,7 +48,6 @@ import {
   vibeCheckLabel,
   vibeGradeMeetsTarget,
   vibeItemAwaitsReviewerEditDecision,
-  vibeItemHasLegacyTags,
   vibeItemHoldsAgentSlot,
   vibeItemHasBlockedCheckoutCommit,
   vibeHoldDecisionRefusal,
@@ -137,6 +136,7 @@ import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
+import { usePendingActionGuard } from "./usePendingActionGuard";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeRoleChatButtonContent, VibeWorkflowChatStrip } from "./VibeWorkflowChatLinks";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
@@ -1081,6 +1081,7 @@ export function VibeItemDetailPanel({
   const rejectReleaseItem = useAtomCommand(vibeEnvironment.rejectReleaseItem, {
     reportFailure: false,
   });
+  const detailActionGuard = usePendingActionGuard();
 
   const imagesAtom = useMemo(
     () => vibeEnvironment.itemImages({ environmentId, input: { itemId: item.itemId } }),
@@ -1333,35 +1334,37 @@ export function VibeItemDetailPanel({
 
   async function handleStartNow(replaceItem?: Pick<VibeItem, "itemId" | "title">) {
     if (activationHold) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const result = await startItem({
-        environmentId,
-        input: {
-          itemId: item.itemId,
-          ...(replaceItem ? { replaceItemId: replaceItem.itemId } : {}),
-        },
-      });
-      if (result._tag === "Failure") {
-        const failure = squashAtomCommandFailure(result);
-        setError(
-          failure instanceof Error && failure.message.trim().length > 0
-            ? failure.message
-            : "Could not start this item (make sure the board is enabled and an agent slot is free).",
-        );
-      } else {
-        toastManager.add({
-          type: "success",
-          title: `Started "${item.title}"`,
-          description: replaceItem
-            ? `Paused "${replaceItem.title}" and returned it to the front of the queue.`
-            : "Moved from Queue into In progress.",
+    await detailActionGuard.run("start", async () => {
+      setSaving(true);
+      setError(null);
+      try {
+        const result = await startItem({
+          environmentId,
+          input: {
+            itemId: item.itemId,
+            ...(replaceItem ? { replaceItemId: replaceItem.itemId } : {}),
+          },
         });
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          setError(
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not start this item (make sure the board is enabled and an agent slot is free).",
+          );
+        } else {
+          toastManager.add({
+            type: "success",
+            title: `Started "${item.title}"`,
+            description: replaceItem
+              ? `Paused "${replaceItem.title}" and returned it to the front of the queue.`
+              : "Moved from Queue into In progress.",
+          });
+        }
+      } finally {
+        setSaving(false);
       }
-    } finally {
-      setSaving(false);
-    }
+    });
   }
 
   async function handleConfirmAccept(target: VibeReview | "latest") {
@@ -1379,40 +1382,42 @@ export function VibeItemDetailPanel({
       );
       return;
     }
-    setSaving(true);
-    setError(null);
-    try {
-      const result = await acceptItem({
-        environmentId,
-        input: {
-          itemId: item.itemId,
-          ...(review ? { reviewId: review.reviewId } : {}),
-        },
-      });
-      if (result._tag === "Failure") {
-        const failure = squashAtomCommandFailure(result);
-        setPendingAcceptReview(null);
-        setError(
-          failure instanceof Error && failure.message.trim().length > 0
-            ? failure.message
-            : "Could not accept this item.",
-        );
-      } else {
-        setPendingAcceptReview(null);
-        toastManager.add({
-          type: "success",
-          title: review ? `Accepted Round ${review.round}` : "Accepted item",
-          description:
-            result.value.status === "done"
-              ? "Marked as Staged."
-              : result.value.status === "merging"
-                ? "Approved and merging into the base branch."
-                : "Staged in Release for final shipping.",
+    await detailActionGuard.run("accept", async () => {
+      setSaving(true);
+      setError(null);
+      try {
+        const result = await acceptItem({
+          environmentId,
+          input: {
+            itemId: item.itemId,
+            ...(review ? { reviewId: review.reviewId } : {}),
+          },
         });
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          setPendingAcceptReview(null);
+          setError(
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not accept this item.",
+          );
+        } else {
+          setPendingAcceptReview(null);
+          toastManager.add({
+            type: "success",
+            title: review ? `Accepted Round ${review.round}` : "Accepted item",
+            description:
+              result.value.status === "done"
+                ? "Marked as Staged."
+                : result.value.status === "merging"
+                  ? "Approved and merging into the base branch."
+                  : "Staged in Release for final shipping.",
+          });
+        }
+      } finally {
+        setSaving(false);
       }
-    } finally {
-      setSaving(false);
-    }
+    });
   }
   const isDirty = title.trim() !== item.title || description !== item.description;
   const badge = statusMeta(item, Boolean(activationHold));
@@ -1445,94 +1450,112 @@ export function VibeItemDetailPanel({
 
   async function handleSaveBrief() {
     const trimmed = title.trim();
-    if (!trimmed || saving) return;
-    setSaving(true);
-    setError(null);
-    const result = await updateItem({
-      environmentId,
-      input: { itemId: item.itemId, title: trimmed, description },
+    if (!trimmed) return;
+    await detailActionGuard.run("save-brief", async () => {
+      setSaving(true);
+      setError(null);
+      try {
+        const result = await updateItem({
+          environmentId,
+          input: { itemId: item.itemId, title: trimmed, description },
+        });
+        if (result._tag === "Failure") {
+          setError("Could not save changes.");
+          return;
+        }
+        setEditingBrief(false);
+      } finally {
+        setSaving(false);
+      }
     });
-    setSaving(false);
-    if (result._tag === "Failure") {
-      setError("Could not save changes.");
-      return;
-    }
-    setEditingBrief(false);
   }
 
   async function handleSaveSchedule() {
-    if (savingSchedule) return;
     const nowIso = new Date().toISOString();
     const converted = draftToVibeSchedule(scheduleDraft, nowIso);
     if (!converted.ok) {
       setError(converted.error);
       return;
     }
-    setSavingSchedule(true);
-    setError(null);
-    const result = await updateItem({
-      environmentId,
-      input: { itemId: item.itemId, schedule: converted.schedule },
-    });
-    setSavingSchedule(false);
-    if (result._tag === "Failure") {
-      setError("Could not update schedule.");
-      return;
-    }
-    setEditingSchedule(false);
-    toastManager.add({
-      type: "success",
-      title: converted.schedule ? "Schedule saved" : "Schedule cleared",
-      description: converted.schedule
-        ? "This ticket will trigger automatically on its schedule without duplicating in the queue."
-        : "This ticket is no longer scheduled.",
+    await detailActionGuard.run("schedule", async () => {
+      setSavingSchedule(true);
+      setError(null);
+      try {
+        const result = await updateItem({
+          environmentId,
+          input: { itemId: item.itemId, schedule: converted.schedule },
+        });
+        if (result._tag === "Failure") {
+          setError("Could not update schedule.");
+          return;
+        }
+        setEditingSchedule(false);
+        toastManager.add({
+          type: "success",
+          title: converted.schedule ? "Schedule saved" : "Schedule cleared",
+          description: converted.schedule
+            ? "This ticket will trigger automatically on its schedule without duplicating in the queue."
+            : "This ticket is no longer scheduled.",
+        });
+      } finally {
+        setSavingSchedule(false);
+      }
     });
   }
 
   async function handleToggleScheduleEnabled() {
-    if (!item.schedule || savingSchedule) return;
+    if (!item.schedule) return;
     const nextEnabled = item.schedule.enabled === false;
     const nextSchedule = nextEnabled
       ? { ...item.schedule, enabled: true }
       : { ...item.schedule, enabled: false };
-    setSavingSchedule(true);
-    setError(null);
-    const result = await updateItem({
-      environmentId,
-      input: { itemId: item.itemId, schedule: nextSchedule },
-    });
-    setSavingSchedule(false);
-    if (result._tag === "Failure") {
-      setError(nextEnabled ? "Could not resume schedule." : "Could not pause schedule.");
-      return;
-    }
-    toastManager.add({
-      type: "success",
-      title: nextEnabled ? "Schedule resumed" : "Schedule paused",
-      description: nextEnabled
-        ? "Upcoming scheduled runs are enabled."
-        : "Automatic scheduled runs are paused until you resume or start manually.",
+    await detailActionGuard.run("schedule", async () => {
+      setSavingSchedule(true);
+      setError(null);
+      try {
+        const result = await updateItem({
+          environmentId,
+          input: { itemId: item.itemId, schedule: nextSchedule },
+        });
+        if (result._tag === "Failure") {
+          setError(nextEnabled ? "Could not resume schedule." : "Could not pause schedule.");
+          return;
+        }
+        toastManager.add({
+          type: "success",
+          title: nextEnabled ? "Schedule resumed" : "Schedule paused",
+          description: nextEnabled
+            ? "Upcoming scheduled runs are enabled."
+            : "Automatic scheduled runs are paused until you resume or start manually.",
+        });
+      } finally {
+        setSavingSchedule(false);
+      }
     });
   }
 
   async function handleClearSchedule() {
-    if (savingSchedule) return;
-    setSavingSchedule(true);
-    setError(null);
-    const result = await updateItem({
-      environmentId,
-      input: { itemId: item.itemId, schedule: null },
-    });
-    setSavingSchedule(false);
-    if (result._tag === "Failure") {
-      setError("Could not clear schedule.");
-      return;
-    }
-    setEditingSchedule(false);
-    toastManager.add({
-      type: "success",
-      title: "Schedule cleared",
-      description: "Removed schedule from this ticket.",
+    await detailActionGuard.run("schedule", async () => {
+      setSavingSchedule(true);
+      setError(null);
+      try {
+        const result = await updateItem({
+          environmentId,
+          input: { itemId: item.itemId, schedule: null },
+        });
+        if (result._tag === "Failure") {
+          setError("Could not clear schedule.");
+          return;
+        }
+        setEditingSchedule(false);
+        toastManager.add({
+          type: "success",
+          title: "Schedule cleared",
+          description: "Removed schedule from this ticket.",
+        });
+      } finally {
+        setSavingSchedule(false);
+      }
     });
   }
 
@@ -1541,14 +1564,22 @@ export function VibeItemDetailPanel({
     readonly priority?: VibeItemPriority | null;
     readonly tags?: ReadonlyArray<VibeTag>;
   }) {
-    setError(null);
-    const result = await updateItem({
-      environmentId,
-      input: { itemId: item.itemId, ...patch },
+    const key =
+      patch.tags !== undefined
+        ? "update-tags"
+        : patch.priority !== undefined
+          ? "update-priority"
+          : "update-item-type";
+    await detailActionGuard.run(key, async () => {
+      setError(null);
+      const result = await updateItem({
+        environmentId,
+        input: { itemId: item.itemId, ...patch },
+      });
+      if (result._tag === "Failure") {
+        setError("Could not update tags.");
+      }
     });
-    if (result._tag === "Failure") {
-      setError("Could not update tags.");
-    }
   }
 
   async function handleAddTag(raw: string) {
@@ -1645,63 +1676,75 @@ export function VibeItemDetailPanel({
   }
 
   async function handleClearMergeWait() {
-    setSaving(true);
-    setError(null);
-    const result = await clearMergeWait({
-      environmentId,
-      input: { itemId: item.itemId },
-    });
-    setSaving(false);
-    if (result._tag === "Failure") {
-      const failure = squashAtomCommandFailure(result);
-      setError(
-        failure instanceof Error ? failure.message : "Could not clear the merge wait on this item.",
-      );
-      return;
-    }
-    toastManager.add({
-      type: "success",
-      title: `Cleared merge wait on "${item.title}"`,
-      description: "Resuming on the next free slot ahead of queued items.",
+    await detailActionGuard.run("clear-merge-wait", async () => {
+      setSaving(true);
+      setError(null);
+      try {
+        const result = await clearMergeWait({
+          environmentId,
+          input: { itemId: item.itemId },
+        });
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          setError(
+            failure instanceof Error
+              ? failure.message
+              : "Could not clear the merge wait on this item.",
+          );
+          return;
+        }
+        toastManager.add({
+          type: "success",
+          title: `Cleared merge wait on "${item.title}"`,
+          description: "Resuming on the next free slot ahead of queued items.",
+        });
+      } finally {
+        setSaving(false);
+      }
     });
   }
 
   async function handleReturnToQueue() {
-    setSaving(true);
-    setError(null);
-    const shouldPauseAuto = autoDequeue === true;
-    const result = await moveItem({
-      environmentId,
-      input: {
-        itemId: item.itemId,
-        beforeItemId: null,
-        ...(shouldPauseAuto ? { pauseAutoDequeue: true } : {}),
-      },
+    await detailActionGuard.run("return-to-queue", async () => {
+      setSaving(true);
+      setError(null);
+      const shouldPauseAuto = autoDequeue === true;
+      try {
+        const result = await moveItem({
+          environmentId,
+          input: {
+            itemId: item.itemId,
+            beforeItemId: null,
+            ...(shouldPauseAuto ? { pauseAutoDequeue: true } : {}),
+          },
+        });
+        if (result._tag === "Failure") {
+          setError("Could not return this item to the queue.");
+          return;
+        }
+        if (shouldPauseAuto) {
+          const toastId = toastManager.add({
+            type: "info",
+            title: `Stopped "${item.title}"`,
+            description:
+              "Returned to queue. Switched dequeue to Manual so Auto won't start another item.",
+            ...(onEnableAutoDequeue
+              ? {
+                  actionProps: {
+                    children: "Re-enable Auto",
+                    onClick: () => {
+                      toastManager.close(toastId);
+                      onEnableAutoDequeue();
+                    },
+                  },
+                }
+              : {}),
+          });
+        }
+      } finally {
+        setSaving(false);
+      }
     });
-    setSaving(false);
-    if (result._tag === "Failure") {
-      setError("Could not return this item to the queue.");
-      return;
-    }
-    if (shouldPauseAuto) {
-      const toastId = toastManager.add({
-        type: "info",
-        title: `Stopped "${item.title}"`,
-        description:
-          "Returned to queue. Switched dequeue to Manual so Auto won't start another item.",
-        ...(onEnableAutoDequeue
-          ? {
-              actionProps: {
-                children: "Re-enable Auto",
-                onClick: () => {
-                  toastManager.close(toastId);
-                  onEnableAutoDequeue();
-                },
-              },
-            }
-          : {}),
-      });
-    }
   }
 
   async function handleInspectReviewerEdit() {
@@ -1818,57 +1861,72 @@ export function VibeItemDetailPanel({
   }
 
   async function handleRetry(options?: { readonly stashTargetChanges?: boolean }) {
-    setSaving(true);
-    setError(null);
-    const result = await retryItem({
-      environmentId,
-      input: {
-        itemId: item.itemId,
-        ...(options?.stashTargetChanges ? { stashTargetChanges: true } : {}),
-      },
+    await detailActionGuard.run("retry", async () => {
+      setSaving(true);
+      setError(null);
+      try {
+        const result = await retryItem({
+          environmentId,
+          input: {
+            itemId: item.itemId,
+            ...(options?.stashTargetChanges ? { stashTargetChanges: true } : {}),
+          },
+        });
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          setError(
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not retry this item.",
+          );
+        }
+      } finally {
+        setSaving(false);
+      }
     });
-    setSaving(false);
-    if (result._tag === "Failure") {
-      const failure = squashAtomCommandFailure(result);
-      setError(
-        failure instanceof Error && failure.message.trim().length > 0
-          ? failure.message
-          : "Could not retry this item.",
-      );
-    }
   }
 
   async function handleRequeue() {
-    setSaving(true);
-    setError(null);
-    const result = await requeueItem({ environmentId, input: { itemId: item.itemId } });
-    setSaving(false);
-    if (result._tag === "Failure") {
-      const failure = squashAtomCommandFailure(result);
-      setError(
-        failure instanceof Error && failure.message.trim().length > 0
-          ? failure.message
-          : "Could not move this item to the end of the queue.",
-      );
-    }
+    await detailActionGuard.run("requeue", async () => {
+      setSaving(true);
+      setError(null);
+      try {
+        const result = await requeueItem({ environmentId, input: { itemId: item.itemId } });
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          setError(
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not move this item to the end of the queue.",
+          );
+        }
+      } finally {
+        setSaving(false);
+      }
+    });
   }
 
   async function handleCancelMerge() {
-    setSaving(true);
-    setError(null);
-    focusRetryAfterCancel.current = true;
-    const result = await cancelMerge({ environmentId, input: { itemId: item.itemId } });
-    setSaving(false);
-    setConfirmCancelMerge(false);
-    if (result._tag === "Failure") {
-      focusRetryAfterCancel.current = false;
-      const failure = squashAtomCommandFailure(result);
-      setError(
-        isVibeRpcFailure(failure) && failure.message.trim().length > 0
-          ? failure.message
-          : "Could not cancel the merge. If this board runs on another computer, update Solla Code there and try again.",
-      );
-    }
+    await detailActionGuard.run("cancel-merge", async () => {
+      setSaving(true);
+      setError(null);
+      focusRetryAfterCancel.current = true;
+      try {
+        const result = await cancelMerge({ environmentId, input: { itemId: item.itemId } });
+        setConfirmCancelMerge(false);
+        if (result._tag === "Failure") {
+          focusRetryAfterCancel.current = false;
+          const failure = squashAtomCommandFailure(result);
+          setError(
+            isVibeRpcFailure(failure) && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not cancel the merge. If this board runs on another computer, update Solla Code there and try again.",
+          );
+        }
+      } finally {
+        setSaving(false);
+      }
+    });
   }
 
   async function handleDelete() {
@@ -2146,17 +2204,20 @@ export function VibeItemDetailPanel({
                   type="button"
                   size="xs"
                   disabled={saving}
-                  onClick={async () => {
-                    setSaving(true);
-                    setError(null);
-                    try {
-                      await shipRelease({
-                        environmentId,
-                        input: { projectId: item.projectId, itemIds: [item.itemId] },
-                      });
-                    } finally {
-                      setSaving(false);
-                    }
+                  aria-busy={detailActionGuard.isPending("ship-release") || undefined}
+                  onClick={() => {
+                    void detailActionGuard.run("ship-release", async () => {
+                      setSaving(true);
+                      setError(null);
+                      try {
+                        await shipRelease({
+                          environmentId,
+                          input: { projectId: item.projectId, itemIds: [item.itemId] },
+                        });
+                      } finally {
+                        setSaving(false);
+                      }
+                    });
                   }}
                 >
                   <RocketIcon className="size-3" />
@@ -2167,17 +2228,20 @@ export function VibeItemDetailPanel({
                   size="xs"
                   variant="ghost"
                   disabled={saving}
-                  onClick={async () => {
-                    setSaving(true);
-                    setError(null);
-                    try {
-                      await rejectReleaseItem({
-                        environmentId,
-                        input: { itemId: item.itemId },
-                      });
-                    } finally {
-                      setSaving(false);
-                    }
+                  aria-busy={detailActionGuard.isPending("reject-release") || undefined}
+                  onClick={() => {
+                    void detailActionGuard.run("reject-release", async () => {
+                      setSaving(true);
+                      setError(null);
+                      try {
+                        await rejectReleaseItem({
+                          environmentId,
+                          input: { itemId: item.itemId },
+                        });
+                      } finally {
+                        setSaving(false);
+                      }
+                    });
                   }}
                 >
                   <RotateCcwIcon className="size-3" />

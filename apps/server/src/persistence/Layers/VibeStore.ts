@@ -19,6 +19,7 @@ import {
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
   VibeAttentionKind,
+  VibeAttentionResumeStatus,
   VibeAutoIntakeFailureKind,
   VibeAutoIntakeRoutedOutcome,
   VibeAutoIntakeRunId,
@@ -29,6 +30,7 @@ import {
   VibeDeployDrain,
   VibeDeployMode,
   VibeDeployQueuePolicy,
+  VibeDeployStopIntent,
   VibeAutoDeploySettleMinutes,
   VibeDeployedCommit,
   VibeDeployRecovery,
@@ -306,6 +308,10 @@ const ReleaseDbRow = Schema.Struct({
   deployPromptDispatchedAt: Schema.NullOr(IsoDateTime),
   deployPromptAttempts: NonNegativeInt,
   deployNudgedAt: Schema.NullOr(IsoDateTime),
+  deployStopIntent: Schema.NullOr(VibeDeployStopIntent),
+  deployStopRecordedAt: Schema.NullOr(IsoDateTime),
+  deployReconcileToken: NullableString,
+  deployReconciledAt: Schema.NullOr(IsoDateTime),
 });
 type ReleaseDbRow = typeof ReleaseDbRow.Type;
 const isVibeReleaseVersionSkip = Schema.is(VibeReleaseVersionSkip);
@@ -358,6 +364,10 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   deployPromptDispatchedAt: row.deployPromptDispatchedAt,
   deployPromptAttempts: row.deployPromptAttempts,
   deployNudgedAt: row.deployNudgedAt,
+  ...(row.deployStopIntent !== null ? { deployStopIntent: row.deployStopIntent } : {}),
+  ...(row.deployStopRecordedAt !== null ? { deployStopRecordedAt: row.deployStopRecordedAt } : {}),
+  ...(row.deployReconcileToken !== null ? { deployReconcileToken: row.deployReconcileToken } : {}),
+  ...(row.deployReconciledAt !== null ? { deployReconciledAt: row.deployReconciledAt } : {}),
 });
 
 const ItemDbRow = Schema.Struct({
@@ -397,6 +407,7 @@ const ItemDbRow = Schema.Struct({
   attentionKind: Schema.NullOr(VibeAttentionKind),
   attentionMessage: NullableString,
   attentionAt: Schema.NullOr(IsoDateTime),
+  attentionResumeStatus: Schema.NullOr(VibeAttentionResumeStatus),
   reviewerEditPause: Schema.NullOr(Schema.fromJsonString(VibeReviewerEditPause)),
   releaseAudit: Schema.NullOr(Schema.fromJsonString(VibeReleaseAudit)),
   reviewAcknowledgment: Schema.NullOr(Schema.fromJsonString(VibeCheckoutSnapshot)),
@@ -505,6 +516,9 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
             kind: row.attentionKind,
             message: attentionMessage as NonNullable<VibeItemRecord["attention"]>["message"],
             at: row.attentionAt,
+            ...(row.attentionResumeStatus !== null
+              ? { resumeStatus: row.attentionResumeStatus }
+              : {}),
             ...(row.reviewerEditPause !== null ? { reviewerEditPause: row.reviewerEditPause } : {}),
           }
         : null,
@@ -607,6 +621,7 @@ const ITEM_COLUMNS = `
   attention_kind AS "attentionKind",
   attention_message AS "attentionMessage",
   attention_at AS "attentionAt",
+  attention_resume_status AS "attentionResumeStatus",
   reviewer_edit_pause_json AS "reviewerEditPause",
   release_audit_json AS "releaseAudit",
   review_acknowledgment_json AS "reviewAcknowledgment",
@@ -736,6 +751,10 @@ const RELEASE_COLUMNS = `
   deploy_prompt_dispatched_at AS "deployPromptDispatchedAt",
   deploy_prompt_attempts AS "deployPromptAttempts",
   deploy_nudged_at AS "deployNudgedAt",
+  deploy_stop_intent AS "deployStopIntent",
+  deploy_stop_recorded_at AS "deployStopRecordedAt",
+  deploy_reconcile_token AS "deployReconcileToken",
+  deploy_reconciled_at AS "deployReconciledAt",
   (SELECT attempts.attempt_id FROM vibe_deploy_attempts AS attempts
     WHERE attempts.release_id = vibe_releases.release_id
     ORDER BY attempts.attempt_id DESC LIMIT 1) AS "latestArchivedDeployAttemptId"
@@ -1296,11 +1315,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       INSERT INTO vibe_deploy_attempts (
         release_id, deployed_commit, deploy_drain_json, deploy_status, deploy_thread_id, deploy_summary,
         deploy_error, deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at,
-        deploy_abandoned_at, deploy_abandon_note
+        deploy_abandoned_at, deploy_abandon_note, deploy_stop_intent, deploy_stop_recorded_at
       )
       SELECT release_id, deployed_commit, deploy_drain_json, deploy_status, deploy_thread_id, deploy_summary,
         deploy_error, deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at,
-        deploy_abandoned_at, deploy_abandon_note
+        deploy_abandoned_at, deploy_abandon_note, deploy_stop_intent, deploy_stop_recorded_at
       FROM vibe_releases
       WHERE release_id = ${releaseId} AND deploy_status IN ('succeeded', 'failed')
       RETURNING attempt_id AS "attemptId"
@@ -1472,6 +1491,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         attentionKind: item.attention?.kind ?? null,
         attentionMessage: item.attention?.message ?? null,
         attentionAt: item.attention?.at ?? null,
+        attentionResumeStatus: item.attention?.resumeStatus ?? null,
         reviewerEditPause: item.attention?.reviewerEditPause
           ? JSON.stringify(item.attention.reviewerEditPause)
           : null,
@@ -1520,7 +1540,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             review_round_limit, review_invalidated_through_round, active_review_id, prompt_seq, prompt_text, prompt_message_id,
             prompt_dispatched_at, prompt_attempts, resume_note, submitted_summary, submitted_at,
             advisor_prompt_message_id, advisor_prompt_dispatched_at, advisor_prompt_attempts,
-            advisor_reason, attention_kind, attention_message, attention_at, reviewer_edit_pause_json,
+            advisor_reason, attention_kind, attention_message, attention_at, attention_resume_status, reviewer_edit_pause_json,
             release_audit_json, review_acknowledgment_json, merged_commit,
             accepted_release_id, owner_accepted_fingerprint, release_approved_at, release_thread_id, release_decision, release_summary,
             release_version, merge_priority, release_prompt_message_id, release_prompt_dispatched_at,
@@ -1541,7 +1561,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             ${values.submittedAt}, ${values.advisorPromptMessageId},
             ${values.advisorPromptDispatchedAt}, ${values.advisorPromptAttempts},
             ${values.advisorReason}, ${values.attentionKind}, ${values.attentionMessage},
-            ${values.attentionAt}, ${values.reviewerEditPause}, ${values.releaseAudit}, ${values.reviewAcknowledgment},
+            ${values.attentionAt}, ${values.attentionResumeStatus}, ${values.reviewerEditPause}, ${values.releaseAudit}, ${values.reviewAcknowledgment},
             ${values.mergedCommit}, ${values.acceptedReleaseId}, ${values.ownerAcceptedFingerprint}, ${values.releaseApprovedAt},
             ${values.releaseThreadId}, ${values.releaseDecision}, ${values.releaseSummary},
             ${values.releaseVersion}, ${values.mergePriority}, ${values.releasePromptMessageId},
@@ -1589,6 +1609,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             attention_kind = ${values.attentionKind},
             attention_message = ${values.attentionMessage},
             attention_at = ${values.attentionAt},
+            attention_resume_status = ${values.attentionResumeStatus},
             reviewer_edit_pause_json = ${values.reviewerEditPause},
             release_audit_json = ${values.releaseAudit},
             review_acknowledgment_json = ${values.reviewAcknowledgment},
@@ -3213,6 +3234,205 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.map((rows) => rows[0]?.outcome ?? "unknown"),
           Effect.mapError(mapStoreError("VibeStore.reviewInterruption")),
         ),
+      recordDeployStopIntent: ({ threadId, releaseId, intent, recordedAt }) => {
+        if (!threadId && !releaseId) return Effect.succeed(false);
+        const target =
+          releaseId && threadId
+            ? sql`release_id = ${releaseId} AND deploy_thread_id = ${threadId}`
+            : releaseId
+              ? sql`release_id = ${releaseId}`
+              : sql`deploy_thread_id = ${threadId!}`;
+        // Precedence guard: superseded > cancelled > recoverable > unknown.
+        // Never downgrade explicit cancellation or supersession to recoverable/unknown.
+        const guard =
+          intent === "superseded"
+            ? sql`1 = 1`
+            : intent === "cancelled"
+              ? sql`(deploy_stop_intent IS NULL OR deploy_stop_intent <> 'superseded')`
+              : intent === "recoverable"
+                ? sql`(deploy_stop_intent IS NULL OR deploy_stop_intent = 'unknown')`
+                : sql`deploy_stop_intent IS NULL`;
+        return sql<{ releaseId: string }>`
+          UPDATE vibe_releases
+          SET deploy_stop_intent = ${intent},
+              deploy_stop_recorded_at = COALESCE(deploy_stop_recorded_at, ${recordedAt})
+          WHERE ${target}
+            AND deploy_status IN ('queued', 'running')
+            AND ${guard}
+          RETURNING release_id AS "releaseId"
+        `.pipe(
+          Effect.map((rows) => rows.length > 0),
+          Effect.mapError(mapStoreError("VibeStore.recordDeployStopIntent")),
+        );
+      },
+      recordRecoverableStopAllDeploys: (recordedAt) =>
+        sql<{ releaseId: string }>`
+          UPDATE vibe_releases
+          SET deploy_stop_intent = 'recoverable',
+              deploy_stop_recorded_at = COALESCE(deploy_stop_recorded_at, ${recordedAt})
+          WHERE deploy_status = 'running'
+            AND deploy_superseded_by IS NULL
+            AND duplicate_of IS NULL
+            AND (deploy_stop_intent IS NULL OR deploy_stop_intent = 'unknown')
+          RETURNING release_id AS "releaseId"
+        `.pipe(
+          Effect.map((rows) => rows.length),
+          Effect.mapError(mapStoreError("VibeStore.recordRecoverableStopAllDeploys")),
+        ),
+      deployInterruption: ({ releaseId, threadId, messageId }) =>
+        sql<{ outcome: VibeDeployStopIntent }>`
+          WITH rel AS (
+            SELECT deploy_stop_intent, deploy_superseded_by, duplicate_of
+            FROM vibe_releases
+            WHERE release_id = ${releaseId}
+            LIMIT 1
+          ), source AS (
+            SELECT CASE
+              WHEN ${messageId} IS NULL THEN NULL
+              ELSE (
+                SELECT MAX(sequence)
+                FROM orchestration_events INDEXED BY idx_orch_events_turn_start_message
+                WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
+                  AND event_type = 'thread.turn-start-requested'
+                  AND json_extract(payload_json, '$.messageId') = ${messageId}
+              )
+            END AS seq
+          ), cancellation AS (
+            SELECT blocked_reason FROM thread_work_obligations
+            WHERE ${messageId} IS NOT NULL
+              AND thread_id = ${threadId}
+              AND source_turn_id = ${messageId ? activeTurnWorkSourceId(messageId) : ""}
+              AND kind = 'active-turn-recovery'
+              AND state = 'cancelled'
+          ), runtime AS (
+            SELECT CASE
+              WHEN json_valid(runtime_payload_json)
+                THEN json_extract(runtime_payload_json, '$.lastRuntimeEvent')
+              ELSE NULL
+            END AS last_event
+            FROM provider_session_runtime
+            WHERE thread_id = ${threadId}
+            LIMIT 1
+          )
+          SELECT CASE
+            WHEN EXISTS (
+              SELECT 1 FROM rel
+              WHERE deploy_superseded_by IS NOT NULL
+                OR duplicate_of IS NOT NULL
+                OR deploy_stop_intent = 'superseded'
+            ) THEN 'superseded'
+            WHEN EXISTS (
+              SELECT 1 FROM rel WHERE deploy_stop_intent = 'cancelled'
+            ) OR EXISTS (
+              SELECT 1 FROM cancellation WHERE blocked_reason IN
+                ('thread.turn-interrupt-requested', 'stopped by user during turn initialization')
+            ) OR EXISTS (
+              SELECT 1 FROM orchestration_events, source
+              WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
+                AND event_type IN ('thread.turn-interrupt-requested', 'thread.session-stop-requested')
+                AND (source.seq IS NULL OR sequence > source.seq)
+            ) THEN 'cancelled'
+            WHEN EXISTS (
+              SELECT 1 FROM rel WHERE deploy_stop_intent = 'recoverable'
+            ) AND NOT EXISTS (
+              SELECT 1 FROM orchestration_events, source
+              WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
+                AND source.seq IS NOT NULL
+                AND event_type IN ('thread.settled', 'thread.turn-start-requested')
+                AND sequence > source.seq
+            ) THEN 'recoverable'
+            WHEN EXISTS (
+              SELECT 1 FROM runtime WHERE last_event = 'provider.stopAll'
+            ) AND NOT EXISTS (
+              SELECT 1 FROM orchestration_events, source
+              WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
+                AND source.seq IS NOT NULL
+                AND event_type IN ('thread.settled', 'thread.turn-start-requested')
+                AND sequence > source.seq
+            ) THEN 'recoverable'
+            ELSE 'unknown'
+          END AS outcome
+        `.pipe(
+          Effect.map((rows) => rows[0]?.outcome ?? "unknown"),
+          Effect.mapError(mapStoreError("VibeStore.deployInterruption")),
+        ),
+      claimDeployReconciliation: ({
+        projectId,
+        releaseId,
+        deployThreadId,
+        deployedCommit,
+        reconcileToken,
+        reconciledAt,
+        previousToken = null,
+      }) =>
+        sql<{ releaseId: string }>`
+          UPDATE vibe_releases
+          SET deploy_reconcile_token = ${reconcileToken},
+              deploy_reconciled_at = ${reconciledAt}
+          WHERE release_id = ${releaseId}
+            AND project_id = ${projectId}
+            AND deploy_status = 'running'
+            AND deploy_thread_id = ${deployThreadId}
+            AND deployed_commit IS ${deployedCommit}
+            AND deploy_superseded_by IS NULL
+            AND duplicate_of IS NULL
+            AND (
+              deploy_reconcile_token IS NULL
+              OR (${previousToken} IS NOT NULL AND deploy_reconcile_token = ${previousToken})
+            )
+          RETURNING release_id AS "releaseId"
+        `.pipe(
+          Effect.map((rows) => rows.length === 1),
+          Effect.mapError(mapStoreError("VibeStore.claimDeployReconciliation")),
+        ),
+      completeDeployAtomic: ({
+        projectId,
+        releaseId,
+        deployThreadId,
+        expectedStatus,
+        nextStatus,
+        summary,
+        error,
+        completedAt,
+      }) =>
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const updatedRows = yield* sql<{ releaseId: string }>`
+              UPDATE vibe_releases
+              SET deploy_status = ${nextStatus},
+                  ever_deployed = CASE WHEN ever_deployed = 1 OR ${nextStatus === "succeeded" ? 1 : 0} = 1 THEN 1 ELSE 0 END,
+                  deploy_summary = ${summary},
+                  deploy_error = ${error},
+                  deploy_completed_at = ${completedAt},
+                  deploy_failure_acknowledged_at = NULL,
+                  deploy_abandoned_at = NULL,
+                  deploy_abandon_note = NULL
+              WHERE release_id = ${releaseId}
+                AND project_id = ${projectId}
+                AND deploy_status = ${expectedStatus}
+                AND deploy_thread_id IS ${deployThreadId}
+              RETURNING release_id AS "releaseId"
+            `;
+              const currentRow = yield* getReleaseRow({ releaseId });
+              const current = Option.isSome(currentRow) ? toReleaseRecord(currentRow.value) : null;
+              if (updatedRows.length === 1) {
+                return { outcome: "applied" as const, current };
+              }
+              if (
+                current !== null &&
+                current.projectId === projectId &&
+                current.deployThreadId === deployThreadId &&
+                current.deployStatus === nextStatus &&
+                (current.deploySummary ?? null) === summary &&
+                (current.deployError ?? null) === error
+              ) {
+                return { outcome: "idempotent-duplicate" as const, current };
+              }
+              return { outcome: "conflict-or-stale" as const, current };
+            }),
+          )
+          .pipe(Effect.mapError(mapStoreError("VibeStore.completeDeployAtomic"))),
       hasDeliveredBuilderPrompt: (threadId, itemId) => {
         // Only the numbered item prompts carry the brief and its images. Manual
         // turns, model switches and unbound start requests do not count.
@@ -3489,6 +3709,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       supersedeQueuedDeploy: (releaseId, label) =>
         sql<{ releaseId: string }>`
       UPDATE vibe_releases SET deploy_superseded_by = ${label.slice(0, 160)},
+        deploy_stop_intent = 'superseded',
+        deploy_stop_recorded_at = COALESCE(deploy_stop_recorded_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
         deploy_status = NULL, deploy_not_before = NULL, deploy_execution_json = NULL,
         deploy_drain_json = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_drain_json END,
         deploy_summary = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_summary END,
@@ -3601,7 +3823,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at,
           deploy_abandoned_at, deploy_abandon_note,
           deploy_prompt_message_id,
-          deploy_prompt_dispatched_at, deploy_prompt_attempts, deploy_nudged_at
+          deploy_prompt_dispatched_at, deploy_prompt_attempts, deploy_nudged_at,
+          deploy_stop_intent, deploy_stop_recorded_at, deploy_reconcile_token, deploy_reconciled_at
         ) VALUES (
           ${release.deployNotBefore ?? null}, ${release.deployedCommit ?? null},
           ${encodeDeployDrain(release.deployDrain)},
@@ -3620,7 +3843,9 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ${release.deployFailureAcknowledgedAt ?? null},
           ${release.deployAbandonedAt ?? null}, ${release.deployAbandonNote ?? null},
           ${release.deployPromptMessageId ?? null}, ${release.deployPromptDispatchedAt ?? null},
-          ${release.deployPromptAttempts ?? 0}, ${release.deployNudgedAt ?? null}
+          ${release.deployPromptAttempts ?? 0}, ${release.deployNudgedAt ?? null},
+          ${release.deployStopIntent ?? null}, ${release.deployStopRecordedAt ?? null},
+          ${release.deployReconcileToken ?? null}, ${release.deployReconciledAt ?? null}
         )
       `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.insertRelease"))),
       saveRelease: (release) =>
@@ -3669,7 +3894,27 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           deploy_prompt_message_id = ${release.deployPromptMessageId ?? null},
           deploy_prompt_dispatched_at = ${release.deployPromptDispatchedAt ?? null},
           deploy_prompt_attempts = ${release.deployPromptAttempts ?? 0},
-          deploy_nudged_at = ${release.deployNudgedAt ?? null}
+          deploy_nudged_at = ${release.deployNudgedAt ?? null},
+          deploy_stop_intent = CASE
+            WHEN ${release.deployStatus ?? null} = 'queued' AND deploy_status IS NOT 'queued' THEN NULL
+            WHEN ${release.deployStopIntent ?? null} IS NOT NULL THEN ${release.deployStopIntent ?? null}
+            ELSE deploy_stop_intent
+          END,
+          deploy_stop_recorded_at = CASE
+            WHEN ${release.deployStatus ?? null} = 'queued' AND deploy_status IS NOT 'queued' THEN NULL
+            WHEN ${release.deployStopRecordedAt ?? null} IS NOT NULL THEN ${release.deployStopRecordedAt ?? null}
+            ELSE deploy_stop_recorded_at
+          END,
+          deploy_reconcile_token = CASE
+            WHEN ${release.deployStatus ?? null} = 'queued' AND deploy_status IS NOT 'queued' THEN NULL
+            WHEN ${release.deployReconcileToken ?? null} IS NOT NULL THEN ${release.deployReconcileToken ?? null}
+            ELSE deploy_reconcile_token
+          END,
+          deploy_reconciled_at = CASE
+            WHEN ${release.deployStatus ?? null} = 'queued' AND deploy_status IS NOT 'queued' THEN NULL
+            WHEN ${release.deployReconciledAt ?? null} IS NOT NULL THEN ${release.deployReconciledAt ?? null}
+            ELSE deploy_reconciled_at
+          END
         WHERE release_id = ${release.releaseId}
       `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.saveRelease"))),
       pruneOldReleases: (projectId, keepCount) =>

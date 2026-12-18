@@ -21,6 +21,7 @@ import { cn } from "../../lib/utils";
 import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
+import { usePendingActionGuard } from "./usePendingActionGuard";
 import {
   Dialog,
   DialogContent,
@@ -61,7 +62,8 @@ export function VibeManageTagsDialog({
   const [draftTags, setDraftTags] = useState<ReadonlyArray<VibeTag>>(effectiveSaved);
   const [newTagInput, setNewTagInput] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const saveGuard = usePendingActionGuard();
+  const saving = saveGuard.isPending("save");
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
@@ -132,14 +134,10 @@ export function VibeManageTagsDialog({
   }
 
   async function handleSave() {
-    if (saving) return;
-    setSaving(true);
-    try {
+    await saveGuard.run("save", async () => {
       const ok = await persistAllowedTags();
       if (ok) onOpenChange(false);
-    } finally {
-      setSaving(false);
-    }
+    });
   }
 
   return (

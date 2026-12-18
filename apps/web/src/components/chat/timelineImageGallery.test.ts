@@ -165,4 +165,94 @@ describe("timeline image gallery", () => {
       timelineImagePreview(withExpired, context, "attachment:page", fallback, unavailableIds),
     ).toBe(fallback);
   });
+
+  it("includes assistant display_image results immediately without previewUrl, deduplicates across work-log receipts, and distinguishes matching filenames", () => {
+    const assistantMessage = (id: string, attachments: ChatImageAttachment[]): TimelineEntry => ({
+      id,
+      kind: "message",
+      createdAt: at,
+      message: {
+        id: id as never,
+        role: "assistant",
+        text: "",
+        turnId: null,
+        createdAt: at,
+        updatedAt: at,
+        streaming: false,
+        attachments,
+      },
+    });
+    const sameNameImage = (id: string, previewUrl?: string): ChatImageAttachment => ({
+      type: "image",
+      id,
+      name: "screenshot.png",
+      mimeType: "image/png",
+      sizeBytes: 42,
+      ...(previewUrl ? { previewUrl } : {}),
+    });
+
+    const displayEntries: TimelineEntry[] = [
+      // Live display_image before signed previewUrl hydrates, plus matching work-log receipt.
+      work({
+        id: "wl-display-1",
+        displayedImageAttachmentId: "att-live-1",
+        displayedImageName: "screenshot.png",
+      }),
+      assistantMessage("msg-live-1", [sameNameImage("att-live-1")]),
+      // Second distinct display_image with the exact same filename.
+      assistantMessage("msg-live-2", [
+        sameNameImage("att-live-2", "https://host/api/attachments/att-live-2"),
+      ]),
+      // Preview path reporting the same attachmentId as the second image must deduplicate.
+      work({ id: "wl-preview-dup", snapshotAttachmentId: "att-live-2" }),
+      // Expired assistant display_image on reopen is hidden via previewUnavailable.
+      assistantMessage("msg-expired", [
+        { ...sameNameImage("att-expired"), previewUnavailable: true },
+      ]),
+    ];
+
+    const collected = collectTimelineImages(displayEntries, context.threadId);
+    expect(collected).toHaveLength(2);
+    expect(collected.map((entry) => entry.name)).toEqual(["screenshot.png", "screenshot.png"]);
+    expect(collected[0]?.source).toEqual({
+      kind: "asset",
+      resource: { _tag: "attachment", attachmentId: "att-live-1" },
+      revision: "wl-display-1",
+    });
+    expect(collected[1]?.source).toEqual({
+      kind: "src",
+      src: "https://host/api/attachments/att-live-2",
+    });
+
+    // Clicking either canonical form (message-attachment:<id> or attachment:<id>) opens the exact image.
+    const fallback = { images: [{ name: "alone", src: "blob:alone" }], index: 0 };
+    const firstOpened = timelineImagePreview(
+      displayEntries,
+      context,
+      messageImageId("att-live-1"),
+      fallback,
+    );
+    expect(firstOpened.index).toBe(0);
+    expect(firstOpened.images).toHaveLength(2);
+
+    const secondOpened = timelineImagePreview(
+      displayEntries,
+      context,
+      "attachment:att-live-2",
+      fallback,
+    );
+    expect(secondOpened.index).toBe(1);
+    expect(secondOpened.images[1]).toEqual({
+      name: "screenshot.png",
+      src: "https://host/api/attachments/att-live-2",
+    });
+
+    // Marking one canonical ID unavailable removes it from both sidebar and gallery lookup.
+    const afterExpiry = collectTimelineImages(
+      displayEntries,
+      context.threadId,
+      new Set([messageImageId("att-live-1")]),
+    );
+    expect(afterExpiry.map((entry) => entry.id)).toEqual([messageImageId("att-live-2")]);
+  });
 });

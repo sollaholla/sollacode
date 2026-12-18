@@ -1065,7 +1065,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
     const onOpenThread = vi.fn();
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    let root = createRoot(container);
     try {
       await act(async () => {
         root.render(
@@ -1086,13 +1086,12 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         );
       });
 
-      for (const label of ["Deploy", "History"]) {
+      for (const label of ["Deploy", "History"] as const) {
         const tab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
           (element) => element.textContent?.startsWith(label),
         )!;
         await act(async () => tab.click());
         const panel = document.querySelector('[role="tabpanel"]')!;
-        expect(panel.textContent).toContain("Deploy failed");
         expect(panel.textContent).toContain("Timeout reaching staging");
         expect(panel.textContent).toContain("Smoke check failed");
         expect(panel.textContent).toContain("Deploy started");
@@ -1100,11 +1099,50 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         expect(panel.querySelector('[aria-label^="Clear deploy alert"]')).toBeNull();
 
         const actions = [...panel.querySelectorAll<HTMLButtonElement>("button")];
-        const retry = actions.find((button) => button.textContent?.trim() === "Retry Deploy")!;
         const chat = actions.find((button) => button.textContent?.trim() === "Open Deploy chat")!;
         await act(async () => chat.click());
-        await act(async () => retry.click());
+        if (label === "Deploy") {
+          expect(panel.textContent).toContain("Deploy failed");
+          const retry = actions.find((button) => button.textContent?.trim() === "Retry Deploy")!;
+          await act(async () => retry.click());
+        } else {
+          // After retrying from Deploy tab, History tab shows the optimistic disabled Queued… state
+          // instead of allowing a duplicate retry submission.
+          const queuedBtn = actions.find((button) => button.textContent?.trim() === "Queued…");
+          expect(queuedBtn).toBeDefined();
+          expect(queuedBtn?.disabled).toBe(true);
+        }
       }
+
+      // Mount fresh on History tab to confirm legacy-server Retry Deploy also works directly there.
+      await act(async () => {
+        root.unmount();
+      });
+      root = createRoot(container);
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="history"
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme"
+              releaseApproval="manual"
+              deployMode="manual"
+              deployPrompt="Verify the release."
+              recentReleases={[FAILED_RELEASE]}
+              onOpenThread={onOpenThread}
+            />
+          </TooltipProvider>,
+        );
+      });
+      const historyPanel = document.querySelector('[role="tabpanel"]')!;
+      const historyRetry = [...historyPanel.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.textContent?.trim() === "Retry Deploy",
+      )!;
+      await act(async () => historyRetry.click());
 
       expect(onOpenThread).toHaveBeenCalledTimes(2);
       expect(onOpenThread).toHaveBeenLastCalledWith(FAILED_RELEASE.deployThreadId);
@@ -4775,6 +4813,59 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(fixture.noopCommand).toHaveBeenCalledWith({
         environmentId: ENV_ID,
         input: { releaseId: newerSettling.releaseId },
+      });
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it("blocks rapid double-clicks on release mode toggle and deploy failure clear controls", async () => {
+    fixture.noopCommand.mockClear();
+    let resolveToggle!: () => void;
+    fixture.noopCommand.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveToggle = () => resolve({ _tag: "Success" });
+        }),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="current"
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme"
+              releaseApproval="manual"
+              deployMode="manual"
+              deployPrompt="Verify the release."
+              recentReleases={[]}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const autoMergeBtn = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.trim() === "Auto-merge");
+      expect(autoMergeBtn).toBeDefined();
+      await act(async () => {
+        autoMergeBtn!.click();
+        autoMergeBtn!.click();
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        resolveToggle();
       });
     } finally {
       await act(async () => {
