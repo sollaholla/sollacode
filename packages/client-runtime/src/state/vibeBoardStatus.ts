@@ -1,9 +1,15 @@
 import type { VibeBoardStatus, VibeItem, VibeItemCounts, VibeItemId } from "@t3tools/contracts";
 import { vibeItemTakesAgentSlot } from "@t3tools/shared/vibe";
 
-export type VibeBoardDisplayStatusKind = "deploying" | "running" | "idle" | "paused";
+export type VibeBoardDisplayStatusKind = "deploying" | "held" | "running" | "idle" | "paused";
 
-export type VibeBoardDisplayStatusLabel = "Deploying" | "Running" | "Idle" | "Paused" | "Pausing";
+export type VibeBoardDisplayStatusLabel =
+  | "Deploying"
+  | "Board held"
+  | "Running"
+  | "Idle"
+  | "Paused"
+  | "Pausing";
 
 export interface VibeBoardDisplayStatus {
   readonly kind: VibeBoardDisplayStatusKind;
@@ -16,6 +22,11 @@ export interface VibeBoardDisplayStatus {
   readonly activeDeployCount: number;
   /** Board is paused for new queue claims while in-flight agents are still finishing. */
   readonly isDraining: boolean;
+  /** True when a deploy recovery hold or unacknowledged failed deploy is holding the board. */
+  readonly isHeld?: boolean | undefined;
+  readonly deployMode?: "manual" | "auto" | undefined;
+  readonly failedDeployCount?: number | undefined;
+  readonly uncertifiedCount?: number | undefined;
 }
 
 function sanitizeNonNegativeInt(value: number): number {
@@ -55,20 +66,40 @@ export function countActiveVibeAgentsFromItems(
   return count;
 }
 
-/** Deployments take precedence and can continue with the item scheduler paused. */
+/** Deployments take precedence, followed by board holds, pause, running, and idle. */
 export function resolveVibeBoardDisplayStatus(input: {
   readonly boardStatus: VibeBoardStatus | null | undefined;
   readonly activeAgents: number;
   readonly activeDeployCount?: number | undefined;
+  readonly isHeld?: boolean | undefined;
+  readonly deployMode?: "manual" | "auto" | undefined;
+  readonly failedDeployCount?: number | undefined;
+  readonly uncertifiedCount?: number | undefined;
 }): VibeBoardDisplayStatus {
   const activeAgents = sanitizeNonNegativeInt(input.activeAgents);
   const activeDeployCount = sanitizeNonNegativeInt(input.activeDeployCount ?? 0);
+  const failedDeployCount = sanitizeNonNegativeInt(input.failedDeployCount ?? 0);
+  const uncertifiedCount = sanitizeNonNegativeInt(input.uncertifiedCount ?? 0);
+  const isHeld = input.isHeld === true || failedDeployCount > 0;
   const isSchedulerEnabled = input.boardStatus !== "paused";
   const isDraining = !isSchedulerEnabled && activeAgents > 0;
-  const activity = { activeAgents, activeDeployCount, isSchedulerEnabled, isDraining };
+  const activity = {
+    activeAgents,
+    activeDeployCount,
+    isSchedulerEnabled,
+    isDraining,
+    ...(isHeld ? { isHeld: true } : {}),
+    ...(input.deployMode !== undefined ? { deployMode: input.deployMode } : {}),
+    ...(failedDeployCount > 0 ? { failedDeployCount } : {}),
+    ...(uncertifiedCount > 0 ? { uncertifiedCount } : {}),
+  };
 
   if (activeDeployCount > 0) {
     return { ...activity, kind: "deploying", label: "Deploying" };
+  }
+
+  if (isHeld) {
+    return { ...activity, kind: "held", label: "Board held" };
   }
 
   if (!isSchedulerEnabled) {
@@ -111,6 +142,16 @@ export function formatVibeBoardDisplayStatusTitle(status: VibeBoardDisplayStatus
       }
       return activity;
     }
+    case "held": {
+      const parts = ["Board held"];
+      if ((status.failedDeployCount ?? 0) > 0) parts.push("Deploy failed");
+      if (status.deployMode === "manual") parts.push("Manual deploys");
+      const uncertified = status.uncertifiedCount ?? 0;
+      if (uncertified > 0) {
+        parts.push(`${uncertified} uncertified ${uncertified === 1 ? "release" : "releases"}`);
+      }
+      return parts.join(" · ");
+    }
     case "running":
       return `${status.activeAgents} active ${status.activeAgents === 1 ? "agent" : "agents"} running`;
     case "idle":
@@ -145,6 +186,7 @@ export function vibeOverviewPriorityRank(entry: VibeOverviewRankInput): number {
 
   if (
     entry.displayStatus?.kind === "deploying" ||
+    entry.displayStatus?.kind === "held" ||
     activeAgents > 0 ||
     entry.needsYou > 0 ||
     entry.readyToRelease > 0

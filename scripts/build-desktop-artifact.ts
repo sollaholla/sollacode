@@ -29,6 +29,7 @@ import {
   populateCacheDirAtomic,
   pruneCacheEntries,
   resolveDesktopCacheDir,
+  resolveGitCommonRepoRoot,
   touchCacheEntry,
 } from "./lib/desktop-build-cache.ts";
 import { desktopBuildLock, desktopBuildLockDir } from "./lib/desktop-build-lock.ts";
@@ -951,6 +952,12 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     repoRoot,
     noCache,
     ...(configuredCacheDir !== undefined ? { cacheDir: configuredCacheDir } : {}),
+    ...(!noCache && configuredCacheDir === undefined
+      ? (() => {
+          const commonRepoRoot = resolveGitCommonRepoRoot(repoRoot);
+          return commonRepoRoot !== undefined ? { commonRepoRoot } : {};
+        })()
+      : {}),
   });
 
   return {

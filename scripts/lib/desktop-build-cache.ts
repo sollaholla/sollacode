@@ -8,10 +8,32 @@ const CACHE_SCHEMA_VERSION = 1;
 
 export const DEFAULT_DESKTOP_CACHE_RELATIVE_DIR = NodePath.join(".solla-cache", "desktop-build");
 
+/**
+ * Returns the main checkout root when `repoRoot` is a linked/detached git
+ * worktree, so worktree builds share the existing desktop build cache instead
+ * of starting cold. Returns `undefined` for ordinary checkouts or on error.
+ */
+export function resolveGitCommonRepoRoot(repoRoot: string): string | undefined {
+  const result = NodeChildProcess.spawnSync("git", ["rev-parse", "--git-common-dir"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (result.status !== 0) return undefined;
+  const raw = result.stdout?.trim();
+  if (!raw) return undefined;
+  const commonGitDir = NodePath.resolve(repoRoot, raw);
+  if (NodePath.basename(commonGitDir) !== ".git") return undefined;
+  const mainRepoRoot = NodePath.dirname(commonGitDir);
+  if (NodePath.resolve(mainRepoRoot) === NodePath.resolve(repoRoot)) return undefined;
+  return mainRepoRoot;
+}
+
 export function resolveDesktopCacheDir(input: {
   readonly repoRoot: string;
   readonly noCache?: boolean;
   readonly cacheDir?: string;
+  readonly commonRepoRoot?: string;
 }): string | undefined {
   if (input.noCache) {
     return undefined;
@@ -20,7 +42,8 @@ export function resolveDesktopCacheDir(input: {
   if (configured) {
     return NodePath.resolve(input.repoRoot, configured);
   }
-  return NodePath.join(input.repoRoot, DEFAULT_DESKTOP_CACHE_RELATIVE_DIR);
+  const baseRoot = input.commonRepoRoot ?? input.repoRoot;
+  return NodePath.join(baseRoot, DEFAULT_DESKTOP_CACHE_RELATIVE_DIR);
 }
 
 function canonicalizeValue(value: unknown): unknown {
