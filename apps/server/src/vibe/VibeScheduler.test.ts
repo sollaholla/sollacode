@@ -6254,6 +6254,10 @@ describe("VibeScheduler deploy failure recovery", () => {
           const stillStopped = yield* getItem(alert.itemId);
           assert.strictEqual(stillStopped.status, "needs-you");
           assert.strictEqual(stillStopped.attention?.kind, "stopped");
+          assert.strictEqual(
+            stillStopped.attention?.message,
+            "The agent was interrupted. The original notice didn’t record why.",
+          );
           assert.strictEqual(stillStopped.mergePriority, true);
 
           // If a subsequent retry on that now-blocking item hits `configuration`, it preserves the hold
