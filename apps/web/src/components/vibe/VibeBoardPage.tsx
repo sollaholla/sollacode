@@ -365,7 +365,8 @@ const TICKET_CHAT_OPTION_CLASS =
   "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring";
 const MOBILE_MENU_ROW_CLASS =
   "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50";
-const VIBE_TOPBAR_ACTION_BASE_CLASS = "h-7 rounded-[10px] px-2.5 text-xs sm:text-xs";
+const VIBE_TOPBAR_ACTION_BASE_CLASS =
+  "h-7 rounded-[10px] px-2 text-xs sm:text-xs @5xl/header-actions:px-2.5";
 const VIBE_TOPBAR_OUTLINE_BUTTON_CLASS = cn(
   VIBE_TOPBAR_ACTION_BASE_CLASS,
   TOOLBAR_CONTROL_OUTLINE_SURFACE,
@@ -5327,7 +5328,7 @@ export function VibeBoardPage({
             data-slot="vibe-project-header"
             ref={boardHeaderRef}
             tabIndex={-1}
-            className="@container/header-actions flex flex-nowrap items-center justify-between gap-1.5 border-b border-border/80 bg-card/40 px-2.5 py-1.5 max-md:pt-[max(env(safe-area-inset-top),0.375rem)] sm:px-3 md:flex-row md:flex-wrap md:gap-x-2 md:gap-y-2 md:px-4 md:py-2.5 2xl:px-5"
+            className="@container/header-actions flex flex-nowrap items-center justify-between gap-1.5 border-b border-border/80 bg-card/40 px-2.5 py-1.5 max-md:pt-[max(env(safe-area-inset-top),0.375rem)] sm:px-3 md:flex-row md:flex-wrap md:gap-x-1.5 md:gap-y-2 md:px-3 md:py-2.5 @5xl/header-actions:gap-x-2 @5xl/header-actions:px-4 2xl:px-5"
           >
             <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-1.5 md:flex-initial">
               <SidebarTrigger
@@ -5337,7 +5338,7 @@ export function VibeBoardPage({
               <Link
                 to={"/vibe" as never}
                 aria-label="Projects"
-                className="vibe-projects-link relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:size-7 sm:h-7 sm:px-2 md:h-auto md:rounded-lg md:py-1 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8"
+                className="vibe-projects-link relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:size-7 sm:h-7 sm:px-1.5 @5xl/header-actions:px-2 md:h-auto md:rounded-lg md:py-1 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8"
               >
                 <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
                 <span className="max-sm:hidden">Projects</span>
@@ -5367,7 +5368,7 @@ export function VibeBoardPage({
             ) : (
               <>
                 {/* Desktop live status & host vitals beside project identity */}
-                <div className="hidden shrink-0 items-center gap-2 md:mr-auto md:flex">
+                <div className="hidden shrink-0 items-center gap-1.5 md:mr-auto md:flex @5xl/header-actions:gap-2">
                   <VibeBoardStatusBadge
                     status={displayStatus}
                     onClick={
@@ -5378,7 +5379,12 @@ export function VibeBoardPage({
                     className="vibe-project-status"
                   />
                   {boardLiveDataChip}
-                  <HostVitalsChip environmentId={environmentId} compact popoverAlign="start" />
+                  <HostVitalsChip
+                    environmentId={environmentId}
+                    compact
+                    popoverAlign="start"
+                    className="md:gap-1.5 @5xl/header-actions:gap-2"
+                  />
                 </div>
 
                 {/* Mobile right cluster: tappable status light + consolidated top-right three-dots menu */}
@@ -5800,11 +5806,11 @@ export function VibeBoardPage({
                 </div>
 
                 {/* Desktop primary actions: project tools + Release / Pause / New item */}
-                <div className="hidden min-w-0 flex-wrap items-center gap-1.5 md:flex">
+                <div className="hidden min-w-0 flex-wrap items-center gap-1 md:flex @5xl/header-actions:gap-1.5">
                   {!mobileLayout && projectControls ? (
                     <>
                       <div className="flex items-center">{projectControls}</div>
-                      <div className="mx-0.5 h-5 w-px bg-border/80" />
+                      <div className="h-5 w-px bg-border/80 @5xl/header-actions:mx-0.5" />
                     </>
                   ) : null}
 

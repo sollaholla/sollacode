@@ -2268,8 +2268,8 @@ export const make = Effect.gen(function* () {
       if (deleted) {
         const currentId = yield* checkoutIdAt(worktreePath);
         const matchesCheckout =
-          currentId === item.checkoutId ||
-          (currentId === null && (yield* matchesPartialDeletedCheckout(item)));
+          currentId !== undefined &&
+          (currentId === item.checkoutId || (yield* matchesPartialDeletedCheckout(item)));
         return matchesCheckout && (yield* store.isCurrentDeletion(item));
       }
       const latest = yield* store.getItem(item.itemId);
@@ -9671,8 +9671,8 @@ export const make = Effect.gen(function* () {
             if (!matchesRef) {
               const currentId = yield* checkoutIdAt(item.worktreePath);
               const matchesRemnant =
-                currentId === item.checkoutId ||
-                (currentId === null && (yield* matchesPartialDeletedCheckout(item)));
+                currentId !== undefined &&
+                (currentId === item.checkoutId || (yield* matchesPartialDeletedCheckout(item)));
               if (!matchesRemnant) return null;
             }
           }
