@@ -361,9 +361,11 @@ import {
   matchingWorktreesDir,
   measureWorktrees,
   resolveBackupWorktreesDir,
+  sweepSafeHostCaches,
   withWorktreeDisk,
   worktreeDiskDirectory,
 } from "./vibeStorage.ts";
+import { DatabaseStorage } from "../persistence/DatabaseCompaction.ts";
 import { sweepRunsDirectoryEntries } from "./verification/orphanSweep.ts";
 import { activeVerificationRunPaths } from "./verification/runner.ts";
 import {
@@ -849,6 +851,14 @@ export interface VibeBoardsShape {
     readonly done: VibeItemRecord;
     readonly autoDeployQueued: boolean;
   }) => Effect.Effect<ReadonlyArray<string>>;
+  /**
+   * Reclaims safe disposable storage across done/orphan worktrees, scratch,
+   * ephemeral artifacts, safe host caches, and incremental SQLite free pages.
+   * Returns true when any reclaim action ran (or space was reclaimed).
+   */
+  readonly reclaimStorageUnderPressure: (options?: {
+    readonly force?: boolean;
+  }) => Effect.Effect<boolean>;
   readonly setWorktreeRetention: (
     input: VibeWorktreeRetentionInput,
   ) => Effect.Effect<void, VibeError>;
@@ -1676,6 +1686,7 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
   const engine = yield* Effect.serviceOption(OrchestrationEngine.OrchestrationEngineService);
   const serverConfig = yield* Effect.serviceOption(ServerConfig);
+  const databaseStorage = yield* Effect.serviceOption(DatabaseStorage);
   const retentionSettings = yield* Effect.serviceOption(ServerSettingsService);
   const hostPlatformOption = yield* Effect.serviceOption(HostProcessPlatform);
   const hostPlatform = Option.getOrUndefined(hostPlatformOption);
@@ -1940,6 +1951,34 @@ export const make = Effect.gen(function* () {
       }
       if (options?.includeNotes && prunedArtifacts > 0) {
         notes.push(`Pruned ${prunedArtifacts} expired ephemeral artifact(s) under Solla storage.`);
+      }
+
+      const hostCacheResult = yield* Effect.tryPromise(() =>
+        sweepSafeHostCaches({
+          stateDir,
+        }),
+      ).pipe(
+        Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+        Effect.orElseSucceed(() => null),
+      );
+      const removedHostCaches =
+        hostCacheResult === null
+          ? 0
+          : hostCacheResult.removedVoiceDownloads + hostCacheResult.removedVerificationRuns;
+      if (options?.includeNotes && removedHostCaches > 0) {
+        notes.push(`Cleared ${removedHostCaches} disposable host cache path(s).`);
+      }
+
+      if (Option.isSome(databaseStorage)) {
+        const reclaimResult = yield* databaseStorage.value.reclaim.pipe(
+          Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+          Effect.orElseSucceed(() => null),
+        );
+        if (options?.includeNotes && reclaimResult && reclaimResult.reclaimedBytes > 0) {
+          notes.push(
+            `Reclaimed ${Math.max(1, Math.round(reclaimResult.reclaimedBytes / (1024 * 1024)))} MiB from SQLite storage.`,
+          );
+        }
       }
 
       return notes;
@@ -9499,6 +9538,33 @@ export const make = Effect.gen(function* () {
       return [];
     });
 
+  let pressureReclaimInFlight = false;
+  let nextPressureReclaimAtMs = 0;
+  let lastForcedReclaimAtMs = 0;
+  const PRESSURE_RECLAIM_COOLDOWN_MS = 60_000;
+  const FORCED_PRESSURE_RECLAIM_COOLDOWN_MS = 5_000;
+  const reclaimStorageUnderPressure: VibeBoardsShape["reclaimStorageUnderPressure"] = (options) =>
+    Effect.gen(function* () {
+      const nowMs = yield* Clock.currentTimeMillis;
+      if (pressureReclaimInFlight) return false;
+      if (options?.force) {
+        if (nowMs - lastForcedReclaimAtMs < FORCED_PRESSURE_RECLAIM_COOLDOWN_MS) return false;
+      } else if (nowMs < nextPressureReclaimAtMs) {
+        return false;
+      }
+      pressureReclaimInFlight = true;
+      nextPressureReclaimAtMs = nowMs + PRESSURE_RECLAIM_COOLDOWN_MS;
+      if (options?.force) lastForcedReclaimAtMs = nowMs;
+      return yield* retireDoneWorktrees().pipe(
+        Effect.as(true),
+        Effect.ensuring(
+          Effect.sync(() => {
+            pressureReclaimInFlight = false;
+          }),
+        ),
+      );
+    });
+
   const setWorktreeRetention: VibeBoardsShape["setWorktreeRetention"] = (input) =>
     Effect.gen(function* () {
       const updated = yield* withLock(store.setWorktreeRetention(input)).pipe(
@@ -10014,6 +10080,9 @@ export const make = Effect.gen(function* () {
   const cleanupStorage: VibeBoardsShape["cleanupStorage"] = (input) =>
     Effect.gen(function* () {
       const result = yield* cleanupWorktrees(input);
+      // Wake the scheduler immediately after manual storage cleanup so any
+      // low-disk paused items re-probe headroom and auto-resume right away.
+      yield* wake;
       if (typeof input === "string" || !input.measureUsage || Option.isNone(serverConfig))
         return result;
       const projectId = input.projectId;
@@ -13364,6 +13433,7 @@ export const make = Effect.gen(function* () {
     itemDetail,
     clearDone,
     retireDoneWorktrees,
+    reclaimStorageUnderPressure,
     cleanupStorage,
     setWorktreeRetention,
     clearThreadWorktreePath,

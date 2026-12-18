@@ -693,3 +693,118 @@ export const measureWorktrees = Effect.fn("Vibe.measureWorktrees")(function* (
       .sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1)),
   };
 });
+
+const LOW_DISK_ERROR_PATTERN =
+  /\b(?:enospc|no space left on device|not enough space on the disk|disk full|disk is full|out of disk space|insufficient (?:disk )?space|free disk space is below the reserve|below the (?:disk )?reserve|cannot allocate space|storage full)\b/i;
+
+/**
+ * Classifies errors or tool receipts caused by host disk pressure (ENOSPC,
+ * verification reserve checks, worktree budget errors) so every Vibe stage
+ * can route them through unified `low-disk` recovery instead of burning retries.
+ */
+export function isLowDiskErrorText(text: string | null | undefined): boolean {
+  if (!text) return false;
+  return LOW_DISK_ERROR_PATTERN.test(text);
+}
+
+/**
+ * Formats a consistent, human-readable `low-disk` pause message that tells
+ * the owner which stage paused and confirms automatic recovery once headroom
+ * returns.
+ */
+export function formatVibeLowDiskPauseMessage(
+  stage: "builder" | "review" | "verification" | "merge" | "deploy",
+  detail?: string | null,
+): string {
+  const stageLabel =
+    stage === "review"
+      ? "Review paused due to low disk space"
+      : stage === "verification"
+        ? "Verification paused due to low disk space"
+        : stage === "merge"
+          ? "Merge paused due to low disk space"
+          : stage === "deploy"
+            ? "Deploy paused due to low disk space"
+            : "Paused due to low disk space";
+  const cleaned = detail?.trim();
+  const suffix = "Vibe will resume automatically when sufficient free space returns.";
+  if (!cleaned) return `${stageLabel}. ${suffix}`;
+  const endsSentence = /[.!?]$/u.test(cleaned);
+  return cleaned.toLowerCase().includes("resume automatically") ||
+    cleaned.toLowerCase().includes("retry automatically")
+    ? `${stageLabel}: ${cleaned}`
+    : `${stageLabel}: ${cleaned}${endsSentence ? "" : "."} ${suffix}`;
+}
+
+export interface SweepSafeHostCachesResult {
+  readonly removedVoiceDownloads: number;
+  readonly removedVerificationRuns: number;
+}
+
+const SAFE_CACHE_SWEEP_MIN_AGE_MS = 10 * 60_000;
+
+/**
+ * Safely reclaims confirmed reproducible, inactive caches under Solla's own
+ * storage directories (`voice-runtime/downloads` and inactive verification run
+ * directories) without touching active runs, live databases, or user data.
+ */
+export async function sweepSafeHostCaches(input: {
+  readonly stateDir: string;
+  readonly runsDirectories?: ReadonlyArray<string>;
+  readonly activeRunPaths?: ReadonlySet<string>;
+  readonly minAgeMs?: number;
+  readonly nowMs?: number;
+}): Promise<SweepSafeHostCachesResult> {
+  const nowMs = input.nowMs ?? Date.now();
+  const minAgeMs = input.minAgeMs ?? SAFE_CACHE_SWEEP_MIN_AGE_MS;
+  let removedVoiceDownloads = 0;
+  let removedVerificationRuns = 0;
+
+  const voiceDownloadsDir = NodePath.join(input.stateDir, "voice-runtime", "downloads");
+  try {
+    const entries = await NodeFSP.readdir(voiceDownloadsDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = NodePath.join(voiceDownloadsDir, entry.name);
+      try {
+        const stat = await NodeFSP.lstat(fullPath);
+        if (nowMs - stat.mtimeMs < minAgeMs) continue;
+        await NodeFSP.rm(fullPath, { recursive: true, force: true });
+        removedVoiceDownloads += 1;
+      } catch {
+        // Best effort per entry.
+      }
+    }
+  } catch {
+    // Directory absent or unreadable.
+  }
+
+  const activeSet = new Set<string>();
+  for (const activePath of input.activeRunPaths ?? []) {
+    activeSet.add(NodePath.resolve(activePath));
+  }
+  const runDirs = new Set<string>([
+    NodePath.join(input.stateDir, "vibe-verification", "runs"),
+    ...(input.runsDirectories ?? []),
+  ]);
+  for (const runsRoot of runDirs) {
+    try {
+      const entries = await NodeFSP.readdir(runsRoot, { withFileTypes: true });
+      for (const entry of entries) {
+        const fullPath = NodePath.resolve(runsRoot, entry.name);
+        if (activeSet.has(fullPath)) continue;
+        try {
+          const stat = await NodeFSP.lstat(fullPath);
+          if (nowMs - stat.mtimeMs < minAgeMs) continue;
+          await NodeFSP.rm(fullPath, { recursive: true, force: true });
+          removedVerificationRuns += 1;
+        } catch {
+          // Best effort per entry.
+        }
+      }
+    } catch {
+      // Directory absent or unreadable.
+    }
+  }
+
+  return { removedVoiceDownloads, removedVerificationRuns };
+}
