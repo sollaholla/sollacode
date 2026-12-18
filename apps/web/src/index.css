@@ -379,10 +379,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 @theme inline {
   --color-zinc-25: oklch(99.2% 0 0);
   --font-sans:
-    "DM Sans Variable", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui,
-    sans-serif;
+    "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-mono:
-    "SF Mono", "SFMono-Regular", "JetBrains Mono", Consolas, "Liberation Mono", Menlo, monospace;
+    "JetBrains Mono Variable", "JetBrains Mono", "SF Mono", "SFMono-Regular", Consolas,
+    "Liberation Mono", Menlo, monospace;
   --color-gold-300: var(--gold-300);
   --color-gold-400: var(--gold-400);
   --color-gold-500: var(--gold-500);
@@ -1374,16 +1374,44 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 }
 
 body {
-  font-family:
-    "DM Sans Variable",
-    "DM Sans",
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    system-ui,
-    sans-serif;
+  font-family: var(--font-sans);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  font-optical-sizing: auto;
+  text-rendering: optimizeLegibility;
   margin: 0;
   padding: 0;
+}
+
+.dark body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Uniform crisp Lucide icon stroke hierarchy across desktop and compact UI.
+   Respects explicit strokeWidth props when a component deliberately overrides it. */
+svg.lucide {
+  flex-shrink: 0;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+svg.lucide:not([stroke-width]),
+svg.lucide[stroke-width="2"] {
+  stroke-width: 1.75;
+}
+
+svg.lucide[class*="size-3"]:not([stroke-width]),
+svg.lucide[class*="size-3.5"]:not([stroke-width]),
+svg.lucide[class*="size-3"][stroke-width="2"],
+svg.lucide[class*="size-3.5"][stroke-width="2"] {
+  stroke-width: 1.85;
+}
+
+/* Tabular figures for timestamps, badges, usage counts, and code line numbers. */
+time,
+kbd,
+.font-mono {
+  font-variant-numeric: tabular-nums;
 }
 
 html,
@@ -1480,8 +1508,9 @@ body {
 
 pre,
 code {
-  font-family:
-    "SF Mono", "SFMono-Regular", "JetBrains Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Window drag region (frameless titlebar) */
