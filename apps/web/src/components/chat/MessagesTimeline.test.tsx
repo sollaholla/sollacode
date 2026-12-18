@@ -708,6 +708,24 @@ describe("MessagesTimeline", () => {
     expect(render(false, true)).not.toContain("Shared Mode");
   });
 
+  it("keeps elapsed time beside a shared status without adding chat messages", () => {
+    const render = (shared: boolean, startedAt: string | null) =>
+      renderToStaticMarkup(
+        <MessagesTimeline
+          {...buildProps()}
+          isWorking
+          sharedModeActive={shared}
+          workingStatusLabel="Antigravity · Working"
+          activeTurnStartedAt={startedAt}
+          timelineEntries={[]}
+        />,
+      );
+    const start = "2026-01-01T00:00:00Z";
+    expect(render(true, start)).toContain("Antigravity · Working… · <span");
+    expect(render(true, null)).not.toContain("Working… · ");
+    expect(render(false, start)).not.toContain("Working… · ");
+  });
+
   it("labels compaction and continuation work explicitly without fake percentages", () => {
     const compactingMarkup = renderToStaticMarkup(
       <MessagesTimeline

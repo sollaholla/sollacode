@@ -98,7 +98,9 @@ export function makeBuildPromptBlocks(
       otherAttachmentNote.length > 0 && baseText !== otherAttachmentNote
         ? `${baseText}\n\n${otherAttachmentNote}`
         : baseText;
-    const promptText = `${modeInstructions}The Solla project working directory is ${encodeString(input.cwd)}. Use that directory explicitly for command tools; AGY's default scratch directory is not this project.\n\n${textBody}`;
+    const progressHint =
+      "For longer tasks, briefly acknowledge the work before the first lengthy step. After about a minute without a visible update, give one short sentence about a concrete finding, next step or ongoing wait when you can. Skip routine narration, repeated updates and extra messages for quick answers. Follow the requested output format. In a shared session, use an addressed update for that request only.";
+    const promptText = `${modeInstructions}${progressHint}\n\nThe Solla project working directory is ${encodeString(input.cwd)}. Use that directory explicitly for command tools; AGY's default scratch directory is not this project.\n\n${textBody}`;
 
     return [{ type: "text" as const, text: promptText }, ...imageBlocks];
   });

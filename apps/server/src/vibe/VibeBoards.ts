@@ -10942,10 +10942,16 @@ export const make = Effect.gen(function* () {
         });
 
         if (input.keepWorktree !== undefined && board.keepWorktreeDefault !== input.keepWorktree) {
-          yield* updateBoard({
-            projectId: input.projectId,
-            keepWorktreeDefault: input.keepWorktree,
-          });
+          // Retry already holds the host-wide board lock. Calling updateBoard
+          // here would wait for our own permit and block every subsequent write.
+          yield* store
+            .saveBoard({
+              ...board,
+              keepWorktreeDefault: input.keepWorktree,
+              updatedAt: yield* nowIso,
+            })
+            .pipe(Effect.mapError(storeFailure("saving the worktree preference")));
+          yield* finishChange(input.projectId);
         }
 
         return {

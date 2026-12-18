@@ -8,6 +8,10 @@ Each provider starts with its main available account, its default model and **Hi
 
 Tap the provider icon in a chat to see the provider, model and account for the next turn. You can switch providers here when the chat allows it. Change shared choices in Settings. For example, changing the Codex model affects all Codex chats and leaves Claude chats alone.
 
+## Progress during longer tasks
+
+On desktop, web and mobile, the active status shows elapsed time when the turn start is known. The timer runs locally, even if the host loses its connection. Antigravity is asked to give a brief update after about a minute of silence when it can respond. A tool that is still running can delay that update.
+
 ## Vibe roles
 
 In Shared Backend mode, choose a provider on the board, ticket, release or deployment. The model and account shown beside it come from Shared Backend settings. A role assigned to Antigravity still uses Antigravity, even if you also configured Codex. To move that role to Codex, change the provider and apply the change.
