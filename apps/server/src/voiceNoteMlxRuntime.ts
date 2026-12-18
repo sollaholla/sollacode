@@ -344,7 +344,10 @@ export function makeVoiceMlxRuntimeManager(
     const run = (async () => {
       const ready = await resolveVoiceMlxRuntime(input);
       cancellation.signal.throwIfAborted();
-      if (ready) return ready;
+      if (ready) {
+        await pruneStaleVoiceMlxDownloads({ baseDir: input.baseDir }).catch(() => undefined);
+        return ready;
+      }
       await NodeFSP.mkdir(paths.root, { recursive: true });
       await acquireSetupLock(paths.root, paths.lockPath);
       try {
@@ -435,6 +438,12 @@ export function makeVoiceMlxRuntimeManager(
           await NodeFSP.rm(paths.sentinelPath, { force: true });
           throw new Error("The local speech installation is incomplete.");
         }
+        // Remove reproducible temporary download archives (e.g. standalone python tarball)
+        // once the verified runtime and ready.json sentinel are committed on disk.
+        await NodeFSP.rm(NodePath.join(paths.root, "downloads"), {
+          recursive: true,
+          force: true,
+        }).catch(() => undefined);
         input.onProgress?.("High quality local speech recognition is ready");
         return installed;
       } finally {
@@ -450,6 +459,65 @@ export function makeVoiceMlxRuntimeManager(
       if (active.get(paths.root) === run) active.delete(paths.root);
     }
   };
+}
+
+/**
+ * Lock-safe maintenance sweep for stale MLX voice-runtime download caches.
+ * Removes `voice-runtime/downloads` only when the verified runtime is ready and
+ * no install lock is active, rejecting symlinks so nothing outside the runtime
+ * dir can ever be touched.
+ */
+export async function pruneStaleVoiceMlxDownloads(input: {
+  readonly baseDir: string;
+}): Promise<{ readonly removedBytes: number; readonly removed: boolean }> {
+  const paths = runtimePaths(input.baseDir);
+  const lockPath = paths.lockPath;
+  const sentinelPath = paths.sentinelPath;
+  const downloadsPath = NodePath.join(paths.root, "downloads");
+
+  const lockExists = await NodeFSP.lstat(lockPath)
+    .then(() => true)
+    .catch(() => false);
+  if (lockExists) return { removedBytes: 0, removed: false };
+
+  const sentinelExists = await NodeFSP.lstat(sentinelPath)
+    .then((stat) => stat.isFile())
+    .catch(() => false);
+  if (!sentinelExists) return { removedBytes: 0, removed: false };
+
+  const info = await NodeFSP.lstat(downloadsPath).catch(() => undefined);
+  if (!info || info.isSymbolicLink() || !info.isDirectory()) {
+    return { removedBytes: 0, removed: false };
+  }
+
+  let removedBytes = 0;
+  const measure = async (dir: string): Promise<boolean> => {
+    const entries = await NodeFSP.readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      const fullPath = NodePath.join(dir, entry.name);
+      const st = await NodeFSP.lstat(fullPath).catch(() => undefined);
+      if (!st) continue;
+      if (st.isSymbolicLink()) return false;
+      if (st.isDirectory()) {
+        if (!(await measure(fullPath))) return false;
+      } else if (st.isFile()) {
+        removedBytes += st.size;
+      }
+    }
+    return true;
+  };
+  if (!(await measure(downloadsPath))) {
+    return { removedBytes: 0, removed: false };
+  }
+
+  // Re-check install lock right before unlinking.
+  const lockAppeared = await NodeFSP.lstat(lockPath)
+    .then(() => true)
+    .catch(() => false);
+  if (lockAppeared) return { removedBytes: 0, removed: false };
+
+  await NodeFSP.rm(downloadsPath, { recursive: true, force: true });
+  return { removedBytes, removed: true };
 }
 
 /** Preparation is an explicit host operation, independent of individual voice-note sends. */

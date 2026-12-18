@@ -8,6 +8,7 @@ import * as NodeChildProcess from "node:child_process";
 import {
   isVoiceMlxSupported,
   makeVoiceMlxRuntimeManager,
+  pruneStaleVoiceMlxDownloads,
   resolveVoiceMlxRuntime,
   runVoiceMlxSetupProcess,
   VOICE_MLX_ENGINE,
@@ -269,6 +270,54 @@ describe("managed local speech runtime", () => {
     );
     expect(runProcess).not.toHaveBeenCalled();
     expect(await resolveVoiceMlxRuntime(location(baseDir))).toBeNull();
+  });
+
+  it("prunes stale voice-runtime downloads only when ready, unlocked, and symlink-free", async () => {
+    const baseDir = await temporaryBase();
+    const dependencies = successfulInstaller();
+    const ensure = makeVoiceMlxRuntimeManager(dependencies);
+    await ensure(location(baseDir));
+
+    const root = NodePath.join(baseDir, "voice-runtime");
+    const downloadsDir = NodePath.join(root, "downloads");
+    // Post-install cleanup should have removed downloads if created, and re-created stale files should be pruned.
+    await NodeFSP.mkdir(downloadsDir, { recursive: true });
+    await NodeFSP.writeFile(NodePath.join(downloadsDir, "uv-archive.tar.gz"), "x".repeat(400));
+
+    // Active setup lock must prevent pruning.
+    const lockPath = NodePath.join(root, ".setup-lock");
+    await NodeFSP.writeFile(lockPath, "locked", "utf8");
+    expect(await pruneStaleVoiceMlxDownloads({ baseDir })).toEqual({
+      removedBytes: 0,
+      removed: false,
+    });
+    await NodeFSP.rm(lockPath, { force: true });
+
+    // Symlink inside downloads must prevent pruning.
+    const outside = await temporaryBase();
+    await NodeFSP.writeFile(NodePath.join(outside, "keep.txt"), "keep", "utf8");
+    const badLink = NodePath.join(downloadsDir, "escape");
+    await NodeFSP.symlink(outside, badLink);
+    expect(await pruneStaleVoiceMlxDownloads({ baseDir })).toEqual({
+      removedBytes: 0,
+      removed: false,
+    });
+    await NodeFSP.rm(badLink, { force: true });
+
+    // Unlocked, verified runtime with regular download files is safely pruned.
+    const cleaned = await pruneStaleVoiceMlxDownloads({ baseDir });
+    expect(cleaned.removed).toBe(true);
+    expect(cleaned.removedBytes).toBeGreaterThanOrEqual(400);
+    await expect(NodeFSP.access(downloadsDir)).rejects.toThrow();
+    expect(await NodeFSP.readFile(NodePath.join(outside, "keep.txt"), "utf8")).toBe("keep");
+
+    // Re-running startup ensure() on an already-ready runtime also sweeps leftover downloads.
+    await NodeFSP.mkdir(downloadsDir, { recursive: true });
+    await NodeFSP.writeFile(NodePath.join(downloadsDir, "leftover.whl"), "y".repeat(250));
+    const again = await ensure(location(baseDir));
+    expect(again.pythonPath).toContain(NodePath.join(baseDir, "voice-runtime"));
+    await expect(NodeFSP.access(downloadsDir)).rejects.toThrow();
+    expect(await resolveVoiceMlxRuntime(location(baseDir))).toEqual(again);
   });
 });
 

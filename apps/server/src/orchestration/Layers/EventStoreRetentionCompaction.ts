@@ -29,7 +29,7 @@ import { OrchestrationCommandReceiptRepository } from "../../persistence/Service
  *    `(status, accepted_at)`.
  *
  * Progress across historical tables is recorded in the durable single-row cursor
- * `event_store_retention_compaction_state` (Migration 152) so restarts resume
+ * `event_store_retention_compaction_state` (Migration 153) so restarts resume
  * without rescanning from row 0, and once the historical backfill completes,
  * periodic passes only run bounded indexed receipt pruning.
  */
@@ -314,7 +314,7 @@ export const runEventStoreRetentionPass = (
 
       // 3. Prune historical superseded tool.updated rows in projection_thread_activities
       //    once a matching tool.completed exists, pairing Migration 106's
-      //    idx_projection_thread_activities_tool_call with Migration 152's
+      //    idx_projection_thread_activities_tool_call with Migration 153's
       //    idx_projection_thread_activities_tool_completed_call.
       let toolUpdateProjectionDrained = false;
       for (let batch = 0; batch < maxBatches; batch += 1) {

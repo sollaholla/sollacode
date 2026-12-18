@@ -9,6 +9,7 @@ import {
   CircleDashedIcon,
   ClockIcon,
   GitBranchIcon,
+  LayersIcon,
   MessageSquareIcon,
   PauseIcon,
   ServerIcon,
@@ -161,6 +162,7 @@ export function SidebarV2ThreadTooltip({
   sideChatActivity,
   providerEntryByInstanceId,
   fallbackProviders,
+  isSharedMode = false,
 }: {
   thread: SidebarThreadSummary;
   projectTitle: string | null;
@@ -176,6 +178,7 @@ export function SidebarV2ThreadTooltip({
   sideChatActivity: WorkingSideChatActivity | null;
   providerEntryByInstanceId: ReadonlyMap<string, ProviderInstanceEntry>;
   fallbackProviders: ReadonlyArray<ProviderDescriptorLike>;
+  isSharedMode?: boolean;
 }) {
   const recentSideChats = sideChatActivity ? sideChatActivity.recentRequests.slice(0, 3) : [];
   return (
@@ -231,6 +234,12 @@ export function SidebarV2ThreadTooltip({
                 iconClassName="size-3 shrink-0 grayscale opacity-60"
               />
               <div className="min-w-0 truncate text-foreground/75">{modelLabel}</div>
+            </div>
+          ) : null}
+          {isSharedMode ? (
+            <div className="flex min-w-0 items-center gap-2">
+              <LayersIcon className="size-3 shrink-0 stroke-muted-foreground" aria-hidden />
+              <div className="min-w-0 truncate text-foreground/75">Shared Mode</div>
             </div>
           ) : null}
           {thread.session?.lastError ? (
@@ -292,7 +301,7 @@ export function SidebarV2ThreadTooltip({
                         {sideChat.title}
                       </span>
                     </div>
-                    {sideChat.latestToolSummary ? (
+                    {!isSharedMode && sideChat.latestToolSummary ? (
                       <span className="min-w-0 truncate text-[11px] text-muted-foreground">
                         {sideChat.latestToolSummary}
                       </span>

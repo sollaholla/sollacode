@@ -300,11 +300,26 @@ export const makeBrowserSessionProfiles = (options: {
           Effect.logWarning("Could not fold browser profiles.", { cause }),
         ),
       );
-      // Opening every owned profile encrypts what it holds and lets the tracker
+      // Sweep dead/superseded/retired profiles BEFORE opening owned profiles on
+      // startup so dead-owner profiles are never added to openDirectories first
+      // (which previously prevented retirement and churned their disk caches).
+      yield* sweepProfiles().pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not sweep browser profiles.", { cause }),
+        ),
+      );
+      const liveProjects = new Set(inventory.projects.map((project) => project.projectId));
+      const liveAgents = new Set(inventory.agentRootThreadIds);
+      // Opening live owned profiles encrypts what they hold and lets the tracker
       // see who is signed in, so the page and the sign-in offers have answers.
       for (const directory of Object.keys(manifest().profiles)) {
         const record = manifest().profiles[directory];
         if (record?.environmentId !== inventory.environmentId) continue;
+        const ownerAlive =
+          record.kind === "project"
+            ? liveProjects.has(record.ownerId)
+            : liveAgents.has(record.ownerId);
+        if (!ownerAlive) continue;
         if (
           !(yield* Effect.promise(() => pathExistsAsync(NodePath.join(partitionsDir(), directory))))
         ) {
@@ -313,11 +328,6 @@ export const makeBrowserSessionProfiles = (options: {
         const scope = scopeOfDirectory(directory);
         if (scope !== null) yield* openSession(scope).pipe(Effect.ignore);
       }
-      yield* sweepProfiles().pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Could not sweep browser profiles.", { cause }),
-        ),
-      );
       yield* checkAccounts().pipe(Effect.forkDetach);
     });
 

@@ -68,6 +68,10 @@ export interface WorkLogEntry {
   readImageAttachmentId?: string;
   /** The page a `preview_snapshot` call captured, as a `data:` URL (rows saved before 0.1.708). */
   snapshotImageSrc?: string;
+  /** The attachment persisted by a successful `display_image` MCP tool call. */
+  displayedImageAttachmentId?: string;
+  /** Optional caption/alt/filename label for a `display_image` MCP tool call. */
+  displayedImageName?: string;
   /** The attachment the server stored a `preview_snapshot` call's page in. */
   snapshotAttachmentId?: string;
   /** From runtime item / task payload `status` when present (e.g. tool.updated). */

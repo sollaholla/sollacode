@@ -26,9 +26,82 @@ export interface ThreadImage {
   readonly source: ThreadImageSource;
 }
 
+const MESSAGE_IMAGE_ID_PREFIX = "message-attachment:";
+const ATTACHMENT_IMAGE_ID_PREFIX = "attachment:";
+
 /** How a gallery names an image someone attached to a message. */
 export function messageImageId(attachmentId: string): string {
-  return `message-attachment:${attachmentId}`;
+  return `${MESSAGE_IMAGE_ID_PREFIX}${attachmentId}`;
+}
+
+/**
+ * Extracts the host attachment id from a gallery image id when one is encoded,
+ * across both message attachments (`message-attachment:<id>`) and work-log
+ * attachment images (`attachment:<id>`).
+ */
+export function attachmentIdFromImageId(imageId: string): string | null {
+  if (imageId.startsWith(MESSAGE_IMAGE_ID_PREFIX)) {
+    const id = imageId.slice(MESSAGE_IMAGE_ID_PREFIX.length);
+    return id.length > 0 ? id : null;
+  }
+  if (imageId.startsWith(ATTACHMENT_IMAGE_ID_PREFIX)) {
+    const id = imageId.slice(ATTACHMENT_IMAGE_ID_PREFIX.length);
+    return id.length > 0 ? id : null;
+  }
+  return null;
+}
+
+/**
+ * Returns the canonical host attachment id backing a `ThreadImage`, if any.
+ * Separate images with identical filenames have distinct attachment ids and
+ * are never merged.
+ */
+export function threadImageAttachmentId(image: ThreadImage): string | null {
+  if (image.source.kind === "asset" && image.source.resource._tag === "attachment") {
+    return image.source.resource.attachmentId;
+  }
+  return attachmentIdFromImageId(image.id);
+}
+
+/**
+ * Canonical deduplication key for a conversation image: collapses entries that
+ * refer to the exact same host attachment across inline `display_image`
+ * messages and work-log/preview receipts, while keeping distinct images with
+ * matching filenames separate.
+ */
+export function threadImageDedupKey(image: ThreadImage): string {
+  const attachmentId = threadImageAttachmentId(image);
+  return attachmentId !== null ? `${ATTACHMENT_IMAGE_ID_PREFIX}${attachmentId}` : image.id;
+}
+
+/**
+ * Whether `image` matches a requested `imageId`, accounting for canonical
+ * attachment-id deduplication between `message-attachment:<id>` and
+ * `attachment:<id>`.
+ */
+export function matchesThreadImageId(image: ThreadImage, imageId: string): boolean {
+  if (image.id === imageId) return true;
+  const targetAttachmentId = attachmentIdFromImageId(imageId);
+  if (targetAttachmentId === null) return false;
+  return threadImageAttachmentId(image) === targetAttachmentId;
+}
+
+/**
+ * Whether `image` is marked unavailable in `unavailableIds`, matching either
+ * its exact id or its canonical attachment id alias.
+ */
+export function isThreadImageUnavailable(
+  image: ThreadImage,
+  unavailableIds: ReadonlySet<string> | undefined,
+): boolean {
+  if (!unavailableIds || unavailableIds.size === 0) return false;
+  if (unavailableIds.has(image.id)) return true;
+  const attachmentId = threadImageAttachmentId(image);
+  if (attachmentId === null) return false;
+  return (
+    unavailableIds.has(messageImageId(attachmentId)) ||
+    unavailableIds.has(`${ATTACHMENT_IMAGE_ID_PREFIX}${attachmentId}`)
+  );
 }
 
 /**
@@ -93,11 +166,13 @@ export function workLogThreadImage(
   };
 }
 
-/** Collects a conversation's images in the order given, keeping the first of each id. */
+/** Collects a conversation's images in the order given, deduplicating by canonical attachment id (never by filename). */
 export function collectThreadImages(images: Iterable<ThreadImage | null>): ThreadImage[] {
-  const byId = new Map<string, ThreadImage>();
+  const byKey = new Map<string, ThreadImage>();
   for (const image of images) {
-    if (image !== null && !byId.has(image.id)) byId.set(image.id, image);
+    if (image === null) continue;
+    const key = threadImageDedupKey(image);
+    if (!byKey.has(key)) byKey.set(key, image);
   }
-  return [...byId.values()];
+  return [...byKey.values()];
 }

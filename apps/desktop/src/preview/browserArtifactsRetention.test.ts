@@ -1,7 +1,15 @@
-import { describe, expect, it } from "vite-plus/test";
+// @effect-diagnostics nodeBuiltinImport:off - Test exercises host filesystem browser-artifact retention directly.
+// @effect-diagnostics globalDate:off - Test sets deterministic historical mtimes for age sweeps.
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 
 import {
   planBrowserArtifactSweep,
+  sweepBrowserArtifacts,
   type BrowserArtifactEntry,
 } from "./browserArtifactsRetention.ts";
 
@@ -50,4 +58,68 @@ describe("planBrowserArtifactSweep", () => {
     );
     expect(names(plan)).toEqual(["expired"]);
   });
+});
+
+describe("sweepBrowserArtifacts", () => {
+  it.live("recursively sweeps nested expired subdirs, prunes empty dirs, and skips symlinks", () =>
+    Effect.gen(function* () {
+      const root = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-browser-artifacts-")),
+      );
+      const outside = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-browser-outside-")),
+      );
+      try {
+        const nestedExpiredDir = NodePath.join(root, "recordings", "2026-01");
+        const nestedFreshDir = NodePath.join(root, "screenshots", "recent");
+        yield* Effect.promise(() => NodeFSP.mkdir(nestedExpiredDir, { recursive: true }));
+        yield* Effect.promise(() => NodeFSP.mkdir(nestedFreshDir, { recursive: true }));
+
+        const oldFile = NodePath.join(nestedExpiredDir, "old.png");
+        const freshFile = NodePath.join(nestedFreshDir, "fresh.png");
+        const outsideFile = NodePath.join(outside, "keep.txt");
+        yield* Effect.promise(() => NodeFSP.writeFile(oldFile, "old-bytes"));
+        yield* Effect.promise(() => NodeFSP.writeFile(freshFile, "fresh-bytes"));
+        yield* Effect.promise(() => NodeFSP.writeFile(outsideFile, "keep"));
+        yield* Effect.promise(() =>
+          NodeFSP.symlink(outside, NodePath.join(root, "linked-outside")),
+        );
+
+        const expiredTime = new Date(Date.now() - 10 * DAY);
+        yield* Effect.promise(() => NodeFSP.utimes(oldFile, expiredTime, expiredTime));
+
+        const result = yield* sweepBrowserArtifacts({ artifactsDir: root });
+        expect(result.removedFiles).toBe(1);
+        expect(result.scannedFiles).toBe(2);
+
+        const oldExists = yield* Effect.promise(() =>
+          NodeFSP.access(oldFile).then(
+            () => true,
+            () => false,
+          ),
+        );
+        const emptySubdirExists = yield* Effect.promise(() =>
+          NodeFSP.access(NodePath.join(root, "recordings")).then(
+            () => true,
+            () => false,
+          ),
+        );
+        const freshExists = yield* Effect.promise(() =>
+          NodeFSP.access(freshFile).then(
+            () => true,
+            () => false,
+          ),
+        );
+        const outsideContents = yield* Effect.promise(() => NodeFSP.readFile(outsideFile, "utf8"));
+
+        expect(oldExists).toBe(false);
+        expect(emptySubdirExists).toBe(false);
+        expect(freshExists).toBe(true);
+        expect(outsideContents).toBe("keep");
+      } finally {
+        yield* Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true }));
+        yield* Effect.promise(() => NodeFSP.rm(outside, { recursive: true, force: true }));
+      }
+    }),
+  );
 });

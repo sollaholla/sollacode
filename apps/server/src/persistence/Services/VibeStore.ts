@@ -21,6 +21,7 @@ import {
   VibeNote,
   type VibeDeployAttempt,
   type VibeDeployDrain,
+  VibeDeployStopIntent,
   type VibeRestartImpactEntry,
   type VibeDeployAttemptsInput,
   VibeReleaseDeployStatus,
@@ -197,6 +198,10 @@ export const VibeReleaseRecord = Schema.Struct({
   deployPromptDispatchedAt: Schema.NullOr(IsoDateTime),
   deployPromptAttempts: NonNegativeInt,
   deployNudgedAt: Schema.NullOr(IsoDateTime),
+  deployStopIntent: Schema.optionalKey(Schema.NullOr(VibeDeployStopIntent)),
+  deployStopRecordedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  deployReconcileToken: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  deployReconciledAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
 });
 export type VibeReleaseRecord = typeof VibeReleaseRecord.Type;
 
@@ -747,6 +752,68 @@ export interface VibeStoreShape {
     readonly messageId: MessageId;
   }) => Effect.Effect<
     "stop-requested" | "unknown" | "recoverable" | "unrecorded",
+    ProjectionRepositoryError
+  >;
+  /**
+   * Persist durable deploy stop intent BEFORE provider/process teardown.
+   * Never downgrades explicit cancellation or supersession to recoverable/unknown.
+   */
+  readonly recordDeployStopIntent: (input: {
+    readonly threadId?: ThreadId;
+    readonly releaseId?: VibeReleaseId;
+    readonly intent: VibeDeployStopIntent;
+    readonly recordedAt: IsoDateTime;
+  }) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  /**
+   * Mark all currently running deploy attempts as recoverable BEFORE provider stopAll
+   * teardown so startup recovery can distinguish host restart from explicit cancellation.
+   */
+  readonly recordRecoverableStopAllDeploys: (
+    recordedAt: IsoDateTime,
+  ) => Effect.Effect<number, ProjectionRepositoryError>;
+  /**
+   * Classify why an active deploy attempt stopped by combining durable release stop
+   * intent, supersession flags, orchestration stop events, recovery obligations, and
+   * provider stopAll markers. Fails closed to "unknown" when intent cannot be proven.
+   */
+  readonly deployInterruption: (input: {
+    readonly releaseId: VibeReleaseId;
+    readonly threadId: ThreadId;
+    readonly messageId: MessageId | null;
+  }) => Effect.Effect<VibeDeployStopIntent, ProjectionRepositoryError>;
+  /**
+   * Atomically claim reconciliation ownership for a running deploy matching exact
+   * `(projectId, releaseId, deployThreadId, deployedCommit)` so simultaneous reconcilers
+   * cannot double-reattach or double-launch.
+   */
+  readonly claimDeployReconciliation: (input: {
+    readonly projectId: ProjectId;
+    readonly releaseId: VibeReleaseId;
+    readonly deployThreadId: ThreadId;
+    readonly deployedCommit: string | null;
+    readonly reconcileToken: string;
+    readonly reconciledAt: IsoDateTime;
+    readonly previousToken?: string | null;
+  }) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  /**
+   * Atomically finalize a deploy attempt against exact `(projectId, releaseId, deployThreadId)`
+   * and expected status, distinguishing first authoritative completion from identical
+   * duplicate retries and late/conflicting submissions across concurrent hosts.
+   */
+  readonly completeDeployAtomic: (input: {
+    readonly projectId: ProjectId;
+    readonly releaseId: VibeReleaseId;
+    readonly deployThreadId: ThreadId | null;
+    readonly expectedStatus: "queued" | "running";
+    readonly nextStatus: "succeeded" | "failed";
+    readonly summary: string | null;
+    readonly error: string | null;
+    readonly completedAt: IsoDateTime;
+  }) => Effect.Effect<
+    {
+      readonly outcome: "applied" | "idempotent-duplicate" | "conflict-or-stale";
+      readonly current: VibeReleaseRecord | null;
+    },
     ProjectionRepositoryError
   >;
   /** A numbered builder prompt was accepted in this chat, including a steer. */

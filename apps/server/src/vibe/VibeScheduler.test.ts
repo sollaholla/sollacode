@@ -4624,6 +4624,46 @@ describe("VibeScheduler deploy failure recovery", () => {
       ),
   );
 
+  it.effect(
+    "refuses deploying a versioned release while a workspace deploy is already queued for the same target",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          yield* boards.updateBoard({
+            projectId,
+            autoDequeue: false,
+            deployMode: "manual",
+          });
+          const sha = runGit(world.workspaceRoot, ["rev-parse", "main"]).stdout.trim();
+          const shipped = yield* ship(world, "v4.0.2", sha);
+
+          const workspaceQueued = yield* boards.deployRelease({
+            projectId,
+            workspaceRoot: world.workspaceRoot,
+          });
+          assert.strictEqual(workspaceQueued.deployStatus, "queued");
+
+          const duplicateWorkspace = yield* Effect.flip(
+            boards.deployRelease({ projectId, workspaceRoot: world.workspaceRoot }),
+          );
+          assert.include(duplicateWorkspace.message, "already has a deployment queued or running");
+
+          const releaseBlocked = yield* Effect.flip(boards.deployRelease({ releaseId: shipped }));
+          assert.include(releaseBlocked.message, "already queued or running");
+
+          // Even when a newer versioned release ships AFTER a workspace deploy is already queued,
+          // deploying it is still blocked while the workspace deploy targets the same checkout.
+          yield* TestClock.adjust(60_000);
+          const shippedAfter = yield* ship(world, "v4.0.3", sha);
+          const newerBlocked = yield* Effect.flip(
+            boards.deployRelease({ releaseId: shippedAfter }),
+          );
+          assert.include(newerBlocked.message, "workspace deploy is already queued or running");
+        }),
+      ),
+  );
+
   it.effect("keeps archived attempts and the first verified carrier after a superseded retry", () =>
     deployRecoveryFixture((world) =>
       Effect.gen(function* () {
@@ -5296,7 +5336,16 @@ describe("VibeScheduler deploy failure recovery", () => {
         yield* sql`DROP TRIGGER reject_recovery`;
 
         yield* boards.submitDeployResult(result);
-        yield* Effect.flip(boards.submitDeployResult(result));
+        // Identical duplicate retry is idempotent (no duplicate resolutions or holds).
+        yield* boards.submitDeployResult(result);
+        // A conflicting late submission against an already-completed deploy is rejected.
+        yield* Effect.flip(
+          boards.submitDeployResult({
+            ...result,
+            status: "succeeded",
+            summary: "Conflicting late success",
+          }),
+        );
 
         const snapshot = yield* boards.snapshot(projectId);
         const [resolution, pausedWorking, pausedReviewing, existing] = snapshot.items;

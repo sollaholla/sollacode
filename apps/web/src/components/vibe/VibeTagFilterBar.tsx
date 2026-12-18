@@ -163,6 +163,7 @@ export function VibeTagFilterBar({
   const [colorDraft, setColorDraft] = useState<VibeTagColor | null>(null);
   const [preservingTargetColor, setPreservingTargetColor] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [desktopShowAll, setDesktopShowAll] = useState(false);
 
   const effectiveAllowedTags = useMemo(() => resolveVibeAllowedTags(allowedTags), [allowedTags]);
@@ -321,9 +322,10 @@ export function VibeTagFilterBar({
   };
 
   const handleSaveEdit = async (resetToDefault = false) => {
-    if (!editing || saving) return;
+    if (!editing || saving || savingRef.current) return;
     const trimmedName = nameDraft.trim();
     if (!resetToDefault && trimmedName.length === 0) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       if (editing.kind === "tag") {
@@ -406,6 +408,7 @@ export function VibeTagFilterBar({
       }
       setEditing(null);
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };

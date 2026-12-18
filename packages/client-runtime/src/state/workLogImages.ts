@@ -37,6 +37,8 @@ export function collectWorkLogImages(
     readonly readImageSourceActivityId?: string;
     readonly readImageInlineSrc?: string;
     readonly readImageAttachmentId?: string;
+    readonly displayedImageAttachmentId?: string;
+    readonly displayedImageName?: string;
     readonly snapshotImageSrc?: string;
     readonly snapshotAttachmentId?: string;
     readonly tokenOptimizer?: {
@@ -58,6 +60,16 @@ export function collectWorkLogImages(
         name: entry.readImagePath.replaceAll("\\", "/").split("/").at(-1) || "Image",
         ...(entry.readImageInlineSrc ? { inlineSrc: entry.readImageInlineSrc } : {}),
         ...(entry.readImageAttachmentId ? { attachmentId: entry.readImageAttachmentId } : {}),
+      });
+    }
+    if (entry.displayedImageAttachmentId) {
+      const id = workLogImageId.attachment(entry.displayedImageAttachmentId);
+      images.set(id, {
+        kind: "attachment",
+        id,
+        revision: entry.id,
+        attachmentId: entry.displayedImageAttachmentId,
+        name: entry.displayedImageName || "Displayed image",
       });
     }
     if (entry.snapshotAttachmentId) {

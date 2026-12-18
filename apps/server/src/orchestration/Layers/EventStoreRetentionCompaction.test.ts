@@ -512,7 +512,7 @@ layer("EventStoreRetentionCompaction & bounded storage", (it) => {
         assert.equal(secondPass.prunedToolUpdateProjectionRows, 0);
         assert.equal(secondPass.prunedReceipts, 0);
 
-        // Verify query plans use Migration 152 partial indexes.
+        // Verify query plans use Migration 153 partial indexes.
         const receiptPlan = yield* sql<{ readonly detail: string }>`
           EXPLAIN QUERY PLAN
           SELECT command_id

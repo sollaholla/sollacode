@@ -15,6 +15,7 @@ import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
+import { usePendingActionGuard } from "./usePendingActionGuard";
 import { Textarea } from "../ui/textarea";
 
 const attestedAtFormat = new Intl.DateTimeFormat(undefined, {
@@ -99,17 +100,17 @@ function OwnerCriterionRow({
   const noteId = useId();
   const errorId = useId();
   const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
+  const attestGuard = usePendingActionGuard();
+  const busy = attestGuard.isPending("attest");
   const [error, setError] = useState<string | null>(null);
   const attest = useAtomCommand(vibeEnvironment.attestCriterion, { reportFailure: false });
   const attestation = criterion.attestation;
   const trimmed = note.trim();
 
   async function handleAttest() {
-    if (!trimmed || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
+    if (!trimmed) return;
+    await attestGuard.run("attest", async () => {
+      setError(null);
       const result = await attest({
         environmentId,
         input: { itemId, criterion: criterion.criterion, note: trimmed },
@@ -125,9 +126,7 @@ function OwnerCriterionRow({
       }
       setNote("");
       onAttested(result.value.ownerCriteria);
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   return (

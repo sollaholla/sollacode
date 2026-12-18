@@ -20,6 +20,7 @@ import { vibeEnvironment } from "../../state/vibe";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { toastManager } from "../ui/toast";
+import { usePendingActionGuard } from "./usePendingActionGuard";
 
 function describeCommandFailure(result: { readonly cause?: unknown }, fallback: string): string {
   const squashed =
@@ -70,13 +71,12 @@ export function VibeHostResourcesStrip({
   const revokeLease = useAtomCommand(vibeEnvironment.revokeResourceLease, {
     reportFailure: false,
   });
-  const [revokingIds, setRevokingIds] = useState<ReadonlySet<VibeResourceLeaseId>>(() => new Set());
+  const revokeGuard = usePendingActionGuard();
 
   if (resources.length === 0) return null;
 
   const handleRevoke = async (leaseId: VibeResourceLeaseId, resourceName: string) => {
-    setRevokingIds((prev) => new Set(prev).add(leaseId));
-    try {
+    await revokeGuard.run(leaseId, async () => {
       const result = await revokeLease({
         environmentId,
         input: { projectId, leaseId },
@@ -93,13 +93,7 @@ export function VibeHostResourcesStrip({
           description: describeCommandFailure(result, `Could not revoke ${resourceName} lease.`),
         });
       }
-    } finally {
-      setRevokingIds((prev) => {
-        const next = new Set(prev);
-        next.delete(leaseId);
-        return next;
-      });
-    }
+    });
   };
 
   return (
@@ -141,7 +135,7 @@ export function VibeHostResourcesStrip({
 
               {resource.holders.map((holder) => {
                 const sameBoard = holder.projectId === projectId;
-                const busyRevoke = revokingIds.has(holder.leaseId);
+                const busyRevoke = revokeGuard.isPending(holder.leaseId);
                 return (
                   <span
                     key={holder.leaseId}
@@ -186,7 +180,7 @@ export function VibeHostResourcesStrip({
                   <span className="text-[10px] font-medium text-muted-foreground">Queue:</span>
                   {resource.queue.map((waiter) => {
                     const sameBoard = waiter.projectId === projectId;
-                    const busyRevoke = revokingIds.has(waiter.leaseId);
+                    const busyRevoke = revokeGuard.isPending(waiter.leaseId);
                     return (
                       <span
                         key={waiter.leaseId}
@@ -251,7 +245,8 @@ export function VibeHostResourcesSettingsSection({
   const [nameInput, setNameInput] = useState("");
   const [capacityInput, setCapacityInput] = useState("1");
   const [capacityDrafts, setCapacityDrafts] = useState<Readonly<Record<string, string>>>({});
-  const [saving, setSaving] = useState(false);
+  const saveGuard = usePendingActionGuard();
+  const saving = saveGuard.isPending("save");
   const [error, setError] = useState<string | null>(null);
 
   const clearCapacityDraft = (name: string) => {
@@ -264,9 +259,8 @@ export function VibeHostResourcesSettingsSection({
   };
 
   const persistResources = async (next: ReadonlyArray<VibeHostResourceConfig>) => {
-    setSaving(true);
-    setError(null);
-    try {
+    const outcome = await saveGuard.run("save", async () => {
+      setError(null);
       const result = await updateBoard({
         environmentId,
         input: { projectId, hostResources: next },
@@ -276,9 +270,8 @@ export function VibeHostResourcesSettingsSection({
       }
       setError(describeCommandFailure(result, "Could not update host resources."));
       return false;
-    } finally {
-      setSaving(false);
-    }
+    });
+    return outcome === true;
   };
 
   const handleAdd = async (event: FormEvent) => {

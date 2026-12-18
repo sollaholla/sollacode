@@ -143,9 +143,11 @@ function VibeItemQuestionCard({
   // The first answer uses the chat's command id, so both places deduplicate;
   // a resend needs its own, or the engine would treat it as the same command.
   const attemptRef = useRef(0);
+  const submittingRef = useRef(false);
   useEffect(() => {
     if (status !== "sent") return;
     const timer = window.setTimeout(() => {
+      submittingRef.current = false;
       setStatus("idle");
       setError(`The ${role} has not taken that answer yet. Send it again, or answer in its chat.`);
     }, SENT_ANSWER_GRACE_MS);
@@ -165,35 +167,43 @@ function VibeItemQuestionCard({
   const waitsOnOwner = autoAnswer === null && question.waitingOn === "owner";
 
   const submit = async () => {
-    if (answers === null || sending) return;
+    if (answers === null || sending || submittingRef.current) return;
+    submittingRef.current = true;
     setStatus("sending");
     setError(null);
     // Read, then store: the React Compiler lowers a postfix `++` on a ref to the new value.
     const attempt = attemptRef.current;
     attemptRef.current = attempt + 1;
-    const result = await respond({
-      environmentId,
-      input: {
-        threadId: question.threadId,
-        requestId: ApprovalRequestId.make(question.requestId),
-        answers,
-        ...(attempt > 0
-          ? {
-              commandId: CommandId.make(
-                `thread.user-input.respond:vibe-board:${attempt}:${JSON.stringify([question.threadId, question.requestId])}`,
-              ),
-            }
-          : {}),
-      },
-    });
-    if (result._tag === "Success") {
-      setStatus("sent");
-      return;
+    try {
+      const result = await respond({
+        environmentId,
+        input: {
+          threadId: question.threadId,
+          requestId: ApprovalRequestId.make(question.requestId),
+          answers,
+          ...(attempt > 0
+            ? {
+                commandId: CommandId.make(
+                  `thread.user-input.respond:vibe-board:${attempt}:${JSON.stringify([question.threadId, question.requestId])}`,
+                ),
+              }
+            : {}),
+        },
+      });
+      if (result._tag === "Success") {
+        setStatus("sent");
+        return;
+      }
+      submittingRef.current = false;
+      setStatus("idle");
+      if (isAtomCommandInterrupted(result)) return;
+      const failure = squashAtomCommandFailure(result);
+      setError(failure instanceof Error ? failure.message : "Could not send the answer.");
+    } catch (err) {
+      submittingRef.current = false;
+      setStatus("idle");
+      setError(err instanceof Error ? err.message : "Could not send the answer.");
     }
-    setStatus("idle");
-    if (isAtomCommandInterrupted(result)) return;
-    const failure = squashAtomCommandFailure(result);
-    setError(failure instanceof Error ? failure.message : "Could not send the answer.");
   };
 
   return (
