@@ -964,4 +964,29 @@ describe("Vibe fast (expedited) modes", () => {
     });
     expect([preview.fastRelease, preview.fastDeploy]).toEqual([false, false]);
   });
+
+  it("decodes legacy VibeDeployRecovery and round-trips linked chain fields", () => {
+    const decodeRecovery = Schema.decodeUnknownSync(VibeDeployRecovery);
+    const legacy = decodeRecovery({
+      releaseId: "rel-legacy",
+      targetBranch: "main",
+      deployThreadId: null,
+      failedAt: "2026-12-18T00:00:00.000Z",
+      manual: false,
+    });
+    expect(legacy.linkedReleaseIds).toBeUndefined();
+    expect(legacy.supersededRecoveryItemIds).toBeUndefined();
+
+    const linked = decodeRecovery({
+      releaseId: "rel-2",
+      targetBranch: "main",
+      deployThreadId: null,
+      failedAt: "2026-12-18T00:05:00.000Z",
+      manual: false,
+      linkedReleaseIds: ["rel-1", "rel-2"],
+      supersededRecoveryItemIds: ["item-dup-1"],
+    });
+    expect(linked.linkedReleaseIds).toEqual(["rel-1", "rel-2"]);
+    expect(linked.supersededRecoveryItemIds).toEqual(["item-dup-1"]);
+  });
 });
