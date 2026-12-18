@@ -611,30 +611,66 @@ function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "workin
   // state belongs to the Wi-Fi chip; fresh host data settles this row on reconnect.
   return (
     <div className="py-0.5 pl-1">
-      <div className="flex items-center gap-2 pt-1 text-[12px] text-muted-foreground tabular-nums">
+      <div
+        className="flex min-w-0 items-center gap-2 pt-1 text-[12px] text-muted-foreground tabular-nums"
+        data-working-timeline-row
+      >
         <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-[var(--gold-tint)] text-gold-600 dark:text-gold-400">
           <AudioLinesIcon className="working-pillars size-3.5" aria-hidden />
         </span>
-        <span>
-          {receivedBy && !workingStatusLabel && (
-            <span className="text-foreground/80">Received by {receivedBy} · </span>
-          )}
+        <span className="flex min-w-0 flex-1 items-center gap-x-1.5" data-working-status-group>
           {workingStatusLabel ? (
             <>
-              {workingStatusLabel}…
+              <span
+                className="min-w-0 truncate"
+                data-working-status-label
+                title={`${workingStatusLabel}…`}
+              >
+                {workingStatusLabel}…
+              </span>
               {sharedModeActive && row.createdAt && (
-                <>
-                  {" · "}
+                <span
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap"
+                  data-working-status-timer
+                >
+                  <span aria-hidden data-working-status-separator>
+                    ·
+                  </span>
                   <WorkingTimer createdAt={row.createdAt} />
-                </>
+                </span>
               )}
             </>
-          ) : row.createdAt ? (
-            <>
-              Working for <WorkingTimer createdAt={row.createdAt} />
-            </>
           ) : (
-            "Working..."
+            <>
+              {receivedBy && (
+                <span
+                  className="min-w-0 truncate text-foreground/80"
+                  data-working-received-by
+                  title={`Received by ${receivedBy}`}
+                >
+                  Received by {receivedBy}
+                </span>
+              )}
+              <span
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap"
+                data-working-status-timer
+              >
+                {receivedBy && (
+                  <span aria-hidden data-working-status-separator>
+                    ·
+                  </span>
+                )}
+                <span>
+                  {row.createdAt ? (
+                    <>
+                      Working for <WorkingTimer createdAt={row.createdAt} />
+                    </>
+                  ) : (
+                    "Working..."
+                  )}
+                </span>
+              </span>
+            </>
           )}
         </span>
         {sharedModeActive && (
@@ -642,7 +678,7 @@ function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "workin
             <PopoverTrigger
               openOnHover
               aria-description={SHARED_MODE_HELP}
-              className="ml-auto inline-flex shrink-0 cursor-help items-center gap-1 rounded-sm text-[11px] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              className="ml-auto inline-flex shrink-0 cursor-help items-center gap-1 whitespace-nowrap rounded-sm text-[11px] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
               <InfoIcon className="size-3.5" aria-hidden />
               Shared Mode

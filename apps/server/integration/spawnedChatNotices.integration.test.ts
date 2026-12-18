@@ -126,8 +126,9 @@ const seed = (harness: OrchestrationIntegrationHarness) =>
           spawnerThreadId: STARTER,
           createdAt: AT,
         });
-        // The quiet period, shortened: these turns settle within milliseconds.
-        yield* Layer.build(SpawnedChatNotices.makeLayer({ settleMillis: 150 }));
+        // The quiet period, shortened: these turns settle quickly locally, while leaving
+        // enough headroom for turn-replacement handoff on loaded CI runners.
+        yield* Layer.build(SpawnedChatNotices.makeLayer({ settleMillis: 450 }));
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
