@@ -325,6 +325,7 @@ import {
   inspectVibeWorktreeCleanupStatus,
   inspectReviewerEdit,
   isManagedVibeWorktreePath,
+  isPrunedVibeWorktreeOfRepository,
   isUnlockedRegisteredVibeWorktree,
   isValidVibeBranchName,
   isMissingPathError,
@@ -2130,7 +2131,9 @@ export const make = Effect.gen(function* () {
       if (!dirStat || !dirStat.isDirectory() || dirStat.isSymbolicLink()) return false;
       if (`${dirStat.dev}:${dirStat.ino}` !== expectedDirKey) return false;
       const hasDotGit = yield* pathExistsOnDisk(NodePath.join(record.worktreePath, ".git"));
-      if (hasDotGit) return false;
+      if (hasDotGit) {
+        return yield* isPrunedVibeWorktreeOfRepository(record.repositoryRoot, record.worktreePath);
+      }
       const entries = yield* Effect.tryPromise(() => NodeFSP.readdir(record.worktreePath)).pipe(
         Effect.orElseSucceed(() => null),
       );
@@ -2151,7 +2154,7 @@ export const make = Effect.gen(function* () {
     const id = yield* checkoutIdAt(record.worktreePath);
     if (id === undefined) return "unavailable" as const;
     if (id === record.checkoutId) return "current" as const;
-    if (id === null && (yield* matchesPartialDeletedCheckout(record))) return "current" as const;
+    if (yield* matchesPartialDeletedCheckout(record)) return "current" as const;
     if (!dryRun)
       yield* store.forgetDeletedWorktree(record).pipe(Effect.ignoreCause({ log: false }));
     return "obsolete" as const;

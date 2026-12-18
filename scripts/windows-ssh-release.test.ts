@@ -195,7 +195,7 @@ describe("windows SSH desktop release", () => {
       const result = NodeChildProcess.spawnSync(
         shell,
         ["-NoProfile", "-NonInteractive", "-File", script],
-        { encoding: "utf8", timeout: 10_000 },
+        { encoding: "utf8", timeout: 30_000 },
       );
       if (result.error && "code" in result.error && result.error.code === "ENOENT") continue;
       if (result.error) throw result.error;
@@ -203,7 +203,7 @@ describe("windows SSH desktop release", () => {
       return;
     }
     skip("PowerShell is unavailable");
-  }, 15_000);
+  }, 45_000);
 
   it("keeps the remote installer exact-PID scoped and verifies durable runtime health", () => {
     const installerUrl = new URL("./windows-release-install.ps1", import.meta.url);

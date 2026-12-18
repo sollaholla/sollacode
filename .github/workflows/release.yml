@@ -549,7 +549,13 @@ jobs:
             echo "Signing disabled for ${{ matrix.platform }}."
           fi
 
-          vp run dist:desktop:artifact "${args[@]}"
+          if [[ "${{ matrix.platform }}" == "linux" ]]; then
+            # Pipe through cat so GitHub's non-blocking stdout on Linux cannot
+            # trip Vite+'s os error 11 during long build output (bash keeps pipefail).
+            vp run dist:desktop:artifact "${args[@]}" 2>&1 | cat
+          else
+            vp run dist:desktop:artifact "${args[@]}"
+          fi
 
       - name: Collect release assets
         shell: bash
