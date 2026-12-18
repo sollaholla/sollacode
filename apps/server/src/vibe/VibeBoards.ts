@@ -12667,6 +12667,67 @@ export const make = Effect.gen(function* () {
             firstPosition: (yield* store.queuePositionBounds(release.projectId)).min ?? 1,
           };
 
+    const resolveCarriedProvenance = Effect.gen(function* () {
+      const candidateIds = new Set<VibeReleaseId>();
+      for (const entry of release.deployExecution?.carriedReleases ?? []) {
+        if (entry.releaseId !== release.releaseId) candidateIds.add(entry.releaseId);
+      }
+      const candidates = yield* store.listCarryCandidates(release.projectId, release.baseBranch);
+      for (const candidate of candidates) {
+        if (
+          candidate.releaseId !== release.releaseId &&
+          compareVibeReleaseOrder(release, candidate) > 0
+        ) {
+          candidateIds.add(candidate.releaseId);
+        }
+      }
+      const loaded: Array<VibeReleaseRecord> = [];
+      for (const id of candidateIds) {
+        const found = yield* store.getRelease(id);
+        if (Option.isSome(found) && found.value.projectId === release.projectId) {
+          loaded.push(found.value);
+        }
+      }
+      // Oldest-to-newest so index 0 is the earliest uncertified ancestor.
+      loaded.sort((a, b) => compareVibeReleaseOrder(a, b));
+      const bounded = loaded.slice(0, 20);
+      const toRef = (entry: VibeReleaseRecord) => {
+        const entryLabel =
+          displayDeployRef((entry.releaseVersion ?? entry.releaseId).slice(0, 160)) ??
+          `release ${displayDeployRef(entry.releaseId)?.slice(0, 8) ?? "unknown"}`;
+        const entryVersion =
+          entry.releaseVersion && /^[a-z\d][a-z\d._-]{0,63}$/iu.test(entry.releaseVersion)
+            ? displayDeployRef(entry.releaseVersion)
+            : null;
+        const commits = entry.landedCommits.slice(0, 8).map((sha) => sha.slice(0, 40));
+        return {
+          releaseId: entry.releaseId,
+          label: entryLabel,
+          ...(entryVersion !== null ? { releaseVersion: entryVersion } : {}),
+          ...(commits.length > 0 ? { landedCommits: commits } : {}),
+        };
+      };
+      // Include fallback refs from deployExecution if a carried release record was purged.
+      const seenIds = new Set(bounded.map((entry) => entry.releaseId));
+      const carriedRefs = bounded.map(toRef);
+      for (const fallback of release.deployExecution?.carriedReleases ?? []) {
+        if (carriedRefs.length >= 20) break;
+        if (fallback.releaseId === release.releaseId || seenIds.has(fallback.releaseId)) continue;
+        seenIds.add(fallback.releaseId);
+        carriedRefs.push({
+          releaseId: fallback.releaseId,
+          label: displayDeployRef(fallback.label.slice(0, 160)) ?? "release",
+        });
+      }
+      const earliestUncertifiedRelease = carriedRefs[0];
+      const earliestFailedRecord = bounded.find((entry) => entry.deployStatus === "failed");
+      const earliestFailedRelease = earliestFailedRecord ? toRef(earliestFailedRecord) : undefined;
+      return { carriedRefs, earliestUncertifiedRelease, earliestFailedRelease };
+    });
+    const { carriedRefs, earliestUncertifiedRelease, earliestFailedRelease } =
+      yield* resolveCarriedProvenance;
+    const hasCarried = carriedRefs.length > 0 && earliestUncertifiedRelease !== undefined;
+
     const linkedReleaseSet = new Set<VibeReleaseId>();
     for (const id of prior?.deployRecovery?.linkedReleaseIds ?? []) linkedReleaseSet.add(id);
     if (prior?.deployRecovery?.releaseId) linkedReleaseSet.add(prior.deployRecovery.releaseId);
@@ -12701,6 +12762,9 @@ export const make = Effect.gen(function* () {
       reason,
       manual: preservedActive ? (prior?.deployRecovery?.manual ?? manual) : manual,
       ...(overflow ? { capacityHold: true } : {}),
+      ...(hasCarried ? { carriedReleases: carriedRefs } : {}),
+      ...(earliestUncertifiedRelease ? { earliestUncertifiedRelease } : {}),
+      ...(earliestFailedRelease ? { earliestFailedRelease } : {}),
       ...(linkedReleaseIds.length > 0 ? { linkedReleaseIds } : {}),
       ...(supersededRecoveryItemIds.length > 0 ? { supersededRecoveryItemIds } : {}),
     };
@@ -12712,12 +12776,36 @@ export const make = Effect.gen(function* () {
         targetBranch: displayDeployRef(targetBranch),
         deployThreadId: displayDeployRef(release.deployThreadId),
         failedAt: now,
+        ...(hasCarried
+          ? {
+              earliestUncertifiedRelease: earliestUncertifiedRelease.label,
+              ...(earliestFailedRelease
+                ? { earliestFailedRelease: earliestFailedRelease.label }
+                : {}),
+              carriedReleases: carriedRefs.map((entry) => ({
+                releaseId: displayDeployRef(entry.releaseId),
+                label: entry.label,
+                ...(entry.landedCommits ? { landedCommits: entry.landedCommits } : {}),
+              })),
+            }
+          : {}),
       },
       null,
       2,
     ).replaceAll("`", "\\u0060");
+    const carriedBrief = hasCarried
+      ? `${releaseLabel} carried ${carriedRefs.length} earlier uncertified ${carriedRefs.length === 1 ? "release" : "releases"} starting at ${earliestUncertifiedRelease.label}${
+          earliestFailedRelease &&
+          earliestFailedRelease.releaseId !== earliestUncertifiedRelease.releaseId
+            ? ` (earliest recorded failure: ${earliestFailedRelease.label})`
+            : earliestFailedRelease
+              ? " (already failed previously)"
+              : ""
+        }. Investigate the full uncertified range rather than attributing this failure solely to ${releaseLabel}.`
+      : null;
     const description = [
       reason,
+      ...(carriedBrief ? [carriedBrief] : []),
       overflow
         ? blocksBoard
           ? "Review the unresolved releases in Release History. A successful retry clears that release. Cancel blocker removes this hold and leaves the failures open, Abandon deploy & delete removes it and records them as abandoned, and Veto hold lets other work continue meanwhile."
@@ -12746,7 +12834,11 @@ export const make = Effect.gen(function* () {
         : []),
     ].join("\n\n");
     const blockerTitle = clip(
-      overflow ? "Investigate failed deployments" : `Resolve failed deploy for ${releaseLabel}`,
+      overflow
+        ? "Investigate failed deployments"
+        : hasCarried
+          ? `Resolve failed deploy (${earliestUncertifiedRelease.label}..${releaseLabel}, ${carriedRefs.length} carried)`
+          : `Resolve failed deploy for ${releaseLabel}`,
       VIBE_ITEM_TITLE_MAX_LENGTH,
     );
     const derivedBlockerTags = deriveVibeItemTags({

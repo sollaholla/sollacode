@@ -1194,6 +1194,143 @@ describe("Vibe deploy reconciliation (isolated SQLite persistence & synthetic wo
   );
 
   it.effect(
+    "populates carriedReleases provenance and titles carried-forward failures honestly",
+    () =>
+      Effect.gen(function* () {
+        const scratch = NodeFS.realpathSync(
+          NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-provenance-")),
+        );
+        const dbPath = NodePath.join(scratch, "host.sqlite");
+        const workspaceRoot = NodePath.join(scratch, "workspace");
+        NodeFS.mkdirSync(NodePath.join(workspaceRoot, "scripts"), { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(workspaceRoot, "scripts/deploy.sh"),
+          "#!/bin/sh\necho ok\n",
+        );
+        const earlierReleaseId = VibeReleaseId.make("rel-carried-v1020");
+        const middleReleaseId = VibeReleaseId.make("rel-carried-v1021");
+        const newestReleaseId = VibeReleaseId.make("rel-carried-v1022");
+        const deployThreadId = ThreadId.make(
+          `${VIBE_DEPLOY_THREAD_ID_PREFIX}${newestReleaseId}:c0ffee01`,
+        );
+        const promptMessageId = MessageId.make(`vibe:deploy:${newestReleaseId}:1`);
+
+        return yield* Effect.ensuring(
+          Effect.gen(function* () {
+            const world: SyntheticWorld = {
+              workspaceRoot,
+              commands: [],
+              shells: new Map([
+                [deployThreadId, makeDeployShell(deployThreadId, workspaceRoot, "completed")],
+              ]),
+            };
+            const hostLayer = makeIsolatedHostLayer({
+              dbPath,
+              world,
+              runtimeEpoch: "provenance-test-epoch",
+              processHost: makeSyntheticProcessHost(new Map()),
+            });
+            const identity = yield* Effect.gen(function* () {
+              yield* runMigrations();
+              const boards = yield* VibeBoards;
+              return yield* boards.deployDirectoryIdentity(workspaceRoot);
+            }).pipe(Effect.provide(hostLayer));
+
+            const earlierRelease: VibeReleaseRecord = {
+              ...makeInitialReleaseRecord({
+                projectId: SYNTHETIC_PROJECT_ID,
+                releaseId: earlierReleaseId,
+                workspaceRoot,
+                status: "shipped",
+                baseBranch: "main",
+                releaseVersion: "v1.0.20",
+                autoApproved: true,
+                itemIds: [],
+                itemTitles: ["Earlier change"],
+                landedCommits: [MISMATCHED_SHA],
+                createdAt: "2026-12-18T01:00:00.000Z",
+                shippedAt: "2026-12-18T01:05:00.000Z",
+              }),
+              deployStatus: "failed",
+              deployError: "Earlier failure",
+              deployCompletedAt: IsoDateTime.make("2026-12-18T01:10:00.000Z"),
+            };
+            const middleRelease: VibeReleaseRecord = {
+              ...makeInitialReleaseRecord({
+                projectId: SYNTHETIC_PROJECT_ID,
+                releaseId: middleReleaseId,
+                workspaceRoot,
+                status: "shipped",
+                baseBranch: "main",
+                releaseVersion: "v1.0.21",
+                autoApproved: true,
+                itemIds: [],
+                itemTitles: ["Middle change"],
+                landedCommits: [MISMATCHED_SHA],
+                createdAt: "2026-12-18T02:00:00.000Z",
+                shippedAt: "2026-12-18T02:05:00.000Z",
+              }),
+            };
+            const newestRelease: VibeReleaseRecord = {
+              ...makeRunningRelease({
+                releaseId: newestReleaseId,
+                deployThreadId,
+                promptMessageId,
+                workspaceRoot,
+                identity,
+              }),
+              releaseVersion: "v1.0.22",
+              createdAt: IsoDateTime.make("2026-12-18T03:00:00.000Z"),
+              shippedAt: IsoDateTime.make("2026-12-18T03:05:00.000Z"),
+            };
+            yield* seedDeployFixture({
+              dbPath,
+              workspaceRoot,
+              release: newestRelease,
+              promptTurnState: "running",
+            });
+
+            yield* Effect.gen(function* () {
+              const store = yield* VibeStore;
+              const boards = yield* VibeBoards;
+              yield* store.insertRelease(earlierRelease);
+              yield* store.insertRelease(middleRelease);
+              yield* boards.submitDeployResult({
+                threadId: deployThreadId,
+                status: "failed",
+                failureCategory: "tests",
+                summary: "Regression suite failed on inherited test.",
+                error: "Existing assertion failed.",
+              });
+
+              const items = yield* store.listItems(SYNTHETIC_PROJECT_ID);
+              assert.strictEqual(items.length, 1);
+              const recovery = items[0]!;
+              assert.ok(recovery.title.includes("v1.0.20..v1.0.22"));
+              assert.ok(recovery.title.includes("2 carried"));
+              assert.ok(recovery.description.includes("carried 2 earlier uncertified releases"));
+              assert.strictEqual(
+                recovery.deployRecovery?.earliestUncertifiedRelease?.releaseId,
+                earlierReleaseId,
+              );
+              assert.strictEqual(
+                recovery.deployRecovery?.earliestFailedRelease?.releaseId,
+                earlierReleaseId,
+              );
+              assert.deepStrictEqual(
+                recovery.deployRecovery?.carriedReleases?.map((entry) => entry.releaseId),
+                [earlierReleaseId, middleReleaseId],
+              );
+            }).pipe(Effect.provide(hostLayer));
+          }),
+          Effect.sync(() => {
+            NodeFS.rmSync(scratch, { recursive: true, force: true });
+          }),
+        );
+      }),
+  );
+
+  it.effect(
     "attaches follow-up carried failures onto the existing chain blocker, preserves active work, and clears all linked holds on abandon",
     () =>
       Effect.gen(function* () {
