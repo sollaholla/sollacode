@@ -4302,18 +4302,43 @@ export function VibeBoardPage({
     manualDeployBannerStatus === "pending" ||
     manualDeployBannerStatus === "queued" ||
     manualDeployBannerStatus === "running";
+  const recentReleases = snapshot?.recentReleases ?? [];
+  const failedDeployCount =
+    snapshot?.failedDeployCount ?? recentReleases.filter(hasUnacknowledgedDeployFailure).length;
+  const deployMode: VibeDeployMode = board?.deployMode ?? "manual";
+  const uncertifiedCount = useMemo(
+    () =>
+      recentReleases.filter(
+        (entry) =>
+          entry.status === "shipped" &&
+          entry.deployStatus !== "succeeded" &&
+          !entry.deployAbandonedAt,
+      ).length,
+    [recentReleases],
+  );
   const displayStatus = useMemo(
     () =>
       resolveVibeBoardDisplayStatus({
         boardStatus: board?.status ?? null,
         activeAgents,
         activeDeployCount,
+        isHeld: Boolean(blocker?.deployRecovery) || failedDeployCount > 0,
+        deployMode,
+        failedDeployCount,
+        uncertifiedCount,
       }),
-    [activeAgents, activeDeployCount, board?.status],
+    [
+      activeAgents,
+      activeDeployCount,
+      blocker?.deployRecovery,
+      board?.status,
+      deployMode,
+      failedDeployCount,
+      uncertifiedCount,
+    ],
   );
   const isSchedulerEnabled = displayStatus.isSchedulerEnabled;
   const autoDequeue = board?.autoDequeue !== false;
-  const deployMode: VibeDeployMode = board?.deployMode ?? "manual";
   const deployConfigured = hasVibeDeployConfig({
     deployWorkflowFiles: board?.deployWorkflowFiles,
     deployPrompt: board?.deployPrompt,
@@ -5183,9 +5208,6 @@ export function VibeBoardPage({
       ).length,
     [snapshot?.items],
   );
-  const recentReleases = snapshot?.recentReleases ?? [];
-  const failedDeployCount =
-    snapshot?.failedDeployCount ?? recentReleases.filter(hasUnacknowledgedDeployFailure).length;
   const schedulerStall = snapshot?.schedulerStall;
   // A running deploy is always among the recent releases, so they are enough to
   // tell this board's deploy from another board's.

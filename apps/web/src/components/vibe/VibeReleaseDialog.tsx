@@ -2068,6 +2068,23 @@ export function VibeReleaseDialog({
       (latestActiveMap
         ? findNewerActiveDeployFromMap(entry, latestActiveMap, legacyFallbackScope) !== null
         : false);
+    const carrierEntry =
+      !entry.deployStatus &&
+      entry.status === "shipped" &&
+      (entry.carriedBy || entry.deploySupersededBy || blockedByNewerDeploy)
+        ? latestActiveMap
+          ? findNewerActiveDeployFromMap(entry, latestActiveMap, legacyFallbackScope)
+          : null
+        : null;
+    const uncertifiedCarrierLabel =
+      entry.deployStatus == null && entry.status === "shipped"
+        ? carrierEntry &&
+          (carrierEntry.deployStatus === "failed" || carrierEntry.deployApprovalRequired === true)
+          ? (carrierEntry.releaseVersion ?? carrierEntry.releaseId.slice(0, 8))
+          : blockedByNewerDeploy && entry.carriedBy
+            ? entry.carriedBy
+            : null
+        : null;
     const isStrippedSummary =
       isVibeReleaseContentCompacted(entry) &&
       entry.deployStatus === "failed" &&
@@ -2085,6 +2102,7 @@ export function VibeReleaseDialog({
         deployConfigured={deployConfigured}
         supersededByDeploy={supersededByDeploy}
         blockedByNewerDeploy={blockedByNewerDeploy}
+        uncertifiedCarrierLabel={uncertifiedCarrierLabel}
         busy={busy}
         deployingReleaseId={deployingReleaseId}
         optimisticallyQueuedReleaseIds={optimisticQueuedReleaseIds}

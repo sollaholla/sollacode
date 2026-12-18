@@ -4874,4 +4874,83 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       container.remove();
     }
   });
+
+  it("renders Merged, uncertified carrier, and demoted Cancelled (superseded) release rows honestly", async () => {
+    const baseEntry = {
+      projectId: PROJECT_ID,
+      baseBranch: "main",
+      autoApproved: true,
+      itemIds: [],
+      itemTitles: ["Item"],
+      workspaceRoot: null,
+      landedCommits: ["abcdef1234567890"],
+      memberOutcomes: [],
+      createdAt: "2026-12-18T12:00:00.000Z",
+      shippedAt: "2026-12-18T12:01:00.000Z",
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+      deployFailureAcknowledgedAt: null,
+    };
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="history"
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme"
+              releaseApproval="manual"
+              deployMode="manual"
+              deployPrompt="Verify the release."
+              recentReleases={[
+                {
+                  ...baseEntry,
+                  releaseId: "rel-failed-carrier" as never,
+                  releaseVersion: "v1.0.2",
+                  status: "shipped",
+                  deployStatus: "failed",
+                  deployError: "Smoke check failed",
+                },
+                {
+                  ...baseEntry,
+                  releaseId: "rel-uncertified" as never,
+                  releaseVersion: "v1.0.1",
+                  status: "shipped",
+                  deployStatus: null,
+                  carriedBy: "v1.0.2",
+                  blockedByNewerDeploy: true,
+                },
+                {
+                  ...baseEntry,
+                  releaseId: "rel-cancelled" as never,
+                  releaseVersion: "v1.0.0",
+                  status: "cancelled",
+                  deployStatus: null,
+                },
+              ]}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const text = document.body.textContent ?? "";
+      expect(text).toContain("Merged");
+      expect(text).toContain("Included in v1.0.2 (uncertified)");
+      expect(text).toContain("Cancelled (superseded)");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
 });
