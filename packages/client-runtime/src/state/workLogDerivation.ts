@@ -170,6 +170,53 @@ function isPlanBoundaryToolActivity(activity: OrchestrationThreadActivity): bool
   return typeof payload?.detail === "string" && payload.detail.startsWith("ExitPlanMode:");
 }
 
+function extractDisplayedImageAttachment(
+  payload: Record<string, unknown> | null,
+  sollaTool: WorkLogEntry["sollaTool"],
+): { readonly attachmentId: string; readonly name: string } | null {
+  if (sollaTool?.tool !== "display_image" || !payload) return null;
+  const seen = new Set<unknown>();
+  const findDisplayed = (value: unknown, depth: number): string | null => {
+    if (depth > 6 || value === null || value === undefined || seen.has(value)) return null;
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return null;
+      try {
+        return findDisplayed(JSON.parse(trimmed), depth + 1);
+      } catch {
+        return null;
+      }
+    }
+    if (typeof value !== "object") return null;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const found = findDisplayed(item, depth + 1);
+        if (found) return found;
+      }
+      return null;
+    }
+    const record = value as Record<string, unknown>;
+    if (record.status === "displayed" && typeof record.attachmentId === "string") {
+      const id = record.attachmentId.trim();
+      if (id.length > 0) return id;
+    }
+    for (const child of Object.values(record)) {
+      const found = findDisplayed(child, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  };
+  const attachmentId = findDisplayed(payload, 0);
+  if (!attachmentId) return null;
+  const pathArg = typeof sollaTool.args?.path === "string" ? sollaTool.args.path.trim() : "";
+  const captionArg =
+    typeof sollaTool.args?.caption === "string" ? sollaTool.args.caption.trim() : "";
+  const fileBase = pathArg ? (pathArg.replaceAll("\\", "/").split("/").at(-1) ?? "") : "";
+  const name = fileBase || captionArg || "Displayed image";
+  return { attachmentId, name };
+}
+
 function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWorkLogEntry {
   const cachedEntry = derivedWorkLogEntryByActivity.get(activity);
   if (cachedEntry) {
@@ -351,11 +398,17 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
       entry.readImageAttachmentId = attachmentId;
     }
   } else {
-    const snapshotImage = previewSnapshotImage(payload, activity.summary);
-    if (snapshotImage?.kind === "attachment") {
-      entry.snapshotAttachmentId = snapshotImage.attachmentId;
-    } else if (snapshotImage?.kind === "inline") {
-      entry.snapshotImageSrc = snapshotImage.src;
+    const displayedImage = extractDisplayedImageAttachment(payload, entry.sollaTool);
+    if (displayedImage) {
+      entry.displayedImageAttachmentId = displayedImage.attachmentId;
+      entry.displayedImageName = displayedImage.name;
+    } else {
+      const snapshotImage = previewSnapshotImage(payload, activity.summary);
+      if (snapshotImage?.kind === "attachment") {
+        entry.snapshotAttachmentId = snapshotImage.attachmentId;
+      } else if (snapshotImage?.kind === "inline") {
+        entry.snapshotImageSrc = snapshotImage.src;
+      }
     }
   }
   if (toolCallId) {
