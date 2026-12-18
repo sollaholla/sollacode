@@ -911,6 +911,12 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
         ),
       ),
     ).pipe(Effect.map((sessionsByAdapter) => sessionsByAdapter.flatMap((sessions) => sessions)));
+    // Persist recoverable stop intent for active running deploys BEFORE stopping
+    // provider adapters so startup recovery can distinguish intentional host
+    // shutdown/restart from explicit cancellation or unknown interruptions.
+    yield* Effect.flatMap(nowIso, (stopRecordedAt) =>
+      runtime.recordRecoverableStopAllDeploys(stopRecordedAt),
+    );
     // Stop provider runtimes before persistence and telemetry work. During an
     // intentional server shutdown their pipes can close while those slower
     // steps are running; without this ordering the adapters misclassify that

@@ -5296,7 +5296,16 @@ describe("VibeScheduler deploy failure recovery", () => {
         yield* sql`DROP TRIGGER reject_recovery`;
 
         yield* boards.submitDeployResult(result);
-        yield* Effect.flip(boards.submitDeployResult(result));
+        // Identical duplicate retry is idempotent (no duplicate resolutions or holds).
+        yield* boards.submitDeployResult(result);
+        // A conflicting late submission against an already-completed deploy is rejected.
+        yield* Effect.flip(
+          boards.submitDeployResult({
+            ...result,
+            status: "succeeded",
+            summary: "Conflicting late success",
+          }),
+        );
 
         const snapshot = yield* boards.snapshot(projectId);
         const [resolution, pausedWorking, pausedReviewing, existing] = snapshot.items;

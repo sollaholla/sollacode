@@ -3,12 +3,16 @@ import * as NodeCrypto from "node:crypto";
 import { darwinBoot, verifyDarwinRoot } from "./posixJobs.ts";
 import type { LaunchPhase } from "./launchGate.ts";
 import { checkoutIdentity, partialEvidence } from "./processEvidence.ts";
+import type { DeployWorkerEvidence } from "./deployReconciliation.ts";
 import * as NodePath from "node:path";
 import {
   isVibeWorkerThreadId,
   isVibeReviewThreadId,
   isVibeAdvisorThreadId,
   isVibeDeployThreadId,
+  type ProjectId,
+  type ThreadId,
+  type VibeReleaseId,
   VIBE_MAX_NOTES_PER_ITEM,
 } from "@t3tools/contracts";
 import { formatVibeChatInactiveDetail, formatVibeItemStatusLabel } from "@t3tools/shared/vibe";
@@ -758,6 +762,70 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
 
   const isTokenPendingLaunch = (token: string) => launching.has(token) || spawning.has(token);
 
+  /**
+   * Inspect live OS processes for tracked deploy worker sessions matching
+   * `(releaseId, deployThreadId)`. Always invokes `host.inspect` fresh rather
+   * than trusting stored snapshots, and flags corrupt snapshots explicitly.
+   */
+  const inspectDeployWorkers = Effect.fn("VibeProcess.inspectDeployWorkers")(function* (input: {
+    readonly projectId: ProjectId;
+    readonly releaseId: VibeReleaseId;
+    readonly deployThreadId: ThreadId;
+    readonly deployedCommit: string | null;
+  }) {
+    const rows = yield* sql<Session>`
+      SELECT token, thread_id, item_id, release_id, epoch, stopping, retiring, notice,
+        substr(roots,1,1400) AS roots, substr(launcher,1,40) AS launcher,
+        CASE WHEN length(evidence)<=65536 THEN
+          CASE WHEN json_valid(evidence) THEN json_array_length(evidence) END
+        END AS evidence_count,
+        worktree, started, checkout, substr(snapshot,1,65536) AS snapshot,
+        substr(interrupted,1,65536) AS interrupted, settled
+      FROM vibe_process_sessions
+      WHERE release_id = ${input.releaseId} AND thread_id = ${input.deployThreadId}
+      ORDER BY rowid DESC
+      LIMIT 32
+    `;
+    if (rows.length === 0) return [] as ReadonlyArray<DeployWorkerEvidence>;
+    const valid = rows.filter((row) => validToken(row.token));
+    const inspected =
+      valid.length > 0
+        ? yield* Effect.tryPromise(() => host.inspect(valid)).pipe(
+            Effect.timeoutOrElse({
+              duration: Duration.millis(VIBE_PROCESS_INSPECT_TIMEOUT_MS),
+              orElse: () =>
+                Effect.fail(new VibeProcessError({ detail: "Timed out inspecting deploy jobs" })),
+            }),
+          )
+        : new Map<string, readonly JobProcess[]>();
+
+    return rows.map((row): DeployWorkerEvidence => {
+      const snapshotDecoded = decodeSnapshot(row.snapshot);
+      const interruptedDecoded =
+        row.interrupted === "[]" ? Option.some([]) : decodeSnapshot(row.interrupted);
+      const corrupt =
+        !validToken(row.token) ||
+        Option.isNone(snapshotDecoded) ||
+        Option.isNone(interruptedDecoded);
+      const members = inspected.get(row.token) ?? [];
+      const observed = corrupt ? { live: [] as JobProcess[] } : observe(row, members);
+      const rowSettled = (row as Session & { settled?: number }).settled;
+      return {
+        token: row.token,
+        projectId: input.projectId,
+        releaseId: (row.release_id ?? "") as VibeReleaseId,
+        deployThreadId: row.thread_id as ThreadId,
+        deployedCommit: input.deployedCommit ?? "",
+        worktree: row.worktree,
+        checkout: row.checkout,
+        stopping: row.stopping !== 0 || row.retiring !== 0,
+        settled: rowSettled !== undefined ? rowSettled !== 0 : false,
+        corrupted: corrupt,
+        livePids: observed.live.map((entry) => entry.pid),
+      };
+    });
+  });
+
   return {
     epoch,
     start,
@@ -768,6 +836,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     admit,
     isActiveOwner,
     isTokenPendingLaunch,
+    inspectDeployWorkers,
     activateQueuedForUserResume,
   };
 }
