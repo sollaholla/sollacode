@@ -38,6 +38,12 @@ export const GetByCommandIdInput = Schema.Struct({
 });
 export type GetByCommandIdInput = typeof GetByCommandIdInput.Type;
 
+export const PruneCompletedReceiptsInput = Schema.Struct({
+  olderThanIso: IsoDateTime,
+  limit: NonNegativeInt,
+});
+export type PruneCompletedReceiptsInput = typeof PruneCompletedReceiptsInput.Type;
+
 /**
  * OrchestrationCommandReceiptRepositoryShape - Service API for command receipts.
  */
@@ -60,6 +66,14 @@ export interface OrchestrationCommandReceiptRepositoryShape {
     Option.Option<OrchestrationCommandReceipt>,
     OrchestrationCommandReceiptRepositoryError
   >;
+
+  /**
+   * Prune completed (`accepted` or `rejected`) receipts older than the
+   * idempotency retention cutoff in bounded batches.
+   */
+  readonly pruneCompletedBefore: (
+    input: PruneCompletedReceiptsInput,
+  ) => Effect.Effect<number, OrchestrationCommandReceiptRepositoryError>;
 }
 
 /**

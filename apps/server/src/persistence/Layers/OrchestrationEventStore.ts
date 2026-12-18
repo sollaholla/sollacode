@@ -11,12 +11,15 @@ import {
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
+import { appendAgentStreamText } from "@t3tools/shared/agentMode";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+
+import { toolCallIdOfToolActivityPayload } from "../../orchestration/toolRawOutputTrim.ts";
 
 import {
   toPersistenceDecodeError,
@@ -72,6 +75,85 @@ const ReadThreadFromSequenceRequestSchema = Schema.Struct({
 });
 const DEFAULT_READ_FROM_SEQUENCE_LIMIT = 1_000;
 const READ_PAGE_SIZE = 500;
+
+const EPHEMERAL_TELEMETRY_ACTIVITY_KINDS = new Set<string>([
+  "context-window.updated",
+  "provider.usage.updated",
+]);
+
+interface MessageSentPayloadShape {
+  readonly threadId: string;
+  readonly messageId: string;
+  readonly role: string;
+  readonly text: string;
+  readonly textMode?: "append" | "replace" | undefined;
+  readonly attachments?: ReadonlyArray<unknown> | undefined;
+  readonly turnId: string | null;
+  readonly streaming: boolean;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+function isMessageSentPayloadShape(value: unknown): value is MessageSentPayloadShape {
+  if (value === null || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.messageId === "string" &&
+    typeof candidate.text === "string" &&
+    typeof candidate.streaming === "boolean" &&
+    typeof candidate.createdAt === "string" &&
+    typeof candidate.updatedAt === "string"
+  );
+}
+
+/**
+ * Reconstructs the exact final message payload across a sequence of prior
+ * `thread.message-sent` chunks plus the terminal `streaming: false` event,
+ * mirroring `apps/server/src/orchestration/projector/runtimeEvents.ts`.
+ */
+export function coalesceMessageSentPayloads(
+  priorPayloads: ReadonlyArray<MessageSentPayloadShape>,
+  finalPayload: MessageSentPayloadShape,
+): MessageSentPayloadShape {
+  let accText = "";
+  let earliestCreatedAt = finalPayload.createdAt;
+  let attachments: ReadonlyArray<unknown> | undefined = undefined;
+
+  for (let index = 0; index < priorPayloads.length; index += 1) {
+    const chunk = priorPayloads[index]!;
+    if (index === 0) {
+      earliestCreatedAt = chunk.createdAt;
+    }
+    accText =
+      chunk.textMode === "replace"
+        ? chunk.text
+        : chunk.streaming
+          ? appendAgentStreamText(accText, chunk.text)
+          : chunk.text.length > 0
+            ? chunk.text
+            : accText;
+    if (chunk.attachments !== undefined) {
+      attachments = chunk.attachments;
+    }
+  }
+
+  const finalText =
+    finalPayload.textMode === "replace"
+      ? finalPayload.text
+      : finalPayload.text.length > 0
+        ? finalPayload.text
+        : accText;
+  if (finalPayload.attachments !== undefined) {
+    attachments = finalPayload.attachments;
+  }
+
+  return {
+    ...finalPayload,
+    text: finalText,
+    createdAt: earliestCreatedAt,
+    ...(attachments !== undefined ? { attachments } : {}),
+  };
+}
 
 function inferActorKind(
   event: Omit<OrchestrationEvent, "sequence">,
@@ -229,32 +311,148 @@ const makeEventStore = Effect.gen(function* () {
       `,
   });
 
+  const pruneSupersededThreadEvents = (
+    row: Schema.Schema.Type<typeof OrchestrationEventPersistedRowSchema>,
+  ) =>
+    Effect.gen(function* () {
+      if (row.aggregateKind !== "thread") {
+        return row;
+      }
+
+      if (row.type === "thread.activity-appended") {
+        const envelope =
+          row.payload !== null && typeof row.payload === "object"
+            ? (row.payload as { readonly activity?: unknown })
+            : null;
+        const activity =
+          envelope?.activity !== null && typeof envelope?.activity === "object"
+            ? (envelope.activity as { readonly kind?: unknown; readonly payload?: unknown })
+            : null;
+        const kind = typeof activity?.kind === "string" ? activity.kind : null;
+        if (kind !== null && EPHEMERAL_TELEMETRY_ACTIVITY_KINDS.has(kind)) {
+          yield* sql`
+            DELETE FROM orchestration_events
+            WHERE aggregate_kind = 'thread'
+              AND stream_id = ${row.aggregateId}
+              AND event_type = 'thread.activity-appended'
+              AND sequence < ${row.sequence}
+              AND json_extract(payload_json, '$.activity.kind') = ${kind}
+          `;
+        } else if (kind === "tool.completed") {
+          const toolCallId = toolCallIdOfToolActivityPayload(activity?.payload);
+          if (toolCallId !== null) {
+            yield* sql`
+              DELETE FROM orchestration_events
+              WHERE aggregate_kind = 'thread'
+                AND stream_id = ${row.aggregateId}
+                AND event_type = 'thread.activity-appended'
+                AND sequence < ${row.sequence}
+                AND json_extract(payload_json, '$.activity.kind') = 'tool.updated'
+                AND json_extract(payload_json, '$.activity.payload.data.toolCallId') = ${toolCallId}
+            `;
+          }
+        }
+        return row;
+      }
+
+      if (row.type === "thread.message-sent" && isMessageSentPayloadShape(row.payload)) {
+        if (row.payload.streaming) {
+          return row;
+        }
+        const messageId = row.payload.messageId;
+        const priorRows = yield* sql<{
+          readonly sequence: number;
+          readonly payloadJson: string;
+        }>`
+          SELECT
+            sequence,
+            payload_json AS "payloadJson"
+          FROM orchestration_events
+          WHERE aggregate_kind = 'thread'
+            AND stream_id = ${row.aggregateId}
+            AND event_type = 'thread.message-sent'
+            AND sequence < ${row.sequence}
+            AND json_extract(payload_json, '$.messageId') = ${messageId}
+          ORDER BY sequence ASC
+        `;
+        if (priorRows.length === 0) {
+          return row;
+        }
+        const priorPayloads: Array<MessageSentPayloadShape> = [];
+        let hasStreamingPrior = false;
+        for (const prior of priorRows) {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(prior.payloadJson);
+          } catch {
+            return row;
+          }
+          if (!isMessageSentPayloadShape(parsed)) {
+            return row;
+          }
+          if (parsed.streaming) {
+            hasStreamingPrior = true;
+          }
+          priorPayloads.push(parsed);
+        }
+        if (!hasStreamingPrior) {
+          return row;
+        }
+
+        const coalescedPayload = coalesceMessageSentPayloads(priorPayloads, row.payload);
+        const coalescedJson = JSON.stringify(coalescedPayload);
+        yield* sql`
+          UPDATE orchestration_events
+          SET payload_json = ${coalescedJson}
+          WHERE sequence = ${row.sequence}
+        `;
+        yield* sql`
+          DELETE FROM orchestration_events
+          WHERE aggregate_kind = 'thread'
+            AND stream_id = ${row.aggregateId}
+            AND event_type = 'thread.message-sent'
+            AND sequence < ${row.sequence}
+            AND json_extract(payload_json, '$.messageId') = ${messageId}
+        `;
+        return {
+          ...row,
+          payload: coalescedPayload,
+        };
+      }
+
+      return row;
+    });
+
   const append: OrchestrationEventStoreShape["append"] = (event) =>
-    appendEventRow({
-      eventId: event.eventId,
-      aggregateKind: event.aggregateKind,
-      streamId: event.aggregateId,
-      type: event.type,
-      causationEventId: event.causationEventId,
-      correlationId: event.correlationId,
-      actorKind: inferActorKind(event),
-      occurredAt: event.occurredAt,
-      commandId: event.commandId,
-      payloadJson: event.payload,
-      metadataJson: event.metadata,
-    }).pipe(
-      Effect.mapError(
-        toPersistenceSqlOrDecodeError(
-          "OrchestrationEventStore.append:insert",
-          "OrchestrationEventStore.append:decodeRow",
+    sql
+      .withTransaction(
+        appendEventRow({
+          eventId: event.eventId,
+          aggregateKind: event.aggregateKind,
+          streamId: event.aggregateId,
+          type: event.type,
+          causationEventId: event.causationEventId,
+          correlationId: event.correlationId,
+          actorKind: inferActorKind(event),
+          occurredAt: event.occurredAt,
+          commandId: event.commandId,
+          payloadJson: event.payload,
+          metadataJson: event.metadata,
+        }).pipe(Effect.flatMap(pruneSupersededThreadEvents)),
+      )
+      .pipe(
+        Effect.mapError(
+          toPersistenceSqlOrDecodeError(
+            "OrchestrationEventStore.append:insert",
+            "OrchestrationEventStore.append:decodeRow",
+          ),
         ),
-      ),
-      Effect.flatMap((row) =>
-        decodeEvent(row).pipe(
-          Effect.mapError(toPersistenceDecodeError("OrchestrationEventStore.append:rowToEvent")),
+        Effect.flatMap((row) =>
+          decodeEvent(row).pipe(
+            Effect.mapError(toPersistenceDecodeError("OrchestrationEventStore.append:rowToEvent")),
+          ),
         ),
-      ),
-    );
+      );
 
   const readFromSequence: OrchestrationEventStoreShape["readFromSequence"] = (
     sequenceExclusive,

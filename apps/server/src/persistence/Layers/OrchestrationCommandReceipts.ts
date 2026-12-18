@@ -78,9 +78,37 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
       ),
     );
 
+  const pruneCompletedBefore: OrchestrationCommandReceiptRepositoryShape["pruneCompletedBefore"] = (
+    input,
+  ) =>
+    Effect.gen(function* () {
+      const limit = Math.max(0, Math.floor(input.limit));
+      if (limit === 0) {
+        return 0;
+      }
+      const deleted = yield* sql<{ readonly commandId: string }>`
+        DELETE FROM orchestration_command_receipts
+        WHERE command_id IN (
+          SELECT command_id
+          FROM orchestration_command_receipts
+          WHERE status IN ('accepted', 'rejected')
+            AND accepted_at < ${input.olderThanIso}
+          ORDER BY accepted_at ASC
+          LIMIT ${limit}
+        )
+        RETURNING command_id AS "commandId"
+      `;
+      return deleted.length;
+    }).pipe(
+      Effect.mapError(
+        toPersistenceSqlError("OrchestrationCommandReceiptRepository.pruneCompletedBefore:query"),
+      ),
+    );
+
   return {
     upsert,
     getByCommandId,
+    pruneCompletedBefore,
   } satisfies OrchestrationCommandReceiptRepositoryShape;
 });
 
