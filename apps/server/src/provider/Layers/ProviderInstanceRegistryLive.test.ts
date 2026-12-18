@@ -103,6 +103,8 @@ const makeCodexConfig = (overrides: Partial<CodexSettings>): CodexSettings => ({
   homePath: "",
   shadowHomePath: "",
   launchArgs: "",
+  resetFeedEnabled: false,
+  resetFeedHandle: "thsottiaux",
   customModels: [],
   ...overrides,
 });
