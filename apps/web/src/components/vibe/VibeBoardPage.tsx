@@ -1,3 +1,4 @@
+import { autoIntakeRoute, unavailableIntakeMessage } from "./autoIntakeRoute";
 import { VibeSharedProvider, vibeSharedRoute } from "./VibeSharedProvider";
 import { Radio } from "@base-ui/react/radio";
 import { RadioGroup } from "@base-ui/react/radio-group";
@@ -3951,6 +3952,11 @@ export function VibeBoardPage({
     ) {
       return;
     }
+    const route = autoIntakeRoute(environmentSettings, envProviders, effectiveAutoIntakeSelection);
+    if (!route) {
+      setCreateError(unavailableIntakeMessage);
+      return;
+    }
     draftAttachmentGenerationRef.current += 1;
     creatingRef.current = true;
     setCreating(true);
@@ -3965,7 +3971,7 @@ export function VibeBoardPage({
             ...keepInput,
             prompt: trimmed,
             keepAttachmentIds: keptFailedAttachments.map((attachment) => attachment.id),
-            modelSelection: effectiveAutoIntakeSelection,
+            modelSelection: route,
             ...(newAttachments.length > 0
               ? { attachments: newAttachments.map((entry) => entry.upload) }
               : {}),
@@ -4036,7 +4042,7 @@ export function VibeBoardPage({
           projectId,
           ...keepInput,
           prompt: trimmed,
-          modelSelection: effectiveAutoIntakeSelection,
+          modelSelection: route,
           ...(newAttachments.length > 0
             ? { attachments: newAttachments.map((entry) => entry.upload) }
             : {}),
@@ -4857,12 +4863,27 @@ export function VibeBoardPage({
   const handleRetryFailedAutoIntake = useCallback(
     async (run: VibeAutoIntakeRun) => {
       if (retryingIntakeRef.current.has(run.intakeId)) return;
+      const original = run.modelSelection ?? effectiveAutoIntakeSelection;
+      const route = autoIntakeRoute(
+        environmentSettings,
+        envProviders,
+        original,
+        rememberedAutoModel,
+      );
+      if (!route) {
+        toastManager.add({
+          type: "error",
+          title: "Auto-route unavailable",
+          description: unavailableIntakeMessage,
+        });
+        return;
+      }
       retryingIntakeRef.current.add(run.intakeId);
       setRetryingIntakeIds(new Set(retryingIntakeRef.current));
       try {
         const result = await retryAutoIntake({
           environmentId,
-          input: { projectId, intakeId: run.intakeId },
+          input: { projectId, intakeId: run.intakeId, modelSelection: route },
         });
         if (result._tag === "Failure") {
           if (!isAtomCommandInterrupted(result)) {
@@ -4926,7 +4947,16 @@ export function VibeBoardPage({
         setRetryingIntakeIds(new Set(retryingIntakeRef.current));
       }
     },
-    [environmentId, navigate, projectId, retryAutoIntake],
+    [
+      environmentId,
+      navigate,
+      projectId,
+      retryAutoIntake,
+      environmentSettings,
+      envProviders,
+      effectiveAutoIntakeSelection,
+      rememberedAutoModel,
+    ],
   );
 
   const handleDismissFailedAutoIntake = useCallback(

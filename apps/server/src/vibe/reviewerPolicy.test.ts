@@ -16,5 +16,8 @@ describe("reviewerPolicy", () => {
 
   it("tells reviewers to ask the owner only when truly blocked", () => {
     expect(reviewerPolicy.REVIEWER_POLICY).toContain(VIBE_ASK_ONLY_WHEN_BLOCKED);
+    expect(reviewerPolicy.REVIEWER_POLICY).toContain("prior participation alone");
+    expect(reviewerPolicy.REVIEWER_POLICY).toContain("Respect explicit separation requirements");
+    expect(reviewerPolicy.REVIEWER_POLICY).toContain("Never repeat a recorded submission");
   });
 });
