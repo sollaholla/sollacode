@@ -100,6 +100,7 @@ const vibeGeometryTestProject = {
       "src/components/ui/dialogGeometry.browser.tsx",
       "src/components/settings/settingsGeometry.browser.tsx",
       "src/components/chat/ChatOverviewImages.browser.tsx",
+      "src/components/sidebar/v2/SidebarV2RowGeometry.browser.tsx",
       "src/components/chat/ModelPickerContent.browser.tsx",
       ...(process.env.VIBE_CODEX_TRACE ? ["src/components/chat/VibeResume.browser.tsx"] : []),
     ],
