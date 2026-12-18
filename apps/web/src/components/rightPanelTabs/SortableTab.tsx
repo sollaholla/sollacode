@@ -311,12 +311,12 @@ export function SortableTab(props: {
       }}
       className={cn(
         // No iOS callout or text selection under a held finger: the hold opens the tab's menu.
-        "group flex h-7 max-md:h-11 pointer-coarse:h-11 min-w-25 max-w-44 max-md:max-w-52 pointer-coarse:max-w-52 shrink-0 items-center gap-1.5 max-md:gap-0 pointer-coarse:gap-0 rounded-md pr-1 max-md:pr-0 pointer-coarse:pr-0 pl-2 text-sm font-medium select-none [-webkit-touch-callout:none]",
+        "group flex h-7 max-md:h-8 min-w-24 max-w-44 max-md:max-w-48 shrink-0 items-center gap-1 rounded-md pr-1 pl-2 text-[13px] font-medium transition-colors select-none [-webkit-touch-callout:none]",
         props.active
-          ? "bg-[var(--gold-tint)] text-foreground shadow-[inset_0_-1.5px_0_var(--gold-500)]"
+          ? "bg-foreground/[0.07] text-foreground ring-1 ring-inset ring-border/70 dark:bg-white/[0.10] dark:ring-white/[0.10]"
           : props.secondaryActive
-            ? "bg-accent/65 text-foreground shadow-[inset_0_-1.5px_0_var(--muted-foreground)]"
-            : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+            ? "bg-foreground/[0.045] text-foreground/85 ring-1 ring-inset ring-border/50 dark:bg-white/[0.055] dark:ring-white/[0.07]"
+            : "text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground dark:hover:bg-white/[0.06]",
         // A tab opened into a strip that is already showing eases in; the
         // strip's own first paint and a thread switch stay instant.
         props.entering &&
@@ -349,7 +349,7 @@ export function SortableTab(props: {
                 type="button"
                 id={rightPanelTabDomId(props.surface.id)}
                 ref={setActivatorNodeRef}
-                className="flex min-h-6 max-md:min-h-11 pointer-coarse:min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex min-h-6 max-md:min-h-7 min-w-0 flex-1 items-center gap-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => {
                   if (props.dragSuppressedRef.current) {
                     props.dragSuppressedRef.current = false;
@@ -415,20 +415,20 @@ export function SortableTab(props: {
         // Always visible: a close control that appears only on hover cannot be
         // aimed at, and touch has no hover at all. An unsaved file keeps its
         // dot until hovered, like an editor tab.
-        className="relative flex size-6 max-md:size-11 pointer-coarse:size-11 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-data-[active-tab=true]:text-muted-foreground"
+        className="relative flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground/80 transition-colors hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
         aria-label={`Close ${props.title}`}
         onClick={() => props.onCloseSurface(props.surface)}
       >
         {props.pending ? (
           <>
             <span
-              className="size-2 rounded-full bg-current group-hover:hidden pointer-coarse:hidden"
+              className="size-1.5 rounded-full bg-current group-hover:hidden pointer-coarse:hidden"
               aria-hidden
             />
-            <X className="hidden size-3.5 group-hover:block pointer-coarse:block" aria-hidden />
+            <X className="hidden size-3 group-hover:block pointer-coarse:block" aria-hidden />
           </>
         ) : (
-          <X className="size-3.5" aria-hidden />
+          <X className="size-3" aria-hidden />
         )}
       </button>
     </div>
