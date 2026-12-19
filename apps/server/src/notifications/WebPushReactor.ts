@@ -202,19 +202,45 @@ export const WebPushReactorLive = Layer.effectDiscard(
       ),
       (unsubscribe) => Effect.sync(unsubscribe),
     );
+    const activeUsageAlertKeys = new Map<string, string>();
     yield* engine.streamDomainEvents.pipe(
       Stream.runForEach(
         Effect.fn("WebPush.onEvent")(
           function* (event) {
+            if (event.type === "thread.session-set") {
+              const { threadId, session } = event.payload;
+              if (
+                session.status === "running" ||
+                session.status === "starting" ||
+                session.activeTurnId !== null
+              ) {
+                const staleKey = activeUsageAlertKeys.get(threadId);
+                if (staleKey !== undefined) {
+                  activeUsageAlertKeys.delete(threadId);
+                  yield* push.cancel(staleKey);
+                }
+                return;
+              }
+            }
             const action = pushActionForEvent(event, environmentId);
             if (!action) return;
             if (event.type === "thread.session-set" && "publish" in action) {
-              const settledRows = yield* sql<{ readonly settledOverride: string | null }>`
-                SELECT settled_override AS "settledOverride"
+              const threadRows = yield* sql<{
+                readonly settledOverride: string | null;
+                readonly pendingWorkKind: string | null;
+              }>`
+                SELECT settled_override AS "settledOverride",
+                       pending_work_kind AS "pendingWorkKind"
                 FROM projection_threads
                 WHERE thread_id = ${event.payload.threadId}
                 LIMIT 1`;
-              if (settledRows[0]?.settledOverride === "settled") return;
+              if (
+                threadRows[0]?.settledOverride === "settled" ||
+                threadRows[0]?.pendingWorkKind !== null
+              ) {
+                return;
+              }
+              activeUsageAlertKeys.set(event.payload.threadId, action.publish.key);
             }
             // Questions Agent mode will answer still notify: its countdown is
             // the person's chance to answer, and the alert clears when it lands.
@@ -335,13 +361,13 @@ export const WebPushReactorLive = Layer.effectDiscard(
     for (const row of usageLockedSessions) {
       if (isVibeThreadId(row.threadId)) continue;
       if (!isUsageLockedError(row.lastError)) continue;
-      yield* push.publish(
-        usageLimitPushAttention({
-          environmentId,
-          threadId: row.threadId,
-          updatedAt: row.updatedAt,
-        }),
-      );
+      const attention = usageLimitPushAttention({
+        environmentId,
+        threadId: row.threadId,
+        updatedAt: row.updatedAt,
+      });
+      activeUsageAlertKeys.set(row.threadId, attention.key);
+      yield* push.publish(attention);
     }
   }),
 );

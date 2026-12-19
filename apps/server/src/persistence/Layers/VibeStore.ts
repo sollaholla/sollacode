@@ -2026,22 +2026,34 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         attentionKind: Schema.NullOr(VibeAttentionKind),
         attentionMessage: NullableString,
         attentionAt: Schema.NullOr(IsoDateTime),
+        workerThreadId: Schema.NullOr(ThreadId),
+        advisorThreadId: Schema.NullOr(ThreadId),
+        activeReviewId: NullableString,
+        reviewerThreadId: Schema.NullOr(ThreadId),
+        releaseThreadId: Schema.NullOr(ThreadId),
       }),
       execute: () => sql`
       SELECT
-        project_id AS "projectId",
-        item_id AS "itemId",
-        title,
-        attention_kind AS "attentionKind",
-        attention_message AS "attentionMessage",
-        attention_at AS "attentionAt"
-      FROM vibe_items
-      WHERE status = 'needs-you'
-        AND attention_kind IS NOT NULL
-        AND attention_kind != 'reviewer-edit-cancelled'
-        AND attention_message IS NOT NULL
-        AND attention_at IS NOT NULL
-      ORDER BY updated_at DESC
+        i.project_id AS "projectId",
+        i.item_id AS "itemId",
+        i.title,
+        i.attention_kind AS "attentionKind",
+        i.attention_message AS "attentionMessage",
+        i.attention_at AS "attentionAt",
+        i.worker_thread_id AS "workerThreadId",
+        i.advisor_thread_id AS "advisorThreadId",
+        i.active_review_id AS "activeReviewId",
+        r.reviewer_thread_id AS "reviewerThreadId",
+        i.release_thread_id AS "releaseThreadId"
+      FROM vibe_items AS i
+      LEFT JOIN vibe_reviews AS r
+        ON r.review_id = i.active_review_id AND r.item_id = i.item_id
+      WHERE i.status = 'needs-you'
+        AND i.attention_kind IS NOT NULL
+        AND i.attention_kind != 'reviewer-edit-cancelled'
+        AND i.attention_message IS NOT NULL
+        AND i.attention_at IS NOT NULL
+      ORDER BY i.updated_at DESC
     `,
     });
 
@@ -2186,6 +2198,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           AND pending_message_id IS NOT NULL
           AND (
             pending_message_id LIKE 'agent-auto-resume-message:%'
+            OR pending_message_id LIKE 'active-turn-recovery-delivery:%'
+            OR pending_message_id LIKE 'startup-auto-resume-message:%'
             OR pending_message_id LIKE 'user-question-response:%'
             OR pending_message_id LIKE 'user-input-response:%'
             OR pending_message_id LIKE 'response-approval-response:%'
@@ -3241,6 +3255,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                         message: message as NonNullable<VibeItemRecord["attention"]>["message"],
                         at: row.attentionAt,
                       },
+                      workerThreadId: row.workerThreadId,
+                      advisorThreadId: row.advisorThreadId,
+                      activeReviewId: row.activeReviewId,
+                      reviewerThreadId: row.reviewerThreadId,
+                      releaseThreadId: row.releaseThreadId,
                     },
                   ]
                 : [];
