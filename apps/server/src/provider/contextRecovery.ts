@@ -45,7 +45,7 @@ const REASON_CLOSING: Record<ContextRecoveryReason, string> = {
   compaction:
     'Prefer querying it over guessing, asking the user to repeat themselves, or assuming work was undone. Before finishing, verify the summary covers every user ask from the opening request onward (query roles ["user"] where vague).',
   "provider-handoff":
-    'Before acting, rebuild the whole job: read the opening request and every later request (query roles ["user"], order "asc" for any omitted) plus surrounding replies. Treat every ask, constraint, and preference as still owed unless the record shows it delivered, verify current state yourself, then do the current request and carry on with anything else owed until complete or genuinely blocked on the user.',
+    "Continue from the supplied digest and progress records. Keep outstanding requests and constraints in scope. Use targeted history lookups only for missing, conflicting or uncertain details. Distinguish reported progress from confirmed results. Check current state before consequential actions or retries, and never repeat a recorded submission.",
 };
 
 const HANDOFF_CLOSING_WITHOUT_TOOL =

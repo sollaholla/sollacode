@@ -27,14 +27,12 @@ describe("contextRecovery", () => {
     NodeAssert.ok(handoff.includes("handed"));
   });
 
-  it("tells a handed-over model to read history before calling anything done", () => {
-    // The soft compaction phrasing let incoming models trust the digest and
-    // drop outstanding requests (reported 2026-09-02). A handoff holds no
-    // other context, so its closing line is an instruction, and it says which
-    // way to resolve doubt about work the excerpt never showed.
+  it("uses the digest first and checks uncertain evidence on handoff", () => {
     const handoff = contextRecoveryReminder("provider-handoff");
-    NodeAssert.ok(handoff.includes("rebuild the whole job"));
-    NodeAssert.ok(handoff.includes("still owed unless the record shows it delivered"));
+    NodeAssert.ok(handoff.includes("targeted history lookups only"));
+    NodeAssert.ok(handoff.includes("outstanding requests and constraints"));
+    NodeAssert.ok(handoff.includes("never repeat a recorded submission"));
+    NodeAssert.ok(!handoff.includes("rebuild the whole job"));
     NodeAssert.ok(!handoff.includes("Prefer querying it over guessing"));
 
     // Compaction keeps the capability phrasing: it still has its own summary,

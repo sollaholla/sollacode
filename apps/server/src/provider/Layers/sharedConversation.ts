@@ -59,6 +59,11 @@ import {
 const TOOL_LIFECYCLE_ITEM_TYPE_SET: ReadonlySet<string> = new Set(TOOL_LIFECYCLE_ITEM_TYPES);
 
 export interface SharedConversationOptions {
+  /** Maximum distinct unfinished requests in one native conversation. */
+  readonly maxActiveRequests?: number;
+  /** Rotate at the next safe boundary once either budget is spent. */
+  readonly maxRequestsPerContext?: number;
+  readonly maxContextBytes?: number;
   /** Optional policy/tool digest; changing it triggers safe rule reinstallation before work. */
   readonly policyDigest?: () => string;
   /** Baseline benchmark mode: always resend full protocol instructions and omit compact records. */
@@ -110,7 +115,33 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   let hasOpenedHost = false;
   let nativeTurn: TurnId | undefined;
   let turnCompletedChat = false;
-  let idle = Deferred.makeUnsafe<void>();
+  // Admission happens before native prompt assembly. The durable work obligation
+  // stays queued, so it needs neither a host transcript entry nor a status probe.
+  const requestedLimit =
+    options?.maxActiveRequests ?? Number(process.env["SOLLA_SHARED_MAX_ACTIVE"] ?? 3);
+  const activeLimit = canSteer()
+    ? Number.isSafeInteger(requestedLimit) && requestedLimit > 0
+      ? Math.min(16, requestedLimit)
+      : 3
+    : 1;
+  const contextLimit = options?.maxRequestsPerContext ?? 12;
+  const byteLimit = options?.maxContextBytes ?? 128 * 1024;
+  let admitted = 0;
+  let contextBytes = 0;
+  const exhausted = () => admitted >= contextLimit || contextBytes >= byteLimit;
+  const waiting = new Map<symbol, { threadId: ThreadId; ready: Deferred.Deferred<void> }>();
+  const notifyNext = () => {
+    const first = waiting.values().next().value;
+    if (first) Deferred.doneUnsafe(first.ready, Effect.void);
+  };
+  const invalidateWaiters = (threadId?: ThreadId) => {
+    for (const [key, ticket] of waiting) {
+      if (threadId !== undefined && ticket.threadId !== threadId) continue;
+      waiting.delete(key);
+      Deferred.doneUnsafe(ticket.ready, Effect.void);
+    }
+    notifyNext();
+  };
   const currentPolicyVersion = () => sharedProtocolPolicyVersion(options?.policyDigest?.() ?? "");
   const resolveProtocolInstall = (requiresReviewRules: boolean) => {
     const policyVersion = currentPolicyVersion();
@@ -148,6 +179,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     const turnId = session?.activeTurnId;
     if (!turnId || !session) return;
     pending.delete(threadId);
+    notifyNext();
     reports.delete(threadId);
     contextState.recordCompletedRequest(threadId, turnId);
     const ts = yield* now;
@@ -165,8 +197,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     turnCompletedChat = false;
     inFlightHostTools.clear();
     reader.reset();
-    Deferred.doneUnsafe(idle, Effect.void);
-    idle = Deferred.makeUnsafe<void>();
+    notifyNext();
   };
   const retire = Effect.fnUntraced(function* () {
     const previous = host;
@@ -204,6 +235,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       autoCompactionThresholdPercentage: input.autoCompactionThresholdPercentage,
       tokenOptimizerEnabled: input.tokenOptimizerEnabled,
     });
+    admitted = 0;
+    contextBytes = 0;
     host = { id, selection: input.modelSelection };
     hasOpenedHost = true;
     contextState.beginHostSession(id, sessionReason);
@@ -241,6 +274,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const detach = Effect.fnUntraced(function* (id: ThreadId) {
     yield* cancel(id);
     sessions.delete(id);
+    invalidateWaiters(id);
     if (host) unregisterSharedHostChat(host.id, id);
     if (!sessions.size) yield* retire();
   });
@@ -432,6 +466,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       const threadId = frame.chatId;
       const turnId = pending.get(threadId);
       if (!turnId || frame.requestId !== turnId) continue;
+      if (frame.text) contextBytes += Buffer.byteLength(frame.text);
       contextState.confirmHostSessionReply(host.id);
       // Repeated progress must not hide a missing final or keep extending the silence timer.
       // A follow-up replaces this report, and a final with the same text always gets through.
@@ -623,29 +658,52 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     }).pipe(Effect.andThen(Queue.shutdown(events))),
   );
 
-  // A provider without live steering cannot receive a second prompt until
-  // its native call finishes. Never report delivery before that happens.
-  const admission = yield* Semaphore.make(1);
+  // Keep a FIFO of small wake handles. Only its head can enter send. Steering
+  // must bypass the line, otherwise a correction could wait on its own final.
   const withTurnAdmission: NonNullable<Adapter["withTurnAdmission"]> = (input, send, wait) =>
     Effect.suspend(() => {
-      if (canSteer() || !sessions.has(input.threadId)) return send;
-      return admission.withPermits(1)(
-        Effect.gen(function* () {
-          const session = sessions.get(input.threadId);
-          if (nativeTurn) {
-            const done = idle;
-            yield* (wait?.(1) ?? Effect.void).pipe(
-              Effect.andThen(Deferred.await(done)),
-              Effect.ensuring(wait?.(null) ?? Effect.void),
-            );
+      const { threadId } = input;
+      const session = sessions.get(threadId);
+      if (!session || (canSteer() && (input.liveSteerTarget || pending.has(threadId)))) return send;
+      const key = Symbol();
+      const ticket = { threadId, ready: Deferred.makeUnsafe<void>() };
+      const fits = () =>
+        pending.size < activeLimit &&
+        (canSteer() || !nativeTurn) &&
+        (!exhausted() || (!nativeTurn && !pending.size));
+      let announced = false;
+      const release = Effect.sync(() => {
+        const first = waiting.keys().next().value === key;
+        waiting.delete(key);
+        if (first) notifyNext();
+      });
+      return Effect.gen(function* () {
+        waiting.set(key, ticket);
+        while (
+          waiting.has(key) &&
+          sessions.get(threadId) === session &&
+          (waiting.keys().next().value !== key || !fits())
+        ) {
+          const ready = ticket.ready;
+          if (!announced) {
+            announced = true;
+            yield* wait?.(activeLimit) ?? Effect.void;
           }
-          if (!session || sessions.get(input.threadId) !== session)
-            return yield* new ProviderAdapterSessionClosedError({
-              provider,
-              threadId: input.threadId,
-            });
-          return yield* send;
-        }),
+          yield* Deferred.await(ready);
+          ticket.ready = Deferred.makeUnsafe<void>();
+        }
+        if (announced) {
+          yield* wait?.(null) ?? Effect.void;
+          announced = false;
+        }
+        if (!waiting.has(key) || sessions.get(threadId) !== session)
+          return yield* new ProviderAdapterSessionClosedError({ provider, threadId });
+        return yield* send;
+      }).pipe(
+        Effect.ensuring(release),
+        Effect.ensuring(
+          Effect.suspend(() => (announced ? (wait?.(null) ?? Effect.void) : Effect.void)),
+        ),
       );
     });
 
@@ -667,6 +725,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         return yield* lock.withPermits(1)(
           Effect.gen(function* () {
             yield* cancel(threadId);
+            invalidateWaiters(threadId);
             yield* open(input);
             const ts = yield* now;
             const session: ProviderSession = {
@@ -703,6 +762,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                   input.liveSteerTarget.providerInstanceId !== instanceId))
             )
               return yield* new ProviderAdapterSessionClosedError({ provider, threadId });
+            // Never retire a busy host, including after a sibling final while
+            // its native turn is still delivering tool receipts.
+            if (!previous && host && exhausted() && !pending.size && !nativeTurn) {
+              yield* retire();
+            }
             if (!host)
               yield* open({
                 threadId,
@@ -837,6 +901,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                 includedReview: decision.installReview,
               });
             }
+            if (!previous) admitted++;
+            contextBytes += Buffer.byteLength(request);
             nativeTurn = result.turnId;
             const ts = yield* now;
             pending.set(threadId, turnId);
@@ -889,6 +955,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       Effect.suspend(() => {
         if (host) clearSharedHost(host.id);
         sessions.clear();
+        invalidateWaiters();
         pending.clear();
         reports.clear();
         contextState.clearAllActive();

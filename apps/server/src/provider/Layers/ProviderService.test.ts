@@ -591,6 +591,7 @@ const sharedFixture = Effect.fnUntraced(function* (
   driver = CODEX_DRIVER,
   steering = true,
   storage?: Parameters<typeof makeSharedConversation>[4],
+  focus?: Parameters<typeof makeSharedConversation>[5],
 ) {
   const fake = makeFakeCodexAdapter(driver);
   const instance = ProviderInstanceId.make(driver);
@@ -609,6 +610,7 @@ const sharedFixture = Effect.fnUntraced(function* (
     "/",
     Effect.sync(() => enabled),
     storage,
+    focus,
   );
   const queue = yield* Queue.unbounded<ProviderRuntimeEvent>();
   yield* Stream.runForEach(adapter.streamEvents, (event) => Queue.offer(queue, event)).pipe(
@@ -636,7 +638,7 @@ const sharedFixture = Effect.fnUntraced(function* (
       input: "Request for " + threadId,
       messageId: asMessageId("message-" + threadId),
     });
-  const host = () => fake.startSession.mock.calls[0]![0].threadId;
+  const host = () => fake.startSession.mock.calls.at(-1)![0].threadId;
   let sequence = 0;
   const emit = (type: string, payload: unknown, requestId?: string) =>
     Queue.offerUnsafe(incoming, {
@@ -1332,6 +1334,91 @@ it.effect(
       assert.equal(fake.startSession.mock.calls.length, 1);
       assert.isUndefined(fake.sendTurn.mock.calls.at(-1)?.[0].liveSteerTarget);
     }),
+);
+
+it.effect("bounds shared focus over 1000 queued requests without exposing the backlog", () =>
+  Effect.gen(function* () {
+    const { adapter, start, send, fake, delta, reply, emit, next } = yield* sharedFixture(
+      CODEX_DRIVER,
+      true,
+      undefined,
+      { maxActiveRequests: 3, maxRequestsPerContext: 12 },
+    );
+    const ids = Array.from({ length: 1000 }, (_, i) => asThreadId("focus-" + i));
+    const delivered = yield* Queue.unbounded<{ threadId: ThreadId; turnId: TurnId }>();
+    let waiting = 0;
+    let peak = 0;
+    for (const threadId of ids) {
+      yield* start(threadId);
+      yield* adapter.withTurnAdmission!(
+        { threadId },
+        send(threadId).pipe(
+          Effect.tap((turn) =>
+            Effect.gen(function* () {
+              const running = (yield* adapter.listSessions()).filter((s) => s.activeTurnId);
+              peak = Math.max(peak, running.length);
+              yield* Queue.offer(delivered, turn);
+            }),
+          ),
+          Effect.map((turn) => ({ turn })),
+        ),
+        (limit) =>
+          Effect.sync(() => {
+            waiting += limit === null ? -1 : 1;
+          }),
+      ).pipe(Effect.forkChild({ startImmediately: true }));
+    }
+    for (const [i, id] of ids.entries()) {
+      const turn = yield* Queue.take(delivered);
+      assert.equal(turn.threadId, id);
+      const final = reply(id, turn.turnId, "final", "done");
+      delta(final + final);
+      if ((i + 1) % 12 === 0 || i === ids.length - 1)
+        emit("turn.completed", { state: "completed" });
+      assert.equal((yield* next("turn.completed")).threadId, id);
+    }
+    assert.equal(peak, 3);
+    assert.equal(waiting, 0);
+    assert.equal(fake.sendTurn.mock.calls.length, 1000);
+    assert.equal(fake.startSession.mock.calls.length, 84);
+    for (const [index, [input]] of fake.sendTurn.mock.calls.entries()) {
+      assert.include(input.input, "Request for focus-" + index);
+      assert.isBelow(Buffer.byteLength(input.input ?? ""), 4096);
+    }
+  }),
+);
+
+it.effect("admits steering at capacity and drops cancelled waiters before delivery", () =>
+  Effect.gen(function* () {
+    const { adapter, fake, start, send, delta, reply, next, a, b } = yield* sharedFixture(
+      CODEX_DRIVER,
+      true,
+      undefined,
+      { maxActiveRequests: 1 },
+    );
+    const c = asThreadId("third");
+    for (const id of [a, b, c]) yield* start(id);
+    const first = yield* send(a);
+    const admit = (threadId: ThreadId) =>
+      adapter.withTurnAdmission!(
+        { threadId },
+        send(threadId).pipe(Effect.map((turn) => ({ turn }))),
+      );
+    const removed = yield* admit(b).pipe(
+      Effect.result,
+      Effect.forkChild({ startImmediately: true }),
+    );
+    const queued = yield* admit(c).pipe(Effect.forkChild({ startImmediately: true }));
+    assert.equal((yield* admit(a)).turn.turnId, first.turnId);
+    yield* adapter.stopSession(b);
+    assert.equal((yield* Fiber.join(removed))._tag, "Failure");
+    delta(reply(a, first.turnId, "update", "in progress"));
+    yield* next("item.completed");
+    assert.equal(fake.sendTurn.mock.calls.length, 2);
+    delta(reply(a, first.turnId, "final", "done"));
+    assert.equal((yield* Fiber.join(queued)).turn.threadId, c);
+    assert.equal(fake.sendTurn.mock.calls.length, 3);
+  }),
 );
 
 it.effect("clears only active routes on disconnect and reconnects once", () =>
