@@ -524,11 +524,24 @@ jobs:
         with:
           ref: ${{ needs.preflight.outputs.ref }}
 
+      # Use a dedicated store cache scoped to the filtered desktop-packaging
+      # install so macOS packagers do not download and untar the 1.3 GB
+      # full-workspace pnpm store on every release (~3 min on Intel macOS).
+      - name: Cache desktop packaging pnpm store
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/desktop-pnpm-store
+          key: desktop-pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            desktop-pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
+        env:
+          pnpm_config_store_dir: ${{ runner.temp }}/desktop-pnpm-store
         with:
           node-version-file: package.json
-          cache: true
+          cache: false
           # Shared JS/web/server/desktop bundles come from build_bundle (--skip-build),
           # so packagers only need root, scripts, and desktop (electron-builder) deps.
           run-install: |

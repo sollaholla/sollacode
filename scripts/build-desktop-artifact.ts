@@ -2686,10 +2686,17 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     "--publish",
     "never",
   ];
-  // The default zip level takes twice as long overall for a 2% smaller file
-  // (97 s and 239 MB against 44 s and 243 MB). An installer gains far more from
-  // it (206 MB against 284 MB), so Windows keeps the default.
-  if (options.platform === "mac") buildEnv.ELECTRON_BUILDER_COMPRESSION_LEVEL ??= "1";
+  // macOS zip at level 1 halves build time for a ~2% larger file (97 s and
+  // 239 MB against 44 s and 243 MB). Windows NSIS otherwise defaults to 7za
+  // -mx=9 (Ultra LZMA2, 64 MB dict), spending ~3 min compressing and ~1 min
+  // extracting; level 5 (Normal LZMA2, 16 MB dict) cuts compression ~3x and
+  // speeds up install extraction while keeping installer size close to -mx=9
+  // (unlike level 1's 284 MB jump).
+  if (options.platform === "mac") {
+    buildEnv.ELECTRON_BUILDER_COMPRESSION_LEVEL ??= "1";
+  } else if (options.platform === "win") {
+    buildEnv.ELECTRON_BUILDER_COMPRESSION_LEVEL ??= "5";
+  }
   const builderCommand = localVpCommand(repoRoot, builderArgs);
   yield* runCommand(
     ChildProcess.make(builderCommand.command, builderCommand.args, {
