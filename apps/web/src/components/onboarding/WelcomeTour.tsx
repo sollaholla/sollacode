@@ -36,11 +36,12 @@ export function WelcomeTour({
   /** Where Back goes from the first step, when there is somewhere to go. */
   readonly onBackFromStart?: () => void;
 }) {
-  const [{ step, leaving, direction }, setView] = useState<{
+  const [{ step, leaving, direction, animated }, setView] = useState<{
     readonly step: number;
     readonly leaving: number | null;
     readonly direction: Direction;
-  }>({ step: initialStep, leaving: null, direction: "forward" });
+    readonly animated: boolean;
+  }>({ step: initialStep, leaving: null, direction: "forward", animated: false });
   const touch = useMediaQuery("(pointer: coarse)");
   const shortcut = searchShortcutLabel(typeof navigator === "undefined" ? "" : navigator.platform);
   const [playCount, setPlayCount] = useState(0);
@@ -65,6 +66,7 @@ export function WelcomeTour({
       // Nothing would ever end a leaving animation that is not running.
       leaving: prefersReducedMotion() ? null : step,
       direction: target > step ? "forward" : "back",
+      animated: true,
     });
   };
   const next = () => (isLast ? onDone() : goTo(step + 1));
@@ -121,7 +123,11 @@ export function WelcomeTour({
         data-welcome-tour-step={content.id}
         className={cn(
           "col-start-1 row-start-1 flex min-w-0 flex-col",
-          leavingPanel ? `wt-panel-exit-${direction}` : `wt-panel-enter-${direction}`,
+          leavingPanel
+            ? `wt-panel-exit-${direction}`
+            : animated
+              ? `wt-panel-enter-${direction}`
+              : undefined,
         )}
         onAnimationEnd={
           leavingPanel
@@ -155,25 +161,36 @@ export function WelcomeTour({
   return (
     // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- Arrow keys and Escape reach this from the buttons inside.
     <div
-      className="wt-root mx-auto flex min-h-full w-full max-w-md flex-1 flex-col px-5 pt-2 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:justify-center sm:pb-12"
+      className="wt-root mx-auto flex min-h-full w-full max-w-lg flex-1 flex-col px-5 pt-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:justify-center sm:px-8 sm:py-10"
       data-testid="welcome-tour"
       onKeyDown={onKeyDown}
     >
       <div className="flex items-center gap-3">
+        <span
+          aria-hidden
+          className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-muted-foreground"
+        >
+          {step + 1}/{WELCOME_TOUR_STEPS.length}
+        </span>
         <ol
           aria-label={`Step ${step + 1} of ${WELCOME_TOUR_STEPS.length}`}
           className="flex min-w-0 flex-1 gap-1.5"
         >
           {WELCOME_TOUR_STEPS.map((item, index) => (
-            <li
-              key={item.id}
-              aria-current={index === step ? "step" : undefined}
-              className="h-1 flex-1 overflow-hidden rounded-full bg-foreground/10"
-            >
-              <span
-                className="wt-progress-fill block h-full rounded-full bg-gold-500"
-                style={{ transform: index <= step ? "none" : "scaleX(0)" }}
-              />
+            <li key={item.id} aria-current={index === step ? "step" : undefined} className="flex-1">
+              <button
+                type="button"
+                aria-label={`Go to step ${index + 1}: ${item.title}`}
+                onClick={() => goTo(index)}
+                className="group flex h-4 w-full items-center focus-visible:outline-none"
+              >
+                <span className="block h-1.5 w-full overflow-hidden rounded-full bg-foreground/10 group-focus-visible:ring-2 group-focus-visible:ring-ring">
+                  <span
+                    className="wt-progress-fill block h-full rounded-full bg-gold-500"
+                    style={{ transform: index <= step ? "none" : "scaleX(0)" }}
+                  />
+                </span>
+              </button>
             </li>
           ))}
         </ol>
@@ -202,7 +219,7 @@ export function WelcomeTour({
         {renderPanel(step, false)}
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 pt-2">
         <Button
           variant="ghost"
           size="lg"

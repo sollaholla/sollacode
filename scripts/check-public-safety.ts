@@ -280,8 +280,7 @@ function readPushedCommits(): ReadonlyArray<string> {
 
 function scanTree(rules: SafetyRules, problems: Array<string>): void {
   for (const file of git("ls-files", "-z").split("\0")) {
-    // Other projects' code, vendored for reference.
-    if (!file || file.startsWith(".repos/")) continue;
+    if (!file) continue;
     const pathProblem = findProblem(file, rules);
     if (pathProblem !== null) problems.push(`${file}: ${pathProblem}`);
     let stats: NodeFS.Stats;

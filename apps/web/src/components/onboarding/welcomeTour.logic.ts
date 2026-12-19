@@ -3,33 +3,38 @@ export const WELCOME_TOUR_STEPS = [
   {
     id: "project",
     title: "Start with a folder",
-    body: "Pick a folder on your computer. That's your project. The AI works on the files inside.",
+    body: "Pick any folder on your computer. Your AI reads, edits, and runs commands right inside it.",
   },
   {
     id: "ask",
     title: "Ask in plain words",
-    body: "Say what you want changed. The AI does it and shows you the result.",
+    body: "Describe what you want built or fixed. Watch live edits, previews, and built-in terminals side by side.",
   },
   {
     id: "model",
-    title: "Choose your AI",
-    body: "Use the icon in the message box to switch to a different AI.",
+    title: "Switch AIs anytime",
+    body: "Mix Claude, Codex, Antigravity, and Gemini in one workspace, or share one live session across chats.",
+  },
+  {
+    id: "vibe",
+    title: "Ship on the Vibe board",
+    body: "Queue tasks on your Vibe board. Agents build, review, and land clean updates while you steer.",
   },
   {
     id: "threads",
-    title: "Each task is a thread",
-    body: "A thread is one conversation. Settle it when it's done and it moves out of the way.",
+    title: "Keep chats tidy",
+    body: "Each task lives in its own thread. Settle finished chats, or jump in from phone and browser.",
   },
   {
     id: "search",
-    title: "Find anything",
-    body: "Press {shortcut} to search your past chats and settings.",
-    touchBody: "Open the menu and tap Search to find your past chats and settings.",
+    title: "Find anything fast",
+    body: "Press {shortcut} to search past chats, open commands, or jump straight to any setting.",
+    touchBody: "Open the menu and tap Search to jump to past chats, commands, or settings.",
   },
   {
     id: "agents",
-    title: "Agents work on their own",
-    body: "An agent is an AI helper for repeat jobs. It tells you when it needs you.",
+    title: "Hands-free voice and helpers",
+    body: "Talk to your voice assistant or schedule agents to handle repeat jobs and ping you when needed.",
   },
 ] as const;
 

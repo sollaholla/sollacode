@@ -20,5 +20,4 @@ Solla Code retains upstream package names for import and build compatibility. Se
 | `scripts`                            | Development, packaging, release, and verification tooling                                                                 |
 | `tools/motion`                       | Production-client media captures and original film renderer                                                               |
 | `docs`                               | User, provider, architecture, operations, and reference guides                                                            |
-| `.repos`                             | Vendored read-only reference repositories; not application source                                                         |
-| `.plans`, `docs/project`             | Historical plans and design notes; not guarantees of shipped behavior                                                     |
+| `docs/project`                       | Historical plans and design notes; not guarantees of shipped behavior                                                     |
