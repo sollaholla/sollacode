@@ -29,6 +29,7 @@ export interface RuntimeEventLifecycleState {
   readonly activeTurnId: TurnId | null;
   readonly eventMatchesSession: boolean;
   readonly lifecycleWasStopped: boolean;
+  readonly isLateSupersededTurnEvent: boolean;
   readonly shouldApplyThreadLifecycle: boolean;
 }
 
@@ -120,8 +121,32 @@ export function makeRuntimeEventLifecycleProcessor(ctx: ProviderRuntimeIngestion
         thread.session !== undefined &&
         thread.session !== null &&
         event.createdAt < thread.session.updatedAt;
+      // A late completion or error from an older turn that was already
+      // superseded by a recovered or newer turn must never clobber the
+      // recovered thread's session state or trigger a false failure alert.
+      const isLateSupersededTurnEvent =
+        (event.type === "turn.completed" || event.type === "runtime.error") &&
+        eventTurnId !== undefined &&
+        thread.latestTurn !== null &&
+        !sameId(thread.latestTurn.turnId, eventTurnId) &&
+        (activeTurnId === null || !sameId(activeTurnId, eventTurnId))
+          ? yield* projectionTurnRepository
+              .getByTurnId({ threadId: thread.id, turnId: eventTurnId })
+              .pipe(
+                Effect.map((existing) => {
+                  if (Option.isSome(existing)) {
+                    return (
+                      existing.value.requestedAt < thread.latestTurn!.requestedAt ||
+                      existing.value.state !== "running"
+                    );
+                  }
+                  return event.type === "runtime.error" && thread.latestTurn!.state === "completed";
+                }),
+                Effect.orElseSucceed(() => false),
+              )
+          : false;
       const shouldApplyThreadLifecycle = (() => {
-        if (!eventMatchesSession || exitPredatesSession) return false;
+        if (!eventMatchesSession || exitPredatesSession || isLateSupersededTurnEvent) return false;
         if (lifecycleWasStopped && event.type !== "session.exited") return false;
         if (!STRICT_PROVIDER_LIFECYCLE_GUARD) {
           return true;
@@ -204,7 +229,8 @@ export function makeRuntimeEventLifecycleProcessor(ctx: ProviderRuntimeIngestion
         runtimeObservation !== null &&
         eventMatchesSession &&
         observationMatchesActiveTurn &&
-        !lifecycleWasStopped
+        !lifecycleWasStopped &&
+        !isLateSupersededTurnEvent
       ) {
         yield* threadWorkScheduler.observeRuntime({
           threadId: thread.id,
@@ -416,6 +442,7 @@ export function makeRuntimeEventLifecycleProcessor(ctx: ProviderRuntimeIngestion
         activeTurnId,
         eventMatchesSession,
         lifecycleWasStopped,
+        isLateSupersededTurnEvent,
         shouldApplyThreadLifecycle,
       } satisfies RuntimeEventLifecycleState;
     });

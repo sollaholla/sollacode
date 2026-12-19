@@ -1304,6 +1304,24 @@ export const make = Effect.gen(function* () {
     },
   ) =>
     Effect.gen(function* () {
+      // Never move an actively auto-recovering or live-process builder back into
+      // `needs-you` on a transient interruption or late failure from an old turn.
+      if (
+        (kind === "stopped" || kind === "turn-failed") &&
+        options?.builderAttempt &&
+        item.workerThreadId !== null
+      ) {
+        const shellOpt = yield* getShell(item.workerThreadId);
+        if (
+          Option.isSome(shellOpt) &&
+          !shellOpt.value.hasPendingApprovals &&
+          !shellOpt.value.hasPendingUserInput &&
+          (vibeThreadHasActiveTurn(shellOpt.value) ||
+            (yield* threadHasLiveTrackedProcesses(item.workerThreadId)))
+        ) {
+          return;
+        }
+      }
       const saved = yield* patchItem(item, (current, now) =>
         vibeItemHoldsAgentSlot(current.status) &&
         (!options?.builderAttempt || sameBuilderAttempt(current, item)) &&
@@ -1632,6 +1650,15 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const threadHasLiveTrackedProcesses = Effect.fn("VibeScheduler.threadHasLiveTrackedProcesses")(
+    function* (threadId: ThreadId) {
+      if (!store.processes) return false;
+      return yield* store.processes
+        .hasLiveProcesses(threadId)
+        .pipe(Effect.orElseSucceed(() => false));
+    },
+  );
+
   // An interrupt cancels the delivery transactionally, but its asynchronous
   // teardown can leave a starting session behind. Never stop a provider here.
   const reconcileCancelledStart = Effect.fn("VibeScheduler.reconcileCancelledStart")(function* (
@@ -1846,17 +1873,19 @@ export const make = Effect.gen(function* () {
         shellHasLiveBackgroundTasks(chat, now) ||
         (chat.hasPendingUserInput && !answeredInChat) ||
         chat.hasPendingApprovals ||
-        (yield* providerHasLiveBackgroundTasks(input.threadId));
+        (yield* providerHasLiveBackgroundTasks(input.threadId)) ||
+        (yield* threadHasLiveTrackedProcesses(input.threadId));
       if (waiting) {
         settleSeen.delete(input.threadId);
         return { kind: "busy" };
       }
-      // Agent continuations belong to the original prompt. Later independent
-      // messages in the same chat must not supply its outcome or hand-in.
+      // Agent continuations and auto-recovery deliveries belong to the original
+      // prompt. Later independent messages in the same chat must not supply its
+      // outcome or hand-in, and an earlier interrupted/failed turn must not
+      // override a recovered continuation turn.
       let builderTurn: { readonly turnId: TurnId; readonly state: string } | undefined;
       if (
         input.threadId.startsWith(VIBE_WORKER_THREAD_ID_PREFIX) &&
-        turn.state === "completed" &&
         turn.turnId !== null &&
         turn.turnId !== latest.turnId
       ) {
@@ -7818,6 +7847,15 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  const canAutoRecoverActiveNeedsYou = (item: VibeItemRecord) =>
+    item.status === "needs-you" &&
+    !vibeItemAwaitsReviewerEditDecision(item) &&
+    item.attention?.kind !== "reviewer-edit-cancelled" &&
+    item.attention?.kind !== "owner-attestation" &&
+    !vibeItemHasBlockedCheckoutCommit(item) &&
+    !item.deployRecovery?.manual &&
+    !vibeItemHoldVetoed(item);
+
   const canReconcileNeedsYou = (item: VibeItemRecord) =>
     item.status === "needs-you" &&
     item.workerActivityState !== "stalled" &&
@@ -7939,10 +7977,151 @@ export const make = Effect.gen(function* () {
       for (const item of items) {
         if (item.attention?.kind === "owner-question") yield* returnOwnerQuestionToLane(item);
       }
+      // Active auto-recovery reconciliation: if a paused/interrupted/stalled
+      // item's Builder, Advisor, Reviewer, or Release chat is already actively
+      // processing a turn (or has a live surviving process), immediately clear
+      // stale `Needs you` status back to its active lane and reset telemetry,
+      // even when the board gate holds new activations. Never clear when an
+      // unanswered owner question or approval is pending.
+      const nowMsForActiveCheck = yield* Clock.currentTimeMillis;
+      const isThreadActivelyWorking = (threadId: ThreadId) =>
+        Effect.gen(function* () {
+          const shellOpt = yield* getShell(threadId);
+          if (Option.isSome(shellOpt)) {
+            const shell = shellOpt.value;
+            if (shell.hasPendingApprovals || shell.hasPendingUserInput) return false;
+            if (
+              vibeThreadHasActiveTurn(shell) ||
+              (shell.session?.status !== "error" &&
+                shell.session?.status !== "interrupted" &&
+                liveBackgroundTasks(shell, nowMsForActiveCheck) !== null) ||
+              (yield* providerHasLiveBackgroundTasks(threadId))
+            ) {
+              return true;
+            }
+          }
+          return yield* threadHasLiveTrackedProcesses(threadId);
+        });
+      const reconciledActiveIds = new Set<VibeItemId>();
+      for (const item of items) {
+        if (item.attention?.kind === "owner-question" || !canAutoRecoverActiveNeedsYou(item)) {
+          continue;
+        }
+        if (item.activeReviewId !== null) {
+          const reviewOpt = yield* store
+            .getReview(VibeReviewId.make(item.activeReviewId))
+            .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>()));
+          if (
+            Option.isSome(reviewOpt) &&
+            reviewOpt.value.grades.length === 0 &&
+            (yield* isThreadActivelyWorking(reviewOpt.value.reviewerThreadId))
+          ) {
+            const review = reviewOpt.value;
+            const restored = yield* boards.withLock(
+              store.withTransaction(
+                Effect.gen(function* () {
+                  const current = Option.getOrNull(yield* store.getItem(item.itemId));
+                  if (
+                    !current ||
+                    !canAutoRecoverActiveNeedsYou(current) ||
+                    current.activeReviewId !== item.activeReviewId ||
+                    current.attention?.at !== item.attention?.at
+                  ) {
+                    return null;
+                  }
+                  const now = yield* nowIso;
+                  if (review.status !== "running") {
+                    yield* store.saveReview({
+                      ...review,
+                      status: "running",
+                      completedAt: null,
+                    });
+                  }
+                  const next: VibeItemRecord = {
+                    ...current,
+                    status: "reviewing",
+                    attention: null,
+                    workerActivityState: "running",
+                    lastWorkerActivityAt: now,
+                    consecutiveInterruptCount: NonNegativeInt.make(0),
+                    updatedAt: now,
+                  };
+                  yield* store.saveItem(next);
+                  return next;
+                }),
+              ),
+            );
+            if (restored !== null) {
+              reconciledActiveIds.add(item.itemId);
+              settleSeen.delete(review.reviewerThreadId);
+              yield* boards.changed(item.projectId);
+              yield* note(restored, "Resumed automatically. The reviewer is working again.");
+            }
+            continue;
+          }
+        }
+        if (
+          item.releaseThreadId !== null &&
+          (yield* isThreadActivelyWorking(item.releaseThreadId))
+        ) {
+          const saved = yield* patchItem(item, (latest, now) =>
+            canAutoRecoverActiveNeedsYou(latest) &&
+            latest.releaseThreadId === item.releaseThreadId &&
+            latest.attention?.at === item.attention?.at
+              ? {
+                  ...latest,
+                  status: "merging",
+                  attention: null,
+                  workerActivityState: "running",
+                  lastWorkerActivityAt: now,
+                  consecutiveInterruptCount: NonNegativeInt.make(0),
+                  updatedAt: now,
+                }
+              : null,
+          );
+          if (saved !== null) {
+            reconciledActiveIds.add(item.itemId);
+            settleSeen.delete(item.releaseThreadId);
+            yield* note(saved, "Resumed automatically. The release agent is working again.");
+          }
+          continue;
+        }
+        const workerOrAdvisorActive =
+          (item.workerThreadId !== null && (yield* isThreadActivelyWorking(item.workerThreadId))) ||
+          (item.advisorThreadId !== null && (yield* isThreadActivelyWorking(item.advisorThreadId)));
+        if (workerOrAdvisorActive) {
+          const builderDispatch = item.attention?.kind === "dispatch-failed";
+          const saved = yield* patchItem(item, (latest, now) =>
+            canAutoRecoverActiveNeedsYou(latest) &&
+            latest.workerThreadId === item.workerThreadId &&
+            latest.advisorThreadId === item.advisorThreadId &&
+            latest.promptMessageId === item.promptMessageId &&
+            latest.attention?.at === item.attention?.at
+              ? {
+                  ...latest,
+                  status: "working",
+                  attention: null,
+                  workerActivityState: "running",
+                  lastWorkerActivityAt: now,
+                  consecutiveInterruptCount: NonNegativeInt.make(0),
+                  promptDispatchedAt: builderDispatch ? latest.promptDispatchedAt : now,
+                  updatedAt: now,
+                }
+              : null,
+          );
+          if (saved !== null) {
+            reconciledActiveIds.add(item.itemId);
+            if (item.workerThreadId) settleSeen.delete(item.workerThreadId);
+            if (item.advisorThreadId) settleSeen.delete(item.advisorThreadId);
+            yield* note(saved, "Resumed automatically. The agent is working again.");
+          }
+        }
+      }
       const gate = yield* boards.activationGate(board.projectId);
       if (gate.pendingInterrupts) continue;
       const waiting = items.filter(
         (item) =>
+          !reconciledActiveIds.has(item.itemId) &&
           canReconcileNeedsYou(item) &&
           item.attention?.kind !== "owner-question" &&
           !item.deployRecovery?.manual &&
@@ -8060,11 +8239,13 @@ export const make = Effect.gen(function* () {
 
         const nowMs = yield* Clock.currentTimeMillis;
         const active =
-          vibeThreadHasActiveTurn(shell.value) ||
-          (shell.value.session?.status !== "error" &&
-            shell.value.session?.status !== "interrupted" &&
-            liveBackgroundTasks(shell.value, nowMs) !== null) ||
-          (yield* providerHasLiveBackgroundTasks(item.workerThreadId));
+          !shell.value.hasPendingApprovals &&
+          !shell.value.hasPendingUserInput &&
+          (vibeThreadHasActiveTurn(shell.value) ||
+            (shell.value.session?.status !== "error" &&
+              shell.value.session?.status !== "interrupted" &&
+              liveBackgroundTasks(shell.value, nowMs) !== null) ||
+            (yield* providerHasLiveBackgroundTasks(item.workerThreadId)));
         const resumed = builderDispatch
           ? yield* hasBuilderDelivery(store, item).pipe(Effect.orElseSucceed(() => false))
           : active;
@@ -8078,6 +8259,9 @@ export const make = Effect.gen(function* () {
                   ...latest,
                   status: "working",
                   attention: null,
+                  workerActivityState: "running",
+                  lastWorkerActivityAt: now,
+                  consecutiveInterruptCount: NonNegativeInt.make(0),
                   promptDispatchedAt: builderDispatch ? latest.promptDispatchedAt : now,
                   updatedAt: now,
                 }
@@ -9886,10 +10070,36 @@ export const make = Effect.gen(function* () {
       yield* Effect.forkScoped(
         Stream.fromPubSub(store.interruptChanges).pipe(Stream.runForEach(() => boards.wake)),
       );
+      const wakeIfNeedsYouRecovering = (event: OrchestrationEvent) =>
+        Effect.gen(function* () {
+          if (event.type !== "thread.session-set" && event.type !== "thread.turn-start-requested") {
+            return;
+          }
+          const threadId = event.payload.threadId;
+          if (!isVibeThreadId(threadId)) return;
+          if (
+            event.type === "thread.session-set" &&
+            event.payload.session.status !== "running" &&
+            event.payload.session.status !== "starting" &&
+            event.payload.session.activeTurnId === null
+          ) {
+            return;
+          }
+          const rawItemId = itemIdOfVibeThread(threadId);
+          if (!rawItemId) return;
+          const itemOpt = yield* store
+            .getItem(VibeItemId.make(rawItemId))
+            .pipe(Effect.orElseSucceed(() => Option.none<VibeItemRecord>()));
+          if (Option.isSome(itemOpt) && itemOpt.value.status === "needs-you") {
+            yield* boards.changed(itemOpt.value.projectId);
+            yield* boards.wake;
+          }
+        });
       yield* Effect.forkScoped(
         Stream.suspend(() => rawEngine.streamDomainEvents).pipe(
           Stream.runForEach((event) =>
             onRoleQuestionEvent(event).pipe(
+              Effect.andThen(wakeIfNeedsYouRecovering(event)),
               Effect.andThen(
                 event.type === "thread.deleted" && isVibeIntakeThreadId(event.payload.threadId)
                   ? boards.reconcileAutoIntakeRuns(undefined, {

@@ -72,6 +72,7 @@ export function makeRuntimeEventActivityProcessor(ctx: ProviderRuntimeIngestionC
 
         const shouldApplyRuntimeError =
           eventMatchesSession &&
+          !lifecycle.isLateSupersededTurnEvent &&
           (!STRICT_PROVIDER_LIFECYCLE_GUARD ||
             (!lifecycleWasStopped &&
               (activeTurnId === null ||
@@ -189,9 +190,11 @@ export function makeRuntimeEventActivityProcessor(ctx: ProviderRuntimeIngestionC
         }
       }
 
-      const activities = runtimeErrorIsDeferredRecovery
-        ? []
-        : runtimeEventToActivities(event, taskTitle);
+      const activities =
+        runtimeErrorIsDeferredRecovery ||
+        (event.type === "runtime.error" && lifecycle.isLateSupersededTurnEvent)
+          ? []
+          : runtimeEventToActivities(event, taskTitle);
       yield* Effect.forEach(activities, (activity) =>
         Effect.all([
           providerCommandId(event, "thread-activity-append"),

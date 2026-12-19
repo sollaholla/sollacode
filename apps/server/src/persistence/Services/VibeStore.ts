@@ -247,6 +247,11 @@ export interface VibeAttentionItemRow {
   readonly itemId: VibeItemId;
   readonly title: string;
   readonly attention: VibeAttention;
+  readonly workerThreadId?: ThreadId | null;
+  readonly advisorThreadId?: ThreadId | null;
+  readonly activeReviewId?: string | null;
+  readonly reviewerThreadId?: ThreadId | null;
+  readonly releaseThreadId?: ThreadId | null;
 }
 
 export interface VibeDeployAlertCandidate {

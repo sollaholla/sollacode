@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, OrchestrationEvent } from "@t3tools/contracts";
+import { EnvironmentId, EventId, OrchestrationEvent, ThreadId } from "@t3tools/contracts";
 import { DateTime, Deferred, Effect, Layer, Schema, Stream } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 import { expect } from "vite-plus/test";
@@ -8,6 +8,7 @@ import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
+import { runMigrations } from "../persistence/Migrations.ts";
 import { VmAgentWorkspace } from "../vm/VmAgentWorkspace.ts";
 import { WebPush, type PushAttention } from "./WebPush.ts";
 import { pushActionForEvent, WebPushReactorLive } from "./WebPushReactor.ts";
@@ -427,5 +428,115 @@ it.effect(
         [`vibe:item-1:${firstAt}`, `vibe:item-1:${secondAt}`],
       );
       assert.deepEqual(cancelled, [`vibe:item-1:${firstAt}`]);
+    }).pipe(Effect.provide(SqlitePersistenceMemory), Effect.scoped),
+);
+
+it.effect(
+  "suppresses usage-limit push during active recovery pendingWork and cancels stale usage push once session resumes running",
+  () =>
+    Effect.gen(function* () {
+      const published: PushAttention[] = [];
+      const cancelled: string[] = [];
+      const environmentId = EnvironmentId.make("host");
+      const threadId = ThreadId.make("thread-recovering-1");
+      const recoveringThreadId = ThreadId.make("thread-pending-work-1");
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      yield* sql`
+        INSERT INTO projection_threads (
+          thread_id, project_id, title, model_selection_json, runtime_mode, interaction_mode,
+          branch, worktree_path, latest_turn_id, pending_work_kind, created_at, updated_at
+        ) VALUES
+          (${threadId}, 'proj-1', 'Chat 1', '{}', 'full-access', 'default', NULL, NULL, NULL, NULL, '2026-12-19T10:00:00.000Z', '2026-12-19T10:00:00.000Z'),
+          (${recoveringThreadId}, 'proj-1', 'Chat 2', '{}', 'full-access', 'default', NULL, NULL, NULL, 'active-turn-recovery', '2026-12-19T10:00:00.000Z', '2026-12-19T10:00:00.000Z')
+      `;
+      const eventsDone = yield* Deferred.make<void>();
+      const makeSessionEvent = (
+        id: ThreadId,
+        status: "error" | "running",
+        lastError: string | null,
+        updatedAt: string,
+        activeTurnId: string | null,
+      ) =>
+        ({
+          sequence: 1,
+          eventId: EventId.make(`ev-${id}-${status}`),
+          aggregateKind: "thread",
+          aggregateId: id,
+          occurredAt: updatedAt,
+          commandId: null,
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+          type: "thread.session-set",
+          payload: {
+            threadId: id,
+            session: {
+              threadId: id,
+              status,
+              providerName: "codex",
+              runtimeMode: "full-access",
+              activeTurnId,
+              lastError,
+              updatedAt,
+            },
+          },
+        }) as unknown as OrchestrationEvent;
+
+      const streamDomainEvents = Stream.make(
+        // Recovering thread with pendingWork must NOT emit a usage push.
+        makeSessionEvent(
+          recoveringThreadId,
+          "error",
+          "Rate limit exceeded (429)",
+          "2026-12-19T10:01:00.000Z",
+          null,
+        ),
+        // Regular paused thread emits a usage push, then cancels it once running resumes.
+        makeSessionEvent(
+          threadId,
+          "error",
+          "Rate limit exceeded (429)",
+          "2026-12-19T10:02:00.000Z",
+          null,
+        ),
+        makeSessionEvent(threadId, "running", null, "2026-12-19T10:03:00.000Z", "turn-resumed-1"),
+      ).pipe(Stream.ensuring(Deferred.succeed(eventsDone, undefined).pipe(Effect.asVoid)));
+
+      yield* Layer.build(
+        WebPushReactorLive.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.mock(WebPush)({
+                publish: (value) =>
+                  Effect.sync(() => {
+                    published.push(value);
+                  }),
+                cancel: (key) =>
+                  Effect.sync(() => {
+                    cancelled.push(key);
+                  }),
+              }),
+              Layer.mock(VmAgentWorkspace)({
+                subscribeAttention: () => Effect.succeed(() => {}),
+                subscribeBlockers: () => Effect.succeed(() => {}),
+              }),
+              Layer.mock(OrchestrationEngineService)({
+                streamDomainEvents,
+              }),
+              Layer.mock(ServerEnvironment)({
+                getEnvironmentId: Effect.succeed(environmentId),
+              }),
+              Layer.mock(ProjectionSnapshotQuery)({}),
+            ),
+          ),
+        ),
+      );
+      yield* Deferred.await(eventsDone);
+      assert.deepStrictEqual(
+        published.map((item) => item.key),
+        [`usage:${threadId}:2026-12-19T10:02:00.000Z`],
+      );
+      assert.deepStrictEqual(cancelled, [`usage:${threadId}:2026-12-19T10:02:00.000Z`]);
     }).pipe(Effect.provide(SqlitePersistenceMemory), Effect.scoped),
 );
