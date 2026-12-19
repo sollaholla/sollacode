@@ -16,6 +16,7 @@ import { WorkspaceConsultToolkit } from "./toolkits/consult/tools.ts";
 import { ContactsToolkit } from "./toolkits/contacts/tools.ts";
 import { CredentialRequestToolkit } from "./toolkits/credentialRequest/tools.ts";
 import { DisplayImageToolkit } from "./toolkits/displayImage/tools.ts";
+import { SharedEvidenceToolkit } from "./toolkits/evidence/tools.ts";
 import { ThreadHistoryToolkit } from "./toolkits/history/tools.ts";
 import { JevToolkit } from "./toolkits/jev/tools.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit } from "./toolkits/preview/tools.ts";
@@ -77,6 +78,7 @@ const MCP_TOOLKIT_CATALOG_SPECS: ReadonlyArray<McpToolkitCatalogSpec> = [
   },
   { category: "t3-code", toolkit: ReplyToolkit, isAvailable: alwaysAvailable },
   { category: "t3-code", toolkit: DisplayImageToolkit, isAvailable: alwaysAvailable },
+  { category: "t3-code", toolkit: SharedEvidenceToolkit, isAvailable: alwaysAvailable },
   {
     category: "t3-collaboration",
     toolkit: ThreadCollaborationToolkit,

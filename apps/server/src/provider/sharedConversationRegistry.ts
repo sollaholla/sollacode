@@ -134,6 +134,10 @@ export function getSharedHostForChat(childThreadId: ThreadId): ThreadId | undefi
   return sharedHostByChat.get(childThreadId);
 }
 
+export function isChatInSharedMode(threadId: ThreadId): boolean {
+  return sharedHostByChat.has(threadId) || chatsBySharedHost.has(threadId);
+}
+
 export function listSharedHostChats(hostThreadId: ThreadId): ReadonlyArray<ThreadId> {
   const owned = chatsBySharedHost.get(hostThreadId);
   return owned ? [...owned] : [];
