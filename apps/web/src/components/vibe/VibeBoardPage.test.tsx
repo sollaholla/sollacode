@@ -25,6 +25,8 @@ import {
   type VibeBoardSteeringState,
   type VibeItem,
   type VibeItemId,
+  type VibeNote,
+  type VibeNoteId,
   type VibeReleaseHistoryEntry,
   type VibeReleaseId,
   type VibeReview,
@@ -674,6 +676,7 @@ function makeSnapshot(overrides: {
   readonly updatedAt?: string;
   readonly items?: ReadonlyArray<VibeItem>;
   readonly reviews?: ReadonlyArray<VibeReview>;
+  readonly notes?: ReadonlyArray<VibeNote>;
   readonly recentReleases?: ReadonlyArray<VibeReleaseHistoryEntry>;
   readonly activeDeployCount?: number;
   readonly steering?: VibeBoardSteeringState | null;
@@ -711,7 +714,7 @@ function makeSnapshot(overrides: {
     },
     items: [...(overrides.items ?? [])],
     reviews: [...(overrides.reviews ?? [])],
-    notes: [],
+    notes: [...(overrides.notes ?? [])],
     recentReleases: [...(overrides.recentReleases ?? [])],
     ...(overrides.activeDeployCount !== undefined
       ? { activeDeployCount: overrides.activeDeployCount }
@@ -13052,4 +13055,154 @@ describe("VibeBoardPage", () => {
       container.remove();
     }
   });
+
+  defineTest(
+    "browser geometry displays live worker activity freshness pills, rolled-up interrupt previews, and stalled card highlights cleanly without inflating compact controls",
+    async () => {
+      const now = Date.now();
+      const twoMinAgo = new Date(now - 2 * 60_000).toISOString();
+      const oneMinAgo = new Date(now - 60_000).toISOString();
+      const fourMinAgo = new Date(now - 4 * 60_000).toISOString();
+      const twoHoursAgo = new Date(now - 2 * 60 * 60_000).toISOString();
+
+      const activeItem: VibeItem = {
+        ...makeItem("item-active", "working"),
+        title: "Stream live worker telemetry",
+        workerActivityState: "running",
+        lastWorkerActivityAt: twoMinAgo,
+        consecutiveInterruptCount: 0,
+        updatedAt: twoHoursAgo,
+      };
+      const retryingItem: VibeItem = {
+        ...makeItem("item-retrying", "reviewing"),
+        title: "Review rolled-up interrupts",
+        workerActivityState: "retrying",
+        lastWorkerActivityAt: oneMinAgo,
+        consecutiveInterruptCount: 2,
+        updatedAt: twoHoursAgo,
+      };
+      const stalledItem: VibeItem = {
+        ...makeItem("item-stalled", "needs-you"),
+        title: "Resolve repeated provider disconnect",
+        workerActivityState: "stalled",
+        lastWorkerActivityAt: fourMinAgo,
+        consecutiveInterruptCount: 3,
+        updatedAt: fourMinAgo,
+        attention: {
+          kind: "dispatch-failed",
+          message: "Builder stopped 3 times without making progress.",
+          at: fourMinAgo,
+        },
+      };
+      const plainDoneItem: VibeItem = {
+        ...makeItem("item-done-clean", "done"),
+        title: "Completed cleanup",
+        workerActivityState: "running",
+        lastWorkerActivityAt: oneMinAgo,
+      };
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          status: "running",
+          items: [activeItem, retryingItem, stalledItem, plainDoneItem],
+          notes: [
+            {
+              noteId: "note-retry-rollup" as VibeNoteId,
+              itemId: retryingItem.itemId,
+              kind: "system",
+              text: "Reviewer session was interrupted before finishing. Retrying automatically.",
+              createdAt: oneMinAgo,
+              repeatCount: 2,
+              firstCreatedAt: fourMinAgo,
+              lastOccurredAt: oneMinAgo,
+              recentTimestamps: [fourMinAgo, oneMinAgo],
+            },
+          ],
+        }),
+      );
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.appendChild(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        const browserPage = inBrowser ? (await import("vite-plus/test/browser")).page : null;
+        if (inBrowser && browserPage) {
+          await import("../../index.css");
+          await browserPage.viewport(1280, 820);
+        }
+        await render();
+
+        // Working card keeps live freshness pill visible even with footer controls (Stop/Steer).
+        const activeBadge = container.querySelector<HTMLElement>(
+          '[data-testid="vibe-item-worker-activity-item-active"]',
+        );
+        expect(activeBadge).not.toBeNull();
+        expect(activeBadge?.textContent).toContain("Active 2m ago");
+        expect(activeBadge?.getAttribute("title")).toContain("last worker activity");
+        expect(activeBadge?.getAttribute("title")).toContain("Last lane change");
+        if (inBrowser) {
+          expect(activeBadge!.getBoundingClientRect().height).toBeLessThan(32);
+        }
+
+        // Retrying card displays retrying freshness + rolled-up preview line without duplicating interrupt count.
+        const retryingBadge = container.querySelector<HTMLElement>(
+          '[data-testid="vibe-item-worker-activity-item-retrying"]',
+        );
+        expect(retryingBadge?.textContent).toContain("Retrying · 1m ago");
+        const rollupPreview = container.querySelector(
+          '[data-testid="vibe-item-interrupt-rollup-item-retrying"]',
+        );
+        expect(rollupPreview?.textContent).toContain("Interrupted 2x, last 1m ago");
+
+        // Stalled card in Needs you shows prominent stalled freshness, interrupt count, and alert highlight.
+        const stalledBadge = container.querySelector<HTMLElement>(
+          '[data-testid="vibe-item-worker-activity-item-stalled"]',
+        );
+        expect(stalledBadge?.textContent).toContain("Stalled · 4m ago");
+        expect(stalledBadge?.getAttribute("data-worker-activity-state")).toBe("stalled");
+        expect(
+          container.querySelector('[data-testid="vibe-item-interrupt-count-item-stalled"]')
+            ?.textContent,
+        ).toContain("3x interrupted");
+        expect(container.querySelector('[data-stalled-alert="true"]')?.textContent).toContain(
+          "Builder stopped 3 times without making progress.",
+        );
+
+        // Completed items never display live worker freshness clutter.
+        expect(
+          container.querySelector('[data-testid="vibe-item-worker-activity-item-done-clean"]'),
+        ).toBeNull();
+
+        if (inBrowser && browserPage) {
+          // Verify zero horizontal page overflow at desktop and mobile widths in both themes.
+          document.documentElement.classList.remove("dark");
+          await act(async () => {
+            await new Promise((r) => setTimeout(r, 40));
+          });
+          expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+            document.documentElement.clientWidth + 2,
+          );
+          document.documentElement.classList.add("dark");
+          await act(async () => {
+            await new Promise((r) => setTimeout(r, 40));
+          });
+          expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+            document.documentElement.clientWidth + 2,
+          );
+          await browserPage.viewport(375, 812);
+          await act(async () => {
+            await new Promise((r) => setTimeout(r, 50));
+          });
+          expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+            document.documentElement.clientWidth + 2,
+          );
+        }
+      } finally {
+        document.documentElement.classList.remove("dark");
+        await unmount();
+        container.remove();
+      }
+    },
+  );
 });

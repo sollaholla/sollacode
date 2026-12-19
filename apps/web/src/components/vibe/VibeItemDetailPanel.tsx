@@ -118,6 +118,15 @@ import ChatMarkdown from "../ChatMarkdown";
 import { KeepWorktreeSwitch } from "./WorktreeStorage";
 import { DurableJobs } from "./DurableJobs";
 import { VibeHoldDecisionControls } from "./VibeHoldDecisionControls";
+import {
+  formatActivityTimestampDetail,
+  formatCompactRelativeAgo,
+  formatInterruptRollupSummary,
+  formatWorkerActivityPresentation,
+  getConsecutiveInterruptCount,
+  groupActivityNotes,
+  isStalledEscalation,
+} from "./vibeWorkerActivity";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -1022,6 +1031,10 @@ export function VibeItemDetailPanel({
   const [visibleScreenshotCount, setVisibleScreenshotCount] = useState(SCREENSHOT_PAGE_SIZE);
   const lastScreenshotScrollLoadCountRef = useRef<number | null>(null);
   const [visibleNoteCount, setVisibleNoteCount] = useState(ACTIVITY_PAGE_SIZE);
+  const [expandedInterruptRollups, setExpandedInterruptRollups] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [clockNowMs, setClockNowMs] = useState(() => Date.now());
   const attachmentInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -1060,7 +1073,14 @@ export function VibeItemDetailPanel({
     setVisibleScreenshotCount(SCREENSHOT_PAGE_SIZE);
     lastScreenshotScrollLoadCountRef.current = null;
     setVisibleNoteCount(ACTIVITY_PAGE_SIZE);
+    setExpandedInterruptRollups(new Set());
   }, [item.itemId, item.title, item.description]);
+
+  useEffect(() => {
+    setClockNowMs(Date.now());
+    const timer = window.setInterval(() => setClockNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [item.itemId]);
 
   const updateItem = useAtomCommand(vibeEnvironment.updateItem, { reportFailure: false });
   const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
@@ -1444,10 +1464,27 @@ export function VibeItemDetailPanel({
     [activeThreadRef, environmentId, item.releaseThreadId],
   );
   const orderedNotes = useMemo(() => notes.toReversed(), [notes]);
+  const groupedNotes = useMemo(() => groupActivityNotes(orderedNotes), [orderedNotes]);
   const visibleNotes = useMemo(
-    () => orderedNotes.slice(0, visibleNoteCount),
-    [orderedNotes, visibleNoteCount],
+    () => groupedNotes.slice(0, visibleNoteCount),
+    [groupedNotes, visibleNoteCount],
   );
+  const workerActivity = useMemo(
+    () => formatWorkerActivityPresentation(item, clockNowMs),
+    [clockNowMs, item],
+  );
+  const stalledEscalation = isStalledEscalation(item);
+  const consecutiveInterrupts = getConsecutiveInterruptCount(item);
+  const workerActivityDetail = formatActivityTimestampDetail(item.lastWorkerActivityAt, clockNowMs);
+  const laneUpdatedDetail = formatActivityTimestampDetail(item.updatedAt, clockNowMs);
+  const toggleInterruptRollup = useCallback((key: string) => {
+    setExpandedInterruptRollups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
 
   async function handleSaveBrief() {
     const trimmed = title.trim();
@@ -2116,6 +2153,37 @@ export function VibeItemDetailPanel({
                   Round {item.reviewRound}
                 </span>
               ) : null}
+              {workerActivity ? (
+                <span
+                  data-testid="vibe-detail-worker-activity"
+                  data-worker-activity-state={workerActivity.state}
+                  title={workerActivity.tooltip}
+                  className={cn(
+                    "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] leading-normal font-medium tabular-nums",
+                    workerActivity.tone === "stalled"
+                      ? "border-rose-500/40 bg-rose-500/12 font-semibold text-rose-700 dark:text-rose-300"
+                      : workerActivity.tone === "retrying"
+                        ? "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-300"
+                        : workerActivity.tone === "active"
+                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                          : "border-border/75 bg-muted/65 text-muted-foreground",
+                  )}
+                >
+                  {workerActivity.tone === "stalled" ? (
+                    <AlertTriangleIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                  ) : workerActivity.tone === "retrying" ? (
+                    <RepeatIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                  ) : workerActivity.tone === "active" ? (
+                    <span
+                      className="size-1.5 shrink-0 rounded-full bg-emerald-500"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <ClockIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="truncate">{workerActivity.label}</span>
+                </span>
+              ) : null}
             </div>
             <h2
               ref={titleFocus}
@@ -2124,6 +2192,28 @@ export function VibeItemDetailPanel({
             >
               {item.title}
             </h2>
+            {workerActivityDetail ? (
+              <div
+                data-testid="vibe-detail-activity-timestamps"
+                className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground"
+              >
+                <span className="tabular-nums" title={workerActivityDetail}>
+                  Last worker activity:{" "}
+                  <span className="font-medium text-foreground/85">
+                    {formatCompactRelativeAgo(item.lastWorkerActivityAt, clockNowMs) ??
+                      workerActivityDetail}
+                  </span>
+                </span>
+                {laneUpdatedDetail ? (
+                  <span className="tabular-nums" title={laneUpdatedDetail}>
+                    Lane updated:{" "}
+                    <span className="text-foreground/75">
+                      {formatCompactRelativeAgo(item.updatedAt, clockNowMs) ?? laneUpdatedDetail}
+                    </span>
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
           </div>
           <Button
             type="button"
@@ -2262,7 +2352,11 @@ export function VibeItemDetailPanel({
             <div
               className={cn(
                 "flex flex-col gap-2.5 rounded-xl border p-3.5 text-xs",
-                cancelled ? "border-border bg-muted/50" : "border-amber-500/35 bg-amber-500/10",
+                cancelled
+                  ? "border-border bg-muted/50"
+                  : stalledEscalation && !editPause
+                    ? "border-rose-500/40 bg-rose-500/[0.09]"
+                    : "border-amber-500/35 bg-amber-500/10",
               )}
             >
               {editPause ? (
@@ -2291,26 +2385,48 @@ export function VibeItemDetailPanel({
                   )}
                 </div>
               ) : (
-                <div
-                  className={cn(
-                    "flex items-start gap-2 font-medium leading-snug",
-                    cancelled ? "text-muted-foreground" : "text-amber-800 dark:text-amber-300",
-                  )}
-                >
-                  {cancelled ? null : (
-                    <AlertTriangleIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-                  )}
-                  <VibeCollapsibleText
-                    text={item.attention.message}
-                    expandLabel={
-                      item.attention.kind === "owner-question"
-                        ? "Show full question"
-                        : item.attention.kind === "owner-attestation"
-                          ? "Show full message"
-                          : "Show full error"
-                    }
-                    className="min-w-0 flex-1"
-                  />
+                <div className="space-y-1.5">
+                  {stalledEscalation && !cancelled ? (
+                    <div
+                      data-testid="vibe-detail-stalled-alert"
+                      className="space-y-0.5 text-rose-800 dark:text-rose-200"
+                    >
+                      <h3 className="flex items-center gap-1.5 font-semibold">
+                        <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
+                        Worker stalled — needs your intervention
+                      </h3>
+                      <p className="text-[11px] leading-relaxed text-rose-800/90 dark:text-rose-200/90">
+                        {consecutiveInterrupts >= 2
+                          ? `The worker stopped ${consecutiveInterrupts} times in a row without making progress. Use Retry now to restart or inspect the worker chat.`
+                          : "The worker stopped repeatedly without making progress. Use Retry now to restart or inspect the worker chat."}
+                      </p>
+                    </div>
+                  ) : null}
+                  <div
+                    className={cn(
+                      "flex items-start gap-2 font-medium leading-snug",
+                      cancelled
+                        ? "text-muted-foreground"
+                        : stalledEscalation
+                          ? "text-rose-900 dark:text-rose-100"
+                          : "text-amber-800 dark:text-amber-300",
+                    )}
+                  >
+                    {cancelled || stalledEscalation ? null : (
+                      <AlertTriangleIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                    )}
+                    <VibeCollapsibleText
+                      text={item.attention.message}
+                      expandLabel={
+                        item.attention.kind === "owner-question"
+                          ? "Show full question"
+                          : item.attention.kind === "owner-attestation"
+                            ? "Show full message"
+                            : "Show full error"
+                      }
+                      className="min-w-0 flex-1"
+                    />
+                  </div>
                 </div>
               )}
               {item.attention.kind === "owner-attestation" ? (
@@ -3632,15 +3748,15 @@ export function VibeItemDetailPanel({
           <section className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Activity ({notes.length})
+                Activity ({groupedNotes.length})
               </h3>
-              {orderedNotes.length > ACTIVITY_PAGE_SIZE ? (
+              {groupedNotes.length > ACTIVITY_PAGE_SIZE ? (
                 <span className="text-[10px] tabular-nums text-muted-foreground">
-                  Showing {Math.min(visibleNoteCount, orderedNotes.length)} of {orderedNotes.length}
+                  Showing {Math.min(visibleNoteCount, groupedNotes.length)} of {groupedNotes.length}
                 </span>
               ) : null}
             </div>
-            {notes.length === 0 ? (
+            {groupedNotes.length === 0 ? (
               <p className="rounded-xl border border-dashed border-border/70 px-3.5 py-4 text-center text-xs text-muted-foreground">
                 No activity recorded yet.
               </p>
@@ -3652,47 +3768,145 @@ export function VibeItemDetailPanel({
                   const target = event.currentTarget;
                   if (
                     target.scrollTop > 0 &&
-                    visibleNoteCount < orderedNotes.length &&
+                    visibleNoteCount < groupedNotes.length &&
                     target.scrollHeight - target.scrollTop - target.clientHeight < 100
                   ) {
                     setVisibleNoteCount((prev) =>
-                      Math.min(orderedNotes.length, prev + ACTIVITY_PAGE_SIZE),
+                      Math.min(groupedNotes.length, prev + ACTIVITY_PAGE_SIZE),
                     );
                   }
                 }}
                 className="flex max-h-52 min-w-0 flex-col gap-1.5 overflow-x-hidden overflow-y-auto rounded-lg pr-0.5 focus-visible:outline-2 focus-visible:outline-ring"
               >
-                {visibleNotes.map((note) => (
-                  <li
-                    key={note.noteId}
-                    aria-label={note.kind === "system" ? "System note" : "Progress note"}
-                    className={cn(
-                      "min-w-0 shrink-0 rounded-lg border border-border/70 px-3 py-2 text-xs leading-relaxed",
-                      note.kind === "system"
-                        ? "bg-muted/30 text-muted-foreground"
-                        : "bg-background/80 text-foreground",
-                    )}
-                  >
-                    {note.kind === "system" ? (
-                      <span className="mb-1 inline-flex items-center rounded bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-                        System
-                      </span>
-                    ) : null}
-                    <ChatMarkdown
-                      text={note.text}
-                      cwd={markdownCwd}
-                      environmentId={environmentId}
-                      threadRef={note.kind === "progress" ? activeThreadRef : undefined}
-                      lineBreaks
-                      minSemanticHeadingLevel={4}
+                {visibleNotes.map((entry) => {
+                  if (entry.kind === "interrupt-rollup") {
+                    const expanded = expandedInterruptRollups.has(entry.key);
+                    const detailsId = `vibe-interrupt-rollup-${entry.key}`;
+                    const summary = formatInterruptRollupSummary(entry, clockNowMs);
+                    const firstLabel = formatActivityTimestampDetail(
+                      entry.firstOccurredAt,
+                      clockNowMs,
+                    );
+                    const lastLabel = formatActivityTimestampDetail(
+                      entry.lastOccurredAt,
+                      clockNowMs,
+                    );
+                    return (
+                      <li
+                        key={entry.key}
+                        data-testid="vibe-activity-interrupt-rollup"
+                        aria-label={`System interrupt roll-up: ${summary}`}
+                        className="min-w-0 shrink-0 rounded-lg border border-amber-500/30 bg-amber-500/[0.06] px-3 py-2 text-xs leading-relaxed text-foreground"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                              System
+                            </span>
+                            <span className="inline-flex min-w-0 items-center gap-1 font-medium tabular-nums text-amber-900 dark:text-amber-200">
+                              <RepeatIcon className="size-3 shrink-0" aria-hidden="true" />
+                              <span className="truncate">{summary}</span>
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            aria-expanded={expanded}
+                            aria-controls={detailsId}
+                            onClick={() => toggleInterruptRollup(entry.key)}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                          >
+                            {expanded ? (
+                              <ChevronDownIcon className="size-3 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <ChevronRightIcon className="size-3 shrink-0" aria-hidden="true" />
+                            )}
+                            <span>{expanded ? "Hide details" : "Details"}</span>
+                          </button>
+                        </div>
+                        {expanded ? (
+                          <div
+                            id={detailsId}
+                            className="mt-2 space-y-1.5 border-t border-amber-500/20 pt-2 text-[11px] text-muted-foreground"
+                          >
+                            <div className="flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
+                              {firstLabel ? (
+                                <span>
+                                  First: <span className="text-foreground/85">{firstLabel}</span>
+                                </span>
+                              ) : null}
+                              {lastLabel ? (
+                                <span>
+                                  Last: <span className="text-foreground/85">{lastLabel}</span>
+                                </span>
+                              ) : null}
+                            </div>
+                            {entry.recentTimestamps.length > 0 ? (
+                              <div className="space-y-0.5">
+                                <span className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                                  Recent occurrences ({entry.recentTimestamps.length})
+                                </span>
+                                <ul className="flex flex-wrap gap-1">
+                                  {entry.recentTimestamps.map((ts) => {
+                                    const formatted = formatActivityTimestampDetail(ts, clockNowMs);
+                                    return (
+                                      <li
+                                        key={ts}
+                                        className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground/80"
+                                      >
+                                        {formatted ?? ts}
+                                      </li>
+                                    );
+                                  })}
+                                </ul>
+                              </div>
+                            ) : null}
+                            <ChatMarkdown
+                              text={entry.text}
+                              cwd={markdownCwd}
+                              environmentId={environmentId}
+                              lineBreaks
+                              minSemanticHeadingLevel={4}
+                              className="chat-markdown-compact text-xs leading-relaxed text-muted-foreground"
+                            />
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  }
+
+                  const note = entry.note;
+                  return (
+                    <li
+                      key={entry.key}
+                      aria-label={note.kind === "system" ? "System note" : "Progress note"}
                       className={cn(
-                        "chat-markdown-compact text-xs leading-relaxed",
-                        note.kind === "system" ? "text-muted-foreground" : "text-foreground",
+                        "min-w-0 shrink-0 rounded-lg border border-border/70 px-3 py-2 text-xs leading-relaxed",
+                        note.kind === "system"
+                          ? "bg-muted/30 text-muted-foreground"
+                          : "bg-background/80 text-foreground",
                       )}
-                    />
-                  </li>
-                ))}
-                {visibleNoteCount < orderedNotes.length ? (
+                    >
+                      {note.kind === "system" ? (
+                        <span className="mb-1 inline-flex items-center rounded bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                          System
+                        </span>
+                      ) : null}
+                      <ChatMarkdown
+                        text={note.text}
+                        cwd={markdownCwd}
+                        environmentId={environmentId}
+                        threadRef={note.kind === "progress" ? activeThreadRef : undefined}
+                        lineBreaks
+                        minSemanticHeadingLevel={4}
+                        className={cn(
+                          "chat-markdown-compact text-xs leading-relaxed",
+                          note.kind === "system" ? "text-muted-foreground" : "text-foreground",
+                        )}
+                      />
+                    </li>
+                  );
+                })}
+                {visibleNoteCount < groupedNotes.length ? (
                   <li className="flex shrink-0 justify-center py-0.5">
                     <Button
                       type="button"
@@ -3701,11 +3915,11 @@ export function VibeItemDetailPanel({
                       className="h-6 text-[11px] text-muted-foreground hover:text-foreground"
                       onClick={() =>
                         setVisibleNoteCount((prev) =>
-                          Math.min(orderedNotes.length, prev + ACTIVITY_PAGE_SIZE),
+                          Math.min(groupedNotes.length, prev + ACTIVITY_PAGE_SIZE),
                         )
                       }
                     >
-                      Load older ({orderedNotes.length - visibleNoteCount} remaining)
+                      Load older ({groupedNotes.length - visibleNoteCount} remaining)
                     </Button>
                   </li>
                 ) : null}

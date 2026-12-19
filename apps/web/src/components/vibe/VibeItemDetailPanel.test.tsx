@@ -4938,4 +4938,83 @@ describe("VibeItemDetailPanel merge resolution", () => {
     ).toBeNull();
     await standalone.unmount();
   });
+
+  it("shows live worker activity separately from updatedAt, escalates stalled alerts, and rolls up repeated interrupts with expandable timestamps", async () => {
+    const now = Date.now();
+    const twoMinAgo = new Date(now - 2 * 60_000).toISOString();
+    const fourMinAgo = new Date(now - 4 * 60_000).toISOString();
+    const eightMinAgo = new Date(now - 8 * 60_000).toISOString();
+    const twoHoursAgo = new Date(now - 2 * 60 * 60_000).toISOString();
+
+    const { container, unmount } = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        workerActivityState: "stalled",
+        lastWorkerActivityAt: twoMinAgo,
+        consecutiveInterruptCount: 3,
+        updatedAt: twoHoursAgo,
+        attention: {
+          kind: "dispatch-failed",
+          message: "Worker turn interrupted 3 times without making progress.",
+          at: twoMinAgo,
+        },
+      }),
+      notes: [
+        makeNote({
+          noteId: "note-progress",
+          kind: "progress",
+          text: "Completed initial schema wiring.",
+          createdAt: eightMinAgo,
+        }),
+        makeNote({
+          noteId: "note-rollup",
+          kind: "system",
+          text: "Builder turn was interrupted before finishing. Retrying automatically.",
+          createdAt: twoMinAgo,
+          repeatCount: 3,
+          firstCreatedAt: eightMinAgo,
+          lastOccurredAt: twoMinAgo,
+          recentTimestamps: [eightMinAgo, fourMinAgo, twoMinAgo],
+        }),
+      ],
+    });
+
+    try {
+      const activityBadge = container.querySelector('[data-testid="vibe-detail-worker-activity"]');
+      expect(activityBadge?.textContent).toContain("Stalled");
+      expect(activityBadge?.getAttribute("data-worker-activity-state")).toBe("stalled");
+
+      const timestamps = container.querySelector('[data-testid="vibe-detail-activity-timestamps"]');
+      expect(timestamps?.textContent).toContain("Last worker activity:");
+      expect(timestamps?.textContent).toContain("2m ago");
+      expect(timestamps?.textContent).toContain("Lane updated:");
+      expect(timestamps?.textContent).toContain("2h ago");
+
+      const stalledAlert = container.querySelector('[data-testid="vibe-detail-stalled-alert"]');
+      expect(stalledAlert?.textContent).toContain("Worker stalled");
+      expect(stalledAlert?.textContent).toContain("3 times in a row");
+
+      const rollupRow = container.querySelector('[data-testid="vibe-activity-interrupt-rollup"]');
+      expect(rollupRow).not.toBeNull();
+      expect(rollupRow?.textContent).toContain("Interrupted 3x, last 2m ago");
+      // Progress note remains distinct and visible alongside the roll-up.
+      expect(container.textContent).toContain("Completed initial schema wiring.");
+
+      // Disclosure is collapsed by default and toggles cleanly via click.
+      const toggleBtn = rollupRow!.querySelector<HTMLButtonElement>("button[aria-expanded]");
+      expect(toggleBtn?.getAttribute("aria-expanded")).toBe("false");
+      expect(rollupRow?.textContent).not.toContain("Recent occurrences (3)");
+
+      await act(async () => {
+        toggleBtn!.click();
+      });
+      expect(toggleBtn?.getAttribute("aria-expanded")).toBe("true");
+      expect(rollupRow?.textContent).toContain("Recent occurrences (3)");
+      expect(rollupRow?.textContent).toContain(
+        "Builder turn was interrupted before finishing. Retrying automatically.",
+      );
+    } finally {
+      await unmount();
+    }
+  });
 });
