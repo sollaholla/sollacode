@@ -171,6 +171,7 @@ export function isPausedFailedSession(
             }
           | null
           | undefined;
+        readonly latestTurn?: { readonly state?: string | null | undefined } | null | undefined;
         readonly pendingWork?: unknown;
       }
     | null
@@ -180,6 +181,7 @@ export function isPausedFailedSession(
     thread?.session != null &&
     ["error", "stopped", "interrupted"].includes(thread.session.status) &&
     thread.session.activeTurnId == null &&
+    thread.latestTurn?.state !== "running" &&
     Boolean(thread.session.lastError?.trim()) &&
     thread.pendingWork == null
   );

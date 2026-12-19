@@ -8616,6 +8616,7 @@ export function VibeBoardPage({
           allowedTags={board?.allowedTags}
           roleModelConfig={itemRoleModelConfig}
           hostResources={board?.hostResources}
+          hostResourceStates={snapshot?.hostResources}
           deviceLabel={boardEnvironmentLabel ?? undefined}
           mobileLayoutOverride={releaseOpen ? detailMobileLayoutAtReleaseOpen : undefined}
           onOpenRelease={(resolveTarget) => openReleaseDialog("current", resolveTarget)}

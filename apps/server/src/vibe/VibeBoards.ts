@@ -143,6 +143,7 @@ import {
   loadEffectiveDeviceResources,
   readWorkerHostResourceStatus,
   reconcileHostResourceLeasesTx,
+  reconcileItemRequiredResourcesChangeTx,
   releaseHostResourceLeaseTx,
   requestHostResourceLeaseTx,
   revokeHostResourceLeaseTx,
@@ -161,6 +162,7 @@ import {
   type MergeWaitStatusResult,
   type RequestMergeWaitResult,
 } from "./mergeWaits.ts";
+import { liveBackgroundTasks } from "@t3tools/shared/threadWorking";
 import { describeCi } from "./attestedCi.ts";
 import {
   attachCi,
@@ -1205,6 +1207,10 @@ export function toVibeReview(
     completedAt: record.completedAt,
   };
 }
+
+const TRANSIENT_INTERRUPTION_ATTENTION_KINDS: ReadonlySet<
+  NonNullable<VibeItem["attention"]>["kind"]
+> = new Set(["stopped", "turn-failed", "dispatch-failed", "scheduler-timeout", "no-submit"]);
 
 export const vibeThreadHasActiveTurn = (shell: OrchestrationThreadShell): boolean =>
   shell.archivedAt === null &&
@@ -3663,6 +3669,31 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  const isLeaseThreadTurnEnded = (threadId: ThreadId, leaseRequestedAt: IsoDateTime) =>
+    Effect.gen(function* () {
+      const shellOpt = yield* projections
+        .getThreadShellById(threadId)
+        .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+      if (Option.isNone(shellOpt)) return false;
+      const shell = shellOpt.value;
+      const nowMs = yield* Clock.currentTimeMillis;
+      if (isThreadWorking(shell, nowMs)) return false;
+      if (shell.archivedAt !== null) return true;
+      const completedAt = shell.latestTurn?.completedAt ?? null;
+      if (
+        completedAt !== null &&
+        shell.latestTurn?.state !== "running" &&
+        completedAt >= leaseRequestedAt
+      ) {
+        return true;
+      }
+      return (
+        shell.session?.status === "error" ||
+        shell.session?.status === "stopped" ||
+        shell.session?.status === "interrupted"
+      );
+    });
+
   const reconcileResourceLeases: VibeBoardsShape["reconcileResourceLeases"] = () =>
     Effect.gen(function* () {
       // Fast-path: when no leases exist anywhere in the store, skip sweeping,
@@ -3678,6 +3709,7 @@ export const make = Effect.gen(function* () {
               store,
               now,
               addSystemNote: addLeaseSystemNote,
+              isThreadTurnEnded: isLeaseThreadTurnEnded,
             }),
           );
         }),
@@ -3706,6 +3738,7 @@ export const make = Effect.gen(function* () {
                 resource,
                 now,
                 addSystemNote: addLeaseSystemNote,
+                isThreadTurnEnded: isLeaseThreadTurnEnded,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("requesting a host resource lease")));
@@ -3728,6 +3761,7 @@ export const make = Effect.gen(function* () {
                 ...(resource !== undefined ? { resource } : {}),
                 now,
                 addSystemNote: addLeaseSystemNote,
+                isThreadTurnEnded: isLeaseThreadTurnEnded,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("releasing a host resource lease")));
@@ -3793,6 +3827,7 @@ export const make = Effect.gen(function* () {
                 leaseId,
                 now,
                 addSystemNote: addLeaseSystemNote,
+                isThreadTurnEnded: isLeaseThreadTurnEnded,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("revoking a host resource lease")));
@@ -4711,8 +4746,83 @@ export const make = Effect.gen(function* () {
     return null;
   });
 
+  /**
+   * When a `needs-you` item paused from a transient interruption/failure has
+   * already auto-recovered and its active role chat is actively processing a
+   * turn (or holds live surviving tracked processes), returns the active lane
+   * status (`"working" | "reviewing" | "merging"`) so board snapshots, overview
+   * counts, and push/toast notifications clear stale `Needs you` state
+   * immediately without hiding genuine owner-action prompts.
+   */
+  const resolveAutoRecoveredNeedsYouStatus = Effect.fn("VibeBoards.resolveAutoRecoveredNeedsYou")(
+    function* (input: {
+      readonly status: VibeItem["status"];
+      readonly attention: VibeItemRecord["attention"];
+      readonly workerThreadId?: ThreadId | null | undefined;
+      readonly advisorThreadId?: ThreadId | null | undefined;
+      readonly activeReviewId?: string | null | undefined;
+      readonly reviewerThreadId?: ThreadId | null | undefined;
+      readonly releaseThreadId?: ThreadId | null | undefined;
+      readonly deployRecovery?: VibeItemRecord["deployRecovery"];
+    }) {
+      if (
+        input.status !== "needs-you" ||
+        input.attention === null ||
+        !TRANSIENT_INTERRUPTION_ATTENTION_KINDS.has(input.attention.kind) ||
+        input.attention.reviewerEditPause != null ||
+        input.deployRecovery?.manual === true ||
+        input.deployRecovery?.holdVetoedAt != null
+      ) {
+        return null;
+      }
+      const nowMs = yield* Clock.currentTimeMillis;
+      const threadActivelyRecovering = (threadId: ThreadId | null | undefined) =>
+        Effect.gen(function* () {
+          if (!threadId) return false;
+          const shellOpt = yield* projections
+            .getThreadShellById(threadId)
+            .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+          if (Option.isSome(shellOpt)) {
+            const shell = shellOpt.value;
+            if (shell.hasPendingApprovals || shell.hasPendingUserInput) return false;
+            if (
+              vibeThreadHasActiveTurn(shell) ||
+              (shell.session?.status !== "error" &&
+                shell.session?.status !== "interrupted" &&
+                liveBackgroundTasks(shell, nowMs) !== null)
+            ) {
+              return true;
+            }
+          }
+          if (store.processes) {
+            return yield* store.processes
+              .hasLiveProcesses(threadId)
+              .pipe(Effect.orElseSucceed(() => false));
+          }
+          return false;
+        });
+      if (
+        input.activeReviewId != null &&
+        (yield* threadActivelyRecovering(input.reviewerThreadId))
+      ) {
+        return "reviewing" as const;
+      }
+      if (yield* threadActivelyRecovering(input.releaseThreadId)) {
+        return "merging" as const;
+      }
+      if (
+        (yield* threadActivelyRecovering(input.workerThreadId)) ||
+        (yield* threadActivelyRecovering(input.advisorThreadId))
+      ) {
+        return "working" as const;
+      }
+      return null;
+    },
+  );
+
   const snapshot: VibeBoardsShape["snapshot"] = (projectId) =>
     Effect.gen(function* () {
+      yield* reconcileResourceLeases();
       const storedBoard = yield* ensureBoard(projectId);
       const context = yield* projectContext(projectId, {
         gitRepoPath: storedBoard.gitRepoPath ?? null,
@@ -4912,6 +5022,32 @@ export const make = Effect.gen(function* () {
       }
       const steering = yield* resolveBoardSteering(storedBoard);
       const reviewerThreadExistsById = yield* resolveExistingReviewerThreads(reviews, doneItemIds);
+      const reviewerThreadByReviewId = new Map<string, ThreadId>(
+        reviews.map((review) => [review.reviewId, review.reviewerThreadId]),
+      );
+      const autoRecoveredStatusById = new Map<VibeItemId, "working" | "reviewing" | "merging">();
+      for (const item of items) {
+        if (item.status !== "needs-you") continue;
+        const recovered = yield* resolveAutoRecoveredNeedsYouStatus({
+          status: item.status,
+          attention: item.attention,
+          workerThreadId: item.workerThreadId,
+          advisorThreadId: item.advisorThreadId,
+          activeReviewId: item.activeReviewId,
+          reviewerThreadId:
+            item.activeReviewId === null
+              ? null
+              : (reviewerThreadByReviewId.get(item.activeReviewId) ?? null),
+          releaseThreadId: item.releaseThreadId,
+          deployRecovery: item.deployRecovery,
+        });
+        if (recovered !== null) {
+          autoRecoveredStatusById.set(item.itemId, recovered);
+        }
+      }
+      if (autoRecoveredStatusById.size > 0) {
+        yield* wake;
+      }
       const openQuestionsById = yield* resolveOpenQuestions(items, reviews);
       const liveTelemetryById = yield* resolveLiveWorkerTelemetry(items, reviews);
       const failedAutoIntakeRuns = yield* resolveAutoIntakeRunsForSnapshot(projectId);
@@ -4926,8 +5062,17 @@ export const make = Effect.gen(function* () {
             item.status === "waiting-merge" ? (mergeWaitsByItem.get(item.itemId) ?? null) : null;
           const openQuestions = openQuestionsById.get(item.itemId);
           const liveTelemetry = liveTelemetryById.get(item.itemId);
+          const autoRecoveredStatus = autoRecoveredStatusById.get(item.itemId);
           const withLive = (dto: VibeItem): VibeItem => ({
             ...dto,
+            ...(autoRecoveredStatus
+              ? {
+                  status: autoRecoveredStatus,
+                  attention: null,
+                  workerActivityState: "running" as const,
+                  consecutiveInterruptCount: NonNegativeInt.make(0),
+                }
+              : {}),
             ...(openQuestions ? { openQuestions } : {}),
             ...(liveTelemetry
               ? {
@@ -5079,7 +5224,40 @@ export const make = Effect.gen(function* () {
         steeringByProject.set(board.projectId, resolved.state);
       }
     }
+    const visibleAttentionItems: Array<(typeof attentionItems)[number]> = [];
+    const recoveredCountDeltaByProject = new Map<
+      ProjectId,
+      { needsYou: number; working: number; reviewing: number; merging: number }
+    >();
+    for (const row of attentionItems) {
+      const recovered = yield* resolveAutoRecoveredNeedsYouStatus({
+        status: "needs-you",
+        attention: row.attention,
+        workerThreadId: row.workerThreadId,
+        advisorThreadId: row.advisorThreadId,
+        activeReviewId: row.activeReviewId,
+        reviewerThreadId: row.reviewerThreadId,
+        releaseThreadId: row.releaseThreadId,
+      });
+      if (recovered !== null) {
+        const delta = recoveredCountDeltaByProject.get(row.projectId) ?? {
+          needsYou: 0,
+          working: 0,
+          reviewing: 0,
+          merging: 0,
+        };
+        delta.needsYou += 1;
+        delta[recovered] += 1;
+        recoveredCountDeltaByProject.set(row.projectId, delta);
+        continue;
+      }
+      visibleAttentionItems.push(row);
+    }
+    if (recoveredCountDeltaByProject.size > 0) {
+      yield* wake;
+    }
     const summaries = boards.map((board): VibeBoardSummary => {
+      const recoveredDelta = recoveredCountDeltaByProject.get(board.projectId);
       const itemCounts = statusCounts.filter((row) => row.projectId === board.projectId);
       const count = (status: VibeItem["status"]) =>
         itemCounts
@@ -5120,21 +5298,21 @@ export const make = Effect.gen(function* () {
           queued: count("queued"),
           ...(scheduled > 0 ? { scheduled } : {}),
           ...(routing > 0 ? { routing } : {}),
-          working: count("working"),
+          working: count("working") + (recoveredDelta?.working ?? 0),
           ...(waitingResource > 0 ? { waitingResource } : {}),
           ...(waitingMerge > 0 ? { waitingMerge } : {}),
-          reviewing: count("reviewing"),
-          merging: slotMergesByProject.get(board.projectId) ?? 0,
+          reviewing: count("reviewing") + (recoveredDelta?.reviewing ?? 0),
+          merging: (slotMergesByProject.get(board.projectId) ?? 0) + (recoveredDelta?.merging ?? 0),
           ...(readyToRelease > 0 ? { readyToRelease } : {}),
           done,
-          needsYou: count("needs-you"),
+          needsYou: Math.max(0, count("needs-you") - (recoveredDelta?.needsYou ?? 0)),
         },
         reviewsPassed: reviews("passed"),
         reviewsFailed: reviews("failed"),
         activeTitles: activeTitles
           .filter((row) => row.projectId === board.projectId)
           .map((row) => row.title),
-        attentionItems: attentionItems
+        attentionItems: visibleAttentionItems
           .filter((row) => row.projectId === board.projectId)
           .map((row) => ({
             itemId: row.itemId,
@@ -6569,6 +6747,29 @@ export const make = Effect.gen(function* () {
           Effect.tapError(() => removeAttachmentFiles(uploadedAttachments)),
           Effect.mapError(storeFailure("saving the item")),
         );
+        let resourceChanges: {
+          readonly changedProjects: ReadonlySet<ProjectId>;
+          readonly wake: boolean;
+        } = { changedProjects: new Set<ProjectId>(), wake: false };
+        if (resolvedRequiredResources !== undefined) {
+          const reconciled = yield* store
+            .withTransaction(
+              reconcileItemRequiredResourcesChangeTx({
+                store,
+                item: next,
+                nextRequiredResources: resolvedRequiredResources,
+                now,
+                addSystemNote: addLeaseSystemNote,
+                isThreadTurnEnded: isLeaseThreadTurnEnded,
+              }),
+            )
+            .pipe(Effect.mapError(storeFailure("reconciling item device resource leases")));
+          next = reconciled.item;
+          resourceChanges = {
+            changedProjects: reconciled.changedProjects,
+            wake: reconciled.wake,
+          };
+        }
         if (removedAttachments.length > 0) {
           yield* removeUnreferencedAttachmentFiles(removedAttachments);
         }
@@ -6715,13 +6916,20 @@ export const make = Effect.gen(function* () {
             now,
           });
         }
-        return { next, roleModelsChanged };
+        return { next, roleModelsChanged, resourceChanges };
       }),
     ).pipe(
-      Effect.tap(({ next, roleModelsChanged }) =>
-        roleModelsChanged || input.schedule !== undefined
-          ? finishChange(next.projectId)
-          : changed(next.projectId),
+      Effect.tap(({ next, roleModelsChanged, resourceChanges }) =>
+        Effect.gen(function* () {
+          if (resourceChanges.changedProjects.size > 0 || resourceChanges.wake) {
+            yield* notifyLeaseChanges(resourceChanges.changedProjects, resourceChanges.wake);
+          }
+          if (roleModelsChanged || input.schedule !== undefined) {
+            yield* finishChange(next.projectId);
+          } else if (!resourceChanges.changedProjects.has(next.projectId)) {
+            yield* changed(next.projectId);
+          }
+        }),
       ),
       Effect.map(({ next }) => toVibeItem(next)),
     );

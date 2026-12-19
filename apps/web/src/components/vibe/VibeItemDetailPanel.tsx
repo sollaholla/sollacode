@@ -16,6 +16,7 @@ import {
   type EnvironmentId,
   type UploadChatImageAttachment,
   type VibeHostResourceConfig,
+  type VibeHostResourceState,
   type VibeItem,
   type VibeItemImage,
   type VibeItemPriority,
@@ -23,6 +24,8 @@ import {
   type VibeNote,
   type VibeReleaseApprovalMode,
   type VibeReleaseHistoryEntry,
+  type VibeResourceLeaseEntry,
+  type VibeResourceLeaseId,
   type VibeReview,
   type VibeReviewerEditDiff,
   VibeReviewerEditStaleError,
@@ -860,6 +863,7 @@ export function VibeItemDetailPanel({
   allowedTags,
   roleModelConfig,
   hostResources,
+  hostResourceStates,
   deviceLabel,
   mobileLayoutOverride,
   onOpenRelease,
@@ -895,6 +899,7 @@ export function VibeItemDetailPanel({
   readonly allowedTags?: ReadonlyArray<VibeTag> | null | undefined;
   readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
   readonly hostResources?: ReadonlyArray<VibeHostResourceConfig> | undefined;
+  readonly hostResourceStates?: ReadonlyArray<VibeHostResourceState> | undefined;
   readonly deviceLabel?: string | undefined;
   /** Keeps the detail surface in place while Release is above it. */
   readonly mobileLayoutOverride?: boolean | undefined;
@@ -1114,7 +1119,25 @@ export function VibeItemDetailPanel({
   const rejectReleaseItem = useAtomCommand(vibeEnvironment.rejectReleaseItem, {
     reportFailure: false,
   });
+  const revokeResourceLease = useAtomCommand(vibeEnvironment.revokeResourceLease, {
+    reportFailure: false,
+  });
   const detailActionGuard = usePendingActionGuard();
+  const revokeLeaseGuard = usePendingActionGuard();
+
+  const itemActiveLeases = useMemo<ReadonlyArray<VibeResourceLeaseEntry>>(() => {
+    if (!hostResourceStates || hostResourceStates.length === 0) return [];
+    const leases: Array<VibeResourceLeaseEntry> = [];
+    for (const resource of hostResourceStates) {
+      for (const holder of resource.holders) {
+        if (holder.itemId === item.itemId) leases.push(holder);
+      }
+      for (const waiter of resource.queue) {
+        if (waiter.itemId === item.itemId) leases.push(waiter);
+      }
+    }
+    return leases;
+  }, [hostResourceStates, item.itemId]);
 
   const imagesAtom = useMemo(
     () => vibeEnvironment.itemImages({ environmentId, input: { itemId: item.itemId } }),
@@ -1605,6 +1628,28 @@ export function VibeItemDetailPanel({
         });
       } finally {
         setSavingSchedule(false);
+      }
+    });
+  }
+
+  async function handleRevokeItemLease(leaseId: VibeResourceLeaseId, resourceName: string) {
+    await revokeLeaseGuard.run(leaseId, async () => {
+      setError(null);
+      const result = await revokeResourceLease({
+        environmentId,
+        input: { projectId: item.projectId, leaseId },
+      });
+      if (result._tag === "Success") {
+        toastManager.add({
+          type: "success",
+          title: `Revoked ${resourceName} reservation`,
+        });
+      } else {
+        toastManager.add({
+          type: "error",
+          title: `Could not revoke ${resourceName} reservation`,
+          description: "Check the device pool and try again.",
+        });
       }
     });
   }
@@ -3253,19 +3298,26 @@ export function VibeItemDetailPanel({
             disabled={saving}
           />
 
-          {(hostResources?.length ?? 0) > 0 || (item.requiredResources?.length ?? 0) > 0 ? (
+          {(hostResources?.length ?? 0) > 0 ||
+          (item.requiredResources?.length ?? 0) > 0 ||
+          itemActiveLeases.length > 0 ? (
             <section
               data-slot="vibe-item-resources-section"
               aria-label="Heavy device resources"
               className="flex flex-col gap-2"
             >
-              {(hostResources?.length ?? 0) > 0 ? (
+              {(hostResources?.length ?? 0) > 0 || itemActiveLeases.length > 0 ? (
                 <VibeRequiredResourcesSelector
                   availableResources={hostResources ?? []}
                   selected={item.requiredResources ?? []}
                   deviceLabel={deviceLabel}
                   disabled={saving || savingResources || item.status === "done"}
                   idPrefix={`vibe-detail-resources-${item.itemId}`}
+                  activeLeases={itemActiveLeases}
+                  onRevokeLease={(leaseId, resourceName) =>
+                    void handleRevokeItemLease(leaseId, resourceName)
+                  }
+                  isRevokingLease={(leaseId) => revokeLeaseGuard.isPending(leaseId)}
                   onChange={(next) => void handleUpdateRequiredResources(next)}
                 />
               ) : (

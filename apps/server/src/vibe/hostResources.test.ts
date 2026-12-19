@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  IsoDateTime,
   NonNegativeInt,
   ProjectId,
   ProviderInstanceId,
@@ -1845,5 +1846,204 @@ describe("Vibe host resource leases", () => {
         dirs2.cleanup();
       }
     }),
+  );
+
+  it.effect(
+    "distinguishes saved reservations from on-demand runtime leases, releases stale ended-turn on-demand holds on refresh, and reconciles live leases when saved reservations are turned off",
+    () =>
+      Effect.gen(function* () {
+        const dirs = makeTempDirs();
+        try {
+          const world = makeWorld(dirs.rootA, dirs.rootB);
+          const layer = buildServerLayer({ world, runtimeEpoch: "epoch-reconcile-1" });
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+            const store = yield* VibeStore;
+
+            yield* boards.updateBoard({
+              projectId: projectA,
+              maxConcurrentAgents: NonNegativeInt.make(4),
+              hostResources: [
+                {
+                  name: VibeHostResourceName.make("CPU"),
+                  capacity: NonNegativeInt.make(1),
+                  kind: "preset",
+                  presetId: "cpu",
+                },
+                {
+                  name: VibeHostResourceName.make("Memory"),
+                  capacity: NonNegativeInt.make(1),
+                  kind: "preset",
+                  presetId: "memory",
+                },
+              ],
+            });
+
+            // 1. Reproduce with reservations OFF: routine task starts with zero leases.
+            const routine = yield* boards.createItem({
+              projectId: projectA,
+              title: "City Flight · Diagnose intermittent pan reversals and walk spikes",
+              description: "Routine task with all heavy device resource options off.",
+            });
+            yield* drainTimes(scheduler, 2);
+            const snapStart = yield* boards.snapshot(projectA);
+            const routineRunning = snapStart.items.find((i) => i.itemId === routine.itemId)!;
+            assert.strictEqual(routineRunning.status, "working");
+            assert.deepStrictEqual(routineRunning.requiredResources ?? [], []);
+            assert.strictEqual(
+              snapStart.hostResources?.find((r) => r.name === "CPU")?.holders.length,
+              0,
+            );
+
+            // 2. Worker acquires CPU and Memory on-demand via vibe_resource_lease.
+            const routineThread = routineRunning.workerThreadId!;
+            const grantCpu = (yield* callResourceLease(routineThread, {
+              action: "request",
+              resource: "CPU",
+            })).result;
+            assert.strictEqual(grantCpu.status, "granted");
+            const grantMem = (yield* callResourceLease(routineThread, {
+              action: "request",
+              resource: "Memory",
+            })).result;
+            assert.strictEqual(grantMem.status, "granted");
+
+            // A second task with explicit saved CPU reservation waits at #1.
+            const waiter = yield* boards.createItem({
+              projectId: projectA,
+              title: "City Flight · Restore the dark character preview",
+              description: "Explicitly reserves CPU.",
+              requiredResources: [VibeHostResourceName.make("CPU")],
+            });
+            yield* drainTimes(scheduler, 2);
+
+            const snapOnDemand = yield* boards.snapshot(projectA);
+            const cpuOnDemand = (snapOnDemand.hostResources ?? []).find((r) => r.name === "CPU")!;
+            const memOnDemand = (snapOnDemand.hostResources ?? []).find(
+              (r) => r.name === "Memory",
+            )!;
+            assert.strictEqual(cpuOnDemand.holders.length, 1);
+            assert.strictEqual(cpuOnDemand.holders[0]?.itemId, routine.itemId);
+            assert.strictEqual(cpuOnDemand.holders[0]?.origin, "on-demand");
+            assert.strictEqual(memOnDemand.holders.length, 1);
+            assert.strictEqual(memOnDemand.holders[0]?.origin, "on-demand");
+            assert.strictEqual(cpuOnDemand.queue.length, 1);
+            assert.strictEqual(cpuOnDemand.queue[0]?.itemId, waiter.itemId);
+            assert.strictEqual(cpuOnDemand.queue[0]?.origin, "reserved");
+            // Saved setting on routine stays empty while live leases clearly carry origin='on-demand'.
+            assert.deepStrictEqual(
+              snapOnDemand.items.find((i) => i.itemId === routine.itemId)?.requiredResources ?? [],
+              [],
+            );
+
+            // 3. Simulate worker turn completing without releasing its unattached on-demand leases.
+            // Refreshing the snapshot reconciles and releases the stale holds so waiter advances.
+            const routineShell = world.shells.get(routineThread)!;
+            world.shells.set(routineThread, {
+              ...routineShell,
+              session: routineShell.session
+                ? {
+                    ...routineShell.session,
+                    status: "ready",
+                    activeTurnId: null,
+                    updatedAt: IsoDateTime.make("2099-01-01T00:00:00.000Z"),
+                  }
+                : null,
+              latestTurn: {
+                turnId: "turn-done-1" as never,
+                state: "completed",
+                requestedAt: IsoDateTime.make("2099-01-01T00:00:00.000Z"),
+                startedAt: IsoDateTime.make("2099-01-01T00:00:00.000Z"),
+                completedAt: IsoDateTime.make("2099-01-01T00:00:01.000Z"),
+                assistantMessageId: null,
+              },
+            });
+
+            const snapAfterRefresh = yield* boards.snapshot(projectA);
+            const cpuAfterRefresh = (snapAfterRefresh.hostResources ?? []).find(
+              (r) => r.name === "CPU",
+            )!;
+            const memAfterRefresh = (snapAfterRefresh.hostResources ?? []).find(
+              (r) => r.name === "Memory",
+            )!;
+            assert.strictEqual(memAfterRefresh.holders.length, 0);
+            assert.strictEqual(cpuAfterRefresh.holders.length, 1);
+            assert.strictEqual(cpuAfterRefresh.holders[0]?.itemId, waiter.itemId);
+            assert.strictEqual(cpuAfterRefresh.holders[0]?.origin, "reserved");
+            assert.strictEqual(cpuAfterRefresh.queue.length, 0);
+
+            yield* drainTimes(scheduler, 2);
+            const snapWaiterRunning = yield* boards.snapshot(projectA);
+            assert.strictEqual(
+              snapWaiterRunning.items.find((i) => i.itemId === waiter.itemId)?.status,
+              "working",
+            );
+
+            // 4. Create a second explicit CPU waiter, then turn OFF saved reservations on the holder via updateItem.
+            const waiter2 = yield* boards.createItem({
+              projectId: projectA,
+              title: "City Flight · Rebuild first-person hand acting",
+              description: "Waits on CPU until holder drops its reservation.",
+              requiredResources: [VibeHostResourceName.make("CPU")],
+            });
+            yield* drainTimes(scheduler, 2);
+            assert.strictEqual(
+              (yield* boards.snapshot(projectA)).items.find((i) => i.itemId === waiter2.itemId)
+                ?.status,
+              "waiting-resource",
+            );
+
+            // Owner unchecks CPU on `waiter` -> reserved CPU lease releases immediately and `waiter2` advances.
+            yield* boards.updateItem({
+              itemId: waiter.itemId,
+              requiredResources: [],
+            });
+            const snapAfterToggleOff = yield* boards.snapshot(projectA);
+            const cpuAfterToggleOff = (snapAfterToggleOff.hostResources ?? []).find(
+              (r) => r.name === "CPU",
+            )!;
+            assert.strictEqual(cpuAfterToggleOff.holders.length, 1);
+            assert.strictEqual(cpuAfterToggleOff.holders[0]?.itemId, waiter2.itemId);
+            assert.strictEqual(cpuAfterToggleOff.holders[0]?.origin, "reserved");
+            assert.strictEqual(cpuAfterToggleOff.queue.length, 0);
+
+            yield* drainTimes(scheduler, 2);
+            assert.strictEqual(
+              (yield* boards.snapshot(projectA)).items.find((i) => i.itemId === waiter2.itemId)
+                ?.status,
+              "working",
+            );
+
+            // 5. Turning OFF saved reservations on a waiting-resource item clears its wait and returns it to queued.
+            const waiter3 = yield* boards.createItem({
+              projectId: projectA,
+              title: "City Flight · Queue wait clear test",
+              description: "Starts waiting on CPU then has reservations disabled.",
+              requiredResources: [VibeHostResourceName.make("CPU")],
+            });
+            yield* drainTimes(scheduler, 2);
+            assert.strictEqual(
+              (yield* boards.snapshot(projectA)).items.find((i) => i.itemId === waiter3.itemId)
+                ?.status,
+              "waiting-resource",
+            );
+
+            yield* boards.updateItem({
+              itemId: waiter3.itemId,
+              requiredResources: [],
+            });
+            const snapWaitCleared = yield* boards.snapshot(projectA);
+            assert.strictEqual(
+              snapWaitCleared.items.find((i) => i.itemId === waiter3.itemId)?.status,
+              "queued",
+            );
+            assert.strictEqual((yield* store.listItemResourceLeases(waiter3.itemId)).length, 0);
+          }).pipe(Effect.provide(layer));
+        } finally {
+          dirs.cleanup();
+        }
+      }),
   );
 });
