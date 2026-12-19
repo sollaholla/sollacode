@@ -330,10 +330,15 @@ export const VibeItemSchedule = Schema.Union([
 ]);
 export type VibeItemSchedule = typeof VibeItemSchedule.Type;
 
+export const VibeResourceLeaseOrigin = Schema.Literals(["reserved", "on-demand"]);
+export type VibeResourceLeaseOrigin = typeof VibeResourceLeaseOrigin.Type;
+
 export const VibeResourceLeaseEntry = Schema.Struct({
   leaseId: VibeResourceLeaseId,
   resource: VibeHostResourceName,
   state: VibeResourceLeaseState,
+  /** Whether this lease came from the item's saved `requiredResources` or an on-demand runtime request. */
+  origin: Schema.optionalKey(VibeResourceLeaseOrigin),
   projectId: ProjectId,
   projectName: Schema.optionalKey(Schema.String),
   itemId: VibeItemId,

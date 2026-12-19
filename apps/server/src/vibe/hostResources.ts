@@ -17,6 +17,7 @@ import {
   type VibeItemId,
   type VibeItemResourceWait,
   type VibeResourceLeaseEntry,
+  type VibeResourceLeaseOrigin,
 } from "@t3tools/contracts";
 import {
   inferVibeHostResourcePresetId,
@@ -165,6 +166,10 @@ export const loadEffectiveDeviceResources = (
     }));
   });
 
+function itemRequiresResource(item: VibeItemRecord, resourceKey: string): boolean {
+  return (item.requiredResources ?? []).some((name) => vibeHostResourceKey(name) === resourceKey);
+}
+
 /**
  * Derives live per-item `resourceWait` badges (with exact 1-based device-wide FIFO positions)
  * and the device-wide resource holder/queue summary from the authoritative lease rows.
@@ -285,6 +290,7 @@ export function buildHostResourceView(input: {
           leaseId: row.leaseId,
           resource: displayName,
           state: "waiting",
+          origin: row.origin,
           projectId: row.projectId,
           ...(projectName ? { projectName } : {}),
           itemId: row.itemId,
@@ -299,6 +305,7 @@ export function buildHostResourceView(input: {
           leaseId: row.leaseId,
           resource: displayName,
           state: row.state,
+          origin: row.origin,
           projectId: row.projectId,
           ...(projectName ? { projectName } : {}),
           itemId: row.itemId,
@@ -374,9 +381,18 @@ export const reconcileHostResourceLeasesTx = (input: {
     item: VibeItemRecord,
     text: string,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /**
+   * Optional live-turn check returning `true` when the worker thread's turn has
+   * already finished after `leaseRequestedAt` with no active turn or live process.
+   * Releases orphaned on-demand holds left behind by completed/idle turns.
+   */
+  readonly isThreadTurnEnded?: (
+    threadId: ThreadId,
+    leaseRequestedAt: IsoDateTime,
+  ) => Effect.Effect<boolean>;
 }): Effect.Effect<HostResourceReconcileOutcome, ProjectionRepositoryError> =>
   Effect.gen(function* () {
-    const { store, now, addSystemNote } = input;
+    const { store, now, addSystemNote, isThreadTurnEnded } = input;
     const [boards, initialLeases] = yield* Effect.all([
       store.listBoards(),
       store.listResourceLeases(),
@@ -458,6 +474,7 @@ export const reconcileHostResourceLeasesTx = (input: {
       });
 
     const surviving: Array<VibeResourceLeaseRow> = [];
+    const itemsWithDroppedReservedWaits = new Set<VibeItemId>();
     for (const lease of initialLeases) {
       if (pausedItemIds.has(lease.itemId)) continue;
       const item = yield* loadItem(lease.itemId);
@@ -483,6 +500,35 @@ export const reconcileHostResourceLeasesTx = (input: {
           }
         }
         yield* store.deleteResourceLease(lease.leaseId);
+        markDeviceAffected(lease.projectId);
+        continue;
+      }
+
+      // Drop stale pre-reserved leases whose resource is no longer selected on the task
+      // (unless a live tracked process is still winding down).
+      if (lease.origin === "reserved" && !itemRequiresResource(item, lease.resourceKey)) {
+        if (
+          lease.state === "held" &&
+          lease.processToken !== null &&
+          store.processes !== undefined
+        ) {
+          const activeSession = Option.getOrNull(
+            yield* store.getProcessSessionByToken(lease.processToken),
+          );
+          if (activeSession !== null && !activeSession.settled) {
+            surviving.push(lease);
+            continue;
+          }
+        }
+        yield* store.deleteResourceLease(lease.leaseId);
+        if (item.status === "waiting-resource") {
+          itemsWithDroppedReservedWaits.add(item.itemId);
+        } else {
+          yield* addSystemNote(
+            item,
+            `Released device resource reservation "${lease.resourceName}" because it is no longer selected on this task.`,
+          );
+        }
         markDeviceAffected(lease.projectId);
         continue;
       }
@@ -579,6 +625,18 @@ export const reconcileHostResourceLeasesTx = (input: {
               processObserved: false,
               grantedAt: lease.grantedAt,
             });
+          } else if (
+            lease.origin === "on-demand" &&
+            isThreadTurnEnded !== undefined &&
+            (yield* isThreadTurnEnded(lease.threadId, lease.requestedAt))
+          ) {
+            yield* store.deleteResourceLease(lease.leaseId);
+            yield* addSystemNote(
+              item,
+              `Released on-demand device resource lease "${lease.resourceName}" after the worker turn finished with no active job.`,
+            );
+            markDeviceAffected(lease.projectId);
+            continue;
           }
         }
       } else {
@@ -630,6 +688,33 @@ export const reconcileHostResourceLeasesTx = (input: {
     // Filter out any rows whose item was paused midway through the loop.
     const activeSurviving = surviving.filter((row) => !pausedItemIds.has(row.itemId));
 
+    // If a waiting-resource item lost all of its reserved leases, return it to the front of the queue.
+    let promotedAny = false;
+    for (const itemId of itemsWithDroppedReservedWaits) {
+      if (pausedItemIds.has(itemId)) continue;
+      const item = yield* loadItem(itemId);
+      if (!item || item.status !== "waiting-resource") continue;
+      const remaining = activeSurviving.some((row) => row.itemId === itemId);
+      if (remaining) continue;
+      const bounds = yield* store.queuePositionBounds(item.projectId);
+      const frontPosition = bounds.min === null ? 1 : bounds.min - 1;
+      const requeued: VibeItemRecord = {
+        ...item,
+        status: "queued",
+        position: frontPosition,
+        attention: null,
+        updatedAt: now,
+      };
+      yield* store.saveItem(requeued);
+      itemCache.set(itemId, requeued);
+      yield* addSystemNote(
+        requeued,
+        "Cleared device resource wait because saved reservations were turned off. Returning to the queue.",
+      );
+      markDeviceAffected(item.projectId);
+      promotedAny = true;
+    }
+
     // Track current active (`held` or `granted`) counts per resource key.
     const activeCountByKey = new Map<string, number>();
     const waitingByItem = new Map<VibeItemId, Array<VibeResourceLeaseRow>>();
@@ -651,7 +736,6 @@ export const reconcileHostResourceLeasesTx = (input: {
       (a, b) => (a[1][0]?.seq ?? 0) - (b[1][0]?.seq ?? 0),
     );
 
-    let promotedAny = false;
     for (const [itemId, waiterRows] of orderedWaitingItems) {
       const item = yield* loadItem(itemId);
       const firstRow = waiterRows[0];
@@ -728,9 +812,13 @@ export const acquireItemRequiredResourcesTx = (input: {
     item: VibeItemRecord,
     text: string,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly isThreadTurnEnded?: (
+    threadId: ThreadId,
+    leaseRequestedAt: IsoDateTime,
+  ) => Effect.Effect<boolean>;
 }): Effect.Effect<AcquireItemResourcesOutcome, ProjectionRepositoryError> =>
   Effect.gen(function* () {
-    const { store, item, threadId, now, addSystemNote } = input;
+    const { store, item, threadId, now, addSystemNote, isThreadTurnEnded } = input;
     const requested = item.requiredResources ?? [];
     if (requested.length === 0) {
       return { status: "not-needed", changedProjects: new Set() };
@@ -744,7 +832,12 @@ export const acquireItemRequiredResourcesTx = (input: {
       return { status: "not-needed", changedProjects: new Set() };
     }
 
-    const reconciled = yield* reconcileHostResourceLeasesTx({ store, now, addSystemNote });
+    const reconciled = yield* reconcileHostResourceLeasesTx({
+      store,
+      now,
+      addSystemNote,
+      ...(isThreadTurnEnded ? { isThreadTurnEnded } : {}),
+    });
     const changedProjects = new Set<ProjectId>(reconciled.changedProjects);
     const markAll = () => {
       changedProjects.add(item.projectId);
@@ -778,6 +871,12 @@ export const acquireItemRequiredResourcesTx = (input: {
     });
 
     if (canAcquireAll) {
+      const resolvedKeys = new Set(resolved.map((name) => vibeHostResourceKey(name)));
+      for (const stale of itemLeases) {
+        if (stale.origin === "reserved" && !resolvedKeys.has(stale.resourceKey)) {
+          yield* store.deleteResourceLease(stale.leaseId);
+        }
+      }
       for (const name of resolved) {
         const key = vibeHostResourceKey(name);
         const existing = itemLeasesByKey.get(key);
@@ -785,6 +884,7 @@ export const acquireItemRequiredResourcesTx = (input: {
           yield* store.updateResourceLease({
             leaseId: existing.leaseId,
             state: "held",
+            origin: "reserved",
             processToken: null,
             holderEpoch: store.runtimeEpoch,
             processObserved: false,
@@ -799,6 +899,7 @@ export const acquireItemRequiredResourcesTx = (input: {
             itemId: item.itemId,
             threadId,
             state: "held",
+            origin: "reserved",
             processToken: null,
             holderEpoch: store.runtimeEpoch,
             processObserved: false,
@@ -826,6 +927,7 @@ export const acquireItemRequiredResourcesTx = (input: {
         itemId: item.itemId,
         threadId,
         state: "waiting",
+        origin: "reserved",
         processToken: null,
         holderEpoch: null,
         processObserved: false,
@@ -846,6 +948,196 @@ export const acquireItemRequiredResourcesTx = (input: {
     );
     markAll();
     return { status: "waiting", resources: resolved, changedProjects };
+  });
+
+export interface ReconcileRequiredResourcesChangeOutcome {
+  readonly item: VibeItemRecord;
+  readonly changedProjects: ReadonlySet<ProjectId>;
+  readonly wake: boolean;
+}
+
+/**
+ * Reconciles live leases when an owner edits an item's saved `requiredResources`:
+ * - Drops `reserved` leases for resources turned off (unless bound to an unsettled live process),
+ *   freeing capacity immediately so waiting tasks advance.
+ * - Preserves legitimate active `on-demand` leases when `requiredResources` is cleared,
+ *   while upgrading an active `on-demand` lease to `reserved` if the owner saves that resource.
+ * - For `waiting-resource` items, updates waiting/granted `reserved` leases atomically and
+ *   returns the item to the front of the queue when no resource waits remain.
+ */
+export const reconcileItemRequiredResourcesChangeTx = (input: {
+  readonly store: VibeStoreShape;
+  readonly item: VibeItemRecord;
+  readonly nextRequiredResources: ReadonlyArray<string>;
+  readonly now: IsoDateTime;
+  readonly addSystemNote: (
+    item: VibeItemRecord,
+    text: string,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly isThreadTurnEnded?: (
+    threadId: ThreadId,
+    leaseRequestedAt: IsoDateTime,
+  ) => Effect.Effect<boolean>;
+}): Effect.Effect<ReconcileRequiredResourcesChangeOutcome, ProjectionRepositoryError> =>
+  Effect.gen(function* () {
+    const { store, item, nextRequiredResources, now, addSystemNote, isThreadTurnEnded } = input;
+    const itemLeases = yield* store.listItemResourceLeases(item.itemId);
+    if (itemLeases.length === 0 && item.status !== "waiting-resource") {
+      return { item, changedProjects: new Set<ProjectId>(), wake: false };
+    }
+
+    const boards = yield* store.listBoards();
+    const deviceResources = yield* loadEffectiveDeviceResources(store, boards);
+    const checked = resolveVibeRequiredResources(nextRequiredResources, deviceResources);
+    const resolved = checked.ok ? checked.resources : [];
+    const nextKeys = new Set(resolved.map((name) => vibeHostResourceKey(name)));
+    const changedProjects = new Set<ProjectId>();
+    const markAll = () => {
+      changedProjects.add(item.projectId);
+      for (const board of boards) changedProjects.add(board.projectId);
+    };
+
+    let mutated = false;
+    let wake = false;
+    let nextItem = item;
+
+    if (item.status === "working") {
+      const releasedNames: Array<VibeHostResourceName> = [];
+      for (const lease of itemLeases) {
+        if (lease.origin === "reserved" && !nextKeys.has(lease.resourceKey)) {
+          if (
+            lease.state === "held" &&
+            lease.processToken !== null &&
+            store.processes !== undefined
+          ) {
+            const activeSession = Option.getOrNull(
+              yield* store.getProcessSessionByToken(lease.processToken),
+            );
+            if (activeSession !== null && !activeSession.settled) {
+              continue;
+            }
+          }
+          yield* store.deleteResourceLease(lease.leaseId);
+          releasedNames.push(lease.resourceName);
+          mutated = true;
+        } else if (lease.origin === "on-demand" && nextKeys.has(lease.resourceKey)) {
+          yield* store.updateResourceLease({
+            leaseId: lease.leaseId,
+            state: lease.state,
+            origin: "reserved",
+            processToken: lease.processToken,
+            holderEpoch: lease.holderEpoch,
+            processObserved: lease.processObserved,
+            grantedAt: lease.grantedAt,
+          });
+          mutated = true;
+        }
+      }
+      if (releasedNames.length > 0) {
+        yield* addSystemNote(
+          item,
+          `Released removed device resource reservation(s): ${releasedNames.join(", ")}.`,
+        );
+        wake = true;
+      }
+    } else if (item.status === "waiting-resource") {
+      const existingByKey = new Map(itemLeases.map((lease) => [lease.resourceKey, lease]));
+      const droppedNames: Array<VibeHostResourceName> = [];
+      for (const lease of itemLeases) {
+        if (lease.origin === "reserved" && !nextKeys.has(lease.resourceKey)) {
+          yield* store.deleteResourceLease(lease.leaseId);
+          existingByKey.delete(lease.resourceKey);
+          droppedNames.push(lease.resourceName);
+          mutated = true;
+        } else if (lease.origin === "on-demand" && nextKeys.has(lease.resourceKey)) {
+          yield* store.updateResourceLease({
+            leaseId: lease.leaseId,
+            state: lease.state,
+            origin: "reserved",
+            processToken: lease.processToken,
+            holderEpoch: lease.holderEpoch,
+            processObserved: lease.processObserved,
+            grantedAt: lease.grantedAt,
+          });
+          mutated = true;
+        }
+      }
+
+      const addedResources = resolved.filter(
+        (name) => !existingByKey.has(vibeHostResourceKey(name)),
+      );
+      if (addedResources.length > 0) {
+        // Demote any granted leases back to waiting so multi-resource acquisition stays atomic.
+        for (const lease of existingByKey.values()) {
+          if (lease.state === "granted") {
+            yield* store.updateResourceLease({
+              leaseId: lease.leaseId,
+              state: "waiting",
+              processToken: null,
+              holderEpoch: null,
+              processObserved: false,
+              grantedAt: null,
+            });
+          }
+        }
+        const threadId = item.workerThreadId ?? pendingResourceWaitThreadId(item.itemId);
+        for (const name of addedResources) {
+          yield* store.insertResourceLease({
+            leaseId: VibeResourceLeaseId.make(NodeCrypto.randomUUID()),
+            resourceKey: vibeHostResourceKey(name),
+            resourceName: name,
+            projectId: item.projectId,
+            itemId: item.itemId,
+            threadId,
+            state: "waiting",
+            origin: "reserved",
+            processToken: null,
+            holderEpoch: null,
+            processObserved: false,
+            requestedAt: now,
+            grantedAt: null,
+          });
+        }
+        mutated = true;
+      }
+
+      const remaining = yield* store.listItemResourceLeases(item.itemId);
+      if (remaining.length === 0) {
+        const bounds = yield* store.queuePositionBounds(item.projectId);
+        const frontPosition = bounds.min === null ? 1 : bounds.min - 1;
+        nextItem = {
+          ...item,
+          status: "queued",
+          position: frontPosition,
+          attention: null,
+          updatedAt: now,
+        };
+        yield* store.saveItem(nextItem);
+        yield* addSystemNote(
+          nextItem,
+          "Cleared device resource wait because saved reservations were turned off. Returning to the queue.",
+        );
+        mutated = true;
+        wake = true;
+      } else if (droppedNames.length > 0) {
+        yield* addSystemNote(item, `Removed device resource wait(s): ${droppedNames.join(", ")}.`);
+        wake = true;
+      }
+    }
+
+    if (mutated || itemLeases.length > 0) {
+      if (mutated) markAll();
+      const reconciled = yield* reconcileHostResourceLeasesTx({
+        store,
+        now,
+        addSystemNote,
+        ...(isThreadTurnEnded ? { isThreadTurnEnded } : {}),
+      });
+      for (const projectId of reconciled.changedProjects) changedProjects.add(projectId);
+      if (reconciled.promotedAny) wake = true;
+    }
+
+    return { item: nextItem, changedProjects, wake };
   });
 
 export interface RequestResourceLeaseResult {
@@ -884,6 +1176,10 @@ export const requestHostResourceLeaseTx = (input: {
     item: VibeItemRecord,
     text: string,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly isThreadTurnEnded?: (
+    threadId: ThreadId,
+    leaseRequestedAt: IsoDateTime,
+  ) => Effect.Effect<boolean>;
 }): Effect.Effect<
   {
     readonly result: RequestResourceLeaseResult;
@@ -893,7 +1189,7 @@ export const requestHostResourceLeaseTx = (input: {
   VibeError | ProjectionRepositoryError
 > =>
   Effect.gen(function* () {
-    const { store, threadId, now, addSystemNote } = input;
+    const { store, threadId, now, addSystemNote, isThreadTurnEnded } = input;
     const itemOption = yield* store.getItemByWorkerThread(threadId);
     if (Option.isNone(itemOption)) {
       return yield* new VibeInvalidRequestError({
@@ -922,7 +1218,12 @@ export const requestHostResourceLeaseTx = (input: {
       });
     }
 
-    const reconciled = yield* reconcileHostResourceLeasesTx({ store, now, addSystemNote });
+    const reconciled = yield* reconcileHostResourceLeasesTx({
+      store,
+      now,
+      addSystemNote,
+      ...(isThreadTurnEnded ? { isThreadTurnEnded } : {}),
+    });
     const changedProjects = new Set<ProjectId>(reconciled.changedProjects);
     let wake = reconciled.promotedAny;
 
@@ -1006,6 +1307,9 @@ export const requestHostResourceLeaseTx = (input: {
     const waitersCount = resourceLeases.filter((entry) => entry.state === "waiting").length;
 
     const leaseId = VibeResourceLeaseId.make(NodeCrypto.randomUUID());
+    const leaseOrigin: VibeResourceLeaseOrigin = itemRequiresResource(item, resourceKey)
+      ? "reserved"
+      : "on-demand";
 
     if (item.status === "working" && activeCount < effectiveCapacity) {
       const session = Option.getOrNull(
@@ -1020,13 +1324,19 @@ export const requestHostResourceLeaseTx = (input: {
         itemId: item.itemId,
         threadId,
         state: "held",
+        origin: leaseOrigin,
         processToken: token,
         holderEpoch: store.runtimeEpoch,
         processObserved: false,
         requestedAt: now,
         grantedAt: now,
       });
-      yield* addSystemNote(item, `Acquired device resource lease: ${configured.name}.`);
+      yield* addSystemNote(
+        item,
+        leaseOrigin === "on-demand"
+          ? `Acquired on-demand device resource lease: ${configured.name}.`
+          : `Acquired device resource lease: ${configured.name}.`,
+      );
       markAffected();
       return {
         result: {
@@ -1057,6 +1367,7 @@ export const requestHostResourceLeaseTx = (input: {
       itemId: item.itemId,
       threadId,
       state: "waiting",
+      origin: leaseOrigin,
       processToken: null,
       holderEpoch: null,
       processObserved: false,
@@ -1099,6 +1410,10 @@ export const releaseHostResourceLeaseTx = (input: {
     item: VibeItemRecord,
     text: string,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly isThreadTurnEnded?: (
+    threadId: ThreadId,
+    leaseRequestedAt: IsoDateTime,
+  ) => Effect.Effect<boolean>;
 }): Effect.Effect<
   {
     readonly result: ReleaseResourceLeaseResult;
@@ -1108,7 +1423,7 @@ export const releaseHostResourceLeaseTx = (input: {
   VibeError | ProjectionRepositoryError
 > =>
   Effect.gen(function* () {
-    const { store, threadId, now, addSystemNote } = input;
+    const { store, threadId, now, addSystemNote, isThreadTurnEnded } = input;
     const itemOption = yield* store.getItemByWorkerThread(threadId);
     if (Option.isNone(itemOption)) {
       return yield* new VibeInvalidRequestError({
@@ -1158,7 +1473,12 @@ export const releaseHostResourceLeaseTx = (input: {
       }
     }
 
-    const reconciled = yield* reconcileHostResourceLeasesTx({ store, now, addSystemNote });
+    const reconciled = yield* reconcileHostResourceLeasesTx({
+      store,
+      now,
+      addSystemNote,
+      ...(isThreadTurnEnded ? { isThreadTurnEnded } : {}),
+    });
     for (const projectId of reconciled.changedProjects) changedProjects.add(projectId);
     if (removed.length > 0) {
       for (const b of boards) changedProjects.add(b.projectId);
@@ -1187,6 +1507,10 @@ export const revokeHostResourceLeaseTx = (input: {
     item: VibeItemRecord,
     text: string,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly isThreadTurnEnded?: (
+    threadId: ThreadId,
+    leaseRequestedAt: IsoDateTime,
+  ) => Effect.Effect<boolean>;
 }): Effect.Effect<
   {
     readonly changedProjects: ReadonlySet<ProjectId>;
@@ -1198,7 +1522,7 @@ export const revokeHostResourceLeaseTx = (input: {
   VibeError | ProjectionRepositoryError
 > =>
   Effect.gen(function* () {
-    const { store, projectId, leaseId, now, addSystemNote } = input;
+    const { store, projectId, leaseId, now, addSystemNote, isThreadTurnEnded } = input;
     const leaseOption = yield* store.getResourceLease(leaseId);
     if (Option.isNone(leaseOption)) {
       return yield* new VibeNotFoundError({
@@ -1325,7 +1649,12 @@ export const revokeHostResourceLeaseTx = (input: {
     const changedProjects = new Set<ProjectId>([lease.projectId, projectId]);
     for (const b of boards) changedProjects.add(b.projectId);
     if (!waitForProcessStop) {
-      const reconciled = yield* reconcileHostResourceLeasesTx({ store, now, addSystemNote });
+      const reconciled = yield* reconcileHostResourceLeasesTx({
+        store,
+        now,
+        addSystemNote,
+        ...(isThreadTurnEnded ? { isThreadTurnEnded } : {}),
+      });
       for (const affectedProject of reconciled.changedProjects) {
         changedProjects.add(affectedProject);
       }

@@ -8,6 +8,7 @@ import {
   type VibeHostResourcePresetId,
   type VibeHostResourceState,
   type VibeItemId,
+  type VibeResourceLeaseEntry,
   type VibeResourceLeaseId,
 } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -27,13 +28,15 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { cn } from "../../lib/utils";
 import { vibeEnvironment } from "../../state/vibe";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { toastManager } from "../ui/toast";
 import { usePendingActionGuard } from "./usePendingActionGuard";
 import {
@@ -86,9 +89,29 @@ function PresetResourceIcon({ presetId }: { readonly presetId: VibeHostResourceP
   return <LayersIcon aria-hidden="true" className="size-3.5 shrink-0" />;
 }
 
+function LeaseOriginBadge({ origin }: { readonly origin: VibeResourceLeaseEntry["origin"] }) {
+  if (!origin) return null;
+  const isOnDemand = origin === "on-demand";
+  return (
+    <span
+      data-lease-origin={origin}
+      className={cn(
+        "inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium",
+        isOnDemand
+          ? "border-amber-500/40 bg-amber-500/12 text-amber-800 dark:text-amber-200"
+          : "border-sky-500/35 bg-sky-500/10 text-sky-800 dark:text-sky-200",
+      )}
+    >
+      {isOnDemand ? "On-demand" : "Reserved"}
+    </span>
+  );
+}
+
 /**
- * Compact board strip showing this device's shared resource pool: configured capacities,
- * active holders across all projects on this device, FIFO waiting queue, and owner Revoke actions.
+ * Single-row compact board strip showing this device's shared resource pool:
+ * compact resource triggers with usage and waiting counts (never showing inline
+ * thread names), backed by Usage-style per-resource popovers revealing full
+ * In use and Waiting lists with owner Revoke / Cancel wait controls.
  * Renders nothing when no device resources are configured or active.
  */
 export function VibeHostResourcesStrip({
@@ -108,6 +131,20 @@ export function VibeHostResourcesStrip({
     reportFailure: false,
   });
   const revokeGuard = usePendingActionGuard();
+  const hoverCapable = useMediaQuery("(hover: hover) and (pointer: fine)");
+  const [openResourceKey, setOpenResourceKey] = useState<string | null>(null);
+  const pointerDownTriggerKeyRef = useRef<string | null>(null);
+  const suppressFocusOpenKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (openResourceKey === null) return;
+    const stillPresent = resources.some(
+      (resource) => vibeHostResourceKey(resource.name) === openResourceKey,
+    );
+    if (!stillPresent) {
+      setOpenResourceKey(null);
+    }
+  }, [openResourceKey, resources]);
 
   if (resources.length === 0) return null;
 
@@ -139,164 +176,313 @@ export function VibeHostResourcesStrip({
     <section
       aria-label="Device resources"
       data-testid="vibe-host-resources-strip"
-      className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-muted/20 px-3 py-2 text-xs md:px-5"
+      className="flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto border-b border-border/60 bg-muted/20 px-3 py-1.5 text-xs md:px-5"
     >
-      <span className="inline-flex shrink-0 items-center gap-1.5 font-semibold text-muted-foreground">
-        <CpuIcon aria-hidden="true" className="size-3.5" />
+      <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-semibold text-muted-foreground">
+        <CpuIcon aria-hidden="true" className="size-3.5 shrink-0" />
         <span>Device pool</span>
         {deviceLabel ? (
-          <span className="rounded-full border border-border/70 bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-foreground/80">
+          <span className="hidden max-w-40 truncate rounded-full border border-border/70 bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-foreground/80 sm:inline-block">
             {deviceLabel}
           </span>
         ) : null}
       </span>
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+      <div className="flex min-w-0 shrink-0 flex-nowrap items-center gap-1.5">
         {resources.map((resource) => {
+          const resourceKey = vibeHostResourceKey(resource.name);
           const busy = resource.holders.length >= resource.capacity;
           const presetId = resource.presetId ?? inferVibeHostResourcePresetId(resource.name);
+          const isOpen = openResourceKey === resourceKey;
+          const waitCount = resource.queue.length;
+          const summaryAriaLabel = `${resource.name}: ${resource.holders.length} of ${resource.capacity} in use${
+            waitCount > 0 ? `, ${waitCount} waiting` : resource.holders.length === 0 ? ", idle" : ""
+          }. Show ${resource.name} details`;
+
           return (
-            <div
+            <Popover
               key={resource.name}
-              data-testid={`vibe-host-resource-${resource.name}`}
-              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-border/70 bg-background/90 px-2.5 py-1"
+              open={isOpen}
+              onOpenChange={(nextOpen, eventDetails) => {
+                if (nextOpen) {
+                  setOpenResourceKey(resourceKey);
+                } else {
+                  if (eventDetails?.reason === "escape-key") {
+                    suppressFocusOpenKeyRef.current = resourceKey;
+                  }
+                  setOpenResourceKey((current) => (current === resourceKey ? null : current));
+                }
+              }}
             >
-              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-foreground">
-                <PresetResourceIcon presetId={presetId} />
-                <span>{resource.name}</span>
-              </span>
-              <span
+              <PopoverTrigger
+                openOnHover={hoverCapable}
+                delay={150}
+                closeDelay={150}
+                aria-label={summaryAriaLabel}
+                data-testid={`vibe-host-resource-${resource.name}`}
+                data-resource-key={resourceKey}
+                onPointerDown={() => {
+                  pointerDownTriggerKeyRef.current = resourceKey;
+                }}
+                onClick={() => {
+                  pointerDownTriggerKeyRef.current = null;
+                }}
+                onFocus={() => {
+                  if (suppressFocusOpenKeyRef.current === resourceKey) {
+                    suppressFocusOpenKeyRef.current = null;
+                    return;
+                  }
+                  if (pointerDownTriggerKeyRef.current === resourceKey) {
+                    pointerDownTriggerKeyRef.current = null;
+                    return;
+                  }
+                  setOpenResourceKey(resourceKey);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && isOpen) {
+                    event.stopPropagation();
+                    suppressFocusOpenKeyRef.current = resourceKey;
+                    setOpenResourceKey(null);
+                  }
+                }}
                 className={cn(
-                  "rounded-full px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums",
-                  busy
-                    ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
-                    : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+                  "relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1 pointer-coarse:after:-inset-y-2",
+                  isOpen
+                    ? "border-primary/60 bg-background text-foreground shadow-xs"
+                    : "border-border/70 bg-background/90 text-foreground hover:border-border hover:bg-background",
                 )}
               >
-                {resource.holders.length}/{resource.capacity}
-              </span>
-
-              {resource.holders.length === 0 && resource.queue.length === 0 ? (
-                <span className="text-[11px] text-muted-foreground">Idle</span>
-              ) : null}
-
-              {resource.holders.map((holder) => {
-                const sameBoard = holder.projectId === projectId;
-                const busyRevoke = revokeGuard.isPending(holder.leaseId);
-                const projectTag =
-                  !sameBoard && holder.projectName
-                    ? holder.projectName
-                    : !sameBoard
-                      ? "other project"
-                      : null;
-                return (
+                <span className="inline-flex items-center gap-1 font-semibold text-foreground">
+                  <PresetResourceIcon presetId={presetId} />
+                  <span>{resource.name}</span>
+                </span>
+                <span
+                  className={cn(
+                    "rounded-full px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums",
+                    busy
+                      ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                      : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+                  )}
+                >
+                  {resource.holders.length}/{resource.capacity}
+                </span>
+                {waitCount > 0 ? (
                   <span
-                    key={holder.leaseId}
-                    data-testid={`vibe-host-resource-holder-${holder.leaseId}`}
-                    className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[11px] text-sky-900 dark:text-sky-100"
+                    data-testid={`vibe-host-resource-wait-count-${resource.name}`}
+                    className="rounded-full border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-amber-800 dark:text-amber-200"
                   >
-                    <span className="shrink-0 font-medium">
-                      {holder.state === "granted" ? "Granted:" : "In use:"}
-                    </span>
-                    {sameBoard && onSelectItem ? (
-                      <button
-                        type="button"
-                        className="max-w-40 truncate underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-                        title={holder.itemTitle}
-                        onClick={() => onSelectItem(holder.itemId)}
-                      >
-                        {holder.itemTitle}
-                      </button>
-                    ) : (
-                      <span
-                        className="max-w-48 truncate"
-                        title={
-                          projectTag ? `${holder.itemTitle} (${projectTag})` : holder.itemTitle
-                        }
-                      >
-                        {holder.itemTitle}
-                        {projectTag ? (
-                          <span className="ml-1 text-[10px] opacity-80">({projectTag})</span>
-                        ) : null}
-                      </span>
-                    )}
-                    {sameBoard ? (
-                      <button
-                        type="button"
-                        disabled={busyRevoke}
-                        aria-label={`Revoke ${resource.name} reservation for ${holder.itemTitle}`}
-                        title="Revoke reservation"
-                        onClick={() => void handleRevoke(holder.leaseId, resource.name)}
-                        className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-sky-800 hover:bg-sky-500/20 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 dark:text-sky-200"
-                      >
-                        <XIcon aria-hidden="true" className="size-2.5" />
-                        Revoke
-                      </button>
-                    ) : null}
+                    {waitCount} waiting
                   </span>
-                );
-              })}
-
-              {resource.queue.length > 0 ? (
-                <div className="flex min-w-0 flex-wrap items-center gap-1">
-                  <span className="text-[10px] font-medium text-muted-foreground">Waiting:</span>
-                  {resource.queue.map((waiter) => {
-                    const sameBoard = waiter.projectId === projectId;
-                    const busyRevoke = revokeGuard.isPending(waiter.leaseId);
-                    const projectTag =
-                      !sameBoard && waiter.projectName
-                        ? waiter.projectName
-                        : !sameBoard
-                          ? "other project"
-                          : null;
-                    return (
+                ) : resource.holders.length === 0 ? (
+                  <span className="hidden text-[11px] text-muted-foreground sm:inline">Idle</span>
+                ) : null}
+              </PopoverTrigger>
+              <PopoverPopup
+                align="start"
+                side="bottom"
+                sideOffset={8}
+                aria-label={`${resource.name} device pool details`}
+                data-testid={`vibe-host-resource-popover-${resource.name}`}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    suppressFocusOpenKeyRef.current = resourceKey;
+                    setOpenResourceKey(null);
+                  }
+                }}
+                className="w-[min(22rem,calc(100vw-1rem))] border border-border/80 bg-popover shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75)]"
+                viewportClassName="max-h-[min(28rem,calc(100dvh-2rem),var(--available-height,100dvh))] p-3"
+              >
+                <div className="flex min-w-0 flex-col gap-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
+                    <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                      <PresetResourceIcon presetId={presetId} />
+                      <span>{resource.name}</span>
                       <span
-                        key={waiter.leaseId}
-                        data-testid={`vibe-host-resource-waiter-${waiter.leaseId}`}
-                        className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-amber-900 dark:text-amber-100"
-                      >
-                        <span className="shrink-0 font-mono text-[10px] font-semibold">
-                          #{waiter.position ?? 1}
-                        </span>
-                        {sameBoard && onSelectItem ? (
-                          <button
-                            type="button"
-                            className="max-w-36 truncate underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-                            title={waiter.itemTitle}
-                            onClick={() => onSelectItem(waiter.itemId)}
-                          >
-                            {waiter.itemTitle}
-                          </button>
-                        ) : (
-                          <span
-                            className="max-w-44 truncate"
-                            title={
-                              projectTag ? `${waiter.itemTitle} (${projectTag})` : waiter.itemTitle
-                            }
-                          >
-                            {waiter.itemTitle}
-                            {projectTag ? (
-                              <span className="ml-1 text-[10px] opacity-80">({projectTag})</span>
-                            ) : null}
-                          </span>
+                        className={cn(
+                          "rounded-full px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums",
+                          busy
+                            ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                            : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
                         )}
-                        {sameBoard ? (
-                          <button
-                            type="button"
-                            disabled={busyRevoke}
-                            aria-label={`Cancel ${resource.name} wait for ${waiter.itemTitle}`}
-                            title="Cancel wait"
-                            onClick={() => void handleRevoke(waiter.leaseId, resource.name)}
-                            className="inline-flex shrink-0 items-center rounded p-0.5 text-amber-800 hover:bg-amber-500/20 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 dark:text-amber-200"
-                          >
-                            <XIcon aria-hidden="true" className="size-2.5" />
-                          </button>
-                        ) : null}
+                      >
+                        {resource.holders.length}/{resource.capacity}
                       </span>
-                    );
-                  })}
+                    </div>
+                    <span className="text-[11px] text-muted-foreground tabular-nums">
+                      {waitCount > 0
+                        ? `${waitCount} waiting`
+                        : resource.holders.length === 0
+                          ? "Idle"
+                          : "No queue"}
+                    </span>
+                  </div>
+
+                  {/* In use section */}
+                  <div
+                    data-testid={`vibe-host-resource-popover-in-use-${resource.name}`}
+                    className="flex flex-col gap-1.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        In use ({resource.holders.length})
+                      </h4>
+                    </div>
+                    {resource.holders.length === 0 ? (
+                      <p className="text-[11px] text-muted-foreground">
+                        No tasks currently using {resource.name}.
+                      </p>
+                    ) : (
+                      <ul className="flex flex-col gap-1.5">
+                        {resource.holders.map((holder) => {
+                          const sameBoard = holder.projectId === projectId;
+                          const busyRevoke = revokeGuard.isPending(holder.leaseId);
+                          const projectTag =
+                            !sameBoard && holder.projectName
+                              ? holder.projectName
+                              : !sameBoard
+                                ? "other project"
+                                : null;
+                          return (
+                            <li
+                              key={holder.leaseId}
+                              data-testid={`vibe-host-resource-holder-${holder.leaseId}`}
+                              className="flex items-start justify-between gap-2 rounded-md border border-sky-500/25 bg-sky-500/8 px-2 py-1.5 text-[11px] text-foreground"
+                            >
+                              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                                {sameBoard && onSelectItem ? (
+                                  <button
+                                    type="button"
+                                    className="break-words text-left font-medium leading-snug text-foreground underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                                    onClick={() => {
+                                      suppressFocusOpenKeyRef.current = resourceKey;
+                                      setOpenResourceKey(null);
+                                      onSelectItem(holder.itemId);
+                                    }}
+                                  >
+                                    {holder.itemTitle}
+                                  </button>
+                                ) : (
+                                  <span className="break-words font-medium leading-snug text-foreground">
+                                    {holder.itemTitle}
+                                  </span>
+                                )}
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <span className="text-[10px] font-medium text-sky-800 dark:text-sky-200">
+                                    {holder.state === "granted" ? "Granted" : "In use"}
+                                  </span>
+                                  <LeaseOriginBadge origin={holder.origin} />
+                                  {projectTag ? (
+                                    <span className="rounded-full border border-border/70 bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                      {projectTag}
+                                    </span>
+                                  ) : null}
+                                </div>
+                              </div>
+                              {sameBoard ? (
+                                <button
+                                  type="button"
+                                  disabled={busyRevoke}
+                                  aria-label={`Revoke ${resource.name} reservation for ${holder.itemTitle}`}
+                                  title="Revoke reservation"
+                                  onClick={() => void handleRevoke(holder.leaseId, resource.name)}
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded border border-sky-500/30 bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-sky-800 hover:bg-sky-500/15 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 dark:text-sky-200"
+                                >
+                                  <XIcon aria-hidden="true" className="size-2.5" />
+                                  Revoke
+                                </button>
+                              ) : null}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
+
+                  {/* Waiting queue section in FIFO order */}
+                  <div
+                    data-testid={`vibe-host-resource-popover-waiting-${resource.name}`}
+                    className="flex flex-col gap-1.5 border-t border-border/50 pt-2"
+                  >
+                    <h4 className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Waiting ({resource.queue.length})
+                    </h4>
+                    {resource.queue.length === 0 ? (
+                      <p className="text-[11px] text-muted-foreground">
+                        No tasks waiting in queue.
+                      </p>
+                    ) : (
+                      <ol className="flex flex-col gap-1.5">
+                        {resource.queue.map((waiter, index) => {
+                          const sameBoard = waiter.projectId === projectId;
+                          const busyRevoke = revokeGuard.isPending(waiter.leaseId);
+                          const projectTag =
+                            !sameBoard && waiter.projectName
+                              ? waiter.projectName
+                              : !sameBoard
+                                ? "other project"
+                                : null;
+                          const position = waiter.position ?? index + 1;
+                          return (
+                            <li
+                              key={waiter.leaseId}
+                              data-testid={`vibe-host-resource-waiter-${waiter.leaseId}`}
+                              className="flex items-start justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/8 px-2 py-1.5 text-[11px] text-foreground"
+                            >
+                              <div className="flex min-w-0 flex-1 items-start gap-1.5">
+                                <span className="mt-0.5 shrink-0 font-mono text-[10px] font-semibold tabular-nums text-amber-800 dark:text-amber-200">
+                                  #{position}
+                                </span>
+                                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                                  {sameBoard && onSelectItem ? (
+                                    <button
+                                      type="button"
+                                      className="break-words text-left font-medium leading-snug text-foreground underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                                      onClick={() => {
+                                        suppressFocusOpenKeyRef.current = resourceKey;
+                                        setOpenResourceKey(null);
+                                        onSelectItem(waiter.itemId);
+                                      }}
+                                    >
+                                      {waiter.itemTitle}
+                                    </button>
+                                  ) : (
+                                    <span className="break-words font-medium leading-snug text-foreground">
+                                      {waiter.itemTitle}
+                                    </span>
+                                  )}
+                                  {waiter.origin || projectTag ? (
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      <LeaseOriginBadge origin={waiter.origin} />
+                                      {projectTag ? (
+                                        <span className="rounded-full border border-border/70 bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                          {projectTag}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  ) : null}
+                                </div>
+                              </div>
+                              {sameBoard ? (
+                                <button
+                                  type="button"
+                                  disabled={busyRevoke}
+                                  aria-label={`Cancel ${resource.name} wait for ${waiter.itemTitle}`}
+                                  title="Cancel wait"
+                                  onClick={() => void handleRevoke(waiter.leaseId, resource.name)}
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-500/35 bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 hover:bg-amber-500/15 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 dark:text-amber-200"
+                                >
+                                  <XIcon aria-hidden="true" className="size-2.5" />
+                                  Cancel
+                                </button>
+                              ) : null}
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    )}
+                  </div>
                 </div>
-              ) : null}
-            </div>
+              </PopoverPopup>
+            </Popover>
           );
         })}
       </div>
@@ -316,6 +502,9 @@ export function VibeRequiredResourcesSelector({
   disabled = false,
   deviceLabel,
   idPrefix = "vibe-required-resources",
+  activeLeases,
+  onRevokeLease,
+  isRevokingLease,
 }: {
   readonly availableResources: ReadonlyArray<VibeHostResourceConfig>;
   readonly selected: ReadonlyArray<string>;
@@ -323,10 +512,18 @@ export function VibeRequiredResourcesSelector({
   readonly disabled?: boolean;
   readonly deviceLabel?: string | undefined;
   readonly idPrefix?: string;
+  readonly activeLeases?: ReadonlyArray<VibeResourceLeaseEntry> | undefined;
+  readonly onRevokeLease?: (leaseId: VibeResourceLeaseId, resourceName: string) => void;
+  readonly isRevokingLease?: (leaseId: VibeResourceLeaseId) => boolean;
 }) {
-  if (availableResources.length === 0) return null;
+  const liveLeases = activeLeases ?? [];
+  if (availableResources.length === 0 && liveLeases.length === 0) return null;
 
   const selectedKeys = new Set(selected.map((name) => vibeHostResourceKey(name)));
+  const hasOnDemandOnly =
+    selected.length === 0 &&
+    liveLeases.length > 0 &&
+    liveLeases.every((lease) => lease.origin !== "reserved");
 
   const toggleResource = (name: string) => {
     const key = vibeHostResourceKey(name);
@@ -353,43 +550,111 @@ export function VibeRequiredResourcesSelector({
             : `${selected.length} reserved on ${deviceLabel ?? "this device"}`}
         </span>
       </div>
-      <div
-        className="flex flex-wrap items-center gap-1.5"
-        role="group"
-        aria-label="Heavy device resources"
-      >
-        {availableResources.map((resource) => {
-          const key = vibeHostResourceKey(resource.name);
-          const isSelected = selectedKeys.has(key);
-          const presetId = resource.presetId ?? inferVibeHostResourcePresetId(resource.name);
-          return (
-            <button
-              key={resource.name}
-              type="button"
-              disabled={disabled}
-              aria-pressed={isSelected}
-              data-testid={`${idPrefix}-chip-${key}`}
-              onClick={() => toggleResource(resource.name)}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50",
-                isSelected
-                  ? "border-primary/60 bg-primary/12 text-foreground"
-                  : "border-border/70 bg-background/90 text-muted-foreground hover:border-border hover:text-foreground",
-              )}
-            >
-              {isSelected ? (
-                <CheckIcon aria-hidden="true" className="size-3 shrink-0 text-primary" />
-              ) : (
-                <PresetResourceIcon presetId={presetId} />
-              )}
-              <span>{resource.name}</span>
-              <span className="font-mono text-[10px] tabular-nums opacity-75">
-                {resource.capacity}
+      {availableResources.length > 0 ? (
+        <div
+          className="flex flex-wrap items-center gap-1.5"
+          role="group"
+          aria-label="Heavy device resources"
+        >
+          {availableResources.map((resource) => {
+            const key = vibeHostResourceKey(resource.name);
+            const isSelected = selectedKeys.has(key);
+            const presetId = resource.presetId ?? inferVibeHostResourcePresetId(resource.name);
+            return (
+              <button
+                key={resource.name}
+                type="button"
+                disabled={disabled}
+                aria-pressed={isSelected}
+                data-testid={`${idPrefix}-chip-${key}`}
+                onClick={() => toggleResource(resource.name)}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50",
+                  isSelected
+                    ? "border-primary/60 bg-primary/12 text-foreground"
+                    : "border-border/70 bg-background/90 text-muted-foreground hover:border-border hover:text-foreground",
+                )}
+              >
+                {isSelected ? (
+                  <CheckIcon aria-hidden="true" className="size-3 shrink-0 text-primary" />
+                ) : (
+                  <PresetResourceIcon presetId={presetId} />
+                )}
+                <span>{resource.name}</span>
+                <span className="font-mono text-[10px] tabular-nums opacity-75">
+                  {resource.capacity}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+      {liveLeases.length > 0 ? (
+        <div
+          data-testid={`${idPrefix}-live-leases`}
+          className="mt-1 flex flex-col gap-1.5 border-t border-border/50 pt-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              {hasOnDemandOnly ? "Active on-demand leases" : "Active device leases"}
+            </span>
+            {hasOnDemandOnly ? (
+              <span className="text-[10px] text-amber-800 dark:text-amber-300">
+                Requested during this run (saved reservations off)
               </span>
-            </button>
-          );
-        })}
-      </div>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {liveLeases.map((lease) => {
+              const presetId = inferVibeHostResourcePresetId(lease.resource);
+              const isWaiting = lease.state === "waiting";
+              const isOnDemand = lease.origin === "on-demand";
+              const revoking = isRevokingLease?.(lease.leaseId) ?? false;
+              const statusLabel = isWaiting
+                ? `Waiting #${lease.position ?? 1}`
+                : lease.state === "granted"
+                  ? "Granted"
+                  : "In use";
+              return (
+                <span
+                  key={lease.leaseId}
+                  data-testid={`${idPrefix}-live-lease-${vibeHostResourceKey(lease.resource)}`}
+                  data-lease-origin={lease.origin ?? "unknown"}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px]",
+                    isWaiting
+                      ? "border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-100"
+                      : isOnDemand
+                        ? "border-amber-500/40 bg-amber-500/10 text-foreground"
+                        : "border-sky-500/35 bg-sky-500/10 text-foreground",
+                  )}
+                >
+                  <PresetResourceIcon presetId={presetId} />
+                  <span className="font-medium">{lease.resource}</span>
+                  <span className="text-[10px] text-muted-foreground">{statusLabel}</span>
+                  <LeaseOriginBadge origin={lease.origin} />
+                  {onRevokeLease ? (
+                    <button
+                      type="button"
+                      disabled={revoking}
+                      aria-label={
+                        isWaiting
+                          ? `Cancel ${lease.resource} wait for ${lease.itemTitle}`
+                          : `Revoke ${lease.resource} reservation for ${lease.itemTitle}`
+                      }
+                      onClick={() => onRevokeLease(lease.leaseId, lease.resource)}
+                      className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-background/80 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                    >
+                      <XIcon aria-hidden="true" className="size-2.5" />
+                      {isWaiting ? "Cancel" : "Revoke"}
+                    </button>
+                  ) : null}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

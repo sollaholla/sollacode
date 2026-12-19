@@ -143,6 +143,7 @@ import {
   loadEffectiveDeviceResources,
   readWorkerHostResourceStatus,
   reconcileHostResourceLeasesTx,
+  reconcileItemRequiredResourcesChangeTx,
   releaseHostResourceLeaseTx,
   requestHostResourceLeaseTx,
   revokeHostResourceLeaseTx,
@@ -3663,6 +3664,31 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  const isLeaseThreadTurnEnded = (threadId: ThreadId, leaseRequestedAt: IsoDateTime) =>
+    Effect.gen(function* () {
+      const shellOpt = yield* projections
+        .getThreadShellById(threadId)
+        .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+      if (Option.isNone(shellOpt)) return false;
+      const shell = shellOpt.value;
+      const nowMs = yield* Clock.currentTimeMillis;
+      if (isThreadWorking(shell, nowMs)) return false;
+      if (shell.archivedAt !== null) return true;
+      const completedAt = shell.latestTurn?.completedAt ?? null;
+      if (
+        completedAt !== null &&
+        shell.latestTurn?.state !== "running" &&
+        completedAt >= leaseRequestedAt
+      ) {
+        return true;
+      }
+      return (
+        shell.session?.status === "error" ||
+        shell.session?.status === "stopped" ||
+        shell.session?.status === "interrupted"
+      );
+    });
+
   const reconcileResourceLeases: VibeBoardsShape["reconcileResourceLeases"] = () =>
     Effect.gen(function* () {
       // Fast-path: when no leases exist anywhere in the store, skip sweeping,
@@ -3678,6 +3704,7 @@ export const make = Effect.gen(function* () {
               store,
               now,
               addSystemNote: addLeaseSystemNote,
+              isThreadTurnEnded: isLeaseThreadTurnEnded,
             }),
           );
         }),
@@ -3706,6 +3733,7 @@ export const make = Effect.gen(function* () {
                 resource,
                 now,
                 addSystemNote: addLeaseSystemNote,
+                isThreadTurnEnded: isLeaseThreadTurnEnded,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("requesting a host resource lease")));
@@ -3728,6 +3756,7 @@ export const make = Effect.gen(function* () {
                 ...(resource !== undefined ? { resource } : {}),
                 now,
                 addSystemNote: addLeaseSystemNote,
+                isThreadTurnEnded: isLeaseThreadTurnEnded,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("releasing a host resource lease")));
@@ -3793,6 +3822,7 @@ export const make = Effect.gen(function* () {
                 leaseId,
                 now,
                 addSystemNote: addLeaseSystemNote,
+                isThreadTurnEnded: isLeaseThreadTurnEnded,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("revoking a host resource lease")));
@@ -4713,6 +4743,7 @@ export const make = Effect.gen(function* () {
 
   const snapshot: VibeBoardsShape["snapshot"] = (projectId) =>
     Effect.gen(function* () {
+      yield* reconcileResourceLeases();
       const storedBoard = yield* ensureBoard(projectId);
       const context = yield* projectContext(projectId, {
         gitRepoPath: storedBoard.gitRepoPath ?? null,
@@ -6569,6 +6600,29 @@ export const make = Effect.gen(function* () {
           Effect.tapError(() => removeAttachmentFiles(uploadedAttachments)),
           Effect.mapError(storeFailure("saving the item")),
         );
+        let resourceChanges: {
+          readonly changedProjects: ReadonlySet<ProjectId>;
+          readonly wake: boolean;
+        } = { changedProjects: new Set<ProjectId>(), wake: false };
+        if (resolvedRequiredResources !== undefined) {
+          const reconciled = yield* store
+            .withTransaction(
+              reconcileItemRequiredResourcesChangeTx({
+                store,
+                item: next,
+                nextRequiredResources: resolvedRequiredResources,
+                now,
+                addSystemNote: addLeaseSystemNote,
+                isThreadTurnEnded: isLeaseThreadTurnEnded,
+              }),
+            )
+            .pipe(Effect.mapError(storeFailure("reconciling item device resource leases")));
+          next = reconciled.item;
+          resourceChanges = {
+            changedProjects: reconciled.changedProjects,
+            wake: reconciled.wake,
+          };
+        }
         if (removedAttachments.length > 0) {
           yield* removeUnreferencedAttachmentFiles(removedAttachments);
         }
@@ -6715,13 +6769,20 @@ export const make = Effect.gen(function* () {
             now,
           });
         }
-        return { next, roleModelsChanged };
+        return { next, roleModelsChanged, resourceChanges };
       }),
     ).pipe(
-      Effect.tap(({ next, roleModelsChanged }) =>
-        roleModelsChanged || input.schedule !== undefined
-          ? finishChange(next.projectId)
-          : changed(next.projectId),
+      Effect.tap(({ next, roleModelsChanged, resourceChanges }) =>
+        Effect.gen(function* () {
+          if (resourceChanges.changedProjects.size > 0 || resourceChanges.wake) {
+            yield* notifyLeaseChanges(resourceChanges.changedProjects, resourceChanges.wake);
+          }
+          if (roleModelsChanged || input.schedule !== undefined) {
+            yield* finishChange(next.projectId);
+          } else if (!resourceChanges.changedProjects.has(next.projectId)) {
+            yield* changed(next.projectId);
+          }
+        }),
       ),
       Effect.map(({ next }) => toVibeItem(next)),
     );

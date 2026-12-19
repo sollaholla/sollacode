@@ -57,6 +57,7 @@ import {
   VibeReleaseStatus,
   VibeReleaseVersionSkip,
   VibeResourceLeaseId,
+  type VibeResourceLeaseOrigin,
   VibeResourceLeaseState,
   VibeReviewId,
   VibeReviewerEditPause,
@@ -4266,6 +4267,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               readonly itemId: string;
               readonly threadId: string;
               readonly state: VibeResourceLeaseState;
+              readonly origin: VibeResourceLeaseOrigin;
               readonly processToken: string | null;
               readonly holderEpoch: string | null;
               readonly processObserved: number;
@@ -4281,6 +4283,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               item_id AS "itemId",
               thread_id AS "threadId",
               state,
+              origin,
               process_token AS "processToken",
               holder_epoch AS "holderEpoch",
               process_observed AS "processObserved",
@@ -4298,6 +4301,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               readonly itemId: string;
               readonly threadId: string;
               readonly state: VibeResourceLeaseState;
+              readonly origin: VibeResourceLeaseOrigin;
               readonly processToken: string | null;
               readonly holderEpoch: string | null;
               readonly processObserved: number;
@@ -4313,6 +4317,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               item_id AS "itemId",
               thread_id AS "threadId",
               state,
+              origin,
               process_token AS "processToken",
               holder_epoch AS "holderEpoch",
               process_observed AS "processObserved",
@@ -4334,6 +4339,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                 itemId: VibeItemId.make(row.itemId),
                 threadId: ThreadId.make(row.threadId),
                 state: row.state,
+                origin: row.origin === "reserved" ? "reserved" : "on-demand",
                 processToken: row.processToken,
                 holderEpoch: row.holderEpoch,
                 processObserved: row.processObserved !== 0,
@@ -4353,6 +4359,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           readonly itemId: string;
           readonly threadId: string;
           readonly state: VibeResourceLeaseState;
+          readonly origin: VibeResourceLeaseOrigin;
           readonly processToken: string | null;
           readonly holderEpoch: string | null;
           readonly processObserved: number;
@@ -4368,6 +4375,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           item_id AS "itemId",
           thread_id AS "threadId",
           state,
+          origin,
           process_token AS "processToken",
           holder_epoch AS "holderEpoch",
           process_observed AS "processObserved",
@@ -4388,6 +4396,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                 itemId: VibeItemId.make(row.itemId),
                 threadId: ThreadId.make(row.threadId),
                 state: row.state,
+                origin: row.origin === "reserved" ? "reserved" : "on-demand",
                 processToken: row.processToken,
                 holderEpoch: row.holderEpoch,
                 processObserved: row.processObserved !== 0,
@@ -4407,6 +4416,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           readonly itemId: string;
           readonly threadId: string;
           readonly state: VibeResourceLeaseState;
+          readonly origin: VibeResourceLeaseOrigin;
           readonly processToken: string | null;
           readonly holderEpoch: string | null;
           readonly processObserved: number;
@@ -4422,6 +4432,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           item_id AS "itemId",
           thread_id AS "threadId",
           state,
+          origin,
           process_token AS "processToken",
           holder_epoch AS "holderEpoch",
           process_observed AS "processObserved",
@@ -4443,6 +4454,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               itemId: VibeItemId.make(row.itemId),
               threadId: ThreadId.make(row.threadId),
               state: row.state,
+              origin: row.origin === "reserved" ? "reserved" : "on-demand",
               processToken: row.processToken,
               holderEpoch: row.holderEpoch,
               processObserved: row.processObserved !== 0,
@@ -4456,11 +4468,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         sql<{ readonly seq: number }>`
         INSERT INTO vibe_resource_leases (
           lease_id, resource_key, resource_name, project_id, item_id, thread_id,
-          state, process_token, holder_epoch, process_observed, requested_at, granted_at
+          state, origin, process_token, holder_epoch, process_observed, requested_at, granted_at
         ) VALUES (
           ${input.leaseId}, ${input.resourceKey}, ${input.resourceName},
           ${input.projectId}, ${input.itemId}, ${input.threadId},
-          ${input.state}, ${input.processToken}, ${input.holderEpoch},
+          ${input.state}, ${input.origin}, ${input.processToken}, ${input.holderEpoch},
           ${input.processObserved ? 1 : 0}, ${input.requestedAt}, ${input.grantedAt}
         )
         RETURNING seq
@@ -4474,15 +4486,27 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.mapError(mapStoreError("VibeStore.insertResourceLease")),
         ),
       updateResourceLease: (input) =>
-        sql`
-        UPDATE vibe_resource_leases
-        SET state = ${input.state},
-            process_token = ${input.processToken},
-            holder_epoch = ${input.holderEpoch},
-            process_observed = ${input.processObserved ? 1 : 0},
-            granted_at = ${input.grantedAt}
-        WHERE lease_id = ${input.leaseId}
-      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.updateResourceLease"))),
+        (input.origin !== undefined
+          ? sql`
+          UPDATE vibe_resource_leases
+          SET state = ${input.state},
+              origin = ${input.origin},
+              process_token = ${input.processToken},
+              holder_epoch = ${input.holderEpoch},
+              process_observed = ${input.processObserved ? 1 : 0},
+              granted_at = ${input.grantedAt}
+          WHERE lease_id = ${input.leaseId}
+        `
+          : sql`
+          UPDATE vibe_resource_leases
+          SET state = ${input.state},
+              process_token = ${input.processToken},
+              holder_epoch = ${input.holderEpoch},
+              process_observed = ${input.processObserved ? 1 : 0},
+              granted_at = ${input.grantedAt}
+          WHERE lease_id = ${input.leaseId}
+        `
+        ).pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.updateResourceLease"))),
       deleteResourceLease: (leaseId) =>
         sql`DELETE FROM vibe_resource_leases WHERE lease_id = ${leaseId}`.pipe(
           Effect.asVoid,
@@ -4499,6 +4523,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               readonly itemId: string;
               readonly threadId: string;
               readonly state: VibeResourceLeaseState;
+              readonly origin: VibeResourceLeaseOrigin;
               readonly processToken: string | null;
               readonly holderEpoch: string | null;
               readonly processObserved: number;
@@ -4516,6 +4541,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               item_id AS "itemId",
               thread_id AS "threadId",
               state,
+              origin,
               process_token AS "processToken",
               holder_epoch AS "holderEpoch",
               process_observed AS "processObserved",
@@ -4531,6 +4557,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               readonly itemId: string;
               readonly threadId: string;
               readonly state: VibeResourceLeaseState;
+              readonly origin: VibeResourceLeaseOrigin;
               readonly processToken: string | null;
               readonly holderEpoch: string | null;
               readonly processObserved: number;
@@ -4548,6 +4575,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               item_id AS "itemId",
               thread_id AS "threadId",
               state,
+              origin,
               process_token AS "processToken",
               holder_epoch AS "holderEpoch",
               process_observed AS "processObserved",
@@ -4566,6 +4594,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                 itemId: VibeItemId.make(row.itemId),
                 threadId: ThreadId.make(row.threadId),
                 state: row.state,
+                origin: row.origin === "reserved" ? "reserved" : "on-demand",
                 processToken: row.processToken,
                 holderEpoch: row.holderEpoch,
                 processObserved: row.processObserved !== 0,

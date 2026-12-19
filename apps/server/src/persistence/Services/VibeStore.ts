@@ -28,6 +28,7 @@ import {
   type VibeReleaseHistoryInput,
   VibeReleaseHistoryEntry,
   type VibeResourceLeaseId,
+  type VibeResourceLeaseOrigin,
   type VibeResourceLeaseState,
   type VibeHostResourceConfig,
   type VibeHostResourceName,
@@ -333,6 +334,7 @@ export interface VibeResourceLeaseRow {
   readonly itemId: VibeItemId;
   readonly threadId: ThreadId;
   readonly state: VibeResourceLeaseState;
+  readonly origin: VibeResourceLeaseOrigin;
   readonly processToken: string | null;
   readonly holderEpoch: string | null;
   readonly processObserved: boolean;
@@ -1087,6 +1089,7 @@ export interface VibeStoreShape {
     readonly itemId: VibeItemId;
     readonly threadId: ThreadId;
     readonly state: VibeResourceLeaseState;
+    readonly origin: VibeResourceLeaseOrigin;
     readonly processToken: string | null;
     readonly holderEpoch: string | null;
     readonly processObserved: boolean;
@@ -1096,6 +1099,7 @@ export interface VibeStoreShape {
   readonly updateResourceLease: (input: {
     readonly leaseId: VibeResourceLeaseId;
     readonly state: VibeResourceLeaseState;
+    readonly origin?: VibeResourceLeaseOrigin;
     readonly processToken: string | null;
     readonly holderEpoch: string | null;
     readonly processObserved: boolean;
