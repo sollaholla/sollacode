@@ -899,7 +899,10 @@ export interface VibeBoardsShape {
     readonly itemId?: VibeItemId | null;
     readonly targetThreadId?: ThreadId | null;
   }) => Effect.Effect<void>;
-  readonly reconcileAutoIntakeRuns: (projectId?: ProjectId) => Effect.Effect<void>;
+  readonly reconcileAutoIntakeRuns: (
+    projectId?: ProjectId,
+    options?: { readonly deletedThreadId?: ThreadId },
+  ) => Effect.Effect<void>;
   readonly renameTag: (
     input: VibeTagRenameInput,
     options?: { readonly enforceAllowedTags?: boolean },
@@ -4867,12 +4870,37 @@ export const make = Effect.gen(function* () {
       } satisfies VibeBoardSnapshot;
     });
 
+  const isAutoIntakeShellStillActive = (
+    shell: Pick<
+      OrchestrationThreadShell,
+      "archivedAt" | "session" | "latestTurn" | "pendingWork" | "hasPendingApprovals"
+    >,
+    runAgeMs: number,
+  ): boolean => {
+    if (shell.archivedAt !== null) return false;
+    if (
+      shell.session?.status === "starting" ||
+      shell.session?.status === "running" ||
+      shell.session?.activeTurnId != null ||
+      shell.latestTurn?.state === "running" ||
+      shell.pendingWork != null ||
+      shell.hasPendingApprovals
+    ) {
+      return true;
+    }
+    if (shell.latestTurn === null && shell.session?.status !== "error" && runAgeMs < 15_000) {
+      return true;
+    }
+    return false;
+  };
+
   const overview: VibeBoardsShape["overview"] = Effect.gen(function* () {
     const now = yield* nowIso;
     const [
       boards,
       statusCounts,
       scheduledCounts,
+      runningAutoIntakeRuns,
       reviewCounts,
       activeTitles,
       attentionItems,
@@ -4882,6 +4910,7 @@ export const make = Effect.gen(function* () {
       store.listBoards(),
       store.statusCounts(),
       store.scheduledCounts(now),
+      store.listAutoIntakeRuns({ statuses: ["running"] }),
       store.reviewCounts(),
       store.activeTitles(),
       store.attentionItems(),
@@ -4896,6 +4925,28 @@ export const make = Effect.gen(function* () {
       slotMergesByProject.set(item.projectId, (slotMergesByProject.get(item.projectId) ?? 0) + 1);
     }
     const scheduledByProject = new Map(scheduledCounts.map((row) => [row.projectId, row.count]));
+    const routingByProject = new Map<ProjectId, number>();
+    if (runningAutoIntakeRuns.length > 0) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      for (const run of runningAutoIntakeRuns) {
+        const updatedMs = Date.parse(run.updatedAt);
+        const ageMs = Number.isFinite(updatedMs) ? Math.max(0, nowMs - updatedMs) : 0;
+        let active = false;
+        if (run.threadId === null) {
+          active = ageMs < 15_000;
+        } else {
+          const shellOpt = yield* projections
+            .getThreadShellById(run.threadId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          active = Option.isSome(shellOpt)
+            ? isAutoIntakeShellStillActive(shellOpt.value, ageMs)
+            : ageMs < 15_000;
+        }
+        if (active) {
+          routingByProject.set(run.projectId, (routingByProject.get(run.projectId) ?? 0) + 1);
+        }
+      }
+    }
     const candidatesByProject = Map.groupBy(candidates, (row) => row.projectId);
     const failuresByProject = new Map<ProjectId, ReadonlyArray<VibeDeployAlertCandidate>>();
     for (const board of boards) {
@@ -4931,6 +4982,7 @@ export const make = Effect.gen(function* () {
       const waitingResource = count("waiting-resource");
       const waitingMerge = count("waiting-merge");
       const scheduled = scheduledByProject.get(board.projectId) ?? 0;
+      const routing = routingByProject.get(board.projectId) ?? 0;
       const reviews = (status: string) =>
         reviewCounts
           .filter((row) => row.projectId === board.projectId && row.status === status)
@@ -4949,6 +5001,7 @@ export const make = Effect.gen(function* () {
         counts: {
           queued: count("queued"),
           ...(scheduled > 0 ? { scheduled } : {}),
+          ...(routing > 0 ? { routing } : {}),
           working: count("working"),
           ...(waitingResource > 0 ? { waitingResource } : {}),
           ...(waitingMerge > 0 ? { waitingMerge } : {}),
@@ -11097,6 +11150,7 @@ export const make = Effect.gen(function* () {
         dismissedAt: null,
       };
       yield* store.insertAutoIntakeRun(initialRun).pipe(Effect.ignoreCause({ log: true }));
+      yield* changed(input.projectId);
 
       const threadId = yield* dispatchAutoIntakeAttempt({
         run: initialRun,
@@ -11132,31 +11186,10 @@ export const make = Effect.gen(function* () {
       Effect.ignoreCause({ log: true }),
     );
 
-  const isAutoIntakeShellStillActive = (
-    shell: Pick<
-      OrchestrationThreadShell,
-      "archivedAt" | "session" | "latestTurn" | "pendingWork" | "hasPendingApprovals"
-    >,
-    runAgeMs: number,
-  ): boolean => {
-    if (shell.archivedAt !== null) return false;
-    if (
-      shell.session?.status === "starting" ||
-      shell.session?.status === "running" ||
-      shell.session?.activeTurnId != null ||
-      shell.latestTurn?.state === "running" ||
-      shell.pendingWork != null ||
-      shell.hasPendingApprovals
-    ) {
-      return true;
-    }
-    if (shell.latestTurn === null && shell.session?.status !== "error" && runAgeMs < 15_000) {
-      return true;
-    }
-    return false;
-  };
-
-  const reconcileAutoIntakeRuns: VibeBoardsShape["reconcileAutoIntakeRuns"] = (projectId) =>
+  const reconcileAutoIntakeRuns: VibeBoardsShape["reconcileAutoIntakeRuns"] = (
+    projectId,
+    options,
+  ) =>
     Effect.gen(function* () {
       const runs = yield* store
         .listAutoIntakeRuns({
@@ -11168,6 +11201,7 @@ export const make = Effect.gen(function* () {
 
       const nowMs = yield* Clock.currentTimeMillis;
       const touchedProjects = new Set<ProjectId>();
+      const deletedThreadId = options?.deletedThreadId;
       for (const run of runs) {
         const updatedMs = Date.parse(run.updatedAt);
         const ageMs = Number.isFinite(updatedMs) ? Math.max(0, nowMs - updatedMs) : 0;
@@ -11207,7 +11241,12 @@ export const make = Effect.gen(function* () {
           .getThreadShellById(run.threadId)
           .pipe(Effect.orElseSucceed(() => Option.none()));
         if (Option.isNone(shellOpt)) {
-          if (ageMs < 15_000) continue;
+          const explicitlyDeleted =
+            deletedThreadId !== undefined && run.threadId === deletedThreadId;
+          if (!explicitlyDeleted && ageMs < 15_000) continue;
+          const failureKind: VibeAutoIntakeFailureKind = explicitlyDeleted
+            ? "interrupted"
+            : "start_failed";
           const updatedProject = yield* withLock(
             Effect.gen(function* () {
               const latest = yield* store
@@ -11219,8 +11258,8 @@ export const make = Effect.gen(function* () {
                 .updateAutoIntakeRun({
                   ...latest.value,
                   status: "failed",
-                  failureKind: "start_failed",
-                  errorSummary: formatPlainAutoIntakeFailure("start_failed", null, false),
+                  failureKind,
+                  errorSummary: formatPlainAutoIntakeFailure(failureKind, null, false),
                   failedAt: now,
                   updatedAt: now,
                 })
@@ -11405,6 +11444,7 @@ export const make = Effect.gen(function* () {
           updatedAt: now,
         };
         yield* store.updateAutoIntakeRun(retryingRun).pipe(Effect.ignoreCause({ log: true }));
+        yield* changed(input.projectId);
 
         const threadId = yield* dispatchAutoIntakeAttempt({
           run: retryingRun,

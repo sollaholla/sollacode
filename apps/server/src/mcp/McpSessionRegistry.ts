@@ -10,6 +10,7 @@ import { HttpServer } from "effect/unstable/http";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpProviderSession from "./McpProviderSession.ts";
+import { getActiveSharedToolResultStore } from "./SharedToolResultStore.ts";
 
 /**
  * Capabilities every thread gets by default. `"collaboration"` opens
@@ -226,12 +227,24 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     revokeProviderSession: Effect.fn("McpSessionRegistry.revokeProviderSession")(
       function* (providerSessionId) {
         yield* revokeWhere((record) => record.scope.providerSessionId === providerSessionId);
+        yield* Effect.sync(() => {
+          getActiveSharedToolResultStore().revokeProviderSession(providerSessionId);
+        });
       },
     ),
     revokeThread: Effect.fn("McpSessionRegistry.revokeThread")(function* (threadId) {
       yield* revokeWhere((record) => record.scope.threadId === threadId);
+      yield* Effect.sync(() => {
+        getActiveSharedToolResultStore().revokeThread(threadId);
+      });
     }),
-    revokeAll: SynchronizedRef.set(state, { records: new Map() }),
+    revokeAll: SynchronizedRef.set(state, { records: new Map() }).pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          getActiveSharedToolResultStore().revokeAll();
+        }),
+      ),
+    ),
   });
 });
 

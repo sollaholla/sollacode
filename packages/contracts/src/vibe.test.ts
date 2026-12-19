@@ -663,6 +663,42 @@ describe("board-level Vibe steering contracts", () => {
       prompt: "  Clean up outdated tickets  ",
     });
     expect(parsedInput.prompt).toBe("Clean up outdated tickets");
+
+    const summaryWithoutRouting = decodeSummary({
+      projectId: "proj-acme",
+      status: "running",
+      maxConcurrentAgents: 2,
+      targetGrade: "A",
+      counts: { queued: 3, scheduled: 1, working: 0, reviewing: 0, done: 0, needsYou: 0 },
+      reviewsPassed: 0,
+      reviewsFailed: 0,
+      activeTitles: [],
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    expect(summaryWithoutRouting.counts.routing).toBeUndefined();
+
+    const summaryWithRouting = decodeSummary({
+      projectId: "proj-acme",
+      status: "running",
+      maxConcurrentAgents: 2,
+      targetGrade: "A",
+      counts: {
+        queued: 3,
+        scheduled: 1,
+        routing: 2,
+        working: 0,
+        reviewing: 0,
+        done: 0,
+        needsYou: 0,
+      },
+      reviewsPassed: 0,
+      reviewsFailed: 0,
+      activeTitles: [],
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    expect(summaryWithRouting.counts.routing).toBe(2);
+    expect(summaryWithRouting.counts.scheduled).toBe(1);
+    expect(summaryWithRouting.counts.queued).toBe(3);
     expect(() => decodeInput({ projectId: "proj-acme", prompt: "   " })).toThrow();
     expect(() => decodeInput({ projectId: "proj-acme", prompt: "", attachments: [] })).toThrow();
     expect(() =>

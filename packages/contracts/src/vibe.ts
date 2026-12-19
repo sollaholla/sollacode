@@ -1380,6 +1380,8 @@ export const VibeItemCounts = Schema.Struct({
   queued: NonNegativeInt,
   /** Subset of queued items currently held for a future or paused schedule. */
   scheduled: Schema.optionalKey(NonNegativeInt),
+  /** In-flight Auto-route intake runs currently routing work for this board. */
+  routing: Schema.optionalKey(NonNegativeInt),
   working: NonNegativeInt,
   waitingResource: Schema.optionalKey(NonNegativeInt),
   waitingMerge: Schema.optionalKey(NonNegativeInt),
