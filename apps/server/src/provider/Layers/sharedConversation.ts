@@ -68,8 +68,10 @@ import {
 const TOOL_LIFECYCLE_ITEM_TYPE_SET: ReadonlySet<string> = new Set(TOOL_LIFECYCLE_ITEM_TYPES);
 
 export const DEFAULT_SHARED_MAX_ACTIVE_REQUESTS = 6;
-export const DEFAULT_SHARED_MAX_REQUESTS_PER_CONTEXT = 36;
-export const DEFAULT_SHARED_MAX_CONTEXT_BYTES = 512 * 1024;
+export const DEFAULT_SHARED_MAX_REQUESTS_PER_CONTEXT = 128;
+export const DEFAULT_SHARED_MAX_CONTEXT_BYTES = 4 * 1024 * 1024;
+export const DEFAULT_SHARED_IDLE_ROTATE_REQUESTS = 18;
+export const DEFAULT_SHARED_IDLE_ROTATE_BYTES = 256 * 1024;
 export const DEFAULT_SHARED_PARK_WAITING_AFTER_MS = 15_000;
 
 export interface SharedConversationOptions {
@@ -178,15 +180,15 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   let contextBytes = 0;
   const exhausted = (nextBytes: number, urgent = false) => {
     if (admitted <= 0) return false;
-    const effectiveRequests = urgent && usingDefaultContextBudget ? contextLimit + 6 : contextLimit;
-    const effectiveBytes = urgent && usingDefaultContextBudget ? byteLimit + 256 * 1024 : byteLimit;
-    return admitted >= effectiveRequests || contextBytes + nextBytes >= effectiveBytes;
+    if (urgent && usingDefaultContextBudget) return false;
+    return admitted >= contextLimit || contextBytes + nextBytes >= byteLimit;
   };
   const shouldRotateWhenIdle = (nextBytes: number) =>
     exhausted(nextBytes) ||
     (usingDefaultContextBudget &&
       admitted > 0 &&
-      (admitted >= Math.ceil(contextLimit / 2) || contextBytes >= Math.ceil(byteLimit / 2)));
+      (admitted >= DEFAULT_SHARED_IDLE_ROTATE_REQUESTS ||
+        contextBytes >= DEFAULT_SHARED_IDLE_ROTATE_BYTES));
 
   interface WaitingTicket {
     readonly key: symbol;
@@ -218,6 +220,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         Deferred.doneUnsafe(ticket.ready, Effect.void);
       }
     }
+  };
+  const resetContextBudgetAfterCompaction = () => {
+    admitted = pending.size;
+    contextBytes = 0;
+    notifyWaiters();
   };
   const invalidateWaiters = (threadId?: ThreadId) => {
     for (let i = waiting.length - 1; i >= 0; i -= 1) {
@@ -655,6 +662,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         event.payload.itemType === "context_compaction")
     ) {
       contextState.invalidateProtocol("compaction");
+      resetContextBudgetAfterCompaction();
     }
     if (
       event.type === "session.exited" ||
@@ -981,7 +989,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           const index = waiting.indexOf(ticket);
           if (index === -1) break;
           if (index === 0 && fits()) break;
-          const ready = ticket.ready;
+          const ready = Deferred.makeUnsafe<void>();
+          ticket.ready = ready;
           const position = index + 1;
           const total = waiting.length;
           const activeCount = activeSlotCount();
@@ -1002,9 +1011,10 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               providerInstanceId: instanceId,
             };
             yield* wait?.(status) ?? Effect.void;
+            const nextIndex = waiting.indexOf(ticket);
+            if (nextIndex === -1 || (nextIndex === 0 && fits())) break;
           }
           yield* Deferred.await(ready);
-          ticket.ready = Deferred.makeUnsafe<void>();
         }
         if (announced) {
           yield* wait?.(null) ?? Effect.void;
@@ -1343,6 +1353,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                   const compacted = yield* native.compactSessionHistory!(host.id);
                   if (compacted) {
                     contextState.invalidateProtocol("compaction");
+                    resetContextBudgetAfterCompaction();
                   }
                   return compacted;
                 }),
@@ -1361,6 +1372,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                   const compacted = yield* native.compactIdleSession!(host.id);
                   if (compacted) {
                     contextState.invalidateProtocol("compaction");
+                    resetContextBudgetAfterCompaction();
                   }
                   return compacted;
                 }),

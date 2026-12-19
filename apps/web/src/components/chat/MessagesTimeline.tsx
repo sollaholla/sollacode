@@ -331,14 +331,17 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   }, [routeThreadKey]);
 
   // A queued pickup is interruptible while Codex starts. That alone doesn't
-  // mean a turn is working. Keep the row for an independently running turn.
+  // mean a turn is working. Keep the row for an independently running turn, or
+  // while waiting in the shared-mode slot queue so live queue position and
+  // "Move to front" stay visible on Vibe Builder chats too.
   const waitingForBuilder =
     newestUserMessageId !== null &&
     isVibeBuilderPickup(newestUserMessageId) &&
     !runningTurnId &&
     latestTurn?.state !== "running" &&
     (unsentMessage?.messageId === newestUserMessageId ||
-      ((deliveryReceiptsExpected || deliveredMessageIds.size > 0) &&
+      (!deliveryWaitingForCapacity &&
+        (deliveryReceiptsExpected || deliveredMessageIds.size > 0) &&
         !deliveredMessageIds.has(newestUserMessageId)));
   const isWorking = showActivity && !waitingForBuilder;
 
