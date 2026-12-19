@@ -15,7 +15,7 @@ export const VIBE_FIELD_ERROR_CLASS = "text-[11px] leading-snug text-destructive
 
 /** Compact single-line wrapper class for `<Input size="sm" />` in Vibe toolbars, settings, and forms. */
 export const VIBE_COMPACT_INPUT_CLASS =
-  "border-input/80 bg-background/90 text-xs shadow-xs/4 dark:bg-input/32";
+  "border-input/80 bg-background/90 text-base sm:text-xs pointer-coarse:text-base shadow-xs/4 dark:bg-input/32";
 
 /** Inner `<input>` override ensuring clean 28px–30px desktop height, crisp placeholder alignment, and no clipping. */
 export const VIBE_COMPACT_INPUT_INNER_CLASS =

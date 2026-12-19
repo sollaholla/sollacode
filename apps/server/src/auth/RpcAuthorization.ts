@@ -63,6 +63,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.composerFollowUpSuggestion]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverDiscoverSourceControl]: AuthOrchestrationReadScope,
   [WS_METHODS.serverGetTraceDiagnostics]: AuthOrchestrationReadScope,
+  [WS_METHODS.serverGetSharedUsage]: AuthOrchestrationReadScope,
+  [WS_METHODS.serverResetSharedUsage]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverGetProcessDiagnostics]: AuthOrchestrationReadScope,
   [WS_METHODS.serverGetProcessResourceHistory]: AuthOrchestrationReadScope,
   [WS_METHODS.serverGetResourceTelemetryHistory]: AuthOrchestrationReadScope,

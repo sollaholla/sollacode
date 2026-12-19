@@ -506,6 +506,13 @@ describe("VibeHostResources & Vibe input geometry (narrow vs wide)", () => {
         expect(cpuRect.height).toBeLessThanOrEqual(36);
         expect(strip.getBoundingClientRect().height).toBeLessThanOrEqual(48);
 
+        // Strip stays pinned to horizontal-only scrolling (no vertical scroll or vertical rubber-banding).
+        const stripStyle = window.getComputedStyle(strip);
+        expect(stripStyle.overflowY).toBe("hidden");
+        expect(stripStyle.overscrollBehaviorY).toBe("none");
+        expect(stripStyle.touchAction).toContain("pan-x");
+        expect(strip.scrollHeight).toBeLessThanOrEqual(strip.clientHeight + 1);
+
         // Zero thread/item names appear inline in the strip.
         expect(strip.textContent).not.toContain("City Flight");
         expect(strip.textContent).not.toContain("Diagnose");

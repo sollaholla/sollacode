@@ -1798,6 +1798,7 @@ export const make = Effect.gen(function* () {
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
     readonly dispatchedAt: string | null;
+    readonly ignoreTrackedProcesses?: boolean;
   }) =>
     Effect.gen(function* (): Effect.fn.Return<ChatObservation> {
       const now = yield* Clock.currentTimeMillis;
@@ -1874,7 +1875,9 @@ export const make = Effect.gen(function* () {
         (chat.hasPendingUserInput && !answeredInChat) ||
         chat.hasPendingApprovals ||
         (yield* providerHasLiveBackgroundTasks(input.threadId)) ||
-        (yield* threadHasLiveTrackedProcesses(input.threadId));
+        (input.ignoreTrackedProcesses
+          ? false
+          : yield* threadHasLiveTrackedProcesses(input.threadId));
       if (waiting) {
         settleSeen.delete(input.threadId);
         return { kind: "busy" };
@@ -8086,8 +8089,26 @@ export const make = Effect.gen(function* () {
           }
           continue;
         }
+        const workerDeliveryCancelled =
+          item.attention?.kind === "dispatch-failed" &&
+          item.workerThreadId !== null &&
+          item.promptMessageId !== null &&
+          Option.match(
+            yield* store
+              .getPromptTurn({
+                threadId: item.workerThreadId,
+                messageId: item.promptMessageId,
+              })
+              .pipe(Effect.orElseSucceed(() => Option.none())),
+            {
+              onNone: () => false,
+              onSome: (turn) => turn.state === "cancelled",
+            },
+          );
         const workerOrAdvisorActive =
-          (item.workerThreadId !== null && (yield* isThreadActivelyWorking(item.workerThreadId))) ||
+          (!workerDeliveryCancelled &&
+            item.workerThreadId !== null &&
+            (yield* isThreadActivelyWorking(item.workerThreadId))) ||
           (item.advisorThreadId !== null && (yield* isThreadActivelyWorking(item.advisorThreadId)));
         if (workerOrAdvisorActive) {
           const builderDispatch = item.attention?.kind === "dispatch-failed";
@@ -9291,6 +9312,7 @@ export const make = Effect.gen(function* () {
         threadId: deployThreadId,
         messageId: release.deployPromptMessageId,
         dispatchedAt: release.deployPromptDispatchedAt,
+        ignoreTrackedProcesses: true,
       });
       if (observed.kind === "missing-thread") {
         const deployState = yield* getThreadState(deployThreadId);

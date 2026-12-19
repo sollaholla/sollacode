@@ -209,11 +209,16 @@ describe("VibeHostResources", () => {
       );
     });
 
-    // Inline strip stays single-row (flex-nowrap) and shows ONLY compact summaries/counts — zero inline thread names.
+    // Inline strip stays single-row (flex-nowrap), pinned to horizontal-only scrolling, and shows ONLY compact summaries/counts — zero inline thread names.
     const strip = container.querySelector<HTMLElement>(
       '[data-testid="vibe-host-resources-strip"]',
     )!;
     expect(strip.className).toContain("flex-nowrap");
+    expect(strip.className).toContain("overflow-x-auto");
+    expect(strip.className).toContain("overflow-y-hidden");
+    expect(strip.className).toContain("overscroll-x-contain");
+    expect(strip.className).toContain("overscroll-y-none");
+    expect(strip.className).toContain("touch-pan-x");
     expect(strip.textContent).toContain("Device pool");
     expect(strip.textContent).toContain("Studio Mac");
     expect(strip.textContent).toContain("CPU");
