@@ -1,8 +1,15 @@
+import {
+  buildDivergedSyncGuidance,
+  type DivergedSyncGuidance,
+  type DivergedSyncStep,
+} from "@t3tools/client-runtime/state/vcs";
 import type {
   GitRunStackedActionResult,
   GitStackedAction,
   VcsStatusResult,
 } from "@t3tools/contracts";
+
+export { buildDivergedSyncGuidance, type DivergedSyncGuidance, type DivergedSyncStep };
 import { isTemporaryWorktreeBranch } from "@t3tools/shared/git";
 import {
   DEFAULT_CHANGE_REQUEST_TERMINOLOGY,
@@ -26,7 +33,7 @@ export interface GitActionMenuItem {
 export interface GitQuickAction {
   label: string;
   disabled: boolean;
-  kind: "run_action" | "run_pull" | "open_pr" | "open_publish" | "show_hint";
+  kind: "run_action" | "run_pull" | "open_pr" | "open_publish" | "open_diverged_help" | "show_hint";
   action?: GitStackedAction;
   hint?: string;
 }
@@ -201,7 +208,7 @@ export function resolveQuickAction(
   }
 
   if (hasChanges) {
-    if (!gitStatus.hasUpstream && !hasPrimaryRemote) {
+    if ((!gitStatus.hasUpstream && !hasPrimaryRemote) || (gitStatus.hasUpstream && isDiverged)) {
       return { label: "Commit", disabled: false, kind: "run_action", action: "commit" };
     }
     if (hasOpenPr || isDefaultRef) {
@@ -256,9 +263,9 @@ export function resolveQuickAction(
   if (isDiverged) {
     return {
       label: "Sync ref",
-      disabled: true,
-      kind: "show_hint",
-      hint: "Branch has diverged from upstream. Rebase/merge first.",
+      disabled: false,
+      kind: "open_diverged_help",
+      hint: "Branch has diverged from upstream. View safe recovery steps.",
     };
   }
 

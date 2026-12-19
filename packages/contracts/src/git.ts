@@ -252,6 +252,7 @@ const VcsStatusLocalShape = {
 
 const VcsStatusRemoteShape = {
   hasUpstream: Schema.Boolean,
+  upstreamRef: Schema.optional(Schema.NullOr(TrimmedNonEmptyStringSchema)),
   aheadCount: NonNegativeInt,
   behindCount: NonNegativeInt,
   aheadOfDefaultCount: Schema.optional(NonNegativeInt),

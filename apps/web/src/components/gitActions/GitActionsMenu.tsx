@@ -196,7 +196,8 @@ export function GitActionsMenuPopup({
           <MenuSeparator />
         </>
       ) : null}
-      {quickAction.kind === "run_pull" && !quickAction.disabled ? (
+      {(quickAction.kind === "run_pull" || quickAction.kind === "open_diverged_help") &&
+      !quickAction.disabled ? (
         <MenuItem
           disabled={isGitActionRunning}
           onClick={() => {
@@ -204,7 +205,9 @@ export function GitActionsMenuPopup({
           }}
         >
           <GitQuickActionIcon quickAction={quickAction} SourceControlIcon={SourceControlIcon} />
-          {quickAction.label}
+          {quickAction.kind === "open_diverged_help"
+            ? `${quickAction.label} (diverged)`
+            : quickAction.label}
         </MenuItem>
       ) : null}
       {menuItems.map((item) => {

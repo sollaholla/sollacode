@@ -1,6 +1,7 @@
 import type { VcsStatusResult } from "@t3tools/contracts";
 import { assert, describe, it } from "vite-plus/test";
 import {
+  buildDivergedSyncGuidance,
   buildGitActionProgressStages,
   buildMenuItems,
   requiresDefaultBranchConfirmation,
@@ -384,14 +385,65 @@ describe("when: ref is behind upstream", () => {
 });
 
 describe("when: ref has diverged from upstream", () => {
-  it("resolveQuickAction returns a disabled sync hint", () => {
+  it("resolveQuickAction opens safe recovery guidance instead of a dead disabled button", () => {
     const quick = resolveQuickAction(status({ aheadCount: 2, behindCount: 1 }), false);
     assert.deepEqual(quick, {
       label: "Sync ref",
-      disabled: true,
-      kind: "show_hint",
-      hint: "Branch has diverged from upstream. Rebase/merge first.",
+      disabled: false,
+      kind: "open_diverged_help",
+      hint: "Branch has diverged from upstream. View safe recovery steps.",
     });
+  });
+
+  it("resolveQuickAction offers Commit (not Commit & push) when diverged with local working-tree edits", () => {
+    const quick = resolveQuickAction(
+      status({ hasWorkingTreeChanges: true, aheadCount: 2, behindCount: 1 }),
+      false,
+      true,
+    );
+    assert.deepEqual(quick, {
+      label: "Commit",
+      disabled: false,
+      kind: "run_action",
+      action: "commit",
+    });
+  });
+
+  it("buildDivergedSyncGuidance tailors safe non-destructive steps for default vs feature branches and dirty trees", () => {
+    const defaultGuidance = buildDivergedSyncGuidance({
+      refName: "main",
+      upstreamRef: "origin/main",
+      aheadCount: 1130,
+      behindCount: 9,
+      hasWorkingTreeChanges: true,
+      isDefaultRef: true,
+    });
+    assert.include(defaultGuidance.summary, "main has 1130 local commits not on origin/main");
+    assert.include(defaultGuidance.summary, "9 commits not on main");
+    const defaultCommands = defaultGuidance.steps.flatMap((step) => step.commands).join("\n");
+    assert.include(defaultCommands, 'git stash push -u -m "pre-sync-backup"');
+    assert.include(defaultCommands, "git fetch origin");
+    assert.include(defaultCommands, "git merge origin/main");
+    assert.include(defaultCommands, "git merge --abort");
+    assert.include(defaultCommands, "git stash pop");
+    assert.notInclude(defaultCommands, "reset --hard");
+    assert.notInclude(defaultCommands, "--force");
+
+    const featureGuidance = buildDivergedSyncGuidance({
+      refName: "feat/sync-help",
+      upstreamRef: "upstream/feat/sync-help",
+      aheadCount: 1,
+      behindCount: 2,
+      hasWorkingTreeChanges: false,
+      isDefaultRef: false,
+    });
+    const featureCommands = featureGuidance.steps.flatMap((step) => step.commands).join("\n");
+    assert.include(featureCommands, "git fetch upstream");
+    assert.include(featureCommands, "git rebase upstream/feat/sync-help");
+    assert.include(featureCommands, "git rebase --abort");
+    assert.notInclude(featureCommands, "git stash pop");
+    assert.notInclude(featureCommands, "reset --hard");
+    assert.notInclude(featureCommands, "--force");
   });
 });
 

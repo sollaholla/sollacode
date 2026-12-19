@@ -312,6 +312,7 @@ export const makeStatusCache = Effect.fn("GitManager.makeStatusCache")(function*
 
     return {
       hasUpstream: details.hasUpstream,
+      upstreamRef: details.upstreamRef,
       aheadCount: details.aheadCount,
       behindCount: details.behindCount,
       aheadOfDefaultCount: details.aheadOfDefaultCount,
