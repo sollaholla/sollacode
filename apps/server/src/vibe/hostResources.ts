@@ -219,6 +219,39 @@ function compareWaitingLeasePriority(
   return left.leaseId < right.leaseId ? -1 : left.leaseId > right.leaseId ? 1 : 0;
 }
 
+const computeWaitingLeasePosition = (input: {
+  readonly store: VibeStoreShape;
+  readonly resourceLeases: ReadonlyArray<VibeResourceLeaseRow>;
+  readonly targetLeaseId: VibeResourceLeaseId;
+  readonly knownItemPriorities?: ReadonlyMap<VibeItemId, VibeItemPriority | null | undefined>;
+}): Effect.Effect<number, ProjectionRepositoryError> =>
+  Effect.gen(function* () {
+    const waiting = input.resourceLeases.filter((entry) => entry.state === "waiting");
+    if (waiting.length === 0) return 1;
+    const itemPriorities = new Map<VibeItemId, VibeItemPriority | null | undefined>(
+      input.knownItemPriorities ?? [],
+    );
+    const minSeqByItem = new Map<VibeItemId, number>();
+    for (const row of waiting) {
+      const prevMin = minSeqByItem.get(row.itemId);
+      if (prevMin === undefined || row.seq < prevMin) {
+        minSeqByItem.set(row.itemId, row.seq);
+      }
+      if (!itemPriorities.has(row.itemId)) {
+        const loaded = yield* input.store.getItem(row.itemId);
+        itemPriorities.set(
+          row.itemId,
+          Option.isSome(loaded) ? (loaded.value.priority ?? null) : null,
+        );
+      }
+    }
+    const ordered = waiting.toSorted((left, right) =>
+      compareWaitingLeasePriority(left, right, itemPriorities, minSeqByItem),
+    );
+    const index = ordered.findIndex((entry) => entry.leaseId === input.targetLeaseId);
+    return index >= 0 ? index + 1 : ordered.length;
+  });
+
 /**
  * Derives live per-item `resourceWait` badges (with exact 1-based priority queue positions)
  * and the device-wide resource holder/budget/queue summary from the authoritative lease rows.
@@ -1598,10 +1631,12 @@ export const requestHostResourceLeaseTx = (input: {
           wake,
         };
       }
-      const waitPosition =
-        resourceLeases
-          .filter((entry) => entry.state === "waiting")
-          .findIndex((entry) => entry.leaseId === existing.leaseId) + 1;
+      const waitPosition = yield* computeWaitingLeasePosition({
+        store,
+        resourceLeases,
+        targetLeaseId: existing.leaseId,
+        knownItemPriorities: new Map([[item.itemId, item.priority ?? null]]),
+      });
       return {
         result: {
           status: "waiting",
@@ -1620,7 +1655,6 @@ export const requestHostResourceLeaseTx = (input: {
     const activeUsed = resourceLeases
       .filter((entry) => entry.state === "held" || entry.state === "granted")
       .reduce((sum, entry) => sum + entry.amount, 0);
-    const waitersCount = resourceLeases.filter((entry) => entry.state === "waiting").length;
 
     const leaseId = VibeResourceLeaseId.make(NodeCrypto.randomUUID());
     const leaseOrigin: VibeResourceLeaseOrigin = itemRequiresResource(item, resourceKey)
@@ -1696,7 +1730,13 @@ export const requestHostResourceLeaseTx = (input: {
       requestedAt: now,
       grantedAt: null,
     });
-    const position = waitersCount + 1;
+    const updatedResourceLeases = yield* store.listResourceLeases(resourceKey);
+    const position = yield* computeWaitingLeasePosition({
+      store,
+      resourceLeases: updatedResourceLeases,
+      targetLeaseId: leaseId,
+      knownItemPriorities: new Map([[item.itemId, item.priority ?? null]]),
+    });
     const waitingItem: VibeItemRecord = {
       ...item,
       status: "waiting-resource",

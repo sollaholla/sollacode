@@ -3770,6 +3770,16 @@ export const make = Effect.gen(function* () {
             detail: "A Vibe Builder may only revise resource estimates on its own assigned item.",
           });
         }
+        if (
+          byWorker.value.status !== "working" &&
+          byWorker.value.status !== "waiting-resource" &&
+          byWorker.value.status !== "waiting-merge" &&
+          byWorker.value.status !== "queued"
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail: `A Vibe Builder cannot revise resource estimates while the item is in status "${byWorker.value.status}".`,
+          });
+        }
         return { item: byWorker.value, role: "Builder" as const };
       }
       if (isVibeReviewThreadId(threadId)) {
@@ -3784,18 +3794,30 @@ export const make = Effect.gen(function* () {
           });
         }
         const item = yield* requireItem(candidateId);
-        const reviews = yield* store
-          .listItemReviews(item.itemId)
-          .pipe(Effect.mapError(storeFailure("reading item reviews")));
-        const assignedReview = reviews.find((review) => review.reviewerThreadId === threadId);
-        if (!assignedReview && parsedItemId !== item.itemId) {
+        if (explicitItemId !== undefined && explicitItemId !== item.itemId) {
           return yield* new VibeInvalidRequestError({
             detail: "A Vibe Reviewer may only revise resource estimates on its own assigned item.",
           });
         }
-        if (explicitItemId !== undefined && explicitItemId !== item.itemId) {
+        if (item.status !== "reviewing") {
           return yield* new VibeInvalidRequestError({
-            detail: "A Vibe Reviewer may only revise resource estimates on its own assigned item.",
+            detail: `A Vibe Reviewer can only revise resource estimates while the item is under active review (current status: "${item.status}").`,
+          });
+        }
+        const reviews = yield* store
+          .listItemReviews(item.itemId)
+          .pipe(Effect.mapError(storeFailure("reading item reviews")));
+        const assignedOpenReview = reviews.find(
+          (review) =>
+            review.reviewerThreadId === threadId &&
+            review.status === "running" &&
+            review.completedAt === null &&
+            (item.activeReviewId === null || review.reviewId === item.activeReviewId),
+        );
+        if (!assignedOpenReview) {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              "Only the active open Vibe Reviewer assigned to this item can revise its resource estimates.",
           });
         }
         return { item, role: "Reviewer" as const };

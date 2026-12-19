@@ -1120,7 +1120,7 @@ export function VibeHostResourcesSettingsSection({
       {/* Editable built-in presets: CPU, GPU, Memory */}
       <div className="flex flex-col gap-1.5">
         <span className={VIBE_FIELD_LABEL_CLASS}>Presets</span>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
           {VIBE_DEVICE_RESOURCE_PRESETS.map((preset) => {
             const active = byKey.get(vibeHostResourceKey(preset.name));
             return (
@@ -1128,17 +1128,18 @@ export function VibeHostResourcesSettingsSection({
                 key={preset.presetId}
                 data-testid={`vibe-device-preset-${preset.presetId}`}
                 className={cn(
-                  "flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 transition-colors",
+                  "flex flex-col gap-2 rounded-lg border px-2.5 py-2 transition-colors",
                   active ? "border-primary/45 bg-primary/5" : "border-border/70 bg-background/70",
                 )}
               >
                 <button
                   type="button"
                   disabled={saving}
+                  data-testid={`vibe-device-preset-toggle-${preset.presetId}`}
                   aria-pressed={Boolean(active)}
                   aria-label={`${active ? "Disable" : "Enable"} ${preset.name} preset`}
                   onClick={() => void handleTogglePreset(preset)}
-                  className="flex min-w-0 flex-1 items-center gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                  className="flex min-w-0 w-full items-center gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
                 >
                   <span
                     className={cn(
@@ -1150,7 +1151,7 @@ export function VibeHostResourcesSettingsSection({
                   >
                     {active ? <CheckIcon aria-hidden="true" className="size-3" /> : null}
                   </span>
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1 text-xs font-medium text-foreground">
                       <PresetResourceIcon presetId={preset.presetId} />
                       <span>{preset.name}</span>
@@ -1164,11 +1165,11 @@ export function VibeHostResourcesSettingsSection({
                   </div>
                 </button>
                 {active ? (
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-border/50 pt-1.5">
                     <div
                       role="group"
                       aria-label={`Reservation mode for ${active.name}`}
-                      className="inline-flex rounded-md border border-border/70 bg-background/90 p-0.5 text-[10px]"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-background/90 p-0.5 text-[10px]"
                     >
                       <button
                         type="button"
@@ -1177,7 +1178,7 @@ export function VibeHostResourcesSettingsSection({
                         data-testid={`vibe-resource-mode-percentage-${preset.presetId}`}
                         onClick={() => void handleToggleResourceMode(active, "percentage")}
                         className={cn(
-                          "rounded px-1.5 py-0.5 font-medium transition-colors",
+                          "inline-flex min-h-6 min-w-7 items-center justify-center rounded px-2 py-0.5 font-medium transition-colors",
                           vibeHostResourceEffectiveMode(active) === "percentage"
                             ? "bg-primary text-primary-foreground"
                             : "text-muted-foreground hover:text-foreground",
@@ -1192,7 +1193,7 @@ export function VibeHostResourcesSettingsSection({
                         data-testid={`vibe-resource-mode-count-${preset.presetId}`}
                         onClick={() => void handleToggleResourceMode(active, "count")}
                         className={cn(
-                          "rounded px-1.5 py-0.5 font-medium transition-colors",
+                          "inline-flex min-h-6 min-w-7 items-center justify-center rounded px-2 py-0.5 font-medium transition-colors",
                           vibeHostResourceEffectiveMode(active) === "count"
                             ? "bg-primary text-primary-foreground"
                             : "text-muted-foreground hover:text-foreground",
@@ -1257,7 +1258,7 @@ export function VibeHostResourcesSettingsSection({
                 <div
                   role="group"
                   aria-label={`Reservation mode for ${resource.name}`}
-                  className="inline-flex rounded-md border border-border/70 bg-background/90 p-0.5 text-[10px]"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-background/90 p-0.5 text-[10px]"
                 >
                   <button
                     type="button"
@@ -1265,7 +1266,7 @@ export function VibeHostResourcesSettingsSection({
                     aria-pressed={vibeHostResourceEffectiveMode(resource) === "percentage"}
                     onClick={() => void handleToggleResourceMode(resource, "percentage")}
                     className={cn(
-                      "rounded px-1.5 py-0.5 font-medium transition-colors",
+                      "inline-flex min-h-6 min-w-7 items-center justify-center rounded px-2 py-0.5 font-medium transition-colors",
                       vibeHostResourceEffectiveMode(resource) === "percentage"
                         ? "bg-primary text-primary-foreground"
                         : "text-muted-foreground hover:text-foreground",
@@ -1279,7 +1280,7 @@ export function VibeHostResourcesSettingsSection({
                     aria-pressed={vibeHostResourceEffectiveMode(resource) === "count"}
                     onClick={() => void handleToggleResourceMode(resource, "count")}
                     className={cn(
-                      "rounded px-1.5 py-0.5 font-medium transition-colors",
+                      "inline-flex min-h-6 min-w-7 items-center justify-center rounded px-2 py-0.5 font-medium transition-colors",
                       vibeHostResourceEffectiveMode(resource) === "count"
                         ? "bg-primary text-primary-foreground"
                         : "text-muted-foreground hover:text-foreground",
