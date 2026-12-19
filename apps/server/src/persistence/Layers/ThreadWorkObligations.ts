@@ -86,6 +86,10 @@ const make = Effect.gen(function* () {
       readAndInsert
         .listPendingUserDeliveriesBeforeRows(input)
         .pipe(mapError("listPendingUserDeliveriesBefore")),
+    listUndeliveredUserDeliveries: (input) =>
+      readAndInsert
+        .listUndeliveredUserDeliveriesRows(input)
+        .pipe(mapError("listUndeliveredUserDeliveries")),
     summarize: () => readAndInsert.summarizeRows().pipe(mapError("summarize")),
     summarizeSchedulable: (now) =>
       readAndInsert.summarizeSchedulableRows({ now }).pipe(mapError("summarizeSchedulable")),

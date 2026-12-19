@@ -205,6 +205,33 @@ export interface ProviderMessageCapacityWait {
   readonly providerInstanceId: string | null;
 }
 
+function parseCapacityWaitPayload(
+  payload: ProviderCapacityActivity,
+): ProviderMessageCapacityWait | null {
+  if (payload.limit === null) return null;
+  const queuePosition =
+    typeof payload.queuePosition === "number" && payload.queuePosition > 0
+      ? payload.queuePosition
+      : null;
+  const queueTotal =
+    typeof payload.queueTotal === "number" && payload.queueTotal > 0 ? payload.queueTotal : null;
+  const activeCount =
+    typeof payload.activeCount === "number" && payload.activeCount >= 0
+      ? payload.activeCount
+      : null;
+  const providerInstanceId =
+    typeof payload.providerInstanceId === "string" && payload.providerInstanceId.length > 0
+      ? payload.providerInstanceId
+      : null;
+  return {
+    limit: payload.limit,
+    queuePosition,
+    queueTotal,
+    activeCount,
+    providerInstanceId,
+  };
+}
+
 /**
  * Latest capacity-wait metadata for `messageId` while no turn is active yet.
  * Returns null once the message is delivered, a turn starts, or the wait ends.
@@ -229,31 +256,45 @@ export function providerMessageCapacityWait(
       isCapacityActivity(activity.payload) &&
       activity.payload.messageId === messageId
     ) {
-      if (activity.payload.limit === null) return null;
-      const queuePosition =
-        typeof activity.payload.queuePosition === "number" && activity.payload.queuePosition > 0
-          ? activity.payload.queuePosition
-          : null;
-      const queueTotal =
-        typeof activity.payload.queueTotal === "number" && activity.payload.queueTotal > 0
-          ? activity.payload.queueTotal
-          : null;
-      const activeCount =
-        typeof activity.payload.activeCount === "number" && activity.payload.activeCount >= 0
-          ? activity.payload.activeCount
-          : null;
-      const providerInstanceId =
-        typeof activity.payload.providerInstanceId === "string" &&
-        activity.payload.providerInstanceId.length > 0
-          ? activity.payload.providerInstanceId
-          : null;
-      return {
-        limit: activity.payload.limit,
-        queuePosition,
-        queueTotal,
-        activeCount,
-        providerInstanceId,
-      };
+      return parseCapacityWaitPayload(activity.payload);
+    }
+  }
+  return null;
+}
+
+/**
+ * Thread-level active capacity-wait metadata while no turn is active yet.
+ * Keeps live queue position and Move-to-front visible when the user sends a
+ * follow-up message while an earlier message on this thread holds the queue
+ * ticket.
+ */
+export function activeThreadCapacityWait(
+  activities: readonly Pick<OrchestrationThreadActivity, "turnId" | "kind" | "payload">[],
+  activeTurnId: string | null | undefined,
+): ProviderMessageCapacityWait | null {
+  if (activeTurnId) return null;
+  const settledMessageIds = new Set<string>();
+  for (let i = activities.length - 1; i >= 0; i--) {
+    const activity = activities[i];
+    if (!activity) continue;
+    if (
+      activity.kind === MESSAGE_DELIVERED_ACTIVITY_KIND ||
+      activity.kind === "queue.message-removed"
+    ) {
+      const settledId = payloadRecord(activity.payload)?.messageId;
+      if (typeof settledId === "string" && settledId.length > 0) {
+        settledMessageIds.add(settledId);
+      }
+      continue;
+    }
+    if (activity.kind === PROVIDER_CAPACITY_ACTIVITY_KIND && isCapacityActivity(activity.payload)) {
+      const targetId = activity.payload.messageId;
+      if (settledMessageIds.has(targetId)) continue;
+      if (activity.payload.limit === null) {
+        settledMessageIds.add(targetId);
+        continue;
+      }
+      return parseCapacityWaitPayload(activity.payload);
     }
   }
   return null;

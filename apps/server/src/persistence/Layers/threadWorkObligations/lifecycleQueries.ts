@@ -244,6 +244,97 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
                         )
                       )
                   )
+                  -- Out-of-order deliveries already consumed by a distinct
+                  -- earlier turn before this turn's anchor started (e.g. a
+                  -- steer into an earlier turn or a promoted Move-to-front
+                  -- turn) must not reject native synthetic dispatch.
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM projection_turns AS earlier_turn
+                    WHERE earlier_turn.thread_id = later.stream_id
+                      AND earlier_turn.turn_id IS NOT NULL
+                      AND (
+                        earlier_turn.pending_message_id IS NULL
+                        OR earlier_turn.pending_message_id <>
+                          json_extract(source_event.payload_json, '$.messageId')
+                      )
+                      AND (
+                        (
+                          work.kind = 'active-turn-recovery'
+                          AND earlier_turn.row_id < (
+                            SELECT candidate.row_id
+                            FROM projection_turns AS candidate
+                            WHERE candidate.thread_id = later.stream_id
+                              AND candidate.turn_id IS NOT NULL
+                              AND candidate.pending_message_id =
+                                json_extract(source_event.payload_json, '$.messageId')
+                            ORDER BY COALESCE(candidate.started_at, candidate.requested_at) DESC,
+                              candidate.row_id DESC
+                            LIMIT 1
+                          )
+                        )
+                        OR (
+                          work.kind <> 'active-turn-recovery'
+                          AND EXISTS (
+                            SELECT 1
+                            FROM projection_turns AS target_turn
+                            INNER JOIN projection_turns AS prior_source_turn
+                              ON prior_source_turn.row_id = (
+                                SELECT candidate.row_id
+                                FROM projection_turns AS candidate
+                                WHERE candidate.thread_id = target_turn.thread_id
+                                  AND candidate.turn_id IS NOT NULL
+                                  AND candidate.pending_message_id =
+                                    json_extract(source_event.payload_json, '$.messageId')
+                                  AND candidate.row_id <= target_turn.row_id
+                                ORDER BY candidate.row_id DESC
+                                LIMIT 1
+                              )
+                            WHERE target_turn.thread_id = later.stream_id
+                              AND target_turn.turn_id = work.source_turn_id
+                              AND earlier_turn.row_id < prior_source_turn.row_id
+                              AND NOT EXISTS (
+                                SELECT 1
+                                FROM projection_turns AS intervening
+                                WHERE intervening.thread_id = target_turn.thread_id
+                                  AND intervening.turn_id IS NOT NULL
+                                  AND intervening.pending_message_id IS NOT NULL
+                                  AND intervening.row_id > prior_source_turn.row_id
+                                  AND intervening.row_id <= target_turn.row_id
+                              )
+                          )
+                        )
+                      )
+                      AND (
+                        earlier_turn.pending_message_id =
+                          json_extract(later.payload_json, '$.messageId')
+                        OR EXISTS (
+                          SELECT 1
+                          FROM orchestration_events AS earlier_absorbed
+                            INDEXED BY idx_orch_events_message_delivery
+                          WHERE earlier_absorbed.aggregate_kind = 'thread'
+                            AND earlier_absorbed.stream_id = later.stream_id
+                            AND earlier_absorbed.event_type = 'thread.activity-appended'
+                            AND json_extract(earlier_absorbed.payload_json, '$.activity.kind') =
+                              'message.delivered'
+                            AND json_extract(
+                              earlier_absorbed.payload_json,
+                              '$.activity.payload.messageId'
+                            ) = json_extract(later.payload_json, '$.messageId')
+                            AND json_extract(earlier_absorbed.payload_json, '$.activity.turnId') =
+                              earlier_turn.turn_id
+                        )
+                        OR EXISTS (
+                          SELECT 1
+                          FROM projection_thread_activities AS earlier_absorbed_act
+                          WHERE earlier_absorbed_act.turn_id = earlier_turn.turn_id
+                            AND earlier_absorbed_act.kind = 'message.delivered'
+                            AND earlier_absorbed_act.thread_id = later.stream_id
+                            AND json_extract(earlier_absorbed_act.payload_json, '$.messageId') =
+                              json_extract(later.payload_json, '$.messageId')
+                        )
+                      )
+                  )
               )
         )
       RETURNING obligation_id AS "obligationId"
@@ -599,10 +690,15 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
         AND provider_instance_id <> ${input.nextProviderInstanceId}
         AND state IN ('pending', 'sleeping', 'blocked-authentication')
         AND (
-          kind <> 'active-turn-recovery'
-          OR source_turn_id LIKE 'turn-start:response-request-nudge:%'
-          OR source_turn_id LIKE 'turn-start:browser-tab-cleanup:%'
-          OR source_turn_id LIKE ${`turn-start:${PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX}%`}
+          kind = 'provider-retry'
+          OR (
+            kind = 'active-turn-recovery'
+            AND (
+              source_turn_id LIKE 'turn-start:response-request-nudge:%'
+              OR source_turn_id LIKE 'turn-start:browser-tab-cleanup:%'
+              OR source_turn_id LIKE ${`turn-start:${PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX}%`}
+            )
+          )
         )
       RETURNING obligation_id AS "obligationId"
     `,
@@ -623,11 +719,16 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
         updated_at = ${iso(input.updatedAt)}
       WHERE thread_id = ${input.threadId}
         AND provider_instance_id <> ${input.nextProviderInstanceId}
-        AND kind = 'active-turn-recovery'
         AND state IN ('pending', 'sleeping', 'blocked-authentication')
-        AND source_turn_id NOT LIKE 'turn-start:response-request-nudge:%'
-        AND source_turn_id NOT LIKE 'turn-start:browser-tab-cleanup:%'
-        AND source_turn_id NOT LIKE ${`turn-start:${PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX}%`}
+        AND (
+          kind IN ('agent-continuation', 'startup-resume')
+          OR (
+            kind = 'active-turn-recovery'
+            AND source_turn_id NOT LIKE 'turn-start:response-request-nudge:%'
+            AND source_turn_id NOT LIKE 'turn-start:browser-tab-cleanup:%'
+            AND source_turn_id NOT LIKE ${`turn-start:${PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX}%`}
+          )
+        )
       RETURNING obligation_id AS "obligationId"
     `,
   });

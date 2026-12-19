@@ -10,6 +10,7 @@ import {
   type OrchestrationThread,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ThreadId,
+  type TurnId,
   type ProviderPendingContextRecovery,
   type ProviderLiveSteerTarget,
 } from "@t3tools/contracts";
@@ -54,9 +55,15 @@ import {
   type GeneratedProviderHandoff,
 } from "../../ProviderHandoff.ts";
 import {
+  activeTurnMessageIdFromSourceTurnId,
+  activeTurnWorkSourceId,
   isAgentAutoResumeMessageId,
   startupResumeSourceTurnId,
 } from "../../agentModeContinuation.ts";
+import {
+  QUEUED_MESSAGE_REMOVED_REASON,
+  STOPPED_BEFORE_SEND_REASON,
+} from "../../../persistence/Services/ThreadWorkObligations.ts";
 import {
   PROVIDER_MESSAGE_TEXT_SAMPLE_CHARS,
   type TurnStartRequestedPayload,
@@ -108,6 +115,7 @@ export function makeTurnDispatch(
     projectionSnapshotQuery,
     providerService,
     providerRegistry,
+    threadWorkObligations,
     gitWorkflow,
     vcsStatusBroadcaster,
     textGeneration,
@@ -203,6 +211,8 @@ export function makeTurnDispatch(
     readonly liveSteerTarget?: ProviderLiveSteerTarget;
     /** Projected synthetic prompt to omit from a bounded recovery digest. */
     readonly historyMessageId?: MessageId;
+    /** Earlier undelivered user messages carried into `messageText` for this turn. */
+    readonly carriedMessageIds?: ReadonlyArray<MessageId>;
     readonly createdAt: string;
   }) {
     const thread = yield* resolveThread(input.threadId);
@@ -254,13 +264,101 @@ export function makeTurnDispatch(
         : (yield* providerService.getCapabilities(currentInstanceId)).sessionModelSwitch;
     const shouldHandoffForModelRestart =
       modelChangedOnSameInstance && sessionModelSwitchBeforeStart === "unsupported";
-    const boundedHistoryMessages = () => {
-      const lastMessage = thread.messages.at(-1);
-      return thread.messages.filter((message, index) => {
-        if (input.historyMessageId !== undefined && message.id === input.historyMessageId) {
-          return false;
+    let cachedBoundedHistoryMessages:
+      | ReadonlyArray<OrchestrationThread["messages"][number]>
+      | undefined;
+    const resolveBoundedHistoryMessages = Effect.fnUntraced(function* () {
+      if (cachedBoundedHistoryMessages !== undefined) {
+        return cachedBoundedHistoryMessages;
+      }
+      const excludedMessageIds = new Set<string>();
+      if (input.historyMessageId !== undefined) {
+        excludedMessageIds.add(String(input.historyMessageId));
+      }
+      if (input.messageId !== undefined) {
+        excludedMessageIds.add(String(input.messageId));
+      }
+      for (const carriedId of input.carriedMessageIds ?? []) {
+        excludedMessageIds.add(String(carriedId));
+      }
+      const removedIds = removedHeldMessageIds(thread.activities ?? []);
+      const deliveredIds = new Set(queuedPromotionCoveredMessageIds(thread.activities ?? []));
+      for (const activity of thread.activities ?? []) {
+        if (activity.kind !== "message.delivered") continue;
+        const deliveredId = (activity.payload as Record<string, unknown> | null)?.messageId;
+        if (typeof deliveredId === "string") {
+          deliveredIds.add(deliveredId);
         }
-        if (isAgentAutoResumeMessageId(String(message.id))) return false;
+      }
+      // Exclude still-queued / stopped / removed user sends so a fresh handoff
+      // digest for an earlier message never silently leaks a later queued
+      // follow-up into history (which would cause the agent to answer both and
+      // emit AGENT_STOP while leaving the follow-up's delivery obligation open).
+      const undeliveredQueuedIds = new Set<string>();
+      const recordUndeliveredRow = (row: {
+        readonly sourceTurnId: TurnId;
+        readonly state: string;
+        readonly blockedReason: string | null;
+      }) => {
+        const queuedMessageId = activeTurnMessageIdFromSourceTurnId(row.sourceTurnId);
+        if (queuedMessageId === null) return;
+        const key = String(queuedMessageId);
+        if (
+          row.state === "cancelled" &&
+          (row.blockedReason === STOPPED_BEFORE_SEND_REASON ||
+            row.blockedReason === QUEUED_MESSAGE_REMOVED_REASON)
+        ) {
+          undeliveredQueuedIds.add(key);
+          return;
+        }
+        if (
+          (row.state === "pending" ||
+            row.state === "sleeping" ||
+            row.state === "claimed" ||
+            row.state === "executing") &&
+          !deliveredIds.has(key)
+        ) {
+          undeliveredQueuedIds.add(key);
+        }
+      };
+      if (threadWorkObligations.listUndeliveredUserDeliveries) {
+        const rows = yield* threadWorkObligations
+          .listUndeliveredUserDeliveries({ threadId: thread.id })
+          .pipe(Effect.orElseSucceed(() => []));
+        for (const row of rows) {
+          recordUndeliveredRow(row);
+        }
+      } else {
+        const anchorMessageId = input.historyMessageId ?? input.messageId;
+        const anchorIndex =
+          anchorMessageId === undefined
+            ? -1
+            : thread.messages.findIndex((message) => message.id === anchorMessageId);
+        if (anchorIndex !== -1) {
+          for (let index = anchorIndex + 1; index < thread.messages.length; index += 1) {
+            const candidate = thread.messages[index];
+            if (candidate === undefined || candidate.role !== "user") continue;
+            const owner = yield* threadWorkObligations
+              .getByKey({
+                threadId: thread.id,
+                sourceTurnId: activeTurnWorkSourceId(candidate.id),
+                kind: "active-turn-recovery",
+              })
+              .pipe(Effect.orElseSucceed(() => Option.none()));
+            if (Option.isSome(owner)) {
+              recordUndeliveredRow(owner.value);
+            }
+          }
+        }
+      }
+      const lastMessage = thread.messages.at(-1);
+      cachedBoundedHistoryMessages = thread.messages.filter((message, index) => {
+        const key = String(message.id);
+        if (excludedMessageIds.has(key)) return false;
+        if (undeliveredQueuedIds.has(key)) return false;
+        if (message.queueState === "removed" || removedIds.has(key)) return false;
+        if (isHeldMessageId(message.id) && message.queueState === "queued") return false;
+        if (isAgentAutoResumeMessageId(key)) return false;
         if (
           message.role === "user" &&
           startupResumeSourceTurnId({ threadId: thread.id, messageId: message.id }) !== null
@@ -274,7 +372,8 @@ export function makeTurnDispatch(
           lastMessage.createdAt === input.createdAt
         );
       });
-    };
+      return cachedBoundedHistoryMessages;
+    });
     const settingsUpdateRequested = input.messageText.startsWith(SETTINGS_UPDATE_MESSAGE_PREFIX);
     if (
       settingsUpdateRequested &&
@@ -337,7 +436,7 @@ export function makeTurnDispatch(
         thread.session?.providerName,
         desiredInfo.driverKind,
       );
-      const historyMessages = boundedHistoryMessages();
+      const historyMessages = yield* resolveBoundedHistoryMessages();
       const handoffReason = instanceChanged ? "manual_provider_switch" : "manual_model_switch";
       const rememberedOutgoingSelection = sessionSelection;
       const outgoingModel =
@@ -523,7 +622,7 @@ export function makeTurnDispatch(
         thread.session?.providerName,
         desiredInfo.driverKind,
       );
-      const historyMessages = boundedHistoryMessages();
+      const historyMessages = yield* resolveBoundedHistoryMessages();
       const continuity = deriveProviderHandoffContinuity(historyMessages);
       const summary = buildProviderHandoffSummary({
         threadId: thread.id,
@@ -574,7 +673,7 @@ export function makeTurnDispatch(
     // the recent image references with the original message ID.
     const imageSource =
       shared && recoverConversation && settingsUpdateRequested && !input.attachments?.length
-        ? boundedHistoryMessages()
+        ? (yield* resolveBoundedHistoryMessages())
             .slice(-12)
             .findLast(
               (message) =>
@@ -999,6 +1098,9 @@ export function makeTurnDispatch(
       threadId: input.context.threadId,
       messageId: input.message.id,
       messageText: outgoingText,
+      ...(undeliveredPredecessors.length > 0
+        ? { carriedMessageIds: undeliveredPredecessors.map((message) => message.id) }
+        : {}),
       ...(providerText !== undefined ? { providerText } : {}),
       ...(carriedAttachments.length > 0
         ? {

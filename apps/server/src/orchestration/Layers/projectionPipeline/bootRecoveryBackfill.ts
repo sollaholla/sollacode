@@ -8,7 +8,10 @@ import {
   shouldAgentContinueAfterReply,
 } from "@t3tools/shared/agentMode";
 import { isBrowserTabCleanupMessageId } from "@t3tools/shared/browserTabCleanup";
-import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
+import {
+  isProjectStorageCleanupMessageId,
+  PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX,
+} from "@t3tools/shared/automaticMessages";
 import {
   extractResponseApprovalPrompt,
   hasResponseWaitingOnPerson,
@@ -88,6 +91,8 @@ export function makeBootRecoveryBackfill(ctx: ProjectionPipelineContext) {
               'agent-auto-resume-message:%'
             AND json_extract(later.payload_json, '$.messageId') NOT LIKE
               'startup-auto-resume-message:%'
+            AND json_extract(later.payload_json, '$.messageId') NOT GLOB
+              ${`${PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX}*`}
             -- Follow-ups delivered into this turn are not a later user
             -- turn. Counting them skipped restart auto-resume (e526d4c2).
             -- Read from the projected activities, which the projector has
@@ -103,6 +108,40 @@ export function makeBootRecoveryBackfill(ctx: ProjectionPipelineContext) {
                 AND absorbed.thread_id = later.stream_id
                 AND json_extract(absorbed.payload_json, '$.messageId') =
                   json_extract(later.payload_json, '$.messageId')
+            )
+            -- Out-of-order deliveries (e.g. a later message steered into an
+            -- earlier turn or promoted ahead via Move to front) were already
+            -- consumed before this turn started, so they must not suppress
+            -- startup recovery or continuation for this turn. Restrict to
+            -- distinct earlier turns (different pending_message_id) so an
+            -- older retry of this same source message keeps its own boundary.
+            AND NOT EXISTS (
+              SELECT 1
+              FROM projection_turns AS target_turn
+              INNER JOIN projection_turns AS earlier_turn
+                ON earlier_turn.thread_id = target_turn.thread_id
+                AND earlier_turn.turn_id IS NOT NULL
+                AND earlier_turn.row_id < target_turn.row_id
+                AND (
+                  ${input.pendingMessageId} IS NULL
+                  OR earlier_turn.pending_message_id IS NULL
+                  OR earlier_turn.pending_message_id <> ${input.pendingMessageId}
+                )
+              WHERE target_turn.thread_id = later.stream_id
+                AND target_turn.turn_id = ${input.turnId}
+                AND (
+                  earlier_turn.pending_message_id =
+                    json_extract(later.payload_json, '$.messageId')
+                  OR EXISTS (
+                    SELECT 1
+                    FROM projection_thread_activities AS earlier_absorbed
+                    WHERE earlier_absorbed.turn_id = earlier_turn.turn_id
+                      AND earlier_absorbed.kind = 'message.delivered'
+                      AND earlier_absorbed.thread_id = later.stream_id
+                      AND json_extract(earlier_absorbed.payload_json, '$.messageId') =
+                        json_extract(later.payload_json, '$.messageId')
+                  )
+                )
             )
         ) AS "hasLaterRealUserTurn"
     `;

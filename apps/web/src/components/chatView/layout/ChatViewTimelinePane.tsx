@@ -1,4 +1,5 @@
 import {
+  activeThreadCapacityWait,
   providerMessageCapacityWait,
   providerMessageProgress,
   sharedTurnState,
@@ -170,11 +171,15 @@ export function ChatViewTimelinePane({
   const capacityWait = useMemo(
     () =>
       activeTurnId || starting
-        ? providerMessageCapacityWait(activeThread.activities, newestUserMessageId, activeTurnId)
+        ? (providerMessageCapacityWait(
+            activeThread.activities,
+            newestUserMessageId,
+            activeTurnId,
+          ) ?? activeThreadCapacityWait(activeThread.activities, activeTurnId))
         : null,
     [activeThread.activities, newestUserMessageId, activeTurnId, starting],
   );
-  const waitingForSlot = progress === "waiting";
+  const waitingForSlot = progress === "waiting" || capacityWait !== null;
   const effectiveDeliveryProvider = useMemo(() => {
     const fromCapacityWait = deliveryProvider.resolveByInstanceId(capacityWait?.providerInstanceId);
     if (fromCapacityWait) return fromCapacityWait;

@@ -1655,6 +1655,8 @@ it.effect(
     }),
 );
 
+const encodeSharedTestJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+
 it.effect(
   "parses fenced, pretty-printed, and concatenated shared JSON frames and preserves tool-active progress",
   () =>
@@ -1665,11 +1667,7 @@ it.effect(
       // Fenced multi-line pretty JSON + concatenated single-line JSON frames.
       delta(
         "```json\n" +
-          JSON.stringify(
-            { chatId: a, requestId: first.turnId, type: "update", text: "Step 0" },
-            null,
-            2,
-          ) +
+          `{\n  "chatId": ${encodeSharedTestJson(a)},\n  "requestId": ${encodeSharedTestJson(first.turnId)},\n  "type": "update",\n  "text": "Step 0"\n}` +
           "\n```\n",
       );
       assert.equal((yield* next("content.delta")).threadId, a);
@@ -1679,8 +1677,8 @@ it.effect(
         emit("item.started", { itemType: "command_execution", status: "inProgress" });
         emit("item.completed", { itemType: "command_execution", status: "completed" });
         delta(
-          JSON.stringify({ chatId: a, requestId: first.turnId, type: "working" }) +
-            JSON.stringify({
+          encodeSharedTestJson({ chatId: a, requestId: first.turnId, type: "working" }) +
+            encodeSharedTestJson({
               chatId: a,
               requestId: first.turnId,
               type: "update",
@@ -1691,7 +1689,7 @@ it.effect(
         emit("turn.completed", { state: "completed" });
       }
       delta(
-        JSON.stringify({
+        encodeSharedTestJson({
           chatId: a,
           requestId: first.turnId,
           type: "final",

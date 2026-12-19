@@ -289,6 +289,11 @@ export const ListPendingUserDeliveriesBeforeInput = Schema.Struct({
 });
 export type ListPendingUserDeliveriesBeforeInput = typeof ListPendingUserDeliveriesBeforeInput.Type;
 
+export const ListUndeliveredUserDeliveriesInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type ListUndeliveredUserDeliveriesInput = typeof ListUndeliveredUserDeliveriesInput.Type;
+
 export interface ThreadWorkObligationRepositoryShape {
   /**
    * Insert once by deterministic id/key. Returns false for a duplicate.
@@ -449,6 +454,15 @@ export interface ThreadWorkObligationRepositoryShape {
    */
   readonly listPendingUserDeliveriesBefore?: (
     input: ListPendingUserDeliveriesBeforeInput,
+  ) => Effect.Effect<ReadonlyArray<ThreadWorkObligation>, ProjectionRepositoryError>;
+
+  /**
+   * List still-undelivered or stopped/removed queued user-delivery obligations
+   * for a thread so handoff digests never leak future or cancelled queued sends
+   * into an earlier turn's history.
+   */
+  readonly listUndeliveredUserDeliveries?: (
+    input: ListUndeliveredUserDeliveriesInput,
   ) => Effect.Effect<ReadonlyArray<ThreadWorkObligation>, ProjectionRepositoryError>;
 
   /** Requeue a bounded page of claims left behind by a previous server process. */

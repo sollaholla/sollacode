@@ -9,6 +9,7 @@ import {
   ThreadId,
   TurnId,
 } from "@t3tools/contracts";
+import { PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX } from "@t3tools/shared/automaticMessages";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -360,6 +361,8 @@ export const makeProjectionPipelineContext = Effect.fn("makeProjectionPipelineCo
                   'agent-auto-resume-message:%'
                 AND json_extract(later.payload_json, '$.messageId') NOT LIKE
                   'startup-auto-resume-message:%'
+                AND json_extract(later.payload_json, '$.messageId') NOT GLOB
+                  ${`${PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX}*`}
                 -- Grok follow-ups emit turn-start-requested then get delivered
                 -- into the in-flight turn. That is not newer intent that
                 -- supersedes a restart resume (observed 2026-08-28 on
@@ -378,6 +381,39 @@ export const makeProjectionPipelineContext = Effect.fn("makeProjectionPipelineCo
                     AND json_extract(absorbed.payload_json, '$.messageId') =
                       json_extract(later.payload_json, '$.messageId')
                     AND absorbed.turn_id IN (SELECT value FROM json_each(${absorbedTurnIdsJson}))
+                )
+                -- Out-of-order deliveries consumed by a distinct earlier turn
+                -- before this turn's lineage started (for example, a follow-up
+                -- steered into an earlier turn or a promoted turn) do not
+                -- supersede this turn.
+                AND NOT EXISTS (
+                  SELECT 1
+                  FROM projection_turns AS earlier_turn
+                  WHERE earlier_turn.thread_id = later.stream_id
+                    AND earlier_turn.turn_id IS NOT NULL
+                    AND earlier_turn.row_id < (
+                      SELECT MIN(lineage.row_id)
+                      FROM projection_turns AS lineage
+                      WHERE lineage.thread_id = later.stream_id
+                        AND lineage.turn_id IN (SELECT value FROM json_each(${absorbedTurnIdsJson}))
+                    )
+                    AND (
+                      earlier_turn.pending_message_id IS NULL
+                      OR earlier_turn.pending_message_id <> ${input.messageId}
+                    )
+                    AND (
+                      earlier_turn.pending_message_id =
+                        json_extract(later.payload_json, '$.messageId')
+                      OR EXISTS (
+                        SELECT 1
+                        FROM projection_thread_activities AS earlier_absorbed
+                        WHERE earlier_absorbed.turn_id = earlier_turn.turn_id
+                          AND earlier_absorbed.kind = 'message.delivered'
+                          AND earlier_absorbed.thread_id = later.stream_id
+                          AND json_extract(earlier_absorbed.payload_json, '$.messageId') =
+                            json_extract(later.payload_json, '$.messageId')
+                      )
+                    )
                 )
             ) AS "hasLaterRealUserTurn",
             EXISTS (

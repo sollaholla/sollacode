@@ -19059,4 +19059,116 @@ describe("ProviderCommandReactor", () => {
         expect(harness.startSession).toHaveBeenCalledTimes(1);
       }),
   );
+
+  it("omits self and later still-queued user messages from a fresh provider handoff digest", async () => {
+    const t0 = "2026-12-19T14:40:00.000Z";
+    const t1 = "2026-12-19T14:45:26.000Z";
+    const t2 = "2026-12-19T14:45:38.000Z";
+    const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+    const codexInstanceId = ProviderInstanceId.make("codex");
+    const threadId = ThreadId.make("thread-handoff-excludes-queued");
+    const harness = await createHarness({
+      startReactor: false,
+    });
+
+    await harness.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("cmd-handoff-q-create"),
+      threadId,
+      projectId: asProjectId("project-1"),
+      title: "Handoff excludes queued",
+      modelSelection: { instanceId: claudeInstanceId, model: "claude-sonnet-4-6" },
+      interactionMode: "agent",
+      runtimeMode: "full-access",
+      branch: null,
+      worktreePath: null,
+      createdAt: t0,
+    });
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make("cmd-handoff-q-prior-session"),
+      threadId,
+      session: {
+        threadId,
+        status: "ready",
+        providerName: "claudeAgent",
+        providerInstanceId: claudeInstanceId,
+        runtimeMode: "full-access",
+        activeTurnId: null,
+        lastError: null,
+        updatedAt: t0,
+      },
+      createdAt: t0,
+    });
+    await harness.dispatch({
+      type: "thread.message.assistant.delta",
+      commandId: CommandId.make("cmd-handoff-q-prior-reply"),
+      threadId,
+      messageId: asMessageId("msg-handoff-q-a0"),
+      delta: "Earlier reply before the switch.",
+      turnId: asTurnId("turn-handoff-q-0"),
+      createdAt: t0,
+    });
+    await harness.dispatch({
+      type: "thread.message.assistant.complete",
+      commandId: CommandId.make("cmd-handoff-q-prior-complete"),
+      threadId,
+      messageId: asMessageId("msg-handoff-q-a0"),
+      turnId: asTurnId("turn-handoff-q-0"),
+      createdAt: t0,
+    });
+
+    // Queue TWO back-to-back user messages before the reactor dispatches the first one.
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("cmd-handoff-q-u1"),
+      threadId,
+      message: {
+        messageId: asMessageId("msg-handoff-q-u1"),
+        role: "user",
+        text: "Please stop with the gigantic text and icons.",
+        attachments: [],
+      },
+      modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+      interactionMode: "agent",
+      runtimeMode: "full-access",
+      createdAt: t1,
+    });
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("cmd-handoff-q-u2"),
+      threadId,
+      message: {
+        messageId: asMessageId("msg-handoff-q-u2"),
+        role: "user",
+        text: "And the font makes me want to vomit bro.",
+        attachments: [],
+      },
+      modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+      interactionMode: "agent",
+      runtimeMode: "full-access",
+      createdAt: t2,
+    });
+
+    await harness.startReactor();
+    await waitFor(() => harness.sendTurn.mock.calls.length >= 1);
+
+    const firstCall = harness.sendTurn.mock.calls[0]?.[0] as
+      | { messageId?: string; input?: string }
+      | undefined;
+    expect(firstCall?.messageId).toBe("msg-handoff-q-u1");
+    const handoff = JSON.parse(firstCall?.input ?? "{}") as {
+      kind?: string;
+      currentRequest?: string;
+      context?: {
+        history?: { messages?: Array<{ id?: string; text?: string }> };
+      };
+    };
+    expect(handoff.kind).toBe("t3.provider-handoff-turn");
+    expect(handoff.currentRequest).toBe("Please stop with the gigantic text and icons.");
+    const historyIds = (handoff.context?.history?.messages ?? []).map((entry) => entry.id);
+    expect(historyIds).toContain("msg-handoff-q-a0");
+    expect(historyIds).not.toContain("msg-handoff-q-u1");
+    expect(historyIds).not.toContain("msg-handoff-q-u2");
+  });
 });

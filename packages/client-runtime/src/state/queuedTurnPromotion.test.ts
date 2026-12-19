@@ -27,6 +27,7 @@ import {
   QUEUED_MESSAGE_PROMOTION_STALE_MS,
   queuedMessageAutoPromoteDelayMs,
   queuedTurnMessageIds,
+  activeThreadCapacityWait,
   providerMessageCapacityWait,
   providerMessageProgress,
   sharedTurnState,
@@ -127,6 +128,40 @@ it("extracts live queue position and slot metadata with legacy fallback", () => 
     providerInstanceId: null,
   });
   expect(providerMessageCapacityWait([rich], "m1", "active-turn")).toBeNull();
+});
+
+it("keeps thread-level capacity wait active when a queued follow-up is sent behind an earlier waiting message", () => {
+  const waitingFirst = activity(PROVIDER_CAPACITY_ACTIVITY_KIND, {
+    messageId: "m1",
+    limit: 6,
+    queuePosition: 2,
+    queueTotal: 3,
+    activeCount: 6,
+    providerInstanceId: "codex",
+  });
+  const clearedFirst = activity(PROVIDER_CAPACITY_ACTIVITY_KIND, {
+    messageId: "m1",
+    limit: null,
+  });
+  const deliveredFirst = {
+    ...activity("message.delivered", { messageId: "m1" }),
+    turnId: TurnId.make("turn-1"),
+  };
+
+  // Follow-up m2 is now newestUserMessageId, so per-message lookup is null,
+  // but thread-level lookup preserves m1's active queue position and slot data.
+  expect(providerMessageCapacityWait([waitingFirst], "m2", null)).toBeNull();
+  expect(activeThreadCapacityWait([waitingFirst], null)).toEqual({
+    limit: 6,
+    queuePosition: 2,
+    queueTotal: 3,
+    activeCount: 6,
+    providerInstanceId: "codex",
+  });
+  // Once m1's wait clears, delivers, or a turn becomes active, thread-level wait clears.
+  expect(activeThreadCapacityWait([waitingFirst, clearedFirst], null)).toBeNull();
+  expect(activeThreadCapacityWait([waitingFirst, deliveredFirst], null)).toBeNull();
+  expect(activeThreadCapacityWait([waitingFirst], "turn-1")).toBeNull();
 });
 
 describe("resolveQueuedTurnPromotionOutcome", () => {

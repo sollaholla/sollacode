@@ -8,7 +8,9 @@ import {
   ListSchedulableProviderIdsInput,
   ListSchedulableThreadWorkInput,
   ListThreadWorkByStateInput,
+  ListUndeliveredUserDeliveriesInput,
   QUEUED_MESSAGE_REMOVED_REASON,
+  STOPPED_BEFORE_SEND_REASON,
   ThreadWorkObligation,
   ThreadWorkObligationKey,
   ThreadWorkObligationSummary,
@@ -438,6 +440,39 @@ export function makeThreadWorkReadAndInsertQueries(sql: SqlClient.SqlClient) {
     `,
   });
 
+  const listUndeliveredUserDeliveriesRows = SqlSchema.findAll({
+    Request: ListUndeliveredUserDeliveriesInput,
+    Result: ThreadWorkObligation,
+    execute: (input) => sql`
+      SELECT
+        obligation_id AS "obligationId",
+        thread_id AS "threadId",
+        source_turn_id AS "sourceTurnId",
+        kind,
+        state,
+        provider_instance_id AS "providerInstanceId",
+        attempt,
+        next_attempt_at AS "nextAttemptAt",
+        claimed_at AS "claimedAt",
+        lease_expires_at AS "leaseExpiresAt",
+        blocked_reason AS "blockedReason",
+        created_at AS "createdAt",
+        updated_at AS "updatedAt"
+      FROM thread_work_obligations
+      WHERE thread_id = ${input.threadId}
+        AND kind = 'active-turn-recovery'
+        AND (
+          state IN ('pending', 'sleeping', 'claimed', 'executing')
+          OR (
+            state = 'cancelled'
+            AND blocked_reason IN (${STOPPED_BEFORE_SEND_REASON}, ${QUEUED_MESSAGE_REMOVED_REASON})
+          )
+        )
+      ORDER BY created_at ASC, obligation_id ASC
+      LIMIT 64
+    `,
+  });
+
   return {
     insertRow,
     insertOrReviveRow,
@@ -449,6 +484,7 @@ export function makeThreadWorkReadAndInsertQueries(sql: SqlClient.SqlClient) {
     listSchedulableRows,
     listRowsByState,
     listPendingUserDeliveriesBeforeRows,
+    listUndeliveredUserDeliveriesRows,
     summarizeRows,
     summarizeSchedulableRows,
     listSchedulableProviderIdRows,

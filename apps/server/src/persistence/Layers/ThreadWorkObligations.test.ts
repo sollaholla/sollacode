@@ -22,6 +22,7 @@ import { ThreadPendingWorkSignal } from "../Services/ThreadPendingWorkSignal.ts"
 import {
   ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
   ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
+  QUEUED_MESSAGE_REMOVED_REASON,
   STOPPED_BEFORE_SEND_REASON,
   SYNTHETIC_DISPATCH_ADMITTED_REASON,
   ThreadWorkObligationRepository,
@@ -2579,7 +2580,7 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
   );
 
   it.effect(
-    "reconcileProviderSwitch cancels stale synthetic/nudge work on the old provider and retargets queued user sends",
+    "reconcileProviderSwitch cancels stale nudges/retries on the old provider and retargets queued user sends and continuations",
     () =>
       Effect.gen(function* () {
         const repository = yield* ThreadWorkObligationRepository;
@@ -2589,7 +2590,7 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
         const antigravity = ProviderInstanceId.make("antigravity");
 
         yield* repository.insert({
-          obligationId: "stale-continuation",
+          obligationId: "pending-continuation",
           threadId,
           sourceTurnId: TurnId.make("turn-old-1"),
           kind: "agent-continuation",
@@ -2600,6 +2601,21 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
           claimedAt: null,
           leaseExpiresAt: null,
           blockedReason: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+        yield* repository.insert({
+          obligationId: "stale-retry",
+          threadId,
+          sourceTurnId: TurnId.make("turn-old-retry"),
+          kind: "provider-retry",
+          state: "sleeping",
+          providerInstanceId: codex,
+          attempt: 1,
+          nextAttemptAt: later,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: "transient error",
           createdAt: now,
           updatedAt: now,
         });
@@ -2639,12 +2655,15 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
           nextProviderInstanceId: antigravity,
           updatedAt: later,
         });
-        assert.deepEqual(result, { cancelled: 2, retargeted: 1 });
+        assert.deepEqual(result, { cancelled: 2, retargeted: 2 });
 
-        const cont = Option.getOrThrow(yield* repository.getById("stale-continuation"));
-        assert.strictEqual(cont.state, "cancelled");
+        const retryRow = Option.getOrThrow(yield* repository.getById("stale-retry"));
+        assert.strictEqual(retryRow.state, "cancelled");
         const nudge = Option.getOrThrow(yield* repository.getById("stale-nudge"));
         assert.strictEqual(nudge.state, "cancelled");
+        const cont = Option.getOrThrow(yield* repository.getById("pending-continuation"));
+        assert.strictEqual(cont.state, "pending");
+        assert.strictEqual(cont.providerInstanceId, antigravity);
         const userRow = Option.getOrThrow(yield* repository.getById("queued-user-msg"));
         assert.strictEqual(userRow.state, "pending");
         assert.strictEqual(userRow.providerInstanceId, antigravity);
@@ -2714,6 +2733,168 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
           Option.getOrThrow(yield* repository.getById("user-first")).state,
           "pending",
         );
+      }),
+  );
+
+  it.effect(
+    "admits synthetic dispatch when later-sequenced sends were already consumed by distinct earlier turns",
+    () =>
+      Effect.gen(function* () {
+        const repository = yield* ThreadWorkObligationRepository;
+        const sql = yield* SqlClient.SqlClient;
+        const threadId = ThreadId.make("thread-admit-out-of-order");
+        const earlierTurnId = TurnId.make("turn-admit-ooo-earlier");
+        const promotedTurnId = TurnId.make("turn-admit-ooo-promoted");
+        const targetTurnId = TurnId.make("turn-admit-ooo-target");
+        const earlierMsg = "msg-admit-ooo-earlier";
+        const sourceMsg = "msg-admit-ooo-source";
+        const steeredLaterMsg = "msg-admit-ooo-steered-earlier";
+        const promotedLaterMsg = "msg-admit-ooo-promoted-earlier";
+        const obligationId = "work-admit-ooo-startup-resume";
+
+        yield* insertThread(threadId);
+        yield* sql`
+          INSERT INTO projection_turns (
+            thread_id, turn_id, pending_message_id, assistant_message_id, state,
+            requested_at, started_at, completed_at, checkpoint_files_json
+          ) VALUES
+            (${threadId}, ${earlierTurnId}, ${earlierMsg}, NULL, 'incomplete',
+             ${now}, ${now}, ${now}, '[]'),
+            (${threadId}, ${promotedTurnId}, ${promotedLaterMsg}, NULL, 'completed',
+             ${now}, ${now}, ${now}, '[]'),
+            (${threadId}, ${targetTurnId}, ${sourceMsg}, NULL, 'incomplete',
+             ${now}, ${now}, ${later}, '[]')
+        `;
+        yield* sql`
+          INSERT INTO orchestration_events (
+            event_id, aggregate_kind, stream_id, stream_version, event_type,
+            occurred_at, command_id, causation_event_id, correlation_id,
+            actor_kind, payload_json, metadata_json
+          ) VALUES
+            ('evt-admit-ooo-1', 'thread', ${threadId}, 1, 'thread.turn-start-requested',
+             ${now}, 'cmd-admit-ooo-1', NULL, NULL, 'user',
+             ${encodeUnknownJson({ threadId, messageId: earlierMsg })}, '{}'),
+            ('evt-admit-ooo-2', 'thread', ${threadId}, 2, 'thread.turn-start-requested',
+             ${now}, 'cmd-admit-ooo-2', NULL, NULL, 'user',
+             ${encodeUnknownJson({ threadId, messageId: sourceMsg })}, '{}'),
+            ('evt-admit-ooo-3', 'thread', ${threadId}, 3, 'thread.turn-start-requested',
+             ${now}, 'cmd-admit-ooo-3', NULL, NULL, 'user',
+             ${encodeUnknownJson({ threadId, messageId: steeredLaterMsg })}, '{}'),
+            ('evt-admit-ooo-4', 'thread', ${threadId}, 4, 'thread.turn-start-requested',
+             ${now}, 'cmd-admit-ooo-4', NULL, NULL, 'user',
+             ${encodeUnknownJson({ threadId, messageId: promotedLaterMsg })}, '{}'),
+            ('evt-admit-ooo-5', 'thread', ${threadId}, 5, 'thread.activity-appended',
+             ${now}, 'cmd-admit-ooo-5', NULL, NULL, 'provider',
+             ${encodeUnknownJson({
+               threadId,
+               activity: {
+                 id: "act-admit-ooo-steered",
+                 kind: "message.delivered",
+                 turnId: earlierTurnId,
+                 payload: { messageId: steeredLaterMsg },
+               },
+             })}, '{}')
+        `;
+        yield* repository.insert({
+          obligationId,
+          threadId,
+          sourceTurnId: targetTurnId,
+          kind: "startup-resume",
+          state: "executing",
+          providerInstanceId,
+          attempt: 1,
+          nextAttemptAt: null,
+          claimedAt: now,
+          leaseExpiresAt: later,
+          blockedReason: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        assert.isTrue(
+          yield* repository.tryAdmitSyntheticDispatch({
+            obligationId,
+            expectedAttempt: 1,
+            updatedAt: later,
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "lists undelivered and stopped/removed queued user deliveries for handoff history filtering",
+    () =>
+      Effect.gen(function* () {
+        const repository = yield* ThreadWorkObligationRepository;
+        const threadId = ThreadId.make("thread-undelivered-handoff-filter");
+        yield* insertThread(threadId);
+        yield* repository.insert({
+          obligationId: "u-completed",
+          threadId,
+          sourceTurnId: TurnId.make("turn-start:msg-completed"),
+          kind: "active-turn-recovery",
+          state: "completed",
+          providerInstanceId,
+          attempt: 1,
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+        yield* repository.insert({
+          obligationId: "u-pending",
+          threadId,
+          sourceTurnId: TurnId.make("turn-start:msg-pending"),
+          kind: "active-turn-recovery",
+          state: "pending",
+          providerInstanceId,
+          attempt: 0,
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+        yield* repository.insert({
+          obligationId: "u-stopped",
+          threadId,
+          sourceTurnId: TurnId.make("turn-start:msg-stopped"),
+          kind: "active-turn-recovery",
+          state: "cancelled",
+          providerInstanceId,
+          attempt: 0,
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: STOPPED_BEFORE_SEND_REASON,
+          createdAt: now,
+          updatedAt: now,
+        });
+        yield* repository.insert({
+          obligationId: "u-removed",
+          threadId,
+          sourceTurnId: TurnId.make("turn-start:msg-removed"),
+          kind: "active-turn-recovery",
+          state: "cancelled",
+          providerInstanceId,
+          attempt: 0,
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: QUEUED_MESSAGE_REMOVED_REASON,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        const undelivered = yield* repository.listUndeliveredUserDeliveries!({ threadId });
+        assert.deepEqual(undelivered.map((row) => row.obligationId).sort(), [
+          "u-pending",
+          "u-removed",
+          "u-stopped",
+        ]);
       }),
   );
 });

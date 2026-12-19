@@ -1,4 +1,5 @@
 import {
+  activeThreadCapacityWait,
   providerMessageCapacityWait,
   providerMessageProgress,
   sharedTurnState,
@@ -316,9 +317,12 @@ export function buildThreadFeed(
     (message) => message.role === "user" && !message.voiceTranscript,
   );
   const progress = providerMessageProgress(thread.activities, newest?.id, activeId);
-  const capacityWait = providerMessageCapacityWait(thread.activities, newest?.id, activeId);
+  const capacityWait =
+    providerMessageCapacityWait(thread.activities, newest?.id, activeId) ??
+    activeThreadCapacityWait(thread.activities, activeId);
+  const effectiveProgress = progress ?? (capacityWait !== null ? "waiting" : null);
   const sharedState = sharedTurnState(thread.activities, activeId);
-  if (newest && (progress || sharedState)) {
+  if (newest && (effectiveProgress || sharedState)) {
     const providerKey =
       capacityWait?.providerInstanceId ??
       (activeId
@@ -340,9 +344,9 @@ export function buildThreadFeed(
       ...(sharedState ? { sharedState } : {}),
       label:
         sharedAgentStatus(sharedState, name) ??
-        (progress === "waiting"
+        (effectiveProgress === "waiting"
           ? `Queued${positionSuffix} · ${busyDetail}`
-          : progress === "received"
+          : effectiveProgress === "received"
             ? `Received by ${name} · Working`
             : "Working"),
     });

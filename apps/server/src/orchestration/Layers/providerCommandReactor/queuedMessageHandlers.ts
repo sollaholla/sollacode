@@ -19,7 +19,10 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import { QUEUED_MESSAGE_REMOVED_REASON } from "../../../persistence/Services/ThreadWorkObligations.ts";
+import {
+  ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
+  QUEUED_MESSAGE_REMOVED_REASON,
+} from "../../../persistence/Services/ThreadWorkObligations.ts";
 import { activeTurnWorkSourceId, threadWorkObligationId } from "../../agentModeContinuation.ts";
 import {
   queuedPromotionCoveredMessageIds,
@@ -96,7 +99,16 @@ export function makeQueuedMessageHandlers(
       kind: "active-turn-recovery",
     });
     if (isPendingNonHeldUserSend) {
-      if (Option.isNone(owner) || owner.value.state !== "pending") return;
+      if (
+        Option.isNone(owner) ||
+        (owner.value.state !== "pending" &&
+          !(
+            owner.value.state === "sleeping" &&
+            owner.value.blockedReason === ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON
+          ))
+      ) {
+        return;
+      }
     } else if (
       Option.isSome(owner) &&
       (owner.value.state === "completed" ||
