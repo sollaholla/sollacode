@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real temp-file log rotation & watcher disposal tests.
+// @effect-diagnostics nodeBuiltinImport:off,preferSchemaOverJson:off - Real temp-file log rotation, watcher disposal, and protocol JSON envelope tests.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -38,6 +38,7 @@ function makeFakeSharedFixture(options?: {
     const stream = yield* Queue.unbounded<ProviderRuntimeEvent>();
     let hostId: ThreadId | undefined;
     let hostTurnSeq = 0;
+    let evtSeq = 0;
     let activeHostTurnId: TurnId | undefined;
     const sendTurnCalls: Array<{ readonly threadId: ThreadId; readonly input: string }> = [];
     const interruptTurnCalls: Array<{
@@ -144,7 +145,7 @@ function makeFakeSharedFixture(options?: {
       if (!hostId) throw new Error("host not started");
       Queue.offerUnsafe(stream, {
         ...event,
-        eventId: EventId.make(`evt-${Math.random().toString(36).slice(2)}`),
+        eventId: EventId.make(`evt-${++evtSeq}`),
         provider: "codex",
         providerInstanceId: ProviderInstanceId.make("codex"),
         threadId: hostId,
@@ -513,7 +514,7 @@ describe("SharedRequestMonitor & event-driven sharedConversation", () => {
               rotated: obs.rotated,
               meaningful: obs.meaningful,
             });
-            monitor.observe(chatId, obs, Date.now());
+            monitor.observe(chatId, obs, 1_500);
           }
         },
       });

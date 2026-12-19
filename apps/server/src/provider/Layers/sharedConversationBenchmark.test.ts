@@ -1,3 +1,4 @@
+// @effect-diagnostics preferSchemaOverJson:off,globalConsoleInEffect:off - Benchmark harness parses protocol envelopes and prints comparison metrics.
 import {
   EventId,
   ProviderDriverKind,
@@ -6,15 +7,19 @@ import {
   TurnId,
   type ProviderRuntimeEvent,
 } from "@t3tools/contracts";
+// @effect-diagnostics preferSchemaOverJson:off,globalConsoleInEffect:off - Benchmark harness parses protocol envelopes and prints comparison metrics.
 import { assert, describe, it, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+// @effect-diagnostics preferSchemaOverJson:off,globalConsoleInEffect:off - Benchmark harness parses protocol envelopes and prints comparison metrics.
 import { publishSharedThreadObservation } from "../sharedConversationRegistry.ts";
 import type { ProviderAdapterShape } from "../Services/ProviderAdapter.ts";
 import type { ProviderAdapterError } from "../Errors.ts";
+// @effect-diagnostics preferSchemaOverJson:off,globalConsoleInEffect:off - Benchmark harness parses protocol envelopes and prints comparison metrics.
 import { makeSharedConversation } from "./sharedConversation.ts";
+// @effect-diagnostics preferSchemaOverJson:off,globalConsoleInEffect:off - Benchmark harness parses protocol envelopes and prints comparison metrics.
 import { isSharedHost } from "./sharedConversationProtocol.ts";
 
 type Adapter = ProviderAdapterShape<ProviderAdapterError>;
@@ -46,6 +51,7 @@ function runMatchedMixedWorkload(legacyPollingOnly: boolean) {
     const stream = yield* Queue.unbounded<ProviderRuntimeEvent>();
     let hostId: ThreadId | undefined;
     let hostTurnSeq = 0;
+    let evtSeq = 0;
     let nowSimulatedMs = 0;
     let modelWakeups = 0;
     let idleChecksOnHealthyWork = 0;
@@ -68,7 +74,7 @@ function runMatchedMixedWorkload(legacyPollingOnly: boolean) {
     const emitDelta = (text: string) => {
       if (!hostId) return;
       Queue.offerUnsafe(stream, {
-        eventId: EventId.make(`evt-${Math.random().toString(36).slice(2)}`),
+        eventId: EventId.make(`evt-${++evtSeq}`),
         provider: "codex",
         providerInstanceId: ProviderInstanceId.make("codex"),
         threadId: hostId,

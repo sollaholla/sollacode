@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Local process and log file offset monitoring.
+// @effect-diagnostics nodeBuiltinImport:off,globalTimers:off - Local process and log file offset monitoring.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import type { ThreadId, TurnId } from "@t3tools/contracts";
