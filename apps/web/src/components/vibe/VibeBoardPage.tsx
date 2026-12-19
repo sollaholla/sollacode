@@ -7307,7 +7307,7 @@ export function VibeBoardPage({
                 document.getElementById(`${columnId}-tab-${next}`)?.focus();
               }}
               className={cn(
-                "flex shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-border/80 bg-background px-3 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:hidden",
+                "flex shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden overscroll-x-contain overscroll-y-none touch-pan-x border-b border-border/80 bg-background px-3 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:hidden",
                 settingsExpanded && "max-md:hidden",
               )}
             >

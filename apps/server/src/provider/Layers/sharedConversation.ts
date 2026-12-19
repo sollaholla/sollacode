@@ -427,6 +427,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       atMs: yield* Clock.currentTimeMillis,
     });
     registerSharedHostContext(id, contextState);
+    for (const sessionThreadId of sessions.keys()) {
+      registerSharedHostChat(id, sessionThreadId);
+    }
     unsubscribeObservations?.();
     unsubscribeObservations = subscribeSharedHostObservations(id, (chatId, observation) => {
       if (legacyPollingOnly) return;
@@ -1201,6 +1204,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               updatedAt: ts,
             };
             sessions.set(threadId, session);
+            if (host) registerSharedHostChat(host.id, threadId);
 
             return session;
           }),

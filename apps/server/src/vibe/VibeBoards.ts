@@ -4758,6 +4758,8 @@ export const make = Effect.gen(function* () {
     function* (input: {
       readonly status: VibeItem["status"];
       readonly attention: VibeItemRecord["attention"];
+      readonly itemId?: VibeItemId | undefined;
+      readonly promptMessageId?: MessageId | null | undefined;
       readonly workerThreadId?: ThreadId | null | undefined;
       readonly advisorThreadId?: ThreadId | null | undefined;
       readonly activeReviewId?: string | null | undefined;
@@ -4810,8 +4812,39 @@ export const make = Effect.gen(function* () {
       if (yield* threadActivelyRecovering(input.releaseThreadId)) {
         return "merging" as const;
       }
+      let workerDeliveryCancelled = false;
+      if (input.attention.kind === "dispatch-failed" && input.workerThreadId != null) {
+        const promptMessageId =
+          input.promptMessageId !== undefined
+            ? input.promptMessageId
+            : input.itemId !== undefined
+              ? Option.match(
+                  yield* store
+                    .getItem(input.itemId)
+                    .pipe(Effect.orElseSucceed(() => Option.none())),
+                  {
+                    onNone: () => null,
+                    onSome: (record) => record.promptMessageId,
+                  },
+                )
+              : null;
+        if (promptMessageId !== null) {
+          workerDeliveryCancelled = Option.match(
+            yield* store
+              .getPromptTurn({
+                threadId: input.workerThreadId,
+                messageId: promptMessageId,
+              })
+              .pipe(Effect.orElseSucceed(() => Option.none())),
+            {
+              onNone: () => false,
+              onSome: (turn) => turn.state === "cancelled",
+            },
+          );
+        }
+      }
       if (
-        (yield* threadActivelyRecovering(input.workerThreadId)) ||
+        (!workerDeliveryCancelled && (yield* threadActivelyRecovering(input.workerThreadId))) ||
         (yield* threadActivelyRecovering(input.advisorThreadId))
       ) {
         return "working" as const;
@@ -5031,6 +5064,8 @@ export const make = Effect.gen(function* () {
         const recovered = yield* resolveAutoRecoveredNeedsYouStatus({
           status: item.status,
           attention: item.attention,
+          itemId: item.itemId,
+          promptMessageId: item.promptMessageId,
           workerThreadId: item.workerThreadId,
           advisorThreadId: item.advisorThreadId,
           activeReviewId: item.activeReviewId,
@@ -5233,6 +5268,7 @@ export const make = Effect.gen(function* () {
       const recovered = yield* resolveAutoRecoveredNeedsYouStatus({
         status: "needs-you",
         attention: row.attention,
+        itemId: row.itemId,
         workerThreadId: row.workerThreadId,
         advisorThreadId: row.advisorThreadId,
         activeReviewId: row.activeReviewId,

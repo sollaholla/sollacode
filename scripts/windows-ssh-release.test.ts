@@ -110,7 +110,7 @@ describe("windows SSH desktop release", () => {
         version: "0.1.1015",
       }),
     ).toBe(
-      "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command " +
+      "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command " +
         "\"& (Join-Path $env:USERPROFILE 't3code-release-0123456789ab/windows-release-install.ps1') " +
         "-InstallerPath (Join-Path $env:USERPROFILE 't3code-release-0123456789ab/Solla-Code-0.1.1015-x64.exe') " +
         "-ExpectedVersion '0.1.1015' " +

@@ -176,7 +176,7 @@ export function VibeHostResourcesStrip({
     <section
       aria-label="Device resources"
       data-testid="vibe-host-resources-strip"
-      className="flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto border-b border-border/60 bg-muted/20 px-3 py-1.5 text-xs md:px-5"
+      className="flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto overflow-y-hidden overscroll-x-contain overscroll-y-none touch-pan-x border-b border-border/60 bg-muted/20 px-3 py-1.5 text-xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:px-5"
     >
       <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-semibold text-muted-foreground">
         <CpuIcon aria-hidden="true" className="size-3.5 shrink-0" />

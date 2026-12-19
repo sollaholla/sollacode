@@ -132,6 +132,7 @@ vi.mock("../../state/vibe", () => ({
     acceptItem: { _tag: "acceptItem" },
     shipRelease: { _tag: "shipRelease" },
     rejectReleaseItem: { _tag: "rejectReleaseItem" },
+    revokeResourceLease: { _tag: "revokeResourceLease" },
     decideHold: { _tag: "decideHold" },
   },
 }));

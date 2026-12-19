@@ -83,8 +83,10 @@ const SSH_KEEPALIVE_OPTIONS = [
   "-o",
   "ServerAliveCountMax=8",
 ] as const;
-const WINDOWS_PROBE_COMMAND =
-  'powershell -NoProfile -NonInteractive -Command "$result = [ordered]@{ Platform = [System.Environment]::OSVersion.Platform.ToString(); ComputerName = $env:COMPUTERNAME; UserProfile = $env:USERPROFILE }; $result | ConvertTo-Json -Compress"';
+// Use the full System32 path so non-interactive SSH probes and installs keep
+// working even when a long Windows User PATH exceeds cmd.exe's lookup limit.
+const WINDOWS_POWERSHELL_EXE = "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+const WINDOWS_PROBE_COMMAND = `${WINDOWS_POWERSHELL_EXE} -NoProfile -NonInteractive -Command "$result = [ordered]@{ Platform = [System.Environment]::OSVersion.Platform.ToString(); ComputerName = $env:COMPUTERNAME; UserProfile = $env:USERPROFILE }; $result | ConvertTo-Json -Compress"`;
 
 function runCommandCapture(
   command: string,
@@ -682,7 +684,7 @@ export function buildWindowsInstallCommand(input: {
   const remotePath = (name: string) =>
     `(Join-Path $env:USERPROFILE ${powerShellLiteral(`${input.remoteDirectory}/${name}`)})`;
   return [
-    "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command",
+    `${WINDOWS_POWERSHELL_EXE} -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`,
     `"& ${remotePath(WINDOWS_INSTALLER_SCRIPT)}`,
     `-InstallerPath ${remotePath(input.installerName)}`,
     `-ExpectedVersion ${powerShellLiteral(input.version)}`,
@@ -701,7 +703,7 @@ function readWindowsPayloadManifest(filePath: string) {
 }
 
 async function createRemoteDirectory(probe: WindowsSshProbe, relativePath: string): Promise<void> {
-  const command = `powershell -NoProfile -NonInteractive -Command "New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE ${powerShellLiteral(relativePath)}) | Out-Null"`;
+  const command = `${WINDOWS_POWERSHELL_EXE} -NoProfile -NonInteractive -Command "New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE ${powerShellLiteral(relativePath)}) | Out-Null"`;
   await runCommand("ssh", [...SSH_OPTIONS, probe.destination, command]);
 }
 
@@ -721,7 +723,7 @@ async function copyFilesToWindows(
 }
 
 async function cleanRemoteDirectory(probe: WindowsSshProbe, relativePath: string): Promise<void> {
-  const command = `powershell -NoProfile -NonInteractive -Command "Remove-Item -LiteralPath (Join-Path $env:USERPROFILE ${powerShellLiteral(relativePath)}) -Recurse -Force -ErrorAction SilentlyContinue"`;
+  const command = `${WINDOWS_POWERSHELL_EXE} -NoProfile -NonInteractive -Command "Remove-Item -LiteralPath (Join-Path $env:USERPROFILE ${powerShellLiteral(relativePath)}) -Recurse -Force -ErrorAction SilentlyContinue"`;
   await runCommandCapture("ssh", [...SSH_OPTIONS, probe.destination, command]).catch(
     () => undefined,
   );
