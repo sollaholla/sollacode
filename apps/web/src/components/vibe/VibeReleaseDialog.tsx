@@ -86,6 +86,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import ChatMarkdown from "../ChatMarkdown";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import { resolveReleaseEntryCarriedProvenance } from "./vibeCarriedReleaseProvenance";
 import { ReleaseHistoryRow, VibeReleaseHistoryPages } from "./VibeReleaseHistory";
 import { usePendingActionGuard } from "./usePendingActionGuard";
 import { VibeRepositoryPicker } from "./VibeRepositoryPicker";
@@ -2085,6 +2086,10 @@ export function VibeReleaseDialog({
             ? entry.carriedBy
             : null
         : null;
+    const carriedProvenance = resolveReleaseEntryCarriedProvenance(entry, {
+      recoveryItems: repositorySnapshot?.items,
+      allReleases: recentReleases,
+    });
     const isStrippedSummary =
       isVibeReleaseContentCompacted(entry) &&
       entry.deployStatus === "failed" &&
@@ -2103,6 +2108,7 @@ export function VibeReleaseDialog({
         supersededByDeploy={supersededByDeploy}
         blockedByNewerDeploy={blockedByNewerDeploy}
         uncertifiedCarrierLabel={uncertifiedCarrierLabel}
+        carriedProvenance={carriedProvenance}
         busy={busy}
         deployingReleaseId={deployingReleaseId}
         optimisticallyQueuedReleaseIds={optimisticQueuedReleaseIds}

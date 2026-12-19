@@ -4922,6 +4922,104 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("displays compact carried-release provenance on deploy-recovery cards and omits it for legacy/standalone cards", async () => {
+    const recoveryWithCarried: VibeItem = {
+      ...makeItem("recovery-carried", "working"),
+      title: "Fix staging deploy",
+      mergePriority: true,
+      deployRecovery: {
+        releaseId: "rel-1136" as VibeReleaseHistoryEntry["releaseId"],
+        targetBranch: "main",
+        deployThreadId: null,
+        failedAt: "2026-12-18T12:05:00.000Z",
+        manual: false,
+        carriedReleases: [
+          {
+            releaseId: "rel-1133" as VibeReleaseHistoryEntry["releaseId"],
+            label: "v0.1.1133",
+            releaseVersion: "v0.1.1133",
+          },
+          {
+            releaseId: "rel-1134" as VibeReleaseHistoryEntry["releaseId"],
+            label: "v0.1.1134",
+            releaseVersion: "v0.1.1134",
+          },
+          {
+            releaseId: "rel-1135" as VibeReleaseHistoryEntry["releaseId"],
+            label: "v0.1.1135",
+            releaseVersion: "v0.1.1135",
+          },
+        ],
+        earliestUncertifiedRelease: {
+          releaseId: "rel-1133" as VibeReleaseHistoryEntry["releaseId"],
+          label: "v0.1.1133",
+          releaseVersion: "v0.1.1133",
+        },
+        earliestFailedRelease: {
+          releaseId: "rel-1134" as VibeReleaseHistoryEntry["releaseId"],
+          label: "v0.1.1134",
+          releaseVersion: "v0.1.1134",
+        },
+      },
+    };
+    const standaloneRecovery: VibeItem = {
+      ...makeItem("recovery-standalone", "queued"),
+      title: "Standalone recovery",
+      mergePriority: false,
+      deployRecovery: {
+        releaseId: "rel-1130" as VibeReleaseHistoryEntry["releaseId"],
+        targetBranch: "main",
+        deployThreadId: null,
+        failedAt: "2026-12-18T11:00:00.000Z",
+        manual: false,
+      },
+    };
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        items: [recoveryWithCarried, standaloneRecovery],
+        recentReleases: [
+          {
+            releaseId: "rel-1136" as VibeReleaseHistoryEntry["releaseId"],
+            projectId: PROJECT_ID,
+            baseBranch: "main",
+            workspaceRoot: null,
+            releaseVersion: "v0.1.1136",
+            status: "shipped",
+            autoApproved: true,
+            itemIds: [],
+            itemTitles: ["Item"],
+            landedCommits: ["abcdef1234567890"],
+            createdAt: "2026-12-18T12:00:00.000Z",
+            shippedAt: "2026-12-18T12:01:00.000Z",
+            deployStatus: "failed",
+            deployThreadId: null,
+            deploySummary: null,
+            deployError: "Failed",
+            deployStartedAt: null,
+            deployCompletedAt: null,
+            deployFailureAcknowledgedAt: null,
+          },
+        ],
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const blocks = container.querySelectorAll('[data-slot="vibe-card-carried-provenance"]');
+      expect(blocks).toHaveLength(1);
+      expect(blocks[0]?.textContent).toContain("v0.1.1136");
+      expect(blocks[0]?.textContent).toContain("Carries 3 uncertified (v0.1.1133 → v0.1.1135)");
+      expect(blocks[0]?.textContent).toContain("Earliest: v0.1.1133");
+      expect(blocks[0]?.textContent).toContain("Earliest failed: v0.1.1134");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   defineTest(
     "remembers worktree retention across creation modes and can restore the settings default",
     async () => {

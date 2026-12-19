@@ -50,6 +50,7 @@ import { vibeEnvironment } from "../../state/vibe";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import type { VibeCarriedReleaseProvenanceSummary } from "./vibeCarriedReleaseProvenance";
 import { VibeRoleChatButtonContent } from "./VibeWorkflowChatLinks";
 
 function formatShortTimestamp(timestamp: string): string {
@@ -179,6 +180,7 @@ export function ReleaseHistoryRow({
   supersededByDeploy = false,
   blockedByNewerDeploy = false,
   uncertifiedCarrierLabel = null,
+  carriedProvenance = null,
   afterRemovalFocus,
   busy,
   deployingReleaseId = null,
@@ -199,6 +201,7 @@ export function ReleaseHistoryRow({
   readonly supersededByDeploy?: boolean | undefined;
   readonly blockedByNewerDeploy?: boolean | undefined;
   readonly uncertifiedCarrierLabel?: string | null | undefined;
+  readonly carriedProvenance?: VibeCarriedReleaseProvenanceSummary | null | undefined;
   readonly busy: boolean;
   readonly deployingReleaseId?: VibeReleaseId | null | undefined;
   readonly optimisticallyQueuedReleaseIds?: ReadonlySet<VibeReleaseId> | undefined;
@@ -531,6 +534,31 @@ export function ReleaseHistoryRow({
           >
             Cancel auto-deploy
           </Button>
+        </div>
+      ) : null}
+
+      {carriedProvenance ? (
+        <div
+          data-slot="release-carried-provenance"
+          className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-amber-500/30 bg-amber-500/8 px-2.5 py-1.5 text-[11px] leading-snug text-amber-900 dark:text-amber-200"
+        >
+          <span className="font-medium wrap-anywhere">
+            <RedactedInlineText text={carriedProvenance.compactSummary} />
+          </span>
+          <span className="text-[10px] text-amber-900/80 dark:text-amber-200/80">
+            Earliest uncertified:{" "}
+            <span className="font-mono font-medium">
+              <RedactedInlineText text={carriedProvenance.earliestUncertifiedLabel} />
+            </span>
+          </span>
+          {carriedProvenance.earliestFailedLabel ? (
+            <span className="text-[10px] text-rose-700 dark:text-rose-300">
+              Earliest failed:{" "}
+              <span className="font-mono font-medium">
+                <RedactedInlineText text={carriedProvenance.earliestFailedLabel} />
+              </span>
+            </span>
+          ) : null}
         </div>
       ) : null}
 
