@@ -4853,4 +4853,168 @@ describe("VibeItemDetailPanel merge resolution", () => {
     });
     await queuedView.unmount();
   });
+
+  it("renders carried-release provenance in Deploy recovery detail section and omits it for standalone recoveries", async () => {
+    const withCarried = await renderPanel({
+      item: makeItem({
+        status: "working",
+        mergePriority: true,
+        deployRecovery: {
+          releaseId: "rel-1136" as never,
+          targetBranch: "main",
+          deployThreadId: null,
+          failedAt: "2026-12-18T12:05:00.000Z",
+          manual: false,
+          carriedReleases: [
+            { releaseId: "rel-1133" as never, label: "v0.1.1133", releaseVersion: "v0.1.1133" },
+            { releaseId: "rel-1134" as never, label: "v0.1.1134", releaseVersion: "v0.1.1134" },
+            { releaseId: "rel-1135" as never, label: "v0.1.1135", releaseVersion: "v0.1.1135" },
+          ],
+          earliestUncertifiedRelease: {
+            releaseId: "rel-1133" as never,
+            label: "v0.1.1133",
+            releaseVersion: "v0.1.1133",
+          },
+          earliestFailedRelease: {
+            releaseId: "rel-1134" as never,
+            label: "v0.1.1134",
+            releaseVersion: "v0.1.1134",
+          },
+        },
+      }),
+      recentReleases: [
+        {
+          releaseId: "rel-1136" as never,
+          projectId: PROJECT_ID,
+          baseBranch: "main",
+          workspaceRoot: null,
+          releaseVersion: "v0.1.1136",
+          status: "shipped",
+          autoApproved: true,
+          itemIds: [],
+          itemTitles: ["Item"],
+          landedCommits: ["abcdef1234567890"],
+          createdAt: "2026-12-18T12:00:00.000Z",
+          shippedAt: "2026-12-18T12:01:00.000Z",
+          deployStatus: "failed",
+          deployThreadId: null,
+          deploySummary: null,
+          deployError: "Failed",
+          deployStartedAt: null,
+          deployCompletedAt: null,
+          deployFailureAcknowledgedAt: null,
+        },
+      ],
+    });
+    const detailProvenance = withCarried.container.querySelector(
+      '[data-slot="vibe-detail-carried-provenance"]',
+    );
+    expect(detailProvenance).not.toBeNull();
+    expect(detailProvenance?.textContent).toContain("v0.1.1136");
+    expect(detailProvenance?.textContent).toContain(
+      "Carries 3 uncertified (v0.1.1133 → v0.1.1135)",
+    );
+    expect(detailProvenance?.textContent).toContain("Earliest uncertified:");
+    expect(detailProvenance?.textContent).toContain("v0.1.1133");
+    expect(detailProvenance?.textContent).toContain("Earliest failed:");
+    expect(detailProvenance?.textContent).toContain("v0.1.1134");
+    await withCarried.unmount();
+
+    const standalone = await renderPanel({
+      item: makeItem({
+        status: "working",
+        mergePriority: true,
+        deployRecovery: {
+          releaseId: "rel-1136" as never,
+          targetBranch: "main",
+          deployThreadId: null,
+          failedAt: "2026-12-18T12:05:00.000Z",
+          manual: false,
+        },
+      }),
+    });
+    expect(
+      standalone.container.querySelector('[data-slot="vibe-detail-carried-provenance"]'),
+    ).toBeNull();
+    await standalone.unmount();
+  });
+
+  it("shows live worker activity separately from updatedAt, escalates stalled alerts, and rolls up repeated interrupts with expandable timestamps", async () => {
+    const now = Date.now();
+    const twoMinAgo = new Date(now - 2 * 60_000).toISOString();
+    const fourMinAgo = new Date(now - 4 * 60_000).toISOString();
+    const eightMinAgo = new Date(now - 8 * 60_000).toISOString();
+    const twoHoursAgo = new Date(now - 2 * 60 * 60_000).toISOString();
+
+    const { container, unmount } = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        workerActivityState: "stalled",
+        lastWorkerActivityAt: twoMinAgo,
+        consecutiveInterruptCount: 3,
+        updatedAt: twoHoursAgo,
+        attention: {
+          kind: "dispatch-failed",
+          message: "Worker turn interrupted 3 times without making progress.",
+          at: twoMinAgo,
+        },
+      }),
+      notes: [
+        makeNote({
+          noteId: "note-progress",
+          kind: "progress",
+          text: "Completed initial schema wiring.",
+          createdAt: eightMinAgo,
+        }),
+        makeNote({
+          noteId: "note-rollup",
+          kind: "system",
+          text: "Builder turn was interrupted before finishing. Retrying automatically.",
+          createdAt: twoMinAgo,
+          repeatCount: 3,
+          firstCreatedAt: eightMinAgo,
+          lastOccurredAt: twoMinAgo,
+          recentTimestamps: [eightMinAgo, fourMinAgo, twoMinAgo],
+        }),
+      ],
+    });
+
+    try {
+      const activityBadge = container.querySelector('[data-testid="vibe-detail-worker-activity"]');
+      expect(activityBadge?.textContent).toContain("Stalled");
+      expect(activityBadge?.getAttribute("data-worker-activity-state")).toBe("stalled");
+
+      const timestamps = container.querySelector('[data-testid="vibe-detail-activity-timestamps"]');
+      expect(timestamps?.textContent).toContain("Last worker activity:");
+      expect(timestamps?.textContent).toContain("2m ago");
+      expect(timestamps?.textContent).toContain("Lane updated:");
+      expect(timestamps?.textContent).toContain("2h ago");
+
+      const stalledAlert = container.querySelector('[data-testid="vibe-detail-stalled-alert"]');
+      expect(stalledAlert?.textContent).toContain("Worker stalled");
+      expect(stalledAlert?.textContent).toContain("3 times in a row");
+
+      const rollupRow = container.querySelector('[data-testid="vibe-activity-interrupt-rollup"]');
+      expect(rollupRow).not.toBeNull();
+      expect(rollupRow?.textContent).toContain("Interrupted 3x, last 2m ago");
+      // Progress note remains distinct and visible alongside the roll-up.
+      expect(container.textContent).toContain("Completed initial schema wiring.");
+
+      // Disclosure is collapsed by default and toggles cleanly via click.
+      const toggleBtn = rollupRow!.querySelector<HTMLButtonElement>("button[aria-expanded]");
+      expect(toggleBtn?.getAttribute("aria-expanded")).toBe("false");
+      expect(rollupRow?.textContent).not.toContain("Recent occurrences (3)");
+
+      await act(async () => {
+        toggleBtn!.click();
+      });
+      expect(toggleBtn?.getAttribute("aria-expanded")).toBe("true");
+      expect(rollupRow?.textContent).toContain("Recent occurrences (3)");
+      expect(rollupRow?.textContent).toContain(
+        "Builder turn was interrupted before finishing. Retrying automatically.",
+      );
+    } finally {
+      await unmount();
+    }
+  });
 });

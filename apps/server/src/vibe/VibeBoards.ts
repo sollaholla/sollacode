@@ -118,6 +118,7 @@ import {
   type VibeReleaseVersionSkip,
   type VibeReviewerEditRef,
   type VibeReviewerEditDiff,
+  type VibeWorkerActivityState,
   type VibeReleasePreviewItem,
   type VibeReleasePreviewResult,
   type VibeItemMergeWait,
@@ -1140,6 +1141,15 @@ export function toVibeItem(
           scheduleRunCount: NonNegativeInt.make(record.scheduleRunCount ?? 0),
         }
       : {}),
+    ...(record.workerActivityState !== undefined
+      ? { workerActivityState: record.workerActivityState ?? null }
+      : {}),
+    ...(record.lastWorkerActivityAt !== undefined
+      ? { lastWorkerActivityAt: record.lastWorkerActivityAt ?? null }
+      : {}),
+    ...(record.consecutiveInterruptCount !== undefined
+      ? { consecutiveInterruptCount: NonNegativeInt.make(record.consecutiveInterruptCount ?? 0) }
+      : {}),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     startedAt: record.startedAt,
@@ -1227,7 +1237,15 @@ export const resumeReviewerStart = Effect.fn("vibe.resumeReviewerStart")(functio
     // start under the board lock. A null dispatch time requests a fresh send.
     ...(replace ? { promptDispatchedAt: null } : {}),
   });
-  const next: VibeItemRecord = { ...item, status: "reviewing", attention: null, updatedAt: now };
+  const next: VibeItemRecord = {
+    ...item,
+    status: "reviewing",
+    attention: null,
+    workerActivityState: "running",
+    lastWorkerActivityAt: IsoDateTime.make(now),
+    consecutiveInterruptCount: NonNegativeInt.make(0),
+    updatedAt: now,
+  };
   yield* store.saveItem(next);
   return next;
 });
@@ -1261,6 +1279,9 @@ export const startQueuedItem = (item: VibeItemRecord, now: string): VibeItemReco
     status: "working",
     startedAt: item.startedAt ?? now,
     promptMessageId: item.resumeNote ? item.promptMessageId : null,
+    workerActivityState: "running",
+    lastWorkerActivityAt: IsoDateTime.make(now),
+    consecutiveInterruptCount: NonNegativeInt.make(0),
     updatedAt: now,
   };
 };
@@ -1616,6 +1637,8 @@ const landedVibeItem = (
   promptText: null,
   resumeNote: null,
   releaseConflictFiles: [],
+  workerActivityState: null,
+  consecutiveInterruptCount: NonNegativeInt.make(0),
   completedAt: now,
   updatedAt: now,
 });
@@ -4419,6 +4442,111 @@ export const make = Effect.gen(function* () {
     return byItem;
   });
 
+  const resolveLiveWorkerTelemetry = Effect.fn("VibeBoards.resolveLiveWorkerTelemetry")(function* (
+    items: ReadonlyArray<VibeItemRecord>,
+    reviews: ReadonlyArray<VibeReviewRecord>,
+  ) {
+    const byItem = new Map<
+      VibeItemId,
+      {
+        readonly workerActivityState: VibeWorkerActivityState | null;
+        readonly lastWorkerActivityAt: IsoDateTime | null;
+        readonly consecutiveInterruptCount?: number;
+      }
+    >();
+    const active = items.filter((item) => item.status === "working" || item.status === "reviewing");
+    if (active.length === 0) return byItem;
+    const reviewerThreads = new Map<string, ThreadId>(
+      reviews.map((review) => [review.reviewId, review.reviewerThreadId]),
+    );
+    const isStrictlyNewerIso = (
+      candidate: IsoDateTime | null | undefined,
+      baseline: IsoDateTime | null | undefined,
+    ): boolean => {
+      if (!candidate) return false;
+      const candMs = Date.parse(candidate);
+      if (Number.isNaN(candMs)) return false;
+      if (!baseline) return true;
+      const baseMs = Date.parse(baseline);
+      if (Number.isNaN(baseMs)) return true;
+      return candMs > baseMs;
+    };
+    const newerIso = (
+      current: IsoDateTime | null,
+      candidate: IsoDateTime | null | undefined,
+    ): IsoDateTime | null =>
+      isStrictlyNewerIso(candidate, current) ? (candidate ?? current) : current;
+    for (const item of active) {
+      const threadIds =
+        item.status === "reviewing"
+          ? [item.activeReviewId === null ? null : reviewerThreads.get(item.activeReviewId)]
+          : [item.workerThreadId, item.advisorThreadId];
+      let freshestAt: IsoDateTime | null = item.lastWorkerActivityAt ?? null;
+      let anyRunning = false;
+      let confirmedProgressAt: IsoDateTime | null = null;
+      for (const threadId of threadIds) {
+        if (!threadId) continue;
+        const shell = yield* projections
+          .getThreadShellById(threadId)
+          .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+        if (Option.isNone(shell)) continue;
+        freshestAt = newerIso(freshestAt, shell.value.session?.updatedAt);
+        freshestAt = newerIso(freshestAt, shell.value.updatedAt);
+        const latestTurn = shell.value.latestTurn;
+        if (
+          latestTurn?.state === "completed" &&
+          latestTurn.completedAt != null &&
+          isStrictlyNewerIso(latestTurn.completedAt, item.lastWorkerActivityAt)
+        ) {
+          freshestAt = newerIso(freshestAt, latestTurn.completedAt);
+          confirmedProgressAt = newerIso(confirmedProgressAt, latestTurn.completedAt);
+        }
+        if (shell.value.session?.status === "running") {
+          anyRunning = true;
+          const hasLiveWorkSignal =
+            shell.value.latestToolSummary != null || latestTurn?.assistantMessageId != null;
+          if (
+            hasLiveWorkSignal &&
+            isStrictlyNewerIso(shell.value.session.updatedAt, item.lastWorkerActivityAt)
+          ) {
+            confirmedProgressAt = newerIso(confirmedProgressAt, shell.value.session.updatedAt);
+          }
+        }
+      }
+      const nextState: VibeWorkerActivityState | null =
+        anyRunning || confirmedProgressAt !== null ? "running" : (item.workerActivityState ?? null);
+      if (confirmedProgressAt !== null) {
+        const persistedAt = newerIso(freshestAt, confirmedProgressAt);
+        const shouldPersist =
+          (item.consecutiveInterruptCount ?? 0) > 0 ||
+          (item.workerActivityState ?? null) !== "running" ||
+          persistedAt !== (item.lastWorkerActivityAt ?? null);
+        if (shouldPersist && persistedAt !== null) {
+          yield* store
+            .recordLiveWorkerProgress({
+              itemId: item.itemId,
+              lastWorkerActivityAt: persistedAt,
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+        }
+        byItem.set(item.itemId, {
+          workerActivityState: "running",
+          lastWorkerActivityAt: persistedAt,
+          consecutiveInterruptCount: NonNegativeInt.make(0),
+        });
+      } else if (
+        nextState !== (item.workerActivityState ?? null) ||
+        freshestAt !== (item.lastWorkerActivityAt ?? null)
+      ) {
+        byItem.set(item.itemId, {
+          workerActivityState: nextState,
+          lastWorkerActivityAt: freshestAt,
+        });
+      }
+    }
+    return byItem;
+  });
+
   /** The Reviewer or Advisor chat of an in-lane item that waits on a question card. */
   const askingRoleThread = Effect.fn("VibeBoards.askingRoleThread")(function* (
     item: VibeItemRecord,
@@ -4626,6 +4754,7 @@ export const make = Effect.gen(function* () {
       const steering = yield* resolveBoardSteering(storedBoard);
       const reviewerThreadExistsById = yield* resolveExistingReviewerThreads(reviews, doneItemIds);
       const openQuestionsById = yield* resolveOpenQuestions(items, reviews);
+      const liveTelemetryById = yield* resolveLiveWorkerTelemetry(items, reviews);
       const failedAutoIntakeRuns = yield* resolveAutoIntakeRunsForSnapshot(projectId);
       return {
         board,
@@ -4637,15 +4766,27 @@ export const make = Effect.gen(function* () {
           const mergeWait =
             item.status === "waiting-merge" ? (mergeWaitsByItem.get(item.itemId) ?? null) : null;
           const openQuestions = openQuestionsById.get(item.itemId);
-          const withQuestions = (dto: VibeItem): VibeItem =>
-            openQuestions ? { ...dto, openQuestions } : dto;
+          const liveTelemetry = liveTelemetryById.get(item.itemId);
+          const withLive = (dto: VibeItem): VibeItem => ({
+            ...dto,
+            ...(openQuestions ? { openQuestions } : {}),
+            ...(liveTelemetry
+              ? {
+                  workerActivityState: liveTelemetry.workerActivityState,
+                  lastWorkerActivityAt: liveTelemetry.lastWorkerActivityAt,
+                  ...(liveTelemetry.consecutiveInterruptCount !== undefined
+                    ? { consecutiveInterruptCount: liveTelemetry.consecutiveInterruptCount }
+                    : {}),
+                }
+              : {}),
+          });
           return Option.isSome(context) && item.workspaceKind === "worktree" && !item.repositoryRoot
             ? itemRepositoryRoot(item, context.value).pipe(
                 Effect.map((repositoryRoot) =>
-                  withQuestions(toVibeItem({ ...item, repositoryRoot }, wait, mergeWait)),
+                  withLive(toVibeItem({ ...item, repositoryRoot }, wait, mergeWait)),
                 ),
               )
-            : Effect.succeed(withQuestions(toVibeItem(item, wait, mergeWait)));
+            : Effect.succeed(withLive(toVibeItem(item, wait, mergeWait)));
         }),
         ...(stall ? { schedulerStall: stall } : {}),
         pendingInterrupts,
@@ -5446,6 +5587,9 @@ export const make = Effect.gen(function* () {
                   releaseWorkspaceFingerprint: null,
                   releaseAudit: null,
                   releaseNudgedAt: null,
+                  workerActivityState: "running",
+                  lastWorkerActivityAt: now,
+                  consecutiveInterruptCount: 0,
                   updatedAt: now,
                 }
               : isReviewerPause
@@ -5455,6 +5599,9 @@ export const make = Effect.gen(function* () {
                     attention: null,
                     activeReviewId: null,
                     submittedAt: now,
+                    workerActivityState: "running",
+                    lastWorkerActivityAt: now,
+                    consecutiveInterruptCount: 0,
                     updatedAt: now,
                   }
                 : {
@@ -5473,6 +5620,9 @@ export const make = Effect.gen(function* () {
                     advisorReason: null,
                     resumeNote:
                       "Model or account was updated after pausing. Pick up right where you left off.",
+                    workerActivityState: "queued",
+                    lastWorkerActivityAt: now,
+                    consecutiveInterruptCount: 0,
                     updatedAt: now,
                   };
             yield* store
@@ -5764,6 +5914,9 @@ export const make = Effect.gen(function* () {
     nextRunAt: input.nextRunAt ?? null,
     lastTriggeredAt: input.lastTriggeredAt ?? null,
     scheduleRunCount: input.scheduleRunCount ?? NonNegativeInt.make(0),
+    workerActivityState: "queued",
+    lastWorkerActivityAt: null,
+    consecutiveInterruptCount: NonNegativeInt.make(0),
     status: "queued",
     workerThreadId: null,
     advisorThreadId: null,
@@ -6105,6 +6258,9 @@ export const make = Effect.gen(function* () {
                   attention: null,
                   activeReviewId: null,
                   submittedAt: now,
+                  workerActivityState: "running",
+                  lastWorkerActivityAt: now,
+                  consecutiveInterruptCount: 0,
                   updatedAt: now,
                 };
                 revivedNotice =
@@ -6129,6 +6285,9 @@ export const make = Effect.gen(function* () {
                   advisorReason: null,
                   resumeNote:
                     "Model or account was updated after pausing. Pick up right where you left off.",
+                  workerActivityState: "queued",
+                  lastWorkerActivityAt: now,
+                  consecutiveInterruptCount: 0,
                   updatedAt: now,
                 };
                 revivedNotice = shouldReviveAdvisor
@@ -7968,6 +8127,9 @@ export const make = Effect.gen(function* () {
             status: retryReview ? "reviewing" : "merging",
             attention: null,
             ...(keepApprovedDecision ? {} : CLEARED_RELEASE_AUDIT_FIELDS),
+            workerActivityState: "running",
+            lastWorkerActivityAt: now,
+            consecutiveInterruptCount: 0,
             updatedAt: now,
           };
           yield* store
@@ -8009,6 +8171,9 @@ export const make = Effect.gen(function* () {
             ...item,
             status: "working",
             attention: null,
+            workerActivityState: "running",
+            lastWorkerActivityAt: now,
+            consecutiveInterruptCount: 0,
             updatedAt: now,
           };
           yield* store
@@ -8125,6 +8290,9 @@ export const make = Effect.gen(function* () {
                 ? Math.max(item.reviewRoundLimit, item.reviewRound + 1)
                 : item.reviewRoundLimit,
           resumeNote,
+          workerActivityState: "queued",
+          lastWorkerActivityAt: now,
+          consecutiveInterruptCount: 0,
           updatedAt: now,
         };
         yield* store
@@ -11749,6 +11917,15 @@ export const make = Effect.gen(function* () {
           kind: "progress",
           text: owner.review ? `Reviewer: ${text}` : owner.isRelease ? `Release: ${text}` : text,
         });
+        const progressNow = yield* nowIso;
+        yield* store
+          .saveItem({
+            ...owner.item,
+            workerActivityState: "running",
+            lastWorkerActivityAt: progressNow,
+            consecutiveInterruptCount: 0,
+          })
+          .pipe(Effect.mapError(storeFailure("recording live worker activity")));
         return owner.item.projectId;
       }),
     ).pipe(Effect.flatMap((projectId) => changed(projectId)));
@@ -11828,6 +12005,9 @@ export const make = Effect.gen(function* () {
           ...(stillAsking ? {} : { status: "working" as const, attention: null }),
           submittedSummary: clip(summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH),
           submittedAt: now,
+          workerActivityState: stillAsking ? "queued" : "running",
+          lastWorkerActivityAt: now,
+          consecutiveInterruptCount: 0,
           updatedAt: now,
         };
         yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("handing the work in")));
@@ -11971,8 +12151,18 @@ export const make = Effect.gen(function* () {
           }
         }
         yield* store.saveReview(next).pipe(Effect.mapError(storeFailure("saving the grades")));
+        const reviewProgressNow = yield* nowIso;
+        const progressedItem: VibeItemRecord = {
+          ...item,
+          workerActivityState: "running",
+          lastWorkerActivityAt: reviewProgressNow,
+          consecutiveInterruptCount: 0,
+        };
+        yield* store
+          .saveItem(progressedItem)
+          .pipe(Effect.mapError(storeFailure("recording reviewer progress")));
         yield* addNote({
-          item,
+          item: progressedItem,
           kind: "system",
           text: clip(
             [
@@ -11984,7 +12174,7 @@ export const make = Effect.gen(function* () {
             VIBE_NOTE_MAX_LENGTH,
           ),
         });
-        return item;
+        return progressedItem;
       }),
     ).pipe(Effect.flatMap((item) => finishChange(item.projectId)));
 
@@ -12533,17 +12723,87 @@ export const make = Effect.gen(function* () {
       displayDeployRef(label) ?? `release ${displayDeployRef(release.releaseId)?.slice(0, 8)}`;
     const recoveryOnly = release.itemIds.length > 0 && release.itemIds.every(isDeployResolutionId);
     const releaseItemId = deployResolutionItemId(release.releaseId);
+    const overflowId = deployOverflowItemId(release.projectId);
     const mapped = yield* store.getDeployHold(release.releaseId);
-    const existing = yield* store.getItem(
-      mapped ?? (recoveryOnly ? release.itemIds[0]! : releaseItemId),
-    );
-    const held = Option.isSome(existing) ? yield* store.listDeployHolds(release.projectId) : [];
+    const allHolds = yield* store.listDeployHolds(release.projectId);
+    const allItems = yield* store.listItems(release.projectId);
+    // Build the carried uncertified chain for this failing deploy on the same target branch.
+    const chainReleaseIds = new Set<VibeReleaseId>([release.releaseId]);
+    for (const entry of release.deployExecution?.carriedReleases ?? []) {
+      chainReleaseIds.add(entry.releaseId);
+    }
+    const carryList = yield* store.listCarryCandidates(release.projectId, release.baseBranch);
+    for (const candidate of carryList) {
+      if (compareVibeReleaseOrder(release, candidate) > 0) {
+        chainReleaseIds.add(candidate.releaseId);
+      }
+    }
+    const itemById = new Map(allItems.map((entry) => [entry.itemId, entry]));
+    const matchingIds = new Set<VibeItemId>();
+    const directId = mapped ?? (recoveryOnly ? release.itemIds[0]! : releaseItemId);
+    if (itemById.has(directId) && directId !== overflowId) {
+      const directItem = itemById.get(directId)!;
+      if (directItem.status !== "done") matchingIds.add(directId);
+    }
+    for (const hold of allHolds) {
+      if (!chainReleaseIds.has(hold.releaseId) || hold.itemId === overflowId) continue;
+      const heldItem = itemById.get(hold.itemId);
+      if (heldItem && heldItem.status !== "done") matchingIds.add(hold.itemId);
+    }
+    for (const candidate of allItems) {
+      if (candidate.status === "done" || candidate.itemId === overflowId) continue;
+      const rec = candidate.deployRecovery;
+      if (!rec) continue;
+      if (targetBranch !== null && rec.targetBranch !== null && rec.targetBranch !== targetBranch) {
+        continue;
+      }
+      const linkedMatch = rec.linkedReleaseIds?.some((id) => chainReleaseIds.has(id)) ?? false;
+      if (chainReleaseIds.has(rec.releaseId) || linkedMatch) {
+        matchingIds.add(candidate.itemId);
+      }
+    }
+    const statusPriority = (status: VibeItemRecord["status"]): number =>
+      vibeItemHoldsAgentSlot(status)
+        ? 0
+        : status === "needs-you"
+          ? 1
+          : status === "waiting-resource" || status === "waiting-merge"
+            ? 2
+            : 3;
+    const matchedItems = [...matchingIds]
+      .map((id) => itemById.get(id)!)
+      .filter((entry): entry is VibeItemRecord => entry !== undefined)
+      .sort((a, b) => {
+        const rankDiff = statusPriority(a.status) - statusPriority(b.status);
+        if (rankDiff !== 0) return rankDiff;
+        const createdDiff = a.createdAt.localeCompare(b.createdAt);
+        if (createdDiff !== 0) return createdDiff;
+        return a.itemId.localeCompare(b.itemId);
+      });
+    const existing =
+      matchedItems.length > 0 ? Option.some(matchedItems[0]!) : yield* store.getItem(directId);
+    const secondaryDuplicates =
+      Option.isSome(existing) && existing.value.itemId !== overflowId
+        ? matchedItems
+            .slice(1)
+            .filter(
+              (entry) =>
+                entry.status === "queued" &&
+                entry.worktreePath === null &&
+                entry.itemId !== existing.value.itemId,
+            )
+        : [];
+    const migratingItemIds = new Set(secondaryDuplicates.map((entry) => entry.itemId));
+    const held = Option.isSome(existing) ? allHolds : [];
     const shared =
       Option.isSome(existing) &&
       held.some(
-        (hold) => hold.itemId === existing.value.itemId && hold.releaseId !== release.releaseId,
+        (hold) =>
+          hold.itemId === existing.value.itemId &&
+          hold.releaseId !== release.releaseId &&
+          !chainReleaseIds.has(hold.releaseId) &&
+          !(existing.value.deployRecovery?.linkedReleaseIds?.includes(hold.releaseId) ?? false),
       );
-    const overflowId = deployOverflowItemId(release.projectId);
     const atCapacity =
       Option.isNone(existing) &&
       (yield* store.countItems(release.projectId)) >= VIBE_MAX_ITEMS_PER_BOARD;
@@ -12597,6 +12857,92 @@ export const make = Effect.gen(function* () {
             firstPosition: (yield* store.queuePositionBounds(release.projectId)).min ?? 1,
           };
 
+    const resolveCarriedProvenance = Effect.gen(function* () {
+      const candidateIds = new Set<VibeReleaseId>();
+      for (const entry of release.deployExecution?.carriedReleases ?? []) {
+        if (entry.releaseId !== release.releaseId) candidateIds.add(entry.releaseId);
+      }
+      const candidates = yield* store.listCarryCandidates(release.projectId, release.baseBranch);
+      for (const candidate of candidates) {
+        if (
+          candidate.releaseId !== release.releaseId &&
+          compareVibeReleaseOrder(release, candidate) > 0
+        ) {
+          candidateIds.add(candidate.releaseId);
+        }
+      }
+      const loaded: Array<VibeReleaseRecord> = [];
+      for (const id of candidateIds) {
+        const found = yield* store.getRelease(id);
+        if (Option.isSome(found) && found.value.projectId === release.projectId) {
+          loaded.push(found.value);
+        }
+      }
+      // Oldest-to-newest so index 0 is the earliest uncertified ancestor.
+      loaded.sort((a, b) => compareVibeReleaseOrder(a, b));
+      const bounded = loaded.slice(0, 20);
+      const toRef = (entry: VibeReleaseRecord) => {
+        const entryLabel =
+          displayDeployRef((entry.releaseVersion ?? entry.releaseId).slice(0, 160)) ??
+          `release ${displayDeployRef(entry.releaseId)?.slice(0, 8) ?? "unknown"}`;
+        const entryVersion =
+          entry.releaseVersion && /^[a-z\d][a-z\d._-]{0,63}$/iu.test(entry.releaseVersion)
+            ? displayDeployRef(entry.releaseVersion)
+            : null;
+        const commits = entry.landedCommits.slice(0, 8).map((sha) => sha.slice(0, 40));
+        return {
+          releaseId: entry.releaseId,
+          label: entryLabel,
+          ...(entryVersion !== null ? { releaseVersion: entryVersion } : {}),
+          ...(commits.length > 0 ? { landedCommits: commits } : {}),
+        };
+      };
+      // Include fallback refs from deployExecution if a carried release record was purged.
+      const seenIds = new Set(bounded.map((entry) => entry.releaseId));
+      const carriedRefs = bounded.map(toRef);
+      for (const fallback of release.deployExecution?.carriedReleases ?? []) {
+        if (carriedRefs.length >= 20) break;
+        if (fallback.releaseId === release.releaseId || seenIds.has(fallback.releaseId)) continue;
+        seenIds.add(fallback.releaseId);
+        carriedRefs.push({
+          releaseId: fallback.releaseId,
+          label: displayDeployRef(fallback.label.slice(0, 160)) ?? "release",
+        });
+      }
+      const earliestUncertifiedRelease = carriedRefs[0];
+      const earliestFailedRecord = bounded.find((entry) => entry.deployStatus === "failed");
+      const earliestFailedRelease = earliestFailedRecord ? toRef(earliestFailedRecord) : undefined;
+      return { carriedRefs, earliestUncertifiedRelease, earliestFailedRelease };
+    });
+    const { carriedRefs, earliestUncertifiedRelease, earliestFailedRelease } =
+      yield* resolveCarriedProvenance;
+    const hasCarried = carriedRefs.length > 0 && earliestUncertifiedRelease !== undefined;
+
+    const linkedReleaseSet = new Set<VibeReleaseId>();
+    for (const id of prior?.deployRecovery?.linkedReleaseIds ?? []) linkedReleaseSet.add(id);
+    if (prior?.deployRecovery?.releaseId) linkedReleaseSet.add(prior.deployRecovery.releaseId);
+    for (const hold of allHolds) {
+      if (hold.itemId === itemId || migratingItemIds.has(hold.itemId)) {
+        linkedReleaseSet.add(hold.releaseId);
+      }
+    }
+    for (const dup of secondaryDuplicates) {
+      if (dup.deployRecovery?.releaseId) linkedReleaseSet.add(dup.deployRecovery.releaseId);
+      for (const id of dup.deployRecovery?.linkedReleaseIds ?? []) linkedReleaseSet.add(id);
+    }
+    linkedReleaseSet.add(release.releaseId);
+    const linkedReleaseIds = [...linkedReleaseSet].slice(-64);
+    const supersededSet = new Set<VibeItemId>(
+      prior?.deployRecovery?.supersededRecoveryItemIds ?? [],
+    );
+    for (const dup of secondaryDuplicates) supersededSet.add(dup.itemId);
+    const supersededRecoveryItemIds = [...supersededSet].slice(-32);
+    const preservedActive =
+      prior !== undefined &&
+      !overflow &&
+      vibeItemHoldsAgentSlot(prior.status) &&
+      prior.status !== "done";
+
     // Only structured metadata crosses into the brief and future agent prompts.
     const deployRecovery = {
       releaseId: release.releaseId,
@@ -12604,8 +12950,13 @@ export const make = Effect.gen(function* () {
       deployThreadId: release.deployThreadId,
       failedAt: now,
       reason,
-      manual,
+      manual: preservedActive ? (prior?.deployRecovery?.manual ?? manual) : manual,
       ...(overflow ? { capacityHold: true } : {}),
+      ...(hasCarried ? { carriedReleases: carriedRefs } : {}),
+      ...(earliestUncertifiedRelease ? { earliestUncertifiedRelease } : {}),
+      ...(earliestFailedRelease ? { earliestFailedRelease } : {}),
+      ...(linkedReleaseIds.length > 0 ? { linkedReleaseIds } : {}),
+      ...(supersededRecoveryItemIds.length > 0 ? { supersededRecoveryItemIds } : {}),
     };
     // @effect-diagnostics-next-line preferSchemaOverJson:off
     const evidence = JSON.stringify(
@@ -12615,12 +12966,36 @@ export const make = Effect.gen(function* () {
         targetBranch: displayDeployRef(targetBranch),
         deployThreadId: displayDeployRef(release.deployThreadId),
         failedAt: now,
+        ...(hasCarried
+          ? {
+              earliestUncertifiedRelease: earliestUncertifiedRelease.label,
+              ...(earliestFailedRelease
+                ? { earliestFailedRelease: earliestFailedRelease.label }
+                : {}),
+              carriedReleases: carriedRefs.map((entry) => ({
+                releaseId: displayDeployRef(entry.releaseId),
+                label: entry.label,
+                ...(entry.landedCommits ? { landedCommits: entry.landedCommits } : {}),
+              })),
+            }
+          : {}),
       },
       null,
       2,
     ).replaceAll("`", "\\u0060");
+    const carriedBrief = hasCarried
+      ? `${releaseLabel} carried ${carriedRefs.length} earlier uncertified ${carriedRefs.length === 1 ? "release" : "releases"} starting at ${earliestUncertifiedRelease.label}${
+          earliestFailedRelease &&
+          earliestFailedRelease.releaseId !== earliestUncertifiedRelease.releaseId
+            ? ` (earliest recorded failure: ${earliestFailedRelease.label})`
+            : earliestFailedRelease
+              ? " (already failed previously)"
+              : ""
+        }. Investigate the full uncertified range rather than attributing this failure solely to ${releaseLabel}.`
+      : null;
     const description = [
       reason,
+      ...(carriedBrief ? [carriedBrief] : []),
       overflow
         ? blocksBoard
           ? "Review the unresolved releases in Release History. A successful retry clears that release. Cancel blocker removes this hold and leaves the failures open, Abandon deploy & delete removes it and records them as abandoned, and Veto hold lets other work continue meanwhile."
@@ -12649,7 +13024,11 @@ export const make = Effect.gen(function* () {
         : []),
     ].join("\n\n");
     const blockerTitle = clip(
-      overflow ? "Investigate failed deployments" : `Resolve failed deploy for ${releaseLabel}`,
+      overflow
+        ? "Investigate failed deployments"
+        : hasCarried
+          ? `Resolve failed deploy (${earliestUncertifiedRelease.label}..${releaseLabel}, ${carriedRefs.length} carried)`
+          : `Resolve failed deploy for ${releaseLabel}`,
       VIBE_ITEM_TITLE_MAX_LENGTH,
     );
     const derivedBlockerTags = deriveVibeItemTags({
@@ -12690,11 +13069,11 @@ export const make = Effect.gen(function* () {
       repositoryRoot:
         releaseWorkspaceRoot ?? release.workspaceRoot ?? retained?.repositoryRoot ?? null,
       releaseTargetBranch: targetBranch,
-      title: item.title,
-      description,
+      title: preservedActive ? retained!.title : item.title,
+      description: preservedActive ? retained!.description : description,
       tags: retainedTags,
       deployRecovery,
-      mergePriority: blocksBoard,
+      mergePriority: blocksBoard || preservedActive,
       priority: blocksBoard ? "blocker" : "high",
       reviewRound: prior?.reviewRound ?? 0,
       reviewRoundLimit: (prior?.reviewRound ?? 0) + board.maxReviewRounds,
@@ -12718,7 +13097,7 @@ export const make = Effect.gen(function* () {
             submittedAt: null,
           }
         : {}),
-      ...(manual
+      ...(manual && !preservedActive
         ? {
             status: "needs-you" as const,
             attention: {
@@ -12748,10 +13127,26 @@ export const make = Effect.gen(function* () {
     };
     if (prior === undefined) yield* store.insertItem(next);
     else yield* store.saveItem(next);
-    if (!overflow) {
-      yield* store.deleteDeployHoldsForItem(next.itemId);
+    // Migrate holds from any duplicate queued recovery cards before retiring them.
+    if (!overflow && secondaryDuplicates.length > 0) {
+      for (const hold of allHolds) {
+        if (migratingItemIds.has(hold.itemId)) {
+          yield* store.saveDeployHold(hold.releaseId, next.itemId);
+        }
+      }
+      for (const dup of secondaryDuplicates) {
+        yield* store.deleteItem(dup.itemId);
+      }
     }
     yield* store.saveDeployHold(release.releaseId, next.itemId);
+    const linkedSuffix =
+      prior !== undefined && !overflow && linkedReleaseIds.length > 1
+        ? ` Linked ${releaseLabel} onto this active chain blocker (${linkedReleaseIds.length} held ${linkedReleaseIds.length === 1 ? "release" : "releases"}).`
+        : "";
+    const retiredSuffix =
+      secondaryDuplicates.length > 0
+        ? ` Retired ${secondaryDuplicates.length} duplicate queued recovery ${secondaryDuplicates.length === 1 ? "card" : "cards"}.`
+        : "";
     const pauseSummary =
       paused.count === 0
         ? ""
@@ -12761,12 +13156,14 @@ export const make = Effect.gen(function* () {
     yield* writeNote({
       item: next,
       kind: "system",
-      text: `${prior === undefined ? "Created" : "Updated"} after a ${nonCodeFailure ? "non-code" : "new"} deploy failure for ${releaseLabel}. ${
+      text: `${prior === undefined ? "Created" : preservedActive ? "Linked" : "Updated"} after a ${nonCodeFailure ? "non-code" : "new"} deploy failure for ${releaseLabel}.${linkedSuffix}${retiredSuffix} ${
         next.status === "needs-you"
           ? blocksBoard
             ? "Waiting for your input."
             : "Waiting for your input without pausing other board work."
-          : "Recovery has blocker priority."
+          : preservedActive
+            ? "Existing in-progress work continues."
+            : "Recovery has blocker priority."
       }${pauseSummary}${priorVetoed ? " The owner's earlier veto covered the previous failure only, so the hold is back in force." : ""}`,
     });
     // When reopening a finished recovery item with a fresh workspace, retire its

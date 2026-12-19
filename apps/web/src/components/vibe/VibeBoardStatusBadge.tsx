@@ -4,6 +4,7 @@ import {
 } from "@t3tools/client-runtime/state/vibe-board-status";
 import type { VibeGrade } from "@t3tools/contracts";
 import {
+  AlertTriangleIcon,
   CircleDashedIcon,
   CloudUploadIcon,
   CompassIcon,
@@ -43,6 +44,9 @@ interface VibeBoardStatusBadgeProps {
 function StatusIcon({ kind }: { readonly kind: VibeBoardDisplayStatus["kind"] }) {
   if (kind === "deploying") {
     return <CloudUploadIcon className="size-3 shrink-0" aria-hidden="true" />;
+  }
+  if (kind === "held") {
+    return <AlertTriangleIcon className="size-3 shrink-0" aria-hidden="true" />;
   }
   if (kind === "running") {
     return <PlayCircleIcon className="size-3 shrink-0" aria-hidden="true" />;
@@ -104,6 +108,9 @@ export function VibeBoardStatusBadge({
       deploying: onClick
         ? "bg-sky-500/12 text-sky-700 transition-colors hover:bg-sky-500/20 dark:text-sky-300"
         : "bg-sky-500/12 text-sky-700 dark:text-sky-300",
+      held: onClick
+        ? "border border-amber-500/35 bg-amber-500/15 text-amber-800 transition-colors hover:bg-amber-500/25 dark:text-amber-300"
+        : "border border-amber-500/35 bg-amber-500/15 text-amber-800 dark:text-amber-300",
       running: onClick
         ? "bg-emerald-500/12 text-emerald-700 transition-colors hover:bg-emerald-500/20 dark:text-emerald-300"
         : "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
@@ -187,6 +194,7 @@ export interface VibeBoardStatusLightProps {
 
 const STATUS_LIGHT_DOT_CLASS: Record<VibeBoardDisplayStatus["kind"], string> = {
   deploying: "bg-sky-500 ring-[3px] ring-sky-500/25",
+  held: "bg-amber-500 ring-[3px] ring-amber-500/25",
   running: "bg-emerald-500 ring-[3px] ring-emerald-500/25",
   paused: "bg-amber-500 ring-[3px] ring-amber-500/25",
   idle: "bg-muted-foreground/55 ring-[3px] ring-muted-foreground/15",
@@ -194,6 +202,7 @@ const STATUS_LIGHT_DOT_CLASS: Record<VibeBoardDisplayStatus["kind"], string> = {
 
 const STATUS_LIGHT_SURFACE_CLASS: Record<VibeBoardDisplayStatus["kind"], string> = {
   deploying: "border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/18",
+  held: "border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/22",
   running: "border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/18",
   paused: "border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/18",
   idle: TOOLBAR_CONTROL_OUTLINE_SURFACE,
@@ -201,6 +210,7 @@ const STATUS_LIGHT_SURFACE_CLASS: Record<VibeBoardDisplayStatus["kind"], string>
 
 const STATUS_POPOVER_ACCENT_CLASS: Record<VibeBoardDisplayStatus["kind"], string> = {
   deploying: "text-sky-700 dark:text-sky-300",
+  held: "text-amber-700 dark:text-amber-300",
   running: "text-emerald-700 dark:text-emerald-300",
   paused: "text-amber-700 dark:text-amber-300",
   idle: "text-muted-foreground",

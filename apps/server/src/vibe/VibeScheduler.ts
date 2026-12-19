@@ -3137,6 +3137,9 @@ export const make = Effect.gen(function* () {
               reviewRound: round,
               activeReviewId: reviewId,
               reviewAcknowledgment: null,
+              workerActivityState: "running",
+              lastWorkerActivityAt: now,
+              consecutiveInterruptCount: NonNegativeInt.make(0),
               updatedAt: now,
             };
             yield* store.saveItem(next);
@@ -3847,6 +3850,40 @@ export const make = Effect.gen(function* () {
     return saved;
   });
 
+  const syncLiveWorkerProgress = (item: VibeItemRecord, shell: OrchestrationThreadShell) =>
+    Effect.gen(function* () {
+      const baselineMs = isoMs(item.lastWorkerActivityAt ?? null) ?? -Infinity;
+      const latestTurn = shell.latestTurn;
+      let confirmedAt: typeof shell.updatedAt | null = null;
+      if (
+        latestTurn?.state === "completed" &&
+        latestTurn.completedAt != null &&
+        (isoMs(latestTurn.completedAt) ?? -Infinity) > baselineMs
+      ) {
+        confirmedAt = latestTurn.completedAt;
+      }
+      if (
+        shell.session?.status === "running" &&
+        (shell.latestToolSummary != null || latestTurn?.assistantMessageId != null) &&
+        (isoMs(shell.session.updatedAt) ?? -Infinity) > baselineMs
+      ) {
+        const sessionAt = shell.session.updatedAt;
+        if (
+          confirmedAt === null ||
+          (isoMs(sessionAt) ?? -Infinity) > (isoMs(confirmedAt) ?? -Infinity)
+        ) {
+          confirmedAt = sessionAt;
+        }
+      }
+      if (confirmedAt === null) return;
+      yield* store
+        .recordLiveWorkerProgress({
+          itemId: item.itemId,
+          lastWorkerActivityAt: confirmedAt,
+        })
+        .pipe(Effect.ignoreCause({ log: true }));
+    });
+
   const stepWorking = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       // Fresh Git checkouts have a separate admission check under the disk semaphore.
@@ -4075,6 +4112,9 @@ export const make = Effect.gen(function* () {
           return;
         }
         case "busy":
+          if (Option.isSome(shell)) {
+            yield* syncLiveWorkerProgress(item, shell.value);
+          }
           if (observed.authenticationRequired) {
             yield* needsYou(
               item,
@@ -4836,6 +4876,8 @@ export const make = Effect.gen(function* () {
           reviewAcknowledgment: null,
           promptText: null,
           promptMessageId: null,
+          workerActivityState: null,
+          consecutiveInterruptCount: NonNegativeInt.make(0),
           attention: { kind: "review-cap", message: verificationStop.message, at: now },
           updatedAt: now,
         }));
@@ -4855,6 +4897,8 @@ export const make = Effect.gen(function* () {
           reviewAcknowledgment: null,
           promptText: null,
           promptMessageId: null,
+          workerActivityState: null,
+          consecutiveInterruptCount: NonNegativeInt.make(0),
           attention: { kind: "review-cap", message: capMessage, at: now },
           updatedAt: now,
         }));
@@ -4884,6 +4928,9 @@ export const make = Effect.gen(function* () {
           advisorPromptDispatchedAt: null,
           advisorPromptAttempts: 0,
           advisorReason: "stuck",
+          workerActivityState: "running",
+          lastWorkerActivityAt: now,
+          consecutiveInterruptCount: NonNegativeInt.make(0),
           updatedAt: now,
         }));
         if (saved !== null) {
@@ -4921,6 +4968,9 @@ export const make = Effect.gen(function* () {
         activeReviewId: latest.reviewAcknowledgment ? latest.activeReviewId : null,
         promptText: prompt,
         promptMessageId: null,
+        workerActivityState: "running",
+        lastWorkerActivityAt: now,
+        consecutiveInterruptCount: NonNegativeInt.make(0),
         updatedAt: now,
       }));
       if (saved !== null) {
@@ -5532,6 +5582,9 @@ export const make = Effect.gen(function* () {
       });
       switch (observed.kind) {
         case "busy":
+          if (Option.isSome(shell)) {
+            yield* syncLiveWorkerProgress(item, shell.value);
+          }
           if (observed.authenticationRequired)
             yield* pauseReviewerStart(
               item,
@@ -7693,6 +7746,7 @@ export const make = Effect.gen(function* () {
 
   const canReconcileNeedsYou = (item: VibeItemRecord) =>
     item.status === "needs-you" &&
+    item.workerActivityState !== "stalled" &&
     !vibeItemAwaitsReviewerEditDecision(item) &&
     item.attention?.kind !== "reviewer-edit-cancelled" &&
     item.attention?.kind !== "owner-attestation" &&
@@ -9693,6 +9747,16 @@ export const make = Effect.gen(function* () {
       if (store.processes)
         yield* Effect.forkScoped(
           store.processes.sweep.pipe(
+            Effect.tap((outcome) =>
+              Effect.gen(function* () {
+                for (const projectId of outcome.changedProjects) {
+                  yield* boards.changed(projectId);
+                }
+                if (outcome.stalledAny) {
+                  yield* boards.wake;
+                }
+              }),
+            ),
             Effect.andThen(boards.reconcileResourceLeases()),
             Effect.repeat(Schedule.spaced(Duration.seconds(2))),
           ),

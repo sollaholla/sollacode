@@ -1192,4 +1192,277 @@ describe("Vibe deploy reconciliation (isolated SQLite persistence & synthetic wo
         );
       }),
   );
+
+  it.effect(
+    "populates carriedReleases provenance and titles carried-forward failures honestly",
+    () =>
+      Effect.gen(function* () {
+        const scratch = NodeFS.realpathSync(
+          NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-provenance-")),
+        );
+        const dbPath = NodePath.join(scratch, "host.sqlite");
+        const workspaceRoot = NodePath.join(scratch, "workspace");
+        NodeFS.mkdirSync(NodePath.join(workspaceRoot, "scripts"), { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(workspaceRoot, "scripts/deploy.sh"),
+          "#!/bin/sh\necho ok\n",
+        );
+        const earlierReleaseId = VibeReleaseId.make("rel-carried-v1020");
+        const middleReleaseId = VibeReleaseId.make("rel-carried-v1021");
+        const newestReleaseId = VibeReleaseId.make("rel-carried-v1022");
+        const deployThreadId = ThreadId.make(
+          `${VIBE_DEPLOY_THREAD_ID_PREFIX}${newestReleaseId}:c0ffee01`,
+        );
+        const promptMessageId = MessageId.make(`vibe:deploy:${newestReleaseId}:1`);
+
+        return yield* Effect.ensuring(
+          Effect.gen(function* () {
+            const world: SyntheticWorld = {
+              workspaceRoot,
+              commands: [],
+              shells: new Map([
+                [deployThreadId, makeDeployShell(deployThreadId, workspaceRoot, "completed")],
+              ]),
+            };
+            const hostLayer = makeIsolatedHostLayer({
+              dbPath,
+              world,
+              runtimeEpoch: "provenance-test-epoch",
+              processHost: makeSyntheticProcessHost(new Map()),
+            });
+            const identity = yield* Effect.gen(function* () {
+              yield* runMigrations();
+              const boards = yield* VibeBoards;
+              return yield* boards.deployDirectoryIdentity(workspaceRoot);
+            }).pipe(Effect.provide(hostLayer));
+
+            const earlierRelease: VibeReleaseRecord = {
+              ...makeInitialReleaseRecord({
+                projectId: SYNTHETIC_PROJECT_ID,
+                releaseId: earlierReleaseId,
+                workspaceRoot,
+                status: "shipped",
+                baseBranch: "main",
+                releaseVersion: "v1.0.20",
+                autoApproved: true,
+                itemIds: [],
+                itemTitles: ["Earlier change"],
+                landedCommits: [MISMATCHED_SHA],
+                createdAt: "2026-12-18T01:00:00.000Z",
+                shippedAt: "2026-12-18T01:05:00.000Z",
+              }),
+              deployStatus: "failed",
+              deployError: "Earlier failure",
+              deployCompletedAt: IsoDateTime.make("2026-12-18T01:10:00.000Z"),
+            };
+            const middleRelease: VibeReleaseRecord = {
+              ...makeInitialReleaseRecord({
+                projectId: SYNTHETIC_PROJECT_ID,
+                releaseId: middleReleaseId,
+                workspaceRoot,
+                status: "shipped",
+                baseBranch: "main",
+                releaseVersion: "v1.0.21",
+                autoApproved: true,
+                itemIds: [],
+                itemTitles: ["Middle change"],
+                landedCommits: [MISMATCHED_SHA],
+                createdAt: "2026-12-18T02:00:00.000Z",
+                shippedAt: "2026-12-18T02:05:00.000Z",
+              }),
+            };
+            const newestRelease: VibeReleaseRecord = {
+              ...makeRunningRelease({
+                releaseId: newestReleaseId,
+                deployThreadId,
+                promptMessageId,
+                workspaceRoot,
+                identity,
+              }),
+              releaseVersion: "v1.0.22",
+              createdAt: IsoDateTime.make("2026-12-18T03:00:00.000Z"),
+              shippedAt: IsoDateTime.make("2026-12-18T03:05:00.000Z"),
+            };
+            yield* seedDeployFixture({
+              dbPath,
+              workspaceRoot,
+              release: newestRelease,
+              promptTurnState: "running",
+            });
+
+            yield* Effect.gen(function* () {
+              const store = yield* VibeStore;
+              const boards = yield* VibeBoards;
+              yield* store.insertRelease(earlierRelease);
+              yield* store.insertRelease(middleRelease);
+              yield* boards.submitDeployResult({
+                threadId: deployThreadId,
+                status: "failed",
+                failureCategory: "tests",
+                summary: "Regression suite failed on inherited test.",
+                error: "Existing assertion failed.",
+              });
+
+              const items = yield* store.listItems(SYNTHETIC_PROJECT_ID);
+              assert.strictEqual(items.length, 1);
+              const recovery = items[0]!;
+              assert.ok(recovery.title.includes("v1.0.20..v1.0.22"));
+              assert.ok(recovery.title.includes("2 carried"));
+              assert.ok(recovery.description.includes("carried 2 earlier uncertified releases"));
+              assert.strictEqual(
+                recovery.deployRecovery?.earliestUncertifiedRelease?.releaseId,
+                earlierReleaseId,
+              );
+              assert.strictEqual(
+                recovery.deployRecovery?.earliestFailedRelease?.releaseId,
+                earlierReleaseId,
+              );
+              assert.deepStrictEqual(
+                recovery.deployRecovery?.carriedReleases?.map((entry) => entry.releaseId),
+                [earlierReleaseId, middleReleaseId],
+              );
+            }).pipe(Effect.provide(hostLayer));
+          }),
+          Effect.sync(() => {
+            NodeFS.rmSync(scratch, { recursive: true, force: true });
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "attaches follow-up carried failures onto the existing chain blocker, preserves active work, and clears all linked holds on abandon",
+    () =>
+      Effect.gen(function* () {
+        const scratch = NodeFS.realpathSync(
+          NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-dedup-")),
+        );
+        const dbPath = NodePath.join(scratch, "host.sqlite");
+        const workspaceRoot = NodePath.join(scratch, "workspace");
+        NodeFS.mkdirSync(NodePath.join(workspaceRoot, "scripts"), { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(workspaceRoot, "scripts/deploy.sh"),
+          "#!/bin/sh\necho ok\n",
+        );
+        const rel1Id = VibeReleaseId.make("rel-chain-1");
+        const rel2Id = VibeReleaseId.make("rel-chain-2");
+        const thread1 = ThreadId.make(`${VIBE_DEPLOY_THREAD_ID_PREFIX}${rel1Id}:11111111`);
+        const thread2 = ThreadId.make(`${VIBE_DEPLOY_THREAD_ID_PREFIX}${rel2Id}:22222222`);
+
+        return yield* Effect.ensuring(
+          Effect.gen(function* () {
+            const world: SyntheticWorld = {
+              workspaceRoot,
+              commands: [],
+              shells: new Map([
+                [thread1, makeDeployShell(thread1, workspaceRoot, "completed")],
+                [thread2, makeDeployShell(thread2, workspaceRoot, "completed")],
+              ]),
+            };
+            const hostLayer = makeIsolatedHostLayer({
+              dbPath,
+              world,
+              runtimeEpoch: "dedup-test-epoch",
+              processHost: makeSyntheticProcessHost(new Map()),
+            });
+            const identity = yield* Effect.gen(function* () {
+              yield* runMigrations();
+              const boards = yield* VibeBoards;
+              return yield* boards.deployDirectoryIdentity(workspaceRoot);
+            }).pipe(Effect.provide(hostLayer));
+
+            const rel1: VibeReleaseRecord = {
+              ...makeRunningRelease({
+                releaseId: rel1Id,
+                deployThreadId: thread1,
+                promptMessageId: MessageId.make(`vibe:deploy:${rel1Id}:1`),
+                workspaceRoot,
+                identity,
+              }),
+              releaseVersion: "v1.0.20",
+              createdAt: IsoDateTime.make("2026-12-18T01:00:00.000Z"),
+              shippedAt: IsoDateTime.make("2026-12-18T01:05:00.000Z"),
+            };
+            const rel2: VibeReleaseRecord = {
+              ...makeRunningRelease({
+                releaseId: rel2Id,
+                deployThreadId: thread2,
+                promptMessageId: MessageId.make(`vibe:deploy:${rel2Id}:1`),
+                workspaceRoot,
+                identity,
+              }),
+              releaseVersion: "v1.0.21",
+              createdAt: IsoDateTime.make("2026-12-18T02:00:00.000Z"),
+              shippedAt: IsoDateTime.make("2026-12-18T02:05:00.000Z"),
+            };
+            yield* seedDeployFixture({
+              dbPath,
+              workspaceRoot,
+              release: rel1,
+              promptTurnState: "running",
+            });
+
+            yield* Effect.gen(function* () {
+              const store = yield* VibeStore;
+              const boards = yield* VibeBoards;
+              yield* store.insertRelease(rel2);
+              yield* boards.submitDeployResult({
+                threadId: thread1,
+                status: "failed",
+                failureCategory: "tests",
+                summary: "First failure",
+                error: "Assertion failed",
+              });
+              const firstItems = yield* store.listItems(SYNTHETIC_PROJECT_ID);
+              assert.strictEqual(firstItems.length, 1);
+              const primary = firstItems[0]!;
+              const workerThread = ThreadId.make("vibe-worker:chain-primary");
+              yield* store.saveItem({
+                ...primary,
+                status: "working",
+                workerThreadId: workerThread,
+                worktreePath: "/tmp/chain-wt",
+              });
+
+              // Follow-up failure carrying rel1 attaches to the active primary blocker.
+              yield* boards.submitDeployResult({
+                threadId: thread2,
+                status: "failed",
+                failureCategory: "tests",
+                summary: "Carried failure",
+                error: "Same assertion failed",
+              });
+
+              const afterItems = yield* store.listItems(SYNTHETIC_PROJECT_ID);
+              assert.strictEqual(afterItems.length, 1);
+              const updated = afterItems[0]!;
+              assert.strictEqual(updated.itemId, primary.itemId);
+              assert.strictEqual(updated.status, "working");
+              assert.strictEqual(updated.workerThreadId, workerThread);
+              assert.strictEqual(updated.worktreePath, "/tmp/chain-wt");
+              assert.strictEqual(updated.deployRecovery?.capacityHold, undefined);
+              assert.deepStrictEqual(updated.deployRecovery?.linkedReleaseIds, [rel1Id, rel2Id]);
+              const holds = yield* store.listDeployHolds(SYNTHETIC_PROJECT_ID);
+              assert.strictEqual(holds.length, 2);
+              assert.ok(holds.every((hold) => hold.itemId === primary.itemId));
+
+              // Simulate idle item then abandon all linked holds via deleteItem.
+              yield* store.saveItem({
+                ...updated,
+                status: "needs-you",
+                workerThreadId: null,
+                worktreePath: null,
+              });
+              yield* boards.deleteItem(primary.itemId, { abandonDeploy: true });
+              assert.deepStrictEqual(yield* store.listDeployHolds(SYNTHETIC_PROJECT_ID), []);
+              assert.ok(Option.getOrThrow(yield* store.getRelease(rel1Id)).deployAbandonedAt);
+              assert.ok(Option.getOrThrow(yield* store.getRelease(rel2Id)).deployAbandonedAt);
+            }).pipe(Effect.provide(hostLayer));
+          }),
+          Effect.sync(() => {
+            NodeFS.rmSync(scratch, { recursive: true, force: true });
+          }),
+        );
+      }),
+  );
 });

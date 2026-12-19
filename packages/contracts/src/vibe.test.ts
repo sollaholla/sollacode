@@ -34,6 +34,7 @@ import {
   VibeItemSteerResult,
   VibeItemUpdateInput,
   VibeKnownItemStatus,
+  VibeNote,
   VibeReleasePreviewResult,
   VibeReview,
   VibeReviewEvidence,
@@ -963,5 +964,145 @@ describe("Vibe fast (expedited) modes", () => {
       recentReleases: [],
     });
     expect([preview.fastRelease, preview.fastDeploy]).toEqual([false, false]);
+  });
+
+  it("decodes legacy VibeItem and VibeNote and round-trips worker telemetry and interrupt rollups", () => {
+    const decodeItem = Schema.decodeUnknownSync(VibeItem);
+    const decodeNote = Schema.decodeUnknownSync(VibeNote);
+    const legacyNote = decodeNote({
+      noteId: "note-legacy",
+      itemId: "item-1",
+      kind: "system",
+      text: "Builder session interrupted.",
+      createdAt: "2026-12-18T00:00:00.000Z",
+    });
+    expect(legacyNote.repeatCount).toBeUndefined();
+    expect(legacyNote.recentTimestamps).toBeUndefined();
+
+    const rolledNote = decodeNote({
+      noteId: "note-rolled",
+      itemId: "item-1",
+      kind: "system",
+      text: "Builder session interrupted. (3 times)",
+      createdAt: "2026-12-18T00:03:00.000Z",
+      repeatCount: 3,
+      firstCreatedAt: "2026-12-18T00:01:00.000Z",
+      lastOccurredAt: "2026-12-18T00:03:00.000Z",
+      recentTimestamps: [
+        "2026-12-18T00:01:00.000Z",
+        "2026-12-18T00:02:00.000Z",
+        "2026-12-18T00:03:00.000Z",
+      ],
+    });
+    expect(rolledNote.repeatCount).toBe(3);
+    expect(rolledNote.recentTimestamps?.length).toBe(3);
+
+    const legacyItem = decodeItem({
+      itemId: "item-1",
+      projectId: "proj-1",
+      title: "Legacy",
+      description: "",
+      status: "working",
+      position: 0,
+      workerThreadId: null,
+      advisorThreadId: null,
+      workspaceKind: "worktree",
+      branch: null,
+      baseBranch: null,
+      worktreePath: null,
+      reviewRound: 0,
+      reviewRoundLimit: 3,
+      activeReviewId: null,
+      latestReview: null,
+      submittedSummary: null,
+      submittedAt: null,
+      attention: null,
+      mergedCommit: null,
+      releaseThreadId: null,
+      releaseDecision: null,
+      releaseSummary: null,
+      releaseVersion: null,
+      mergePriority: false,
+      createdAt: "2026-12-18T00:00:00.000Z",
+      updatedAt: "2026-12-18T00:00:00.000Z",
+      startedAt: null,
+      completedAt: null,
+    });
+    expect(legacyItem.workerActivityState).toBeUndefined();
+    expect(legacyItem.consecutiveInterruptCount).toBeUndefined();
+
+    const activeItem = decodeItem({
+      ...legacyItem,
+      workerActivityState: "stalled",
+      lastWorkerActivityAt: "2026-12-18T00:03:00.000Z",
+      consecutiveInterruptCount: 3,
+    });
+    expect(activeItem.workerActivityState).toBe("stalled");
+    expect(activeItem.consecutiveInterruptCount).toBe(3);
+  });
+
+  it("decodes legacy VibeDeployRecovery and round-trips carried-release provenance", () => {
+    const decodeRecovery = Schema.decodeUnknownSync(VibeDeployRecovery);
+    const legacy = decodeRecovery({
+      releaseId: "rel-legacy",
+      targetBranch: "main",
+      deployThreadId: null,
+      failedAt: "2026-12-18T00:00:00.000Z",
+      manual: false,
+    });
+    expect(legacy.carriedReleases).toBeUndefined();
+    expect(legacy.earliestUncertifiedRelease).toBeUndefined();
+    expect(legacy.earliestFailedRelease).toBeUndefined();
+
+    const withProvenance = decodeRecovery({
+      releaseId: "rel-3",
+      targetBranch: "main",
+      deployThreadId: null,
+      failedAt: "2026-12-18T00:05:00.000Z",
+      reason: "build failed",
+      manual: false,
+      carriedReleases: [
+        {
+          releaseId: "rel-1",
+          label: "v1.0.20",
+          releaseVersion: "v1.0.20",
+          landedCommits: ["aaaa1111bbbb2222cccc3333dddd4444eeee5555"],
+        },
+        {
+          releaseId: "rel-2",
+          label: "v1.0.21",
+        },
+      ],
+      earliestUncertifiedRelease: { releaseId: "rel-1", label: "v1.0.20" },
+      earliestFailedRelease: { releaseId: "rel-1", label: "v1.0.20" },
+    });
+    expect(withProvenance.carriedReleases?.length).toBe(2);
+    expect(withProvenance.earliestUncertifiedRelease?.label).toBe("v1.0.20");
+    expect(withProvenance.earliestFailedRelease?.label).toBe("v1.0.20");
+  });
+
+  it("decodes legacy VibeDeployRecovery and round-trips linked chain fields", () => {
+    const decodeRecovery = Schema.decodeUnknownSync(VibeDeployRecovery);
+    const legacy = decodeRecovery({
+      releaseId: "rel-legacy",
+      targetBranch: "main",
+      deployThreadId: null,
+      failedAt: "2026-12-18T00:00:00.000Z",
+      manual: false,
+    });
+    expect(legacy.linkedReleaseIds).toBeUndefined();
+    expect(legacy.supersededRecoveryItemIds).toBeUndefined();
+
+    const linked = decodeRecovery({
+      releaseId: "rel-2",
+      targetBranch: "main",
+      deployThreadId: null,
+      failedAt: "2026-12-18T00:05:00.000Z",
+      manual: false,
+      linkedReleaseIds: ["rel-1", "rel-2"],
+      supersededRecoveryItemIds: ["item-dup-1"],
+    });
+    expect(linked.linkedReleaseIds).toEqual(["rel-1", "rel-2"]);
+    expect(linked.supersededRecoveryItemIds).toEqual(["item-dup-1"]);
   });
 });
