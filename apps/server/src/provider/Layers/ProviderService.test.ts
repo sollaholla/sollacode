@@ -1246,6 +1246,46 @@ it.effect("retries missing addresses once then ends the request without leaking 
     assert.equal((yield* adapter.listSessions())[0]?.status, "ready");
   }),
 );
+it.effect(
+  "keeps unaddressed sibling chats alive across tool-backed turns before bounding runaway loops",
+  () =>
+    Effect.gen(function* () {
+      const { fake, next, a, b, start, send, delta, emit, reply } =
+        yield* sharedFixture(ANTIGRAVITY_DRIVER);
+      yield* start(a);
+      yield* start(b);
+      const turnA = yield* send(a);
+      const turnB = yield* send(b);
+      // Multiple host turns that execute tools without emitting text for chat A
+      // must keep sending missingReplies follow-ups instead of failing A early.
+      for (let step = 0; step < 5; step++) {
+        emit("item.completed", { itemType: "command_execution", status: "completed" });
+        emit("turn.completed", { state: "completed" });
+      }
+      // Once chat B completes with a final, chat A is still alive and can finish cleanly.
+      delta(reply(b, turnB.turnId, "final", "B done"));
+      const doneB = yield* next("turn.completed");
+      assert.equal(doneB.threadId, b);
+      assert.deepInclude(doneB.payload, { state: "completed" });
+      emit("turn.completed", { state: "completed" });
+      delta(reply(a, turnA.turnId, "final", "A done"));
+      const doneA = yield* next("turn.completed");
+      assert.equal(doneA.threadId, a);
+      assert.deepInclude(doneA.payload, { state: "completed" });
+      emit("turn.completed", { state: "completed" });
+      // Verify a genuinely broken loop that runs tools 12+ times with zero replies still bounds safely.
+      const stuck = yield* send(a);
+      for (let step = 0; step <= 12; step++) {
+        emit("item.completed", { itemType: "command_execution", status: "completed" });
+        emit("turn.completed", { state: "completed" });
+      }
+      const failed = yield* next("turn.completed");
+      assert.equal(failed.threadId, a);
+      assert.equal(failed.turnId, stuck.turnId);
+      assert.deepInclude(failed.payload, { state: "failed" });
+      assert.isAtLeast(fake.sendTurn.mock.calls.length, 15);
+    }),
+);
 
 it.effect(
   "keeps pasted image names, paths and carried message IDs tied to the originating chat",

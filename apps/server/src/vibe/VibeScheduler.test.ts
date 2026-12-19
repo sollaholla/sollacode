@@ -114,6 +114,7 @@ import {
 } from "./VibeBoards.ts";
 import {
   VIBE_MAX_RELEASE_THREAD_RECOVERIES,
+  VIBE_MAX_SHARED_RECOVERY_ATTEMPTS,
   VIBE_MERGE_STALL_MS,
   VIBE_MERGE_STEP_FAILURE_LIMIT,
   VIBE_MERGE_WAIT_NOTE_MS,
@@ -937,7 +938,13 @@ describe("interrupted reviewer", () => {
     yield* scheduler.drain;
   });
 
-  for (const outcome of ["retry once", "stop", "newer prompt", "other error", "grades"] as const) {
+  for (const outcome of [
+    "retry bounded",
+    "stop",
+    "newer prompt",
+    "other error",
+    "grades",
+  ] as const) {
     it.effect(`guards a dropped shared reviewer reply on ${outcome}`, () => {
       const world = newWorld();
       return Effect.gen(function* () {
@@ -972,16 +979,27 @@ describe("interrupted reviewer", () => {
         if (outcome === "stop") yield* recordEvent(threadId, 3);
         if (outcome === "newer prompt") yield* recordEvent(threadId, 3, MessageId.make("newer"));
         yield* scheduler.drain;
-        if (outcome === "retry once") {
-          assert.strictEqual((yield* getItem(itemId)).activeReviewId, review.reviewId);
-          assert.strictEqual(turnStarts(world).length, starts + 1);
-          const recovery = lastTurnStart(world);
-          assert.strictEqual(recovery.threadId, threadId);
-          assert.notStrictEqual(recovery.message.messageId, review.promptMessageId);
-          yield* fail(recovery.message.messageId, 3);
-          yield* scheduler.drain;
+        if (outcome === "retry bounded") {
+          let version = 3;
+          let expectedStarts = starts;
+          let previousMessageId = review.promptMessageId;
+          for (let attempt = 1; attempt <= VIBE_MAX_SHARED_RECOVERY_ATTEMPTS; attempt += 1) {
+            expectedStarts += 1;
+            assert.strictEqual((yield* getItem(itemId)).activeReviewId, review.reviewId);
+            assert.strictEqual(turnStarts(world).length, expectedStarts);
+            const recovery = lastTurnStart(world);
+            assert.strictEqual(recovery.threadId, threadId);
+            assert.notStrictEqual(recovery.message.messageId, previousMessageId);
+            previousMessageId = recovery.message.messageId;
+            yield* fail(recovery.message.messageId, version);
+            version += 1;
+            yield* scheduler.drain;
+          }
+          assert.strictEqual(turnStarts(world).length, starts + VIBE_MAX_SHARED_RECOVERY_ATTEMPTS);
+          assert.strictEqual((yield* getItem(itemId)).status, "needs-you");
+          return;
         }
-        assert.strictEqual(turnStarts(world).length, starts + Number(outcome === "retry once"));
+        assert.strictEqual(turnStarts(world).length, starts);
         assert.strictEqual((yield* getItem(itemId)).status, "needs-you");
       }).pipe(Effect.provide(makeLayer(world)));
     });
@@ -5544,57 +5562,65 @@ describe("VibeScheduler deploy failure recovery", () => {
     ),
   );
 
-  it.effect("continues a dropped shared deploy reply once before failing the release", () =>
-    deployRecoveryFixture((world) =>
-      Effect.gen(function* () {
-        const boards = yield* VibeBoards;
-        const scheduler = yield* VibeScheduler;
-        const deploy = yield* launchTestDeploy("v2.0.9");
-        const droppedError =
-          "The provider did not return an addressed JSON reply. No other chat’s response was used.";
+  it.effect(
+    "continues a dropped shared deploy reply up to the bounded limit before failing the release",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const deploy = yield* launchTestDeploy("v2.0.9");
+          const droppedError =
+            "The provider did not return an addressed JSON reply. No other chat’s response was used.";
 
-        yield* settleTurn(world, {
-          threadId: deploy.threadId,
-          messageId: deploy.messageId,
-          state: "error",
-          lastError: droppedError,
-        });
-        yield* scheduler.drain;
-        yield* TestClock.adjust(Duration.millis(VIBE_TURN_ERROR_GRACE_MS + 1));
-        yield* scheduler.drain;
+          let currentMessageId = deploy.messageId;
+          for (let attempt = 1; attempt <= VIBE_MAX_SHARED_RECOVERY_ATTEMPTS; attempt += 1) {
+            yield* settleTurn(world, {
+              threadId: deploy.threadId,
+              messageId: currentMessageId,
+              state: "error",
+              lastError: droppedError,
+            });
+            yield* scheduler.drain;
+            yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + 1));
+            yield* scheduler.drain;
 
-        const afterRecovery = (yield* boards.snapshot(projectId)).recentReleases.find(
-          (release) => release.releaseId === deploy.releaseId,
-        );
-        assert.strictEqual(afterRecovery?.deployStatus, "running");
-        assert.strictEqual(afterRecovery?.deployThreadId, deploy.threadId);
-        const deployTurns = turnStarts(world).filter((turn) => turn.threadId === deploy.threadId);
-        assert.lengthOf(deployTurns, 2);
-        assert.include(deployTurns[1]!.message.text, "resume/idempotency check first");
-        assert.notEqual(deployTurns[1]!.message.messageId, deploy.messageId);
+            const afterRecovery = (yield* boards.snapshot(projectId)).recentReleases.find(
+              (release) => release.releaseId === deploy.releaseId,
+            );
+            assert.strictEqual(afterRecovery?.deployStatus, "running");
+            assert.strictEqual(afterRecovery?.deployThreadId, deploy.threadId);
+            const deployTurns = turnStarts(world).filter(
+              (turn) => turn.threadId === deploy.threadId,
+            );
+            assert.lengthOf(deployTurns, attempt + 1);
+            assert.include(deployTurns[attempt]!.message.text, "resume/idempotency check first");
+            assert.notEqual(deployTurns[attempt]!.message.messageId, currentMessageId);
+            currentMessageId = deployTurns[attempt]!.message.messageId;
+          }
 
-        // If the single recovery turn also fails with a dropped shared reply, fail the deploy.
-        yield* settleTurn(world, {
-          threadId: deploy.threadId,
-          messageId: deployTurns[1]!.message.messageId,
-          state: "error",
-          lastError: droppedError,
-        });
-        yield* scheduler.drain;
-        yield* TestClock.adjust(Duration.millis(VIBE_TURN_ERROR_GRACE_MS + 1));
-        yield* scheduler.drain;
-        yield* scheduler.drain;
+          // After exhausting bounded recovery turns, fail the deploy.
+          yield* settleTurn(world, {
+            threadId: deploy.threadId,
+            messageId: currentMessageId,
+            state: "error",
+            lastError: droppedError,
+          });
+          yield* scheduler.drain;
+          yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + 1));
+          yield* scheduler.drain;
+          yield* scheduler.drain;
 
-        const afterSecondFailure = (yield* boards.snapshot(projectId)).recentReleases.find(
-          (release) => release.releaseId === deploy.releaseId,
-        );
-        assert.strictEqual(afterSecondFailure?.deployStatus, "failed");
-        assert.lengthOf(
-          turnStarts(world).filter((turn) => turn.threadId === deploy.threadId),
-          2,
-        );
-      }),
-    ),
+          const afterExhausted = (yield* boards.snapshot(projectId)).recentReleases.find(
+            (release) => release.releaseId === deploy.releaseId,
+          );
+          assert.strictEqual(afterExhausted?.deployStatus, "failed");
+          assert.lengthOf(
+            turnStarts(world).filter((turn) => turn.threadId === deploy.threadId),
+            VIBE_MAX_SHARED_RECOVERY_ATTEMPTS + 1,
+          );
+        }),
+      ),
   );
 
   it.effect(
@@ -10446,7 +10472,7 @@ describe("VibeBoards", () => {
 
   for (const origin of ["startup", "builder"] as const) {
     it.effect(
-      `continues a dropped shared ${origin} reply once without replaying the builder brief`,
+      `continues a dropped shared ${origin} reply up to the bounded limit without replaying the builder brief`,
       () => {
         const world = newWorld();
         return Effect.gen(function* () {
@@ -10470,84 +10496,101 @@ describe("VibeBoards", () => {
           yield* pause("manual-retry");
           yield* scheduler.drain;
           assert.equal((yield* getItem(item.itemId)).status, "needs-you");
+          let previousPromptMessageId = item.promptMessageId!;
+          for (let attempt = 1; attempt <= VIBE_MAX_SHARED_RECOVERY_ATTEMPTS; attempt += 1) {
+            yield* pause(
+              origin === "startup"
+                ? `startup-auto-resume-message:builder:${attempt}`
+                : previousPromptMessageId,
+            );
+            if (attempt === 1) {
+              const shell = world.shells.get(threadId)!;
+              world.shells.set(threadId, { ...shell, hasPendingUserInput: true });
+              yield* scheduler.drain;
+              assert.equal((yield* getItem(item.itemId)).status, "needs-you");
+              world.shells.set(threadId, shell);
+            }
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+            const recovered = yield* getItem(item.itemId);
+            assert.equal(recovered.status, "working");
+            assert.equal(recovered.workerThreadId, threadId);
+            assert.include(recovered.promptText!, "Never repeat a recorded action");
+            assert.notEqual(recovered.promptMessageId, previousPromptMessageId);
+            assert.lengthOf(turnStarts(world), attempt + 1);
+            previousPromptMessageId = recovered.promptMessageId!;
+          }
           yield* pause(
             origin === "startup"
-              ? "startup-auto-resume-message:builder:first"
-              : item.promptMessageId!,
-          );
-          const shell = world.shells.get(threadId)!;
-          world.shells.set(threadId, { ...shell, hasPendingUserInput: true });
-          yield* scheduler.drain;
-          assert.equal((yield* getItem(item.itemId)).status, "needs-you");
-          world.shells.set(threadId, shell);
-          yield* scheduler.drain;
-          yield* scheduler.drain;
-          const recovered = yield* getItem(item.itemId);
-          assert.equal(recovered.status, "working");
-          assert.equal(recovered.workerThreadId, threadId);
-          assert.include(recovered.promptText!, "Never repeat a recorded action");
-          assert.notEqual(recovered.promptMessageId, item.promptMessageId);
-          assert.lengthOf(turnStarts(world), 2);
-          yield* pause(
-            origin === "startup"
-              ? "startup-auto-resume-message:builder:second"
-              : recovered.promptMessageId!,
+              ? "startup-auto-resume-message:builder:exhausted"
+              : previousPromptMessageId,
           );
           yield* scheduler.drain;
           assert.equal((yield* getItem(item.itemId)).status, "needs-you");
-          assert.lengthOf(turnStarts(world), 2);
+          assert.lengthOf(turnStarts(world), VIBE_MAX_SHARED_RECOVERY_ATTEMPTS + 1);
         }).pipe(Effect.provide(makeLayer(world)));
       },
     );
   }
 
   it.effect(
-    "auto-resumes a live builder missing shared reply without entering needs-you or emitting attentionItems, while genuine terminal stops still notify",
+    "auto-resumes a live builder missing shared reply (including switched/resumed prompts) after the short grace window, then stops cleanly once retries exhaust",
     () => {
       const world = newWorld();
       return Effect.gen(function* () {
         const boards = yield* setUp;
         const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
         const item = yield* startItem(world, "Suppress transient stopped alert");
         const threadId = item.workerThreadId!;
         const lastError =
           "The provider did not return an addressed JSON reply. No other chat’s response was used.";
 
-        // First missing shared reply on an active builder turn: recover directly in `working`
-        // with zero transition through `needs-you` and zero attentionItems alert.
+        // Simulate a model-switch prompt message ID (`vibe:switch:...`) so we verify recovery
+        // no longer excludes switched/resumed builder prompts or waits 2 minutes.
+        const switchedMessageId = MessageId.make(`vibe:switch:${threadId}:abc`);
+        yield* store.saveItem({
+          ...(yield* getItem(item.itemId)),
+          promptMessageId: switchedMessageId,
+        });
+
+        let currentMessageId = switchedMessageId;
+        for (let attempt = 1; attempt <= VIBE_MAX_SHARED_RECOVERY_ATTEMPTS; attempt += 1) {
+          yield* settleTurn(world, {
+            threadId,
+            messageId: currentMessageId,
+            state: "error",
+            lastError,
+          });
+          yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + 1));
+          yield* scheduler.drain;
+          yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + 1));
+          yield* scheduler.drain;
+
+          const recovered = yield* getItem(item.itemId);
+          assert.equal(recovered.status, "working");
+          assert.isNull(recovered.attention);
+          assert.include(recovered.promptText!, "Never repeat a recorded action");
+          assert.notEqual(recovered.promptMessageId, currentMessageId);
+          const overviewWhileRecovered = yield* boards.overview;
+          const boardWhileRecovered = overviewWhileRecovered.boards.find(
+            (entry) => entry.projectId === projectId,
+          );
+          assert.deepEqual(boardWhileRecovered?.attentionItems ?? [], []);
+          currentMessageId = recovered.promptMessageId!;
+        }
+
+        // Next missing shared reply after bounded recoveries exhaust genuinely enters `needs-you`
+        // and surfaces in `overview.boards[].attentionItems`.
         yield* settleTurn(world, {
           threadId,
-          messageId: item.promptMessageId!,
+          messageId: currentMessageId,
           state: "error",
           lastError,
         });
-        yield* TestClock.adjust("3 minutes");
+        yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + 1));
         yield* scheduler.drain;
-        yield* TestClock.adjust("3 minutes");
-        yield* scheduler.drain;
-
-        const recovered = yield* getItem(item.itemId);
-        assert.equal(recovered.status, "working");
-        assert.isNull(recovered.attention);
-        assert.include(recovered.promptText!, "Never repeat a recorded action");
-        assert.notEqual(recovered.promptMessageId, item.promptMessageId);
-        const overviewWhileRecovered = yield* boards.overview;
-        const boardWhileRecovered = overviewWhileRecovered.boards.find(
-          (entry) => entry.projectId === projectId,
-        );
-        assert.deepEqual(boardWhileRecovered?.attentionItems ?? [], []);
-
-        // Second missing shared reply after automatic recovery already ran -> retries exhausted,
-        // genuinely enters `needs-you` and surfaces in `overview.boards[].attentionItems`.
-        yield* settleTurn(world, {
-          threadId,
-          messageId: recovered.promptMessageId!,
-          state: "error",
-          lastError,
-        });
-        yield* TestClock.adjust("3 minutes");
-        yield* scheduler.drain;
-        yield* TestClock.adjust("3 minutes");
+        yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + 1));
         yield* scheduler.drain;
 
         const exhausted = yield* getItem(item.itemId);
