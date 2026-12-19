@@ -39,7 +39,7 @@ describe("WorkingTimelineRow browser geometry", () => {
         root.render(
           <div
             data-working-card
-            className="mx-auto w-full rounded-[14px] border border-border bg-card px-3 py-2"
+            className="mx-auto flex h-40 w-full flex-col rounded-[14px] border border-border bg-card px-3 py-2"
           >
             <MessagesTimeline
               {...buildTimelineProps({
@@ -59,6 +59,30 @@ describe("WorkingTimelineRow browser geometry", () => {
             sharedModeActive: true,
             workingStatusLabel: "Checking progress with Antigravity",
           });
+
+          await expect
+            .poll(() => {
+              const row = container.querySelector<HTMLElement>("[data-working-timeline-row]");
+              const label = container.querySelector<HTMLElement>("[data-working-status-label]");
+              const timerGroup = container.querySelector<HTMLElement>(
+                "[data-working-status-timer]",
+              );
+              const separator = container.querySelector<HTMLElement>(
+                "[data-working-status-separator]",
+              );
+              const sharedModeTrigger = Array.from(
+                container.querySelectorAll<HTMLElement>("button"),
+              ).find((btn) => btn.textContent?.includes("Shared Mode"));
+              return Boolean(
+                row &&
+                label &&
+                timerGroup &&
+                separator &&
+                sharedModeTrigger &&
+                row.getBoundingClientRect().height > 0,
+              );
+            })
+            .toBe(true);
 
           const row = container.querySelector<HTMLElement>("[data-working-timeline-row]");
           const label = container.querySelector<HTMLElement>("[data-working-status-label]");
@@ -113,6 +137,16 @@ describe("WorkingTimelineRow browser geometry", () => {
         workingStatusLabel: null,
         receivedBy: "Antigravity",
       });
+      await expect
+        .poll(() =>
+          Boolean(
+            container.querySelector("[data-working-timeline-row]") &&
+            container.querySelector("[data-working-received-by]") &&
+            container.querySelector("[data-working-status-timer]") &&
+            container.querySelector("[data-working-status-separator]"),
+          ),
+        )
+        .toBe(true);
       const row = container.querySelector<HTMLElement>("[data-working-timeline-row]")!;
       const received = container.querySelector<HTMLElement>("[data-working-received-by]")!;
       const timerGroup = container.querySelector<HTMLElement>("[data-working-status-timer]")!;
@@ -134,8 +168,8 @@ describe("WorkingTimelineRow browser geometry", () => {
         workingStatusLabel: null,
         receivedBy: null,
       });
+      await expect.poll(() => container.textContent ?? "").toContain("Working for");
       expect(container.querySelector("[data-working-status-separator]")).toBeNull();
-      expect(container.textContent).toContain("Working for");
       expect(container.textContent).not.toContain("Shared Mode");
 
       // Verify Move to front button renders when queued behind others and triggers callback, then hides when not promotable.
@@ -147,6 +181,11 @@ describe("WorkingTimelineRow browser geometry", () => {
         isPromotingCapacityQueue: false,
         onPromoteCapacityQueue: onPromote,
       });
+      await expect
+        .poll(() =>
+          container.querySelector<HTMLButtonElement>("[data-promote-capacity-queue-button]"),
+        )
+        .not.toBeNull();
       const promoteBtn = container.querySelector<HTMLButtonElement>(
         "[data-promote-capacity-queue-button]",
       );
@@ -163,7 +202,9 @@ describe("WorkingTimelineRow browser geometry", () => {
         canPromoteCapacityQueue: false,
         onPromoteCapacityQueue: undefined,
       });
-      expect(container.querySelector("[data-promote-capacity-queue-button]")).toBeNull();
+      await expect
+        .poll(() => container.querySelector("[data-promote-capacity-queue-button]"))
+        .toBeNull();
     } finally {
       document.documentElement.classList.remove("dark");
       await act(async () => root.unmount());

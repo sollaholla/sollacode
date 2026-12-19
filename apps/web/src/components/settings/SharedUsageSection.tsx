@@ -732,7 +732,7 @@ export function SharedUsageRow() {
   return (
     <SettingsRow
       id="setting-general-shared-usage"
-      title="Shared Mode Usage &amp; Budgets"
+      title="Shared Mode Usage & Budgets"
       description="Auditable breakdown of shared-host model calls, tokens, and monitoring/recovery overhead per host and task, with optional advisory budget alerts."
     >
       <SharedUsageView
