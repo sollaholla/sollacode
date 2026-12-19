@@ -10,6 +10,9 @@ import {
   isHeldMessageId,
   removedHeldMessageIds,
 } from "@t3tools/shared/heldMessages";
+import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
+import { isResponseRequestNudgeMessageId } from "@t3tools/shared/responseApprovalPrompt";
+import { isBrowserTabCleanupMessageId } from "@t3tools/shared/browserTabCleanup";
 import { SETTINGS_UPDATE_MESSAGE_PREFIX } from "@t3tools/shared/settingsPrompt";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -74,7 +77,17 @@ export function makeQueuedMessageHandlers(
       }
     >,
   ) {
-    if (!isHeldMessageId(message.id) || message.queueState !== "queued") return;
+    if (message.role !== "user") return;
+    const isHeldQueued = isHeldMessageId(message.id) && message.queueState === "queued";
+    const isPendingNonHeldUserSend =
+      !isHeldQueued &&
+      trigger.type === "thread.session-set" &&
+      message.queueState !== "removed" &&
+      message.inputOrigin !== "agent-loop" &&
+      !isProjectStorageCleanupMessageId(message.id) &&
+      !isResponseRequestNudgeMessageId(String(message.id)) &&
+      !isBrowserTabCleanupMessageId(String(message.id));
+    if (!isHeldQueued && !isPendingNonHeldUserSend) return;
     // Parked and delivered rows must stay put. A claimed or executing send
     // is owned by the scheduler, even if the provider announces it before its receipt.
     const owner = yield* threadWorkObligations.getByKey({
@@ -82,7 +95,9 @@ export function makeQueuedMessageHandlers(
       sourceTurnId: activeTurnWorkSourceId(message.id),
       kind: "active-turn-recovery",
     });
-    if (
+    if (isPendingNonHeldUserSend) {
+      if (Option.isNone(owner) || owner.value.state !== "pending") return;
+    } else if (
       Option.isSome(owner) &&
       (owner.value.state === "completed" ||
         owner.value.state === "cancelled" ||
@@ -563,9 +578,44 @@ export function makeQueuedMessageHandlers(
     },
   );
 
+  const processCapacityQueuePromoteRequested = Effect.fn("processCapacityQueuePromoteRequested")(
+    function* (
+      event: Extract<ProviderIntentEvent, { type: "thread.capacity-queue-promote-requested" }>,
+    ) {
+      const threadId = event.payload.threadId;
+      const fallbackResult: import("../../../provider/Services/ProviderAdapter.ts").ProviderCapacityQueuePromoteResult =
+        { promoted: false, reason: "not-waiting" };
+      const result = yield* (
+        providerService.promoteWaitingTurn?.({ threadId }) ?? Effect.succeed(fallbackResult)
+      ).pipe(
+        Effect.catchCause((cause) => {
+          if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+          return Effect.logWarning("provider.capacity-queue.promote.failed", {
+            threadId,
+            cause: Cause.pretty(cause),
+          }).pipe(Effect.as(fallbackResult));
+        }),
+      );
+      yield* Effect.logInfo("provider.capacity-queue.promote.result", {
+        threadId,
+        promoted: result.promoted,
+        reason: result.reason ?? null,
+        queuePosition: result.queuePosition ?? null,
+        queueTotal: result.queueTotal ?? null,
+      });
+      const thread = yield* resolveThread(threadId);
+      if (thread) {
+        yield* threadWorkScheduler.wake(
+          thread.modelSelection.instanceId ?? thread.session?.providerInstanceId,
+        );
+      }
+    },
+  );
+
   return {
     enqueueHeldMessageRelease,
     processQueuedMessageSendNowRequested,
     processQueuedTurnPromoteRequested,
+    processCapacityQueuePromoteRequested,
   };
 }

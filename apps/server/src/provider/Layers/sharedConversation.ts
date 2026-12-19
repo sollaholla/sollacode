@@ -32,7 +32,11 @@ import {
   ProviderAdapterSessionClosedError,
   type ProviderAdapterError,
 } from "../Errors.ts";
-import type { ProviderAdapterShape } from "../Services/ProviderAdapter.ts";
+import type {
+  ProviderAdapterShape,
+  ProviderCapacityQueuePromoteResult,
+  ProviderCapacityWaitStatus,
+} from "../Services/ProviderAdapter.ts";
 import {
   clearSharedHost,
   registerSharedHostChat,
@@ -63,13 +67,22 @@ import {
 
 const TOOL_LIFECYCLE_ITEM_TYPE_SET: ReadonlySet<string> = new Set(TOOL_LIFECYCLE_ITEM_TYPES);
 
+export const DEFAULT_SHARED_MAX_ACTIVE_REQUESTS = 6;
+export const DEFAULT_SHARED_MAX_REQUESTS_PER_CONTEXT = 36;
+export const DEFAULT_SHARED_MAX_CONTEXT_BYTES = 512 * 1024;
+export const DEFAULT_SHARED_PARK_WAITING_AFTER_MS = 15_000;
+
 export interface SharedConversationOptions {
   readonly policy?: Partial<SharedMonitorPolicy> | undefined;
   readonly wakeCoalesceMs?: number | undefined;
   /** Disables local event deferral for baseline before/after benchmark comparisons. */
   readonly legacyPollingOnly?: boolean | undefined;
-  /** Maximum distinct unfinished requests in one native conversation. */
+  /** Maximum distinct active (non-parked) unfinished requests in one native conversation. */
   readonly maxActiveRequests?: number;
+  /** Maximum parked long-waiting requests retained concurrently alongside active slots. */
+  readonly maxParkedRequests?: number;
+  /** Quiet duration after entering an observed wait before yielding the chat's active slot. */
+  readonly parkWaitingAfterMs?: number;
   /** Rotate at the next safe boundary once either budget is spent. */
   readonly maxRequestsPerContext?: number;
   readonly maxContextBytes?: number;
@@ -99,6 +112,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const { provider } = native;
   const sessions = new Map<ThreadId, ProviderSession>();
   const pending = new Map<ThreadId, TurnId>();
+  const parked = new Set<ThreadId>();
+  const parkedSince = new Map<ThreadId, number>();
   const events = yield* Queue.unbounded<ProviderRuntimeEvent>();
   const monitor = new SharedRequestMonitor(options?.policy);
   const wakeCoalesceMs = Math.max(0, options?.wakeCoalesceMs ?? 200);
@@ -130,6 +145,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const reader = sharedReplyReader();
   const contextState = new SharedContextState();
   const inFlightHostTools = new Set<string>();
+  let completedToolsInTurn = 0;
   const lock = yield* Semaphore.make(1);
   const canSteer = () => native.capabilities.liveSteering !== "unsupported";
   let host: { id: ThreadId; selection: ModelSelection | undefined } | undefined;
@@ -139,30 +155,122 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   // Admission happens before native prompt assembly. The durable work obligation
   // stays queued, so it needs neither a host transcript entry nor a status probe.
   const requestedLimit =
-    options?.maxActiveRequests ?? Number(process.env["SOLLA_SHARED_MAX_ACTIVE"] ?? 3);
+    options?.maxActiveRequests ??
+    Number(process.env["SOLLA_SHARED_MAX_ACTIVE"] ?? DEFAULT_SHARED_MAX_ACTIVE_REQUESTS);
   const activeLimit = canSteer()
     ? Number.isSafeInteger(requestedLimit) && requestedLimit > 0
       ? Math.min(16, requestedLimit)
-      : 3
+      : DEFAULT_SHARED_MAX_ACTIVE_REQUESTS
     : 1;
-  const contextLimit = options?.maxRequestsPerContext ?? 12;
-  const byteLimit = options?.maxContextBytes ?? 128 * 1024;
+  const maxParkedRequests = Math.max(
+    activeLimit * 3,
+    options?.maxParkedRequests ?? activeLimit * 3,
+  );
+  const parkWaitingAfterMs = Math.max(
+    0,
+    options?.parkWaitingAfterMs ?? DEFAULT_SHARED_PARK_WAITING_AFTER_MS,
+  );
+  const usingDefaultContextBudget =
+    options?.maxRequestsPerContext === undefined && options?.maxContextBytes === undefined;
+  const contextLimit = options?.maxRequestsPerContext ?? DEFAULT_SHARED_MAX_REQUESTS_PER_CONTEXT;
+  const byteLimit = options?.maxContextBytes ?? DEFAULT_SHARED_MAX_CONTEXT_BYTES;
   let admitted = 0;
   let contextBytes = 0;
-  const exhausted = (nextBytes: number) =>
-    admitted > 0 && (admitted >= contextLimit || contextBytes + nextBytes >= byteLimit);
-  const waiting = new Map<symbol, { threadId: ThreadId; ready: Deferred.Deferred<void> }>();
-  const notifyNext = () => {
-    const first = waiting.values().next().value;
-    if (first) Deferred.doneUnsafe(first.ready, Effect.void);
+  const exhausted = (nextBytes: number, urgent = false) => {
+    if (admitted <= 0) return false;
+    const effectiveRequests = urgent && usingDefaultContextBudget ? contextLimit + 6 : contextLimit;
+    const effectiveBytes = urgent && usingDefaultContextBudget ? byteLimit + 256 * 1024 : byteLimit;
+    return admitted >= effectiveRequests || contextBytes + nextBytes >= effectiveBytes;
+  };
+  const shouldRotateWhenIdle = (nextBytes: number) =>
+    exhausted(nextBytes) ||
+    (usingDefaultContextBudget &&
+      admitted > 0 &&
+      (admitted >= Math.ceil(contextLimit / 2) || contextBytes >= Math.ceil(byteLimit / 2)));
+
+  interface WaitingTicket {
+    readonly key: symbol;
+    readonly threadId: ThreadId;
+    readonly nextBytes: number;
+    ready: Deferred.Deferred<void>;
+    urgent: boolean;
+    lastReported?: {
+      readonly position: number;
+      readonly total: number;
+      readonly activeCount: number;
+    };
+  }
+
+  const waiting: WaitingTicket[] = [];
+  const activeSlotCount = () => Math.max(0, pending.size - parked.size);
+  const notifyWaiters = () => {
+    const total = waiting.length;
+    const activeCount = activeSlotCount();
+    for (let i = 0; i < waiting.length; i += 1) {
+      const ticket = waiting[i]!;
+      const position = i + 1;
+      const changed =
+        !ticket.lastReported ||
+        ticket.lastReported.position !== position ||
+        ticket.lastReported.total !== total ||
+        ticket.lastReported.activeCount !== activeCount;
+      if (i === 0 || changed) {
+        Deferred.doneUnsafe(ticket.ready, Effect.void);
+      }
+    }
   };
   const invalidateWaiters = (threadId?: ThreadId) => {
-    for (const [key, ticket] of waiting) {
+    for (let i = waiting.length - 1; i >= 0; i -= 1) {
+      const ticket = waiting[i]!;
       if (threadId !== undefined && ticket.threadId !== threadId) continue;
-      waiting.delete(key);
+      waiting.splice(i, 1);
       Deferred.doneUnsafe(ticket.ready, Effect.void);
     }
-    notifyNext();
+    notifyWaiters();
+  };
+  const unparkChat = (chatId: ThreadId, nowMs: number) => {
+    if (!parked.delete(chatId)) return false;
+    parkedSince.delete(chatId);
+    const turnId = pending.get(chatId);
+    if (turnId) {
+      contextState.setParkedState(chatId, turnId, false, null, nowMs);
+    }
+    notifyWaiters();
+    return true;
+  };
+  const tryParkLongWaitingRequests = (nowMs: number, requireWaiters = false) => {
+    if (!canSteer()) return 0;
+    if (inFlightHostTools.size > 0) return 0;
+    if (requireWaiters && waiting.length === 0) return 0;
+    let parkedNow = 0;
+    for (const [chatId, turnId] of pending) {
+      if (parked.has(chatId)) continue;
+      if (parked.size >= maxParkedRequests) break;
+      const info = reports.get(chatId);
+      if (!info) continue;
+      const hasHealthyProcess = monitor.hasActiveHealthyProcess(chatId, nowMs);
+      const quietMs = nowMs - info.last;
+      const explicitWaitReady =
+        info.state === "waiting" &&
+        ((hasHealthyProcess && waiting.length > 0) || quietMs >= parkWaitingAfterMs);
+      const observedLongProcessWait =
+        hasHealthyProcess && (info.state === "waiting" || quietMs >= parkWaitingAfterMs);
+      if (!explicitWaitReady && !observedLongProcessWait) continue;
+      parked.add(chatId);
+      parkedSince.set(chatId, nowMs);
+      contextState.setParkedState(
+        chatId,
+        turnId,
+        true,
+        info.lastUpdate ?? "Waiting on long-running work",
+        nowMs,
+      );
+      parkedNow += 1;
+    }
+    if (parkedNow > 0) {
+      notifyWaiters();
+    }
+    return parkedNow;
   };
   const currentPolicyVersion = () => sharedProtocolPolicyVersion(options?.policyDigest?.() ?? "");
   const resolveProtocolInstall = (requiresReviewRules: boolean) => {
@@ -201,10 +309,21 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     const turnId = session?.activeTurnId;
     if (!turnId || !session) return;
     pending.delete(threadId);
-    notifyNext();
+    parked.delete(threadId);
+    parkedSince.delete(threadId);
+    notifyWaiters();
     reports.delete(threadId);
     monitor.unregisterRequest(threadId, turnId);
-    contextState.recordCompletedRequest(threadId, turnId);
+    if (state === "failed") {
+      contextState.recordDisconnectedCheckpoint(
+        threadId,
+        turnId,
+        errorMessage ?? "Shared provider turn failed; reconcile current state before retrying.",
+        yield* Clock.currentTimeMillis,
+      );
+    } else {
+      contextState.recordCompletedRequest(threadId, turnId);
+    }
     const ts = yield* now;
     sessions.set(threadId, { ...session, status: "ready", activeTurnId: undefined, updatedAt: ts });
     yield* emit({
@@ -219,8 +338,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     nativeTurn = undefined;
     turnCompletedChat = false;
     inFlightHostTools.clear();
+    completedToolsInTurn = 0;
     reader.reset();
-    notifyNext();
+    notifyWaiters();
   };
   const retire = Effect.fnUntraced(function* () {
     const previous = host;
@@ -249,6 +369,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       }
       invalidateWaiters();
       pending.clear();
+      parked.clear();
+      parkedSince.clear();
       sessionReason = "provider_or_model_switch";
       yield* retire();
     }
@@ -357,7 +479,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   });
 
   const flushCoalescedWakeups = Effect.gen(function* () {
-    if (!host || !nativeTurn || !canSteer()) return;
+    if (!host || !canSteer()) return;
+    if (!nativeTurn && !pending.size) return;
     const rawEntries = monitor.drainCoalescedWakeups();
     const entries = rawEntries.filter((entry) => pending.get(entry.chatId) === entry.requestId);
     if (entries.length === 0) return;
@@ -376,15 +499,23 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       : sharedEventWake(entries);
 
     const time = yield* Clock.currentTimeMillis;
-    const accepted = yield* native
+    for (const entry of entries) {
+      unparkChat(entry.chatId, time);
+    }
+    const result = yield* native
       .sendTurn({
         threadId: host.id,
         modelSelection: host.selection,
-        liveSteerTarget: { providerInstanceId: instanceId, activeTurnId: nativeTurn },
+        ...(nativeTurn
+          ? { liveSteerTarget: { providerInstanceId: instanceId, activeTurnId: nativeTurn } }
+          : {}),
         input: inputPayload,
       })
-      .pipe(Effect.isSuccess);
-    if (accepted) {
+      .pipe(Effect.result);
+    if (result._tag === "Success") {
+      if (!nativeTurn) {
+        nativeTurn = result.success.turnId;
+      }
       for (const entry of entries) {
         if (entry.events.some((event) => event.kind === "stall_probe")) {
           const info = reports.get(entry.chatId);
@@ -455,7 +586,13 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             }
           }
           if (outcome.wakeRequested) {
+            unparkChat(chatId, time);
             scheduleWakeFlush();
+          } else if (
+            observation.kind === "process.started" ||
+            observation.kind === "log.advanced"
+          ) {
+            tryParkLongWaitingRequests(time, true);
           }
         }),
       );
@@ -477,7 +614,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         );
       }
     }
-    if (!host || !nativeTurn) return;
+    if (!host || (!nativeTurn && !pending.size)) return;
 
     const evaluation = monitor.evaluateStalls(time);
     for (const { chatId, reason } of evaluation.timedOut) {
@@ -494,6 +631,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       yield* retire();
       return;
     }
+    tryParkLongWaitingRequests(time, false);
     if (canSteer() && (evaluation.wakeQueued || monitor.hasPendingWakeups())) {
       yield* flushCoalescedWakeups;
     }
@@ -542,8 +680,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       TOOL_LIFECYCLE_ITEM_TYPE_SET.has(event.payload.itemType)
     ) {
       inFlightHostTools.add(event.itemId);
-    } else if (event.type === "item.completed" && event.itemId) {
-      inFlightHostTools.delete(event.itemId);
+    } else if (event.type === "item.completed") {
+      const tracked = event.itemId ? inFlightHostTools.delete(event.itemId) : false;
+      if (tracked || TOOL_LIFECYCLE_ITEM_TYPE_SET.has(event.payload.itemType)) {
+        completedToolsInTurn += 1;
+      }
     }
     if (event.type === "request.opened" && event.requestId) {
       yield* native
@@ -581,6 +722,10 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       const info = reports.get(threadId);
       if (info?.repair === "batch") info.repair = "answered";
       if (info && frame.type === "working") info.resumed = true;
+      const frameNowMs = yield* Clock.currentTimeMillis;
+      if (frame.type === "working" || (frame.type === "update" && frame.text)) {
+        unparkChat(threadId, frameNowMs);
+      }
       if (info && frame.type === "update" && frame.text) {
         if (info.lastUpdate === frame.text) continue;
         info.lastUpdate = frame.text;
@@ -589,16 +734,20 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           chatId: threadId,
           requestId: turnId,
           pendingWork: frame.text,
-          timestamp: yield* Clock.currentTimeMillis,
+          timestamp: frameNowMs,
         });
       }
-      if (frame.type !== "final")
+      if (frame.type !== "final") {
         yield* report(
           threadId,
           turnId,
           frame.type === "waiting" ? "waiting" : "working",
           frame.type === "update" && !!frame.text,
         );
+        if (frame.type === "waiting") {
+          tryParkLongWaitingRequests(frameNowMs, true);
+        }
+      }
       if (!frame.text) continue;
       const ts = yield* now;
       const itemId = RuntimeItemId.make(NodeCrypto.randomUUID());
@@ -624,7 +773,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     turnCompletedChat = false;
     const completed = event.type === "turn.completed" && event.payload.state === "completed";
     const interruptedTools = inFlightHostTools.size > 0;
+    const hadToolWork = completedToolsInTurn > 0;
     inFlightHostTools.clear();
+    completedToolsInTurn = 0;
     if (pending.size && (interruptedTools || !completed)) {
       const nowMs = yield* Clock.currentTimeMillis;
       contextState.invalidateProtocol("unconfirmed_delivery");
@@ -636,17 +787,27 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       }
     }
     if (completed && pending.size) {
+      const turnNowMs = yield* Clock.currentTimeMillis;
       // An empty reply to a batch says nothing about which request the provider
       // worked on. Give each omitted request one turn of its own before failing
       // it. A focused turn spends only that request's budget, even if it closes
-      // or is cancelled before the native turn ends.
+      // or is cancelled before the native turn ends. Parked or healthy
+      // local-process waits stay alive without consuming missing-reply retries.
       let first: [ThreadId, TurnId] | undefined;
       const stalledIds = new Set<ThreadId>();
+      const activeUnparked = new Map<ThreadId, TurnId>();
       for (const [id, turnId] of pending) {
         const info = reports.get(id);
         if (!info) {
           yield* finish(id, "failed", missingSharedReply);
           continue;
+        }
+        if (parked.has(id) || monitor.hasActiveHealthyProcess(id, turnNowMs)) {
+          continue;
+        }
+        activeUnparked.set(id, turnId);
+        if (hadToolWork && info.progressed) {
+          info.continuations = 0;
         }
         const count = info.continuations ?? 0;
         if (info.repair === "queued") {
@@ -661,6 +822,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         const stalled = count > 0 && !info.progressed && !resumedAtBoundary && !info.answeredCheck;
         if (count >= 4 || (stalled && info.repair !== "batch")) {
           yield* finish(id, "failed", missingSharedReply);
+          activeUnparked.delete(id);
           continue;
         }
         if (stalled) {
@@ -669,7 +831,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         }
         info.repair = stalled ? "queued" : "deferred";
       }
-      const requested = first ? new Map([first]) : pending;
+      const requested = first ? new Map([first]) : activeUnparked;
       for (const id of requested.keys()) {
         const info = reports.get(id)!;
         info.repair = requested.size > 1 ? "batch" : "focused";
@@ -781,37 +943,65 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     ),
   );
 
-  // Keep a FIFO of small wake handles. Only its head can enter send. Steering
-  // must bypass the line, otherwise a correction could wait on its own final.
+  // Keep an ordered list of small wake handles. Only its head can enter send.
+  // Steering must bypass the line, otherwise a correction could wait on its own
+  // final. Position updates publish live whenever waiters join, leave, park, or
+  // are promoted to the front.
   const withTurnAdmission: NonNullable<Adapter["withTurnAdmission"]> = (input, send, wait) =>
     Effect.suspend(() => {
       const { threadId } = input;
       const session = sessions.get(threadId);
       if (!session || (canSteer() && (input.liveSteerTarget || pending.has(threadId)))) return send;
       const key = Symbol();
-      const ticket = { threadId, ready: Deferred.makeUnsafe<void>() };
-      const nextBytes = Buffer.byteLength(input.input ?? "");
+      const ticket: WaitingTicket = {
+        key,
+        threadId,
+        nextBytes: Buffer.byteLength(input.input ?? ""),
+        ready: Deferred.makeUnsafe<void>(),
+        urgent: false,
+      };
       const fits = () =>
-        pending.size < activeLimit &&
+        activeSlotCount() < activeLimit &&
         (canSteer() || !nativeTurn) &&
-        (!exhausted(nextBytes) || (!nativeTurn && !pending.size));
+        (!exhausted(ticket.nextBytes, ticket.urgent) || (!nativeTurn && !pending.size));
       let announced = false;
       const release = Effect.sync(() => {
-        const first = waiting.keys().next().value === key;
-        waiting.delete(key);
-        if (first) notifyNext();
+        const index = waiting.indexOf(ticket);
+        if (index !== -1) {
+          waiting.splice(index, 1);
+          notifyWaiters();
+        }
       });
       return Effect.gen(function* () {
-        waiting.set(key, ticket);
-        while (
-          waiting.has(key) &&
-          sessions.get(threadId) === session &&
-          (waiting.keys().next().value !== key || !fits())
-        ) {
+        waiting.push(ticket);
+        const enqueueNowMs = yield* Clock.currentTimeMillis;
+        tryParkLongWaitingRequests(enqueueNowMs, false);
+        notifyWaiters();
+        while (sessions.get(threadId) === session) {
+          const index = waiting.indexOf(ticket);
+          if (index === -1) break;
+          if (index === 0 && fits()) break;
           const ready = ticket.ready;
-          if (!announced) {
+          const position = index + 1;
+          const total = waiting.length;
+          const activeCount = activeSlotCount();
+          const changed =
+            !announced ||
+            !ticket.lastReported ||
+            ticket.lastReported.position !== position ||
+            ticket.lastReported.total !== total ||
+            ticket.lastReported.activeCount !== activeCount;
+          if (changed) {
             announced = true;
-            yield* wait?.(activeLimit) ?? Effect.void;
+            ticket.lastReported = { position, total, activeCount };
+            const status: ProviderCapacityWaitStatus = {
+              limit: activeLimit,
+              queuePosition: position,
+              queueTotal: total,
+              activeCount,
+              providerInstanceId: instanceId,
+            };
+            yield* wait?.(status) ?? Effect.void;
           }
           yield* Deferred.await(ready);
           ticket.ready = Deferred.makeUnsafe<void>();
@@ -820,7 +1010,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           yield* wait?.(null) ?? Effect.void;
           announced = false;
         }
-        if (!waiting.has(key) || sessions.get(threadId) !== session)
+        if (!waiting.includes(ticket) || sessions.get(threadId) !== session)
           return yield* new ProviderAdapterSessionClosedError({ provider, threadId });
         return yield* send;
       }).pipe(
@@ -831,9 +1021,40 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       );
     });
 
+  const promoteWaitingTurn: NonNullable<Adapter["promoteWaitingTurn"]> = (threadId) =>
+    Effect.sync((): ProviderCapacityQueuePromoteResult => {
+      if (pending.has(threadId)) {
+        return { promoted: false, reason: "already-active" };
+      }
+      const index = waiting.findIndex((ticket) => ticket.threadId === threadId);
+      if (index === -1) {
+        return { promoted: false, reason: "not-waiting" };
+      }
+      const ticket = waiting[index]!;
+      ticket.urgent = true;
+      if (index === 0) {
+        notifyWaiters();
+        return {
+          promoted: false,
+          reason: "already-front",
+          queuePosition: 1,
+          queueTotal: waiting.length,
+        };
+      }
+      waiting.splice(index, 1);
+      waiting.unshift(ticket);
+      notifyWaiters();
+      return {
+        promoted: true,
+        queuePosition: 1,
+        queueTotal: waiting.length,
+      };
+    });
+
   const adapter: Adapter = {
     ...native,
     withTurnAdmission,
+    promoteWaitingTurn,
     streamEvents: Stream.merge(nativeEvents, Stream.fromQueue(events)),
     startSession: (input) =>
       Effect.gen(function* () {
@@ -892,7 +1113,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             if (
               !previous &&
               host &&
-              exhausted(Buffer.byteLength(input.input ?? "")) &&
+              shouldRotateWhenIdle(Buffer.byteLength(input.input ?? "")) &&
               !pending.size &&
               !nativeTurn
             ) {
@@ -943,6 +1164,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             if (isProviderHandoffTurnInput(input.input)) {
               contextState.invalidateProtocol("provider_or_model_switch");
             }
+            const hadDisconnectedCheckpoint =
+              !previous && contextState.getDisconnectedCheckpoint(threadId) !== undefined;
             contextState.upsertRequest({
               chatId: threadId,
               requestId: turnId,
@@ -966,6 +1189,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             const includeActiveContext =
               !options?.legacyFullProtocol &&
               (!!previous ||
+                hadDisconnectedCheckpoint ||
                 (decision.installBase &&
                   decision.reason !== "fresh_session" &&
                   decision.reason !== null));
@@ -1041,6 +1265,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             const ts = yield* now;
             const startedAt = yield* Clock.currentTimeMillis;
             pending.set(threadId, turnId);
+            parked.delete(threadId);
+            parkedSince.delete(threadId);
+            notifyWaiters();
             reports.set(threadId, { last: startedAt, hints: 0 });
             monitor.registerRequest(threadId, turnId, startedAt);
             Deferred.doneUnsafe(wake, Effect.void);
@@ -1096,6 +1323,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         sessions.clear();
         invalidateWaiters();
         pending.clear();
+        parked.clear();
+        parkedSince.clear();
         reports.clear();
         contextState.clearAllActive();
         contextState.invalidateProtocol("restart");

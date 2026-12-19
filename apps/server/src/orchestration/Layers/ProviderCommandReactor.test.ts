@@ -1845,7 +1845,14 @@ describe("ProviderCommandReactor", () => {
               Effect.gen(function* () {
                 if (first) {
                   first = false;
-                  yield* options?.onCapacityWait?.(1) ?? Effect.die("Expected wait notification");
+                  yield* (
+                    options?.onCapacityWait?.({
+                      limit: 1,
+                      queuePosition: 1,
+                      queueTotal: 1,
+                      activeCount: 1,
+                    }) ?? Effect.die("Expected wait notification")
+                  );
                   yield* Deferred.succeed(waiting, undefined);
                   yield* Deferred.await(admit);
                   yield* options?.onCapacityWait?.(null) ?? Effect.die("Expected wait end");
@@ -1927,7 +1934,12 @@ describe("ProviderCommandReactor", () => {
               Effect.gen(function* () {
                 if (!options?.onCapacityWait)
                   return yield* Effect.die("Missing provider wait reporter");
-                yield* options.onCapacityWait(1);
+                yield* options.onCapacityWait({
+                  limit: 1,
+                  queuePosition: 1,
+                  queueTotal: 1,
+                  activeCount: 1,
+                });
                 yield* options.onCapacityWait(null);
                 yield* Queue.offer(receipts, undefined);
                 return { threadId, turnId: asTurnId("native") };
@@ -1965,8 +1977,21 @@ describe("ProviderCommandReactor", () => {
             .filter((entry) => entry.kind === "provider.capacity.changed")
             .map((entry) => entry.payload),
         ).toEqual([
-          { messageId: "shared-user", limit: 1 },
-          { messageId: "shared-user", limit: null },
+          {
+            messageId: "shared-user",
+            limit: 1,
+            queuePosition: 1,
+            queueTotal: 1,
+            activeCount: 1,
+          },
+          {
+            messageId: "shared-user",
+            limit: null,
+            queuePosition: null,
+            queueTotal: null,
+            activeCount: null,
+            providerInstanceId: null,
+          },
         ]);
       }),
   );

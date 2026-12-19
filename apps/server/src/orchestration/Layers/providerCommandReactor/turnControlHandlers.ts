@@ -14,13 +14,14 @@ export function makeTurnControlHandlers(
   },
 ) {
   const utilities = makeTurnControlUtilities(ctx);
-  const { processTurnStartRequested } = makeTurnStartHandlers(ctx, utilities);
+  const { processTurnStartRequested } = makeTurnStartHandlers(ctx, utilities, hooks);
   const { processTaskStopRequested, processTurnInterruptRequested } =
     makeTurnInterruptAndTaskStopHandlers(ctx, utilities);
   const {
     enqueueHeldMessageRelease,
     processQueuedMessageSendNowRequested,
     processQueuedTurnPromoteRequested,
+    processCapacityQueuePromoteRequested,
   } = makeQueuedMessageHandlers(ctx, utilities, hooks);
 
   return {
@@ -42,6 +43,7 @@ export function makeTurnControlHandlers(
     enqueueHeldMessageRelease,
     processQueuedMessageSendNowRequested,
     processQueuedTurnPromoteRequested,
+    processCapacityQueuePromoteRequested,
   };
 }
 

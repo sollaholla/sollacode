@@ -33,6 +33,8 @@ export interface ActiveSharedRequestRecord {
   readonly pendingWork: string | null;
   readonly receipts: ReadonlyArray<SharedRequestReceiptRef>;
   readonly images: ReadonlyArray<SharedRequestImageRef>;
+  readonly parked: boolean;
+  readonly waitSummary: string | null;
   readonly unknownOutcome: boolean;
   readonly unknownOutcomeReason: string | null;
   readonly summaryFailed: boolean;
@@ -68,6 +70,8 @@ export interface CompactRecoveryRequestEntry {
         readonly path: string;
       }>
     | undefined;
+  readonly parked?: boolean | undefined;
+  readonly waitSummary?: string | undefined;
   readonly reconcileBeforeRetry?: string | undefined;
 }
 
@@ -177,6 +181,8 @@ export class SharedContextState {
 
   /** Active records strictly keyed by exact `chatId`, verified against exact `requestId`. */
   private readonly activeRecords = new Map<ThreadId, ActiveSharedRequestRecord>();
+  /** Compact disconnected/interrupted checkpoints retained per chat for safe reconnect recovery. */
+  private readonly disconnectedCheckpoints = new Map<ThreadId, ActiveSharedRequestRecord>();
   /** Monotonic per-chat snapshot seq to reject stale/out-of-order summary or recovery updates. */
   private readonly chatSeq = new Map<ThreadId, number>();
 
@@ -352,6 +358,10 @@ export class SharedContextState {
       return updated;
     }
 
+    const priorCheckpoint = this.disconnectedCheckpoints.get(input.chatId);
+    if (priorCheckpoint) {
+      this.disconnectedCheckpoints.delete(input.chatId);
+    }
     const intent = extractCompactSummaryLines(input.message, MAX_INTENT_CHARS, input.summarizer);
     const normalizedImages: SharedRequestImageRef[] = incomingImages.map((img, index) => ({
       ...img,
@@ -365,19 +375,88 @@ export class SharedContextState {
       isReview: isVibeReviewThreadId(input.chatId),
       seq: nextSeq,
       originalIntent: intent.summary,
-      latestSteering: [],
-      constraints: extractedConstraints,
-      decisions: [],
-      pendingWork: null,
-      receipts: [],
+      latestSteering: priorCheckpoint ? priorCheckpoint.latestSteering : [],
+      constraints: appendBoundedUnique(
+        priorCheckpoint?.constraints ?? [],
+        extractedConstraints,
+        MAX_CONSTRAINTS,
+      ),
+      decisions: priorCheckpoint ? priorCheckpoint.decisions : [],
+      pendingWork: priorCheckpoint?.pendingWork ?? null,
+      receipts: priorCheckpoint ? priorCheckpoint.receipts : [],
       images: normalizedImages,
-      unknownOutcome: false,
-      unknownOutcomeReason: null,
+      parked: false,
+      waitSummary: priorCheckpoint?.waitSummary ?? null,
+      unknownOutcome: priorCheckpoint?.unknownOutcome ?? false,
+      unknownOutcomeReason: priorCheckpoint?.unknownOutcomeReason ?? null,
       summaryFailed: intent.failed,
       updatedAt: input.timestamp,
     };
     this.activeRecords.set(input.chatId, created);
     return created;
+  }
+
+  /** Updates safe long-wait parking state for an active request. */
+  setParkedState(
+    chatId: ThreadId,
+    requestId: TurnId,
+    parked: boolean,
+    waitSummary: string | null,
+    timestamp: number,
+  ): boolean {
+    const current = this.activeRecords.get(chatId);
+    if (!current || current.requestId !== requestId) return false;
+    const nextSeq = current.seq + 1;
+    this.chatSeq.set(chatId, nextSeq);
+    this.activeRecords.set(chatId, {
+      ...current,
+      seq: nextSeq,
+      parked,
+      waitSummary: waitSummary === null ? null : clipCompact(waitSummary, MAX_ITEM_CHARS),
+      updatedAt: timestamp,
+    });
+    return true;
+  }
+
+  /**
+   * Preserves a compact checkpoint for an interrupted/disconnected request so
+   * the next reconnection carries verified receipts and reconciliation guidance
+   * instead of repeating work or dropping state.
+   */
+  recordDisconnectedCheckpoint(
+    chatId: ThreadId,
+    requestId: TurnId,
+    reason: string,
+    timestamp: number,
+  ): boolean {
+    const current = this.activeRecords.get(chatId);
+    if (!current || current.requestId !== requestId) return false;
+    const hasRecordedSubmission = current.receipts.some(
+      (receipt) => receipt.kind === "recorded_submission",
+    );
+    const checkpoint: ActiveSharedRequestRecord = {
+      ...current,
+      parked: false,
+      unknownOutcome: hasRecordedSubmission ? current.unknownOutcome : true,
+      unknownOutcomeReason: hasRecordedSubmission
+        ? current.unknownOutcomeReason
+        : clipCompact(reason, MAX_ITEM_CHARS),
+      updatedAt: timestamp,
+    };
+    this.activeRecords.delete(chatId);
+    this.disconnectedCheckpoints.delete(chatId);
+    this.disconnectedCheckpoints.set(chatId, checkpoint);
+    if (this.disconnectedCheckpoints.size > 64) {
+      const oldestKey = this.disconnectedCheckpoints.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.disconnectedCheckpoints.delete(oldestKey);
+      }
+    }
+    return true;
+  }
+
+  getDisconnectedCheckpoint(chatId: ThreadId): ActiveSharedRequestRecord | undefined {
+    return this.disconnectedCheckpoints.get(chatId);
   }
 
   /**
@@ -479,6 +558,7 @@ export class SharedContextState {
 
   /** Removes a completed or cancelled request's active context from all future model inputs. */
   recordCompletedRequest(chatId: ThreadId, requestId?: TurnId): boolean {
+    this.disconnectedCheckpoints.delete(chatId);
     const existing = this.activeRecords.get(chatId);
     if (!existing) return false;
     if (requestId !== undefined && existing.requestId !== requestId) return false;
@@ -488,6 +568,7 @@ export class SharedContextState {
 
   clearAllActive(): void {
     this.activeRecords.clear();
+    this.disconnectedCheckpoints.clear();
   }
 
   buildRecoveryEntries(
@@ -543,6 +624,8 @@ export class SharedContextState {
               ),
             }
           : {}),
+        ...(record.parked ? { parked: true } : {}),
+        ...(record.waitSummary ? { waitSummary: record.waitSummary } : {}),
         ...(record.unknownOutcome
           ? {
               reconcileBeforeRetry:

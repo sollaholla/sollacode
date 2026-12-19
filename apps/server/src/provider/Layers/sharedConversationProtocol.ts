@@ -270,30 +270,133 @@ type SharedReply = typeof SharedReply.Type;
 const decodeReply = Schema.decodeUnknownOption(Schema.fromJsonString(SharedReply));
 const MAX_FRAME_CHARS = 512 * 1024;
 function decode(line: string) {
-  if (line.length > MAX_FRAME_CHARS) return;
-  const frame = Option.getOrUndefined(decodeReply(line));
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.length > MAX_FRAME_CHARS) return;
+  const frame = Option.getOrUndefined(decodeReply(trimmed));
   if (!frame || frame.chatId.length > 1024 || frame.requestId.length > 128) return;
   if ((frame.type === "update" || frame.type === "final") && !frame.text?.trim()) return;
   return frame;
+}
+
+const FENCE_LINE_RE = /^```[a-zA-Z0-9_-]*$/;
+
+/**
+ * Extracts one or more complete top-level JSON objects from a trimmed string
+ * that starts with `{` (handling concatenated `}{` objects without newlines),
+ * returning any incomplete trailing object fragment when pretty-printed across
+ * multiple lines.
+ */
+function scanJsonObjects(text: string): {
+  readonly objects: ReadonlyArray<string>;
+  readonly incomplete: string | null;
+} {
+  const objects: string[] = [];
+  let start = -1;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (start === -1) {
+      if (ch === "{") {
+        start = i;
+        depth = 1;
+        inString = false;
+        escaped = false;
+      }
+      continue;
+    }
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        objects.push(text.slice(start, i + 1));
+        start = -1;
+      }
+    }
+  }
+  return {
+    objects,
+    incomplete: start !== -1 && depth > 0 ? text.slice(start) : null,
+  };
 }
 
 /** The native stream may split a frame anywhere or repeat its deltas as
  * item detail. Never use unaddressed prose as a fallback. */
 export function sharedReplyReader() {
   let remainder = "";
+  let multiline = "";
   let dropping = false;
   let streamed = false;
   function reset() {
     remainder = "";
+    multiline = "";
     dropping = false;
     streamed = false;
   }
   function read(event: ProviderRuntimeEvent) {
     const frames: SharedReply[] = [];
-    const consume = (line: string) => {
-      const frame = !dropping && decode(line);
+    const emitDecoded = (candidate: string) => {
+      const frame = decode(candidate);
       if (frame) frames.push(frame);
-      dropping = false;
+    };
+    const consume = (line: string) => {
+      if (dropping) {
+        dropping = false;
+        multiline = "";
+        return;
+      }
+      const trimmed = line.trim();
+      if (!trimmed || FENCE_LINE_RE.test(trimmed)) {
+        if (multiline) {
+          const scanned = scanJsonObjects(multiline);
+          for (const obj of scanned.objects) emitDecoded(obj);
+          multiline = "";
+        }
+        return;
+      }
+      if (multiline) {
+        const combined = `${multiline}\n${trimmed}`;
+        if (combined.length > MAX_FRAME_CHARS) {
+          multiline = "";
+          return;
+        }
+        const scanned = scanJsonObjects(combined);
+        for (const obj of scanned.objects) emitDecoded(obj);
+        multiline = scanned.incomplete ?? "";
+        return;
+      }
+      const direct = decode(trimmed);
+      if (direct) {
+        frames.push(direct);
+        return;
+      }
+      if (trimmed.startsWith("{")) {
+        const scanned = scanJsonObjects(trimmed);
+        for (const obj of scanned.objects) emitDecoded(obj);
+        multiline = scanned.incomplete ?? "";
+      }
+    };
+    const flushAll = () => {
+      consume(remainder);
+      if (multiline) {
+        const scanned = scanJsonObjects(multiline);
+        for (const obj of scanned.objects) emitDecoded(obj);
+        multiline = "";
+      }
     };
     if (event.type === "content.delta" && event.payload.streamKind === "assistant_text") {
       streamed = true;
@@ -311,14 +414,19 @@ export function sharedReplyReader() {
       if (remainder.length + chunk.length - start > MAX_FRAME_CHARS) {
         dropping = true;
         remainder = "";
+        multiline = "";
       } else if (!dropping) remainder += chunk.slice(start);
     } else if (event.type === "item.completed" && event.payload.itemType === "assistant_message") {
       if (!streamed && event.payload.detail && event.payload.detail.length <= MAX_FRAME_CHARS) {
         for (const line of event.payload.detail.split("\n")) consume(line);
-      } else consume(remainder);
+        if (multiline) {
+          const scanned = scanJsonObjects(multiline);
+          for (const obj of scanned.objects) emitDecoded(obj);
+        }
+      } else flushAll();
       reset();
     } else if (event.type === "turn.completed") {
-      consume(remainder);
+      flushAll();
       reset();
     }
     return frames;

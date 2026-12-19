@@ -463,7 +463,12 @@ export const PROVIDER_CAPACITY_ACTIVITY_KIND = "provider.capacity.changed";
 export const ProviderCapacityActivity = Schema.Struct({
   messageId: MessageId,
   limit: Schema.NullOr(Schema.Int),
+  queuePosition: Schema.optional(Schema.NullOr(Schema.Int)),
+  queueTotal: Schema.optional(Schema.NullOr(Schema.Int)),
+  activeCount: Schema.optional(Schema.NullOr(Schema.Int)),
+  providerInstanceId: Schema.optional(Schema.NullOr(ProviderInstanceId)),
 });
+export type ProviderCapacityActivity = typeof ProviderCapacityActivity.Type;
 
 export type OrchestrationThreadPendingWork = typeof OrchestrationThreadPendingWork.Type;
 

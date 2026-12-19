@@ -260,6 +260,7 @@ export type ProviderIntentEvent = Extract<
       | "thread.turn-start-requested"
       | "thread.turn-interrupt-requested"
       | "thread.queued-turn-promote-requested"
+      | "thread.capacity-queue-promote-requested"
       | "thread.queued-message-send-now-requested"
       | "thread.task-stop-requested"
       | "thread.approval-response-requested"
@@ -279,7 +280,12 @@ export type TurnStartRequestedEvent = Extract<
 >;
 export type QueuedTurnPromoteRequestedEvent = Extract<
   ProviderIntentEvent,
-  { type: "thread.queued-turn-promote-requested" | "thread.queued-message-send-now-requested" }
+  {
+    type:
+      | "thread.queued-turn-promote-requested"
+      | "thread.capacity-queue-promote-requested"
+      | "thread.queued-message-send-now-requested";
+  }
 >;
 export type TurnStartRequestedPayload = Extract<
   OrchestrationEvent,

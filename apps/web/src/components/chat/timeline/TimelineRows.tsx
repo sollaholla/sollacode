@@ -26,6 +26,7 @@ import { type TurnDiffSummary } from "../../../types";
 import ChatMarkdown from "../../ChatMarkdown";
 import { describeFoldedThought } from "@t3tools/client-runtime/state/thread-activity";
 import {
+  ArrowUpToLineIcon,
   BrainIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -606,7 +607,14 @@ function ProposedPlanTimelineRow({
 }
 
 function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
-  const { sharedModeActive, workingStatusLabel, receivedBy } = use(TimelineRowActivityCtx);
+  const {
+    sharedModeActive,
+    workingStatusLabel,
+    receivedBy,
+    canPromoteCapacityQueue,
+    isPromotingCapacityQueue,
+    onPromoteCapacityQueue,
+  } = use(TimelineRowActivityCtx);
   // The local clock keeps running from the last observed start time. Connection
   // state belongs to the Wi-Fi chip; fresh host data settles this row on reconnect.
   return (
@@ -673,6 +681,19 @@ function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "workin
             </>
           )}
         </span>
+        {canPromoteCapacityQueue && onPromoteCapacityQueue && (
+          <button
+            type="button"
+            onClick={onPromoteCapacityQueue}
+            disabled={isPromotingCapacityQueue}
+            aria-label="Move this message to the front of the queue"
+            data-promote-capacity-queue-button
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/80 bg-accent/60 px-2 py-0.5 text-[11px] font-medium text-foreground/90 transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <ArrowUpToLineIcon className="size-3" aria-hidden />
+            <span>{isPromotingCapacityQueue ? "Moving…" : "Move to front"}</span>
+          </button>
+        )}
         {sharedModeActive && (
           <Popover>
             <PopoverTrigger

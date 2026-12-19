@@ -27,6 +27,7 @@ import {
   QUEUED_MESSAGE_PROMOTION_STALE_MS,
   queuedMessageAutoPromoteDelayMs,
   queuedTurnMessageIds,
+  providerMessageCapacityWait,
   providerMessageProgress,
   sharedTurnState,
   sharedAgentStatus,
@@ -81,6 +82,51 @@ it("shows a wait only until admission and confirms receipt only for the matching
   expect(providerMessageProgress([queued, cleared, received], "next", "active")).toBe("received");
   expect(providerMessageProgress([received], "next", "previous")).toBeNull();
   expect(providerMessageProgress([received], "other", "active")).toBeNull();
+});
+
+it("extracts live queue position and slot metadata with legacy fallback", () => {
+  const rich = activity(PROVIDER_CAPACITY_ACTIVITY_KIND, {
+    messageId: "m1",
+    limit: 6,
+    queuePosition: 2,
+    queueTotal: 5,
+    activeCount: 6,
+    providerInstanceId: "antigravity",
+  });
+  const updated = activity(PROVIDER_CAPACITY_ACTIVITY_KIND, {
+    messageId: "m1",
+    limit: 6,
+    queuePosition: 1,
+    queueTotal: 4,
+    activeCount: 6,
+    providerInstanceId: "antigravity",
+  });
+  const legacy = activity(PROVIDER_CAPACITY_ACTIVITY_KIND, {
+    messageId: "m2",
+    limit: 3,
+  });
+  expect(providerMessageCapacityWait([rich], "m1", null)).toEqual({
+    limit: 6,
+    queuePosition: 2,
+    queueTotal: 5,
+    activeCount: 6,
+    providerInstanceId: "antigravity",
+  });
+  expect(providerMessageCapacityWait([rich, updated], "m1", null)).toEqual({
+    limit: 6,
+    queuePosition: 1,
+    queueTotal: 4,
+    activeCount: 6,
+    providerInstanceId: "antigravity",
+  });
+  expect(providerMessageCapacityWait([legacy], "m2", null)).toEqual({
+    limit: 3,
+    queuePosition: null,
+    queueTotal: null,
+    activeCount: null,
+    providerInstanceId: null,
+  });
+  expect(providerMessageCapacityWait([rich], "m1", "active-turn")).toBeNull();
 });
 
 describe("resolveQueuedTurnPromotionOutcome", () => {

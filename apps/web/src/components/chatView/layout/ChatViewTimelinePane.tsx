@@ -1,15 +1,18 @@
 import {
+  providerMessageCapacityWait,
   providerMessageProgress,
   sharedTurnState,
   sharedAgentStatus,
   isSharedTurnActive,
 } from "@t3tools/client-runtime/state/queued-turn-promotion";
-import { useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY } from "@t3tools/contracts";
 import { describeRunningBackgroundTasks } from "@t3tools/client-runtime/state/thread-activity";
+import { threadEnvironment } from "../../../state/threads";
+import { useAtomCommand } from "../../../state/use-atom-command";
 import { beginComposerImageDrag, endComposerImageDrag } from "~/lib/composerImageDrop";
 import { cn } from "~/lib/utils";
-import { describePendingTurnStart } from "../../ChatView.logic";
+import { describePendingTurnStart, formatCapacityQueueStatusLabel } from "../../ChatView.logic";
 import { ChatNotificationHighlight } from "../../chat/ChatNotificationHighlight";
 import { MessagesTimeline } from "../../chat/MessagesTimeline";
 import { TIMELINE_CONTENT_MAX_WIDTH } from "../../chat/MessagesTimeline.logic";
@@ -164,7 +167,54 @@ export function ChatViewTimelinePane({
         : null,
     [activeThread.activities, newestUserMessageId, activeTurnId, starting],
   );
+  const capacityWait = useMemo(
+    () =>
+      activeTurnId || starting
+        ? providerMessageCapacityWait(activeThread.activities, newestUserMessageId, activeTurnId)
+        : null,
+    [activeThread.activities, newestUserMessageId, activeTurnId, starting],
+  );
   const waitingForSlot = progress === "waiting";
+  const effectiveDeliveryProvider = useMemo(() => {
+    const fromCapacityWait = deliveryProvider.resolveByInstanceId(capacityWait?.providerInstanceId);
+    if (fromCapacityWait) return fromCapacityWait;
+    if (!timelineIsWorking) {
+      return {
+        name: deliveryProvider.requestedName,
+        receiptsExpected: deliveryProvider.requestedReceiptsExpected,
+      };
+    }
+    return {
+      name: deliveryProvider.name,
+      receiptsExpected: deliveryProvider.receiptsExpected,
+    };
+  }, [capacityWait?.providerInstanceId, deliveryProvider, timelineIsWorking]);
+  const promoteCapacityQueue = useAtomCommand(threadEnvironment.promoteCapacityQueue, {
+    reportFailure: false,
+  });
+  const [isPromotingCapacityQueue, setIsPromotingCapacityQueue] = useState(false);
+  const canPromoteCapacityQueue =
+    waitingForSlot &&
+    !timelineIsWorking &&
+    capacityWait !== null &&
+    capacityWait.queuePosition !== null &&
+    capacityWait.queuePosition > 1;
+  const onPromoteCapacityQueue = useCallback(() => {
+    if (isPromotingCapacityQueue || !canPromoteCapacityQueue) return;
+    setIsPromotingCapacityQueue(true);
+    void promoteCapacityQueue({
+      environmentId: activeThread.environmentId,
+      input: { threadId: activeThread.id },
+    }).finally(() => {
+      setIsPromotingCapacityQueue(false);
+    });
+  }, [
+    activeThread.environmentId,
+    activeThread.id,
+    canPromoteCapacityQueue,
+    isPromotingCapacityQueue,
+    promoteCapacityQueue,
+  ]);
   const handoff = useMemo(
     () => sharedTurnState(activeThread.activities, activeTurnId),
     [activeThread.activities, activeTurnId],
@@ -339,8 +389,8 @@ export function ChatViewTimelinePane({
           environmentUnreachable={threadEnvironmentUnreachable}
           deliveredMessageIds={deliveredMessageIds}
           pendingMessageIds={pendingMessageIds}
-          deliveryProviderName={deliveryProvider.name}
-          deliveryReceiptsExpected={deliveryProvider.receiptsExpected}
+          deliveryProviderName={effectiveDeliveryProvider.name}
+          deliveryReceiptsExpected={effectiveDeliveryProvider.receiptsExpected}
           // While a turn runs here the message waits for that turn first, and
           // "Queued" says so.
           deliveryWaitingForCapacity={
@@ -348,6 +398,7 @@ export function ChatViewTimelinePane({
             (!timelineIsWorking &&
               serverPendingWork?.waitingFor === PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY)
           }
+          deliveryCapacityWait={waitingForSlot ? capacityWait : null}
           unsentMessage={unsentMessage}
           sendingAgainMessageIds={sendingNowIdSet}
           onSendAgain={sendUnsentMessageAgain}
@@ -361,12 +412,20 @@ export function ChatViewTimelinePane({
             waitingForSlot || timelineIsWorking || isThreadInterruptible || showsBackgroundWork
           }
           pendingContinuation={visibleAgentAutoResumePending || visibleStartupAutoResumePending}
-          receivedBy={progress === "received" && timelineIsWorking ? deliveryProvider.name : null}
+          receivedBy={
+            progress === "received" && timelineIsWorking ? effectiveDeliveryProvider.name : null
+          }
           sharedModeActive={isSharedTurnActive(handoff)}
+          canPromoteCapacityQueue={canPromoteCapacityQueue}
+          isPromotingCapacityQueue={isPromotingCapacityQueue}
+          onPromoteCapacityQueue={canPromoteCapacityQueue ? onPromoteCapacityQueue : undefined}
           workingStatusLabel={
-            sharedAgentStatus(handoff, deliveryProvider.name) ??
+            sharedAgentStatus(handoff, effectiveDeliveryProvider.name) ??
             (waitingForSlot
-              ? `Queued · ${deliveryProvider.name} is busy in another chat`
+              ? formatCapacityQueueStatusLabel({
+                  providerName: effectiveDeliveryProvider.name,
+                  capacityWait,
+                })
               : // A steer held behind a running subagent stays plain "Working":
                 // the user doesn't need the plumbing (asked 2026-11-16).
                 compactionOperationStage === "compacting"
@@ -391,7 +450,8 @@ export function ChatViewTimelinePane({
                               sessionProviderInstanceId:
                                 activeThread.session?.providerInstanceId ?? null,
                               requestedProviderInstanceId: deliveryProvider.requestedInstanceId,
-                              providerName: deliveryProvider.requestedName,
+                              providerName: effectiveDeliveryProvider.name,
+                              capacityWait,
                             }) ?? "Recovering the interrupted response")
                           : // A turn that happens to have compacted earlier is just a
                             // turn; labelling the rest of it "Continuing after

@@ -137,6 +137,33 @@ describe("WorkingTimelineRow browser geometry", () => {
       expect(container.querySelector("[data-working-status-separator]")).toBeNull();
       expect(container.textContent).toContain("Working for");
       expect(container.textContent).not.toContain("Shared Mode");
+
+      // Verify Move to front button renders when queued behind others and triggers callback, then hides when not promotable.
+      const onPromote = vi.fn();
+      await mount(720, true, {
+        sharedModeActive: false,
+        workingStatusLabel: "Queued (#3 of 5) · Antigravity is busy (6/6 slots)",
+        canPromoteCapacityQueue: true,
+        isPromotingCapacityQueue: false,
+        onPromoteCapacityQueue: onPromote,
+      });
+      const promoteBtn = container.querySelector<HTMLButtonElement>(
+        "[data-promote-capacity-queue-button]",
+      );
+      expect(promoteBtn).not.toBeNull();
+      expect(promoteBtn?.textContent).toContain("Move to front");
+      await act(async () => {
+        promoteBtn!.click();
+      });
+      expect(onPromote).toHaveBeenCalledTimes(1);
+
+      await mount(720, true, {
+        sharedModeActive: false,
+        workingStatusLabel: "Queued (#1 of 5) · Antigravity is busy (6/6 slots)",
+        canPromoteCapacityQueue: false,
+        onPromoteCapacityQueue: undefined,
+      });
+      expect(container.querySelector("[data-promote-capacity-queue-button]")).toBeNull();
     } finally {
       document.documentElement.classList.remove("dark");
       await act(async () => root.unmount());

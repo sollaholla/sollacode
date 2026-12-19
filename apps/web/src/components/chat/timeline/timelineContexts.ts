@@ -1,3 +1,4 @@
+import type { ProviderMessageCapacityWait } from "@t3tools/client-runtime/state/queued-turn-promotion";
 import { type TurnFileReference } from "@t3tools/client-runtime/state/turn-file-references";
 import {
   type EnvironmentId,
@@ -78,6 +79,8 @@ export interface TimelineRowSharedState {
   deliveryReceiptsExpected: boolean;
   /** The server holds the newest queued send until its provider has a free slot. */
   deliveryWaitingForCapacity: boolean;
+  /** Live queue position and active-slot count while waiting for a free provider slot. */
+  deliveryCapacityWait: ProviderMessageCapacityWait | null;
   /** The newest user message when its delivery failed for good. */
   unsentMessage: UnsentMessage | null;
   /** Unsent messages whose Send again request is in flight. */
@@ -133,6 +136,9 @@ export interface TimelineRowActivityState {
   sharedModeActive?: boolean;
   workingStatusLabel: string | null;
   receivedBy?: string | null;
+  canPromoteCapacityQueue?: boolean;
+  isPromotingCapacityQueue?: boolean;
+  onPromoteCapacityQueue?: (() => void) | undefined;
   environmentUnreachable: boolean;
   isRevertingCheckpoint: boolean;
   activeTurnInProgress: boolean;

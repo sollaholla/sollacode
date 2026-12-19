@@ -197,6 +197,68 @@ export function sharedTurnNotice(state: ProviderSharedTurnState | undefined): st
 
 const isCapacityActivity = Schema.is(ProviderCapacityActivity);
 
+export interface ProviderMessageCapacityWait {
+  readonly limit: number;
+  readonly queuePosition: number | null;
+  readonly queueTotal: number | null;
+  readonly activeCount: number | null;
+  readonly providerInstanceId: string | null;
+}
+
+/**
+ * Latest capacity-wait metadata for `messageId` while no turn is active yet.
+ * Returns null once the message is delivered, a turn starts, or the wait ends.
+ */
+export function providerMessageCapacityWait(
+  activities: readonly Pick<OrchestrationThreadActivity, "turnId" | "kind" | "payload">[],
+  messageId: string | null | undefined,
+  activeTurnId: string | null | undefined,
+): ProviderMessageCapacityWait | null {
+  if (!messageId || activeTurnId) return null;
+  for (let i = activities.length - 1; i >= 0; i--) {
+    const activity = activities[i];
+    if (!activity) continue;
+    if (
+      activity.kind === MESSAGE_DELIVERED_ACTIVITY_KIND &&
+      payloadRecord(activity.payload)?.messageId === messageId
+    ) {
+      return null;
+    }
+    if (
+      activity.kind === PROVIDER_CAPACITY_ACTIVITY_KIND &&
+      isCapacityActivity(activity.payload) &&
+      activity.payload.messageId === messageId
+    ) {
+      if (activity.payload.limit === null) return null;
+      const queuePosition =
+        typeof activity.payload.queuePosition === "number" && activity.payload.queuePosition > 0
+          ? activity.payload.queuePosition
+          : null;
+      const queueTotal =
+        typeof activity.payload.queueTotal === "number" && activity.payload.queueTotal > 0
+          ? activity.payload.queueTotal
+          : null;
+      const activeCount =
+        typeof activity.payload.activeCount === "number" && activity.payload.activeCount >= 0
+          ? activity.payload.activeCount
+          : null;
+      const providerInstanceId =
+        typeof activity.payload.providerInstanceId === "string" &&
+        activity.payload.providerInstanceId.length > 0
+          ? activity.payload.providerInstanceId
+          : null;
+      return {
+        limit: activity.payload.limit,
+        queuePosition,
+        queueTotal,
+        activeCount,
+        providerInstanceId,
+      };
+    }
+  }
+  return null;
+}
+
 /** Only a receipt for this message and the current turn can claim the provider has it. */
 export function providerMessageProgress(
   activities: readonly Pick<OrchestrationThreadActivity, "turnId" | "kind" | "payload">[],

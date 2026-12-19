@@ -2577,4 +2577,143 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
         );
       }),
   );
+
+  it.effect(
+    "reconcileProviderSwitch cancels stale synthetic/nudge work on the old provider and retargets queued user sends",
+    () =>
+      Effect.gen(function* () {
+        const repository = yield* ThreadWorkObligationRepository;
+        const threadId = ThreadId.make("thread-provider-switch-reconcile");
+        yield* insertThread(threadId);
+        const codex = ProviderInstanceId.make("codex");
+        const antigravity = ProviderInstanceId.make("antigravity");
+
+        yield* repository.insert({
+          obligationId: "stale-continuation",
+          threadId,
+          sourceTurnId: TurnId.make("turn-old-1"),
+          kind: "agent-continuation",
+          state: "pending",
+          providerInstanceId: codex,
+          attempt: 0,
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+        yield* repository.insert({
+          obligationId: "stale-nudge",
+          threadId,
+          sourceTurnId: TurnId.make("turn-start:response-request-nudge:msg-1"),
+          kind: "active-turn-recovery",
+          state: "pending",
+          providerInstanceId: codex,
+          attempt: 0,
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+        yield* repository.insert({
+          obligationId: "queued-user-msg",
+          threadId,
+          sourceTurnId: TurnId.make("turn-start:user-msg-1"),
+          kind: "active-turn-recovery",
+          state: "pending",
+          providerInstanceId: codex,
+          attempt: 0,
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: WAITING_FOR_PROVIDER_CAPACITY_REASON,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        const result = yield* repository.reconcileProviderSwitch!({
+          threadId,
+          nextProviderInstanceId: antigravity,
+          updatedAt: later,
+        });
+        assert.deepEqual(result, { cancelled: 2, retargeted: 1 });
+
+        const cont = Option.getOrThrow(yield* repository.getById("stale-continuation"));
+        assert.strictEqual(cont.state, "cancelled");
+        const nudge = Option.getOrThrow(yield* repository.getById("stale-nudge"));
+        assert.strictEqual(nudge.state, "cancelled");
+        const userRow = Option.getOrThrow(yield* repository.getById("queued-user-msg"));
+        assert.strictEqual(userRow.state, "pending");
+        assert.strictEqual(userRow.providerInstanceId, antigravity);
+        assert.isNull(userRow.blockedReason);
+      }),
+  );
+
+  it.effect(
+    "lists earlier pending user deliveries for FIFO steering and cancels pending nudges on user supersede",
+    () =>
+      Effect.gen(function* () {
+        const repository = yield* ThreadWorkObligationRepository;
+        const threadId = ThreadId.make("thread-fifo-steer-order");
+        yield* insertThread(threadId);
+        yield* repository.insert({
+          obligationId: "nudge-before-user",
+          threadId,
+          sourceTurnId: TurnId.make("turn-start:response-request-nudge:a1"),
+          kind: "active-turn-recovery",
+          state: "pending",
+          providerInstanceId,
+          attempt: 0,
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+        yield* repository.insert({
+          obligationId: "user-first",
+          threadId,
+          sourceTurnId: TurnId.make("turn-start:user-1"),
+          kind: "active-turn-recovery",
+          state: "pending",
+          providerInstanceId,
+          attempt: 0,
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        const earlier = yield* repository.listPendingUserDeliveriesBefore!({
+          threadId,
+          beforeCreatedAt: later,
+          excludeSourceTurnId: TurnId.make("turn-start:user-2"),
+        });
+        assert.deepEqual(
+          earlier.map((row) => row.obligationId),
+          ["user-first"],
+        );
+
+        yield* repository.cancelByThread({
+          threadId,
+          updatedAt: later,
+          blockedReason: "superseded by user turn",
+          mode: "user-supersede",
+        });
+        assert.strictEqual(
+          Option.getOrThrow(yield* repository.getById("nudge-before-user")).state,
+          "cancelled",
+        );
+        assert.strictEqual(
+          Option.getOrThrow(yield* repository.getById("user-first")).state,
+          "pending",
+        );
+      }),
+  );
 });

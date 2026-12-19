@@ -42,6 +42,7 @@ export type RuntimeOrchestrationEvent = Extract<
       | "thread.session-stop-requested"
       | "thread.turn-interrupt-requested"
       | "thread.queued-turn-promote-requested"
+      | "thread.capacity-queue-promote-requested"
       | "thread.queued-message-send-now-requested"
       | "thread.session-set"
       | "thread.proposed-plan-upserted"
@@ -349,6 +350,7 @@ export function projectRuntimeEvent(
       });
 
     case "thread.queued-turn-promote-requested":
+    case "thread.capacity-queue-promote-requested":
     case "thread.queued-message-send-now-requested":
       return Effect.succeed(nextBase);
 

@@ -27,6 +27,7 @@ import {
   type DeleteThreadInput,
   type InterruptThreadTurnInput,
   type PromoteQueuedThreadTurnsInput,
+  type PromoteThreadCapacityQueueInput,
   type RespondToThreadApprovalInput,
   type RespondToThreadUserInputInput,
   type RevertThreadCheckpointInput,
@@ -51,6 +52,7 @@ import {
   deleteThread,
   interruptThreadTurn,
   promoteQueuedThreadTurns,
+  promoteThreadCapacityQueue,
   respondToThreadApproval,
   respondToThreadUserInput,
   revertThreadCheckpoint,
@@ -267,6 +269,12 @@ export function createThreadEnvironmentAtoms<R, E>(
     promoteQueuedTurns: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:promote-queued-turns",
       execute: (input: PromoteQueuedThreadTurnsInput) => promoteQueuedThreadTurns(input),
+      scheduler,
+      concurrency: threadControlCommandConcurrency,
+    }),
+    promoteCapacityQueue: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:promote-capacity-queue",
+      execute: (input: PromoteThreadCapacityQueueInput) => promoteThreadCapacityQueue(input),
       scheduler,
       concurrency: threadControlCommandConcurrency,
     }),

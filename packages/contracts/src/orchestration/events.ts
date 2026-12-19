@@ -60,6 +60,7 @@ export const OrchestrationEventType = Schema.Literals([
   "thread.turn-start-requested",
   "thread.turn-interrupt-requested",
   "thread.queued-turn-promote-requested",
+  "thread.capacity-queue-promote-requested",
   "thread.queued-message-send-now-requested",
   "thread.task-stop-requested",
   "thread.approval-response-requested",
@@ -258,6 +259,11 @@ export const ThreadQueuedTurnPromoteRequestedPayload = Schema.Struct({
   createdAt: IsoDateTime,
 });
 
+export const ThreadCapacityQueuePromoteRequestedPayload = Schema.Struct({
+  threadId: ThreadId,
+  createdAt: IsoDateTime,
+});
+
 export const ThreadQueuedMessageSendNowRequestedPayload = Schema.Struct({
   threadId: ThreadId,
   messageId: MessageId,
@@ -450,6 +456,11 @@ export const OrchestrationEvent = Schema.Union([
     ...EventBaseFields,
     type: Schema.Literal("thread.queued-turn-promote-requested"),
     payload: ThreadQueuedTurnPromoteRequestedPayload,
+  }),
+  Schema.Struct({
+    ...EventBaseFields,
+    type: Schema.Literal("thread.capacity-queue-promote-requested"),
+    payload: ThreadCapacityQueuePromoteRequestedPayload,
   }),
   Schema.Struct({
     ...EventBaseFields,

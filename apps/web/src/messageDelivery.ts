@@ -4,6 +4,7 @@ import {
   expandDeliveredMessageIds,
   MESSAGE_DELIVERED_ACTIVITY_KIND,
   QUEUED_TURN_PROMOTION_SUCCEEDED_ACTIVITY_KIND,
+  type ProviderMessageCapacityWait,
 } from "@t3tools/client-runtime/state/queued-turn-promotion";
 
 /**
@@ -135,14 +136,27 @@ export function messageDeliveryLabel(
   state: MessageDeliveryState,
   providerName = "provider CLI",
   waitingForCapacity = false,
+  capacityWait?: Pick<
+    ProviderMessageCapacityWait,
+    "queuePosition" | "queueTotal" | "activeCount" | "limit"
+  > | null,
 ): string {
   switch (state) {
     case "pending":
       return "Sending…";
     case "sent":
-      return waitingForCapacity
-        ? `Waiting for a free ${providerName} slot`
-        : `Queued for ${providerName}`;
+      if (waitingForCapacity) {
+        if (
+          capacityWait?.queuePosition != null &&
+          capacityWait.queueTotal != null &&
+          capacityWait.queuePosition > 0 &&
+          capacityWait.queueTotal > 0
+        ) {
+          return `Waiting for a free ${providerName} slot (#${capacityWait.queuePosition} of ${capacityWait.queueTotal})`;
+        }
+        return `Waiting for a free ${providerName} slot`;
+      }
+      return `Queued for ${providerName}`;
     case "read":
       return `Received by ${providerName}`;
   }

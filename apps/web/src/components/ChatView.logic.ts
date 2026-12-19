@@ -9,6 +9,7 @@ import {
   type ThreadId,
   type TurnId,
 } from "@t3tools/contracts";
+import type { ProviderMessageCapacityWait } from "@t3tools/client-runtime/state/queued-turn-promotion";
 import * as Schema from "effect/Schema";
 import {
   type ComposerImageAttachment,
@@ -314,12 +315,36 @@ export function isThreadWorkInterruptible(input: {
  * cancelled the very message they were waiting on. Returns null when nothing
  * is queued, so callers fall back to their own wording.
  */
+export function formatCapacityQueueStatusLabel(input: {
+  readonly providerName: string;
+  readonly capacityWait?: Pick<
+    ProviderMessageCapacityWait,
+    "queuePosition" | "queueTotal" | "activeCount" | "limit"
+  > | null;
+}): string {
+  const wait = input.capacityWait;
+  const hasPosition =
+    wait?.queuePosition != null &&
+    wait.queueTotal != null &&
+    wait.queuePosition > 0 &&
+    wait.queueTotal > 0;
+  const positionSuffix = hasPosition ? ` (#${wait.queuePosition} of ${wait.queueTotal})` : "";
+  if (wait?.activeCount != null && wait.limit > 0) {
+    return `Queued${positionSuffix} · ${input.providerName} is busy (${wait.activeCount}/${wait.limit} slots)`;
+  }
+  return `Queued${positionSuffix} · ${input.providerName} is busy in another chat`;
+}
+
 export function describePendingTurnStart(input: {
   readonly pendingWork: OrchestrationThreadPendingWork | null | undefined;
   readonly latestTurnState: string | null | undefined;
   readonly sessionProviderInstanceId: string | null | undefined;
   readonly requestedProviderInstanceId: string | null | undefined;
   readonly providerName: string;
+  readonly capacityWait?: Pick<
+    ProviderMessageCapacityWait,
+    "queuePosition" | "queueTotal" | "activeCount" | "limit"
+  > | null;
 }): string | null {
   if (
     input.pendingWork?.kind !== "active-turn-recovery" ||
@@ -328,9 +353,18 @@ export function describePendingTurnStart(input: {
     return null;
   }
   if (input.pendingWork.state === "pending") {
-    return input.pendingWork.waitingFor === PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY
-      ? `Waiting for a free ${input.providerName} slot`
-      : `Queued for ${input.providerName}`;
+    if (input.pendingWork.waitingFor === PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY) {
+      if (
+        input.capacityWait?.queuePosition != null &&
+        input.capacityWait.queueTotal != null &&
+        input.capacityWait.queuePosition > 0 &&
+        input.capacityWait.queueTotal > 0
+      ) {
+        return `Waiting for a free ${input.providerName} slot (#${input.capacityWait.queuePosition} of ${input.capacityWait.queueTotal})`;
+      }
+      return `Waiting for a free ${input.providerName} slot`;
+    }
+    return `Queued for ${input.providerName}`;
   }
   if (input.pendingWork.state === "sleeping") {
     return `Waiting to retry ${input.providerName}`;

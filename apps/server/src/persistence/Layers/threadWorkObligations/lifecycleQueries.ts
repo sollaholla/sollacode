@@ -10,6 +10,7 @@ import {
   MarkExecutingThreadWorkReasonInput,
   MarkProviderCapacityWaitInput,
   PruneTerminalThreadWorkInput,
+  ReconcileProviderSwitchInput,
   RecoverOrphanedThreadWorkInput,
   STOPPED_BEFORE_SEND_REASON,
   SYNTHETIC_DISPATCH_ADMITTED_REASON,
@@ -410,7 +411,14 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
         AND (
           ${input.mode} = 'thread-terminal'
           OR ${input.mode} = 'user-stop'
-          OR NOT (state = 'pending' AND kind = 'active-turn-recovery')
+          OR NOT (
+            state = 'pending'
+            AND kind = 'active-turn-recovery'
+            AND NOT (
+              ${input.mode} = 'user-supersede'
+              AND source_turn_id LIKE 'turn-start:response-request-nudge:%'
+            )
+          )
         )
         AND (
           ${input.mode} <> 'user-supersede'
@@ -575,6 +583,55 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
         )
     `;
 
+  const cancelStaleProviderObligations = SqlSchema.findAll({
+    Request: ReconcileProviderSwitchInput,
+    Result: ReturnedId,
+    execute: (input) => sql`
+      UPDATE thread_work_obligations
+      SET
+        state = 'cancelled',
+        next_attempt_at = NULL,
+        claimed_at = NULL,
+        lease_expires_at = NULL,
+        blocked_reason = 'provider switched before dispatch',
+        updated_at = ${iso(input.updatedAt)}
+      WHERE thread_id = ${input.threadId}
+        AND provider_instance_id <> ${input.nextProviderInstanceId}
+        AND state IN ('pending', 'sleeping', 'blocked-authentication')
+        AND (
+          kind <> 'active-turn-recovery'
+          OR source_turn_id LIKE 'turn-start:response-request-nudge:%'
+          OR source_turn_id LIKE 'turn-start:browser-tab-cleanup:%'
+          OR source_turn_id LIKE ${`turn-start:${PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX}%`}
+        )
+      RETURNING obligation_id AS "obligationId"
+    `,
+  });
+
+  const retargetQueuedUserDeliveries = SqlSchema.findAll({
+    Request: ReconcileProviderSwitchInput,
+    Result: ReturnedId,
+    execute: (input) => sql`
+      UPDATE thread_work_obligations
+      SET
+        provider_instance_id = ${input.nextProviderInstanceId},
+        state = 'pending',
+        next_attempt_at = NULL,
+        claimed_at = NULL,
+        lease_expires_at = NULL,
+        blocked_reason = NULL,
+        updated_at = ${iso(input.updatedAt)}
+      WHERE thread_id = ${input.threadId}
+        AND provider_instance_id <> ${input.nextProviderInstanceId}
+        AND kind = 'active-turn-recovery'
+        AND state IN ('pending', 'sleeping', 'blocked-authentication')
+        AND source_turn_id NOT LIKE 'turn-start:response-request-nudge:%'
+        AND source_turn_id NOT LIKE 'turn-start:browser-tab-cleanup:%'
+        AND source_turn_id NOT LIKE ${`turn-start:${PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX}%`}
+      RETURNING obligation_id AS "obligationId"
+    `,
+  });
+
   return {
     claimRow,
     transitionRow,
@@ -584,6 +641,8 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
     markProviderCapacityWaitRow,
     settleUndeliveredQueuedDeliveries,
     cancelRowsByThread,
+    cancelStaleProviderObligations,
+    retargetQueuedUserDeliveries,
     recoverOrphanedClaimRows,
     pruneTerminalRows,
     yieldSleepingWorkRows,

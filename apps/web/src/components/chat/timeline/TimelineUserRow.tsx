@@ -41,6 +41,7 @@ import {
 import { Button } from "../../ui/button";
 import { MessageCopyButton } from "../MessageCopyButton";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
+import type { ProviderMessageCapacityWait } from "@t3tools/client-runtime/state/queued-turn-promotion";
 import {
   type MessageDeliveryState,
   messageDeliveryLabel,
@@ -280,6 +281,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
             state={deliveryState}
             providerName={ctx.deliveryProviderName}
             waitingForCapacity={ctx.deliveryWaitingForCapacity}
+            capacityWait={ctx.deliveryCapacityWait}
           />
         ) : null}
         {unsent ? (
@@ -373,6 +375,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
             state={deliveryState}
             providerName={ctx.deliveryProviderName}
             waitingForCapacity={ctx.deliveryWaitingForCapacity}
+            capacityWait={ctx.deliveryCapacityWait}
           />
         ) : null}
         {unsent ? (
@@ -506,6 +509,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
             state={deliveryState}
             providerName={ctx.deliveryProviderName}
             waitingForCapacity={ctx.deliveryWaitingForCapacity}
+            capacityWait={ctx.deliveryCapacityWait}
           />
         ) : null}
         {unsent ? (
@@ -628,6 +632,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
           state={deliveryState}
           providerName={ctx.deliveryProviderName}
           waitingForCapacity={ctx.deliveryWaitingForCapacity}
+          capacityWait={ctx.deliveryCapacityWait}
         />
       ) : null}
       {unsent ? (
@@ -834,12 +839,21 @@ function MessageDeliveryIndicator({
   state,
   providerName,
   waitingForCapacity,
+  capacityWait,
 }: {
   state: Exclude<MessageDeliveryState, "pending"> | "pending";
   providerName: string;
   waitingForCapacity: boolean;
+  capacityWait?: ProviderMessageCapacityWait | null;
 }) {
-  const label = messageDeliveryLabel(state, providerName, waitingForCapacity);
+  const label = messageDeliveryLabel(state, providerName, waitingForCapacity, capacityWait);
+  const tooltipLabel =
+    state === "sent" &&
+    waitingForCapacity &&
+    capacityWait?.activeCount != null &&
+    capacityWait.limit > 0
+      ? `${label} · ${capacityWait.activeCount}/${capacityWait.limit} active slots`
+      : label;
   const showInlineStatus = state !== "read";
 
   return (
@@ -871,7 +885,7 @@ function MessageDeliveryIndicator({
         )}
         {showInlineStatus ? <span>{label}</span> : null}
       </TooltipTrigger>
-      <TooltipPopup>{label}</TooltipPopup>
+      <TooltipPopup>{tooltipLabel}</TooltipPopup>
     </Tooltip>
   );
 }

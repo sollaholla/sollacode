@@ -682,10 +682,10 @@ export function makeTurnDispatch(
       let stale: ProviderAdapterRequestError | undefined;
       const result = yield* sendPreparedTurn(request, {
         ...options,
-        onCapacityWait: (limit) =>
+        onCapacityWait: (status) =>
           Effect.sync(() => {
-            if (limit !== null) waited = true;
-          }).pipe(Effect.andThen(options?.onCapacityWait?.(limit) ?? Effect.void)),
+            if (status !== null) waited = true;
+          }).pipe(Effect.andThen(options?.onCapacityWait?.(status) ?? Effect.void)),
         beforeNativeDispatch: Effect.gen(function* () {
           if (waited) {
             const latest = yield* resolveSharedSelection(assigned.instanceId).pipe(Effect.result);

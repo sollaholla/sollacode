@@ -1323,8 +1323,8 @@ it.effect(
       const next = yield* adapter.withTurnAdmission!(
         { threadId: b },
         send(b).pipe(Effect.map((turn) => ({ turn }))),
-        (limit) =>
-          limit === null ? Effect.void : Deferred.succeed(waiting, undefined).pipe(Effect.asVoid),
+        (status) =>
+          status === null ? Effect.void : Deferred.succeed(waiting, undefined).pipe(Effect.asVoid),
       ).pipe(Effect.forkChild);
       yield* Deferred.await(waiting);
       assert.equal(fake.sendTurn.mock.calls.length, 1);
@@ -1346,7 +1346,7 @@ it.effect("bounds shared focus over 1000 queued requests without exposing the ba
     );
     const ids = Array.from({ length: 1000 }, (_, i) => asThreadId("focus-" + i));
     const delivered = yield* Queue.unbounded<{ threadId: ThreadId; turnId: TurnId }>();
-    let waiting = 0;
+    const waitingSet = new Set<ThreadId>();
     let peak = 0;
     for (const threadId of ids) {
       yield* start(threadId);
@@ -1362,9 +1362,15 @@ it.effect("bounds shared focus over 1000 queued requests without exposing the ba
           ),
           Effect.map((turn) => ({ turn })),
         ),
-        (limit) =>
+        (status) =>
           Effect.sync(() => {
-            waiting += limit === null ? -1 : 1;
+            if (status === null) {
+              waitingSet.delete(threadId);
+            } else {
+              assert.isAtLeast(status.queuePosition, 1);
+              assert.isAtLeast(status.queueTotal, status.queuePosition);
+              waitingSet.add(threadId);
+            }
           }),
       ).pipe(Effect.forkChild({ startImmediately: true }));
     }
@@ -1378,7 +1384,7 @@ it.effect("bounds shared focus over 1000 queued requests without exposing the ba
       assert.equal((yield* next("turn.completed")).threadId, id);
     }
     assert.equal(peak, 3);
-    assert.equal(waiting, 0);
+    assert.equal(waitingSet.size, 0);
     assert.equal(fake.sendTurn.mock.calls.length, 1000);
     assert.equal(fake.startSession.mock.calls.length, 84);
     for (const [index, [input]] of fake.sendTurn.mock.calls.entries()) {
@@ -1462,6 +1468,241 @@ it.effect("clears only active routes on disconnect and reconnects once", () =>
     yield* send(b);
     assert.equal(fake.startSession.mock.calls.length, 2);
   }),
+);
+
+it.effect("defaults shared concurrency to 6 active slots and reports 7th waiter at #1 of 1", () =>
+  Effect.gen(function* () {
+    const { adapter, start, send, delta, reply, next } = yield* sharedFixture(CODEX_DRIVER, true);
+    const ids = Array.from({ length: 7 }, (_, i) => asThreadId(`six-slots-${i}`));
+    for (const id of ids) yield* start(id);
+    const activeTurns: Array<{ threadId: ThreadId; turnId: TurnId }> = [];
+    for (let i = 0; i < 6; i += 1) {
+      const turn = yield* adapter.withTurnAdmission!(
+        { threadId: ids[i]! },
+        send(ids[i]!).pipe(Effect.map((result) => ({ turn: result }))),
+      );
+      activeTurns.push(turn.turn);
+    }
+    const seventhStatuses: Array<{
+      limit: number;
+      queuePosition: number;
+      queueTotal: number;
+      activeCount: number;
+    } | null> = [];
+    const seventhWaiting = yield* Deferred.make<void>();
+    const seventh = yield* adapter.withTurnAdmission!(
+      { threadId: ids[6]! },
+      send(ids[6]!).pipe(Effect.map((result) => ({ turn: result }))),
+      (status) =>
+        Effect.sync(() => {
+          seventhStatuses.push(status);
+        }).pipe(
+          Effect.andThen(
+            status !== null
+              ? Deferred.succeed(seventhWaiting, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+          ),
+        ),
+    ).pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.await(seventhWaiting);
+    assert.deepInclude(seventhStatuses[0], {
+      limit: 6,
+      queuePosition: 1,
+      queueTotal: 1,
+      activeCount: 6,
+    });
+    delta(reply(activeTurns[0]!.threadId, activeTurns[0]!.turnId, "final", "done"));
+    yield* next("turn.completed");
+    assert.equal((yield* Fiber.join(seventh)).turn.threadId, ids[6]);
+    assert.isNull(seventhStatuses.at(-1));
+  }),
+);
+
+it.effect(
+  "publishes live queue positions, promotes urgent waiters to front, and handles promotion races",
+  () =>
+    Effect.gen(function* () {
+      const { adapter, start, send, delta, reply, next, a, b } = yield* sharedFixture(
+        CODEX_DRIVER,
+        true,
+        undefined,
+        { maxActiveRequests: 1 },
+      );
+      const c = asThreadId("queue-c");
+      const d = asThreadId("queue-d");
+      const missing = asThreadId("queue-missing");
+      for (const id of [a, b, c, d]) yield* start(id);
+      const first = yield* send(a);
+
+      const seen = new Map<ThreadId, Array<{ pos: number; total: number } | null>>();
+      const waitReady = new Map<ThreadId, Deferred.Deferred<void>>();
+      for (const id of [b, c, d]) {
+        seen.set(id, []);
+        waitReady.set(id, yield* Deferred.make<void>());
+      }
+      const enqueue = (id: ThreadId) =>
+        adapter.withTurnAdmission!(
+          { threadId: id },
+          send(id).pipe(Effect.map((turn) => ({ turn }))),
+          (status) =>
+            Effect.sync(() => {
+              seen
+                .get(id)!
+                .push(
+                  status === null ? null : { pos: status.queuePosition, total: status.queueTotal },
+                );
+            }).pipe(
+              Effect.andThen(
+                status !== null
+                  ? Deferred.succeed(waitReady.get(id)!, undefined).pipe(Effect.asVoid)
+                  : Effect.void,
+              ),
+            ),
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+
+      const fiberB = yield* enqueue(b);
+      yield* Deferred.await(waitReady.get(b)!);
+      const fiberC = yield* enqueue(c);
+      yield* Deferred.await(waitReady.get(c)!);
+      const fiberD = yield* enqueue(d);
+      yield* Deferred.await(waitReady.get(d)!);
+
+      assert.deepEqual(seen.get(d)!.at(-1), { pos: 3, total: 3 });
+
+      // Race checks: already active and unknown thread.
+      assert.deepEqual(yield* adapter.promoteWaitingTurn!(a), {
+        promoted: false,
+        reason: "already-active",
+      });
+      assert.deepEqual(yield* adapter.promoteWaitingTurn!(missing), {
+        promoted: false,
+        reason: "not-waiting",
+      });
+
+      // Promote d from #3 to #1; promoting again is a clean already-front no-op.
+      assert.deepEqual(yield* adapter.promoteWaitingTurn!(d), {
+        promoted: true,
+        queuePosition: 1,
+        queueTotal: 3,
+      });
+      assert.deepEqual(yield* adapter.promoteWaitingTurn!(d), {
+        promoted: false,
+        reason: "already-front",
+        queuePosition: 1,
+        queueTotal: 3,
+      });
+
+      // Cancel b while waiting; remaining order must be [d, c].
+      yield* adapter.stopSession(b);
+      assert.equal((yield* Fiber.join(fiberB).pipe(Effect.result))._tag, "Failure");
+
+      // Freeing slot A must admit promoted urgent chat D before C.
+      delta(reply(a, first.turnId, "final", "done-a"));
+      yield* next("turn.completed");
+      const admittedD = yield* Fiber.join(fiberD);
+      assert.equal(admittedD.turn.threadId, d);
+      assert.isNull(seen.get(d)!.at(-1));
+
+      delta(reply(d, admittedD.turn.turnId, "final", "done-d"));
+      yield* next("turn.completed");
+      const admittedC = yield* Fiber.join(fiberC);
+      assert.equal(admittedC.turn.threadId, c);
+      assert.isNull(seen.get(c)!.at(-1));
+    }),
+);
+
+it.effect(
+  "parks long-waiting shared tasks to admit waiting chats without dropping the parked chat",
+  () =>
+    Effect.gen(function* () {
+      const { adapter, fake, start, send, delta, reply, emit, next, a, b } = yield* sharedFixture(
+        CODEX_DRIVER,
+        true,
+        undefined,
+        { maxActiveRequests: 1, parkWaitingAfterMs: 1_000 },
+      );
+      yield* start(a);
+      yield* start(b);
+      const first = yield* send(a);
+      delta(reply(a, first.turnId, "waiting"));
+      yield* next("session.state.changed");
+      // Advance past the quiet waiting threshold so chat A can safely yield its slot.
+      yield* TestClock.adjust("2 seconds");
+
+      // Chat B enters admission and immediately triggers parking of chat A, admitting B without interrupting A.
+      const admittedB = yield* adapter.withTurnAdmission!(
+        { threadId: b },
+        send(b).pipe(Effect.map((turn) => ({ turn }))),
+      );
+      assert.equal(admittedB.turn.threadId, b);
+
+      // Chat B finishes and native turn ends; parked chat A must stay alive (not failed with missingSharedReply).
+      delta(reply(b, admittedB.turn.turnId, "final", "done-b"));
+      const doneB = yield* next("turn.completed");
+      assert.equal(doneB.threadId, b);
+      assert.deepInclude(doneB.payload, { state: "completed" });
+      emit("turn.completed", { state: "completed" });
+
+      // Chat A is still running and can receive a follow-up / final cleanly.
+      const sessions = yield* adapter.listSessions();
+      assert.equal(sessions.find((s) => s.threadId === a)?.activeTurnId, first.turnId);
+      yield* send(a);
+      delta(reply(a, first.turnId, "final", "done-a"));
+      const doneA = yield* next("turn.completed");
+      assert.equal(doneA.threadId, a);
+      assert.deepInclude(doneA.payload, { state: "completed" });
+      assert.isAtLeast(fake.sendTurn.mock.calls.length, 3);
+    }),
+);
+
+it.effect(
+  "parses fenced, pretty-printed, and concatenated shared JSON frames and preserves tool-active progress",
+  () =>
+    Effect.gen(function* () {
+      const { fake, start, send, delta, emit, next, a } = yield* sharedFixture(ANTIGRAVITY_DRIVER);
+      yield* start(a);
+      const first = yield* send(a);
+      // Fenced multi-line pretty JSON + concatenated single-line JSON frames.
+      delta(
+        "```json\n" +
+          JSON.stringify(
+            { chatId: a, requestId: first.turnId, type: "update", text: "Step 0" },
+            null,
+            2,
+          ) +
+          "\n```\n",
+      );
+      assert.equal((yield* next("content.delta")).threadId, a);
+
+      // 6 consecutive tool-backed turns with updates must NOT hit the 4-turn missingSharedReply cap.
+      for (let step = 1; step <= 6; step += 1) {
+        emit("item.started", { itemType: "command_execution", status: "inProgress" });
+        emit("item.completed", { itemType: "command_execution", status: "completed" });
+        delta(
+          JSON.stringify({ chatId: a, requestId: first.turnId, type: "working" }) +
+            JSON.stringify({
+              chatId: a,
+              requestId: first.turnId,
+              type: "update",
+              text: `Tool step ${step}`,
+            }) +
+            "\n",
+        );
+        emit("turn.completed", { state: "completed" });
+      }
+      delta(
+        JSON.stringify({
+          chatId: a,
+          requestId: first.turnId,
+          type: "final",
+          text: "All tool steps completed cleanly",
+        }) + "\n",
+      );
+      const completed = yield* next("turn.completed");
+      assert.equal(completed.threadId, a);
+      assert.deepInclude(completed.payload, { state: "completed" });
+      assert.isAtLeast(fake.sendTurn.mock.calls.length, 7);
+    }),
 );
 
 const vibeDeployRouting = makeProviderServiceLayer();

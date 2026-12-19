@@ -140,6 +140,49 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     return yield* promote(routed.threadId, input.messageIds);
   });
 
+  const promoteWaitingTurn: NonNullable<ProviderServiceMethod<"promoteWaitingTurn">> = Effect.fn(
+    "promoteWaitingTurn",
+  )(function* (input) {
+    const binding = Option.getOrUndefined(
+      yield* directory.getBinding(input.threadId).pipe(Effect.orElseSucceed(() => Option.none())),
+    );
+    const tried = new Set<ProviderInstanceId>();
+    const tryInstance = (instanceId: ProviderInstanceId) =>
+      Effect.gen(function* () {
+        tried.add(instanceId);
+        const adapter = yield* registry
+          .getByInstance(instanceId)
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (!adapter?.promoteWaitingTurn) return null;
+        return yield* adapter.promoteWaitingTurn(input.threadId).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("ProviderService.promoteWaitingTurn.failed", {
+              threadId: input.threadId,
+              providerInstanceId: instanceId,
+              error,
+            }).pipe(Effect.as(null)),
+          ),
+        );
+      });
+    if (binding?.providerInstanceId !== undefined) {
+      const boundResult = yield* tryInstance(binding.providerInstanceId);
+      if (boundResult !== null && boundResult.reason !== "not-waiting") {
+        return boundResult;
+      }
+    }
+    const instances = yield* registry
+      .listInstances()
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProviderInstanceId>));
+    for (const instanceId of instances) {
+      if (tried.has(instanceId)) continue;
+      const result = yield* tryInstance(instanceId);
+      if (result !== null && result.reason !== "not-waiting") {
+        return result;
+      }
+    }
+    return { promoted: false, reason: "not-waiting" as const };
+  });
+
   const stopTask: ProviderServiceMethod<"stopTask"> = Effect.fn("stopTask")(function* (rawInput) {
     const input = yield* decodeInputOrValidationError({
       operation: "ProviderService.stopTask",
@@ -613,6 +656,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     sendTurn,
     interruptTurn,
     promoteQueuedTurn,
+    promoteWaitingTurn,
     stopTask,
     respondToRequest,
     respondToUserInput,

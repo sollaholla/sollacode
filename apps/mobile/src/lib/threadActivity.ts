@@ -1,4 +1,5 @@
 import {
+  providerMessageCapacityWait,
   providerMessageProgress,
   sharedTurnState,
   sharedAgentStatus,
@@ -315,13 +316,23 @@ export function buildThreadFeed(
     (message) => message.role === "user" && !message.voiceTranscript,
   );
   const progress = providerMessageProgress(thread.activities, newest?.id, activeId);
+  const capacityWait = providerMessageCapacityWait(thread.activities, newest?.id, activeId);
   const sharedState = sharedTurnState(thread.activities, activeId);
   if (newest && (progress || sharedState)) {
-    const name = redactSensitiveTextInline(
-      formatAssignmentProviderName(
-        thread.session?.providerName ?? thread.modelSelection.instanceId,
-      ),
-    );
+    const providerKey =
+      capacityWait?.providerInstanceId ??
+      (activeId
+        ? (thread.session?.providerName ?? thread.modelSelection.instanceId)
+        : thread.modelSelection.instanceId);
+    const name = redactSensitiveTextInline(formatAssignmentProviderName(providerKey));
+    const positionSuffix =
+      capacityWait?.queuePosition != null && capacityWait.queueTotal != null
+        ? ` (#${capacityWait.queuePosition} of ${capacityWait.queueTotal})`
+        : "";
+    const busyDetail =
+      capacityWait?.activeCount != null && capacityWait.limit > 0
+        ? `${name} is busy (${capacityWait.activeCount}/${capacityWait.limit} slots)`
+        : `${name} is busy in another chat`;
     feed.push({
       type: "working",
       id: "working-indicator-row",
@@ -330,7 +341,7 @@ export function buildThreadFeed(
       label:
         sharedAgentStatus(sharedState, name) ??
         (progress === "waiting"
-          ? `Queued · ${name} is busy in another chat`
+          ? `Queued${positionSuffix} · ${busyDetail}`
           : progress === "received"
             ? `Received by ${name} · Working`
             : "Working"),
