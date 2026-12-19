@@ -202,6 +202,14 @@ export const VibeSubmitDeployResultInput = Schema.Struct({
 });
 export type VibeSubmitDeployResultInput = typeof VibeSubmitDeployResultInput.Type;
 
+export const VibeReportDeployEtaInput = Schema.Struct({
+  estimatedCompletionAt: NonBlank(64).annotate({
+    description:
+      "Estimated completion date and time as an ISO-8601 timestamp with timezone offset or 'Z' (for example '2026-12-19T18:30:00Z' or '2026-12-19T13:30:00-05:00'). Must be in the future and after deployment start.",
+  }),
+});
+export type VibeReportDeployEtaInput = typeof VibeReportDeployEtaInput.Type;
+
 export const VibeVerificationInput = Schema.Struct({
   action: Schema.Literals(["list", "get", "run"]).annotate({
     description:

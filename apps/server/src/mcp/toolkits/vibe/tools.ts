@@ -12,6 +12,7 @@ import {
   VibeBoardToolResult,
   VibeMergeWaitInput,
   VibeMergeWaitResult,
+  VibeReportDeployEtaInput,
   VibeReportProgressInput,
   VibeResourceLeaseInput,
   VibeResourceLeaseResult,
@@ -102,6 +103,20 @@ export const VibeSubmitDeployResultTool = Tool.make("vibe_submit_deploy_result",
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false);
 
+export const VibeReportDeployEtaTool = Tool.make("vibe_report_deploy_eta", {
+  description:
+    "Optionally set or revise the estimated completion date and time for the Vibe release deployment this chat is actively running. Pass an ISO-8601 timestamp with timezone offset or 'Z'. Only active Deploy Agent chats may call this; invalid or past timestamps and stale updates for completed/cancelled/retried attempts are rejected.",
+  parameters: VibeReportDeployEtaInput,
+  success: VibeToolResult,
+  failure: VibeToolError,
+  dependencies,
+})
+  .annotate(Tool.Title, "Update Vibe deploy ETA")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false);
+
 const CiReceiptsTool = Tool.make("vibe_ci_receipts", {
   description:
     "List verified CI receipt digests and blockers for this open review. Supply criterion (e.g. C1) to inspect the signed envelope and key fingerprint. Use the digest as artifact for attested-ci only. Never claim CI as a reviewer run.",
@@ -166,6 +181,7 @@ export const VibeToolkit = Toolkit.make(
   VibeSubmitReviewTool,
   VibeSubmitReleaseDecisionTool,
   VibeSubmitDeployResultTool,
+  VibeReportDeployEtaTool,
   VibeVerificationTool,
 );
 

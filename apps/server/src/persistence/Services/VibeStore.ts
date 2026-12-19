@@ -825,6 +825,23 @@ export interface VibeStoreShape {
     },
     ProjectionRepositoryError
   >;
+  /**
+   * Atomically sets or revises the optional deployment ETA only while the exact
+   * `(projectId, releaseId, deployThreadId)` attempt is actively running.
+   */
+  readonly updateDeployEtaAtomic: (input: {
+    readonly projectId: ProjectId;
+    readonly releaseId: VibeReleaseId;
+    readonly deployThreadId: ThreadId;
+    readonly estimatedCompletionAt: IsoDateTime;
+    readonly updatedAt: IsoDateTime;
+  }) => Effect.Effect<
+    {
+      readonly outcome: "applied" | "stale-or-inactive";
+      readonly current: VibeReleaseRecord | null;
+    },
+    ProjectionRepositoryError
+  >;
   /** A numbered builder prompt was accepted in this chat, including a steer. */
   readonly hasDeliveredBuilderPrompt: (
     threadId: ThreadId,

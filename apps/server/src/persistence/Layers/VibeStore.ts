@@ -313,6 +313,8 @@ const ReleaseDbRow = Schema.Struct({
   deploySummary: NullableString,
   deployError: NullableString,
   deployStartedAt: Schema.NullOr(IsoDateTime),
+  deployEstimatedCompletionAt: Schema.NullOr(IsoDateTime),
+  deployEtaUpdatedAt: Schema.NullOr(IsoDateTime),
   deployCompletedAt: Schema.NullOr(IsoDateTime),
   deployFailureAcknowledgedAt: Schema.NullOr(IsoDateTime),
   deployAbandonedAt: Schema.NullOr(IsoDateTime),
@@ -360,6 +362,10 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   deploySummary: nonEmptyOrNull(row.deploySummary),
   deployError: nonEmptyOrNull(row.deployError),
   deployStartedAt: row.deployStartedAt,
+  ...(row.deployEstimatedCompletionAt !== null
+    ? { deployEstimatedCompletionAt: row.deployEstimatedCompletionAt }
+    : {}),
+  ...(row.deployEtaUpdatedAt !== null ? { deployEtaUpdatedAt: row.deployEtaUpdatedAt } : {}),
   deployCompletedAt: row.deployCompletedAt,
   deployFailureAcknowledgedAt: row.deployFailureAcknowledgedAt,
   ...(row.deployAbandonedAt
@@ -813,6 +819,8 @@ const RELEASE_COLUMNS = `
   deploy_summary AS "deploySummary",
   deploy_error AS "deployError",
   deploy_started_at AS "deployStartedAt",
+  deploy_estimated_completion_at AS "deployEstimatedCompletionAt",
+  deploy_eta_updated_at AS "deployEtaUpdatedAt",
   deploy_completed_at AS "deployCompletedAt",
   deploy_failure_acknowledged_at AS "deployFailureAcknowledgedAt",
   deploy_abandoned_at AS "deployAbandonedAt",
@@ -3523,6 +3531,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                   deploy_summary = ${summary},
                   deploy_error = ${error},
                   deploy_completed_at = ${completedAt},
+                  deploy_estimated_completion_at = NULL,
+                  deploy_eta_updated_at = NULL,
                   deploy_failure_acknowledged_at = NULL,
                   deploy_abandoned_at = NULL,
                   deploy_abandon_note = NULL
@@ -3551,6 +3561,38 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             }),
           )
           .pipe(Effect.mapError(mapStoreError("VibeStore.completeDeployAtomic"))),
+      updateDeployEtaAtomic: ({
+        projectId,
+        releaseId,
+        deployThreadId,
+        estimatedCompletionAt,
+        updatedAt,
+      }) =>
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const updatedRows = yield* sql<{ releaseId: string }>`
+                UPDATE vibe_releases
+                SET deploy_estimated_completion_at = ${estimatedCompletionAt},
+                    deploy_eta_updated_at = ${updatedAt}
+                WHERE release_id = ${releaseId}
+                  AND project_id = ${projectId}
+                  AND deploy_status = 'running'
+                  AND deploy_thread_id = ${deployThreadId}
+                  AND deploy_started_at IS NOT NULL
+                  AND deploy_superseded_by IS NULL
+                  AND duplicate_of IS NULL
+                RETURNING release_id AS "releaseId"
+              `;
+              const currentRow = yield* getReleaseRow({ releaseId });
+              const current = Option.isSome(currentRow) ? toReleaseRecord(currentRow.value) : null;
+              if (updatedRows.length === 1) {
+                return { outcome: "applied" as const, current };
+              }
+              return { outcome: "stale-or-inactive" as const, current };
+            }),
+          )
+          .pipe(Effect.mapError(mapStoreError("VibeStore.updateDeployEtaAtomic"))),
       hasDeliveredBuilderPrompt: (threadId, itemId) => {
         // Only the numbered item prompts carry the brief and its images. Manual
         // turns, model switches and unbound start requests do not count.
@@ -3816,6 +3858,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       holdQueuedDeploy: (releaseId) =>
         sql`
       UPDATE vibe_releases SET deploy_status = 'approval-required', deploy_not_before = NULL,
+        deploy_estimated_completion_at = NULL, deploy_eta_updated_at = NULL,
         deploy_error = 'Held: a newer deploy in this target failed. Deploy the newest release, or approve this one explicitly.'
       WHERE release_id = ${releaseId} AND deploy_status = 'queued'
     `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.holdQueuedDeploy"))),
@@ -3834,6 +3877,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         deploy_summary = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_summary END,
         deploy_error = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_error END,
         deploy_started_at = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_started_at END,
+        deploy_estimated_completion_at = NULL, deploy_eta_updated_at = NULL,
         deploy_completed_at = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_completed_at END,
         deploy_prompt_message_id = NULL, deploy_prompt_dispatched_at = NULL,
         deploy_prompt_attempts = 0, deploy_nudged_at = NULL
@@ -3938,7 +3982,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           release_id, project_id, base_branch, release_version, release_version_skip, status, auto_approved,
           item_ids_json, item_titles_json, landed_commits_json, member_outcomes_json, created_at, shipped_at,
           deploy_status, ever_deployed, deploy_thread_id, deploy_summary, deploy_error,
-          deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at,
+          deploy_started_at, deploy_estimated_completion_at, deploy_eta_updated_at,
+          deploy_completed_at, deploy_failure_acknowledged_at,
           deploy_abandoned_at, deploy_abandon_note,
           deploy_prompt_message_id,
           deploy_prompt_dispatched_at, deploy_prompt_attempts, deploy_nudged_at,
@@ -3957,7 +4002,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ${release.deployStatus ?? null}, ${release.deployStatus === "succeeded" ? 1 : 0},
           ${release.deployThreadId ?? null},
           ${release.deploySummary ?? null}, ${release.deployError ?? null},
-          ${release.deployStartedAt ?? null}, ${release.deployCompletedAt ?? null},
+          ${release.deployStartedAt ?? null},
+          ${release.deployStatus === "running" ? (release.deployEstimatedCompletionAt ?? null) : null},
+          ${release.deployStatus === "running" ? (release.deployEtaUpdatedAt ?? null) : null},
+          ${release.deployCompletedAt ?? null},
           ${release.deployFailureAcknowledgedAt ?? null},
           ${release.deployAbandonedAt ?? null}, ${release.deployAbandonNote ?? null},
           ${release.deployPromptMessageId ?? null}, ${release.deployPromptDispatchedAt ?? null},
@@ -4005,6 +4053,14 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             ELSE ${release.deployError ?? null}
           END,
           deploy_started_at = ${release.deployStartedAt ?? null},
+          deploy_estimated_completion_at = CASE
+            WHEN ${release.deployStatus ?? null} = 'running' THEN ${release.deployEstimatedCompletionAt ?? null}
+            ELSE NULL
+          END,
+          deploy_eta_updated_at = CASE
+            WHEN ${release.deployStatus ?? null} = 'running' THEN ${release.deployEtaUpdatedAt ?? null}
+            ELSE NULL
+          END,
           deploy_completed_at = ${release.deployCompletedAt ?? null},
           deploy_failure_acknowledged_at = ${release.deployFailureAcknowledgedAt ?? null},
           deploy_abandoned_at = ${release.deployAbandonedAt ?? null},

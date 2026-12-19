@@ -8916,6 +8916,8 @@ export const make = Effect.gen(function* () {
               deploySummary: null,
               deployError: null,
               deployStartedAt: ts,
+              deployEstimatedCompletionAt: null,
+              deployEtaUpdatedAt: null,
               deployCompletedAt: null,
               deployPromptMessageId: promptMessageId,
               deployPromptDispatchedAt: ts,

@@ -1210,6 +1210,10 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
   deployStartedAt: Schema.NullOr(IsoDateTime).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** Optional estimated completion timestamp reported by the active Deploy Agent. */
+  deployEstimatedCompletionAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /** When the active Deploy Agent last set or revised `deployEstimatedCompletionAt`. */
+  deployEtaUpdatedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   deployCompletedAt: Schema.NullOr(IsoDateTime).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),

@@ -13205,4 +13205,144 @@ describe("VibeBoardPage", () => {
       }
     },
   );
+
+  it("shows live deployment ETA progress in Done tab deployment bars across no-estimate, revision, overdue, and terminal states", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-19T12:05:00.000Z"));
+    const container = document.createElement("div");
+    container.style.width = "340px";
+    container.style.height = "100dvh";
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      const baseRunning: VibeReleaseHistoryEntry = {
+        releaseId: "rel-done-eta" as VibeReleaseId,
+        projectId: PROJECT_ID,
+        baseBranch: "main",
+        releaseVersion: "v2.0.0",
+        status: "shipped",
+        autoApproved: false,
+        itemIds: [],
+        itemTitles: ["ETA progress item"],
+        landedCommits: ["deadbeef"],
+        createdAt: "2026-12-19T12:00:00.000Z",
+        shippedAt: "2026-12-19T12:00:00.000Z",
+        deployStatus: "running",
+        deployThreadId: "vibe-deploy:rel-done-eta:1" as ThreadId,
+        deploySummary: null,
+        deployError: null,
+        deployStartedAt: "2026-12-19T12:00:00.000Z",
+        deployCompletedAt: null,
+        deployFailureAcknowledgedAt: null,
+      };
+
+      // 1. Running deployment with no ETA preserves existing banner without progress bar.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 1,
+          recentReleases: [baseRunning],
+        }),
+      );
+      await render();
+      const manualBanner = () =>
+        container.querySelector<HTMLElement>('[data-slot="vibe-manual-deploy-banner"]');
+      expect(manualBanner()?.textContent).toContain("Deploying");
+      expect(manualBanner()?.querySelector('[data-slot="vibe-deploy-eta"]')).toBeNull();
+
+      // 2. Setting ETA renders estimated progress (25% at 5m/20m) inside Done manual banner.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 1,
+          recentReleases: [
+            {
+              ...baseRunning,
+              deployEstimatedCompletionAt: "2026-12-19T12:20:00.000Z",
+              deployEtaUpdatedAt: "2026-12-19T12:02:00.000Z",
+            },
+          ],
+        }),
+      );
+      await render();
+      expect(
+        manualBanner()?.querySelector('[data-slot="vibe-deploy-eta-label"]')?.textContent,
+      ).toContain("Est. finish");
+      expect(
+        manualBanner()?.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow"),
+      ).toBe("25");
+
+      // 3. Advancing controlled clock 5m advances progress to 50%.
+      await act(async () => {
+        vi.advanceTimersByTime(5 * 60_000);
+      });
+      expect(
+        manualBanner()?.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow"),
+      ).toBe("50");
+
+      // 4. Revising ETA to 12:40 recalculates progress cleanly to 25% (10m/40m) and works in auto-deploy active banner too.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          deployMode: "auto",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 1,
+          recentReleases: [
+            {
+              ...baseRunning,
+              deployEstimatedCompletionAt: "2026-12-19T12:40:00.000Z",
+              deployEtaUpdatedAt: "2026-12-19T12:10:00.000Z",
+            },
+          ],
+        }),
+      );
+      await render();
+      const autoBanner = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-active-deployments-banner"]',
+      );
+      expect(
+        autoBanner?.querySelector('[data-slot="vibe-deploy-eta-label"]')?.textContent,
+      ).toContain("Est. finish");
+      expect(autoBanner?.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe(
+        "25",
+      );
+
+      // 5. Passing ETA shows Still running + Estimate expired until a real terminal result arrives.
+      await act(async () => {
+        vi.advanceTimersByTime(31 * 60_000);
+      });
+      expect(
+        autoBanner
+          ?.querySelector('[data-slot="vibe-deploy-eta"]')
+          ?.getAttribute("data-deploy-eta-state"),
+      ).toBe("overdue");
+      expect(
+        autoBanner?.querySelector('[data-slot="vibe-deploy-eta-label"]')?.textContent,
+      ).toContain("Still running");
+
+      // 6. Terminal completion clears the banner and ETA.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          deployMode: "auto",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 0,
+          recentReleases: [
+            {
+              ...baseRunning,
+              deployStatus: "succeeded",
+              deployEstimatedCompletionAt: null,
+              deployCompletedAt: "2026-12-19T12:42:00.000Z",
+            },
+          ],
+        }),
+      );
+      await render();
+      expect(container.querySelector('[data-slot="vibe-deploy-eta"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      await unmount();
+      container.remove();
+    }
+  });
 });

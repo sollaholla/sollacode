@@ -903,6 +903,7 @@ export function vibeDeployAgentPrompt(input: {
         ]
       : []),
     "- Pre-authorized deployment: This deployment was explicitly authorized by the Vibe release workflow. Proceed directly with executing the configured deploy steps without calling `present_ship_it` or asking for another ship-it confirmation, unless a workflow step explicitly requires user credentials, 2FA, or interactive verification.",
+    "- Optional deployment ETA: When you can make a useful estimate of how long the remaining deploy steps will take, call `vibe_report_deploy_eta` with an ISO-8601 `estimatedCompletionAt` timestamp (including timezone offset or `Z`), and revise it if the expected finish shifts materially. Only set an ETA when it is genuinely useful — deployment works normally without one.",
     "- Storage hygiene: Check available disk space before large builds or packaging steps, put temporary staging/scratch outputs in `$SOLLA_SCRATCH_DIR` (when set) or a folder you create in the OS temp dir, stop any temporary background processes you started, and remove temporary staging files you created outside expected release outputs.",
     ...(input.fast
       ? [
