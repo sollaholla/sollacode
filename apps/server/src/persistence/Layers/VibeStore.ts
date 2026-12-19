@@ -465,6 +465,7 @@ const NoteDbRow = Schema.Struct({
 const decodeNoteRecentTimestamps = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Array(Schema.String)),
 );
+const decodeIsoDateTime = Schema.decodeUnknownOption(IsoDateTime);
 
 function toVibeNote(row: typeof NoteDbRow.Type): VibeNote {
   const repeatCount = row.repeatCount ?? null;
@@ -480,7 +481,13 @@ function toVibeNote(row: typeof NoteDbRow.Type): VibeNote {
   const decoded = row.recentTimestampsJson
     ? Option.getOrUndefined(decodeNoteRecentTimestamps(row.recentTimestampsJson))
     : undefined;
-  const filtered = decoded ? decoded.filter((entry): entry is IsoDateTime => entry.length > 0) : [];
+  const filtered: Array<IsoDateTime> = [];
+  for (const entry of decoded ?? []) {
+    const parsed = decodeIsoDateTime(entry);
+    if (Option.isSome(parsed)) {
+      filtered.push(parsed.value);
+    }
+  }
   const recentTimestamps = filtered.length > 0 ? filtered.slice(-10) : undefined;
   return {
     noteId: row.noteId,
@@ -3074,6 +3081,19 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.asVoid,
           Effect.mapError(mapStoreError("VibeStore.saveItem")),
         ),
+      recordLiveWorkerProgress: (input) =>
+        sql`
+        UPDATE vibe_items
+        SET worker_activity_state = 'running',
+            last_worker_activity_at = CASE
+              WHEN last_worker_activity_at IS NULL OR last_worker_activity_at < ${input.lastWorkerActivityAt}
+                THEN ${input.lastWorkerActivityAt}
+              ELSE last_worker_activity_at
+            END,
+            consecutive_interrupt_count = 0
+        WHERE item_id = ${input.itemId}
+          AND status IN ('working', 'reviewing')
+      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.recordLiveWorkerProgress"))),
       deleteItem: (itemId) =>
         sql`DELETE FROM vibe_items WHERE item_id = ${itemId}`.pipe(
           Effect.asVoid,

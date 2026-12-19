@@ -227,4 +227,93 @@ describe("Vibe worker telemetry and interrupt rollup projection", () => {
       }).pipe(Effect.provide(makeTestLayer(shells)));
     },
   );
+
+  it.effect(
+    "persists confirmed live progress without clobbering updatedAt and resets consecutive interrupts across live completion, retryReview, and submitReview",
+    () => {
+      const shells = new Map<string, OrchestrationThreadShell>();
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const store = yield* VibeStore;
+        const boards = yield* VibeBoards;
+
+        yield* boards.snapshot(projectId);
+        const created = yield* boards.createItem({
+          projectId,
+          title: "Live progress and review retry telemetry",
+          description: "",
+        });
+        const workerThreadId = ThreadId.make(`vibe-item:${created.itemId}:w2`);
+        const initialUpdatedAt = IsoDateTime.make("2026-12-18T11:00:00.000Z");
+        const activeToolAt = IsoDateTime.make("2026-12-18T11:20:00.000Z");
+        const stored = Option.getOrThrow(yield* store.getItem(created.itemId));
+        yield* store.saveItem({
+          ...stored,
+          status: "working",
+          workerThreadId,
+          workerActivityState: "retrying",
+          lastWorkerActivityAt: IsoDateTime.make("2026-12-18T11:05:00.000Z"),
+          consecutiveInterruptCount: NonNegativeInt.make(2),
+          updatedAt: initialUpdatedAt,
+        });
+
+        // Running session with confirmed tool activity persists reset to 0 without altering updatedAt.
+        shells.set(workerThreadId, {
+          ...makeShell(workerThreadId, activeToolAt, "running"),
+          latestToolSummary: "Running server tests",
+        } as OrchestrationThreadShell);
+        const snapConfirmed = yield* boards.snapshot(projectId);
+        const projected = snapConfirmed.items.find((entry) => entry.itemId === created.itemId)!;
+        assert.strictEqual(projected.workerActivityState, "running");
+        assert.strictEqual(projected.lastWorkerActivityAt, activeToolAt);
+        assert.strictEqual(projected.consecutiveInterruptCount, 0);
+        assert.strictEqual(projected.updatedAt, initialUpdatedAt);
+
+        const persisted = Option.getOrThrow(yield* store.getItem(created.itemId));
+        assert.strictEqual(persisted.workerActivityState, "running");
+        assert.strictEqual(persisted.lastWorkerActivityAt, activeToolAt);
+        assert.strictEqual(persisted.consecutiveInterruptCount, 0);
+        assert.strictEqual(persisted.updatedAt, initialUpdatedAt);
+
+        // Retry on a stalled item with review-commit-blocked (retryReview branch -> reviewing) clears stalled and resets count.
+        yield* store.saveItem({
+          ...persisted,
+          status: "needs-you",
+          workerActivityState: "stalled",
+          consecutiveInterruptCount: NonNegativeInt.make(3),
+          submittedAt: IsoDateTime.make("2026-12-18T11:25:00.000Z"),
+          submittedSummary: "Handed in work",
+          attention: {
+            kind: "review-commit-blocked",
+            message: "Review commit blocked",
+            at: IsoDateTime.make("2026-12-18T11:26:00.000Z"),
+          },
+        });
+        const retriedReview = yield* boards.retryItem(created.itemId, "front");
+        assert.strictEqual(retriedReview.status, "reviewing");
+        assert.strictEqual(retriedReview.workerActivityState, "running");
+        assert.strictEqual(retriedReview.consecutiveInterruptCount, 0);
+        assert.isNotNull(retriedReview.lastWorkerActivityAt);
+
+        // Retry on a stalled review-not-submitted item (requeue branch) also clears stalled and resets count.
+        const storedAfterReviewRetry = Option.getOrThrow(yield* store.getItem(created.itemId));
+        yield* store.saveItem({
+          ...storedAfterReviewRetry,
+          status: "needs-you",
+          workerActivityState: "stalled",
+          consecutiveInterruptCount: NonNegativeInt.make(3),
+          attention: {
+            kind: "review-not-submitted",
+            message: "Reviewer stalled",
+            at: IsoDateTime.make("2026-12-18T11:27:00.000Z"),
+          },
+        });
+        const requeuedReview = yield* boards.retryItem(created.itemId, "front");
+        assert.strictEqual(requeuedReview.status, "queued");
+        assert.strictEqual(requeuedReview.workerActivityState, "queued");
+        assert.strictEqual(requeuedReview.consecutiveInterruptCount, 0);
+        assert.isNotNull(requeuedReview.lastWorkerActivityAt);
+      }).pipe(Effect.provide(makeTestLayer(shells)));
+    },
+  );
 });

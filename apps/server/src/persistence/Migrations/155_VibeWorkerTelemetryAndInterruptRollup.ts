@@ -33,4 +33,7 @@ export default Effect.gen(function* () {
   if (!noteColumns.some((column) => column.name === "interrupt_key")) {
     yield* sql`ALTER TABLE vibe_item_notes ADD COLUMN interrupt_key TEXT`;
   }
+  if (!noteColumns.some((column) => column.name === "last_token")) {
+    yield* sql`ALTER TABLE vibe_item_notes ADD COLUMN last_token TEXT`;
+  }
 });
