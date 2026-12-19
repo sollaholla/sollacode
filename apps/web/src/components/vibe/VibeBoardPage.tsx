@@ -274,6 +274,7 @@ import {
 } from "./VibeBoardSteerControl";
 import { VibeBoardTerminalDrawer } from "./VibeBoardTerminalDrawer";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import { resolveDeployRecoveryCarriedProvenance } from "./vibeCarriedReleaseProvenance";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
 import { VibeItemQuestionChip } from "./VibeItemQuestions";
 import {
@@ -1163,6 +1164,7 @@ function VibeItemCard({
   item,
   latestNote,
   latestReview,
+  recentReleases,
   workflowChats,
   tagStyles,
   selected,
@@ -1191,6 +1193,7 @@ function VibeItemCard({
   readonly item: VibeItem;
   readonly latestNote: VibeNote | undefined;
   readonly latestReview: VibeReview | undefined;
+  readonly recentReleases?: ReadonlyArray<VibeReleaseHistoryEntry> | undefined;
   readonly workflowChats?: VibeItemWorkflowChats | undefined;
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly selected: boolean;
@@ -1221,6 +1224,10 @@ function VibeItemCard({
     onSteer: isOverlay ? undefined : onSteer,
   });
   const scheduleInfo = getVibeItemSchedulePresentation(item, scheduleNowMs ?? Date.now());
+  const carriedProvenance = resolveDeployRecoveryCarriedProvenance(
+    item.deployRecovery,
+    recentReleases,
+  );
   const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
   const lowest =
     latestReview &&
@@ -1490,6 +1497,37 @@ function VibeItemCard({
               {tags.length > 3 ? (
                 <span className="hidden md:inline">+{tags.length - 3}</span>
               ) : null}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {carriedProvenance ? (
+        <div
+          data-slot="vibe-card-carried-provenance"
+          className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border border-amber-500/25 bg-amber-500/8 px-2 py-1 text-[10px] leading-snug text-amber-900 dark:text-amber-200"
+        >
+          {carriedProvenance.targetLabel ? (
+            <span className="font-mono font-semibold">
+              <RedactedInlineText text={carriedProvenance.targetLabel} />
+            </span>
+          ) : null}
+          <span className="min-w-0 wrap-anywhere">
+            <RedactedInlineText text={carriedProvenance.compactSummary} />
+          </span>
+          <span className="text-amber-900/80 dark:text-amber-200/80">
+            · Earliest:{" "}
+            <span className="font-mono font-medium">
+              <RedactedInlineText text={carriedProvenance.earliestUncertifiedLabel} />
+            </span>
+          </span>
+          {carriedProvenance.earliestFailedLabel &&
+          carriedProvenance.earliestFailedLabel !== carriedProvenance.earliestUncertifiedLabel ? (
+            <span className="text-amber-900/80 dark:text-amber-200/80">
+              · Earliest failed:{" "}
+              <span className="font-mono font-medium">
+                <RedactedInlineText text={carriedProvenance.earliestFailedLabel} />
+              </span>
             </span>
           ) : null}
         </div>
@@ -1797,6 +1835,7 @@ function SortableQueuedCard({
   item,
   latestNote,
   latestReview,
+  recentReleases,
   workflowChats,
   tagStyles,
   selected,
@@ -1816,6 +1855,7 @@ function SortableQueuedCard({
   readonly item: VibeItem;
   readonly latestNote: VibeNote | undefined;
   readonly latestReview: VibeReview | undefined;
+  readonly recentReleases?: ReadonlyArray<VibeReleaseHistoryEntry> | undefined;
   readonly workflowChats?: VibeItemWorkflowChats | undefined;
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly selected: boolean;
@@ -1854,6 +1894,7 @@ function SortableQueuedCard({
         item={item}
         latestNote={latestNote}
         latestReview={latestReview}
+        recentReleases={recentReleases}
         workflowChats={workflowChats}
         tagStyles={tagStyles}
         selected={selected}
@@ -1890,6 +1931,7 @@ function DraggableActiveCard({
   item,
   latestNote,
   latestReview,
+  recentReleases,
   workflowChats,
   tagStyles,
   selected,
@@ -1908,6 +1950,7 @@ function DraggableActiveCard({
   readonly item: VibeItem;
   readonly latestNote: VibeNote | undefined;
   readonly latestReview: VibeReview | undefined;
+  readonly recentReleases?: ReadonlyArray<VibeReleaseHistoryEntry> | undefined;
   readonly workflowChats?: VibeItemWorkflowChats | undefined;
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly selected: boolean;
@@ -1950,6 +1993,7 @@ function DraggableActiveCard({
         item={item}
         latestNote={latestNote}
         latestReview={latestReview}
+        recentReleases={recentReleases}
         workflowChats={workflowChats}
         tagStyles={tagStyles}
         selected={selected}
@@ -4302,18 +4346,43 @@ export function VibeBoardPage({
     manualDeployBannerStatus === "pending" ||
     manualDeployBannerStatus === "queued" ||
     manualDeployBannerStatus === "running";
+  const recentReleases = snapshot?.recentReleases ?? [];
+  const failedDeployCount =
+    snapshot?.failedDeployCount ?? recentReleases.filter(hasUnacknowledgedDeployFailure).length;
+  const deployMode: VibeDeployMode = board?.deployMode ?? "manual";
+  const uncertifiedCount = useMemo(
+    () =>
+      recentReleases.filter(
+        (entry) =>
+          entry.status === "shipped" &&
+          entry.deployStatus !== "succeeded" &&
+          !entry.deployAbandonedAt,
+      ).length,
+    [recentReleases],
+  );
   const displayStatus = useMemo(
     () =>
       resolveVibeBoardDisplayStatus({
         boardStatus: board?.status ?? null,
         activeAgents,
         activeDeployCount,
+        isHeld: Boolean(blocker?.deployRecovery) || failedDeployCount > 0,
+        deployMode,
+        failedDeployCount,
+        uncertifiedCount,
       }),
-    [activeAgents, activeDeployCount, board?.status],
+    [
+      activeAgents,
+      activeDeployCount,
+      blocker?.deployRecovery,
+      board?.status,
+      deployMode,
+      failedDeployCount,
+      uncertifiedCount,
+    ],
   );
   const isSchedulerEnabled = displayStatus.isSchedulerEnabled;
   const autoDequeue = board?.autoDequeue !== false;
-  const deployMode: VibeDeployMode = board?.deployMode ?? "manual";
   const deployConfigured = hasVibeDeployConfig({
     deployWorkflowFiles: board?.deployWorkflowFiles,
     deployPrompt: board?.deployPrompt,
@@ -5183,9 +5252,6 @@ export function VibeBoardPage({
       ).length,
     [snapshot?.items],
   );
-  const recentReleases = snapshot?.recentReleases ?? [];
-  const failedDeployCount =
-    snapshot?.failedDeployCount ?? recentReleases.filter(hasUnacknowledgedDeployFailure).length;
   const schedulerStall = snapshot?.schedulerStall;
   // A running deploy is always among the recent releases, so they are enough to
   // tell this board's deploy from another board's.
@@ -5365,6 +5431,10 @@ export function VibeBoardPage({
     });
   };
 
+  const hasMobileStatusLight = Boolean(board);
+  const showOverflowActivityIndicator = hasMobileStatusLight
+    ? boardTerminalWorking
+    : activeDeployCount > 0 || boardSteeringActive || boardTerminalWorking;
   const mobileMenuIndicatorClass =
     failedDeployCount > 0
       ? "bg-rose-600"
@@ -5372,7 +5442,7 @@ export function VibeBoardPage({
         ? "bg-emerald-600"
         : dirtyRoleCount > 0 || activeTagFilterCount > 0
           ? "bg-primary"
-          : activeDeployCount > 0 || boardSteeringActive || boardTerminalWorking
+          : showOverflowActivityIndicator
             ? "bg-sky-500"
             : null;
 
@@ -7474,6 +7544,7 @@ export function VibeBoardPage({
                             item={item}
                             latestNote={notesByItem.get(item.itemId)?.at(-1)}
                             latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                            recentReleases={recentReleases}
                             workflowChats={resolveVibeItemWorkflowChats({
                               item,
                               reviews: reviewsByItem.get(item.itemId),
@@ -7580,6 +7651,7 @@ export function VibeBoardPage({
                               item={item}
                               latestNote={notesByItem.get(item.itemId)?.at(-1)}
                               latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                              recentReleases={recentReleases}
                               workflowChats={resolveVibeItemWorkflowChats({
                                 item,
                                 reviews: reviewsByItem.get(item.itemId),
@@ -7622,6 +7694,7 @@ export function VibeBoardPage({
                                 item={item}
                                 latestNote={notesByItem.get(item.itemId)?.at(-1)}
                                 latestReview={undefined}
+                                recentReleases={recentReleases}
                                 workflowChats={resolveVibeItemWorkflowChats({
                                   item,
                                   reviews: reviewsByItem.get(item.itemId),
@@ -7671,6 +7744,7 @@ export function VibeBoardPage({
                           item={item}
                           latestNote={notesByItem.get(item.itemId)?.at(-1)}
                           latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                          recentReleases={recentReleases}
                           workflowChats={resolveVibeItemWorkflowChats({
                             item,
                             reviews: reviewsByItem.get(item.itemId),
@@ -7784,6 +7858,7 @@ export function VibeBoardPage({
                             item={item}
                             latestNote={notesByItem.get(item.itemId)?.at(-1)}
                             latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                            recentReleases={recentReleases}
                             workflowChats={resolveVibeItemWorkflowChats({
                               item,
                               reviews: reviewsByItem.get(item.itemId),
@@ -8173,6 +8248,7 @@ export function VibeBoardPage({
                         item={item}
                         latestNote={notesByItem.get(item.itemId)?.at(-1)}
                         latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                        recentReleases={recentReleases}
                         workflowChats={resolveVibeItemWorkflowChats({
                           item,
                           reviews: reviewsByItem.get(item.itemId),
@@ -8290,6 +8366,7 @@ export function VibeBoardPage({
                                 item={item}
                                 latestNote={notesByItem.get(item.itemId)?.at(-1)}
                                 latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                                recentReleases={recentReleases}
                                 workflowChats={resolveVibeItemWorkflowChats({
                                   item,
                                   reviews: reviewsByItem.get(item.itemId),
@@ -8321,6 +8398,7 @@ export function VibeBoardPage({
                           item={draggingItem}
                           latestNote={notesByItem.get(draggingItem.itemId)?.at(-1)}
                           latestReview={reviewsByItem.get(draggingItem.itemId)?.at(-1)}
+                          recentReleases={recentReleases}
                           tagStyles={board?.tagStyles}
                           selected={selectedItemId === draggingItem.itemId}
                           isOverlay

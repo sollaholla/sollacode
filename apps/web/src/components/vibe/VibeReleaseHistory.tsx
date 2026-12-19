@@ -50,6 +50,7 @@ import { vibeEnvironment } from "../../state/vibe";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import type { VibeCarriedReleaseProvenanceSummary } from "./vibeCarriedReleaseProvenance";
 import { VibeRoleChatButtonContent } from "./VibeWorkflowChatLinks";
 
 function formatShortTimestamp(timestamp: string): string {
@@ -69,6 +70,7 @@ function deployStatusBadge(
   deployConfigured: boolean,
   supersededByDeploy: boolean,
   blockedByNewerDeploy: boolean,
+  uncertifiedCarrierLabel: string | null = null,
 ): {
   readonly label: string;
   readonly className: string;
@@ -131,6 +133,14 @@ function deployStatusBadge(
       };
     case null:
     case undefined:
+      if (uncertifiedCarrierLabel) {
+        return {
+          label: `Included in ${redactSensitiveTextInline(uncertifiedCarrierLabel)} (uncertified)`,
+          className:
+            "border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+          icon: "clock",
+        };
+      }
       if (entry.deploySupersededBy) {
         return {
           label: `Superseded by ${redactSensitiveTextInline(entry.deploySupersededBy)}`,
@@ -169,6 +179,8 @@ export function ReleaseHistoryRow({
   deployConfigured,
   supersededByDeploy = false,
   blockedByNewerDeploy = false,
+  uncertifiedCarrierLabel = null,
+  carriedProvenance = null,
   afterRemovalFocus,
   busy,
   deployingReleaseId = null,
@@ -188,6 +200,8 @@ export function ReleaseHistoryRow({
   readonly deployConfigured: boolean;
   readonly supersededByDeploy?: boolean | undefined;
   readonly blockedByNewerDeploy?: boolean | undefined;
+  readonly uncertifiedCarrierLabel?: string | null | undefined;
+  readonly carriedProvenance?: VibeCarriedReleaseProvenanceSummary | null | undefined;
   readonly busy: boolean;
   readonly deployingReleaseId?: VibeReleaseId | null | undefined;
   readonly optimisticallyQueuedReleaseIds?: ReadonlySet<VibeReleaseId> | undefined;
@@ -276,6 +290,7 @@ export function ReleaseHistoryRow({
     effectiveDeployConfigured,
     supersededByDeploy,
     blockedByNewerDeploy,
+    uncertifiedCarrierLabel,
   );
   const bindAcknowledgeButton = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return;
@@ -320,7 +335,12 @@ export function ReleaseHistoryRow({
     <div
       ref={rowRef}
       data-slot="release-history-row"
-      className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border/80 bg-card/90 p-3.5 shadow-2xs"
+      className={cn(
+        "flex min-w-0 flex-col gap-2 rounded-2xl border p-3.5 shadow-2xs",
+        entry.status === "cancelled"
+          ? "border-border/60 bg-muted/25 opacity-75"
+          : "border-border/80 bg-card/90",
+      )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -351,7 +371,9 @@ export function ReleaseHistoryRow({
             className={cn(
               "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold",
               entry.status === "shipped"
-                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                ? entry.deployStatus === "succeeded"
+                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  : "bg-sky-500/15 text-sky-700 dark:text-sky-300"
                 : entry.status === "cancelled"
                   ? "bg-muted text-muted-foreground"
                   : entry.status === "changes-requested"
@@ -367,9 +389,9 @@ export function ReleaseHistoryRow({
               <RocketIcon className="size-2.5" aria-hidden="true" />
             )}
             {entry.status === "shipped"
-              ? "Shipped"
+              ? "Merged"
               : entry.status === "cancelled"
-                ? "Cancelled"
+                ? "Cancelled (superseded)"
                 : entry.status === "changes-requested"
                   ? "Changes requested"
                   : "Shipping…"}
@@ -515,7 +537,35 @@ export function ReleaseHistoryRow({
         </div>
       ) : null}
 
-      {entry.carriedBy && supersededByDeploy && entry.carriedBy !== entry.deploySupersededBy ? (
+      {carriedProvenance ? (
+        <div
+          data-slot="release-carried-provenance"
+          className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-amber-500/30 bg-amber-500/8 px-2.5 py-1.5 text-[11px] leading-snug text-amber-900 dark:text-amber-200"
+        >
+          <span className="font-medium wrap-anywhere">
+            <RedactedInlineText text={carriedProvenance.compactSummary} />
+          </span>
+          <span className="text-[10px] text-amber-900/80 dark:text-amber-200/80">
+            Earliest uncertified:{" "}
+            <span className="font-mono font-medium">
+              <RedactedInlineText text={carriedProvenance.earliestUncertifiedLabel} />
+            </span>
+          </span>
+          {carriedProvenance.earliestFailedLabel ? (
+            <span className="text-[10px] text-rose-700 dark:text-rose-300">
+              Earliest failed:{" "}
+              <span className="font-mono font-medium">
+                <RedactedInlineText text={carriedProvenance.earliestFailedLabel} />
+              </span>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {entry.carriedBy &&
+      supersededByDeploy &&
+      !uncertifiedCarrierLabel &&
+      entry.carriedBy !== entry.deploySupersededBy ? (
         <div className="text-[11px] text-muted-foreground wrap-anywhere">
           Carried by <RedactedInlineText text={entry.carriedBy} />
         </div>

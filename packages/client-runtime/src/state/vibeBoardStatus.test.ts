@@ -465,4 +465,43 @@ describe("vibeOverviewPriorityRank", () => {
     expect(pausedQueued).toBe(2);
     expect(doneOnly).toBe(2);
   });
+
+  it("prioritizes Board held below Deploying and above Paused/Running with contextual title details", () => {
+    const deployingOverHeld = resolveVibeBoardDisplayStatus({
+      boardStatus: "running",
+      activeAgents: 2,
+      activeDeployCount: 1,
+      isHeld: true,
+      failedDeployCount: 1,
+      deployMode: "manual",
+      uncertifiedCount: 3,
+    });
+    expect(deployingOverHeld.kind).toBe("deploying");
+    expect(deployingOverHeld.label).toBe("Deploying");
+
+    const heldOverPaused = resolveVibeBoardDisplayStatus({
+      boardStatus: "paused",
+      activeAgents: 1,
+      activeDeployCount: 0,
+      isHeld: true,
+      failedDeployCount: 2,
+      deployMode: "manual",
+      uncertifiedCount: 3,
+    });
+    expect(heldOverPaused.kind).toBe("held");
+    expect(heldOverPaused.label).toBe("Board held");
+    expect(formatVibeBoardDisplayStatusTitle(heldOverPaused)).toBe(
+      "Board held · Deploy failed · Manual deploys · 3 uncertified releases",
+    );
+
+    const heldRank = vibeOverviewPriorityRank({
+      displayStatus: heldOverPaused,
+      needsYou: 0,
+      readyToRelease: 0,
+      queued: 0,
+      done: 0,
+      tokens30d: 0,
+    });
+    expect(heldRank).toBe(0);
+  });
 });

@@ -1,7 +1,7 @@
 import { formatPreviousThreadTitlesTooltip } from "@t3tools/shared/threadTitleAliases";
 import type { PreviewSessionSnapshot } from "@t3tools/contracts";
 import { useSortable } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
+import { CSS, type Transform } from "@dnd-kit/utilities";
 import {
   Cast,
   ClipboardList,
@@ -235,6 +235,11 @@ function SurfaceIcon({
   }
 }
 
+/** Pins right-panel tab drag/displacement transforms strictly to the horizontal axis. */
+export function pinHorizontalTabTransform(transform: Transform | null): Transform | null {
+  return transform ? { ...transform, y: 0 } : null;
+}
+
 /**
  * One tab, draggable by its label on desktop. The close button is deliberately
  * not a drag handle: it is a 24px target whose only job is closing the tab.
@@ -288,7 +293,10 @@ export function SortableTab(props: {
   return (
     <div
       ref={setNodeRef}
-      style={{ transform: CSS.Translate.toString(transform), transition }}
+      style={{
+        transform: CSS.Translate.toString(pinHorizontalTabTransform(transform)),
+        transition,
+      }}
       data-active-tab={props.active}
       data-secondary-active-tab={props.secondaryActive ? "true" : undefined}
       onPointerDown={(event) => {

@@ -12723,17 +12723,87 @@ export const make = Effect.gen(function* () {
       displayDeployRef(label) ?? `release ${displayDeployRef(release.releaseId)?.slice(0, 8)}`;
     const recoveryOnly = release.itemIds.length > 0 && release.itemIds.every(isDeployResolutionId);
     const releaseItemId = deployResolutionItemId(release.releaseId);
+    const overflowId = deployOverflowItemId(release.projectId);
     const mapped = yield* store.getDeployHold(release.releaseId);
-    const existing = yield* store.getItem(
-      mapped ?? (recoveryOnly ? release.itemIds[0]! : releaseItemId),
-    );
-    const held = Option.isSome(existing) ? yield* store.listDeployHolds(release.projectId) : [];
+    const allHolds = yield* store.listDeployHolds(release.projectId);
+    const allItems = yield* store.listItems(release.projectId);
+    // Build the carried uncertified chain for this failing deploy on the same target branch.
+    const chainReleaseIds = new Set<VibeReleaseId>([release.releaseId]);
+    for (const entry of release.deployExecution?.carriedReleases ?? []) {
+      chainReleaseIds.add(entry.releaseId);
+    }
+    const carryList = yield* store.listCarryCandidates(release.projectId, release.baseBranch);
+    for (const candidate of carryList) {
+      if (compareVibeReleaseOrder(release, candidate) > 0) {
+        chainReleaseIds.add(candidate.releaseId);
+      }
+    }
+    const itemById = new Map(allItems.map((entry) => [entry.itemId, entry]));
+    const matchingIds = new Set<VibeItemId>();
+    const directId = mapped ?? (recoveryOnly ? release.itemIds[0]! : releaseItemId);
+    if (itemById.has(directId) && directId !== overflowId) {
+      const directItem = itemById.get(directId)!;
+      if (directItem.status !== "done") matchingIds.add(directId);
+    }
+    for (const hold of allHolds) {
+      if (!chainReleaseIds.has(hold.releaseId) || hold.itemId === overflowId) continue;
+      const heldItem = itemById.get(hold.itemId);
+      if (heldItem && heldItem.status !== "done") matchingIds.add(hold.itemId);
+    }
+    for (const candidate of allItems) {
+      if (candidate.status === "done" || candidate.itemId === overflowId) continue;
+      const rec = candidate.deployRecovery;
+      if (!rec) continue;
+      if (targetBranch !== null && rec.targetBranch !== null && rec.targetBranch !== targetBranch) {
+        continue;
+      }
+      const linkedMatch = rec.linkedReleaseIds?.some((id) => chainReleaseIds.has(id)) ?? false;
+      if (chainReleaseIds.has(rec.releaseId) || linkedMatch) {
+        matchingIds.add(candidate.itemId);
+      }
+    }
+    const statusPriority = (status: VibeItemRecord["status"]): number =>
+      vibeItemHoldsAgentSlot(status)
+        ? 0
+        : status === "needs-you"
+          ? 1
+          : status === "waiting-resource" || status === "waiting-merge"
+            ? 2
+            : 3;
+    const matchedItems = [...matchingIds]
+      .map((id) => itemById.get(id)!)
+      .filter((entry): entry is VibeItemRecord => entry !== undefined)
+      .sort((a, b) => {
+        const rankDiff = statusPriority(a.status) - statusPriority(b.status);
+        if (rankDiff !== 0) return rankDiff;
+        const createdDiff = a.createdAt.localeCompare(b.createdAt);
+        if (createdDiff !== 0) return createdDiff;
+        return a.itemId.localeCompare(b.itemId);
+      });
+    const existing =
+      matchedItems.length > 0 ? Option.some(matchedItems[0]!) : yield* store.getItem(directId);
+    const secondaryDuplicates =
+      Option.isSome(existing) && existing.value.itemId !== overflowId
+        ? matchedItems
+            .slice(1)
+            .filter(
+              (entry) =>
+                entry.status === "queued" &&
+                entry.worktreePath === null &&
+                entry.itemId !== existing.value.itemId,
+            )
+        : [];
+    const migratingItemIds = new Set(secondaryDuplicates.map((entry) => entry.itemId));
+    const held = Option.isSome(existing) ? allHolds : [];
     const shared =
       Option.isSome(existing) &&
       held.some(
-        (hold) => hold.itemId === existing.value.itemId && hold.releaseId !== release.releaseId,
+        (hold) =>
+          hold.itemId === existing.value.itemId &&
+          hold.releaseId !== release.releaseId &&
+          !chainReleaseIds.has(hold.releaseId) &&
+          !(existing.value.deployRecovery?.linkedReleaseIds?.includes(hold.releaseId) ?? false),
       );
-    const overflowId = deployOverflowItemId(release.projectId);
     const atCapacity =
       Option.isNone(existing) &&
       (yield* store.countItems(release.projectId)) >= VIBE_MAX_ITEMS_PER_BOARD;
@@ -12787,6 +12857,92 @@ export const make = Effect.gen(function* () {
             firstPosition: (yield* store.queuePositionBounds(release.projectId)).min ?? 1,
           };
 
+    const resolveCarriedProvenance = Effect.gen(function* () {
+      const candidateIds = new Set<VibeReleaseId>();
+      for (const entry of release.deployExecution?.carriedReleases ?? []) {
+        if (entry.releaseId !== release.releaseId) candidateIds.add(entry.releaseId);
+      }
+      const candidates = yield* store.listCarryCandidates(release.projectId, release.baseBranch);
+      for (const candidate of candidates) {
+        if (
+          candidate.releaseId !== release.releaseId &&
+          compareVibeReleaseOrder(release, candidate) > 0
+        ) {
+          candidateIds.add(candidate.releaseId);
+        }
+      }
+      const loaded: Array<VibeReleaseRecord> = [];
+      for (const id of candidateIds) {
+        const found = yield* store.getRelease(id);
+        if (Option.isSome(found) && found.value.projectId === release.projectId) {
+          loaded.push(found.value);
+        }
+      }
+      // Oldest-to-newest so index 0 is the earliest uncertified ancestor.
+      loaded.sort((a, b) => compareVibeReleaseOrder(a, b));
+      const bounded = loaded.slice(0, 20);
+      const toRef = (entry: VibeReleaseRecord) => {
+        const entryLabel =
+          displayDeployRef((entry.releaseVersion ?? entry.releaseId).slice(0, 160)) ??
+          `release ${displayDeployRef(entry.releaseId)?.slice(0, 8) ?? "unknown"}`;
+        const entryVersion =
+          entry.releaseVersion && /^[a-z\d][a-z\d._-]{0,63}$/iu.test(entry.releaseVersion)
+            ? displayDeployRef(entry.releaseVersion)
+            : null;
+        const commits = entry.landedCommits.slice(0, 8).map((sha) => sha.slice(0, 40));
+        return {
+          releaseId: entry.releaseId,
+          label: entryLabel,
+          ...(entryVersion !== null ? { releaseVersion: entryVersion } : {}),
+          ...(commits.length > 0 ? { landedCommits: commits } : {}),
+        };
+      };
+      // Include fallback refs from deployExecution if a carried release record was purged.
+      const seenIds = new Set(bounded.map((entry) => entry.releaseId));
+      const carriedRefs = bounded.map(toRef);
+      for (const fallback of release.deployExecution?.carriedReleases ?? []) {
+        if (carriedRefs.length >= 20) break;
+        if (fallback.releaseId === release.releaseId || seenIds.has(fallback.releaseId)) continue;
+        seenIds.add(fallback.releaseId);
+        carriedRefs.push({
+          releaseId: fallback.releaseId,
+          label: displayDeployRef(fallback.label.slice(0, 160)) ?? "release",
+        });
+      }
+      const earliestUncertifiedRelease = carriedRefs[0];
+      const earliestFailedRecord = bounded.find((entry) => entry.deployStatus === "failed");
+      const earliestFailedRelease = earliestFailedRecord ? toRef(earliestFailedRecord) : undefined;
+      return { carriedRefs, earliestUncertifiedRelease, earliestFailedRelease };
+    });
+    const { carriedRefs, earliestUncertifiedRelease, earliestFailedRelease } =
+      yield* resolveCarriedProvenance;
+    const hasCarried = carriedRefs.length > 0 && earliestUncertifiedRelease !== undefined;
+
+    const linkedReleaseSet = new Set<VibeReleaseId>();
+    for (const id of prior?.deployRecovery?.linkedReleaseIds ?? []) linkedReleaseSet.add(id);
+    if (prior?.deployRecovery?.releaseId) linkedReleaseSet.add(prior.deployRecovery.releaseId);
+    for (const hold of allHolds) {
+      if (hold.itemId === itemId || migratingItemIds.has(hold.itemId)) {
+        linkedReleaseSet.add(hold.releaseId);
+      }
+    }
+    for (const dup of secondaryDuplicates) {
+      if (dup.deployRecovery?.releaseId) linkedReleaseSet.add(dup.deployRecovery.releaseId);
+      for (const id of dup.deployRecovery?.linkedReleaseIds ?? []) linkedReleaseSet.add(id);
+    }
+    linkedReleaseSet.add(release.releaseId);
+    const linkedReleaseIds = [...linkedReleaseSet].slice(-64);
+    const supersededSet = new Set<VibeItemId>(
+      prior?.deployRecovery?.supersededRecoveryItemIds ?? [],
+    );
+    for (const dup of secondaryDuplicates) supersededSet.add(dup.itemId);
+    const supersededRecoveryItemIds = [...supersededSet].slice(-32);
+    const preservedActive =
+      prior !== undefined &&
+      !overflow &&
+      vibeItemHoldsAgentSlot(prior.status) &&
+      prior.status !== "done";
+
     // Only structured metadata crosses into the brief and future agent prompts.
     const deployRecovery = {
       releaseId: release.releaseId,
@@ -12794,8 +12950,13 @@ export const make = Effect.gen(function* () {
       deployThreadId: release.deployThreadId,
       failedAt: now,
       reason,
-      manual,
+      manual: preservedActive ? (prior?.deployRecovery?.manual ?? manual) : manual,
       ...(overflow ? { capacityHold: true } : {}),
+      ...(hasCarried ? { carriedReleases: carriedRefs } : {}),
+      ...(earliestUncertifiedRelease ? { earliestUncertifiedRelease } : {}),
+      ...(earliestFailedRelease ? { earliestFailedRelease } : {}),
+      ...(linkedReleaseIds.length > 0 ? { linkedReleaseIds } : {}),
+      ...(supersededRecoveryItemIds.length > 0 ? { supersededRecoveryItemIds } : {}),
     };
     // @effect-diagnostics-next-line preferSchemaOverJson:off
     const evidence = JSON.stringify(
@@ -12805,12 +12966,36 @@ export const make = Effect.gen(function* () {
         targetBranch: displayDeployRef(targetBranch),
         deployThreadId: displayDeployRef(release.deployThreadId),
         failedAt: now,
+        ...(hasCarried
+          ? {
+              earliestUncertifiedRelease: earliestUncertifiedRelease.label,
+              ...(earliestFailedRelease
+                ? { earliestFailedRelease: earliestFailedRelease.label }
+                : {}),
+              carriedReleases: carriedRefs.map((entry) => ({
+                releaseId: displayDeployRef(entry.releaseId),
+                label: entry.label,
+                ...(entry.landedCommits ? { landedCommits: entry.landedCommits } : {}),
+              })),
+            }
+          : {}),
       },
       null,
       2,
     ).replaceAll("`", "\\u0060");
+    const carriedBrief = hasCarried
+      ? `${releaseLabel} carried ${carriedRefs.length} earlier uncertified ${carriedRefs.length === 1 ? "release" : "releases"} starting at ${earliestUncertifiedRelease.label}${
+          earliestFailedRelease &&
+          earliestFailedRelease.releaseId !== earliestUncertifiedRelease.releaseId
+            ? ` (earliest recorded failure: ${earliestFailedRelease.label})`
+            : earliestFailedRelease
+              ? " (already failed previously)"
+              : ""
+        }. Investigate the full uncertified range rather than attributing this failure solely to ${releaseLabel}.`
+      : null;
     const description = [
       reason,
+      ...(carriedBrief ? [carriedBrief] : []),
       overflow
         ? blocksBoard
           ? "Review the unresolved releases in Release History. A successful retry clears that release. Cancel blocker removes this hold and leaves the failures open, Abandon deploy & delete removes it and records them as abandoned, and Veto hold lets other work continue meanwhile."
@@ -12839,7 +13024,11 @@ export const make = Effect.gen(function* () {
         : []),
     ].join("\n\n");
     const blockerTitle = clip(
-      overflow ? "Investigate failed deployments" : `Resolve failed deploy for ${releaseLabel}`,
+      overflow
+        ? "Investigate failed deployments"
+        : hasCarried
+          ? `Resolve failed deploy (${earliestUncertifiedRelease.label}..${releaseLabel}, ${carriedRefs.length} carried)`
+          : `Resolve failed deploy for ${releaseLabel}`,
       VIBE_ITEM_TITLE_MAX_LENGTH,
     );
     const derivedBlockerTags = deriveVibeItemTags({
@@ -12880,11 +13069,11 @@ export const make = Effect.gen(function* () {
       repositoryRoot:
         releaseWorkspaceRoot ?? release.workspaceRoot ?? retained?.repositoryRoot ?? null,
       releaseTargetBranch: targetBranch,
-      title: item.title,
-      description,
+      title: preservedActive ? retained!.title : item.title,
+      description: preservedActive ? retained!.description : description,
       tags: retainedTags,
       deployRecovery,
-      mergePriority: blocksBoard,
+      mergePriority: blocksBoard || preservedActive,
       priority: blocksBoard ? "blocker" : "high",
       reviewRound: prior?.reviewRound ?? 0,
       reviewRoundLimit: (prior?.reviewRound ?? 0) + board.maxReviewRounds,
@@ -12908,7 +13097,7 @@ export const make = Effect.gen(function* () {
             submittedAt: null,
           }
         : {}),
-      ...(manual
+      ...(manual && !preservedActive
         ? {
             status: "needs-you" as const,
             attention: {
@@ -12938,10 +13127,26 @@ export const make = Effect.gen(function* () {
     };
     if (prior === undefined) yield* store.insertItem(next);
     else yield* store.saveItem(next);
-    if (!overflow) {
-      yield* store.deleteDeployHoldsForItem(next.itemId);
+    // Migrate holds from any duplicate queued recovery cards before retiring them.
+    if (!overflow && secondaryDuplicates.length > 0) {
+      for (const hold of allHolds) {
+        if (migratingItemIds.has(hold.itemId)) {
+          yield* store.saveDeployHold(hold.releaseId, next.itemId);
+        }
+      }
+      for (const dup of secondaryDuplicates) {
+        yield* store.deleteItem(dup.itemId);
+      }
     }
     yield* store.saveDeployHold(release.releaseId, next.itemId);
+    const linkedSuffix =
+      prior !== undefined && !overflow && linkedReleaseIds.length > 1
+        ? ` Linked ${releaseLabel} onto this active chain blocker (${linkedReleaseIds.length} held ${linkedReleaseIds.length === 1 ? "release" : "releases"}).`
+        : "";
+    const retiredSuffix =
+      secondaryDuplicates.length > 0
+        ? ` Retired ${secondaryDuplicates.length} duplicate queued recovery ${secondaryDuplicates.length === 1 ? "card" : "cards"}.`
+        : "";
     const pauseSummary =
       paused.count === 0
         ? ""
@@ -12951,12 +13156,14 @@ export const make = Effect.gen(function* () {
     yield* writeNote({
       item: next,
       kind: "system",
-      text: `${prior === undefined ? "Created" : "Updated"} after a ${nonCodeFailure ? "non-code" : "new"} deploy failure for ${releaseLabel}. ${
+      text: `${prior === undefined ? "Created" : preservedActive ? "Linked" : "Updated"} after a ${nonCodeFailure ? "non-code" : "new"} deploy failure for ${releaseLabel}.${linkedSuffix}${retiredSuffix} ${
         next.status === "needs-you"
           ? blocksBoard
             ? "Waiting for your input."
             : "Waiting for your input without pausing other board work."
-          : "Recovery has blocker priority."
+          : preservedActive
+            ? "Existing in-progress work continues."
+            : "Recovery has blocker priority."
       }${pauseSummary}${priorVetoed ? " The owner's earlier veto covered the previous failure only, so the hold is back in force." : ""}`,
     });
     // When reopening a finished recovery item with a fresh workspace, retire its

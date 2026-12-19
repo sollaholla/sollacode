@@ -1692,7 +1692,7 @@ describe("VibeBoardPage", () => {
         '[data-testid="vibe-board-status-popover"]',
       )!;
       expect(statusPopover).not.toBeNull();
-      expect(statusPopover.textContent).toContain("Running");
+      expect(statusPopover.textContent).toContain("Board held");
       expect(statusPopover.textContent).toContain("Deploy failed");
       expect(statusPopover.textContent).toContain("View deploy failure");
       // Status light popover does not duplicate Pause/Resume controls from the three-dots menu.
@@ -4922,6 +4922,104 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("displays compact carried-release provenance on deploy-recovery cards and omits it for legacy/standalone cards", async () => {
+    const recoveryWithCarried: VibeItem = {
+      ...makeItem("recovery-carried", "working"),
+      title: "Fix staging deploy",
+      mergePriority: true,
+      deployRecovery: {
+        releaseId: "rel-1136" as VibeReleaseHistoryEntry["releaseId"],
+        targetBranch: "main",
+        deployThreadId: null,
+        failedAt: "2026-12-18T12:05:00.000Z",
+        manual: false,
+        carriedReleases: [
+          {
+            releaseId: "rel-1133" as VibeReleaseHistoryEntry["releaseId"],
+            label: "v0.1.1133",
+            releaseVersion: "v0.1.1133",
+          },
+          {
+            releaseId: "rel-1134" as VibeReleaseHistoryEntry["releaseId"],
+            label: "v0.1.1134",
+            releaseVersion: "v0.1.1134",
+          },
+          {
+            releaseId: "rel-1135" as VibeReleaseHistoryEntry["releaseId"],
+            label: "v0.1.1135",
+            releaseVersion: "v0.1.1135",
+          },
+        ],
+        earliestUncertifiedRelease: {
+          releaseId: "rel-1133" as VibeReleaseHistoryEntry["releaseId"],
+          label: "v0.1.1133",
+          releaseVersion: "v0.1.1133",
+        },
+        earliestFailedRelease: {
+          releaseId: "rel-1134" as VibeReleaseHistoryEntry["releaseId"],
+          label: "v0.1.1134",
+          releaseVersion: "v0.1.1134",
+        },
+      },
+    };
+    const standaloneRecovery: VibeItem = {
+      ...makeItem("recovery-standalone", "queued"),
+      title: "Standalone recovery",
+      mergePriority: false,
+      deployRecovery: {
+        releaseId: "rel-1130" as VibeReleaseHistoryEntry["releaseId"],
+        targetBranch: "main",
+        deployThreadId: null,
+        failedAt: "2026-12-18T11:00:00.000Z",
+        manual: false,
+      },
+    };
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        items: [recoveryWithCarried, standaloneRecovery],
+        recentReleases: [
+          {
+            releaseId: "rel-1136" as VibeReleaseHistoryEntry["releaseId"],
+            projectId: PROJECT_ID,
+            baseBranch: "main",
+            workspaceRoot: null,
+            releaseVersion: "v0.1.1136",
+            status: "shipped",
+            autoApproved: true,
+            itemIds: [],
+            itemTitles: ["Item"],
+            landedCommits: ["abcdef1234567890"],
+            createdAt: "2026-12-18T12:00:00.000Z",
+            shippedAt: "2026-12-18T12:01:00.000Z",
+            deployStatus: "failed",
+            deployThreadId: null,
+            deploySummary: null,
+            deployError: "Failed",
+            deployStartedAt: null,
+            deployCompletedAt: null,
+            deployFailureAcknowledgedAt: null,
+          },
+        ],
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const blocks = container.querySelectorAll('[data-slot="vibe-card-carried-provenance"]');
+      expect(blocks).toHaveLength(1);
+      expect(blocks[0]?.textContent).toContain("v0.1.1136");
+      expect(blocks[0]?.textContent).toContain("Carries 3 uncertified (v0.1.1133 → v0.1.1135)");
+      expect(blocks[0]?.textContent).toContain("Earliest: v0.1.1133");
+      expect(blocks[0]?.textContent).toContain("Earliest failed: v0.1.1134");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   defineTest(
     "remembers worktree retention across creation modes and can restore the settings default",
     async () => {
@@ -7514,7 +7612,7 @@ describe("VibeBoardPage", () => {
           container.querySelector('[role="dialog"][aria-label="Release & Deploy"]'),
         ).toBeNull();
 
-        // 3. Standard phone (390px) in Paused state + Deploy failed stays single-row (<= 48px) with amber status light and indicator dot.
+        // 3. Standard phone (390px) in Paused state + Deploy failed resolves to Board held and stays single-row (<= 48px) with amber status light and indicator dot.
         await page.viewport(390, 844);
         fixture.boardResult = AsyncResult.success({
           ...snapshotWithAMinus,
@@ -7530,7 +7628,7 @@ describe("VibeBoardPage", () => {
           header390
             .querySelector('[data-testid="vibe-board-status-light"]')
             ?.getAttribute("data-status-kind"),
-        ).toBe("paused");
+        ).toBe("held");
         expect(
           header390.querySelector('[data-testid="vibe-board-mobile-menu-indicator"]'),
         ).not.toBeNull();
@@ -12343,6 +12441,84 @@ describe("VibeBoardPage", () => {
       expect(
         settingsDrawer.querySelector('[data-slot="vibe-workspace-mode-badge"]')?.textContent,
       ).toContain("Worktrees");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("omits the redundant blue dot on the mobile overflow button when the status light is shown while preserving distinct menu badges", async () => {
+    const steerThreadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:steer-dot` as ThreadId;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      // Deploying + active steering: status light already shows blue deploying indicator and surfaces steering,
+      // so the adjacent overflow button must not render a duplicate blue dot.
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({
+          status: "running",
+          items: [{ ...makeItem("tagged-1", "queued"), tags: ["ui"] }],
+          steering: {
+            active: true,
+            threadId: steerThreadId,
+            startedAt: "2026-12-15T10:00:00.000Z" as IsoDateTime,
+            promptSummary: "Audit board status",
+          },
+        }),
+        activeDeployCount: 1,
+      });
+      await render();
+
+      const header = container.querySelector<HTMLElement>("header")!;
+      const statusLight = header.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-status-light"]',
+      )!;
+      const mobileMenuToggle = header.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-mobile-menu-toggle"]',
+      )!;
+      expect(statusLight).not.toBeNull();
+      expect(statusLight.getAttribute("data-status-kind")).toBe("deploying");
+      expect(header.querySelector('[data-testid="vibe-board-mobile-menu-indicator"]')).toBeNull();
+
+      // Overflow menu actions stay intact.
+      await act(async () => mobileMenuToggle.click());
+      const menu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+      expect(menu).not.toBeNull();
+      expect(menu.querySelector('[data-testid="vibe-board-mobile-steer-button"]')).not.toBeNull();
+      await act(async () => mobileMenuToggle.click());
+
+      // Ready-to-release items (distinct menu-only state) show the emerald dot on the overflow button.
+      const readyBase = makeSnapshot({ status: "running", usesWorktrees: true, items: [] });
+      fixture.boardResult = AsyncResult.success({
+        ...readyBase,
+        repositoryRoot: "/Users/me/acme",
+        items: [
+          {
+            ...makeItem("ready-1", "ready-to-release"),
+            repositoryRoot: "/Users/me/acme",
+          },
+        ],
+      });
+      await render();
+      const readyIndicator = header.querySelector<HTMLElement>(
+        '[data-testid="vibe-board-mobile-menu-indicator"]',
+      );
+      expect(readyIndicator).not.toBeNull();
+      expect(readyIndicator?.className).toContain("bg-emerald-600");
+
+      // Failed deploy (distinct error state) renders the rose dot on the overflow button.
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({ status: "running", items: [] }),
+        failedDeployCount: 1,
+      });
+      await render();
+      const failedIndicator = header.querySelector<HTMLElement>(
+        '[data-testid="vibe-board-mobile-menu-indicator"]',
+      );
+      expect(failedIndicator).not.toBeNull();
+      expect(failedIndicator?.className).toContain("bg-rose-600");
     } finally {
       await unmount();
       container.remove();

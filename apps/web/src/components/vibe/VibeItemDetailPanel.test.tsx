@@ -4853,4 +4853,89 @@ describe("VibeItemDetailPanel merge resolution", () => {
     });
     await queuedView.unmount();
   });
+
+  it("renders carried-release provenance in Deploy recovery detail section and omits it for standalone recoveries", async () => {
+    const withCarried = await renderPanel({
+      item: makeItem({
+        status: "working",
+        mergePriority: true,
+        deployRecovery: {
+          releaseId: "rel-1136" as never,
+          targetBranch: "main",
+          deployThreadId: null,
+          failedAt: "2026-12-18T12:05:00.000Z",
+          manual: false,
+          carriedReleases: [
+            { releaseId: "rel-1133" as never, label: "v0.1.1133", releaseVersion: "v0.1.1133" },
+            { releaseId: "rel-1134" as never, label: "v0.1.1134", releaseVersion: "v0.1.1134" },
+            { releaseId: "rel-1135" as never, label: "v0.1.1135", releaseVersion: "v0.1.1135" },
+          ],
+          earliestUncertifiedRelease: {
+            releaseId: "rel-1133" as never,
+            label: "v0.1.1133",
+            releaseVersion: "v0.1.1133",
+          },
+          earliestFailedRelease: {
+            releaseId: "rel-1134" as never,
+            label: "v0.1.1134",
+            releaseVersion: "v0.1.1134",
+          },
+        },
+      }),
+      recentReleases: [
+        {
+          releaseId: "rel-1136" as never,
+          projectId: PROJECT_ID,
+          baseBranch: "main",
+          workspaceRoot: null,
+          releaseVersion: "v0.1.1136",
+          status: "shipped",
+          autoApproved: true,
+          itemIds: [],
+          itemTitles: ["Item"],
+          landedCommits: ["abcdef1234567890"],
+          createdAt: "2026-12-18T12:00:00.000Z",
+          shippedAt: "2026-12-18T12:01:00.000Z",
+          deployStatus: "failed",
+          deployThreadId: null,
+          deploySummary: null,
+          deployError: "Failed",
+          deployStartedAt: null,
+          deployCompletedAt: null,
+          deployFailureAcknowledgedAt: null,
+        },
+      ],
+    });
+    const detailProvenance = withCarried.container.querySelector(
+      '[data-slot="vibe-detail-carried-provenance"]',
+    );
+    expect(detailProvenance).not.toBeNull();
+    expect(detailProvenance?.textContent).toContain("v0.1.1136");
+    expect(detailProvenance?.textContent).toContain(
+      "Carries 3 uncertified (v0.1.1133 → v0.1.1135)",
+    );
+    expect(detailProvenance?.textContent).toContain("Earliest uncertified:");
+    expect(detailProvenance?.textContent).toContain("v0.1.1133");
+    expect(detailProvenance?.textContent).toContain("Earliest failed:");
+    expect(detailProvenance?.textContent).toContain("v0.1.1134");
+    await withCarried.unmount();
+
+    const standalone = await renderPanel({
+      item: makeItem({
+        status: "working",
+        mergePriority: true,
+        deployRecovery: {
+          releaseId: "rel-1136" as never,
+          targetBranch: "main",
+          deployThreadId: null,
+          failedAt: "2026-12-18T12:05:00.000Z",
+          manual: false,
+        },
+      }),
+    });
+    expect(
+      standalone.container.querySelector('[data-slot="vibe-detail-carried-provenance"]'),
+    ).toBeNull();
+    await standalone.unmount();
+  });
 });
