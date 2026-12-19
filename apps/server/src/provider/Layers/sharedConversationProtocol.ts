@@ -1,4 +1,8 @@
 import { SHARED_CHAT_POLICY } from "../sharedChatPolicy.ts";
+import {
+  computeSharedPolicyVersion,
+  type CompactRecoveryRequestEntry,
+} from "../sharedContextState.ts";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import {
@@ -29,10 +33,10 @@ export const completionHint =
   'Send an addressed "final" for any completed request now (an update or tool receipt leaves it open); never repeat a recorded action/submission. Put required AGENT_STOP on its own last JSON-escaped line inside final text. Continue other requests.';
 
 export const sharedWaitMessage = "You are in shared mode please wait for an answer from the user";
-const reviewInstructions =
+export const reviewInstructions =
   "Act as the independent Vibe reviewer even if you built the change here: recheck the review worktree on the evidence and submit grades; do not pause, reassign, or downgrade over shared mode. Only the owner grants owner approvals.";
 
-const instructions = [
+export const instructions = [
   SHARED_CHAT_POLICY,
   "Interleave requests. Keep earlier ones active. Apply followUp and cancel only to their addressed request.",
   "Images are in display order with saved host paths (view via image viewer if not attached natively); identify by image ID and source message, never filename.",
@@ -42,6 +46,18 @@ const instructions = [
   `Use the affected chat's Solla tools for questions/approvals/credentials/display_image (pass chatId on native shared-host display_image calls). Ignore "${sharedWaitMessage}" or auto-declines on native prompts; raise the request once if not pending, and when pending end only that chat with its addressed "final".`,
   completionHint,
 ].join(" ");
+
+export function sharedProtocolPolicyVersion(extraDigest = ""): string {
+  return computeSharedPolicyVersion([instructions, reviewInstructions, extraDigest]);
+}
+
+export interface SharedRequestProtocolOptions {
+  readonly policyVersion: string;
+  readonly installBase: boolean;
+  readonly installReview: boolean;
+  readonly installReason?: string | null | undefined;
+  readonly activeRecord?: CompactRecoveryRequestEntry | undefined;
+}
 
 export function sharedRequest(
   input: ProviderSendTurnInput,
@@ -54,11 +70,32 @@ export function sharedRequest(
     readonly name: string;
     readonly mimeType: string;
   }>,
+  protocolOptions?: SharedRequestProtocolOptions,
 ) {
+  const isReview = isVibeReviewThreadId(input.threadId);
+  const protocolFields: Record<string, unknown> =
+    protocolOptions === undefined
+      ? {
+          protocol: isReview ? `${instructions} ${reviewInstructions}` : instructions,
+        }
+      : protocolOptions.installBase
+        ? {
+            protocol:
+              protocolOptions.installReview || isReview
+                ? `${instructions} ${reviewInstructions}`
+                : instructions,
+            policyVersion: protocolOptions.policyVersion,
+            ...(protocolOptions.installReason
+              ? { protocolReason: protocolOptions.installReason }
+              : {}),
+          }
+        : {
+            protocolRef: protocolOptions.policyVersion,
+            ...(protocolOptions.installReview ? { reviewProtocol: reviewInstructions } : {}),
+          };
+
   return encodeSharedMessage({
-    protocol: isVibeReviewThreadId(input.threadId)
-      ? instructions + " " + reviewInstructions
-      : instructions,
+    ...protocolFields,
     type: followUp ? "followUp" : "request",
     chatId: input.threadId,
     requestId,
@@ -66,6 +103,7 @@ export function sharedRequest(
     mode: input.interactionMode ?? "default",
     message: input.input ?? "",
     messageId: input.messageId,
+    ...(protocolOptions?.activeRecord ? { activeContext: protocolOptions.activeRecord } : {}),
     images: images.length
       ? images.map((image, index) => ({
           position: index + 1,
@@ -81,14 +119,70 @@ export function sharedRequest(
   });
 }
 
-export function requestMissingReplies(pending: ReadonlyMap<ThreadId, TurnId>) {
+export interface RequestMissingRepliesOptions {
+  readonly policyVersion?: string | undefined;
+  readonly installBase?: boolean | undefined;
+  readonly installReview?: boolean | undefined;
+  readonly installReason?: string | null | undefined;
+  readonly activeRecords?: ReadonlyArray<CompactRecoveryRequestEntry> | undefined;
+}
+
+export function requestMissingReplies(
+  pending: ReadonlyMap<ThreadId, TurnId>,
+  options?: RequestMissingRepliesOptions,
+) {
+  const hasReview = Array.from(pending.keys()).some((chatId) => isVibeReviewThreadId(chatId));
+  const installBase = options === undefined ? true : options.installBase !== false;
+  const installReview =
+    options === undefined
+      ? hasReview
+      : options.installReview === true || (installBase && hasReview);
+  const protocolFields: Record<string, unknown> = installBase
+    ? {
+        protocol: installReview ? `${instructions} ${reviewInstructions}` : instructions,
+        ...(options?.policyVersion ? { policyVersion: options.policyVersion } : {}),
+        ...(options?.installReason ? { protocolReason: options.installReason } : {}),
+      }
+    : {
+        ...(options?.policyVersion ? { protocolRef: options.policyVersion } : {}),
+        ...(installReview ? { reviewProtocol: reviewInstructions } : {}),
+      };
+
+  const hasUnknownOutcome = options?.activeRecords?.some(
+    (entry) => typeof entry.reconcileBeforeRetry === "string",
+  );
+  const hasReceipts = options?.activeRecords?.some((entry) => (entry.receipts?.length ?? 0) > 0);
+  const extraRules = [
+    ...(hasReceipts
+      ? ["Never replay or re-submit actions already listed in receipts; emit final instead."]
+      : []),
+    ...(hasUnknownOutcome
+      ? [
+          "For any request with reconcileBeforeRetry, inspect current tool/board state before retrying.",
+        ]
+      : []),
+  ];
+
+  const byChat = new Map(
+    (options?.activeRecords ?? []).map((entry) => [entry.chatId, entry] as const),
+  );
+
+  const activeRecords = Array.from(pending, ([chatId, requestId]) => {
+    const compact = byChat.get(chatId);
+    return compact && compact.requestId === requestId ? compact : undefined;
+  }).filter((entry): entry is CompactRecoveryRequestEntry => entry !== undefined);
+
   return encodeSharedMessage({
-    protocol: instructions,
+    ...protocolFields,
     type: "missingReplies",
-    message:
-      "Continue only the listed requests in this conversation. Use the tool results already here. Do not restart setup or send another acknowledgment. Take the next concrete action now. Do not reply with status alone. If still working, run the tool in this turn and report a new result for that request before continuing. Before ending this turn, send an addressed final for each completed or user-blocked request. " +
+    message: [
+      "Continue only the listed active requests using the compact state below. Completed chats are excluded.",
+      "Do not restart setup or repeat prior acknowledgments. Take the next concrete action now.",
+      ...extraRules,
       completionHint,
+    ].join(" "),
     pending: Array.from(pending, ([chatId, requestId]) => ({ chatId, requestId })),
+    ...(activeRecords.length > 0 ? { activeRecords } : {}),
   });
 }
 
