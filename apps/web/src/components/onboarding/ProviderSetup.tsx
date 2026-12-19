@@ -32,12 +32,15 @@ import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
+import { withFirstRunTransition } from "./firstRunTransition";
 import {
   buildProviderSetupEnablementPatch,
   defaultProviderSetupSelection,
   deriveProviderSetupNeed,
   deriveProviderSetupOptions,
   describeProviderSetupDetection,
+  isProviderDetected,
+  isProviderSetupChecking,
   providerSetupDetectedAccount,
   type ProviderSetupNeed,
   type ProviderSetupOption,
@@ -91,28 +94,44 @@ export function ProviderSetup({ onDone }: { readonly onDone: () => void }) {
       }
     }
     setChosen(options.filter((option) => selection.has(option.driver)).map((o) => o.driver));
-    setStep("sign-in");
+    withFirstRunTransition(() => setStep("sign-in"));
   };
 
   const chosenOptions = options.filter((option) => chosen.includes(option.driver));
+  const detectedCount = options.filter(isProviderDetected).length;
 
   return (
-    <div className="mx-auto flex w-full max-w-2xl flex-col px-5 pt-10 sm:px-8 sm:pt-16">
-      <p className="text-xs font-medium tracking-wide text-muted-foreground">
-        STEP {step === "choose" ? 1 : 2} OF 2
-      </p>
+    <div
+      className="mx-auto flex min-h-full w-full max-w-2xl flex-1 flex-col px-5 pt-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:px-8 sm:pt-12"
+      data-testid="provider-setup"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="inline-flex items-center rounded-full border border-border/75 bg-muted/55 px-2.5 py-0.5 text-[11px] font-medium tracking-wide text-muted-foreground">
+            Step {step === "choose" ? 1 : 2} of 2
+          </span>
+          <span className="text-xs text-muted-foreground">
+            {step === "choose" ? "Choose AI tools" : "Connect accounts"}
+          </span>
+        </div>
+        {step === "choose" && detectedCount > 0 ? (
+          <Badge variant="secondary" size="sm">
+            {detectedCount} found on this computer
+          </Badge>
+        ) : null}
+      </div>
       {step === "choose" ? (
         <>
-          <h1 className="mt-3 text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">
-            Which AI do you use?
+          <h1 className="mt-3 text-2xl font-semibold tracking-tight text-foreground sm:text-4xl">
+            Which AI tools do you use?
           </h1>
-          <p className="mt-4 max-w-lg text-sm leading-relaxed text-muted-foreground">
-            Solla Code works with these AI tools. Turn on the ones you want. You can change this
-            anytime in Settings.
+          <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted-foreground sm:text-[15px]">
+            Turn on the AI tools you want in Solla Code. Anything already installed is preselected
+            for you, and you can change this anytime in Settings.
           </p>
           <ul
             aria-label="AI tools"
-            className="mt-8 divide-y divide-border overflow-hidden rounded-xl border border-border bg-card/30"
+            className="mt-6 divide-y divide-border/75 overflow-hidden rounded-2xl border border-border/80 bg-card/65 shadow-2xs"
           >
             {options.map((option) => (
               <ProviderChoiceRow
@@ -123,7 +142,7 @@ export function ProviderSetup({ onDone }: { readonly onDone: () => void }) {
               />
             ))}
           </ul>
-          <div className="sticky bottom-0 -mx-5 mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-border/60 bg-background/95 px-5 py-4 backdrop-blur-sm sm:-mx-8 sm:px-8">
+          <div className="sticky bottom-0 -mx-5 mt-auto flex flex-wrap items-center justify-between gap-3 border-t border-border/60 bg-background/90 px-5 pt-4 pb-2 backdrop-blur-md sm:-mx-8 sm:mt-6 sm:px-8 sm:py-4">
             <Button variant="ghost" onClick={finish}>
               Skip setup
             </Button>
@@ -132,10 +151,11 @@ export function ProviderSetup({ onDone }: { readonly onDone: () => void }) {
                 <span className="text-xs text-muted-foreground">Choose at least one</span>
               ) : null}
               <Button
+                size="lg"
                 disabled={selection.size === 0 || savingSelection}
                 onClick={() => void continueToSignIn()}
               >
-                {savingSelection ? "Saving…" : "Continue"}{" "}
+                {savingSelection ? "Saving…" : "Continue"}
                 <ArrowRightIcon aria-hidden className="size-4" />
               </Button>
             </div>
@@ -146,7 +166,7 @@ export function ProviderSetup({ onDone }: { readonly onDone: () => void }) {
           options={chosenOptions}
           environmentId={environment?.environmentId ?? null}
           environmentLabel={environment?.label ?? "this computer"}
-          onBack={() => setStep("choose")}
+          onBack={() => withFirstRunTransition(() => setStep("choose"))}
           onFinish={finish}
         />
       )}
@@ -157,8 +177,8 @@ export function ProviderSetup({ onDone }: { readonly onDone: () => void }) {
 function ProviderIcon({ option }: { readonly option: ProviderSetupOption }) {
   const Icon = option.definition.icon;
   return (
-    <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/60">
-      <Icon aria-hidden className="size-4.5 text-foreground/80" />
+    <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-border/65 bg-muted/55 shadow-2xs">
+      <Icon aria-hidden className="size-4.5 text-foreground/85" />
     </span>
   );
 }
@@ -173,10 +193,17 @@ function ProviderChoiceRow({
   readonly onCheckedChange: (checked: boolean) => void;
 }) {
   const detectedAccount = providerSetupDetectedAccount(option);
+  const detected = isProviderDetected(option);
+  const checking = isProviderSetupChecking(option);
   const checkboxId = useId();
   return (
     <li>
-      <div className="flex items-center gap-3 px-4 py-3.5 transition-colors hover:bg-muted/30 sm:px-5">
+      <div
+        className={cn(
+          "flex items-center gap-3.5 px-4 py-3.5 transition-colors sm:px-5",
+          checked ? "bg-gold-500/[0.05] hover:bg-gold-500/[0.08]" : "hover:bg-muted/35",
+        )}
+      >
         <span className="shrink-0" aria-hidden>
           <ProviderIcon option={option} />
         </span>
@@ -192,6 +219,16 @@ function ProviderChoiceRow({
               <Badge variant="warning" size="sm">
                 {option.definition.badgeLabel}
               </Badge>
+            ) : null}
+            {detected ? (
+              <Badge variant="secondary" size="sm">
+                {detectedAccount ? "Connected" : "Installed"}
+              </Badge>
+            ) : checking ? (
+              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                <Spinner className="size-2.5" />
+                Checking…
+              </span>
             ) : null}
           </div>
           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground">
@@ -315,16 +352,16 @@ function ProviderSignInStep({
 
   return (
     <>
-      <h1 className="mt-3 text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">
-        Sign in to your providers
+      <h1 className="mt-3 text-2xl font-semibold tracking-tight text-foreground sm:text-4xl">
+        Sign in to your tools
       </h1>
-      <p className="mt-4 max-w-lg text-sm leading-relaxed text-muted-foreground">
-        Each provider uses its own account on {notificationDisplayText(environmentLabel)}. No
+      <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted-foreground sm:text-[15px]">
+        Each AI tool uses its own account on {notificationDisplayText(environmentLabel)}. No
         separate Solla Code account is needed.
       </p>
       <ul
         aria-label="Provider sign-in"
-        className="mt-8 divide-y divide-border overflow-hidden rounded-xl border border-border bg-card/30"
+        className="mt-6 divide-y divide-border/75 overflow-hidden rounded-2xl border border-border/80 bg-card/65 shadow-2xs"
       >
         {needs.map(({ option, need }) => (
           <ProviderSignInRow
@@ -341,14 +378,17 @@ function ProviderSignInStep({
       </ul>
       {pendingCount > 0 ? (
         <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
-          You can finish this later in Settings → Providers.
+          You can finish connecting remaining accounts anytime in Settings → Providers.
         </p>
       ) : null}
-      <div className="sticky bottom-0 -mx-5 mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-border/60 bg-background/95 px-5 py-4 backdrop-blur-sm sm:-mx-8 sm:px-8">
+      <div className="sticky bottom-0 -mx-5 mt-auto flex flex-wrap items-center justify-between gap-3 border-t border-border/60 bg-background/90 px-5 pt-4 pb-2 backdrop-blur-md sm:-mx-8 sm:mt-6 sm:px-8 sm:py-4">
         <Button variant="ghost" onClick={onBack}>
           <ArrowLeftIcon aria-hidden className="size-4" /> Back
         </Button>
-        <Button onClick={onFinish}>{pendingCount > 0 ? "Finish later" : "Done"}</Button>
+        <Button size="lg" onClick={onFinish}>
+          {pendingCount > 0 ? "Continue for now" : "Continue"}
+          <ArrowRightIcon aria-hidden className="size-4" />
+        </Button>
       </div>
       {signingIn && environmentId ? (
         <ProviderSettingsAuthDialog

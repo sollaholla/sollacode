@@ -9,10 +9,14 @@ import {
   deriveProviderSetupNeed,
   deriveProviderSetupOptions,
   describeProviderSetupDetection,
+  formatSharedModeProviderNames,
   providerSetupDetectedAccount,
+  resolveSharedModeEligibleProviders,
+  shouldOfferSharedModeOnboarding,
 } from "./providerSetup.logic";
 
 const codex = ProviderDriverKind.make("codex");
+const antigravity = ProviderDriverKind.make("antigravity");
 const claude = ProviderDriverKind.make("claudeAgent");
 const grok = ProviderDriverKind.make("grok");
 const cursor = ProviderDriverKind.make("cursor");
@@ -181,5 +185,32 @@ describe("provider setup", () => {
         option(codex, [provider(codex, { auth: { status: "authenticated", label: "Pro" } })]),
       ),
     ).toEqual({ kind: "ready", account: "Pro" });
+  });
+
+  it("offers Shared Mode onboarding only when Codex or Antigravity is connected and ready", () => {
+    expect(shouldOfferSharedModeOnboarding(options([]))).toBe(false);
+    expect(shouldOfferSharedModeOnboarding(options([provider(claude)]))).toBe(false);
+    expect(
+      shouldOfferSharedModeOnboarding(
+        options([provider(codex, { auth: { status: "unauthenticated" } })]),
+      ),
+    ).toBe(false);
+    expect(
+      shouldOfferSharedModeOnboarding(options([provider(antigravity, { enabled: false })])),
+    ).toBe(false);
+
+    const codexOnly = resolveSharedModeEligibleProviders(options([provider(codex)]));
+    expect(codexOnly.map((entry) => entry.driver)).toEqual([codex]);
+    expect(formatSharedModeProviderNames(codexOnly)).toBe("Codex");
+
+    const agyOnly = resolveSharedModeEligibleProviders(options([provider(antigravity)]));
+    expect(agyOnly.map((entry) => entry.driver)).toEqual([antigravity]);
+    expect(formatSharedModeProviderNames(agyOnly)).toContain("Antigravity");
+
+    const both = resolveSharedModeEligibleProviders(
+      options([provider(claude), provider(codex), provider(antigravity)]),
+    );
+    expect(both.map((entry) => entry.driver)).toEqual([codex, antigravity]);
+    expect(formatSharedModeProviderNames(both)).toMatch(/^Codex and .+$/);
   });
 });
