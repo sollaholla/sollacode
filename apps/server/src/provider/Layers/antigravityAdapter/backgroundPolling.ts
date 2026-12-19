@@ -640,6 +640,14 @@ export function makeBackgroundPolling(ctx: AntigravityAdapterContext, deps: Back
                     source: "wakeup_transcript",
                   });
                   batchOpenedWakeupTurn = true;
+                } else if (
+                  !isInitialTranscriptScan &&
+                  activeTurn &&
+                  !activeTurn.settled &&
+                  !activeTurn.interrupted
+                ) {
+                  activeTurn.completedBackgroundTaskDuringTurn = true;
+                  activeTurn.sawWakeupSystemMessageDuringTurn = true;
                 }
               }
               continue;
@@ -691,6 +699,14 @@ export function makeBackgroundPolling(ctx: AntigravityAdapterContext, deps: Back
                     source: "wakeup_transcript",
                   });
                   batchOpenedWakeupTurn = true;
+                } else if (
+                  !isInitialTranscriptScan &&
+                  activeTurn &&
+                  !activeTurn.settled &&
+                  !activeTurn.interrupted
+                ) {
+                  activeTurn.completedBackgroundTaskDuringTurn = true;
+                  activeTurn.sawWakeupSystemMessageDuringTurn = true;
                 }
               }
               continue;
@@ -712,6 +728,10 @@ export function makeBackgroundPolling(ctx: AntigravityAdapterContext, deps: Back
                 // completion in this batch, so it has already accounted for it.
                 batchCompletedTaskDuringSettle = false;
                 batchSawWakeupSystemMessageDuringSettle = false;
+              }
+              if (activeTurn && !activeTurn.settled && !activeTurn.interrupted) {
+                activeTurn.completedBackgroundTaskDuringTurn = false;
+                activeTurn.sawWakeupSystemMessageDuringTurn = false;
               }
               if (bgEvent.usage !== null) {
                 const alreadyRecordedStep =
@@ -927,8 +947,16 @@ export function makeBackgroundPolling(ctx: AntigravityAdapterContext, deps: Back
             allowComplete: true,
             ...(options?.settlingTurn ? { settlingTurn: true } : {}),
           });
-          if (options?.settlingTurn && drainOutcome.completedNaturally) {
-            batchCompletedTaskDuringSettle = true;
+          if (drainOutcome.completedNaturally) {
+            if (options?.settlingTurn) {
+              batchCompletedTaskDuringSettle = true;
+            } else if (
+              proc.activeTurn &&
+              !proc.activeTurn.settled &&
+              !proc.activeTurn.interrupted
+            ) {
+              proc.activeTurn.completedBackgroundTaskDuringTurn = true;
+            }
           }
         }
       }

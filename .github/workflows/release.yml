@@ -749,11 +749,14 @@ jobs:
           fi
 
           if [[ "${{ matrix.platform }}" == "linux" ]]; then
-            # Pipe through cat so GitHub's non-blocking stdout on Linux cannot
-            # trip Vite+'s os error 11 during long build output (bash keeps pipefail).
-            vp run dist:desktop:artifact "${args[@]}" 2>&1 | cat
+            # Run the script directly instead of `vp run` because build jobs use
+            # a filtered workspace install (without apps/web) and Vite+'s task
+            # graph would try to load apps/web/vite.config.ts. Pipe through cat
+            # so GitHub's non-blocking stdout on Linux cannot trip non-blocking
+            # write errors during long build output (bash keeps pipefail).
+            node scripts/build-desktop-artifact.ts "${args[@]}" 2>&1 | cat
           else
-            vp run dist:desktop:artifact "${args[@]}"
+            node scripts/build-desktop-artifact.ts "${args[@]}"
           fi
 
       - name: Collect release assets
