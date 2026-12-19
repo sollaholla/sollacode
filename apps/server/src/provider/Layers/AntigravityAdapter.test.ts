@@ -2888,6 +2888,70 @@ rl.on('line', (line) => {
       return;
     }
 
+    if (mode === 'bg-subagent-msg-before-tool-update') {
+      const subId = 'd91b7c42-4e21-4a77-8a11-9a8d2c6f1023';
+      const parentLogs = path.join(process.env.HOME, '.gemini', 'antigravity-cli', 'brain', 'native-conversation', '.system_generated', 'logs');
+      fs.mkdirSync(parentLogs, { recursive: true });
+      const transcriptFile = path.join(parentLogs, 'transcript_full.jsonl');
+      update(state.sessionId, {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_sub_order_1',
+        name: 'invoke_subagent',
+        args: { Role: 'Order Auditor', TypeName: 'research' },
+        status: 'in_progress',
+        kind: 'other',
+        title: 'invoke_subagent',
+      });
+      // Write the subagent completion to the parent transcript BEFORE delivering the
+      // ACP tool_call_update that reveals subId, giving the background poller time
+      // to read the transcript first.
+      fs.appendFileSync(
+        transcriptFile,
+        JSON.stringify({
+          step_index: 3,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: new Date().toISOString(),
+          content: 'Waiting on order auditor.',
+        }) + '\\n' +
+        JSON.stringify({
+          step_index: 4,
+          type: 'SYSTEM_MESSAGE',
+          status: 'DONE',
+          created_at: new Date().toISOString(),
+          content: '<SYSTEM_MESSAGE>\\n[Message] timestamp=2026-11-21T04:40:00Z sender=' + subId + ' priority=MESSAGE_PRIORITY_HIGH content=ORDER_PASS\\n</SYSTEM_MESSAGE>',
+        }) + '\\n',
+      );
+      setTimeout(() => {
+        update(state.sessionId, {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call_sub_order_1',
+          name: 'invoke_subagent',
+          args: { Role: 'Order Auditor', TypeName: 'research' },
+          status: 'completed',
+          kind: 'other',
+          title: 'invoke_subagent',
+          rawOutput: { output: '{"conversationId":"' + subId + '"}' },
+        });
+        update(state.sessionId, {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'Waiting on order auditor.' },
+        });
+        send({ id: msg.id, result: { stopReason: 'end_turn' } });
+        const replyFlag = path.join(dir, 'order-reply');
+        const timer = setInterval(() => {
+          if (!fs.existsSync(replyFlag)) return;
+          clearInterval(timer);
+          update(state.sessionId, {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'ORDER_WAKEUP_OK' },
+          });
+          update(state.sessionId, { sessionUpdate: 'usage_update', used: 4200, size: 1048576 });
+        }, 25);
+      }, 150);
+      return;
+    }
+
     update(state.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OK' } });
     update(state.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\\n' } });
     const usage =
@@ -4788,6 +4852,38 @@ describe("Antigravity background tasks and reactive wakeups", () => {
             .map((e) => e.payload.delta)
             .join(""),
         ).toBe("BOUNDARY_WAKEUP_OK");
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "completes a subagent and opens its wakeup turn when transcript completion lands before invoke_subagent tool_call_update",
+    () =>
+      Effect.gen(function* () {
+        const { adapter, dir } = yield* setup("bg-subagent-msg-before-tool-update");
+        const { events, first, second, secondTurnStarted, taskCompleted } = yield* observe(adapter);
+        yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+        yield* adapter.sendTurn({
+          threadId,
+          input: "run order auditor",
+          messageId: MessageId.make("order-1"),
+        });
+        yield* Deferred.await(first);
+        yield* Deferred.await(taskCompleted);
+        const reactiveTurnId = yield* Deferred.await(secondTurnStarted);
+        expect(reactiveTurnId).toBeDefined();
+
+        yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(dir, "order-reply"), ""));
+        yield* Deferred.await(second);
+
+        expect(events.filter((e) => e.type === "turn.started")).toHaveLength(2);
+        expect(events.filter((e) => e.type === "turn.completed")).toHaveLength(2);
+        expect(
+          events
+            .filter((e) => e.type === "content.delta")
+            .filter((e) => e.turnId === reactiveTurnId)
+            .map((e) => e.payload.delta)
+            .join(""),
+        ).toBe("ORDER_WAKEUP_OK");
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
