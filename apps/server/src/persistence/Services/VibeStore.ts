@@ -639,6 +639,14 @@ export interface VibeStoreShape {
   >;
   readonly insertItem: (item: VibeItemRecord) => Effect.Effect<void, ProjectionRepositoryError>;
   readonly saveItem: (item: VibeItemRecord) => Effect.Effect<void, ProjectionRepositoryError>;
+  /**
+   * Atomically persists confirmed live worker progress on an active item
+   * without touching `updated_at` or clobbering concurrent lane/review edits.
+   */
+  readonly recordLiveWorkerProgress: (input: {
+    readonly itemId: VibeItemId;
+    readonly lastWorkerActivityAt: IsoDateTime;
+  }) => Effect.Effect<void, ProjectionRepositoryError>;
   readonly deleteItem: (itemId: VibeItemId) => Effect.Effect<void, ProjectionRepositoryError>;
   readonly deleteItems: (
     itemIds: ReadonlyArray<VibeItemId>,
