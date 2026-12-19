@@ -1494,6 +1494,12 @@ describe("formatCapacityQueueStatusLabel", () => {
     ).toBe("Queued (#2 of 5) · Antigravity is busy (6/6 slots)");
     expect(
       formatCapacityQueueStatusLabel({
+        providerName: "Antigravity",
+        capacityWait: { limit: 6, queuePosition: 1, queueTotal: 2, activeCount: 2 },
+      }),
+    ).toBe("Queued (#1 of 2) · Antigravity is refreshing its session after 2 active chats");
+    expect(
+      formatCapacityQueueStatusLabel({
         providerName: "Codex",
         capacityWait: { limit: 6, queuePosition: 3, queueTotal: 4, activeCount: null },
       }),

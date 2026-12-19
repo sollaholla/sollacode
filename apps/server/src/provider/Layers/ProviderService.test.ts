@@ -1453,6 +1453,65 @@ it.effect("drains the old native turn before rotating and preserves model select
   }),
 );
 
+it.effect(
+  "resets the shared context budget after native compaction and immediately admits queued chats on free slots",
+  () =>
+    Effect.gen(function* () {
+      const { adapter, start, send, emit, a, b } = yield* sharedFixture(
+        CODEX_DRIVER,
+        true,
+        undefined,
+        { maxActiveRequests: 6, maxContextBytes: 1 },
+      );
+      yield* start(a);
+      yield* start(b);
+      yield* send(a);
+      const waitReady = yield* Deferred.make<void>();
+      const queued = yield* adapter.withTurnAdmission!(
+        { threadId: b },
+        send(b).pipe(Effect.map((turn) => ({ turn }))),
+        (status) =>
+          status !== null
+            ? Deferred.succeed(waitReady, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+      ).pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(waitReady);
+
+      // Native compaction clears the stale context byte counter and wakes queued work immediately
+      // while slot 1/6 is still active.
+      emit("thread.state.changed", { state: "compacted" });
+      const admittedB = yield* Fiber.join(queued);
+      assert.equal(admittedB.turn.threadId, b);
+    }),
+);
+
+it.effect(
+  "keeps admitting into free default slots across large 600KB+ shared prompts without stalling at 2/6",
+  () =>
+    Effect.gen(function* () {
+      const { adapter, start, send, delta, reply, next } = yield* sharedFixture(CODEX_DRIVER, true);
+      const big = "x".repeat(160_000);
+      const ids = Array.from({ length: 6 }, (_, i) => asThreadId(`large-default-${i}`));
+      for (const id of ids) yield* start(id);
+
+      // Push >640KB through the shared host while keeping two long-running chats active.
+      for (let i = 0; i < 4; i += 1) {
+        const t = yield* adapter.sendTurn({ threadId: ids[i]!, input: big });
+        if (i < 2) {
+          delta(reply(ids[i]!, t.turnId, "final", "done"));
+          yield* next("turn.completed");
+        }
+      }
+
+      // Slots 3/6 and 4/6 must admit immediately without waiting for slots 1-2 to drain.
+      const admitted = yield* adapter.withTurnAdmission!(
+        { threadId: ids[4]!, input: "next task" },
+        send(ids[4]!).pipe(Effect.map((turn) => ({ turn }))),
+      );
+      assert.equal(admitted.turn.threadId, ids[4]);
+    }),
+);
+
 it.effect("clears only active routes on disconnect and reconnects once", () =>
   Effect.gen(function* () {
     const { adapter, fake, start, send, a, b, emit, next } = yield* sharedFixture();
