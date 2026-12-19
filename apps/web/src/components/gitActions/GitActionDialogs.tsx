@@ -1,4 +1,5 @@
 import type { VcsStatusResult } from "@t3tools/contracts";
+import { CheckIcon, CopyIcon, GitBranchIcon, RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
@@ -13,7 +14,10 @@ import {
 } from "~/components/ui/dialog";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { Textarea } from "~/components/ui/textarea";
-import type { DefaultBranchActionDialogCopy } from "../GitActionsControl.logic";
+import {
+  buildDivergedSyncGuidance,
+  type DefaultBranchActionDialogCopy,
+} from "../GitActionsControl.logic";
 
 const COMMIT_DIALOG_TITLE = "Commit changes";
 const COMMIT_DIALOG_DESCRIPTION =
@@ -278,6 +282,162 @@ export function DefaultBranchConfirmDialog({
             onClick={onCheckoutFeatureBranch}
           >
             Check out feature branch & continue
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+export interface GitDivergedSyncDialogProps {
+  readonly open: boolean;
+  readonly gitStatus: VcsStatusResult | null;
+  readonly isDefaultRef: boolean;
+  readonly isRefreshing: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly onRefreshStatus: () => void;
+}
+
+export function GitDivergedSyncDialog({
+  open,
+  gitStatus,
+  isDefaultRef,
+  isRefreshing,
+  onOpenChange,
+  onRefreshStatus,
+}: GitDivergedSyncDialogProps) {
+  const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
+  const guidance = gitStatus
+    ? buildDivergedSyncGuidance({
+        refName: gitStatus.refName,
+        upstreamRef: gitStatus.upstreamRef ?? null,
+        aheadCount: gitStatus.aheadCount,
+        behindCount: gitStatus.behindCount,
+        hasWorkingTreeChanges: gitStatus.hasWorkingTreeChanges,
+        isDefaultRef,
+      })
+    : null;
+
+  const handleCopyCommand = (command: string) => {
+    const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+    if (clipboard?.writeText) {
+      void clipboard.writeText(command).then(
+        () => {
+          setCopiedCommand(command);
+          window.setTimeout(() => {
+            setCopiedCommand((current) => (current === command ? null : current));
+          }, 1800);
+        },
+        () => undefined,
+      );
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogPopup className="max-w-xl" data-testid="git-diverged-sync-dialog">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <GitBranchIcon className="size-4 text-amber-600 dark:text-amber-400" aria-hidden />
+            <span>Sync ref: branch has diverged</span>
+          </DialogTitle>
+          <DialogDescription>
+            {guidance
+              ? guidance.summary
+              : "Local and upstream histories have diverged. Reconcile manually, then refresh status."}
+          </DialogDescription>
+        </DialogHeader>
+        {guidance ? (
+          <DialogPanel className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-foreground">
+              <span className="font-mono font-semibold">{guidance.branchLabel}</span>
+              <span className="text-muted-foreground">vs</span>
+              <span className="font-mono font-semibold">{guidance.upstreamLabel}</span>
+              <span className="font-mono text-emerald-700 dark:text-emerald-400">
+                ↑{guidance.aheadCount}
+              </span>
+              <span className="font-mono text-amber-700 dark:text-amber-400">
+                ↓{guidance.behindCount}
+              </span>
+              <span className="text-muted-foreground">
+                ·{" "}
+                {guidance.hasWorkingTreeChanges
+                  ? "Uncommitted changes present"
+                  : "Working tree clean"}
+              </span>
+            </div>
+            <p className="leading-relaxed text-muted-foreground">{guidance.impact}</p>
+            <p className="leading-relaxed text-foreground">{guidance.policyNote}</p>
+            <ol className="space-y-2.5">
+              {guidance.steps.map((step) => (
+                <li
+                  key={step.id}
+                  className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2"
+                >
+                  <div className="font-medium text-foreground">{step.title}</div>
+                  <p className="mt-0.5 leading-relaxed text-muted-foreground">{step.description}</p>
+                  <div className="mt-1.5 flex flex-col gap-1">
+                    {step.commands.map((command) => {
+                      const copied = copiedCommand === command;
+                      return (
+                        <div
+                          key={command}
+                          className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-background/80 px-2 py-1"
+                        >
+                          <code className="min-w-0 overflow-x-auto font-mono text-[11px] text-foreground">
+                            {command}
+                          </code>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            aria-label={`Copy command: ${command}`}
+                            onClick={() => handleCopyCommand(command)}
+                            className="h-6 shrink-0 px-1.5 text-[11px]"
+                          >
+                            {copied ? (
+                              <>
+                                <CheckIcon className="size-3 text-emerald-600" aria-hidden />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <CopyIcon className="size-3" aria-hidden />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </DialogPanel>
+        ) : null}
+        <DialogFooter className="dark:border-transparent dark:bg-transparent sm:flex-wrap sm:items-center">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isRefreshing}
+            onClick={onRefreshStatus}
+            className="w-full sm:mr-auto sm:w-auto"
+          >
+            <RefreshCwIcon
+              className={isRefreshing ? "size-3.5 animate-spin" : "size-3.5"}
+              aria-hidden
+            />
+            <span>{isRefreshing ? "Refreshing status..." : "Refresh status"}</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => onOpenChange(false)}
+            className="w-full sm:w-auto"
+          >
+            Close
           </Button>
         </DialogFooter>
       </DialogPopup>

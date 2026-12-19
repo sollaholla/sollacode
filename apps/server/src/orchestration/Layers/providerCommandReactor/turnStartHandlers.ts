@@ -1,8 +1,11 @@
-import { ApprovalRequestId, CommandId, EventId, type TurnId } from "@t3tools/contracts";
+import { ApprovalRequestId, CommandId, EventId, MessageId, type TurnId } from "@t3tools/contracts";
 import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
 import { isHeldMessageId } from "@t3tools/shared/heldMessages";
 import { isResumePrompt } from "@t3tools/shared/resumePrompt";
-import { isResponseApprovalResponseMessageId } from "@t3tools/shared/responseApprovalPrompt";
+import {
+  isResponseApprovalResponseMessageId,
+  isResponseRequestNudgeMessageId,
+} from "@t3tools/shared/responseApprovalPrompt";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -16,6 +19,7 @@ import {
 } from "../../../persistence/Services/ThreadWorkObligations.ts";
 import type { ProviderServiceNativeDispatchRoute } from "../../../provider/Services/ProviderService.ts";
 import {
+  activeTurnMessageIdFromSourceTurnId,
   activeTurnWorkSourceId,
   isAgentAutoResumeMessageId,
   startupResumeSourceTurnId,
@@ -31,6 +35,7 @@ import {
   threadMessageWindowMayBeTruncated,
   turnStartKeyForEvent,
   type ProviderIntentEvent,
+  type TurnStartRequestedEvent,
 } from "../ProviderCommandReactor.logic.ts";
 import type { ProviderCommandReactorContext } from "./reactorContext.ts";
 import type { TurnControlUtilities } from "./turnControlUtilities.ts";
@@ -40,6 +45,9 @@ const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 export function makeTurnStartHandlers(
   ctx: ProviderCommandReactorContext,
   utilities: TurnControlUtilities,
+  hooks?: {
+    readonly enqueueSteerEvent: (event: TurnStartRequestedEvent) => Effect.Effect<void>;
+  },
 ) {
   const {
     orchestrationEngine,
@@ -77,6 +85,16 @@ export function makeTurnStartHandlers(
     replaceProviderTurn,
     projectStorageCleanupCanRun,
   } = utilities;
+
+  const refusedSteerKeys = new Set<string>();
+  const noteRefusedSteerOnTurn = (threadId: string, turnId: string, messageId: string) => {
+    const key = `${threadId}:${turnId}:${messageId}`;
+    refusedSteerKeys.add(key);
+    if (refusedSteerKeys.size > 256) {
+      const oldest = refusedSteerKeys.values().next().value;
+      if (oldest !== undefined) refusedSteerKeys.delete(oldest);
+    }
+  };
 
   const processTurnStartRequested = Effect.fn("processTurnStartRequested")(function* (
     event: Extract<ProviderIntentEvent, { type: "thread.turn-start-requested" }>,
@@ -465,6 +483,102 @@ export function makeTurnStartHandlers(
       ): Effect.Effect<void, never, Scope.Scope> =>
         Effect.gen(function* () {
           if (storageCleanup && !(yield* projectStorageCleanupCanRun(thread.id))) return;
+          // Preserve strict per-chat FIFO order: never let a later live-steer
+          // message overtake an earlier non-held user message that is still
+          // queued behind this turn and hasn't already been refused on it
+          // (for example, an earlier message queued before a response-request
+          // nudge started the turn). Explicit force-send bursts manage their
+          // own selected messages directly.
+          if (
+            !storageCleanup &&
+            !isResponseRequestNudgeMessageId(String(event.payload.messageId)) &&
+            !canJoinForceSendTurn(thread, event.payload.messageId) &&
+            threadWorkObligations.listPendingUserDeliveriesBefore
+          ) {
+            const earlierPending = yield* threadWorkObligations
+              .listPendingUserDeliveriesBefore({
+                threadId: event.payload.threadId,
+                beforeCreatedAt: event.payload.createdAt,
+                excludeSourceTurnId: steerObligationKey.sourceTurnId,
+              })
+              .pipe(Effect.orElseSucceed(() => []));
+            const currentThread =
+              earlierPending.length > 0
+                ? ((yield* resolveThread(event.payload.threadId)) ?? thread)
+                : thread;
+            const currentMessageIndex = currentThread.messages.findIndex(
+              (entry) => entry.id === event.payload.messageId,
+            );
+            const deliveredIds = new Set(
+              currentThread.activities
+                .filter((activity) => activity.kind === "message.delivered")
+                .map((activity) => (activity.payload as Record<string, unknown> | null)?.messageId)
+                .filter((id): id is string => typeof id === "string"),
+            );
+            const blockingEarlier = earlierPending.filter((row) => {
+              const earlierMessageId = activeTurnMessageIdFromSourceTurnId(row.sourceTurnId);
+              if (
+                earlierMessageId === null ||
+                earlierMessageId === event.payload.messageId ||
+                isHeldMessageId(earlierMessageId) ||
+                deliveredIds.has(String(earlierMessageId)) ||
+                refusedSteerKeys.has(
+                  `${event.payload.threadId}:${targetTurnId}:${earlierMessageId}`,
+                )
+              ) {
+                return false;
+              }
+              const earlierIndex = currentThread.messages.findIndex(
+                (entry) =>
+                  entry.id === earlierMessageId &&
+                  entry.role === "user" &&
+                  entry.queueState !== "removed",
+              );
+              if (earlierIndex === -1) return false;
+              return currentMessageIndex === -1 || earlierIndex < currentMessageIndex;
+            });
+            if (blockingEarlier.length > 0) {
+              yield* Effect.logInfo("provider.steer.waiting-for-earlier-queued-message", {
+                threadId: event.payload.threadId,
+                messageId: event.payload.messageId,
+                earlierMessageIds: blockingEarlier.map((row) =>
+                  activeTurnMessageIdFromSourceTurnId(row.sourceTurnId),
+                ),
+              });
+              const isFifoRetry = String(event.commandId ?? "").startsWith("fifo-steer-after:");
+              if (!retry && !isFifoRetry && hooks?.enqueueSteerEvent) {
+                for (const row of blockingEarlier) {
+                  const earlierMessageId = activeTurnMessageIdFromSourceTurnId(row.sourceTurnId);
+                  if (!earlierMessageId) continue;
+                  const earlierContext = yield* ctx.getPersistedTurnStartContext(
+                    event.payload.threadId,
+                    MessageId.make(String(earlierMessageId)),
+                  );
+                  if (Option.isSome(earlierContext)) {
+                    yield* hooks.enqueueSteerEvent({
+                      ...event,
+                      commandId: CommandId.make(
+                        `fifo-steer-earlier:${event.eventId}:${earlierMessageId}`,
+                      ),
+                      payload: earlierContext.value.payload,
+                    });
+                  }
+                }
+                yield* hooks.enqueueSteerEvent({
+                  ...event,
+                  commandId: CommandId.make(
+                    `fifo-steer-after:${event.eventId}:${event.payload.messageId}`,
+                  ),
+                });
+              }
+              yield* threadWorkScheduler.wake(
+                event.payload.modelSelection?.instanceId ??
+                  currentThread.session?.providerInstanceId ??
+                  currentThread.modelSelection.instanceId,
+              );
+              return;
+            }
+          }
           // Claim the parked delivery BEFORE dispatching the steer. Completing
           // it afterwards left a race: the running turn could end between our
           // send succeeding and the transition landing, letting the scheduler
@@ -485,9 +599,7 @@ export function makeTurnStartHandlers(
                 !(
                   parked.value.state === "sleeping" &&
                   (parked.value.blockedReason === waitingForBackgroundWorkReason ||
-                    (storageCleanup &&
-                      parked.value.blockedReason ===
-                        ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON))
+                    parked.value.blockedReason === ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON)
                 ))
           ) {
             yield* Effect.logInfo("provider.steer.parked-row-unavailable", {
@@ -569,6 +681,11 @@ export function makeTurnStartHandlers(
             Effect.catchCause((cause) =>
               Effect.gen(function* () {
                 if (Cause.hasInterruptsOnly(cause)) return yield* Effect.failCause(cause);
+                noteRefusedSteerOnTurn(
+                  String(event.payload.threadId),
+                  String(targetTurnId),
+                  String(event.payload.messageId),
+                );
                 yield* Effect.logInfo("provider.steer.deferred-to-parked-delivery", {
                   threadId: event.payload.threadId,
                   messageId: event.payload.messageId,

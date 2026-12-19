@@ -138,6 +138,21 @@ export interface ProviderAdapterSendTurnOptions {
   readonly onNativeDispatch?: Effect.Effect<void>;
 }
 
+export interface ProviderCapacityWaitStatus {
+  readonly limit: number;
+  readonly queuePosition: number;
+  readonly queueTotal: number;
+  readonly activeCount: number;
+  readonly providerInstanceId?: ProviderInstanceId | undefined;
+}
+
+export interface ProviderCapacityQueuePromoteResult {
+  readonly promoted: boolean;
+  readonly reason?: "already-front" | "already-active" | "not-waiting" | undefined;
+  readonly queuePosition?: number | undefined;
+  readonly queueTotal?: number | undefined;
+}
+
 export interface ProviderAdapterShape<TError> {
   /**
    * Provider kind implemented by this adapter.
@@ -165,8 +180,13 @@ export interface ProviderAdapterShape<TError> {
   readonly withTurnAdmission?: <A extends { readonly turn: ProviderTurnStartResult }, E, R>(
     input: ProviderSendTurnInput,
     send: Effect.Effect<A, E, R>,
-    onCapacityWait?: (limit: number | null) => Effect.Effect<void>,
+    onCapacityWait?: (status: ProviderCapacityWaitStatus | null) => Effect.Effect<void>,
   ) => Effect.Effect<A, E | TError, R>;
+
+  /** Move a thread currently waiting in this adapter's admission queue to the front. */
+  readonly promoteWaitingTurn?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ProviderCapacityQueuePromoteResult, TError>;
 
   /**
    * Send a turn to an active provider session.

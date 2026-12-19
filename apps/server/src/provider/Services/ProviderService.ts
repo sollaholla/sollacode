@@ -32,7 +32,11 @@ import type * as Effect from "effect/Effect";
 import type * as Stream from "effect/Stream";
 
 import type { ProviderAdapterError, ProviderServiceError } from "../Errors.ts";
-import type { ProviderAdapterCapabilities } from "./ProviderAdapter.ts";
+import type {
+  ProviderAdapterCapabilities,
+  ProviderCapacityQueuePromoteResult,
+  ProviderCapacityWaitStatus,
+} from "./ProviderAdapter.ts";
 import type { ProviderInstanceRoutingInfo } from "./ProviderAdapterRegistry.ts";
 
 export interface ProviderSessionStartOptions {
@@ -57,7 +61,7 @@ export interface DeliveredSollaToolUpdate {
 
 export interface ProviderServiceSendTurnOptions {
   /** A real wait at the provider worker. Null ends the wait, including cancellation. */
-  readonly onCapacityWait?: (limit: number | null) => Effect.Effect<void>;
+  readonly onCapacityWait?: (status: ProviderCapacityWaitStatus | null) => Effect.Effect<void>;
   /**
    * Runs after routing and live-target gates succeed, immediately before each
    * provider-native send attempt (including a definitely-undispatched
@@ -126,6 +130,11 @@ export interface ProviderServiceShape {
   readonly promoteQueuedTurn: (
     input: ProviderPromoteQueuedTurnInput,
   ) => Effect.Effect<ReadonlyArray<MessageId>, ProviderServiceError>;
+
+  /** Move a thread currently waiting in a provider's capacity queue to the front. */
+  readonly promoteWaitingTurn?: (input: {
+    readonly threadId: ThreadId;
+  }) => Effect.Effect<ProviderCapacityQueuePromoteResult>;
 
   /**
    * Stop one background task or sub-agent by id without cancelling the turn.

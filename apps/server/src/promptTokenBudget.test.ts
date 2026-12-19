@@ -307,7 +307,7 @@ describe("promptTokenBudget", () => {
     expect(byName.get("codexDev(default)")).toBeLessThanOrEqual(1_950); // was 2,935
     expect(byName.get("codexDev(plan)")).toBeLessThanOrEqual(2_200); // was 4,936
     expect(byName.get("grokCollab(default)")).toBeLessThanOrEqual(1_850); // was 2,674
-    expect(byName.get("sharedRequest(normal)")).toBeLessThanOrEqual(520); // was 660
+    expect(byName.get("sharedRequest(normal)")).toBeLessThanOrEqual(600); // was 660; includes direct subagent-work & self-review policy (sent once per host session)
     expect(byName.get("handoffSummary(noTool)")).toBeLessThanOrEqual(560); // was 646
     expect(byName.get("vibeWorkerStart")).toBeLessThanOrEqual(1_600); // was 1,913
     expect(byName.get("vibeAdvisorStart")).toBeLessThanOrEqual(720); // was 840

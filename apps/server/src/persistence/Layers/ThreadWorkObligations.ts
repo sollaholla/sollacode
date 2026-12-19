@@ -82,6 +82,14 @@ const make = Effect.gen(function* () {
         Effect.map((rows) => rows.map(({ providerInstanceId }) => providerInstanceId)),
       ),
     listByState: (input) => readAndInsert.listRowsByState(input).pipe(mapError("listByState")),
+    listPendingUserDeliveriesBefore: (input) =>
+      readAndInsert
+        .listPendingUserDeliveriesBeforeRows(input)
+        .pipe(mapError("listPendingUserDeliveriesBefore")),
+    listUndeliveredUserDeliveries: (input) =>
+      readAndInsert
+        .listUndeliveredUserDeliveriesRows(input)
+        .pipe(mapError("listUndeliveredUserDeliveries")),
     summarize: () => readAndInsert.summarizeRows().pipe(mapError("summarize")),
     summarizeSchedulable: (now) =>
       readAndInsert.summarizeSchedulableRows({ now }).pipe(mapError("summarizeSchedulable")),
@@ -301,6 +309,35 @@ const make = Effect.gen(function* () {
             changed ? announcePendingWork(input.threadId) : Effect.void,
           ),
           Effect.map(({ cancelled }) => cancelled.length),
+        ),
+    reconcileProviderSwitch: (input) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const cancelled = yield* lifecycle.cancelStaleProviderObligations(input);
+            const retargeted = yield* lifecycle.retargetQueuedUserDeliveries(input);
+            if (cancelled.length === 0 && retargeted.length === 0) {
+              return { cancelled: 0, retargeted: 0, changed: false };
+            }
+            yield* Effect.forEach(
+              cancelled,
+              ({ obligationId }) => lifecycle.clearTerminalPendingTurnStart(obligationId),
+              { concurrency: 1, discard: true },
+            );
+            yield* refreshProjectionThreadPendingWork(sql, input.threadId);
+            return {
+              cancelled: cancelled.length,
+              retargeted: retargeted.length,
+              changed: true,
+            };
+          }),
+        )
+        .pipe(
+          mapError("reconcileProviderSwitch"),
+          Effect.tap(({ changed }) =>
+            changed ? announcePendingWork(input.threadId) : Effect.void,
+          ),
+          Effect.map(({ cancelled, retargeted }) => ({ cancelled, retargeted })),
         ),
     recoverOrphanedClaims: (input) =>
       lifecycle.recoverOrphanedClaimRows(input).pipe(

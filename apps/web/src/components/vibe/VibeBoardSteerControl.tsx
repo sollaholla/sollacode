@@ -44,6 +44,7 @@ import {
   VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
   VIBE_CARD_LINK_CONTROL_CLASS,
 } from "./vibeCardControls";
+import { VIBE_TEXTAREA_CLASS } from "./vibeFieldStyles";
 import { useVibeSteerAttachments, VibeSteerAttachmentStrip } from "./vibeSteerAttachments";
 
 export type VibeBoardSteerOutcome =
@@ -582,7 +583,10 @@ export function VibeBoardSteerDialog({
                     }}
                     onPaste={attachmentState.handlePaste}
                     onKeyDown={handleKeyDown}
-                    className="w-full resize-none bg-transparent px-3 py-2 text-base leading-snug text-foreground placeholder:text-muted-foreground/75 focus-visible:outline-none disabled:opacity-60 md:text-xs"
+                    className={cn(
+                      "w-full resize-none bg-transparent px-3 py-2 text-xs leading-snug text-foreground placeholder:text-muted-foreground/75 focus-visible:outline-none disabled:opacity-60",
+                      VIBE_TEXTAREA_CLASS,
+                    )}
                   />
                   <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 border-t border-border/60 bg-muted/20 px-2 py-1">
                     <div className="flex min-w-0 items-center gap-1.5">

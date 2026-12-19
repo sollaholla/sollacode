@@ -364,3 +364,19 @@ describe("deriveSteeredQueuedMessageIds", () => {
     ).toBe(0);
   });
 });
+
+describe("messageDeliveryLabel", () => {
+  it("formats live queue position and falls back cleanly without position metadata", () => {
+    expect(
+      messageDeliveryLabel("sent", "Antigravity", true, {
+        limit: 6,
+        queuePosition: 2,
+        queueTotal: 5,
+        activeCount: 6,
+      }),
+    ).toBe("Waiting for a free Antigravity slot (#2 of 5)");
+    expect(messageDeliveryLabel("sent", "Codex", true, null)).toBe("Waiting for a free Codex slot");
+    expect(messageDeliveryLabel("sent", "Codex", false)).toBe("Queued for Codex");
+    expect(messageDeliveryLabel("read", "Codex", false)).toBe("Received by Codex");
+  });
+});

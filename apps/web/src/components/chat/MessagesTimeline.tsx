@@ -4,6 +4,7 @@ import {
   repliesByMessageId,
   repliesSignature,
 } from "@t3tools/client-runtime/state/message-replies";
+import type { ProviderMessageCapacityWait } from "@t3tools/client-runtime/state/queued-turn-promotion";
 import { type TurnFileReference } from "@t3tools/client-runtime/state/turn-file-references";
 import {
   type EnvironmentId,
@@ -86,6 +87,9 @@ interface MessagesTimelineProps {
   sharedModeActive?: boolean;
   workingStatusLabel?: string | null;
   receivedBy?: string | null;
+  canPromoteCapacityQueue?: boolean;
+  isPromotingCapacityQueue?: boolean;
+  onPromoteCapacityQueue?: (() => void) | undefined;
   /**
    * The environment hosting this thread is offline or reconnecting, so its
    * state is last-known rather than live.
@@ -129,6 +133,7 @@ interface MessagesTimelineProps {
   deliveryProviderName?: string;
   deliveryReceiptsExpected?: boolean;
   deliveryWaitingForCapacity?: boolean;
+  deliveryCapacityWait?: ProviderMessageCapacityWait | null;
   unsentMessage?: UnsentMessage | null;
   sendingAgainMessageIds?: ReadonlySet<string>;
   onSendAgain?: (messageId: MessageId) => void;
@@ -183,6 +188,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   sharedModeActive = false,
   workingStatusLabel = null,
   receivedBy = null,
+  canPromoteCapacityQueue = false,
+  isPromotingCapacityQueue = false,
+  onPromoteCapacityQueue,
   environmentUnreachable = false,
   activeTurnInProgress,
   activeTurnStartedAt,
@@ -217,6 +225,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   deliveryProviderName = "provider CLI",
   deliveryReceiptsExpected = false,
   deliveryWaitingForCapacity = false,
+  deliveryCapacityWait = null,
   unsentMessage = null,
   sendingAgainMessageIds = EMPTY_DELIVERED_MESSAGE_IDS,
   onSendAgain = noopSendAgain,
@@ -322,14 +331,17 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   }, [routeThreadKey]);
 
   // A queued pickup is interruptible while Codex starts. That alone doesn't
-  // mean a turn is working. Keep the row for an independently running turn.
+  // mean a turn is working. Keep the row for an independently running turn, or
+  // while waiting in the shared-mode slot queue so live queue position and
+  // "Move to front" stay visible on Vibe Builder chats too.
   const waitingForBuilder =
     newestUserMessageId !== null &&
     isVibeBuilderPickup(newestUserMessageId) &&
     !runningTurnId &&
     latestTurn?.state !== "running" &&
     (unsentMessage?.messageId === newestUserMessageId ||
-      ((deliveryReceiptsExpected || deliveredMessageIds.size > 0) &&
+      (!deliveryWaitingForCapacity &&
+        (deliveryReceiptsExpected || deliveredMessageIds.size > 0) &&
         !deliveredMessageIds.has(newestUserMessageId)));
   const isWorking = showActivity && !waitingForBuilder;
 
@@ -643,6 +655,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       deliveryProviderName,
       deliveryReceiptsExpected,
       deliveryWaitingForCapacity,
+      deliveryCapacityWait,
       unsentMessage,
       sendingAgainMessageIds,
       onSendAgain,
@@ -690,6 +703,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       deliveryProviderName,
       deliveryReceiptsExpected,
       deliveryWaitingForCapacity,
+      deliveryCapacityWait,
       unsentMessage,
       sendingAgainMessageIds,
       onSendAgain,
@@ -725,6 +739,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       sharedModeActive,
       workingStatusLabel,
       receivedBy,
+      canPromoteCapacityQueue,
+      isPromotingCapacityQueue,
+      onPromoteCapacityQueue,
       environmentUnreachable,
       isRevertingCheckpoint,
       activeTurnInProgress,
@@ -739,6 +756,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       sharedModeActive,
       workingStatusLabel,
       receivedBy,
+      canPromoteCapacityQueue,
+      isPromotingCapacityQueue,
+      onPromoteCapacityQueue,
     ],
   );
 

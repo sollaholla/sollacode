@@ -28,7 +28,9 @@ import {
   type VibeReleaseHistoryInput,
   VibeReleaseHistoryEntry,
   type VibeResourceLeaseId,
+  type VibeResourceLeaseOrigin,
   type VibeResourceLeaseState,
+  type VibeHostResourceConfig,
   type VibeHostResourceName,
   VibeReview,
   type VibeItemId,
@@ -246,6 +248,11 @@ export interface VibeAttentionItemRow {
   readonly itemId: VibeItemId;
   readonly title: string;
   readonly attention: VibeAttention;
+  readonly workerThreadId?: ThreadId | null;
+  readonly advisorThreadId?: ThreadId | null;
+  readonly activeReviewId?: string | null;
+  readonly reviewerThreadId?: ThreadId | null;
+  readonly releaseThreadId?: ThreadId | null;
 }
 
 export interface VibeDeployAlertCandidate {
@@ -332,6 +339,7 @@ export interface VibeResourceLeaseRow {
   readonly itemId: VibeItemId;
   readonly threadId: ThreadId;
   readonly state: VibeResourceLeaseState;
+  readonly origin: VibeResourceLeaseOrigin;
   readonly processToken: string | null;
   readonly holderEpoch: string | null;
   readonly processObserved: boolean;
@@ -824,6 +832,23 @@ export interface VibeStoreShape {
     },
     ProjectionRepositoryError
   >;
+  /**
+   * Atomically sets or revises the optional deployment ETA only while the exact
+   * `(projectId, releaseId, deployThreadId)` attempt is actively running.
+   */
+  readonly updateDeployEtaAtomic: (input: {
+    readonly projectId: ProjectId;
+    readonly releaseId: VibeReleaseId;
+    readonly deployThreadId: ThreadId;
+    readonly estimatedCompletionAt: IsoDateTime;
+    readonly updatedAt: IsoDateTime;
+  }) => Effect.Effect<
+    {
+      readonly outcome: "applied" | "stale-or-inactive";
+      readonly current: VibeReleaseRecord | null;
+    },
+    ProjectionRepositoryError
+  >;
   /** A numbered builder prompt was accepted in this chat, including a steer. */
   readonly hasDeliveredBuilderPrompt: (
     threadId: ThreadId,
@@ -1041,6 +1066,16 @@ export interface VibeStoreShape {
     keepCount: number,
   ) => Effect.Effect<number, ProjectionRepositoryError>;
 
+  // Device-wide resource pool (shared across all projects on this execution device)
+  readonly listDeviceResources: () => Effect.Effect<
+    ReadonlyArray<VibeHostResourceConfig>,
+    ProjectionRepositoryError
+  >;
+  readonly replaceDeviceResources: (
+    resources: ReadonlyArray<VibeHostResourceConfig>,
+    updatedAt: IsoDateTime,
+  ) => Effect.Effect<ReadonlyArray<VibeHostResourceConfig>, ProjectionRepositoryError>;
+
   // Host-wide FIFO resource leases
   readonly listResourceLeases: (
     resourceKey?: string,
@@ -1059,6 +1094,7 @@ export interface VibeStoreShape {
     readonly itemId: VibeItemId;
     readonly threadId: ThreadId;
     readonly state: VibeResourceLeaseState;
+    readonly origin: VibeResourceLeaseOrigin;
     readonly processToken: string | null;
     readonly holderEpoch: string | null;
     readonly processObserved: boolean;
@@ -1068,6 +1104,7 @@ export interface VibeStoreShape {
   readonly updateResourceLease: (input: {
     readonly leaseId: VibeResourceLeaseId;
     readonly state: VibeResourceLeaseState;
+    readonly origin?: VibeResourceLeaseOrigin;
     readonly processToken: string | null;
     readonly holderEpoch: string | null;
     readonly processObserved: boolean;
@@ -1161,6 +1198,7 @@ export interface VibeAutoIntakeRunRecord {
   readonly attachments: ReadonlyArray<ChatImageAttachment>;
   readonly modelSelection: ModelSelection | null;
   readonly keepWorktree: boolean | null;
+  readonly requiredResources: ReadonlyArray<VibeHostResourceName>;
   readonly threadId: ThreadId | null;
   readonly status: VibeAutoIntakeStatus;
   readonly failureKind: VibeAutoIntakeFailureKind | null;

@@ -33,6 +33,7 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { toastManager } from "../ui/toast";
+import { VIBE_COMPACT_INPUT_CLASS, VIBE_COMPACT_INPUT_INNER_CLASS } from "./vibeFieldStyles";
 import { collectBoardLegacyTags, resolveCustomTagPresentation } from "./vibeTags";
 
 function sameTagList(left: ReadonlyArray<string>, right: ReadonlyArray<string>): boolean {
@@ -185,6 +186,7 @@ export function VibeManageTagsDialog({
             </div>
             <div className="flex items-center gap-2">
               <Input
+                size="sm"
                 value={newTagInput}
                 onChange={(event) => {
                   setNewTagInput(event.target.value);
@@ -200,7 +202,11 @@ export function VibeManageTagsDialog({
                 disabled={saving || draftTags.length >= VIBE_MAX_ALLOWED_TAGS}
                 placeholder="Add curated tag (e.g. rendering, shaders)"
                 aria-label="Add curated tag"
-                className="min-w-0 flex-1 sm:max-md:[&_input]:text-base"
+                className={cn(
+                  VIBE_COMPACT_INPUT_CLASS,
+                  "min-w-0 flex-1 sm:max-md:[&_input]:text-base",
+                )}
+                inputClassName={VIBE_COMPACT_INPUT_INNER_CLASS}
               />
               <Button
                 type="button"

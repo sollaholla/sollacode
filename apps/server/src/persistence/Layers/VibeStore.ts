@@ -57,6 +57,7 @@ import {
   VibeReleaseStatus,
   VibeReleaseVersionSkip,
   VibeResourceLeaseId,
+  type VibeResourceLeaseOrigin,
   VibeResourceLeaseState,
   VibeReviewId,
   VibeReviewerEditPause,
@@ -73,7 +74,15 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
-import { VIBE_BOARD_HOLDING_STATUSES, isVibeReleaseDeployable } from "@t3tools/shared/vibe";
+
+const encodeUnknownJsonString = Schema.encodeEffect(Schema.UnknownFromJsonString);
+import {
+  VIBE_BOARD_HOLDING_STATUSES,
+  inferVibeHostResourcePresetId,
+  isVibeReleaseDeployable,
+  normalizeVibeHostResources,
+  vibeHostResourceKey,
+} from "@t3tools/shared/vibe";
 
 import { loadOpenUserInputRequestsForThread } from "../../agentMode/openUserInputRequests.ts";
 import { activeTurnWorkSourceId } from "../../orchestration/agentModeContinuation.ts";
@@ -196,6 +205,7 @@ const AUTO_INTAKE_RUN_COLUMNS = `
   prompt,
   attachments_json AS "attachments",
   keep_worktree AS "keepWorktree",
+  required_resources_json AS "requiredResources",
   model_selection_json AS "modelSelection",
   thread_id AS "threadId",
   status,
@@ -217,6 +227,7 @@ const AutoIntakeRunDbRow = Schema.Struct({
   prompt: Schema.String,
   attachments: Schema.String,
   keepWorktree: Schema.NullOr(Schema.Number),
+  requiredResources: Schema.String,
   modelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
   threadId: Schema.NullOr(ThreadId),
   status: VibeAutoIntakeStatus,
@@ -240,6 +251,7 @@ const toAutoIntakeRunRecord = (row: AutoIntakeRunDbRow): VibeAutoIntakeRunRecord
   prompt: row.prompt,
   attachments: Option.getOrElse(decodeAttachmentsJson(row.attachments), () => []),
   keepWorktree: row.keepWorktree == null ? null : row.keepWorktree !== 0,
+  requiredResources: Option.getOrElse(decodeRequiredResourcesJson(row.requiredResources), () => []),
   modelSelection: row.modelSelection,
   threadId: row.threadId,
   status: row.status,
@@ -258,6 +270,8 @@ const toAutoIntakeRunRecord = (row: AutoIntakeRunDbRow): VibeAutoIntakeRunRecord
 const TagsJson = Schema.fromJsonString(Schema.Array(VibeTag));
 const AttachmentsJson = Schema.fromJsonString(Schema.Array(ChatImageAttachment));
 const decodeAttachmentsJson = Schema.decodeUnknownOption(AttachmentsJson);
+const RequiredResourcesJson = Schema.fromJsonString(Schema.Array(VibeHostResourceName));
+const decodeRequiredResourcesJson = Schema.decodeUnknownOption(RequiredResourcesJson);
 const ItemIdsJson = Schema.fromJsonString(Schema.Array(VibeItemId));
 const StringsJson = Schema.fromJsonString(Schema.Array(Schema.String));
 
@@ -300,6 +314,8 @@ const ReleaseDbRow = Schema.Struct({
   deploySummary: NullableString,
   deployError: NullableString,
   deployStartedAt: Schema.NullOr(IsoDateTime),
+  deployEstimatedCompletionAt: Schema.NullOr(IsoDateTime),
+  deployEtaUpdatedAt: Schema.NullOr(IsoDateTime),
   deployCompletedAt: Schema.NullOr(IsoDateTime),
   deployFailureAcknowledgedAt: Schema.NullOr(IsoDateTime),
   deployAbandonedAt: Schema.NullOr(IsoDateTime),
@@ -347,6 +363,10 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   deploySummary: nonEmptyOrNull(row.deploySummary),
   deployError: nonEmptyOrNull(row.deployError),
   deployStartedAt: row.deployStartedAt,
+  ...(row.deployEstimatedCompletionAt !== null
+    ? { deployEstimatedCompletionAt: row.deployEstimatedCompletionAt }
+    : {}),
+  ...(row.deployEtaUpdatedAt !== null ? { deployEtaUpdatedAt: row.deployEtaUpdatedAt } : {}),
   deployCompletedAt: row.deployCompletedAt,
   deployFailureAcknowledgedAt: row.deployFailureAcknowledgedAt,
   ...(row.deployAbandonedAt
@@ -431,6 +451,7 @@ const ItemDbRow = Schema.Struct({
   priority: Schema.NullOr(VibeItemPriority),
   tags: TagsJson,
   attachments: AttachmentsJson,
+  requiredResources: RequiredResourcesJson,
   builderModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
   advisorModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
   reviewerModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
@@ -585,6 +606,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     priority: row.priority,
     tags: row.tags,
     attachments: row.attachments,
+    ...(row.requiredResources.length > 0 ? { requiredResources: row.requiredResources } : {}),
     builderModelSelection: row.builderModelSelection,
     advisorModelSelection: row.advisorModelSelection,
     reviewerModelSelection: row.reviewerModelSelection,
@@ -695,6 +717,7 @@ const ITEM_COLUMNS = `
   priority,
   tags_json AS "tags",
   attachments_json AS "attachments",
+  required_resources_json AS "requiredResources",
   builder_model_selection_json AS "builderModelSelection",
   advisor_model_selection_json AS "advisorModelSelection",
   reviewer_model_selection_json AS "reviewerModelSelection",
@@ -797,6 +820,8 @@ const RELEASE_COLUMNS = `
   deploy_summary AS "deploySummary",
   deploy_error AS "deployError",
   deploy_started_at AS "deployStartedAt",
+  deploy_estimated_completion_at AS "deployEstimatedCompletionAt",
+  deploy_eta_updated_at AS "deployEtaUpdatedAt",
   deploy_completed_at AS "deployCompletedAt",
   deploy_failure_acknowledged_at AS "deployFailureAcknowledgedAt",
   deploy_abandoned_at AS "deployAbandonedAt",
@@ -1572,6 +1597,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         priority: item.priority ?? null,
         tagsJson: JSON.stringify(item.tags ?? []),
         attachmentsJson: JSON.stringify(item.attachments ?? []),
+        requiredResourcesJson: JSON.stringify(item.requiredResources ?? []),
         builderModelSelectionJson: encodeModel(item.builderModelSelection ?? null),
         advisorModelSelectionJson: encodeModel(item.advisorModelSelection ?? null),
         reviewerModelSelectionJson: encodeModel(item.reviewerModelSelection ?? null),
@@ -1602,7 +1628,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             accepted_release_id, owner_accepted_fingerprint, release_approved_at, release_thread_id, release_decision, release_summary,
             release_version, merge_priority, release_prompt_message_id, release_prompt_dispatched_at,
             release_prompt_attempts, release_workspace_fingerprint, release_nudged_at,
-            release_conflict_files_json, item_type, priority, tags_json, attachments_json,
+            release_conflict_files_json, item_type, priority, tags_json, attachments_json, required_resources_json,
             builder_model_selection_json, advisor_model_selection_json, reviewer_model_selection_json,
             fast_mode, schedule_json, schedule_paused, next_run_at, last_triggered_at, schedule_run_count,
             worker_activity_state, last_worker_activity_at, consecutive_interrupt_count,
@@ -1626,7 +1652,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             ${values.releasePromptDispatchedAt}, ${values.releasePromptAttempts},
             ${values.releaseWorkspaceFingerprint}, ${values.releaseNudgedAt},
             ${values.releaseConflictFilesJson},
-            ${values.itemType}, ${values.priority}, ${values.tagsJson}, ${values.attachmentsJson},
+            ${values.itemType}, ${values.priority}, ${values.tagsJson}, ${values.attachmentsJson}, ${values.requiredResourcesJson},
             ${values.builderModelSelectionJson}, ${values.advisorModelSelectionJson}, ${values.reviewerModelSelectionJson},
             ${values.fastMode}, ${values.scheduleJson}, ${values.schedulePaused}, ${values.nextRunAt}, ${values.lastTriggeredAt}, ${values.scheduleRunCount},
             ${values.workerActivityState}, ${values.lastWorkerActivityAt}, ${values.consecutiveInterruptCount},
@@ -1691,6 +1717,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             priority = ${values.priority},
             tags_json = ${values.tagsJson},
             attachments_json = ${values.attachmentsJson},
+            required_resources_json = ${values.requiredResourcesJson},
             builder_model_selection_json = ${values.builderModelSelectionJson},
             advisor_model_selection_json = ${values.advisorModelSelectionJson},
             reviewer_model_selection_json = ${values.reviewerModelSelectionJson},
@@ -1999,22 +2026,34 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         attentionKind: Schema.NullOr(VibeAttentionKind),
         attentionMessage: NullableString,
         attentionAt: Schema.NullOr(IsoDateTime),
+        workerThreadId: Schema.NullOr(ThreadId),
+        advisorThreadId: Schema.NullOr(ThreadId),
+        activeReviewId: NullableString,
+        reviewerThreadId: Schema.NullOr(ThreadId),
+        releaseThreadId: Schema.NullOr(ThreadId),
       }),
       execute: () => sql`
       SELECT
-        project_id AS "projectId",
-        item_id AS "itemId",
-        title,
-        attention_kind AS "attentionKind",
-        attention_message AS "attentionMessage",
-        attention_at AS "attentionAt"
-      FROM vibe_items
-      WHERE status = 'needs-you'
-        AND attention_kind IS NOT NULL
-        AND attention_kind != 'reviewer-edit-cancelled'
-        AND attention_message IS NOT NULL
-        AND attention_at IS NOT NULL
-      ORDER BY updated_at DESC
+        i.project_id AS "projectId",
+        i.item_id AS "itemId",
+        i.title,
+        i.attention_kind AS "attentionKind",
+        i.attention_message AS "attentionMessage",
+        i.attention_at AS "attentionAt",
+        i.worker_thread_id AS "workerThreadId",
+        i.advisor_thread_id AS "advisorThreadId",
+        i.active_review_id AS "activeReviewId",
+        r.reviewer_thread_id AS "reviewerThreadId",
+        i.release_thread_id AS "releaseThreadId"
+      FROM vibe_items AS i
+      LEFT JOIN vibe_reviews AS r
+        ON r.review_id = i.active_review_id AND r.item_id = i.item_id
+      WHERE i.status = 'needs-you'
+        AND i.attention_kind IS NOT NULL
+        AND i.attention_kind != 'reviewer-edit-cancelled'
+        AND i.attention_message IS NOT NULL
+        AND i.attention_at IS NOT NULL
+      ORDER BY i.updated_at DESC
     `,
     });
 
@@ -2159,6 +2198,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           AND pending_message_id IS NOT NULL
           AND (
             pending_message_id LIKE 'agent-auto-resume-message:%'
+            OR pending_message_id LIKE 'active-turn-recovery-delivery:%'
+            OR pending_message_id LIKE 'startup-auto-resume-message:%'
             OR pending_message_id LIKE 'user-question-response:%'
             OR pending_message_id LIKE 'user-input-response:%'
             OR pending_message_id LIKE 'response-approval-response:%'
@@ -3214,6 +3255,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                         message: message as NonNullable<VibeItemRecord["attention"]>["message"],
                         at: row.attentionAt,
                       },
+                      workerThreadId: row.workerThreadId,
+                      advisorThreadId: row.advisorThreadId,
+                      activeReviewId: row.activeReviewId,
+                      reviewerThreadId: row.reviewerThreadId,
+                      releaseThreadId: row.releaseThreadId,
                     },
                   ]
                 : [];
@@ -3505,6 +3551,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                   deploy_summary = ${summary},
                   deploy_error = ${error},
                   deploy_completed_at = ${completedAt},
+                  deploy_estimated_completion_at = NULL,
+                  deploy_eta_updated_at = NULL,
                   deploy_failure_acknowledged_at = NULL,
                   deploy_abandoned_at = NULL,
                   deploy_abandon_note = NULL
@@ -3533,6 +3581,38 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             }),
           )
           .pipe(Effect.mapError(mapStoreError("VibeStore.completeDeployAtomic"))),
+      updateDeployEtaAtomic: ({
+        projectId,
+        releaseId,
+        deployThreadId,
+        estimatedCompletionAt,
+        updatedAt,
+      }) =>
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const updatedRows = yield* sql<{ releaseId: string }>`
+                UPDATE vibe_releases
+                SET deploy_estimated_completion_at = ${estimatedCompletionAt},
+                    deploy_eta_updated_at = ${updatedAt}
+                WHERE release_id = ${releaseId}
+                  AND project_id = ${projectId}
+                  AND deploy_status = 'running'
+                  AND deploy_thread_id = ${deployThreadId}
+                  AND deploy_started_at IS NOT NULL
+                  AND deploy_superseded_by IS NULL
+                  AND duplicate_of IS NULL
+                RETURNING release_id AS "releaseId"
+              `;
+              const currentRow = yield* getReleaseRow({ releaseId });
+              const current = Option.isSome(currentRow) ? toReleaseRecord(currentRow.value) : null;
+              if (updatedRows.length === 1) {
+                return { outcome: "applied" as const, current };
+              }
+              return { outcome: "stale-or-inactive" as const, current };
+            }),
+          )
+          .pipe(Effect.mapError(mapStoreError("VibeStore.updateDeployEtaAtomic"))),
       hasDeliveredBuilderPrompt: (threadId, itemId) => {
         // Only the numbered item prompts carry the brief and its images. Manual
         // turns, model switches and unbound start requests do not count.
@@ -3798,6 +3878,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       holdQueuedDeploy: (releaseId) =>
         sql`
       UPDATE vibe_releases SET deploy_status = 'approval-required', deploy_not_before = NULL,
+        deploy_estimated_completion_at = NULL, deploy_eta_updated_at = NULL,
         deploy_error = 'Held: a newer deploy in this target failed. Deploy the newest release, or approve this one explicitly.'
       WHERE release_id = ${releaseId} AND deploy_status = 'queued'
     `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.holdQueuedDeploy"))),
@@ -3816,6 +3897,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         deploy_summary = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_summary END,
         deploy_error = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_error END,
         deploy_started_at = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_started_at END,
+        deploy_estimated_completion_at = NULL, deploy_eta_updated_at = NULL,
         deploy_completed_at = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_completed_at END,
         deploy_prompt_message_id = NULL, deploy_prompt_dispatched_at = NULL,
         deploy_prompt_attempts = 0, deploy_nudged_at = NULL
@@ -3920,7 +4002,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           release_id, project_id, base_branch, release_version, release_version_skip, status, auto_approved,
           item_ids_json, item_titles_json, landed_commits_json, member_outcomes_json, created_at, shipped_at,
           deploy_status, ever_deployed, deploy_thread_id, deploy_summary, deploy_error,
-          deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at,
+          deploy_started_at, deploy_estimated_completion_at, deploy_eta_updated_at,
+          deploy_completed_at, deploy_failure_acknowledged_at,
           deploy_abandoned_at, deploy_abandon_note,
           deploy_prompt_message_id,
           deploy_prompt_dispatched_at, deploy_prompt_attempts, deploy_nudged_at,
@@ -3939,7 +4022,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ${release.deployStatus ?? null}, ${release.deployStatus === "succeeded" ? 1 : 0},
           ${release.deployThreadId ?? null},
           ${release.deploySummary ?? null}, ${release.deployError ?? null},
-          ${release.deployStartedAt ?? null}, ${release.deployCompletedAt ?? null},
+          ${release.deployStartedAt ?? null},
+          ${release.deployStatus === "running" ? (release.deployEstimatedCompletionAt ?? null) : null},
+          ${release.deployStatus === "running" ? (release.deployEtaUpdatedAt ?? null) : null},
+          ${release.deployCompletedAt ?? null},
           ${release.deployFailureAcknowledgedAt ?? null},
           ${release.deployAbandonedAt ?? null}, ${release.deployAbandonNote ?? null},
           ${release.deployPromptMessageId ?? null}, ${release.deployPromptDispatchedAt ?? null},
@@ -3987,6 +4073,14 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             ELSE ${release.deployError ?? null}
           END,
           deploy_started_at = ${release.deployStartedAt ?? null},
+          deploy_estimated_completion_at = CASE
+            WHEN ${release.deployStatus ?? null} = 'running' THEN ${release.deployEstimatedCompletionAt ?? null}
+            ELSE NULL
+          END,
+          deploy_eta_updated_at = CASE
+            WHEN ${release.deployStatus ?? null} = 'running' THEN ${release.deployEtaUpdatedAt ?? null}
+            ELSE NULL
+          END,
           deploy_completed_at = ${release.deployCompletedAt ?? null},
           deploy_failure_acknowledged_at = ${release.deployFailureAcknowledgedAt ?? null},
           deploy_abandoned_at = ${release.deployAbandonedAt ?? null},
@@ -4120,6 +4214,67 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           SELECT 1 FROM vibe_releases AS release
           WHERE release.project_id = vibe_deploy_drains.project_id AND release.deploy_status = 'queued'
         )`.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.pruneDeployDrains"))),
+      listDeviceResources: () =>
+        sql<{
+          readonly resourceKey: string;
+          readonly name: string;
+          readonly kind: "preset" | "custom";
+          readonly presetId: "cpu" | "gpu" | "memory" | null;
+          readonly capacity: number;
+        }>`
+          SELECT
+            resource_key AS "resourceKey",
+            name,
+            kind,
+            preset_id AS "presetId",
+            capacity
+          FROM vibe_device_resources
+          ORDER BY
+            CASE kind WHEN 'preset' THEN 0 ELSE 1 END ASC,
+            CASE preset_id WHEN 'cpu' THEN 0 WHEN 'gpu' THEN 1 WHEN 'memory' THEN 2 ELSE 3 END ASC,
+            LOWER(name) ASC
+        `.pipe(
+          Effect.map((rows): ReadonlyArray<VibeHostResourceConfig> => {
+            const checked = normalizeVibeHostResources(
+              rows.map((row) => {
+                const presetId = row.presetId ?? inferVibeHostResourcePresetId(row.name);
+                return {
+                  name: row.name,
+                  capacity: Math.max(1, Number(row.capacity) || 1),
+                  ...(presetId
+                    ? { kind: "preset" as const, presetId }
+                    : { kind: row.kind === "preset" ? ("custom" as const) : row.kind }),
+                };
+              }),
+            );
+            return checked.ok ? checked.resources : [];
+          }),
+          Effect.mapError(mapStoreError("VibeStore.listDeviceResources")),
+        ),
+
+      replaceDeviceResources: (resources, updatedAt) =>
+        Effect.gen(function* () {
+          const checked = normalizeVibeHostResources(resources);
+          const normalized = checked.ok ? checked.resources : [];
+          yield* sql`DELETE FROM vibe_device_resources`;
+          for (const entry of normalized) {
+            const key = vibeHostResourceKey(entry.name);
+            const presetId = entry.presetId ?? inferVibeHostResourcePresetId(entry.name);
+            const kind = presetId ? "preset" : (entry.kind ?? "custom");
+            yield* sql`
+              INSERT INTO vibe_device_resources (
+                resource_key, name, kind, preset_id, capacity, updated_at
+              ) VALUES (
+                ${key}, ${entry.name}, ${kind}, ${presetId ?? null}, ${entry.capacity}, ${updatedAt}
+              )
+            `;
+          }
+          // Keep legacy per-board column mirrored so older snapshots/exports stay consistent.
+          const encoded = yield* encodeUnknownJsonString(normalized).pipe(Effect.orDie);
+          yield* sql`UPDATE vibe_boards SET host_resources_json = ${encoded}`;
+          return normalized;
+        }).pipe(Effect.mapError(mapStoreError("VibeStore.replaceDeviceResources"))),
+
       listResourceLeases: (resourceKey) =>
         (resourceKey === undefined
           ? sql<{
@@ -4131,6 +4286,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               readonly itemId: string;
               readonly threadId: string;
               readonly state: VibeResourceLeaseState;
+              readonly origin: VibeResourceLeaseOrigin;
               readonly processToken: string | null;
               readonly holderEpoch: string | null;
               readonly processObserved: number;
@@ -4146,6 +4302,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               item_id AS "itemId",
               thread_id AS "threadId",
               state,
+              origin,
               process_token AS "processToken",
               holder_epoch AS "holderEpoch",
               process_observed AS "processObserved",
@@ -4163,6 +4320,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               readonly itemId: string;
               readonly threadId: string;
               readonly state: VibeResourceLeaseState;
+              readonly origin: VibeResourceLeaseOrigin;
               readonly processToken: string | null;
               readonly holderEpoch: string | null;
               readonly processObserved: number;
@@ -4178,6 +4336,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               item_id AS "itemId",
               thread_id AS "threadId",
               state,
+              origin,
               process_token AS "processToken",
               holder_epoch AS "holderEpoch",
               process_observed AS "processObserved",
@@ -4199,6 +4358,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                 itemId: VibeItemId.make(row.itemId),
                 threadId: ThreadId.make(row.threadId),
                 state: row.state,
+                origin: row.origin === "reserved" ? "reserved" : "on-demand",
                 processToken: row.processToken,
                 holderEpoch: row.holderEpoch,
                 processObserved: row.processObserved !== 0,
@@ -4218,6 +4378,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           readonly itemId: string;
           readonly threadId: string;
           readonly state: VibeResourceLeaseState;
+          readonly origin: VibeResourceLeaseOrigin;
           readonly processToken: string | null;
           readonly holderEpoch: string | null;
           readonly processObserved: number;
@@ -4233,6 +4394,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           item_id AS "itemId",
           thread_id AS "threadId",
           state,
+          origin,
           process_token AS "processToken",
           holder_epoch AS "holderEpoch",
           process_observed AS "processObserved",
@@ -4253,6 +4415,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                 itemId: VibeItemId.make(row.itemId),
                 threadId: ThreadId.make(row.threadId),
                 state: row.state,
+                origin: row.origin === "reserved" ? "reserved" : "on-demand",
                 processToken: row.processToken,
                 holderEpoch: row.holderEpoch,
                 processObserved: row.processObserved !== 0,
@@ -4272,6 +4435,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           readonly itemId: string;
           readonly threadId: string;
           readonly state: VibeResourceLeaseState;
+          readonly origin: VibeResourceLeaseOrigin;
           readonly processToken: string | null;
           readonly holderEpoch: string | null;
           readonly processObserved: number;
@@ -4287,6 +4451,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           item_id AS "itemId",
           thread_id AS "threadId",
           state,
+          origin,
           process_token AS "processToken",
           holder_epoch AS "holderEpoch",
           process_observed AS "processObserved",
@@ -4308,6 +4473,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               itemId: VibeItemId.make(row.itemId),
               threadId: ThreadId.make(row.threadId),
               state: row.state,
+              origin: row.origin === "reserved" ? "reserved" : "on-demand",
               processToken: row.processToken,
               holderEpoch: row.holderEpoch,
               processObserved: row.processObserved !== 0,
@@ -4321,11 +4487,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         sql<{ readonly seq: number }>`
         INSERT INTO vibe_resource_leases (
           lease_id, resource_key, resource_name, project_id, item_id, thread_id,
-          state, process_token, holder_epoch, process_observed, requested_at, granted_at
+          state, origin, process_token, holder_epoch, process_observed, requested_at, granted_at
         ) VALUES (
           ${input.leaseId}, ${input.resourceKey}, ${input.resourceName},
           ${input.projectId}, ${input.itemId}, ${input.threadId},
-          ${input.state}, ${input.processToken}, ${input.holderEpoch},
+          ${input.state}, ${input.origin}, ${input.processToken}, ${input.holderEpoch},
           ${input.processObserved ? 1 : 0}, ${input.requestedAt}, ${input.grantedAt}
         )
         RETURNING seq
@@ -4339,15 +4505,27 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.mapError(mapStoreError("VibeStore.insertResourceLease")),
         ),
       updateResourceLease: (input) =>
-        sql`
-        UPDATE vibe_resource_leases
-        SET state = ${input.state},
-            process_token = ${input.processToken},
-            holder_epoch = ${input.holderEpoch},
-            process_observed = ${input.processObserved ? 1 : 0},
-            granted_at = ${input.grantedAt}
-        WHERE lease_id = ${input.leaseId}
-      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.updateResourceLease"))),
+        (input.origin !== undefined
+          ? sql`
+          UPDATE vibe_resource_leases
+          SET state = ${input.state},
+              origin = ${input.origin},
+              process_token = ${input.processToken},
+              holder_epoch = ${input.holderEpoch},
+              process_observed = ${input.processObserved ? 1 : 0},
+              granted_at = ${input.grantedAt}
+          WHERE lease_id = ${input.leaseId}
+        `
+          : sql`
+          UPDATE vibe_resource_leases
+          SET state = ${input.state},
+              process_token = ${input.processToken},
+              holder_epoch = ${input.holderEpoch},
+              process_observed = ${input.processObserved ? 1 : 0},
+              granted_at = ${input.grantedAt}
+          WHERE lease_id = ${input.leaseId}
+        `
+        ).pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.updateResourceLease"))),
       deleteResourceLease: (leaseId) =>
         sql`DELETE FROM vibe_resource_leases WHERE lease_id = ${leaseId}`.pipe(
           Effect.asVoid,
@@ -4364,6 +4542,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               readonly itemId: string;
               readonly threadId: string;
               readonly state: VibeResourceLeaseState;
+              readonly origin: VibeResourceLeaseOrigin;
               readonly processToken: string | null;
               readonly holderEpoch: string | null;
               readonly processObserved: number;
@@ -4381,6 +4560,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               item_id AS "itemId",
               thread_id AS "threadId",
               state,
+              origin,
               process_token AS "processToken",
               holder_epoch AS "holderEpoch",
               process_observed AS "processObserved",
@@ -4396,6 +4576,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               readonly itemId: string;
               readonly threadId: string;
               readonly state: VibeResourceLeaseState;
+              readonly origin: VibeResourceLeaseOrigin;
               readonly processToken: string | null;
               readonly holderEpoch: string | null;
               readonly processObserved: number;
@@ -4413,6 +4594,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               item_id AS "itemId",
               thread_id AS "threadId",
               state,
+              origin,
               process_token AS "processToken",
               holder_epoch AS "holderEpoch",
               process_observed AS "processObserved",
@@ -4431,6 +4613,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                 itemId: VibeItemId.make(row.itemId),
                 threadId: ThreadId.make(row.threadId),
                 state: row.state,
+                origin: row.origin === "reserved" ? "reserved" : "on-demand",
                 processToken: row.processToken,
                 holderEpoch: row.holderEpoch,
                 processObserved: row.processObserved !== 0,
@@ -4924,6 +5107,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           prompt,
           attachments_json,
           keep_worktree,
+          required_resources_json,
           model_selection_json,
           thread_id,
           status,
@@ -4943,6 +5127,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ${run.prompt},
           ${JSON.stringify(run.attachments)},
           ${run.keepWorktree == null ? null : run.keepWorktree ? 1 : 0},
+          ${JSON.stringify(run.requiredResources ?? [])},
           ${run.modelSelection ? JSON.stringify(run.modelSelection) : null},
           ${run.threadId},
           ${run.status},
@@ -4966,6 +5151,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           prompt = ${run.prompt},
           attachments_json = ${JSON.stringify(run.attachments)},
           keep_worktree = ${run.keepWorktree == null ? null : run.keepWorktree ? 1 : 0},
+          required_resources_json = ${JSON.stringify(run.requiredResources ?? [])},
           model_selection_json = ${run.modelSelection ? JSON.stringify(run.modelSelection) : null},
           thread_id = ${run.threadId},
           status = ${run.status},

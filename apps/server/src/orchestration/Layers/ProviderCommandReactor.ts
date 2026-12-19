@@ -103,6 +103,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       enqueueHeldMessageRelease,
       processQueuedMessageSendNowRequested,
       processQueuedTurnPromoteRequested,
+      processCapacityQueuePromoteRequested,
     } = turnControl;
 
     const approvalAndFork = makeApprovalAndForkHandlers(ctx, turnControl);
@@ -459,6 +460,9 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           return;
         case "thread.queued-turn-promote-requested":
           yield* processQueuedTurnPromoteRequested(event);
+          return;
+        case "thread.capacity-queue-promote-requested":
+          yield* processCapacityQueuePromoteRequested(event);
           return;
         case "thread.task-stop-requested":
           yield* processTaskStopRequested(event);
@@ -916,7 +920,10 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
             }
           }
         }
-        if (event.type === "thread.queued-turn-promote-requested") {
+        if (
+          event.type === "thread.queued-turn-promote-requested" ||
+          event.type === "thread.capacity-queue-promote-requested"
+        ) {
           return yield* promotionDispatcher.enqueue(event);
         }
         if (
@@ -941,6 +948,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         if (event.type === "thread.meta-updated") {
           if (event.payload.modelSelection !== undefined) {
             threadModelSelections.set(event.payload.threadId, event.payload.modelSelection);
+            yield* threadWorkScheduler.wake(event.payload.modelSelection.instanceId);
           }
           return;
         }

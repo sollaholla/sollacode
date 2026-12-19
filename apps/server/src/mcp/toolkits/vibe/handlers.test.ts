@@ -24,6 +24,7 @@ import {
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import {
   handleVibeBoard,
+  handleVibeReportDeployEta,
   handleVibeReportProgress,
   handleVibeSubmitReleaseDecision,
   handleVibeSubmitReview,
@@ -2224,5 +2225,55 @@ it.effect("vibe_board passes fast modes through and keeps them out of worker han
     yield* callAs("vibe-item:item-1:abcd", { action: "create_item", title: "Follow-up bug" });
     assert.strictEqual(itemCreates.length, 2);
     assert.isUndefined(itemCreates[1]?.fastMode);
+  }),
+);
+
+it.effect("vibe_report_deploy_eta forwards active deploy ETA updates and surfaces rejections", () =>
+  Effect.gen(function* () {
+    const calls: Array<{ readonly threadId: string; readonly estimatedCompletionAt: string }> = [];
+    const deployThread = ThreadId.make("vibe-deploy:rel-eta-mcp:1");
+    const layer = Layer.mergeAll(
+      Layer.succeed(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("env-test"),
+        threadId: deployThread,
+        providerSessionId: "session-test",
+        providerInstanceId: ProviderInstanceId.make("mock-provider"),
+        capabilities: new Set<McpInvocationContext.McpCapability>(["vibe"]),
+        issuedAt: 1_700_000_000_000,
+      }),
+      Layer.mock(VibeBoards)({
+        store: {} as VibeBoardsShape["store"],
+        git: {} as VibeBoardsShape["git"],
+        reportDeployEta: (input) => {
+          calls.push(input);
+          if (input.estimatedCompletionAt === "invalid") {
+            return Effect.fail(
+              new VibeInvalidRequestError({
+                detail: "Invalid estimatedCompletionAt timestamp.",
+              }),
+            );
+          }
+          return Effect.succeed({
+            releaseId: "rel-eta-mcp" as never,
+            estimatedCompletionAt: "2026-12-19T18:30:00.000Z" as never,
+            updatedAt: "2026-12-19T18:05:00.000Z" as never,
+          });
+        },
+      }),
+    );
+
+    const recorded = yield* handleVibeReportDeployEta({
+      estimatedCompletionAt: "2026-12-19T18:30:00Z",
+    }).pipe(Effect.provide(layer));
+    assert.strictEqual(recorded.status, "recorded");
+    assert.include(recorded.detail, "2026-12-19T18:30:00.000Z");
+    assert.deepStrictEqual(calls, [
+      { threadId: deployThread, estimatedCompletionAt: "2026-12-19T18:30:00Z" },
+    ]);
+
+    const rejected = yield* handleVibeReportDeployEta({
+      estimatedCompletionAt: "invalid",
+    }).pipe(Effect.provide(layer), Effect.flip);
+    assert.include(rejected.detail, "Invalid estimatedCompletionAt");
   }),
 );

@@ -53,6 +53,7 @@ export interface VibeItemBrief {
   readonly targetGrade: VibeGrade;
   readonly workspace: VibeWorkspaceBrief;
   readonly hostResources?: ReadonlyArray<VibeHostResourceConfig>;
+  readonly requiredResources?: ReadonlyArray<string>;
   /** Fast (expedited) build and review: no test runs or visual checks, static review. */
   readonly fast?: boolean;
 }
@@ -86,6 +87,7 @@ const toolsForWorker = (item: VibeItemBrief): ReadonlyArray<string> =>
 
 const hostResourceLines = (
   resources: ReadonlyArray<VibeHostResourceConfig> | undefined,
+  requiredResources?: ReadonlyArray<string>,
 ): ReadonlyArray<string> => {
   if (!resources || resources.length === 0) return [];
   const names = resources
@@ -93,8 +95,14 @@ const hostResourceLines = (
       entry.capacity > 1 ? `\`${entry.name}\` (capacity ${entry.capacity})` : `\`${entry.name}\``,
     )
     .join(", ");
+  const reserved = (requiredResources ?? []).filter((name) => name.trim().length > 0);
+  const preReservedLine =
+    reserved.length > 0
+      ? `Pre-reserved device resources already held for this item: ${reserved.map((name) => `\`${name}\``).join(", ")}. They release automatically on completion, failure, or cancellation; if you finish with one early, release it via \`vibe_resource_lease\` (\`action: "release"\`).`
+      : null;
   return [
-    `Exclusive host resources configured on this board: ${names}. Before using any of them, call \`vibe_resource_lease\` with \`action: "request"\` and \`resource: "<name>"\`. Release it with \`action: "release"\` as soon as you finish using it. If \`request\` returns \`status: "waiting"\`, end your turn immediately with AGENT_STOP on its own line so Solla frees your concurrency slot while you wait and resumes this chat automatically once the lease is granted.`,
+    ...(preReservedLine ? [preReservedLine] : []),
+    `Shared device resources configured on this execution device (shared across all projects here): ${names}. Before using any unreserved resource, call \`vibe_resource_lease\` with \`action: "request"\` and \`resource: "<name>"\`, and release it with \`action: "release"\` when finished. If \`request\` returns \`status: "waiting"\`, end your turn immediately with AGENT_STOP on its own line so Solla frees your worker slot while waiting and resumes automatically when granted.`,
   ];
 };
 
@@ -268,7 +276,7 @@ export function vibeWorkerStartPrompt(
       : "- Inspect your own diff critically once for regressions or missed cleanup before handing in.",
     "",
     ...toolsForWorker(item),
-    ...hostResourceLines(item.hostResources),
+    ...hostResourceLines(item.hostResources, item.requiredResources),
     "",
     "Work autonomously until the item is complete.",
   ].join("\n");
@@ -329,7 +337,7 @@ export function vibeWorkerRevisionPrompt(input: {
       : "Where you believe a finding is wrong, prove it with a screenshot or a test rather than arguing it.",
     "",
     ...toolsForWorker(input.item),
-    ...hostResourceLines(input.item.hostResources),
+    ...hostResourceLines(input.item.hostResources, input.item.requiredResources),
   ].join("\n");
 }
 
@@ -443,7 +451,7 @@ export function vibeWorkerMergeResolutionPrompt(input: {
     ...(item.fast ? [VIBE_FAST_BUILDER_NOTE, ""] : []),
     ...steeringNotesBlock(input.note),
     ...MERGE_RESOLUTION_TOOLS,
-    ...hostResourceLines(item.hostResources),
+    ...hostResourceLines(item.hostResources, item.requiredResources),
   ].join("\n");
 }
 
@@ -473,7 +481,7 @@ export function vibeWorkerResumePrompt(input: {
     ...fastBuilderLines(input.item),
     ...builderScopeLines(input.item),
     ...toolsForWorker(input.item),
-    ...hostResourceLines(input.item.hostResources),
+    ...hostResourceLines(input.item.hostResources, input.item.requiredResources),
   ].join("\n");
 }
 
@@ -895,6 +903,7 @@ export function vibeDeployAgentPrompt(input: {
         ]
       : []),
     "- Pre-authorized deployment: This deployment was explicitly authorized by the Vibe release workflow. Proceed directly with executing the configured deploy steps without calling `present_ship_it` or asking for another ship-it confirmation, unless a workflow step explicitly requires user credentials, 2FA, or interactive verification.",
+    "- Optional deployment ETA: When you can make a useful estimate of how long the remaining deploy steps will take, call `vibe_report_deploy_eta` with an ISO-8601 `estimatedCompletionAt` timestamp (including timezone offset or `Z`), and revise it if the expected finish shifts materially. Only set an ETA when it is genuinely useful — deployment works normally without one.",
     "- Storage hygiene: Check available disk space before large builds or packaging steps, put temporary staging/scratch outputs in `$SOLLA_SCRATCH_DIR` (when set) or a folder you create in the OS temp dir, stop any temporary background processes you started, and remove temporary staging files you created outside expected release outputs.",
     ...(input.fast
       ? [
@@ -988,11 +997,20 @@ export function vibeAutoIntakePrompt(input: {
   readonly prompt: string;
   readonly attachments: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   readonly allowedTags?: ReadonlyArray<string> | null;
+  readonly deviceResources?: ReadonlyArray<VibeHostResourceConfig> | null;
   readonly openItems?: ReadonlyArray<VibeAutoIntakeOpenItemSummary>;
   readonly openItemsTruncatedCount?: number;
 }): string {
   const trimmed = input.prompt.trim();
   const allowedTagsFormatted = formatAllowedTagsList(input.allowedTags);
+  const enabledResources = (input.deviceResources ?? []).filter((entry) => entry.capacity > 0);
+  const formattedDeviceResources = enabledResources
+    .map((entry) =>
+      entry.capacity > 1
+        ? `\`${entry.name}\` (${entry.capacity} slots)`
+        : `\`${entry.name}\` (1 slot)`,
+    )
+    .join(", ");
   const hasPreloadedBoard = input.openItems !== undefined;
   const openItemsBlock = hasPreloadedBoard
     ? [
@@ -1043,6 +1061,11 @@ export function vibeAutoIntakePrompt(input: {
     "   - The right `itemType` (`bug`, `feature`, `perf`, `refactor`, `chore`, or `docs`) and `priority` (`blocker`, `high`, `medium`, or `low`).",
     `   - 1–3 \`tags\` chosen STRICTLY from this board's allowed tag list: ${allowedTagsFormatted}. Do NOT invent new tags or repeat \`itemType\`/\`priority\` values (such as \`perf\`/\`performance\`, \`bug\`, \`feature\`, \`high\`) as tags — \`vibe_board\` rejects disallowed tags.`,
     "   - `attachmentIds` for any attached media above.",
+    ...(enabledResources.length > 0
+      ? [
+          `   - **Heavy-work device resources** (shared across all projects on this device: ${formattedDeviceResources}): identify whether this ticket is **heavy** work (e.g. full native/game-engine builds, Unity/Unreal editor work, GPU training/rendering, heavy browser/simulator suites, high-memory compilation) and pass ONLY the resource names it is likely to need in \`requiredResources\` (exact names from the list above). Leave routine or lightweight tasks (small code edits, docs, copy/layout tweaks, triage) unreserved by omitting \`requiredResources\` without asking the user.`,
+        ]
+      : []),
     "   - For urgent blockers, optionally move it to the front of the queue with `move_item`.",
     "",
     "Once routed, reply with a concise 1–2 sentence summary of what you updated or created, then end with AGENT_STOP on its own line.",

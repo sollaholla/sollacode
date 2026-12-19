@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  IsoDateTime,
   NonNegativeInt,
   ProjectId,
   ProviderInstanceId,
@@ -1612,6 +1613,433 @@ describe("Vibe host resource leases", () => {
             assert.strictEqual(snapA.hostResources?.[0]?.holders.length, 1);
             assert.strictEqual(snapA.hostResources?.[0]?.holders[0]?.itemId, itemA2.itemId);
             assert.strictEqual(snapA.hostResources?.[0]?.holders[0]?.state, "granted");
+          }).pipe(Effect.provide(layer));
+        } finally {
+          dirs.cleanup();
+        }
+      }),
+  );
+
+  it.effect(
+    "shares one device pool across projects, enforces pre-start FIFO contention while freeing worker slots for routine unreserved work, and releases on completion/cancellation",
+    () =>
+      Effect.gen(function* () {
+        const dirs = makeTempDirs();
+        try {
+          const world = makeWorld(dirs.rootA, dirs.rootB);
+          const layer = buildServerLayer({ world, runtimeEpoch: "epoch-device-pool" });
+
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+
+            // Configure custom resource "Unity Editor" (1 slot) and preset "CPU" (2 slots) once on Project A.
+            // Because the pool is device-wide, Project B automatically sees and shares the exact same pool.
+            yield* boards.updateBoard({
+              projectId: projectA,
+              maxConcurrentAgents: NonNegativeInt.make(1),
+              hostResources: [
+                {
+                  name: VibeHostResourceName.make("Unity Editor"),
+                  capacity: NonNegativeInt.make(1),
+                  kind: "custom",
+                  presetId: null,
+                },
+                {
+                  name: VibeHostResourceName.make("CPU"),
+                  capacity: NonNegativeInt.make(2),
+                  kind: "preset",
+                  presetId: "cpu",
+                },
+              ],
+            });
+            yield* boards.updateBoard({
+              projectId: projectB,
+              maxConcurrentAgents: NonNegativeInt.make(1),
+            });
+
+            const snapBInitial = yield* boards.snapshot(projectB);
+            assert.deepEqual(
+              (snapBInitial.board.hostResources ?? []).map((r) => r.name),
+              ["CPU", "Unity Editor"],
+            );
+
+            // Project A creates a heavy item requiring Unity Editor.
+            const heavyA = yield* boards.createItem({
+              projectId: projectA,
+              title: "Bake lighting in Unity",
+              description: "Heavy Unity scene bake",
+              requiredResources: [VibeHostResourceName.make("Unity Editor")],
+            });
+
+            // Project B creates a heavy item requiring BOTH CPU + Unity Editor (atomic multi-resource check)
+            // AND a routine light item requiring no device resources.
+            const heavyB = yield* boards.createItem({
+              projectId: projectB,
+              title: "Rebuild shaders in Unity",
+              description: "Needs both CPU and Unity Editor",
+              requiredResources: [
+                VibeHostResourceName.make("CPU"),
+                VibeHostResourceName.make("Unity Editor"),
+              ],
+            });
+            const routineB = yield* boards.createItem({
+              projectId: projectB,
+              title: "Fix docs typo",
+              description: "Light task without device reservation",
+            });
+            const routineB2 = yield* boards.createItem({
+              projectId: projectB,
+              title: "Update changelog wording",
+              description: "Queued light task that should yield to granted heavyB",
+            });
+
+            // Drain scheduler:
+            // 1. heavyA starts on Project A and reserves Unity Editor (1/1).
+            // 2. heavyB contends on Unity Editor -> enters waiting-resource (FIFO #1), holds NO CPU slot
+            //    (atomic multi-resource!), AND frees Project B's worker slot.
+            // 3. routineB starts IMMEDIATELY on Project B without waiting or reserving any resource!
+            yield* drainTimes(scheduler, 3);
+
+            const snapA = yield* boards.snapshot(projectA);
+            const snapB = yield* boards.snapshot(projectB);
+
+            assert.strictEqual(
+              snapA.items.find((i) => i.itemId === heavyA.itemId)?.status,
+              "working",
+            );
+            assert.strictEqual(
+              snapB.items.find((i) => i.itemId === heavyB.itemId)?.status,
+              "waiting-resource",
+            );
+            assert.strictEqual(
+              snapB.items.find((i) => i.itemId === routineB.itemId)?.status,
+              "working",
+            );
+
+            const unityState = (snapB.hostResources ?? []).find((r) => r.name === "Unity Editor");
+            const cpuState = (snapB.hostResources ?? []).find((r) => r.name === "CPU");
+            assert.isDefined(unityState);
+            assert.isDefined(cpuState);
+            assert.strictEqual(unityState.holders.length, 1);
+            assert.strictEqual(unityState.holders[0]?.projectId, projectA);
+            assert.strictEqual(unityState.holders[0]?.projectName, "Acme Game");
+            assert.strictEqual(unityState.queue.length, 1);
+            assert.strictEqual(unityState.queue[0]?.projectId, projectB);
+            assert.strictEqual(unityState.queue[0]?.projectName, "Acme Tools");
+            // Atomic multi-resource guarantee: heavyB must NOT hold CPU while waiting on Unity Editor.
+            assert.strictEqual(cpuState.holders.length, 0);
+
+            // Releasing/cancelling heavyA (returning it to queue) frees Unity Editor and promotes heavyB!
+            yield* boards.moveItem({ itemId: heavyA.itemId, beforeItemId: null });
+            const snapAfterRelease = yield* boards.snapshot(projectB);
+            const unityAfter = (snapAfterRelease.hostResources ?? []).find(
+              (r) => r.name === "Unity Editor",
+            );
+            assert.isDefined(unityAfter);
+            assert.strictEqual(unityAfter.holders.length, 1);
+            assert.strictEqual(unityAfter.holders[0]?.itemId, heavyB.itemId);
+            assert.strictEqual(unityAfter.holders[0]?.state, "granted");
+            assert.strictEqual(unityAfter.queue.length, 0);
+
+            // Once routineB finishes/returns to queue, Project B's worker slot opens and heavyB resumes holding BOTH resources!
+            yield* boards.moveItem({ itemId: routineB.itemId, beforeItemId: null });
+            yield* drainTimes(scheduler, 2);
+            const snapFinalB = yield* boards.snapshot(projectB);
+            assert.strictEqual(
+              snapFinalB.items.find((i) => i.itemId === heavyB.itemId)?.status,
+              "working",
+            );
+            assert.strictEqual(
+              snapFinalB.items.find((i) => i.itemId === routineB2.itemId)?.status,
+              "queued",
+            );
+            assert.strictEqual(
+              snapFinalB.hostResources?.find((r) => r.name === "Unity Editor")?.holders[0]?.itemId,
+              heavyB.itemId,
+            );
+            assert.strictEqual(
+              snapFinalB.hostResources?.find((r) => r.name === "CPU")?.holders[0]?.itemId,
+              heavyB.itemId,
+            );
+
+            // Cancelling heavyB (returning it to queue) and deleting it releases BOTH device resources cleanly.
+            yield* boards.moveItem({ itemId: heavyB.itemId, beforeItemId: null });
+            const snapClean = yield* boards.snapshot(projectB);
+            assert.strictEqual(
+              snapClean.hostResources?.find((r) => r.name === "Unity Editor")?.holders.length,
+              0,
+            );
+            assert.strictEqual(
+              snapClean.hostResources?.find((r) => r.name === "CPU")?.holders.length,
+              0,
+            );
+            yield* boards.deleteItem(heavyB.itemId);
+          }).pipe(Effect.provide(layer));
+        } finally {
+          dirs.cleanup();
+        }
+      }),
+  );
+
+  it.effect("keeps resource pools completely independent across separate execution devices", () =>
+    Effect.gen(function* () {
+      const dirs1 = makeTempDirs();
+      const dirs2 = makeTempDirs();
+      try {
+        const worldDevice1 = makeWorld(dirs1.rootA, dirs1.rootB);
+        const worldDevice2 = makeWorld(dirs2.rootA, dirs2.rootB);
+        const device1Layer = buildServerLayer({ world: worldDevice1, runtimeEpoch: "device-1" });
+        const device2Layer = buildServerLayer({ world: worldDevice2, runtimeEpoch: "device-2" });
+
+        // Device 1 holds Unity Editor (1/1).
+        const device1HolderStatus = yield* Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({
+            projectId: projectA,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+            hostResources: [
+              { name: VibeHostResourceName.make("Unity Editor"), capacity: NonNegativeInt.make(1) },
+            ],
+          });
+          const item = yield* boards.createItem({
+            projectId: projectA,
+            title: "Device 1 Unity bake",
+            description: "Holds Device 1 Unity Editor",
+            requiredResources: [VibeHostResourceName.make("Unity Editor")],
+          });
+          yield* drainTimes(scheduler, 2);
+          return (yield* boards.snapshot(projectA)).items.find((i) => i.itemId === item.itemId)
+            ?.status;
+        }).pipe(Effect.provide(device1Layer));
+
+        // Device 2 has its own independent Unity Editor pool and immediately runs without contention!
+        const device2HolderStatus = yield* Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({
+            projectId: projectB,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+            hostResources: [
+              { name: VibeHostResourceName.make("Unity Editor"), capacity: NonNegativeInt.make(1) },
+            ],
+          });
+          const item = yield* boards.createItem({
+            projectId: projectB,
+            title: "Device 2 Unity bake",
+            description: "Holds Device 2 Unity Editor independently",
+            requiredResources: [VibeHostResourceName.make("Unity Editor")],
+          });
+          yield* drainTimes(scheduler, 2);
+          return (yield* boards.snapshot(projectB)).items.find((i) => i.itemId === item.itemId)
+            ?.status;
+        }).pipe(Effect.provide(device2Layer));
+
+        assert.strictEqual(device1HolderStatus, "working");
+        assert.strictEqual(device2HolderStatus, "working");
+      } finally {
+        dirs1.cleanup();
+        dirs2.cleanup();
+      }
+    }),
+  );
+
+  it.effect(
+    "distinguishes saved reservations from on-demand runtime leases, releases stale ended-turn on-demand holds on refresh, and reconciles live leases when saved reservations are turned off",
+    () =>
+      Effect.gen(function* () {
+        const dirs = makeTempDirs();
+        try {
+          const world = makeWorld(dirs.rootA, dirs.rootB);
+          const layer = buildServerLayer({ world, runtimeEpoch: "epoch-reconcile-1" });
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+            const store = yield* VibeStore;
+
+            yield* boards.updateBoard({
+              projectId: projectA,
+              maxConcurrentAgents: NonNegativeInt.make(4),
+              hostResources: [
+                {
+                  name: VibeHostResourceName.make("CPU"),
+                  capacity: NonNegativeInt.make(1),
+                  kind: "preset",
+                  presetId: "cpu",
+                },
+                {
+                  name: VibeHostResourceName.make("Memory"),
+                  capacity: NonNegativeInt.make(1),
+                  kind: "preset",
+                  presetId: "memory",
+                },
+              ],
+            });
+
+            // 1. Reproduce with reservations OFF: routine task starts with zero leases.
+            const routine = yield* boards.createItem({
+              projectId: projectA,
+              title: "City Flight · Diagnose intermittent pan reversals and walk spikes",
+              description: "Routine task with all heavy device resource options off.",
+            });
+            yield* drainTimes(scheduler, 2);
+            const snapStart = yield* boards.snapshot(projectA);
+            const routineRunning = snapStart.items.find((i) => i.itemId === routine.itemId)!;
+            assert.strictEqual(routineRunning.status, "working");
+            assert.deepStrictEqual(routineRunning.requiredResources ?? [], []);
+            assert.strictEqual(
+              snapStart.hostResources?.find((r) => r.name === "CPU")?.holders.length,
+              0,
+            );
+
+            // 2. Worker acquires CPU and Memory on-demand via vibe_resource_lease.
+            const routineThread = routineRunning.workerThreadId!;
+            const grantCpu = (yield* callResourceLease(routineThread, {
+              action: "request",
+              resource: "CPU",
+            })).result;
+            assert.strictEqual(grantCpu.status, "granted");
+            const grantMem = (yield* callResourceLease(routineThread, {
+              action: "request",
+              resource: "Memory",
+            })).result;
+            assert.strictEqual(grantMem.status, "granted");
+
+            // A second task with explicit saved CPU reservation waits at #1.
+            const waiter = yield* boards.createItem({
+              projectId: projectA,
+              title: "City Flight · Restore the dark character preview",
+              description: "Explicitly reserves CPU.",
+              requiredResources: [VibeHostResourceName.make("CPU")],
+            });
+            yield* drainTimes(scheduler, 2);
+
+            const snapOnDemand = yield* boards.snapshot(projectA);
+            const cpuOnDemand = (snapOnDemand.hostResources ?? []).find((r) => r.name === "CPU")!;
+            const memOnDemand = (snapOnDemand.hostResources ?? []).find(
+              (r) => r.name === "Memory",
+            )!;
+            assert.strictEqual(cpuOnDemand.holders.length, 1);
+            assert.strictEqual(cpuOnDemand.holders[0]?.itemId, routine.itemId);
+            assert.strictEqual(cpuOnDemand.holders[0]?.origin, "on-demand");
+            assert.strictEqual(memOnDemand.holders.length, 1);
+            assert.strictEqual(memOnDemand.holders[0]?.origin, "on-demand");
+            assert.strictEqual(cpuOnDemand.queue.length, 1);
+            assert.strictEqual(cpuOnDemand.queue[0]?.itemId, waiter.itemId);
+            assert.strictEqual(cpuOnDemand.queue[0]?.origin, "reserved");
+            // Saved setting on routine stays empty while live leases clearly carry origin='on-demand'.
+            assert.deepStrictEqual(
+              snapOnDemand.items.find((i) => i.itemId === routine.itemId)?.requiredResources ?? [],
+              [],
+            );
+
+            // 3. Simulate worker turn completing without releasing its unattached on-demand leases.
+            // Refreshing the snapshot reconciles and releases the stale holds so waiter advances.
+            const routineShell = world.shells.get(routineThread)!;
+            world.shells.set(routineThread, {
+              ...routineShell,
+              session: routineShell.session
+                ? {
+                    ...routineShell.session,
+                    status: "ready",
+                    activeTurnId: null,
+                    updatedAt: IsoDateTime.make("2099-01-01T00:00:00.000Z"),
+                  }
+                : null,
+              latestTurn: {
+                turnId: "turn-done-1" as never,
+                state: "completed",
+                requestedAt: IsoDateTime.make("2099-01-01T00:00:00.000Z"),
+                startedAt: IsoDateTime.make("2099-01-01T00:00:00.000Z"),
+                completedAt: IsoDateTime.make("2099-01-01T00:00:01.000Z"),
+                assistantMessageId: null,
+              },
+            });
+
+            const snapAfterRefresh = yield* boards.snapshot(projectA);
+            const cpuAfterRefresh = (snapAfterRefresh.hostResources ?? []).find(
+              (r) => r.name === "CPU",
+            )!;
+            const memAfterRefresh = (snapAfterRefresh.hostResources ?? []).find(
+              (r) => r.name === "Memory",
+            )!;
+            assert.strictEqual(memAfterRefresh.holders.length, 0);
+            assert.strictEqual(cpuAfterRefresh.holders.length, 1);
+            assert.strictEqual(cpuAfterRefresh.holders[0]?.itemId, waiter.itemId);
+            assert.strictEqual(cpuAfterRefresh.holders[0]?.origin, "reserved");
+            assert.strictEqual(cpuAfterRefresh.queue.length, 0);
+
+            yield* drainTimes(scheduler, 2);
+            const snapWaiterRunning = yield* boards.snapshot(projectA);
+            assert.strictEqual(
+              snapWaiterRunning.items.find((i) => i.itemId === waiter.itemId)?.status,
+              "working",
+            );
+
+            // 4. Create a second explicit CPU waiter, then turn OFF saved reservations on the holder via updateItem.
+            const waiter2 = yield* boards.createItem({
+              projectId: projectA,
+              title: "City Flight · Rebuild first-person hand acting",
+              description: "Waits on CPU until holder drops its reservation.",
+              requiredResources: [VibeHostResourceName.make("CPU")],
+            });
+            yield* drainTimes(scheduler, 2);
+            assert.strictEqual(
+              (yield* boards.snapshot(projectA)).items.find((i) => i.itemId === waiter2.itemId)
+                ?.status,
+              "waiting-resource",
+            );
+
+            // Owner unchecks CPU on `waiter` -> reserved CPU lease releases immediately and `waiter2` advances.
+            yield* boards.updateItem({
+              itemId: waiter.itemId,
+              requiredResources: [],
+            });
+            const snapAfterToggleOff = yield* boards.snapshot(projectA);
+            const cpuAfterToggleOff = (snapAfterToggleOff.hostResources ?? []).find(
+              (r) => r.name === "CPU",
+            )!;
+            assert.strictEqual(cpuAfterToggleOff.holders.length, 1);
+            assert.strictEqual(cpuAfterToggleOff.holders[0]?.itemId, waiter2.itemId);
+            assert.strictEqual(cpuAfterToggleOff.holders[0]?.origin, "reserved");
+            assert.strictEqual(cpuAfterToggleOff.queue.length, 0);
+
+            yield* drainTimes(scheduler, 2);
+            assert.strictEqual(
+              (yield* boards.snapshot(projectA)).items.find((i) => i.itemId === waiter2.itemId)
+                ?.status,
+              "working",
+            );
+
+            // 5. Turning OFF saved reservations on a waiting-resource item clears its wait and returns it to queued.
+            const waiter3 = yield* boards.createItem({
+              projectId: projectA,
+              title: "City Flight · Queue wait clear test",
+              description: "Starts waiting on CPU then has reservations disabled.",
+              requiredResources: [VibeHostResourceName.make("CPU")],
+            });
+            yield* drainTimes(scheduler, 2);
+            assert.strictEqual(
+              (yield* boards.snapshot(projectA)).items.find((i) => i.itemId === waiter3.itemId)
+                ?.status,
+              "waiting-resource",
+            );
+
+            yield* boards.updateItem({
+              itemId: waiter3.itemId,
+              requiredResources: [],
+            });
+            const snapWaitCleared = yield* boards.snapshot(projectA);
+            assert.strictEqual(
+              snapWaitCleared.items.find((i) => i.itemId === waiter3.itemId)?.status,
+              "queued",
+            );
+            assert.strictEqual((yield* store.listItemResourceLeases(waiter3.itemId)).length, 0);
           }).pipe(Effect.provide(layer));
         } finally {
           dirs.cleanup();

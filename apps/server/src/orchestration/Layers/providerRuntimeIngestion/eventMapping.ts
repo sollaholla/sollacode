@@ -382,14 +382,30 @@ export function runtimeEventToActivities(
   switch (event.type) {
     case "session.state.changed": {
       if (event.turnId && event.payload.sharedState) {
+        const detailRecord =
+          typeof event.payload.detail === "object" &&
+          event.payload.detail !== null &&
+          !Array.isArray(event.payload.detail)
+            ? (event.payload.detail as Record<string, unknown>)
+            : null;
+        const summary =
+          typeof detailRecord?.summary === "string" && detailRecord.summary.trim().length > 0
+            ? detailRecord.summary.trim()
+            : "Shared agent status";
         return [
           {
             id: event.eventId,
             createdAt: event.createdAt,
             tone: "info",
             kind: PROVIDER_SHARED_TURN_KIND,
-            summary: "Shared agent status",
-            payload: { state: event.payload.sharedState },
+            summary,
+            payload: {
+              state: event.payload.sharedState,
+              ...(detailRecord?.local === true ? { local: true } : {}),
+              ...(typeof detailRecord?.summary === "string"
+                ? { detail: detailRecord.summary }
+                : {}),
+            },
             turnId: event.turnId,
             ...maybeSequence,
           },

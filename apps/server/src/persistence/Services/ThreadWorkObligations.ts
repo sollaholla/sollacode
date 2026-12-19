@@ -275,6 +275,25 @@ export const RecoverOrphanedThreadWorkInput = Schema.Struct({
 });
 export type RecoverOrphanedThreadWorkInput = typeof RecoverOrphanedThreadWorkInput.Type;
 
+export const ReconcileProviderSwitchInput = Schema.Struct({
+  threadId: ThreadId,
+  nextProviderInstanceId: ProviderInstanceId,
+  updatedAt: IsoDateTime,
+});
+export type ReconcileProviderSwitchInput = typeof ReconcileProviderSwitchInput.Type;
+
+export const ListPendingUserDeliveriesBeforeInput = Schema.Struct({
+  threadId: ThreadId,
+  beforeCreatedAt: IsoDateTime,
+  excludeSourceTurnId: TurnId,
+});
+export type ListPendingUserDeliveriesBeforeInput = typeof ListPendingUserDeliveriesBeforeInput.Type;
+
+export const ListUndeliveredUserDeliveriesInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type ListUndeliveredUserDeliveriesInput = typeof ListUndeliveredUserDeliveriesInput.Type;
+
 export interface ThreadWorkObligationRepositoryShape {
   /**
    * Insert once by deterministic id/key. Returns false for a duplicate.
@@ -416,6 +435,35 @@ export interface ThreadWorkObligationRepositoryShape {
   readonly cancelByThread: (
     input: CancelThreadWorkByThreadInput,
   ) => Effect.Effect<number, ProjectionRepositoryError>;
+
+  /**
+   * Reconcile pending/sleeping obligations when a thread switches providers:
+   * cancel stale synthetic/nudge rows bound to the old provider and retarget
+   * any undelivered real user messages to the newly selected provider.
+   */
+  readonly reconcileProviderSwitch?: (
+    input: ReconcileProviderSwitchInput,
+  ) => Effect.Effect<
+    { readonly cancelled: number; readonly retargeted: number },
+    ProjectionRepositoryError
+  >;
+
+  /**
+   * List earlier pending/sleeping user-delivery obligations for a thread before
+   * a newer live-steer message so steering cannot overtake earlier queued sends.
+   */
+  readonly listPendingUserDeliveriesBefore?: (
+    input: ListPendingUserDeliveriesBeforeInput,
+  ) => Effect.Effect<ReadonlyArray<ThreadWorkObligation>, ProjectionRepositoryError>;
+
+  /**
+   * List still-undelivered or stopped/removed queued user-delivery obligations
+   * for a thread so handoff digests never leak future or cancelled queued sends
+   * into an earlier turn's history.
+   */
+  readonly listUndeliveredUserDeliveries?: (
+    input: ListUndeliveredUserDeliveriesInput,
+  ) => Effect.Effect<ReadonlyArray<ThreadWorkObligation>, ProjectionRepositoryError>;
 
   /** Requeue a bounded page of claims left behind by a previous server process. */
   readonly recoverOrphanedClaims: (

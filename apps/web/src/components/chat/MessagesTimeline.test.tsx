@@ -549,6 +549,35 @@ describe("MessagesTimeline", () => {
     },
   );
 
+  it("keeps the capacity queue status row and Move to front button visible on queued Vibe builder pickups", () => {
+    const entry = buildUserTimelineEntry("build item");
+    const id = MessageId.make("vibe:example:3");
+    const markup = renderToStaticMarkup(
+      <MessagesTimeline
+        {...buildProps()}
+        isWorking
+        timelineEntries={[{ ...entry, message: { ...entry.message, id } }]}
+        newestUserMessageId={id}
+        deliveryReceiptsExpected
+        deliveredMessageIds={new Set(["older"])}
+        deliveryProviderName="Codex"
+        deliveryWaitingForCapacity
+        deliveryCapacityWait={{
+          limit: 6,
+          queuePosition: 2,
+          queueTotal: 3,
+          activeCount: 6,
+          providerInstanceId: "codex",
+        }}
+        workingStatusLabel="Queued (#2 of 3) · Codex is busy (6/6 slots)"
+        canPromoteCapacityQueue
+        onPromoteCapacityQueue={() => {}}
+      />,
+    );
+    expect(markup).toContain("Queued (#2 of 3)");
+    expect(markup).toContain("Move to front");
+  });
+
   it.each(["vibe:example:2", "vibe:resume:example:abc"])(
     "routes a failed builder pickup %s through Vibe",
     (messageId) => {

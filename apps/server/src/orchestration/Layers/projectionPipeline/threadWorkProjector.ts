@@ -361,6 +361,19 @@ export function makeThreadWorkProjector(ctx: ProjectionPipelineContext) {
       return;
     }
 
+    if (event.type === "thread.meta-updated") {
+      if (event.payload.modelSelection !== undefined) {
+        yield* (
+          threadWorkObligationRepository.reconcileProviderSwitch?.({
+            threadId: event.payload.threadId,
+            nextProviderInstanceId: event.payload.modelSelection.instanceId,
+            updatedAt: event.occurredAt,
+          }) ?? Effect.void
+        );
+      }
+      return;
+    }
+
     if (event.type === "thread.turn-start-requested") {
       const sourceMessage = yield* projectionThreadMessageRepository.getByMessageId({
         messageId: event.payload.messageId,
@@ -421,7 +434,10 @@ export function makeThreadWorkProjector(ctx: ProjectionPipelineContext) {
         // messages: those deliver FIFO once the thread frees up, exactly as
         // the "Sent" indicator promised. Cancelling them here meant every
         // follow-up send silently destroyed the one before it.
-        if (!isProjectStorageCleanupMessageId(event.payload.messageId)) {
+        if (
+          !isProjectStorageCleanupMessageId(event.payload.messageId) &&
+          !isResponseRequestNudgeMessageId(event.payload.messageId)
+        ) {
           yield* threadWorkObligationRepository.cancelByThread({
             threadId: event.payload.threadId,
             updatedAt: event.occurredAt,

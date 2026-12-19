@@ -571,7 +571,13 @@ export const makeProviderCommandReactorBase = () =>
     );
 
     const reportCapacityWait = Effect.fn("reportCapacityWait")(
-      function* (threadId: ThreadId, messageId: MessageId, limit: number | null) {
+      function* (
+        threadId: ThreadId,
+        messageId: MessageId,
+        status:
+          | import("../../../provider/Services/ProviderAdapter.ts").ProviderCapacityWaitStatus
+          | null,
+      ) {
         const createdAt = yield* nowIso;
         yield* orchestrationEngine.dispatch({
           type: "thread.activity.append",
@@ -581,8 +587,30 @@ export const makeProviderCommandReactorBase = () =>
             id: yield* serverEventId(),
             tone: "info",
             kind: PROVIDER_CAPACITY_ACTIVITY_KIND,
-            summary: limit === null ? "Queue wait ended" : "Waiting for provider capacity",
-            payload: { messageId, limit },
+            summary:
+              status === null
+                ? "Queue wait ended"
+                : `Waiting for provider capacity (#${status.queuePosition} of ${status.queueTotal})`,
+            payload:
+              status === null
+                ? {
+                    messageId,
+                    limit: null,
+                    queuePosition: null,
+                    queueTotal: null,
+                    activeCount: null,
+                    providerInstanceId: null,
+                  }
+                : {
+                    messageId,
+                    limit: status.limit,
+                    queuePosition: status.queuePosition,
+                    queueTotal: status.queueTotal,
+                    activeCount: status.activeCount,
+                    ...(status.providerInstanceId !== undefined
+                      ? { providerInstanceId: status.providerInstanceId }
+                      : {}),
+                  },
             turnId: null,
             createdAt,
           },
@@ -618,9 +646,9 @@ export const makeProviderCommandReactorBase = () =>
           ...options,
           ...(messageId
             ? {
-                onCapacityWait: (limit: number | null) =>
-                  reportCapacityWait(request.threadId, messageId, limit).pipe(
-                    Effect.andThen(options?.onCapacityWait?.(limit) ?? Effect.void),
+                onCapacityWait: (status) =>
+                  reportCapacityWait(request.threadId, messageId, status).pipe(
+                    Effect.andThen(options?.onCapacityWait?.(status) ?? Effect.void),
                   ),
               }
             : {}),

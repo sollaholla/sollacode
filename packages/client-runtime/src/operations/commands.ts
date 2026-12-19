@@ -47,6 +47,7 @@ export type SetThreadInteractionModeInput = CommandInput<"thread.interaction-mod
 export type StartThreadTurnInput = CommandInput<"thread.turn.start">;
 export type InterruptThreadTurnInput = CommandInput<"thread.turn.interrupt">;
 export type PromoteQueuedThreadTurnsInput = CommandInput<"thread.queued-turn.promote">;
+export type PromoteThreadCapacityQueueInput = CommandInput<"thread.capacity-queue.promote">;
 export type StopThreadTaskInput = CommandInput<"thread.task.stop">;
 export type RespondToThreadApprovalInput = CommandInput<"thread.approval.respond">;
 export type RespondToThreadUserInputInput = CommandInput<"thread.user-input.respond">;
@@ -319,6 +320,17 @@ export const promoteQueuedThreadTurns: (input: PromoteQueuedThreadTurnsInput) =>
     return yield* dispatch({
       ...input,
       type: "thread.queued-turn.promote",
+      commandId: metadata.commandId,
+      createdAt: metadata.createdAt,
+    });
+  });
+
+export const promoteThreadCapacityQueue: (input: PromoteThreadCapacityQueueInput) => CommandEffect =
+  Effect.fn("EnvironmentCommands.promoteThreadCapacityQueue")(function* (input) {
+    const metadata = yield* timestampedCommandMetadata(input);
+    return yield* dispatch({
+      ...input,
+      type: "thread.capacity-queue.promote",
       commandId: metadata.commandId,
       createdAt: metadata.createdAt,
     });

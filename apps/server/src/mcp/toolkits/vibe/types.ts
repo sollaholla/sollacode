@@ -202,6 +202,14 @@ export const VibeSubmitDeployResultInput = Schema.Struct({
 });
 export type VibeSubmitDeployResultInput = typeof VibeSubmitDeployResultInput.Type;
 
+export const VibeReportDeployEtaInput = Schema.Struct({
+  estimatedCompletionAt: NonBlank(64).annotate({
+    description:
+      "Estimated completion date and time as an ISO-8601 timestamp with timezone offset or 'Z' (for example '2026-12-19T18:30:00Z' or '2026-12-19T13:30:00-05:00'). Must be in the future and after deployment start.",
+  }),
+});
+export type VibeReportDeployEtaInput = typeof VibeReportDeployEtaInput.Type;
+
 export const VibeVerificationInput = Schema.Struct({
   action: Schema.Literals(["list", "get", "run"]).annotate({
     description:
@@ -525,6 +533,14 @@ export const VibeBoardToolInput = Schema.Struct({
   ).annotate({
     description:
       "Optional persisted image attachment IDs (for example from a Vibe Auto intake prompt) to attach on create_item or add on update_item.",
+  }),
+  requiredResources: Schema.optional(
+    Schema.NullOr(
+      Schema.Array(VibeHostResourceName).check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES)),
+    ),
+  ).annotate({
+    description:
+      "Optional device-wide resource names for heavy work on create_item or update_item (e.g. ['GPU', 'Unity Editor']). Only select resources the item is likely to need; omit for routine/lightweight work.",
   }),
   schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)).annotate({
     description:

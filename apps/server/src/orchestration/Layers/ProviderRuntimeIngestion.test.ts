@@ -6525,4 +6525,121 @@ describe("ProviderRuntimeIngestion", () => {
     expect(after?.session?.lastError).toBe(errorMessage);
     expect(after?.session?.updatedAt).toBe(pausedUpdatedAt);
   });
+
+  it("drops late errors and failed completions from an old superseded turn after recovery succeeds, while surfacing real current-turn errors", async () => {
+    const harness = await createHarness();
+
+    // 1. Turn 1 starts and disconnects/interrupts.
+    harness.emit({
+      type: "turn.started",
+      eventId: asEventId("evt-old-turn-started"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-old-1"),
+    });
+    harness.emit({
+      type: "turn.completed",
+      eventId: asEventId("evt-old-turn-interrupted"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: "2026-01-01T00:00:05.000Z",
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-old-1"),
+      payload: { state: "interrupted" },
+    });
+
+    // 2. Recovery starts turn 2 and completes cleanly.
+    harness.setProviderSession({
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      status: "running",
+      runtimeMode: "full-access",
+      threadId: asThreadId("thread-1"),
+      activeTurnId: asTurnId("turn-recovered-2"),
+      createdAt: "2026-01-01T00:00:09.000Z",
+      updatedAt: "2026-01-01T00:00:09.000Z",
+    });
+    harness.emit({
+      type: "turn.started",
+      eventId: asEventId("evt-recovered-turn-started"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: "2026-01-01T00:00:10.000Z",
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-recovered-2"),
+    });
+    harness.emit({
+      type: "turn.completed",
+      eventId: asEventId("evt-recovered-turn-completed"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: "2026-01-01T00:00:20.000Z",
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-recovered-2"),
+      payload: { state: "completed" },
+    });
+
+    await waitForThread(
+      harness.readModel,
+      (entry) =>
+        entry.session?.status === "ready" &&
+        entry.latestTurn?.turnId === asTurnId("turn-recovered-2") &&
+        entry.latestTurn?.state === "completed",
+    );
+
+    // 3. Late error and failed completion from old turn-old-1 arrive AFTER recovery completed.
+    harness.emit({
+      type: "runtime.error",
+      eventId: asEventId("evt-late-old-runtime-error"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: "2026-01-01T00:00:25.000Z",
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-old-1"),
+      payload: { message: "Late disconnect error from superseded turn 1" },
+    });
+    harness.emit({
+      type: "turn.completed",
+      eventId: asEventId("evt-late-old-turn-failed"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: "2026-01-01T00:00:26.000Z",
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-old-1"),
+      payload: { state: "failed", errorMessage: "Late failure from superseded turn 1" },
+    });
+    await harness.drain();
+
+    const afterLateOldError = (await harness.readModel()).threads.find(
+      (entry) => entry.id === asThreadId("thread-1"),
+    );
+    expect(afterLateOldError?.session?.status).toBe("ready");
+    expect(afterLateOldError?.session?.lastError).toBeNull();
+    expect(
+      afterLateOldError?.activities.some((a) =>
+        JSON.stringify(a.payload).includes("Late disconnect error"),
+      ),
+    ).toBe(false);
+
+    // 4. A real error on a subsequent active turn still surfaces cleanly.
+    harness.emit({
+      type: "turn.started",
+      eventId: asEventId("evt-turn-3-started"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: "2026-01-01T00:00:30.000Z",
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-real-3"),
+    });
+    harness.emit({
+      type: "runtime.error",
+      eventId: asEventId("evt-turn-3-real-error"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: "2026-01-01T00:00:35.000Z",
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-real-3"),
+      payload: { message: "Real process failure on current turn" },
+    });
+    await waitForThread(
+      harness.readModel,
+      (entry) =>
+        entry.session?.status === "error" &&
+        entry.session?.lastError === "Real process failure on current turn",
+    );
+  });
 });

@@ -91,6 +91,12 @@ import { ReleaseHistoryRow, VibeReleaseHistoryPages } from "./VibeReleaseHistory
 import { usePendingActionGuard } from "./usePendingActionGuard";
 import { VibeRepositoryPicker } from "./VibeRepositoryPicker";
 import { VibeWorkflowChatStrip } from "./VibeWorkflowChatLinks";
+import {
+  VIBE_COMPACT_INPUT_CLASS,
+  VIBE_COMPACT_INPUT_INNER_CLASS,
+  VIBE_LONG_FORM_TEXTAREA_INNER_CLASS,
+  VIBE_TEXTAREA_CLASS,
+} from "./vibeFieldStyles";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import type { RequestProviderAccountAction } from "../chat/providerAccountActions";
 import { ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
@@ -532,7 +538,7 @@ function ReleaseItemCard({
                         placeholder="Optional feedback for the Builder before sending back…"
                         value={rejectFeedback}
                         onChange={(event) => setRejectFeedback(event.target.value)}
-                        className="text-base sm:text-xs pointer-coarse:text-base"
+                        textareaClassName={VIBE_TEXTAREA_CLASS}
                       />
                       <div className="flex items-center justify-end gap-1.5">
                         <Button
@@ -2693,6 +2699,7 @@ export function VibeReleaseDialog({
                           <div className="flex gap-2">
                             <Input
                               id={settleInputId}
+                              size="sm"
                               name="minutes"
                               type="number"
                               min={0}
@@ -2701,7 +2708,8 @@ export function VibeReleaseDialog({
                               required
                               defaultValue={settleMinutes}
                               disabled={busy || !deployRoot}
-                              className="h-8 min-w-0 flex-1 text-xs"
+                              className={cn(VIBE_COMPACT_INPUT_CLASS, "min-w-0 flex-1")}
+                              inputClassName={VIBE_COMPACT_INPUT_INNER_CLASS}
                             />
                             <Button
                               type="submit"
@@ -2742,6 +2750,7 @@ export function VibeReleaseDialog({
                         <div className="flex gap-2">
                           <Input
                             id={drainInputId}
+                            size="sm"
                             name="minutes"
                             type="number"
                             min={0}
@@ -2751,7 +2760,8 @@ export function VibeReleaseDialog({
                             defaultValue={drainMinutes}
                             disabled={busy || !deployRoot}
                             aria-describedby={drainHelpId}
-                            className="h-8 min-w-0 flex-1 text-xs"
+                            className={cn(VIBE_COMPACT_INPUT_CLASS, "min-w-0 flex-1")}
+                            inputClassName={VIBE_COMPACT_INPUT_INNER_CLASS}
                           />
                           <Button
                             type="submit"
@@ -2828,6 +2838,7 @@ export function VibeReleaseDialog({
                         <div className="flex items-center gap-1.5">
                           <Input
                             id={workflowInputId}
+                            size="sm"
                             value={workflowFileInput}
                             onChange={(event) => {
                               setWorkflowFileInput(event.target.value);
@@ -2836,7 +2847,8 @@ export function VibeReleaseDialog({
                             placeholder="e.g. .github/workflows/deploy.yml or scripts/deploy.sh"
                             aria-invalid={workflowFileError !== null}
                             aria-describedby={workflowFileError ? workflowErrorId : undefined}
-                            className="min-w-0 flex-1 font-mono text-base sm:h-8 sm:text-xs pointer-coarse:text-base"
+                            className={cn(VIBE_COMPACT_INPUT_CLASS, "min-w-0 flex-1 font-mono")}
+                            inputClassName={cn(VIBE_COMPACT_INPUT_INNER_CLASS, "font-mono")}
                             onKeyDown={(event) => {
                               if (event.key === "Enter") {
                                 event.preventDefault();
@@ -2936,7 +2948,7 @@ export function VibeReleaseDialog({
                           value={draftDeployPrompt}
                           onChange={(event) => setDraftDeployPrompt(event.target.value)}
                           placeholder="Optional instructions for the Deploy Agent (e.g. build artifacts, run migrations, smoke-test staging, publish release)…"
-                          className="min-h-24 text-base sm:text-xs pointer-coarse:text-base"
+                          textareaClassName={VIBE_LONG_FORM_TEXTAREA_INNER_CLASS}
                         />
                       </div>
 
@@ -3516,11 +3528,16 @@ export function VibeReleaseDialog({
                           {customBranchMode ? (
                             <div className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap">
                               <Input
+                                size="sm"
                                 value={customBranchInput}
                                 onChange={(event) => setCustomBranchInput(event.target.value)}
                                 aria-label="Custom target merge branch"
                                 placeholder="e.g. dev or release/v2"
-                                className="min-w-44 flex-1 font-mono text-base sm:h-8 sm:min-w-0 sm:text-xs pointer-coarse:text-base"
+                                className={cn(
+                                  VIBE_COMPACT_INPUT_CLASS,
+                                  "min-w-44 flex-1 font-mono sm:min-w-0",
+                                )}
+                                inputClassName={cn(VIBE_COMPACT_INPUT_INNER_CLASS, "font-mono")}
                                 onKeyDown={(event) => {
                                   if (
                                     event.key === "Enter" &&
@@ -3628,7 +3645,11 @@ export function VibeReleaseDialog({
                             value={versionInput}
                             onChange={(event) => setVersionInput(event.target.value)}
                             placeholder="Auto (agent decides)"
-                            className="min-w-0 flex-1 font-mono text-base sm:h-8 sm:w-48 sm:flex-none sm:text-xs pointer-coarse:text-base sm:pointer-coarse:w-60"
+                            className={cn(
+                              VIBE_COMPACT_INPUT_CLASS,
+                              "min-w-0 flex-1 font-mono sm:w-48 sm:flex-none sm:pointer-coarse:w-60",
+                            )}
+                            inputClassName={cn(VIBE_COMPACT_INPUT_INNER_CLASS, "font-mono")}
                           />
                         </div>
                       </div>

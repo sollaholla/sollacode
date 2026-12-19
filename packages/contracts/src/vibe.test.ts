@@ -663,6 +663,42 @@ describe("board-level Vibe steering contracts", () => {
       prompt: "  Clean up outdated tickets  ",
     });
     expect(parsedInput.prompt).toBe("Clean up outdated tickets");
+
+    const summaryWithoutRouting = decodeSummary({
+      projectId: "proj-acme",
+      status: "running",
+      maxConcurrentAgents: 2,
+      targetGrade: "A",
+      counts: { queued: 3, scheduled: 1, working: 0, reviewing: 0, done: 0, needsYou: 0 },
+      reviewsPassed: 0,
+      reviewsFailed: 0,
+      activeTitles: [],
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    expect(summaryWithoutRouting.counts.routing).toBeUndefined();
+
+    const summaryWithRouting = decodeSummary({
+      projectId: "proj-acme",
+      status: "running",
+      maxConcurrentAgents: 2,
+      targetGrade: "A",
+      counts: {
+        queued: 3,
+        scheduled: 1,
+        routing: 2,
+        working: 0,
+        reviewing: 0,
+        done: 0,
+        needsYou: 0,
+      },
+      reviewsPassed: 0,
+      reviewsFailed: 0,
+      activeTitles: [],
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    expect(summaryWithRouting.counts.routing).toBe(2);
+    expect(summaryWithRouting.counts.scheduled).toBe(1);
+    expect(summaryWithRouting.counts.queued).toBe(3);
     expect(() => decodeInput({ projectId: "proj-acme", prompt: "   " })).toThrow();
     expect(() => decodeInput({ projectId: "proj-acme", prompt: "", attachments: [] })).toThrow();
     expect(() =>
@@ -1104,5 +1140,42 @@ describe("Vibe fast (expedited) modes", () => {
     });
     expect(linked.linkedReleaseIds).toEqual(["rel-1", "rel-2"]);
     expect(linked.supersededRecoveryItemIds).toEqual(["item-dup-1"]);
+  });
+
+  it("decodes device resource presets, spaced custom names like Unity Editor, and item requiredResources", () => {
+    const decodeUpdateBoard = Schema.decodeUnknownSync(VibeBoardUpdateInput);
+    const decodeCreateItem = Schema.decodeUnknownSync(VibeItemCreateInput);
+    const decodeUpdateItem = Schema.decodeUnknownSync(VibeItemUpdateInput);
+
+    const updated = decodeUpdateBoard({
+      projectId: "proj-acme",
+      hostResources: [
+        { name: "CPU", capacity: 2, kind: "preset", presetId: "cpu" },
+        { name: "Unity Editor", capacity: 1, kind: "custom", presetId: null },
+      ],
+    });
+    expect(updated.hostResources).toHaveLength(2);
+    expect(updated.hostResources?.[1]?.name).toBe("Unity Editor");
+
+    const heavyCreate = decodeCreateItem({
+      projectId: "proj-acme",
+      title: "Bake lighting",
+      description: "Needs Unity Editor",
+      requiredResources: ["Unity Editor", "CPU"],
+    });
+    expect(heavyCreate.requiredResources).toEqual(["Unity Editor", "CPU"]);
+
+    const routineCreate = decodeCreateItem({
+      projectId: "proj-acme",
+      title: "Fix typo",
+      description: "Routine text edit",
+    });
+    expect(routineCreate.requiredResources).toBeUndefined();
+
+    const cleared = decodeUpdateItem({
+      itemId: "item-1",
+      requiredResources: [],
+    });
+    expect(cleared.requiredResources).toEqual([]);
   });
 });

@@ -2,8 +2,10 @@ import * as NodeCrypto from "node:crypto";
 import {
   ApprovalRequestId,
   EventId,
+  isVibeReviewThreadId,
   RuntimeItemId,
   ThreadId,
+  TOOL_LIFECYCLE_ITEM_TYPES,
   TurnId,
   type ModelSelection,
   type ProviderInstanceId,
@@ -19,6 +21,7 @@ import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import { isProviderHandoffTurnInput } from "../../orchestration/ProviderHandoff.ts";
 import * as Equal from "effect/Equal";
 import * as Queue from "effect/Queue";
 import * as Semaphore from "effect/Semaphore";
@@ -29,12 +32,24 @@ import {
   ProviderAdapterSessionClosedError,
   type ProviderAdapterError,
 } from "../Errors.ts";
-import type { ProviderAdapterShape } from "../Services/ProviderAdapter.ts";
+import type {
+  ProviderAdapterShape,
+  ProviderCapacityQueuePromoteResult,
+  ProviderCapacityWaitStatus,
+} from "../Services/ProviderAdapter.ts";
 import {
   clearSharedHost,
   registerSharedHostChat,
+  registerSharedHostContext,
+  subscribeSharedHostObservations,
   unregisterSharedHostChat,
+  type SharedLocalObservation,
 } from "../sharedConversationRegistry.ts";
+import { SharedRequestMonitor, type SharedMonitorPolicy } from "../sharedRequestMonitor.ts";
+import {
+  SharedContextState,
+  type SharedProtocolInvalidationReason,
+} from "../sharedContextState.ts";
 import {
   completionHint,
   encodeSharedMessage,
@@ -42,11 +57,46 @@ import {
   isSharedHost,
   requestMissingReplies,
   sharedCursor,
+  sharedEventWake,
   sharedHostPrefix,
+  sharedProtocolPolicyVersion,
   sharedReplyReader,
   sharedRequest,
   sharedWaitMessage,
 } from "./sharedConversationProtocol.ts";
+
+const TOOL_LIFECYCLE_ITEM_TYPE_SET: ReadonlySet<string> = new Set(TOOL_LIFECYCLE_ITEM_TYPES);
+
+export const DEFAULT_SHARED_MAX_ACTIVE_REQUESTS = 6;
+export const DEFAULT_SHARED_MAX_REQUESTS_PER_CONTEXT = 128;
+export const DEFAULT_SHARED_MAX_CONTEXT_BYTES = 4 * 1024 * 1024;
+export const DEFAULT_SHARED_IDLE_ROTATE_REQUESTS = 18;
+export const DEFAULT_SHARED_IDLE_ROTATE_BYTES = 256 * 1024;
+export const DEFAULT_SHARED_PARK_WAITING_AFTER_MS = 15_000;
+
+export interface SharedConversationOptions {
+  readonly policy?: Partial<SharedMonitorPolicy> | undefined;
+  readonly wakeCoalesceMs?: number | undefined;
+  /** Disables local event deferral for baseline before/after benchmark comparisons. */
+  readonly legacyPollingOnly?: boolean | undefined;
+  /** Maximum distinct active (non-parked) unfinished requests in one native conversation. */
+  readonly maxActiveRequests?: number;
+  /** Maximum parked long-waiting requests retained concurrently alongside active slots. */
+  readonly maxParkedRequests?: number;
+  /** Quiet duration after entering an observed wait before yielding the chat's active slot. */
+  readonly parkWaitingAfterMs?: number;
+  /** Rotate at the next safe boundary once either budget is spent. */
+  readonly maxRequestsPerContext?: number;
+  readonly maxContextBytes?: number;
+  /** Optional policy/tool digest; changing it triggers safe rule reinstallation before work. */
+  readonly policyDigest?: () => string;
+  /** Baseline benchmark mode: always resend full protocol instructions and omit compact records. */
+  readonly legacyFullProtocol?: boolean;
+  /** Optional summarizer for compacting active-request intent/steering; failures fall back safely. */
+  readonly summarizer?: (text: string) => string;
+}
+
+export type SharedConversationMonitorOptions = SharedConversationOptions;
 
 type Adapter = ProviderAdapterShape<ProviderAdapterError>;
 const now = Effect.map(DateTime.now, DateTime.formatIso);
@@ -59,11 +109,21 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   root: string,
   enabled: Effect.Effect<boolean>,
   storage?: { attachmentsDir: string; fileSystem: FileSystem.FileSystem; path: Path.Path },
+  options?: SharedConversationOptions,
 ) {
   const { provider } = native;
   const sessions = new Map<ThreadId, ProviderSession>();
   const pending = new Map<ThreadId, TurnId>();
+  const parked = new Set<ThreadId>();
+  const parkedSince = new Map<ThreadId, number>();
   const events = yield* Queue.unbounded<ProviderRuntimeEvent>();
+  const monitor = new SharedRequestMonitor(options?.policy);
+  const wakeCoalesceMs = Math.max(0, options?.wakeCoalesceMs ?? 200);
+  const legacyPollingOnly = options?.legacyPollingOnly === true;
+  const localObservations = yield* Queue.unbounded<{
+    readonly chatId: ThreadId;
+    readonly observation: SharedLocalObservation;
+  }>();
   const reports = new Map<
     ThreadId,
     {
@@ -81,13 +141,160 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     }
   >();
   let wake = Deferred.makeUnsafe<void>();
+  let wakeFlushSignal = Deferred.makeUnsafe<void>();
+  let wakeFlushScheduled = false;
+  let unsubscribeObservations: (() => void) | undefined;
   const reader = sharedReplyReader();
+  const contextState = new SharedContextState();
+  const inFlightHostTools = new Set<string>();
+  let completedToolsInTurn = 0;
   const lock = yield* Semaphore.make(1);
   const canSteer = () => native.capabilities.liveSteering !== "unsupported";
   let host: { id: ThreadId; selection: ModelSelection | undefined } | undefined;
+  let hasOpenedHost = false;
   let nativeTurn: TurnId | undefined;
   let turnCompletedChat = false;
-  let idle = Deferred.makeUnsafe<void>();
+  // Admission happens before native prompt assembly. The durable work obligation
+  // stays queued, so it needs neither a host transcript entry nor a status probe.
+  const requestedLimit =
+    options?.maxActiveRequests ??
+    Number(process.env["SOLLA_SHARED_MAX_ACTIVE"] ?? DEFAULT_SHARED_MAX_ACTIVE_REQUESTS);
+  const activeLimit = canSteer()
+    ? Number.isSafeInteger(requestedLimit) && requestedLimit > 0
+      ? Math.min(16, requestedLimit)
+      : DEFAULT_SHARED_MAX_ACTIVE_REQUESTS
+    : 1;
+  const maxParkedRequests = Math.max(
+    activeLimit * 3,
+    options?.maxParkedRequests ?? activeLimit * 3,
+  );
+  const parkWaitingAfterMs = Math.max(
+    0,
+    options?.parkWaitingAfterMs ?? DEFAULT_SHARED_PARK_WAITING_AFTER_MS,
+  );
+  const usingDefaultContextBudget =
+    options?.maxRequestsPerContext === undefined && options?.maxContextBytes === undefined;
+  const contextLimit = options?.maxRequestsPerContext ?? DEFAULT_SHARED_MAX_REQUESTS_PER_CONTEXT;
+  const byteLimit = options?.maxContextBytes ?? DEFAULT_SHARED_MAX_CONTEXT_BYTES;
+  let admitted = 0;
+  let contextBytes = 0;
+  const exhausted = (nextBytes: number, urgent = false) => {
+    if (admitted <= 0) return false;
+    if (urgent && usingDefaultContextBudget) return false;
+    return admitted >= contextLimit || contextBytes + nextBytes >= byteLimit;
+  };
+  const shouldRotateWhenIdle = (nextBytes: number) =>
+    exhausted(nextBytes) ||
+    (usingDefaultContextBudget &&
+      admitted > 0 &&
+      (admitted >= DEFAULT_SHARED_IDLE_ROTATE_REQUESTS ||
+        contextBytes >= DEFAULT_SHARED_IDLE_ROTATE_BYTES));
+
+  interface WaitingTicket {
+    readonly key: symbol;
+    readonly threadId: ThreadId;
+    readonly nextBytes: number;
+    ready: Deferred.Deferred<void>;
+    urgent: boolean;
+    lastReported?: {
+      readonly position: number;
+      readonly total: number;
+      readonly activeCount: number;
+    };
+  }
+
+  const waiting: WaitingTicket[] = [];
+  const activeSlotCount = () => Math.max(0, pending.size - parked.size);
+  const notifyWaiters = () => {
+    const total = waiting.length;
+    const activeCount = activeSlotCount();
+    for (let i = 0; i < waiting.length; i += 1) {
+      const ticket = waiting[i]!;
+      const position = i + 1;
+      const changed =
+        !ticket.lastReported ||
+        ticket.lastReported.position !== position ||
+        ticket.lastReported.total !== total ||
+        ticket.lastReported.activeCount !== activeCount;
+      if (i === 0 || changed) {
+        Deferred.doneUnsafe(ticket.ready, Effect.void);
+      }
+    }
+  };
+  const resetContextBudgetAfterCompaction = () => {
+    admitted = pending.size;
+    contextBytes = 0;
+    notifyWaiters();
+  };
+  const invalidateWaiters = (threadId?: ThreadId) => {
+    for (let i = waiting.length - 1; i >= 0; i -= 1) {
+      const ticket = waiting[i]!;
+      if (threadId !== undefined && ticket.threadId !== threadId) continue;
+      waiting.splice(i, 1);
+      Deferred.doneUnsafe(ticket.ready, Effect.void);
+    }
+    notifyWaiters();
+  };
+  const unparkChat = (chatId: ThreadId, nowMs: number) => {
+    if (!parked.delete(chatId)) return false;
+    parkedSince.delete(chatId);
+    const turnId = pending.get(chatId);
+    if (turnId) {
+      contextState.setParkedState(chatId, turnId, false, null, nowMs);
+    }
+    notifyWaiters();
+    return true;
+  };
+  const tryParkLongWaitingRequests = (nowMs: number, requireWaiters = false) => {
+    if (!canSteer()) return 0;
+    if (inFlightHostTools.size > 0) return 0;
+    if (requireWaiters && waiting.length === 0) return 0;
+    let parkedNow = 0;
+    for (const [chatId, turnId] of pending) {
+      if (parked.has(chatId)) continue;
+      if (parked.size >= maxParkedRequests) break;
+      const info = reports.get(chatId);
+      if (!info) continue;
+      const hasHealthyProcess = monitor.hasActiveHealthyProcess(chatId, nowMs);
+      const quietMs = nowMs - info.last;
+      const explicitWaitReady =
+        info.state === "waiting" &&
+        ((hasHealthyProcess && waiting.length > 0) || quietMs >= parkWaitingAfterMs);
+      const observedLongProcessWait =
+        hasHealthyProcess && (info.state === "waiting" || quietMs >= parkWaitingAfterMs);
+      if (!explicitWaitReady && !observedLongProcessWait) continue;
+      parked.add(chatId);
+      parkedSince.set(chatId, nowMs);
+      contextState.setParkedState(
+        chatId,
+        turnId,
+        true,
+        info.lastUpdate ?? "Waiting on long-running work",
+        nowMs,
+      );
+      parkedNow += 1;
+    }
+    if (parkedNow > 0) {
+      notifyWaiters();
+    }
+    return parkedNow;
+  };
+  const currentPolicyVersion = () => sharedProtocolPolicyVersion(options?.policyDigest?.() ?? "");
+  const resolveProtocolInstall = (requiresReviewRules: boolean) => {
+    const policyVersion = currentPolicyVersion();
+    if (options?.legacyFullProtocol) {
+      return {
+        policyVersion,
+        installBase: true,
+        installReview: requiresReviewRules,
+        reason: null as SharedProtocolInvalidationReason | null,
+      };
+    }
+    return {
+      policyVersion,
+      ...contextState.needsProtocolInstall({ policyVersion, requiresReviewRules }),
+    };
+  };
   const failure = (detail: string) =>
     new ProviderAdapterRequestError({ provider, method: "shared.conversation", detail });
   const base = (threadId: ThreadId, turnId: TurnId, createdAt: string) => ({
@@ -109,7 +316,21 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     const turnId = session?.activeTurnId;
     if (!turnId || !session) return;
     pending.delete(threadId);
+    parked.delete(threadId);
+    parkedSince.delete(threadId);
+    notifyWaiters();
     reports.delete(threadId);
+    monitor.unregisterRequest(threadId, turnId);
+    if (state === "failed") {
+      contextState.recordDisconnectedCheckpoint(
+        threadId,
+        turnId,
+        errorMessage ?? "Shared provider turn failed; reconcile current state before retrying.",
+        yield* Clock.currentTimeMillis,
+      );
+    } else {
+      contextState.recordCompletedRequest(threadId, turnId);
+    }
     const ts = yield* now;
     sessions.set(threadId, { ...session, status: "ready", activeTurnId: undefined, updatedAt: ts });
     yield* emit({
@@ -123,13 +344,17 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const clearTurn = () => {
     nativeTurn = undefined;
     turnCompletedChat = false;
+    inFlightHostTools.clear();
+    completedToolsInTurn = 0;
     reader.reset();
-    Deferred.doneUnsafe(idle, Effect.void);
-    idle = Deferred.makeUnsafe<void>();
+    notifyWaiters();
   };
   const retire = Effect.fnUntraced(function* () {
     const previous = host;
     host = undefined;
+    unsubscribeObservations?.();
+    unsubscribeObservations = undefined;
+    contextState.invalidateProtocol("restart");
     clearTurn();
     if (previous) {
       clearSharedHost(previous.id);
@@ -137,13 +362,23 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     }
   });
   const open = Effect.fnUntraced(function* (input: ProviderSessionStartInput) {
+    let sessionReason: SharedProtocolInvalidationReason = hasOpenedHost
+      ? "restart"
+      : "fresh_session";
     if (host && !Equal.equals(host.selection, input.modelSelection)) {
       // The settings listener moves chats independently. Keep the other
       // active IDs valid for its guarded handoffs, but never send their IDs
       // to the replacement conversation as missing replies.
       const changedAt = yield* Clock.currentTimeMillis;
-      for (const id of pending.keys()) reports.set(id, { last: changedAt, hints: 0 });
+      for (const id of pending.keys()) {
+        reports.set(id, { last: changedAt, hints: 0 });
+        monitor.unregisterRequest(id);
+      }
+      invalidateWaiters();
       pending.clear();
+      parked.clear();
+      parkedSince.clear();
+      sessionReason = "provider_or_model_switch";
       yield* retire();
     }
     if (host) return;
@@ -158,10 +393,17 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       autoCompactionThresholdPercentage: input.autoCompactionThresholdPercentage,
       tokenOptimizerEnabled: input.tokenOptimizerEnabled,
     });
+    admitted = 0;
+    contextBytes = 0;
     host = { id, selection: input.modelSelection };
-    for (const sessionThreadId of sessions.keys()) {
-      registerSharedHostChat(id, sessionThreadId);
-    }
+    hasOpenedHost = true;
+    contextState.beginHostSession(id, sessionReason);
+    registerSharedHostContext(id, contextState);
+    unsubscribeObservations?.();
+    unsubscribeObservations = subscribeSharedHostObservations(id, (chatId, observation) => {
+      if (legacyPollingOnly) return;
+      Queue.offerUnsafe(localObservations, { chatId, observation });
+    });
   });
   const cancel = Effect.fnUntraced(function* (threadId: ThreadId, expected?: TurnId) {
     const requestId = sessions.get(threadId)?.activeTurnId;
@@ -192,6 +434,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const detach = Effect.fnUntraced(function* (id: ThreadId) {
     yield* cancel(id);
     sessions.delete(id);
+    invalidateWaiters(id);
     if (host) unregisterSharedHostChat(host.id, id);
     if (!sessions.size) yield* retire();
   });
@@ -214,8 +457,13 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         delete previous.probeAt;
       }
       if (substantive) previous.statusOnly = false;
-      previous.last = yield* Clock.currentTimeMillis;
+      const nowMs = yield* Clock.currentTimeMillis;
+      previous.last = nowMs;
       previous.hints = 0;
+      monitor.recordModelSignal(threadId, nowMs, {
+        substantive,
+        answeredProbe,
+      });
     }
     if (previous.state === state) {
       // Refresh this turn's watchdog once per answered probe. Omit sharedState
@@ -237,8 +485,131 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     });
   });
 
-  // A chat can be forgotten even while its siblings stream normally. Coalesce
-  // only silent requests into one reminder and never re-submit their work.
+  const flushCoalescedWakeups = Effect.gen(function* () {
+    if (!host || !canSteer()) return;
+    if (!nativeTurn && !pending.size) return;
+    const rawEntries = monitor.drainCoalescedWakeups();
+    const entries = rawEntries.filter((entry) => pending.get(entry.chatId) === entry.requestId);
+    if (entries.length === 0) return;
+
+    const allPureStallProbes = entries.every((entry) =>
+      entry.events.every((event) => event.kind === "stall_probe"),
+    );
+    const inputPayload = allPureStallProbes
+      ? encodeSharedMessage({
+          type: "statusCheck",
+          pending: entries.map(({ chatId, requestId }) => ({ chatId, requestId })),
+          message:
+            "Report working or waiting for unfinished requests using their JSON IDs. " +
+            completionHint,
+        })
+      : sharedEventWake(entries);
+
+    const time = yield* Clock.currentTimeMillis;
+    for (const entry of entries) {
+      unparkChat(entry.chatId, time);
+    }
+    const result = yield* native
+      .sendTurn({
+        threadId: host.id,
+        modelSelection: host.selection,
+        ...(nativeTurn
+          ? { liveSteerTarget: { providerInstanceId: instanceId, activeTurnId: nativeTurn } }
+          : {}),
+        input: inputPayload,
+      })
+      .pipe(Effect.result);
+    if (result._tag === "Success") {
+      if (!nativeTurn) {
+        nativeTurn = result.success.turnId;
+      }
+      for (const entry of entries) {
+        if (entry.events.some((event) => event.kind === "stall_probe")) {
+          const info = reports.get(entry.chatId);
+          if (info) info.probeAt ??= time;
+        }
+      }
+    }
+  });
+
+  const scheduleWakeFlush = () => {
+    if (wakeFlushScheduled) return;
+    wakeFlushScheduled = true;
+    Deferred.doneUnsafe(wakeFlushSignal, Effect.void);
+  };
+
+  // Dedicated coalescing fiber: collects bursts of process exits / durable receipts
+  // across sibling requests into one prompt retaining every request ID and event.
+  yield* Effect.gen(function* () {
+    while (true) {
+      yield* Deferred.await(wakeFlushSignal);
+      wakeFlushSignal = Deferred.makeUnsafe<void>();
+      if (wakeCoalesceMs > 0) {
+        yield* Effect.sleep(`${wakeCoalesceMs} millis`);
+      }
+      yield* lock.withPermits(1)(
+        Effect.gen(function* () {
+          wakeFlushScheduled = false;
+          yield* flushCoalescedWakeups;
+        }),
+      );
+    }
+  }).pipe(Effect.forkScoped);
+
+  // Local observation consumer: updates attributable per-chat activity and watchdogs
+  // locally without waking the shared provider on routine progress.
+  yield* Effect.gen(function* () {
+    while (true) {
+      const { chatId, observation } = yield* Queue.take(localObservations);
+      yield* lock.withPermits(1)(
+        Effect.gen(function* () {
+          const turnId = pending.get(chatId);
+          if (!turnId) return;
+          const time = yield* Clock.currentTimeMillis;
+          const outcome = monitor.observe(chatId, observation, time);
+          if (outcome.localActivity) {
+            const info = reports.get(chatId);
+            if (info) {
+              info.state = outcome.localActivity.state;
+              info.progressed = true;
+            }
+            const ts = yield* now;
+            if (outcome.localActivity.emitVisibleActivity) {
+              yield* emit({
+                ...base(chatId, turnId, ts),
+                type: "session.state.changed",
+                payload: {
+                  state: "running",
+                  sharedState: outcome.localActivity.state,
+                  detail: { local: true, summary: outcome.localActivity.summary },
+                },
+              });
+            } else if (outcome.localActivity.refreshWatchdog) {
+              yield* emit({
+                ...base(chatId, turnId, ts),
+                type: "session.state.changed",
+                payload: { state: "running" },
+              });
+            }
+          }
+          if (outcome.wakeRequested) {
+            unparkChat(chatId, time);
+            scheduleWakeFlush();
+          } else if (
+            observation.kind === "process.started" ||
+            observation.kind === "log.advanced"
+          ) {
+            tryParkLongWaitingRequests(time, true);
+          }
+        }),
+      );
+    }
+  }).pipe(Effect.forkScoped);
+
+  // A chat can be forgotten even while its siblings stream normally. Evaluate
+  // liveness per request: healthy quiet builds and local progress defer idle
+  // model checks, while genuinely silent or noisy-only siblings still get
+  // bounded probes and independent timeouts.
   const checkProgress = Effect.gen(function* () {
     const time = yield* Clock.currentTimeMillis;
     for (const [id, info] of reports) {
@@ -250,61 +621,26 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         );
       }
     }
-    if (!host || !nativeTurn) return;
-    const silent = [];
-    for (const [chatId, requestId] of pending) {
-      const info = reports.get(chatId);
-      if (!info) continue;
-      const elapsed = time - info.last;
-      if (elapsed >= 600_000) {
-        yield* finish(
-          chatId,
-          "failed",
-          "The agent stopped reporting progress for this chat. Check completed work before resuming.",
-        );
-        continue;
+    if (!host || (!nativeTurn && !pending.size)) return;
+
+    const evaluation = monitor.evaluateStalls(time);
+    for (const { chatId, reason } of evaluation.timedOut) {
+      if (pending.has(chatId)) {
+        yield* finish(chatId, "failed", reason);
       }
-      // Give the provider one polling interval to answer before changing the visible state.
-      if (
-        info.probeAt !== undefined &&
-        time - info.probeAt >= 30_000 &&
-        info.state !== "checking"
-      ) {
+    }
+    for (const { chatId, requestId } of evaluation.checking) {
+      if (pending.get(chatId) === requestId) {
         yield* report(chatId, requestId, "checking");
       }
-      const firstCheck = info.statusOnly ? 300_000 : 90_000;
-      // Keep the original 210-second gap between the first and last attempts.
-      const nextCheck = firstCheck + info.hints * 210_000;
-      if (elapsed < nextCheck || info.hints >= 2) continue;
-      info.hints++;
-      silent.push({ chatId, requestId });
     }
     if (!pending.size) {
       yield* retire();
       return;
     }
-    if (canSteer() && silent.length) {
-      const accepted = yield* native
-        .sendTurn({
-          threadId: host.id,
-          modelSelection: host.selection,
-          liveSteerTarget: { providerInstanceId: instanceId, activeTurnId: nativeTurn },
-          input: encodeSharedMessage({
-            type: "statusCheck",
-            pending: silent,
-            message:
-              "Report working or waiting for unfinished requests using their JSON IDs. " +
-              completionHint,
-          }),
-        })
-        .pipe(Effect.isSuccess);
-      if (accepted) {
-        for (const { chatId } of silent) {
-          const info = reports.get(chatId);
-          if (!info) continue;
-          info.probeAt ??= time;
-        }
-      }
+    tryParkLongWaitingRequests(time, false);
+    if (canSteer() && (evaluation.wakeQueued || monitor.hasPendingWakeups())) {
+      yield* flushCoalescedWakeups;
     }
   });
   yield* Effect.gen(function* () {
@@ -321,14 +657,43 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const onHostEvent = Effect.fnUntraced(function* (event: ProviderRuntimeEvent) {
     if (!host || event.threadId !== host.id) return;
     if (
+      (event.type === "thread.state.changed" && event.payload.state === "compacted") ||
+      ((event.type === "item.started" || event.type === "item.completed") &&
+        event.payload.itemType === "context_compaction")
+    ) {
+      contextState.invalidateProtocol("compaction");
+      resetContextBudgetAfterCompaction();
+    }
+    if (
       event.type === "session.exited" ||
       (event.type === "session.state.changed" && event.payload.state === "error")
     ) {
+      const eventNowMs = yield* Clock.currentTimeMillis;
+      for (const [chatId, requestId] of pending) {
+        contextState.markUnknownOutcome(
+          chatId,
+          requestId,
+          "Shared host session exited mid-turn; reconcile current state before retrying.",
+          eventNowMs,
+        );
+      }
       yield* failOutstanding("Shared provider session closed. Send again to reconnect.");
       yield* retire();
       return;
     }
     if (!nativeTurn || (event.turnId && event.turnId !== nativeTurn)) return;
+    if (
+      event.type === "item.started" &&
+      event.itemId &&
+      TOOL_LIFECYCLE_ITEM_TYPE_SET.has(event.payload.itemType)
+    ) {
+      inFlightHostTools.add(event.itemId);
+    } else if (event.type === "item.completed") {
+      const tracked = event.itemId ? inFlightHostTools.delete(event.itemId) : false;
+      if (tracked || TOOL_LIFECYCLE_ITEM_TYPE_SET.has(event.payload.itemType)) {
+        completedToolsInTurn += 1;
+      }
+    }
     if (event.type === "request.opened" && event.requestId) {
       yield* native
         .respondToRequest(host.id, ApprovalRequestId.make(event.requestId), "decline")
@@ -358,23 +723,39 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       const threadId = frame.chatId;
       const turnId = pending.get(threadId);
       if (!turnId || frame.requestId !== turnId) continue;
+      if (frame.text) contextBytes += Buffer.byteLength(frame.text);
+      contextState.confirmHostSessionReply(host.id);
       // Repeated progress must not hide a missing final or keep extending the silence timer.
       // A follow-up replaces this report, and a final with the same text always gets through.
       const info = reports.get(threadId);
       if (info?.repair === "batch") info.repair = "answered";
       if (info && frame.type === "working") info.resumed = true;
+      const frameNowMs = yield* Clock.currentTimeMillis;
+      if (frame.type === "working" || (frame.type === "update" && frame.text)) {
+        unparkChat(threadId, frameNowMs);
+      }
       if (info && frame.type === "update" && frame.text) {
         if (info.lastUpdate === frame.text) continue;
         info.lastUpdate = frame.text;
         info.progressed = true;
+        contextState.applyCompactUpdate({
+          chatId: threadId,
+          requestId: turnId,
+          pendingWork: frame.text,
+          timestamp: frameNowMs,
+        });
       }
-      if (frame.type !== "final")
+      if (frame.type !== "final") {
         yield* report(
           threadId,
           turnId,
           frame.type === "waiting" ? "waiting" : "working",
           frame.type === "update" && !!frame.text,
         );
+        if (frame.type === "waiting") {
+          tryParkLongWaitingRequests(frameNowMs, true);
+        }
+      }
       if (!frame.text) continue;
       const ts = yield* now;
       const itemId = RuntimeItemId.make(NodeCrypto.randomUUID());
@@ -399,18 +780,42 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     const hadSiblingFinal = turnCompletedChat;
     turnCompletedChat = false;
     const completed = event.type === "turn.completed" && event.payload.state === "completed";
+    const interruptedTools = inFlightHostTools.size > 0;
+    const hadToolWork = completedToolsInTurn > 0;
+    inFlightHostTools.clear();
+    completedToolsInTurn = 0;
+    if (pending.size && (interruptedTools || !completed)) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      contextState.invalidateProtocol("unconfirmed_delivery");
+      const reason = interruptedTools
+        ? "Host turn ended while a tool or submission was still in flight; reconcile current state before retrying."
+        : "Host turn ended before confirming completion; reconcile current state before retrying.";
+      for (const [chatId, turnId] of pending) {
+        contextState.markUnknownOutcome(chatId, turnId, reason, nowMs);
+      }
+    }
     if (completed && pending.size) {
+      const turnNowMs = yield* Clock.currentTimeMillis;
       // An empty reply to a batch says nothing about which request the provider
       // worked on. Give each omitted request one turn of its own before failing
       // it. A focused turn spends only that request's budget, even if it closes
-      // or is cancelled before the native turn ends.
+      // or is cancelled before the native turn ends. Parked or healthy
+      // local-process waits stay alive without consuming missing-reply retries.
       let first: [ThreadId, TurnId] | undefined;
       const stalledIds = new Set<ThreadId>();
+      const activeUnparked = new Map<ThreadId, TurnId>();
       for (const [id, turnId] of pending) {
         const info = reports.get(id);
         if (!info) {
           yield* finish(id, "failed", missingSharedReply);
           continue;
+        }
+        if (parked.has(id) || monitor.hasActiveHealthyProcess(id, turnNowMs)) {
+          continue;
+        }
+        activeUnparked.set(id, turnId);
+        if (hadToolWork && info.progressed) {
+          info.continuations = 0;
         }
         const count = info.continuations ?? 0;
         if (info.repair === "queued") {
@@ -425,6 +830,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         const stalled = count > 0 && !info.progressed && !resumedAtBoundary && !info.answeredCheck;
         if (count >= 4 || (stalled && info.repair !== "batch")) {
           yield* finish(id, "failed", missingSharedReply);
+          activeUnparked.delete(id);
           continue;
         }
         if (stalled) {
@@ -433,7 +839,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         }
         info.repair = stalled ? "queued" : "deferred";
       }
-      const requested = first ? new Map([first]) : pending;
+      const requested = first ? new Map([first]) : activeUnparked;
       for (const id of requested.keys()) {
         const info = reports.get(id)!;
         info.repair = requested.size > 1 ? "batch" : "focused";
@@ -448,17 +854,68 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         clearTurn();
         return;
       }
+      const drainedWakeups = monitor.drainCoalescedWakeups();
+      const localEventsByChat = new Map(
+        drainedWakeups
+          .filter((entry) => requested.get(entry.chatId) === entry.requestId)
+          .map((entry) => [entry.chatId, entry.events] as const),
+      );
+      const hasReviewInRecovery = Array.from(requested.keys()).some((id) =>
+        isVibeReviewThreadId(id),
+      );
+      const recoveryProtocol = resolveProtocolInstall(hasReviewInRecovery);
+      const candidateRecords = options?.legacyFullProtocol
+        ? undefined
+        : contextState.buildRecoveryEntries(requested);
+      const needsCompactRecords =
+        !options?.legacyFullProtocol &&
+        (interruptedTools ||
+          recoveryProtocol.reason === "compaction" ||
+          recoveryProtocol.reason === "restart" ||
+          recoveryProtocol.reason === "provider_or_model_switch" ||
+          (candidateRecords?.some(
+            (entry) =>
+              (entry.latestSteering?.length ?? 0) > 0 ||
+              (entry.decisions?.length ?? 0) > 0 ||
+              (entry.receipts?.length ?? 0) > 0 ||
+              (entry.images?.length ?? 0) > 0 ||
+              entry.reconcileBeforeRetry !== undefined,
+          ) ??
+            false));
+      const activeRecords = needsCompactRecords ? candidateRecords : undefined;
       const recovery = yield* native
         .sendTurn({
           threadId: host.id,
           modelSelection: host.selection,
-          input: requestMissingReplies(requested),
+          input: requestMissingReplies(
+            requested,
+            options?.legacyFullProtocol
+              ? localEventsByChat.size > 0
+                ? { localEventsByChat }
+                : undefined
+              : {
+                  policyVersion: recoveryProtocol.policyVersion,
+                  installBase: recoveryProtocol.installBase,
+                  installReview: recoveryProtocol.installReview,
+                  installReason: recoveryProtocol.reason,
+                  activeRecords,
+                  ...(localEventsByChat.size > 0 ? { localEventsByChat } : {}),
+                },
+          ),
         })
         .pipe(Effect.result);
       if (recovery._tag === "Success") {
+        if (!options?.legacyFullProtocol) {
+          contextState.markProtocolSent({
+            policyVersion: recoveryProtocol.policyVersion,
+            includedBase: recoveryProtocol.installBase,
+            includedReview: recoveryProtocol.installReview,
+          });
+        }
         nativeTurn = recovery.success.turnId;
         return;
       }
+      contextState.invalidateProtocol("unconfirmed_delivery");
     }
     clearTurn();
     if (pending.size)
@@ -482,37 +939,132 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         event.type === "auth.status",
     ),
   );
-  yield* Effect.addFinalizer(() => Queue.shutdown(events));
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      if (host) clearSharedHost(host.id);
+      unsubscribeObservations?.();
+      unsubscribeObservations = undefined;
+      monitor.disposeAll();
+    }).pipe(
+      Effect.andThen(Queue.shutdown(localObservations)),
+      Effect.andThen(Queue.shutdown(events)),
+    ),
+  );
 
-  // A provider without live steering cannot receive a second prompt until
-  // its native call finishes. Never report delivery before that happens.
-  const admission = yield* Semaphore.make(1);
+  // Keep an ordered list of small wake handles. Only its head can enter send.
+  // Steering must bypass the line, otherwise a correction could wait on its own
+  // final. Position updates publish live whenever waiters join, leave, park, or
+  // are promoted to the front.
   const withTurnAdmission: NonNullable<Adapter["withTurnAdmission"]> = (input, send, wait) =>
     Effect.suspend(() => {
-      if (canSteer() || !sessions.has(input.threadId)) return send;
-      return admission.withPermits(1)(
-        Effect.gen(function* () {
-          const session = sessions.get(input.threadId);
-          if (nativeTurn) {
-            const done = idle;
-            yield* (wait?.(1) ?? Effect.void).pipe(
-              Effect.andThen(Deferred.await(done)),
-              Effect.ensuring(wait?.(null) ?? Effect.void),
-            );
+      const { threadId } = input;
+      const session = sessions.get(threadId);
+      if (!session || (canSteer() && (input.liveSteerTarget || pending.has(threadId)))) return send;
+      const key = Symbol();
+      const ticket: WaitingTicket = {
+        key,
+        threadId,
+        nextBytes: Buffer.byteLength(input.input ?? ""),
+        ready: Deferred.makeUnsafe<void>(),
+        urgent: false,
+      };
+      const fits = () =>
+        activeSlotCount() < activeLimit &&
+        (canSteer() || !nativeTurn) &&
+        (!exhausted(ticket.nextBytes, ticket.urgent) || (!nativeTurn && !pending.size));
+      let announced = false;
+      const release = Effect.sync(() => {
+        const index = waiting.indexOf(ticket);
+        if (index !== -1) {
+          waiting.splice(index, 1);
+          notifyWaiters();
+        }
+      });
+      return Effect.gen(function* () {
+        waiting.push(ticket);
+        const enqueueNowMs = yield* Clock.currentTimeMillis;
+        tryParkLongWaitingRequests(enqueueNowMs, false);
+        notifyWaiters();
+        while (sessions.get(threadId) === session) {
+          const index = waiting.indexOf(ticket);
+          if (index === -1) break;
+          if (index === 0 && fits()) break;
+          const ready = Deferred.makeUnsafe<void>();
+          ticket.ready = ready;
+          const position = index + 1;
+          const total = waiting.length;
+          const activeCount = activeSlotCount();
+          const changed =
+            !announced ||
+            !ticket.lastReported ||
+            ticket.lastReported.position !== position ||
+            ticket.lastReported.total !== total ||
+            ticket.lastReported.activeCount !== activeCount;
+          if (changed) {
+            announced = true;
+            ticket.lastReported = { position, total, activeCount };
+            const status: ProviderCapacityWaitStatus = {
+              limit: activeLimit,
+              queuePosition: position,
+              queueTotal: total,
+              activeCount,
+              providerInstanceId: instanceId,
+            };
+            yield* wait?.(status) ?? Effect.void;
+            const nextIndex = waiting.indexOf(ticket);
+            if (nextIndex === -1 || (nextIndex === 0 && fits())) break;
           }
-          if (!session || sessions.get(input.threadId) !== session)
-            return yield* new ProviderAdapterSessionClosedError({
-              provider,
-              threadId: input.threadId,
-            });
-          return yield* send;
-        }),
+          yield* Deferred.await(ready);
+        }
+        if (announced) {
+          yield* wait?.(null) ?? Effect.void;
+          announced = false;
+        }
+        if (!waiting.includes(ticket) || sessions.get(threadId) !== session)
+          return yield* new ProviderAdapterSessionClosedError({ provider, threadId });
+        return yield* send;
+      }).pipe(
+        Effect.ensuring(release),
+        Effect.ensuring(
+          Effect.suspend(() => (announced ? (wait?.(null) ?? Effect.void) : Effect.void)),
+        ),
       );
+    });
+
+  const promoteWaitingTurn: NonNullable<Adapter["promoteWaitingTurn"]> = (threadId) =>
+    Effect.sync((): ProviderCapacityQueuePromoteResult => {
+      if (pending.has(threadId)) {
+        return { promoted: false, reason: "already-active" };
+      }
+      const index = waiting.findIndex((ticket) => ticket.threadId === threadId);
+      if (index === -1) {
+        return { promoted: false, reason: "not-waiting" };
+      }
+      const ticket = waiting[index]!;
+      ticket.urgent = true;
+      if (index === 0) {
+        notifyWaiters();
+        return {
+          promoted: false,
+          reason: "already-front",
+          queuePosition: 1,
+          queueTotal: waiting.length,
+        };
+      }
+      waiting.splice(index, 1);
+      waiting.unshift(ticket);
+      notifyWaiters();
+      return {
+        promoted: true,
+        queuePosition: 1,
+        queueTotal: waiting.length,
+      };
     });
 
   const adapter: Adapter = {
     ...native,
     withTurnAdmission,
+    promoteWaitingTurn,
     streamEvents: Stream.merge(nativeEvents, Stream.fromQueue(events)),
     startSession: (input) =>
       Effect.gen(function* () {
@@ -528,6 +1080,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         return yield* lock.withPermits(1)(
           Effect.gen(function* () {
             yield* cancel(threadId);
+            if (sessions.has(threadId)) invalidateWaiters(threadId);
             yield* open(input);
             const ts = yield* now;
             const session: ProviderSession = {
@@ -543,7 +1096,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               updatedAt: ts,
             };
             sessions.set(threadId, session);
-            if (host) registerSharedHostChat(host.id, threadId);
+
             return session;
           }),
         );
@@ -564,10 +1117,22 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                   input.liveSteerTarget.providerInstanceId !== instanceId))
             )
               return yield* new ProviderAdapterSessionClosedError({ provider, threadId });
+            // Never retire a busy host, including after a sibling final while
+            // its native turn is still delivering tool receipts.
+            const selection = input.modelSelection ?? host?.selection;
+            if (
+              !previous &&
+              host &&
+              shouldRotateWhenIdle(Buffer.byteLength(input.input ?? "")) &&
+              !pending.size &&
+              !nativeTurn
+            ) {
+              yield* retire();
+            }
             if (!host)
               yield* open({
                 threadId,
-                modelSelection: input.modelSelection,
+                modelSelection: selection,
                 runtimeMode: "full-access",
               });
             if (!host) return yield* failure("Shared provider unavailable.");
@@ -601,30 +1166,120 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                 return { ...attachment, path: real };
               }),
             );
-            const request = sharedRequest(input, turnId, session.cwd ?? root, !!previous, images);
-            const result = yield* native.sendTurn(
-              {
-                threadId: host.id,
-                input: request,
-                // These adapters support file references natively. The others
-                // use the same paths in the envelope instead of inlining bytes.
-                ...(provider === "codex" || provider === "mcpBridge"
-                  ? { attachments: input.attachments }
-                  : {}),
-                messageId: input.messageId,
-                modelSelection: host.selection,
-                ...(nativeTurn && canSteer()
-                  ? {
-                      liveSteerTarget: { providerInstanceId: instanceId, activeTurnId: nativeTurn },
-                    }
-                  : {}),
-              },
-              opts,
+            const nowMs = yield* Clock.currentTimeMillis;
+            const cwd = session.cwd ?? root;
+            if (input.compactBeforeSend) {
+              contextState.invalidateProtocol("compaction");
+            }
+            if (isProviderHandoffTurnInput(input.input)) {
+              contextState.invalidateProtocol("provider_or_model_switch");
+            }
+            const hadDisconnectedCheckpoint =
+              !previous && contextState.getDisconnectedCheckpoint(threadId) !== undefined;
+            contextState.upsertRequest({
+              chatId: threadId,
+              requestId: turnId,
+              workingDirectory: cwd,
+              mode: input.interactionMode ?? "default",
+              message: input.input ?? "",
+              followUp: !!previous,
+              images: images.map((image, index) => ({
+                position: index + 1,
+                attachmentId: image.id,
+                messageId: input.imageMessageIds?.[index] ?? input.messageId,
+                name: image.name,
+                mimeType: image.mimeType,
+                path: image.path,
+              })),
+              timestamp: nowMs,
+              summarizer: options?.summarizer,
+            });
+            const requiresReviewRules = isVibeReviewThreadId(threadId);
+            const decision = resolveProtocolInstall(requiresReviewRules);
+            const includeActiveContext =
+              !options?.legacyFullProtocol &&
+              (!!previous ||
+                hadDisconnectedCheckpoint ||
+                (decision.installBase &&
+                  decision.reason !== "fresh_session" &&
+                  decision.reason !== null));
+            const activeRecord = includeActiveContext
+              ? contextState.buildRecoveryEntries(new Map([[threadId, turnId]]))[0]
+              : undefined;
+            const request = sharedRequest(
+              input,
+              turnId,
+              cwd,
+              !!previous,
+              images,
+              options?.legacyFullProtocol
+                ? undefined
+                : {
+                    policyVersion: decision.policyVersion,
+                    installBase: decision.installBase,
+                    installReview: decision.installReview,
+                    installReason: decision.reason,
+                    activeRecord,
+                  },
             );
+            const result = yield* native
+              .sendTurn(
+                {
+                  threadId: host.id,
+                  input: request,
+                  // These adapters support file references natively. The others
+                  // use the same paths in the envelope instead of inlining bytes.
+                  ...(provider === "codex" || provider === "mcpBridge"
+                    ? { attachments: input.attachments }
+                    : {}),
+                  messageId: input.messageId,
+                  modelSelection: host.selection,
+                  ...(nativeTurn && canSteer()
+                    ? {
+                        liveSteerTarget: {
+                          providerInstanceId: instanceId,
+                          activeTurnId: nativeTurn,
+                        },
+                      }
+                    : {}),
+                },
+                opts,
+              )
+              .pipe(
+                Effect.tapError(() =>
+                  Effect.sync(() => {
+                    contextState.invalidateProtocol("unconfirmed_delivery");
+                    if (previous) {
+                      contextState.markUnknownOutcome(
+                        threadId,
+                        turnId,
+                        "Follow-up delivery failed before host confirmation; reconcile current state before retrying.",
+                        nowMs,
+                      );
+                    } else {
+                      contextState.recordCompletedRequest(threadId, turnId);
+                    }
+                  }),
+                ),
+              );
+            if (!options?.legacyFullProtocol) {
+              contextState.markProtocolSent({
+                policyVersion: decision.policyVersion,
+                includedBase: decision.installBase,
+                includedReview: decision.installReview,
+              });
+            }
+            if (!previous) admitted++;
+            contextBytes += Buffer.byteLength(request);
             nativeTurn = result.turnId;
             const ts = yield* now;
+            const startedAt = yield* Clock.currentTimeMillis;
             pending.set(threadId, turnId);
-            reports.set(threadId, { last: yield* Clock.currentTimeMillis, hints: 0 });
+            parked.delete(threadId);
+            parkedSince.delete(threadId);
+            notifyWaiters();
+            reports.set(threadId, { last: startedAt, hints: 0 });
+            monitor.registerRequest(threadId, turnId, startedAt);
             Deferred.doneUnsafe(wake, Effect.void);
             sessions.set(threadId, {
               ...session,
@@ -671,14 +1326,60 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         ),
     stopAll: () =>
       Effect.suspend(() => {
+        unsubscribeObservations?.();
+        unsubscribeObservations = undefined;
+        monitor.disposeAll();
         if (host) clearSharedHost(host.id);
         sessions.clear();
+        invalidateWaiters();
         pending.clear();
+        parked.clear();
+        parkedSince.clear();
         reports.clear();
+        contextState.clearAllActive();
+        contextState.invalidateProtocol("restart");
         host = undefined;
         clearTurn();
         return native.stopAll();
       }),
+    ...(native.compactSessionHistory
+      ? {
+          compactSessionHistory: (id: ThreadId) =>
+            Effect.suspend(() => {
+              if (!sessions.has(id)) return native.compactSessionHistory!(id);
+              return lock.withPermits(1)(
+                Effect.gen(function* () {
+                  if (!host) return false;
+                  const compacted = yield* native.compactSessionHistory!(host.id);
+                  if (compacted) {
+                    contextState.invalidateProtocol("compaction");
+                    resetContextBudgetAfterCompaction();
+                  }
+                  return compacted;
+                }),
+              );
+            }),
+        }
+      : {}),
+    ...(native.compactIdleSession
+      ? {
+          compactIdleSession: (id: ThreadId) =>
+            Effect.suspend(() => {
+              if (!sessions.has(id)) return native.compactIdleSession!(id);
+              return lock.withPermits(1)(
+                Effect.gen(function* () {
+                  if (!host) return false;
+                  const compacted = yield* native.compactIdleSession!(host.id);
+                  if (compacted) {
+                    contextState.invalidateProtocol("compaction");
+                    resetContextBudgetAfterCompaction();
+                  }
+                  return compacted;
+                }),
+              );
+            }),
+        }
+      : {}),
     readThread: (id) =>
       Effect.suspend(() =>
         sessions.has(id) ? Effect.succeed({ threadId: id, turns: [] }) : native.readThread(id),

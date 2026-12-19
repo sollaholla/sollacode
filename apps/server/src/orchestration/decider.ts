@@ -57,6 +57,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     case "thread.turn.start":
     case "thread.turn.interrupt":
     case "thread.queued-turn.promote":
+    case "thread.capacity-queue.promote":
     case "thread.task.stop":
     case "thread.approval.respond":
     case "thread.user-input.respond":

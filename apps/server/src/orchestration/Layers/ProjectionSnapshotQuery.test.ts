@@ -4343,6 +4343,140 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
     }),
   );
 
+  it.effect(
+    "ignores out-of-order messages already consumed by a distinct earlier turn before the source turn started",
+    () =>
+      Effect.gen(function* () {
+        const snapshotQuery = yield* ProjectionSnapshotQuery;
+        const sql = yield* SqlClient.SqlClient;
+        const getThreadTurnStartContext = snapshotQuery.getThreadTurnStartContext;
+        if (getThreadTurnStartContext === undefined) {
+          return yield* Effect.die("getThreadTurnStartContext is not configured");
+        }
+        const projectId = ProjectId.make("project-out-of-order-turn-context");
+        const threadId = ThreadId.make("thread-out-of-order-turn-context");
+        const earlierTurnId = TurnId.make("turn-ooo-earlier");
+        const promotedTurnId = TurnId.make("turn-ooo-promoted");
+        const targetTurnId = TurnId.make("turn-ooo-target");
+        const earlierMsg = MessageId.make("msg-ooo-earlier");
+        const sourceMsg = MessageId.make("msg-ooo-source");
+        const steeredLaterMsg = MessageId.make("msg-ooo-steered-into-earlier");
+        const promotedLaterMsg = MessageId.make("msg-ooo-promoted-before-source");
+        const pendingAfterMsg = MessageId.make("msg-ooo-pending-after");
+
+        yield* sql`
+          INSERT INTO projection_projects (
+            project_id, title, workspace_root, scripts_json, created_at, updated_at
+          ) VALUES (
+            ${projectId}, 'Out of order', '/tmp/out-of-order', '[]',
+            '2026-12-19T14:47:00.000Z', '2026-12-19T14:47:00.000Z'
+          )
+        `;
+        yield* sql`
+          INSERT INTO projection_threads (
+            thread_id, project_id, title, branch, worktree_path, latest_turn_id,
+            created_at, updated_at, deleted_at, interaction_mode
+          ) VALUES (
+            ${threadId}, ${projectId}, 'Out of order thread', NULL, NULL, ${targetTurnId},
+            '2026-12-19T14:47:00.000Z', '2026-12-19T15:31:00.000Z', NULL, 'agent'
+          )
+        `;
+        yield* sql`
+          INSERT INTO projection_thread_messages (
+            message_id, thread_id, turn_id, role, text, input_origin,
+            is_streaming, created_at, updated_at
+          ) VALUES
+            (${earlierMsg}, ${threadId}, NULL, 'user', 'Earlier nudge', 'user', 0,
+             '2026-12-19T14:47:38.000Z', '2026-12-19T14:47:38.000Z'),
+            (${sourceMsg}, ${threadId}, NULL, 'user', 'Queued first', 'user', 0,
+             '2026-12-19T14:49:16.000Z', '2026-12-19T14:49:16.000Z'),
+            (${steeredLaterMsg}, ${threadId}, NULL, 'user', 'Steered into earlier turn', 'user', 0,
+             '2026-12-19T14:49:42.000Z', '2026-12-19T14:49:42.000Z'),
+            (${promotedLaterMsg}, ${threadId}, NULL, 'user', 'Promoted to front', 'user', 0,
+             '2026-12-19T14:50:10.000Z', '2026-12-19T14:50:10.000Z')
+        `;
+        // Execution order by row_id: earlierTurn (absorbed steeredLaterMsg) ->
+        // promotedTurn (ran promotedLaterMsg) -> targetTurn (ran sourceMsg).
+        yield* sql`
+          INSERT INTO projection_turns (
+            thread_id, turn_id, pending_message_id, assistant_message_id, state,
+            requested_at, started_at, completed_at, checkpoint_files_json
+          ) VALUES
+            (${threadId}, ${earlierTurnId}, ${earlierMsg}, NULL, 'incomplete',
+             '2026-12-19T14:47:38.000Z', '2026-12-19T14:49:17.000Z', '2026-12-19T14:51:00.000Z', '[]'),
+            (${threadId}, ${promotedTurnId}, ${promotedLaterMsg}, NULL, 'completed',
+             '2026-12-19T14:50:10.000Z', '2026-12-19T14:51:05.000Z', '2026-12-19T14:53:00.000Z', '[]'),
+            (${threadId}, ${targetTurnId}, ${sourceMsg}, NULL, 'incomplete',
+             '2026-12-19T14:49:16.000Z', '2026-12-19T14:53:59.000Z', '2026-12-19T15:31:15.000Z', '[]')
+        `;
+        yield* sql`
+          INSERT INTO orchestration_events (
+            event_id, aggregate_kind, stream_id, stream_version, event_type,
+            occurred_at, command_id, causation_event_id, correlation_id,
+            actor_kind, payload_json, metadata_json
+          ) VALUES
+            ('evt-ooo-1', 'thread', ${threadId}, 1, 'thread.turn-start-requested',
+             '2026-12-19T14:47:38.000Z', NULL, NULL, NULL, 'user',
+             ${encodeUnknownJson({ threadId, messageId: earlierMsg, runtimeMode: "full-access", interactionMode: "agent", createdAt: "2026-12-19T14:47:38.000Z" })}, '{}'),
+            ('evt-ooo-2', 'thread', ${threadId}, 2, 'thread.turn-start-requested',
+             '2026-12-19T14:49:16.000Z', NULL, NULL, NULL, 'user',
+             ${encodeUnknownJson({ threadId, messageId: sourceMsg, runtimeMode: "full-access", interactionMode: "agent", createdAt: "2026-12-19T14:49:16.000Z" })}, '{}'),
+            ('evt-ooo-3', 'thread', ${threadId}, 3, 'thread.turn-start-requested',
+             '2026-12-19T14:49:42.000Z', NULL, NULL, NULL, 'user',
+             ${encodeUnknownJson({ threadId, messageId: steeredLaterMsg, runtimeMode: "full-access", interactionMode: "agent", createdAt: "2026-12-19T14:49:42.000Z" })}, '{}'),
+            ('evt-ooo-4', 'thread', ${threadId}, 4, 'thread.turn-start-requested',
+             '2026-12-19T14:50:10.000Z', NULL, NULL, NULL, 'user',
+             ${encodeUnknownJson({ threadId, messageId: promotedLaterMsg, runtimeMode: "full-access", interactionMode: "agent", createdAt: "2026-12-19T14:50:10.000Z" })}, '{}')
+        `;
+        yield* sql`
+          INSERT INTO projection_thread_activities (
+            activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at
+          ) VALUES (
+            'act-ooo-steered', ${threadId}, ${earlierTurnId}, 'info',
+            'message.delivered', 'Delivered to earlier turn',
+            ${encodeUnknownJson({ messageId: steeredLaterMsg })},
+            '2026-12-19T14:49:43.000Z'
+          )
+        `;
+
+        // Neither the steer absorbed into the earlier turn nor the promoted turn
+        // that already ran before targetTurn counts as a later superseding turn.
+        assert.isFalse(
+          Option.getOrThrow(yield* getThreadTurnStartContext(threadId, sourceMsg))
+            .hasLaterRealUserTurn,
+        );
+        assert.isFalse(
+          Option.getOrThrow(yield* getThreadTurnStartContext(threadId, sourceMsg, targetTurnId))
+            .hasLaterRealUserTurn,
+        );
+
+        // A genuine newer undelivered user message still supersedes targetTurn.
+        yield* sql`
+          INSERT INTO projection_thread_messages (
+            message_id, thread_id, turn_id, role, text, input_origin,
+            is_streaming, created_at, updated_at
+          ) VALUES (
+            ${pendingAfterMsg}, ${threadId}, NULL, 'user', 'Brand new message', 'user', 0,
+            '2026-12-19T15:32:00.000Z', '2026-12-19T15:32:00.000Z'
+          )
+        `;
+        yield* sql`
+          INSERT INTO orchestration_events (
+            event_id, aggregate_kind, stream_id, stream_version, event_type,
+            occurred_at, command_id, causation_event_id, correlation_id,
+            actor_kind, payload_json, metadata_json
+          ) VALUES (
+            'evt-ooo-5', 'thread', ${threadId}, 5, 'thread.turn-start-requested',
+            '2026-12-19T15:32:00.000Z', NULL, NULL, NULL, 'user',
+            ${encodeUnknownJson({ threadId, messageId: pendingAfterMsg, runtimeMode: "full-access", interactionMode: "agent", createdAt: "2026-12-19T15:32:00.000Z" })}, '{}')
+        `;
+        assert.isTrue(
+          Option.getOrThrow(yield* getThreadTurnStartContext(threadId, sourceMsg, targetTurnId))
+            .hasLaterRealUserTurn,
+        );
+      }),
+  );
+
   it.effect("reads project statistics from counters, turns, artifacts, and turn usage", () =>
     Effect.gen(function* () {
       const query = yield* ProjectionSnapshotQuery;

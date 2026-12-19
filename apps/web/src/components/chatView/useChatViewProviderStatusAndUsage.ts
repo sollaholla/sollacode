@@ -247,20 +247,34 @@ export function useChatViewProviderStatusAndUsage(threadState: ChatViewThreadSta
     const requested = providerStatuses.find(
       (status) => status.instanceId === requestedProviderInstanceId,
     );
+    const requestedDriver = requested?.driver ?? driver;
+    const providerSupportsDeliveryReceipts = (driverKind: string | undefined) =>
+      driverKind === "codex" ||
+      driverKind === "claudeAgent" ||
+      driverKind === "grok" ||
+      driverKind === "opencode" ||
+      driverKind === "antigravity";
     return {
       name: redactSensitiveTextInline(
         provider?.displayName?.trim() || formatProviderDriverKindLabel(driver),
       ),
       requestedName: redactSensitiveTextInline(
-        requested?.displayName?.trim() ||
-          formatProviderDriverKindLabel(requested?.driver ?? driver),
+        requested?.displayName?.trim() || formatProviderDriverKindLabel(requestedDriver),
       ),
       requestedInstanceId: requestedProviderInstanceId,
-      receiptsExpected:
-        driver === "codex" ||
-        driver === "claudeAgent" ||
-        driver === "grok" ||
-        driver === "opencode",
+      receiptsExpected: providerSupportsDeliveryReceipts(driver),
+      requestedReceiptsExpected: providerSupportsDeliveryReceipts(requestedDriver),
+      resolveByInstanceId: (instanceId: string | null | undefined) => {
+        if (!instanceId) return null;
+        const match = providerStatuses.find((status) => status.instanceId === instanceId);
+        if (!match) return null;
+        return {
+          name: redactSensitiveTextInline(
+            match.displayName?.trim() || formatProviderDriverKindLabel(match.driver),
+          ),
+          receiptsExpected: providerSupportsDeliveryReceipts(match.driver),
+        };
+      },
     };
   }, [deliveryInstanceId, providerStatuses, requestedProviderInstanceId, selectedProvider]);
 

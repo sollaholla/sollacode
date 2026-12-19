@@ -46,6 +46,7 @@ export function projectEvent(
     case "thread.session-stop-requested":
     case "thread.turn-interrupt-requested":
     case "thread.queued-turn-promote-requested":
+    case "thread.capacity-queue-promote-requested":
     case "thread.queued-message-send-now-requested":
     case "thread.session-set":
     case "thread.proposed-plan-upserted":

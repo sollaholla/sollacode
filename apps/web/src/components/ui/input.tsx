@@ -9,10 +9,12 @@ type InputProps = Omit<InputPrimitive.Props & React.RefAttributes<HTMLInputEleme
   size?: "sm" | "default" | "lg" | number;
   unstyled?: boolean;
   nativeInput?: boolean;
+  inputClassName?: string;
 };
 
 function Input({
   className,
+  inputClassName: customInputClassName,
   size = "default",
   unstyled = false,
   nativeInput = false,
@@ -28,6 +30,8 @@ function Input({
       "[&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none [&::-webkit-search-results-button]:appearance-none [&::-webkit-search-results-decoration]:appearance-none",
     props.type === "file" &&
       "text-muted-foreground file:me-3 file:bg-transparent file:font-medium file:text-foreground file:text-sm",
+    customInputClassName,
+    "pointer-coarse:h-11 pointer-coarse:text-[length:max(1rem,1em)] pointer-coarse:leading-11",
   );
   let inputElement: React.ReactElement;
 

@@ -26,6 +26,7 @@ import {
   deriveActiveSessionProviderDriver,
   describeComposerSettingsUpdate,
   describePendingTurnStart,
+  formatCapacityQueueStatusLabel,
   deriveLockedProvider,
   dismissBranchMismatchForSession,
   hasServerAcknowledgedLocalDispatch,
@@ -1480,5 +1481,34 @@ describe("wasHeldMessageDelivered", () => {
     expect(
       wasHeldMessageDelivered({ message: unknown, deliveredMessageIds: new Set([unknown.id]) }),
     ).toBe(true);
+  });
+});
+
+describe("formatCapacityQueueStatusLabel", () => {
+  it("shows live queue position and active slot count with clean fallback", () => {
+    expect(
+      formatCapacityQueueStatusLabel({
+        providerName: "Antigravity",
+        capacityWait: { limit: 6, queuePosition: 2, queueTotal: 5, activeCount: 6 },
+      }),
+    ).toBe("Queued (#2 of 5) · Antigravity is busy (6/6 slots)");
+    expect(
+      formatCapacityQueueStatusLabel({
+        providerName: "Antigravity",
+        capacityWait: { limit: 6, queuePosition: 1, queueTotal: 2, activeCount: 2 },
+      }),
+    ).toBe("Queued (#1 of 2) · Antigravity is refreshing its session after 2 active chats");
+    expect(
+      formatCapacityQueueStatusLabel({
+        providerName: "Codex",
+        capacityWait: { limit: 6, queuePosition: 3, queueTotal: 4, activeCount: null },
+      }),
+    ).toBe("Queued (#3 of 4) · Codex is busy in another chat");
+    expect(
+      formatCapacityQueueStatusLabel({
+        providerName: "Codex",
+        capacityWait: null,
+      }),
+    ).toBe("Queued · Codex is busy in another chat");
   });
 });

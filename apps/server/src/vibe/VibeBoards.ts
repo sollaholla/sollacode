@@ -140,8 +140,10 @@ import {
 } from "@t3tools/contracts";
 import {
   buildHostResourceView,
+  loadEffectiveDeviceResources,
   readWorkerHostResourceStatus,
   reconcileHostResourceLeasesTx,
+  reconcileItemRequiredResourcesChangeTx,
   releaseHostResourceLeaseTx,
   requestHostResourceLeaseTx,
   revokeHostResourceLeaseTx,
@@ -160,6 +162,7 @@ import {
   type MergeWaitStatusResult,
   type RequestMergeWaitResult,
 } from "./mergeWaits.ts";
+import { liveBackgroundTasks } from "@t3tools/shared/threadWorking";
 import { describeCi } from "./attestedCi.ts";
 import {
   attachCi,
@@ -212,6 +215,7 @@ import {
   normalizeVibeHumanTags,
   resolveVibeAllowedTags,
   resolveVibeFastMode,
+  resolveVibeRequiredResources,
   resolveVibeReleaseLegacyFallbackScope,
   sameVibeWorkspacePath,
   validateVibeAgentTags,
@@ -897,7 +901,10 @@ export interface VibeBoardsShape {
     readonly itemId?: VibeItemId | null;
     readonly targetThreadId?: ThreadId | null;
   }) => Effect.Effect<void>;
-  readonly reconcileAutoIntakeRuns: (projectId?: ProjectId) => Effect.Effect<void>;
+  readonly reconcileAutoIntakeRuns: (
+    projectId?: ProjectId,
+    options?: { readonly deletedThreadId?: ThreadId },
+  ) => Effect.Effect<void>;
   readonly renameTag: (
     input: VibeTagRenameInput,
     options?: { readonly enforceAllowedTags?: boolean },
@@ -1002,6 +1009,18 @@ export interface VibeBoardsShape {
     readonly error?: string | undefined;
     readonly failureCategory?: VibeDeployFailureCategory | undefined;
   }) => Effect.Effect<void, VibeError>;
+  /** MCP: the active Deploy Agent optionally sets or revises the deployment ETA. */
+  readonly reportDeployEta: (input: {
+    readonly threadId: ThreadId;
+    readonly estimatedCompletionAt: string;
+  }) => Effect.Effect<
+    {
+      readonly releaseId: VibeReleaseId;
+      readonly estimatedCompletionAt: IsoDateTime;
+      readonly updatedAt: IsoDateTime;
+    },
+    VibeError
+  >;
   /** Reconciles host-wide FIFO resource leases against item states and the process registry. */
   readonly reconcileResourceLeases: () => Effect.Effect<void>;
   /** MCP: active worker requests a configured host resource lease. */
@@ -1128,6 +1147,9 @@ export function toVibeItem(
     itemType: record.itemType ?? null,
     priority: record.priority ?? null,
     tags: record.tags ?? [],
+    ...((record.requiredResources?.length ?? 0) > 0
+      ? { requiredResources: record.requiredResources }
+      : {}),
     attachments: record.attachments ?? [],
     builderModelSelection: record.builderModelSelection ?? null,
     advisorModelSelection: record.advisorModelSelection ?? null,
@@ -1185,6 +1207,10 @@ export function toVibeReview(
     completedAt: record.completedAt,
   };
 }
+
+const TRANSIENT_INTERRUPTION_ATTENTION_KINDS: ReadonlySet<
+  NonNullable<VibeItem["attention"]>["kind"]
+> = new Set(["stopped", "turn-failed", "dispatch-failed", "scheduler-timeout", "no-submit"]);
 
 export const vibeThreadHasActiveTurn = (shell: OrchestrationThreadShell): boolean =>
   shell.archivedAt === null &&
@@ -1335,6 +1361,102 @@ function compactOverflowRelease(release: VibeReleaseHistoryEntry, index: number)
       };
 }
 
+const MAX_DEPLOY_ETA_HORIZON_MS = 7 * 24 * 60 * 60 * 1000;
+const DEPLOY_ETA_ISO_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:\d{2})$/u;
+
+function daysInUtcMonth(year: number, month: number): number {
+  switch (month) {
+    case 2:
+      return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+    case 4:
+    case 6:
+    case 9:
+    case 11:
+      return 30;
+    default:
+      return 31;
+  }
+}
+
+export function parseDeployEstimatedCompletionAt(
+  raw: string,
+  input: { readonly nowMs: number; readonly startedAtMs: number },
+):
+  | { readonly ok: true; readonly iso: IsoDateTime; readonly ms: number }
+  | { readonly ok: false; readonly detail: string } {
+  const trimmed = raw.trim();
+  const match = DEPLOY_ETA_ISO_PATTERN.exec(trimmed);
+  if (!match) {
+    return {
+      ok: false,
+      detail:
+        "Invalid estimatedCompletionAt timestamp. Provide a full ISO-8601 date and time with timezone offset or 'Z' (for example '2026-12-19T18:30:00Z').",
+    };
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+  const tz = match[8]!;
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > daysInUtcMonth(year, month) ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    return {
+      ok: false,
+      detail: "Invalid estimatedCompletionAt calendar date or time.",
+    };
+  }
+  if (tz !== "Z") {
+    const offsetHour = Number(tz.slice(1, 3));
+    const offsetMinute = Number(tz.slice(4, 6));
+    if (offsetHour > 23 || offsetMinute > 59) {
+      return {
+        ok: false,
+        detail: "Invalid estimatedCompletionAt timezone offset.",
+      };
+    }
+  }
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) {
+    return {
+      ok: false,
+      detail: "Invalid estimatedCompletionAt timestamp.",
+    };
+  }
+  if (ms <= input.startedAtMs) {
+    return {
+      ok: false,
+      detail: "Estimated completion time must be after the deployment started.",
+    };
+  }
+  if (ms <= input.nowMs) {
+    return {
+      ok: false,
+      detail: "Estimated completion time must be in the future.",
+    };
+  }
+  if (ms > input.nowMs + MAX_DEPLOY_ETA_HORIZON_MS) {
+    return {
+      ok: false,
+      detail: "Estimated completion time is too far in the future (maximum 7 days).",
+    };
+  }
+  return {
+    ok: true,
+    iso: IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(ms))),
+    ms,
+  };
+}
+
 /** The client-facing release history entry, without Deploy Agent scheduler bookkeeping. */
 export function toVibeReleaseHistoryEntry(
   record: VibeReleaseRecord,
@@ -1401,6 +1523,12 @@ export function toVibeReleaseHistoryEntry(
       : (record.deploySummary ?? null),
     deployError: record.deployError ?? null,
     deployStartedAt: record.deployStartedAt ?? null,
+    ...(record.deployStatus === "running" && record.deployEstimatedCompletionAt
+      ? {
+          deployEstimatedCompletionAt: record.deployEstimatedCompletionAt,
+          ...(record.deployEtaUpdatedAt ? { deployEtaUpdatedAt: record.deployEtaUpdatedAt } : {}),
+        }
+      : {}),
     deployCompletedAt: record.deployCompletedAt ?? null,
     deployFailureAcknowledgedAt: record.deployFailureAcknowledgedAt ?? null,
     // Abandonment describes the failed attempt it was recorded on; a newer attempt clears it.
@@ -1450,6 +1578,8 @@ export function makeInitialReleaseRecord(
     deploySummary: null,
     deployError: null,
     deployStartedAt: null,
+    deployEstimatedCompletionAt: null,
+    deployEtaUpdatedAt: null,
     deployCompletedAt: null,
     deployFailureAcknowledgedAt: null,
     deployPromptMessageId: null,
@@ -1478,6 +1608,8 @@ export function clearCancelledVibeDeploy(
     deploySummary: preserveThread ? release.deploySummary : null,
     deployError: preserveThread ? release.deployError : null,
     deployStartedAt: preserveThread ? release.deployStartedAt : null,
+    deployEstimatedCompletionAt: null,
+    deployEtaUpdatedAt: null,
     deployCompletedAt: preserveThread ? release.deployCompletedAt : null,
     deployPromptMessageId: null,
     deployPromptDispatchedAt: null,
@@ -3164,11 +3296,21 @@ export const make = Effect.gen(function* () {
 
   const scopedBoard: VibeBoardsShape["scopedBoard"] = (board, context) =>
     Effect.gen(function* () {
-      const deploy = yield* workspaceSettings(board, context, context.deployWorkspaceRoot);
+      const [deploy, deviceResources] = yield* Effect.all([
+        workspaceSettings(board, context, context.deployWorkspaceRoot),
+        loadEffectiveDeviceResources(store).pipe(
+          Effect.orElseSucceed(() => board.hostResources ?? []),
+        ),
+      ]);
       const git = sameVibeWorkspacePath(context.workspaceRoot, context.deployWorkspaceRoot)
         ? deploy
         : yield* workspaceSettings(board, context, context.workspaceRoot);
-      return { ...board, ...deploy, targetBranch: git.targetBranch };
+      return {
+        ...board,
+        ...deploy,
+        targetBranch: git.targetBranch,
+        hostResources: deviceResources,
+      };
     });
 
   const deployDirectoryIdentity = (root: string) =>
@@ -3527,6 +3669,31 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  const isLeaseThreadTurnEnded = (threadId: ThreadId, leaseRequestedAt: IsoDateTime) =>
+    Effect.gen(function* () {
+      const shellOpt = yield* projections
+        .getThreadShellById(threadId)
+        .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+      if (Option.isNone(shellOpt)) return false;
+      const shell = shellOpt.value;
+      const nowMs = yield* Clock.currentTimeMillis;
+      if (isThreadWorking(shell, nowMs)) return false;
+      if (shell.archivedAt !== null) return true;
+      const completedAt = shell.latestTurn?.completedAt ?? null;
+      if (
+        completedAt !== null &&
+        shell.latestTurn?.state !== "running" &&
+        completedAt >= leaseRequestedAt
+      ) {
+        return true;
+      }
+      return (
+        shell.session?.status === "error" ||
+        shell.session?.status === "stopped" ||
+        shell.session?.status === "interrupted"
+      );
+    });
+
   const reconcileResourceLeases: VibeBoardsShape["reconcileResourceLeases"] = () =>
     Effect.gen(function* () {
       // Fast-path: when no leases exist anywhere in the store, skip sweeping,
@@ -3542,6 +3709,7 @@ export const make = Effect.gen(function* () {
               store,
               now,
               addSystemNote: addLeaseSystemNote,
+              isThreadTurnEnded: isLeaseThreadTurnEnded,
             }),
           );
         }),
@@ -3570,6 +3738,7 @@ export const make = Effect.gen(function* () {
                 resource,
                 now,
                 addSystemNote: addLeaseSystemNote,
+                isThreadTurnEnded: isLeaseThreadTurnEnded,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("requesting a host resource lease")));
@@ -3592,6 +3761,7 @@ export const make = Effect.gen(function* () {
                 ...(resource !== undefined ? { resource } : {}),
                 now,
                 addSystemNote: addLeaseSystemNote,
+                isThreadTurnEnded: isLeaseThreadTurnEnded,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("releasing a host resource lease")));
@@ -3657,6 +3827,7 @@ export const make = Effect.gen(function* () {
                 leaseId,
                 now,
                 addSystemNote: addLeaseSystemNote,
+                isThreadTurnEnded: isLeaseThreadTurnEnded,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("revoking a host resource lease")));
@@ -4575,8 +4746,83 @@ export const make = Effect.gen(function* () {
     return null;
   });
 
+  /**
+   * When a `needs-you` item paused from a transient interruption/failure has
+   * already auto-recovered and its active role chat is actively processing a
+   * turn (or holds live surviving tracked processes), returns the active lane
+   * status (`"working" | "reviewing" | "merging"`) so board snapshots, overview
+   * counts, and push/toast notifications clear stale `Needs you` state
+   * immediately without hiding genuine owner-action prompts.
+   */
+  const resolveAutoRecoveredNeedsYouStatus = Effect.fn("VibeBoards.resolveAutoRecoveredNeedsYou")(
+    function* (input: {
+      readonly status: VibeItem["status"];
+      readonly attention: VibeItemRecord["attention"];
+      readonly workerThreadId?: ThreadId | null | undefined;
+      readonly advisorThreadId?: ThreadId | null | undefined;
+      readonly activeReviewId?: string | null | undefined;
+      readonly reviewerThreadId?: ThreadId | null | undefined;
+      readonly releaseThreadId?: ThreadId | null | undefined;
+      readonly deployRecovery?: VibeItemRecord["deployRecovery"];
+    }) {
+      if (
+        input.status !== "needs-you" ||
+        input.attention === null ||
+        !TRANSIENT_INTERRUPTION_ATTENTION_KINDS.has(input.attention.kind) ||
+        input.attention.reviewerEditPause != null ||
+        input.deployRecovery?.manual === true ||
+        input.deployRecovery?.holdVetoedAt != null
+      ) {
+        return null;
+      }
+      const nowMs = yield* Clock.currentTimeMillis;
+      const threadActivelyRecovering = (threadId: ThreadId | null | undefined) =>
+        Effect.gen(function* () {
+          if (!threadId) return false;
+          const shellOpt = yield* projections
+            .getThreadShellById(threadId)
+            .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+          if (Option.isSome(shellOpt)) {
+            const shell = shellOpt.value;
+            if (shell.hasPendingApprovals || shell.hasPendingUserInput) return false;
+            if (
+              vibeThreadHasActiveTurn(shell) ||
+              (shell.session?.status !== "error" &&
+                shell.session?.status !== "interrupted" &&
+                liveBackgroundTasks(shell, nowMs) !== null)
+            ) {
+              return true;
+            }
+          }
+          if (store.processes) {
+            return yield* store.processes
+              .hasLiveProcesses(threadId)
+              .pipe(Effect.orElseSucceed(() => false));
+          }
+          return false;
+        });
+      if (
+        input.activeReviewId != null &&
+        (yield* threadActivelyRecovering(input.reviewerThreadId))
+      ) {
+        return "reviewing" as const;
+      }
+      if (yield* threadActivelyRecovering(input.releaseThreadId)) {
+        return "merging" as const;
+      }
+      if (
+        (yield* threadActivelyRecovering(input.workerThreadId)) ||
+        (yield* threadActivelyRecovering(input.advisorThreadId))
+      ) {
+        return "working" as const;
+      }
+      return null;
+    },
+  );
+
   const snapshot: VibeBoardsShape["snapshot"] = (projectId) =>
     Effect.gen(function* () {
+      yield* reconcileResourceLeases();
       const storedBoard = yield* ensureBoard(projectId);
       const context = yield* projectContext(projectId, {
         gitRepoPath: storedBoard.gitRepoPath ?? null,
@@ -4702,9 +4948,16 @@ export const make = Effect.gen(function* () {
       const allLeases = yield* store
         .listResourceLeases()
         .pipe(Effect.mapError(storeFailure("reading host resource leases")));
+      const deviceResources = yield* loadEffectiveDeviceResources(store).pipe(
+        Effect.mapError(storeFailure("reading device resources")),
+      );
+      const effectiveBoard: VibeBoard = {
+        ...board,
+        hostResources: deviceResources,
+      };
       const needResourceView =
-        (board.hostResources?.length ?? 0) > 0 ||
-        allLeases.some((lease) => lease.projectId === projectId) ||
+        deviceResources.length > 0 ||
+        allLeases.length > 0 ||
         items.some((item) => item.status === "waiting-resource");
       let itemWaits = new Map<VibeItemId, VibeItemResourceWait>();
       let boardResources: VibeBoardSnapshot["hostResources"] = undefined;
@@ -4715,6 +4968,20 @@ export const make = Effect.gen(function* () {
         const itemTitles = new Map<VibeItemId, string>(
           items.map((item) => [item.itemId, item.title]),
         );
+        const projectIdsToName = new Set<ProjectId>([
+          projectId,
+          ...allBoards.map((entry) => entry.projectId),
+          ...allLeases.map((lease) => lease.projectId),
+        ]);
+        const projectNames = new Map<ProjectId, string>();
+        for (const pid of projectIdsToName) {
+          const ctx = yield* projectContext(pid).pipe(
+            Effect.orElseSucceed(() => Option.none<VibeProjectContext>()),
+          );
+          if (Option.isSome(ctx)) {
+            projectNames.set(pid, ctx.value.title);
+          }
+        }
         for (const lease of allLeases) {
           if (!itemTitles.has(lease.itemId)) {
             const other = Option.getOrNull(
@@ -4727,9 +4994,11 @@ export const make = Effect.gen(function* () {
         }
         const view = buildHostResourceView({
           projectId,
+          deviceResources,
           boards: allBoards,
           leases: allLeases,
           itemTitles,
+          projectNames,
         });
         itemWaits = view.itemWaits;
         if (view.boardResources.length > 0) {
@@ -4753,11 +5022,37 @@ export const make = Effect.gen(function* () {
       }
       const steering = yield* resolveBoardSteering(storedBoard);
       const reviewerThreadExistsById = yield* resolveExistingReviewerThreads(reviews, doneItemIds);
+      const reviewerThreadByReviewId = new Map<string, ThreadId>(
+        reviews.map((review) => [review.reviewId, review.reviewerThreadId]),
+      );
+      const autoRecoveredStatusById = new Map<VibeItemId, "working" | "reviewing" | "merging">();
+      for (const item of items) {
+        if (item.status !== "needs-you") continue;
+        const recovered = yield* resolveAutoRecoveredNeedsYouStatus({
+          status: item.status,
+          attention: item.attention,
+          workerThreadId: item.workerThreadId,
+          advisorThreadId: item.advisorThreadId,
+          activeReviewId: item.activeReviewId,
+          reviewerThreadId:
+            item.activeReviewId === null
+              ? null
+              : (reviewerThreadByReviewId.get(item.activeReviewId) ?? null),
+          releaseThreadId: item.releaseThreadId,
+          deployRecovery: item.deployRecovery,
+        });
+        if (recovered !== null) {
+          autoRecoveredStatusById.set(item.itemId, recovered);
+        }
+      }
+      if (autoRecoveredStatusById.size > 0) {
+        yield* wake;
+      }
       const openQuestionsById = yield* resolveOpenQuestions(items, reviews);
       const liveTelemetryById = yield* resolveLiveWorkerTelemetry(items, reviews);
       const failedAutoIntakeRuns = yield* resolveAutoIntakeRunsForSnapshot(projectId);
       return {
-        board,
+        board: effectiveBoard,
         ...(Option.isSome(context) ? repositoryFields(context.value) : {}),
         steering: steering.state,
         items: yield* Effect.forEach(items, (item) => {
@@ -4767,8 +5062,17 @@ export const make = Effect.gen(function* () {
             item.status === "waiting-merge" ? (mergeWaitsByItem.get(item.itemId) ?? null) : null;
           const openQuestions = openQuestionsById.get(item.itemId);
           const liveTelemetry = liveTelemetryById.get(item.itemId);
+          const autoRecoveredStatus = autoRecoveredStatusById.get(item.itemId);
           const withLive = (dto: VibeItem): VibeItem => ({
             ...dto,
+            ...(autoRecoveredStatus
+              ? {
+                  status: autoRecoveredStatus,
+                  attention: null,
+                  workerActivityState: "running" as const,
+                  consecutiveInterruptCount: NonNegativeInt.make(0),
+                }
+              : {}),
             ...(openQuestions ? { openQuestions } : {}),
             ...(liveTelemetry
               ? {
@@ -4829,12 +5133,37 @@ export const make = Effect.gen(function* () {
       } satisfies VibeBoardSnapshot;
     });
 
+  const isAutoIntakeShellStillActive = (
+    shell: Pick<
+      OrchestrationThreadShell,
+      "archivedAt" | "session" | "latestTurn" | "pendingWork" | "hasPendingApprovals"
+    >,
+    runAgeMs: number,
+  ): boolean => {
+    if (shell.archivedAt !== null) return false;
+    if (
+      shell.session?.status === "starting" ||
+      shell.session?.status === "running" ||
+      shell.session?.activeTurnId != null ||
+      shell.latestTurn?.state === "running" ||
+      shell.pendingWork != null ||
+      shell.hasPendingApprovals
+    ) {
+      return true;
+    }
+    if (shell.latestTurn === null && shell.session?.status !== "error" && runAgeMs < 15_000) {
+      return true;
+    }
+    return false;
+  };
+
   const overview: VibeBoardsShape["overview"] = Effect.gen(function* () {
     const now = yield* nowIso;
     const [
       boards,
       statusCounts,
       scheduledCounts,
+      runningAutoIntakeRuns,
       reviewCounts,
       activeTitles,
       attentionItems,
@@ -4844,6 +5173,7 @@ export const make = Effect.gen(function* () {
       store.listBoards(),
       store.statusCounts(),
       store.scheduledCounts(now),
+      store.listAutoIntakeRuns({ statuses: ["running"] }),
       store.reviewCounts(),
       store.activeTitles(),
       store.attentionItems(),
@@ -4858,6 +5188,28 @@ export const make = Effect.gen(function* () {
       slotMergesByProject.set(item.projectId, (slotMergesByProject.get(item.projectId) ?? 0) + 1);
     }
     const scheduledByProject = new Map(scheduledCounts.map((row) => [row.projectId, row.count]));
+    const routingByProject = new Map<ProjectId, number>();
+    if (runningAutoIntakeRuns.length > 0) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      for (const run of runningAutoIntakeRuns) {
+        const updatedMs = Date.parse(run.updatedAt);
+        const ageMs = Number.isFinite(updatedMs) ? Math.max(0, nowMs - updatedMs) : 0;
+        let active = false;
+        if (run.threadId === null) {
+          active = ageMs < 15_000;
+        } else {
+          const shellOpt = yield* projections
+            .getThreadShellById(run.threadId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          active = Option.isSome(shellOpt)
+            ? isAutoIntakeShellStillActive(shellOpt.value, ageMs)
+            : ageMs < 15_000;
+        }
+        if (active) {
+          routingByProject.set(run.projectId, (routingByProject.get(run.projectId) ?? 0) + 1);
+        }
+      }
+    }
     const candidatesByProject = Map.groupBy(candidates, (row) => row.projectId);
     const failuresByProject = new Map<ProjectId, ReadonlyArray<VibeDeployAlertCandidate>>();
     for (const board of boards) {
@@ -4872,7 +5224,40 @@ export const make = Effect.gen(function* () {
         steeringByProject.set(board.projectId, resolved.state);
       }
     }
+    const visibleAttentionItems: Array<(typeof attentionItems)[number]> = [];
+    const recoveredCountDeltaByProject = new Map<
+      ProjectId,
+      { needsYou: number; working: number; reviewing: number; merging: number }
+    >();
+    for (const row of attentionItems) {
+      const recovered = yield* resolveAutoRecoveredNeedsYouStatus({
+        status: "needs-you",
+        attention: row.attention,
+        workerThreadId: row.workerThreadId,
+        advisorThreadId: row.advisorThreadId,
+        activeReviewId: row.activeReviewId,
+        reviewerThreadId: row.reviewerThreadId,
+        releaseThreadId: row.releaseThreadId,
+      });
+      if (recovered !== null) {
+        const delta = recoveredCountDeltaByProject.get(row.projectId) ?? {
+          needsYou: 0,
+          working: 0,
+          reviewing: 0,
+          merging: 0,
+        };
+        delta.needsYou += 1;
+        delta[recovered] += 1;
+        recoveredCountDeltaByProject.set(row.projectId, delta);
+        continue;
+      }
+      visibleAttentionItems.push(row);
+    }
+    if (recoveredCountDeltaByProject.size > 0) {
+      yield* wake;
+    }
     const summaries = boards.map((board): VibeBoardSummary => {
+      const recoveredDelta = recoveredCountDeltaByProject.get(board.projectId);
       const itemCounts = statusCounts.filter((row) => row.projectId === board.projectId);
       const count = (status: VibeItem["status"]) =>
         itemCounts
@@ -4893,6 +5278,7 @@ export const make = Effect.gen(function* () {
       const waitingResource = count("waiting-resource");
       const waitingMerge = count("waiting-merge");
       const scheduled = scheduledByProject.get(board.projectId) ?? 0;
+      const routing = routingByProject.get(board.projectId) ?? 0;
       const reviews = (status: string) =>
         reviewCounts
           .filter((row) => row.projectId === board.projectId && row.status === status)
@@ -4911,21 +5297,22 @@ export const make = Effect.gen(function* () {
         counts: {
           queued: count("queued"),
           ...(scheduled > 0 ? { scheduled } : {}),
-          working: count("working"),
+          ...(routing > 0 ? { routing } : {}),
+          working: count("working") + (recoveredDelta?.working ?? 0),
           ...(waitingResource > 0 ? { waitingResource } : {}),
           ...(waitingMerge > 0 ? { waitingMerge } : {}),
-          reviewing: count("reviewing"),
-          merging: slotMergesByProject.get(board.projectId) ?? 0,
+          reviewing: count("reviewing") + (recoveredDelta?.reviewing ?? 0),
+          merging: (slotMergesByProject.get(board.projectId) ?? 0) + (recoveredDelta?.merging ?? 0),
           ...(readyToRelease > 0 ? { readyToRelease } : {}),
           done,
-          needsYou: count("needs-you"),
+          needsYou: Math.max(0, count("needs-you") - (recoveredDelta?.needsYou ?? 0)),
         },
         reviewsPassed: reviews("passed"),
         reviewsFailed: reviews("failed"),
         activeTitles: activeTitles
           .filter((row) => row.projectId === board.projectId)
           .map((row) => row.title),
-        attentionItems: attentionItems
+        attentionItems: visibleAttentionItems
           .filter((row) => row.projectId === board.projectId)
           .map((row) => ({
             itemId: row.itemId,
@@ -5365,6 +5752,12 @@ export const make = Effect.gen(function* () {
             : store.saveScopedBoard(next, settings, disarmDeployRoot)
         ).pipe(Effect.mapError(storeFailure("saving board settings")));
 
+        if (nextHostResources !== undefined) {
+          yield* store
+            .replaceDeviceResources(nextHostResources, now)
+            .pipe(Effect.mapError(storeFailure("saving device resources")));
+        }
+
         // Apply delay and queue-policy changes immediately to waiting queued deploys and
         // still-shipping releases in this deploy directory so lowering or clearing the
         // settle delay does not trap already-queued releases on an obsolete countdown.
@@ -5655,6 +6048,20 @@ export const make = Effect.gen(function* () {
         input.modelSelection !== undefined ||
         input.advisorModelSelection !== undefined
           ? reconcileResourceLeases()
+          : Effect.void,
+      ),
+      Effect.tap(() =>
+        input.hostResources !== undefined
+          ? store.listBoards().pipe(
+              Effect.flatMap((allBoards) =>
+                Effect.forEach(
+                  allBoards.filter((entry) => entry.projectId !== input.projectId),
+                  (entry) => changed(entry.projectId),
+                  { discard: true },
+                ),
+              ),
+              Effect.ignoreCause({ log: true }),
+            )
           : Effect.void,
       ),
       Effect.tap(() => finishChange(input.projectId)),
@@ -5984,6 +6391,20 @@ export const make = Effect.gen(function* () {
                 allowedTags: board.allowedTags,
               })
             : validatedTags;
+        const deviceResources = yield* loadEffectiveDeviceResources(store).pipe(
+          Effect.mapError(storeFailure("reading device resources")),
+        );
+        let resolvedRequiredResources: ReadonlyArray<string> = [];
+        if (input.requiredResources !== undefined && input.requiredResources.length > 0) {
+          const checkedResources = resolveVibeRequiredResources(
+            input.requiredResources,
+            deviceResources,
+          );
+          if (!checkedResources.ok) {
+            return yield* new VibeInvalidRequestError({ detail: checkedResources.detail });
+          }
+          resolvedRequiredResources = checkedResources.resources;
+        }
         const bounds = yield* store
           .queuePositionBounds(input.projectId)
           .pipe(Effect.mapError(storeFailure("reading the queue")));
@@ -6035,6 +6456,9 @@ export const make = Effect.gen(function* () {
           itemType: input.itemType ?? null,
           priority: input.priority ?? null,
           tags: resolvedTags,
+          ...(resolvedRequiredResources.length > 0
+            ? { requiredResources: resolvedRequiredResources }
+            : {}),
           attachments,
           ...(input.builderModelSelection !== undefined
             ? { builderModelSelection: input.builderModelSelection }
@@ -6109,6 +6533,24 @@ export const make = Effect.gen(function* () {
             options?.enforceAllowedTags,
           );
         }
+        let resolvedRequiredResources: ReadonlyArray<string> | undefined;
+        if (input.requiredResources !== undefined) {
+          if (input.requiredResources.length === 0) {
+            resolvedRequiredResources = [];
+          } else {
+            const deviceResources = yield* loadEffectiveDeviceResources(store).pipe(
+              Effect.mapError(storeFailure("reading device resources")),
+            );
+            const checkedResources = resolveVibeRequiredResources(
+              input.requiredResources,
+              deviceResources,
+            );
+            if (!checkedResources.ok) {
+              return yield* new VibeInvalidRequestError({ detail: checkedResources.detail });
+            }
+            resolvedRequiredResources = checkedResources.resources;
+          }
+        }
 
         const existingAttachments = item.attachments ?? [];
         const removeIds = new Set(input.removeAttachmentIds ?? []);
@@ -6174,6 +6616,9 @@ export const make = Effect.gen(function* () {
           ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
           ...(input.priority !== undefined ? { priority: input.priority } : {}),
           ...(resolvedTags !== undefined ? { tags: resolvedTags } : {}),
+          ...(resolvedRequiredResources !== undefined
+            ? { requiredResources: resolvedRequiredResources }
+            : {}),
           ...(input.builderModelSelection !== undefined
             ? { builderModelSelection: input.builderModelSelection }
             : {}),
@@ -6302,6 +6747,29 @@ export const make = Effect.gen(function* () {
           Effect.tapError(() => removeAttachmentFiles(uploadedAttachments)),
           Effect.mapError(storeFailure("saving the item")),
         );
+        let resourceChanges: {
+          readonly changedProjects: ReadonlySet<ProjectId>;
+          readonly wake: boolean;
+        } = { changedProjects: new Set<ProjectId>(), wake: false };
+        if (resolvedRequiredResources !== undefined) {
+          const reconciled = yield* store
+            .withTransaction(
+              reconcileItemRequiredResourcesChangeTx({
+                store,
+                item: next,
+                nextRequiredResources: resolvedRequiredResources,
+                now,
+                addSystemNote: addLeaseSystemNote,
+                isThreadTurnEnded: isLeaseThreadTurnEnded,
+              }),
+            )
+            .pipe(Effect.mapError(storeFailure("reconciling item device resource leases")));
+          next = reconciled.item;
+          resourceChanges = {
+            changedProjects: reconciled.changedProjects,
+            wake: reconciled.wake,
+          };
+        }
         if (removedAttachments.length > 0) {
           yield* removeUnreferencedAttachmentFiles(removedAttachments);
         }
@@ -6448,13 +6916,20 @@ export const make = Effect.gen(function* () {
             now,
           });
         }
-        return { next, roleModelsChanged };
+        return { next, roleModelsChanged, resourceChanges };
       }),
     ).pipe(
-      Effect.tap(({ next, roleModelsChanged }) =>
-        roleModelsChanged || input.schedule !== undefined
-          ? finishChange(next.projectId)
-          : changed(next.projectId),
+      Effect.tap(({ next, roleModelsChanged, resourceChanges }) =>
+        Effect.gen(function* () {
+          if (resourceChanges.changedProjects.size > 0 || resourceChanges.wake) {
+            yield* notifyLeaseChanges(resourceChanges.changedProjects, resourceChanges.wake);
+          }
+          if (roleModelsChanged || input.schedule !== undefined) {
+            yield* finishChange(next.projectId);
+          } else if (!resourceChanges.changedProjects.has(next.projectId)) {
+            yield* changed(next.projectId);
+          }
+        }),
       ),
       Effect.map(({ next }) => toVibeItem(next)),
     );
@@ -9422,15 +9897,28 @@ export const make = Effect.gen(function* () {
           : Effect.succeed(item.repositoryRoot ?? null),
         item.status === "waiting-resource"
           ? Effect.gen(function* () {
-              const [boards, leases] = yield* Effect.all([
+              const [boards, leases, deviceResources] = yield* Effect.all([
                 store.listBoards(),
                 store.listResourceLeases(),
+                loadEffectiveDeviceResources(store),
               ]);
+              const projectNames = new Map<ProjectId, string>();
+              for (const pid of new Set([
+                item.projectId,
+                ...leases.map((lease) => lease.projectId),
+              ])) {
+                const ctx = yield* projectContext(pid).pipe(
+                  Effect.orElseSucceed(() => Option.none<VibeProjectContext>()),
+                );
+                if (Option.isSome(ctx)) projectNames.set(pid, ctx.value.title);
+              }
               const view = buildHostResourceView({
                 projectId: item.projectId,
+                deviceResources,
                 boards,
                 leases,
                 itemTitles: new Map([[item.itemId, item.title]]),
+                projectNames,
               });
               return view.itemWaits.get(item.itemId) ?? null;
             }).pipe(Effect.orElseSucceed(() => null))
@@ -10812,6 +11300,9 @@ export const make = Effect.gen(function* () {
       };
       yield* store.updateAutoIntakeRun(runningWithThread).pipe(Effect.ignoreCause({ log: true }));
 
+      const deviceResources = yield* loadEffectiveDeviceResources(store).pipe(
+        Effect.orElseSucceed(() => []),
+      );
       const messageId = MessageId.make(
         `${VIBE_PROMPT_MESSAGE_ID_PREFIX}intake:${params.attemptSuffix}`,
       );
@@ -10831,6 +11322,7 @@ export const make = Effect.gen(function* () {
                 name: entry.name,
               })),
               allowedTags: resolveVibeAllowedTags(params.board.allowedTags),
+              deviceResources,
               openItems: preloadedOpenItems,
               openItemsTruncatedCount,
             }),
@@ -10908,6 +11400,7 @@ export const make = Effect.gen(function* () {
             projectId: input.projectId,
             prompt,
             attachments,
+            requiredResources: [],
             modelSelection,
             keepWorktree: keep,
             threadId: null,
@@ -10940,6 +11433,7 @@ export const make = Effect.gen(function* () {
             projectId: input.projectId,
             prompt,
             attachments,
+            requiredResources: [],
             modelSelection: null,
             keepWorktree: keep,
             threadId: null,
@@ -10965,6 +11459,7 @@ export const make = Effect.gen(function* () {
         projectId: input.projectId,
         prompt,
         attachments,
+        requiredResources: [],
         modelSelection,
         keepWorktree: keep,
         threadId: null,
@@ -10981,6 +11476,7 @@ export const make = Effect.gen(function* () {
         dismissedAt: null,
       };
       yield* store.insertAutoIntakeRun(initialRun).pipe(Effect.ignoreCause({ log: true }));
+      yield* changed(input.projectId);
 
       const threadId = yield* dispatchAutoIntakeAttempt({
         run: initialRun,
@@ -11016,31 +11512,10 @@ export const make = Effect.gen(function* () {
       Effect.ignoreCause({ log: true }),
     );
 
-  const isAutoIntakeShellStillActive = (
-    shell: Pick<
-      OrchestrationThreadShell,
-      "archivedAt" | "session" | "latestTurn" | "pendingWork" | "hasPendingApprovals"
-    >,
-    runAgeMs: number,
-  ): boolean => {
-    if (shell.archivedAt !== null) return false;
-    if (
-      shell.session?.status === "starting" ||
-      shell.session?.status === "running" ||
-      shell.session?.activeTurnId != null ||
-      shell.latestTurn?.state === "running" ||
-      shell.pendingWork != null ||
-      shell.hasPendingApprovals
-    ) {
-      return true;
-    }
-    if (shell.latestTurn === null && shell.session?.status !== "error" && runAgeMs < 15_000) {
-      return true;
-    }
-    return false;
-  };
-
-  const reconcileAutoIntakeRuns: VibeBoardsShape["reconcileAutoIntakeRuns"] = (projectId) =>
+  const reconcileAutoIntakeRuns: VibeBoardsShape["reconcileAutoIntakeRuns"] = (
+    projectId,
+    options,
+  ) =>
     Effect.gen(function* () {
       const runs = yield* store
         .listAutoIntakeRuns({
@@ -11052,6 +11527,7 @@ export const make = Effect.gen(function* () {
 
       const nowMs = yield* Clock.currentTimeMillis;
       const touchedProjects = new Set<ProjectId>();
+      const deletedThreadId = options?.deletedThreadId;
       for (const run of runs) {
         const updatedMs = Date.parse(run.updatedAt);
         const ageMs = Number.isFinite(updatedMs) ? Math.max(0, nowMs - updatedMs) : 0;
@@ -11091,7 +11567,12 @@ export const make = Effect.gen(function* () {
           .getThreadShellById(run.threadId)
           .pipe(Effect.orElseSucceed(() => Option.none()));
         if (Option.isNone(shellOpt)) {
-          if (ageMs < 15_000) continue;
+          const explicitlyDeleted =
+            deletedThreadId !== undefined && run.threadId === deletedThreadId;
+          if (!explicitlyDeleted && ageMs < 15_000) continue;
+          const failureKind: VibeAutoIntakeFailureKind = explicitlyDeleted
+            ? "interrupted"
+            : "start_failed";
           const updatedProject = yield* withLock(
             Effect.gen(function* () {
               const latest = yield* store
@@ -11103,8 +11584,8 @@ export const make = Effect.gen(function* () {
                 .updateAutoIntakeRun({
                   ...latest.value,
                   status: "failed",
-                  failureKind: "start_failed",
-                  errorSummary: formatPlainAutoIntakeFailure("start_failed", null, false),
+                  failureKind,
+                  errorSummary: formatPlainAutoIntakeFailure(failureKind, null, false),
                   failedAt: now,
                   updatedAt: now,
                 })
@@ -11289,6 +11770,7 @@ export const make = Effect.gen(function* () {
           updatedAt: now,
         };
         yield* store.updateAutoIntakeRun(retryingRun).pipe(Effect.ignoreCause({ log: true }));
+        yield* changed(input.projectId);
 
         const threadId = yield* dispatchAutoIntakeAttempt({
           run: retryingRun,
@@ -12671,6 +13153,8 @@ export const make = Effect.gen(function* () {
           deploySummary: null,
           deployError: null,
           deployStartedAt: null,
+          deployEstimatedCompletionAt: null,
+          deployEtaUpdatedAt: null,
           deployCompletedAt: null,
           deployFailureAcknowledgedAt: null,
           deployAbandonedAt: null,
@@ -13308,6 +13792,8 @@ export const make = Effect.gen(function* () {
       deploySummary: result.summary,
       deployError: result.error,
       deployCompletedAt: now,
+      deployEstimatedCompletionAt: null,
+      deployEtaUpdatedAt: null,
       deployFailureAcknowledgedAt: null,
       deployAbandonedAt: null,
       deployAbandonNote: null,
@@ -13756,6 +14242,79 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  const reportDeployEta: VibeBoardsShape["reportDeployEta"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        if (!isVibeDeployThreadId(input.threadId)) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Only an active Deploy Agent chat can update a deployment ETA.",
+          });
+        }
+        const stored = yield* store
+          .getReleaseByDeployThread(input.threadId)
+          .pipe(Effect.mapError(storeFailure("loading the release deploy")));
+        if (Option.isNone(stored)) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This chat is not bound to an active Vibe release deploy.",
+          });
+        }
+        const release = stored.value;
+        if (
+          release.deployStatus !== "running" ||
+          release.deployThreadId !== input.threadId ||
+          release.deployStartedAt === null ||
+          release.deploySupersededBy != null ||
+          release.duplicateOf != null
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This deployment attempt is no longer active; stale ETA update rejected.",
+          });
+        }
+        const nowMs = yield* Clock.currentTimeMillis;
+        const startedAtMs = Date.parse(release.deployStartedAt);
+        if (!Number.isFinite(startedAtMs)) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This deployment attempt does not have a valid start time.",
+          });
+        }
+        const parsedEta = parseDeployEstimatedCompletionAt(input.estimatedCompletionAt, {
+          nowMs,
+          startedAtMs,
+        });
+        if (!parsedEta.ok) {
+          return yield* new VibeInvalidRequestError({ detail: parsedEta.detail });
+        }
+        const updatedAt = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nowMs)));
+        const updated = yield* store
+          .updateDeployEtaAtomic({
+            projectId: release.projectId,
+            releaseId: release.releaseId,
+            deployThreadId: input.threadId,
+            estimatedCompletionAt: parsedEta.iso,
+            updatedAt,
+          })
+          .pipe(Effect.mapError(storeFailure("updating the deployment ETA")));
+        if (updated.outcome !== "applied") {
+          return yield* new VibeInvalidRequestError({
+            detail: "This deployment attempt is no longer active; stale ETA update rejected.",
+          });
+        }
+        return {
+          projectId: release.projectId,
+          releaseId: release.releaseId,
+          estimatedCompletionAt: parsedEta.iso,
+          updatedAt,
+        };
+      }),
+    ).pipe(
+      Effect.tap(({ projectId }) => finishChange(projectId)),
+      Effect.map(({ releaseId, estimatedCompletionAt, updatedAt }) => ({
+        releaseId,
+        estimatedCompletionAt,
+        updatedAt,
+      })),
+    );
+
   const reconcileSchedules: VibeBoardsShape["reconcileSchedules"] = () =>
     Effect.gen(function* () {
       const now = yield* nowIso;
@@ -14085,6 +14644,7 @@ export const make = Effect.gen(function* () {
     submitReview,
     submitReleaseDecision,
     submitDeployResult,
+    reportDeployEta,
     failDeploy,
     clearInterruptHold,
     reconcileResourceLeases,

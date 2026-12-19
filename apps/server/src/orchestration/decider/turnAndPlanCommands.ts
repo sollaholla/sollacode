@@ -32,6 +32,7 @@ export type TurnAndPlanOrchestrationCommand = Extract<
       | "thread.turn.start"
       | "thread.turn.interrupt"
       | "thread.queued-turn.promote"
+      | "thread.capacity-queue.promote"
       | "thread.task.stop"
       | "thread.approval.respond"
       | "thread.user-input.respond"
@@ -464,6 +465,27 @@ export const decideTurnAndPlanCommand = Effect.fn("decideTurnAndPlanCommand")(fu
         payload: {
           threadId: command.threadId,
           ...(command.messageIds !== undefined ? { messageIds: command.messageIds } : {}),
+          createdAt: command.createdAt,
+        },
+      };
+    }
+
+    case "thread.capacity-queue.promote": {
+      yield* requireThreadNotDeleted({
+        readModel,
+        command,
+        threadId: command.threadId,
+      });
+      return {
+        ...(yield* withEventBase({
+          aggregateKind: "thread",
+          aggregateId: command.threadId,
+          occurredAt: command.createdAt,
+          commandId: command.commandId,
+        })),
+        type: "thread.capacity-queue-promote-requested",
+        payload: {
+          threadId: command.threadId,
           createdAt: command.createdAt,
         },
       };

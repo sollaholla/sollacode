@@ -352,6 +352,17 @@ const ThreadQueuedTurnPromoteCommand = Schema.Struct({
 });
 
 /**
+ * Force a thread waiting for a free provider slot to the front of its waiting
+ * queue so it claims the next open slot without interrupting active turns.
+ */
+const ThreadCapacityQueuePromoteCommand = Schema.Struct({
+  type: Schema.Literal("thread.capacity-queue.promote"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  createdAt: IsoDateTime,
+});
+
+/**
  * Stop one background task or sub-agent the provider started, by task id.
  *
  * Deliberately separate from `thread.turn.interrupt`: interrupting cancels the
@@ -482,6 +493,7 @@ const DispatchableClientOrchestrationCommand = Schema.Union([
   ThreadTurnStartCommand,
   ThreadTurnInterruptCommand,
   ThreadQueuedTurnPromoteCommand,
+  ThreadCapacityQueuePromoteCommand,
   ThreadQueuedMessageRemoveCommand,
   ThreadMessageEraseCommand,
   ThreadQueuedMessageSendNowCommand,
@@ -517,6 +529,7 @@ export const ClientOrchestrationCommand = Schema.Union([
   ClientThreadTurnStartCommand,
   ThreadTurnInterruptCommand,
   ThreadQueuedTurnPromoteCommand,
+  ThreadCapacityQueuePromoteCommand,
   ThreadQueuedMessageRemoveCommand,
   ThreadMessageEraseCommand,
   ThreadQueuedMessageSendNowCommand,

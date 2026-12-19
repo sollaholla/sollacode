@@ -507,6 +507,75 @@ export function makeSnapshotLookupPreparedQueries(sql: SqlClient.SqlClient) {
                     )
                   )
               )
+              -- Out-of-order deliveries already consumed by a distinct earlier
+              -- turn before this turn's anchor started (for example, a steer
+              -- absorbed into an earlier turn or a promoted Move-to-front turn)
+              -- do not supersede this turn. Distinct pending_message_id keeps
+              -- older retries of this same source message from masking a newer
+              -- follow-up on recovery, and unbroken lineage preserves reactive
+              -- turn boundaries.
+              AND NOT EXISTS (
+                SELECT 1
+                FROM projection_turns AS earlier_turn
+                WHERE earlier_turn.thread_id = later.stream_id
+                  AND earlier_turn.turn_id IS NOT NULL
+                  AND (
+                    earlier_turn.pending_message_id IS NULL
+                    OR earlier_turn.pending_message_id <>
+                      json_extract(events.payload_json, '$.messageId')
+                  )
+                  AND (
+                    (
+                      ${targetTurnId ?? null} IS NULL
+                      AND source_turn.row_id IS NOT NULL
+                      AND earlier_turn.row_id < source_turn.row_id
+                    )
+                    OR (
+                      ${targetTurnId ?? null} IS NOT NULL
+                      AND EXISTS (
+                        SELECT 1
+                        FROM projection_turns AS target_turn
+                        INNER JOIN projection_turns AS prior_source_turn
+                          ON prior_source_turn.row_id = (
+                            SELECT candidate.row_id
+                            FROM projection_turns AS candidate
+                            WHERE candidate.thread_id = target_turn.thread_id
+                              AND candidate.turn_id IS NOT NULL
+                              AND candidate.pending_message_id =
+                                json_extract(events.payload_json, '$.messageId')
+                              AND candidate.row_id <= target_turn.row_id
+                            ORDER BY candidate.row_id DESC
+                            LIMIT 1
+                          )
+                        WHERE target_turn.thread_id = later.stream_id
+                          AND target_turn.turn_id = ${targetTurnId ?? null}
+                          AND earlier_turn.row_id < prior_source_turn.row_id
+                          AND NOT EXISTS (
+                            SELECT 1
+                            FROM projection_turns AS intervening
+                            WHERE intervening.thread_id = target_turn.thread_id
+                              AND intervening.turn_id IS NOT NULL
+                              AND intervening.pending_message_id IS NOT NULL
+                              AND intervening.row_id > prior_source_turn.row_id
+                              AND intervening.row_id <= target_turn.row_id
+                          )
+                      )
+                    )
+                  )
+                  AND (
+                    earlier_turn.pending_message_id =
+                      json_extract(later.payload_json, '$.messageId')
+                    OR EXISTS (
+                      SELECT 1
+                      FROM projection_thread_activities AS earlier_absorbed
+                      WHERE earlier_absorbed.turn_id = earlier_turn.turn_id
+                        AND earlier_absorbed.kind = 'message.delivered'
+                        AND earlier_absorbed.thread_id = later.stream_id
+                        AND json_extract(earlier_absorbed.payload_json, '$.messageId') =
+                          json_extract(later.payload_json, '$.messageId')
+                    )
+                  )
+              )
           ) AS "hasLaterRealUserTurn",
           source_turn.turn_id AS "providerTurnId",
           source_turn.state AS "providerTurnState"

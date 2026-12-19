@@ -10868,3 +10868,181 @@ it.effect(
       ]);
     }).pipe(Effect.provide(BaseTestLayer)),
 );
+
+it.effect(
+  "enqueues startup-resume at boot when later-sequenced messages were already consumed by earlier distinct turns",
+  () =>
+    Effect.gen(function* () {
+      const eventStore = yield* OrchestrationEventStore;
+      const projectionPipeline = yield* OrchestrationProjectionPipeline;
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project-boot-resume-ooo");
+      const threadId = ThreadId.make("thread-boot-resume-ooo");
+      const providerInstanceId = ProviderInstanceId.make("antigravity");
+      const earlierTurnId = TurnId.make("turn-boot-ooo-earlier");
+      const promotedTurnId = TurnId.make("turn-boot-ooo-promoted");
+      const targetTurnId = TurnId.make("turn-boot-ooo-target");
+      const earlierMsg = MessageId.make("msg-boot-ooo-earlier");
+      const sourceMsg = MessageId.make("msg-boot-ooo-source");
+      const steeredLaterMsg = MessageId.make("msg-boot-ooo-steered-earlier");
+      const promotedLaterMsg = MessageId.make("msg-boot-ooo-promoted");
+
+      yield* eventStore.append({
+        type: "project.created",
+        eventId: EventId.make("evt-boot-ooo-1"),
+        aggregateKind: "project",
+        aggregateId: projectId,
+        occurredAt: "2026-12-19T14:47:00.000Z",
+        commandId: CommandId.make("cmd-boot-ooo-1"),
+        causationEventId: null,
+        correlationId: CorrelationId.make("cmd-boot-ooo-1"),
+        metadata: {},
+        payload: {
+          projectId,
+          title: "Boot OOO",
+          workspaceRoot: "/tmp/boot-ooo",
+          defaultModelSelection: { instanceId: providerInstanceId, model: "gemini-4-neon-xhigh" },
+          scripts: [],
+          createdAt: "2026-12-19T14:47:00.000Z",
+          updatedAt: "2026-12-19T14:47:00.000Z",
+        },
+      });
+      yield* eventStore.append({
+        type: "thread.created",
+        eventId: EventId.make("evt-boot-ooo-2"),
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: "2026-12-19T14:47:01.000Z",
+        commandId: CommandId.make("cmd-boot-ooo-2"),
+        causationEventId: null,
+        correlationId: CorrelationId.make("cmd-boot-ooo-2"),
+        metadata: {},
+        payload: {
+          threadId,
+          projectId,
+          title: "Boot OOO thread",
+          modelSelection: { instanceId: providerInstanceId, model: "gemini-4-neon-xhigh" },
+          runtimeMode: "full-access",
+          interactionMode: "agent",
+          branch: null,
+          worktreePath: null,
+          createdAt: "2026-12-19T14:47:01.000Z",
+          updatedAt: "2026-12-19T14:47:01.000Z",
+        },
+      });
+      let seq = 3;
+      const appendUserTurnStart = (messageId: MessageId, text: string, ts: string) =>
+        Effect.gen(function* () {
+          const msgEventId = EventId.make(`evt-boot-ooo-${seq++}`);
+          const startEventId = EventId.make(`evt-boot-ooo-${seq++}`);
+          yield* eventStore.append({
+            type: "thread.message-sent",
+            eventId: msgEventId,
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: ts,
+            commandId: CommandId.make(`cmd-boot-ooo-${messageId}`),
+            causationEventId: null,
+            correlationId: CorrelationId.make(`cmd-boot-ooo-${messageId}`),
+            metadata: {},
+            payload: {
+              threadId,
+              messageId,
+              role: "user",
+              text,
+              turnId: null,
+              streaming: false,
+              createdAt: ts,
+              updatedAt: ts,
+            },
+          });
+          yield* eventStore.append({
+            type: "thread.turn-start-requested",
+            eventId: startEventId,
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: ts,
+            commandId: CommandId.make(`cmd-boot-ooo-${messageId}`),
+            causationEventId: null,
+            correlationId: CorrelationId.make(`cmd-boot-ooo-${messageId}`),
+            metadata: {},
+            payload: {
+              threadId,
+              messageId,
+              modelSelection: { instanceId: providerInstanceId, model: "gemini-4-neon-xhigh" },
+              runtimeMode: "full-access",
+              interactionMode: "agent",
+              createdAt: ts,
+            },
+          });
+        });
+
+      yield* appendUserTurnStart(earlierMsg, "Earlier turn", "2026-12-19T14:47:38.000Z");
+      yield* appendUserTurnStart(sourceMsg, "Queued first", "2026-12-19T14:49:16.000Z");
+      yield* appendUserTurnStart(steeredLaterMsg, "Steered earlier", "2026-12-19T14:49:42.000Z");
+      yield* appendUserTurnStart(promotedLaterMsg, "Promoted first", "2026-12-19T14:50:10.000Z");
+
+      // Catch up projections before simulating the out-of-order turns and hard kill.
+      yield* projectionPipeline.bootstrap;
+
+      yield* sql`DELETE FROM projection_turns WHERE thread_id = ${threadId}`;
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id, turn_id, pending_message_id, assistant_message_id, state,
+          requested_at, started_at, completed_at, checkpoint_files_json
+        ) VALUES
+          (${threadId}, ${earlierTurnId}, ${earlierMsg}, NULL, 'incomplete',
+           '2026-12-19T14:47:38.000Z', '2026-12-19T14:49:17.000Z', '2026-12-19T14:51:00.000Z', '[]'),
+          (${threadId}, ${promotedTurnId}, ${promotedLaterMsg}, NULL, 'completed',
+           '2026-12-19T14:50:10.000Z', '2026-12-19T14:51:05.000Z', '2026-12-19T14:53:00.000Z', '[]'),
+          (${threadId}, ${targetTurnId}, ${sourceMsg}, NULL, 'running',
+           '2026-12-19T14:49:16.000Z', '2026-12-19T14:53:59.000Z', NULL, '[]')
+      `;
+      yield* sql`
+        UPDATE projection_threads
+        SET latest_turn_id = ${targetTurnId}
+        WHERE thread_id = ${threadId}
+      `;
+      yield* sql`
+        INSERT INTO projection_thread_sessions (
+          thread_id, status, provider_name, provider_instance_id, runtime_mode,
+          active_turn_id, last_error, updated_at
+        ) VALUES (
+          ${threadId}, 'running', 'antigravity', ${providerInstanceId}, 'full-access',
+          ${targetTurnId}, NULL, '2026-12-19T14:53:59.000Z'
+        )
+        ON CONFLICT (thread_id) DO UPDATE SET
+          status = 'running',
+          active_turn_id = ${targetTurnId},
+          updated_at = '2026-12-19T14:53:59.000Z'
+      `;
+      yield* sql`
+        INSERT INTO projection_thread_activities (
+          activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at
+        ) VALUES (
+          'act-boot-ooo-steered', ${threadId}, ${earlierTurnId}, 'info',
+          'message.delivered', 'Delivered to earlier turn',
+          ${`{"messageId":"${steeredLaterMsg}"}`},
+          '2026-12-19T14:49:43.000Z'
+        )
+      `;
+      // Mark earlier active-turn-recovery obligations completed as they would be before restart.
+      yield* sql`
+        UPDATE thread_work_obligations
+        SET state = 'completed', claimed_at = NULL, lease_expires_at = NULL, blocked_reason = NULL
+        WHERE thread_id = ${threadId} AND kind = 'active-turn-recovery'
+      `;
+
+      // Simulate restart: settle the orphaned running turn and run boot backfill.
+      yield* projectionPipeline.reconcileOrphanedInFlightWork;
+
+      const resumeRows = yield* sql<{ readonly state: string }>`
+        SELECT state
+        FROM thread_work_obligations
+        WHERE thread_id = ${threadId}
+          AND source_turn_id = ${targetTurnId}
+          AND kind = 'startup-resume'
+      `;
+      assert.deepEqual(resumeRows, [{ state: "pending" }]);
+    }).pipe(Effect.provide(BaseTestLayer)),
+);
