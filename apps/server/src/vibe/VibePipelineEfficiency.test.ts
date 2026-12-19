@@ -19,6 +19,7 @@ import {
   type VibeDisciplineGrade,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -479,13 +480,23 @@ describe("Vibe pipeline efficiency optimizations", () => {
             description: "[inspection] Inspect source.",
           });
 
-          // Yield fibers without advancing TestClock at all (0 ms elapsed — 2s poll never fires).
-          for (let i = 0; i < 40; i += 1) {
+          // Wait on real event-loop I/O via the default live Clock without advancing TestClock at all (0 ms elapsed — 2s poll never fires).
+          const startTime = Date.parse("2026-06-01T12:00:00.000Z");
+          const liveClock = Clock.Clock.defaultValue();
+          const deadline = (yield* liveClock.currentTimeMillis) + 5_000;
+          while (
+            !world.commands.some((cmd) => cmd.type === "thread.turn.start") &&
+            (yield* liveClock.currentTimeMillis) < deadline
+          ) {
             yield* Effect.yieldNow;
-            const started = world.commands.some((cmd) => cmd.type === "thread.turn.start");
-            if (started) break;
+            yield* liveClock.sleep(Duration.millis(5));
           }
 
+          assert.strictEqual(
+            yield* Clock.currentTimeMillis,
+            startTime,
+            "TestClock stayed at t=0ms without waiting for the 2s poll timer",
+          );
           assert.isTrue(
             world.commands.some((cmd) => cmd.type === "thread.create"),
             "worker chat created at t=0ms",
