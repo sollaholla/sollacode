@@ -1421,6 +1421,32 @@ it.effect("admits steering at capacity and drops cancelled waiters before delive
   }),
 );
 
+it.effect("drains the old native turn before rotating and preserves model selection", () =>
+  Effect.gen(function* () {
+    const { adapter, start, send, fake, delta, reply, next, emit, a, b } = yield* sharedFixture(
+      CODEX_DRIVER,
+      true,
+      undefined,
+      { maxContextBytes: 1 },
+    );
+    yield* start(a);
+    yield* start(b);
+    const old = yield* send(a);
+    const queued = yield* adapter.withTurnAdmission!(
+      { threadId: b },
+      send(b).pipe(Effect.map((turn) => ({ turn }))),
+    ).pipe(Effect.forkChild({ startImmediately: true }));
+    delta(reply(a, old.turnId, "final", "private old result"));
+    yield* next("turn.completed");
+    assert.equal(fake.startSession.mock.calls.length, 1);
+    emit("turn.completed", { state: "completed" });
+    yield* Fiber.join(queued);
+    assert.equal(fake.startSession.mock.calls.length, 2);
+    assert.equal(fake.startSession.mock.calls[1]![0].modelSelection?.model, "example");
+    assert.notInclude(fake.sendTurn.mock.calls[1]![0].input ?? "", "private old result");
+  }),
+);
+
 it.effect("clears only active routes on disconnect and reconnects once", () =>
   Effect.gen(function* () {
     const { adapter, fake, start, send, a, b, emit, next } = yield* sharedFixture();
