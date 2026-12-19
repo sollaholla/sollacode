@@ -840,11 +840,21 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         }),
       );
       const adapter = yield* makeTestAdapter(wrapperPath);
-      const contentDelta = yield* Deferred.make<void>();
+      const trailingContentDelta = yield* Deferred.make<void>();
       const turnCompleted = yield* Deferred.make<void>();
+      let streamedText = "";
       const runtimeEventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
         event.type === "content.delta"
-          ? Deferred.succeed(contentDelta, undefined).pipe(Effect.ignore)
+          ? Effect.sync(() => {
+              streamedText += event.payload.delta;
+              return streamedText;
+            }).pipe(
+              Effect.flatMap((text) =>
+                text.includes("mock")
+                  ? Deferred.succeed(trailingContentDelta, undefined).pipe(Effect.ignore)
+                  : Effect.void,
+              ),
+            )
           : event.type === "turn.completed"
             ? Deferred.succeed(turnCompleted, undefined).pipe(Effect.ignore)
             : Effect.void,
@@ -866,10 +876,17 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         })
         .pipe(Effect.forkChild);
 
-      yield* Deferred.await(contentDelta);
-      for (let yieldAttempt = 0; yieldAttempt < 6; yieldAttempt += 1) {
-        yield* Effect.yieldNow;
-      }
+      // The mock emits "hello from ", then `_x.ai/session/prompt_complete` (which
+      // settles on the next I/O turn via setImmediate), then "mock". Wait until
+      // the trailing chunk arrives and one I/O turn elapses so prompt success is
+      // guaranteed before interrupting sendTurn.
+      yield* Deferred.await(trailingContentDelta);
+      yield* Effect.promise(
+        () =>
+          new Promise<void>((resolve) => {
+            setImmediate(resolve);
+          }),
+      );
       yield* Fiber.interrupt(sendTurnFiber);
       yield* Deferred.await(turnCompleted).pipe(Effect.timeout("5 seconds"), TestClock.withLive);
       const snapshot = yield* adapter.readThread(threadId);

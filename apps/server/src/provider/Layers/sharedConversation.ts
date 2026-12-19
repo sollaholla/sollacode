@@ -136,6 +136,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       statusOnly?: boolean;
       lastUpdate?: string;
       continuations?: number;
+      toolContinuations?: number;
       repair?: "batch" | "queued" | "deferred" | "focused" | "answered";
       progressed?: boolean;
       resumed?: boolean;
@@ -818,7 +819,10 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       // A follow-up replaces this report, and a final with the same text always gets through.
       const info = reports.get(threadId);
       if (info?.repair === "batch") info.repair = "answered";
-      if (info && frame.type === "working") info.resumed = true;
+      if (info && frame.type === "working") {
+        info.resumed = true;
+        info.toolContinuations = 0;
+      }
       const frameNowMs = yield* Clock.currentTimeMillis;
       if (frame.type === "working" || (frame.type === "update" && frame.text)) {
         unparkChat(threadId, frameNowMs);
@@ -827,6 +831,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         if (info.lastUpdate === frame.text) continue;
         info.lastUpdate = frame.text;
         info.progressed = true;
+        info.toolContinuations = 0;
         contextState.applyCompactUpdate({
           chatId: threadId,
           requestId: turnId,
@@ -912,10 +917,15 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           continue;
         }
         activeUnparked.set(id, turnId);
-        if (hadToolWork && info.progressed) {
+        if (
+          hadToolWork &&
+          (info.progressed || info.resumed || info.answeredCheck || hadSiblingFinal)
+        ) {
           info.continuations = 0;
+          info.toolContinuations = 0;
         }
         const count = info.continuations ?? 0;
+        const toolCount = info.toolContinuations ?? 0;
         if (info.repair === "queued") {
           first ??= [id, turnId];
           continue;
@@ -925,8 +935,13 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           count === 1 &&
           info.resumed &&
           (info.state === "waiting" || (info.state === "working" && info.lastUpdate !== undefined));
-        const stalled = count > 0 && !info.progressed && !resumedAtBoundary && !info.answeredCheck;
-        if (count >= 4 || (stalled && info.repair !== "batch")) {
+        const stalled =
+          !hadToolWork &&
+          count > 0 &&
+          !info.progressed &&
+          !resumedAtBoundary &&
+          !info.answeredCheck;
+        if (count >= 4 || toolCount >= 12 || (stalled && info.repair !== "batch")) {
           yield* finish(id, "failed", missingSharedReply);
           activeUnparked.delete(id);
           continue;
@@ -941,7 +956,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       for (const id of requested.keys()) {
         const info = reports.get(id)!;
         info.repair = requested.size > 1 ? "batch" : "focused";
-        if (!hadSiblingFinal || stalledIds.has(id)) {
+        if (hadToolWork && !stalledIds.has(id)) {
+          if (!hadSiblingFinal && !info.progressed && !info.resumed && !info.answeredCheck) {
+            info.toolContinuations = (info.toolContinuations ?? 0) + 1;
+          }
+        } else if (!hadSiblingFinal || stalledIds.has(id)) {
           info.continuations = (info.continuations ?? 0) + 1;
         }
         info.progressed = false;

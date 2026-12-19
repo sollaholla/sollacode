@@ -154,7 +154,7 @@ async function waitFor<T>(
       return undefined;
     });
     if (value !== undefined) return value;
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
   const detail =
     lastError instanceof Error
@@ -269,7 +269,7 @@ async function smokeServer(app: InstalledApp, platform: SmokePlatform, workDir: 
   }
 }
 
-function smokePty(app: InstalledApp, platform: SmokePlatform, workDir: string) {
+async function smokePty(app: InstalledApp, platform: SmokePlatform, workDir: string) {
   const script = NodePath.join(workDir, "pty-smoke.cjs");
   const ptyModule = NodePath.join(app.resourcesDir, "app.asar", "node_modules", "node-pty");
   const [shell, args] =
@@ -287,17 +287,44 @@ function smokePty(app: InstalledApp, platform: SmokePlatform, workDir: string) {
       `setTimeout(() => { process.stdout.write("timed out: " + out); process.exit(4); }, 30000);`,
     ].join("\n"),
   );
-  const result = NodeChildProcess.spawnSync(app.executable, [script], {
+  const child = NodeChildProcess.spawn(app.executable, [script], {
     env: { ...isolatedEnv(workDir, "pty", platform), ELECTRON_RUN_AS_NODE: "1" },
-    encoding: "utf8",
-    timeout: 60_000,
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: platform !== "win",
   });
-  if (result.status !== 0) {
-    throw new Error(
-      `The packaged node-pty could not run a shell (exit ${result.status ?? result.signal}).\n${result.stdout}\n${result.stderr}`,
+  let stdout = "";
+  let stderr = "";
+  child.stdout?.on("data", (chunk: Buffer) => {
+    stdout += chunk.toString("utf8");
+  });
+  child.stderr?.on("data", (chunk: Buffer) => {
+    stderr += chunk.toString("utf8");
+  });
+  try {
+    const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+      (resolve, reject) => {
+        const timer = setTimeout(() => {
+          reject(new Error("The packaged node-pty smoke check timed out after 60s."));
+        }, 60_000);
+        child.once("error", (error) => {
+          clearTimeout(timer);
+          reject(error);
+        });
+        child.once("exit", (code, signal) => {
+          clearTimeout(timer);
+          resolve({ code, signal });
+        });
+      },
     );
+    if (exit.code !== 0) {
+      throw new Error(
+        `The packaged node-pty could not run a shell (exit ${exit.code ?? exit.signal}).\n${stdout}\n${stderr}`,
+      );
+    }
+    console.log("node-pty spawned a shell");
+  } finally {
+    stopTree(child, platform);
   }
-  console.log("node-pty spawned a shell");
 }
 
 async function smokeDesktop(app: InstalledApp, platform: SmokePlatform, workDir: string) {
@@ -383,19 +410,25 @@ async function main() {
   const app = install(artifact, workDir);
   console.log(`installed: ${app.executable}`);
 
-  await smokeServer(app, platform, workDir);
-  smokePty(app, platform, workDir);
-  if (!values["skip-desktop"]) await smokeDesktop(app, platform, workDir);
+  const checks: Array<Promise<void>> = [
+    smokeServer(app, platform, workDir),
+    smokePty(app, platform, workDir),
+  ];
+  if (!values["skip-desktop"]) checks.push(smokeDesktop(app, platform, workDir));
+  await Promise.all(checks);
   console.log("packaged app smoke test passed");
   // An unpacked app is about 700 MB. Kept only when a step failed, for
   // inspection; a developer's disk filling up broke the running app's
-  // database once already.
-  try {
-    NodeFS.rmSync(workDir, { recursive: true, force: true, maxRetries: 5 });
-  } catch (error) {
-    // Windows can hold a just-killed app's files for a moment; the smoke
-    // test itself already passed.
-    console.warn(`could not remove ${workDir}: ${String(error)}`);
+  // database once already. Ephemeral GitHub Actions runners are torn down
+  // right after the job, so skip the ~14s Windows tree delete there.
+  if (process.env.GITHUB_ACTIONS !== "true") {
+    try {
+      NodeFS.rmSync(workDir, { recursive: true, force: true, maxRetries: 5 });
+    } catch (error) {
+      // Windows can hold a just-killed app's files for a moment; the smoke
+      // test itself already passed.
+      console.warn(`could not remove ${workDir}: ${String(error)}`);
+    }
   }
 }
 
