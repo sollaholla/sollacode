@@ -138,6 +138,7 @@ import { toastManager } from "../ui/toast";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { usePendingActionGuard } from "./usePendingActionGuard";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import { resolveDeployRecoveryCarriedProvenance } from "./vibeCarriedReleaseProvenance";
 import { VibeRoleChatButtonContent, VibeWorkflowChatStrip } from "./VibeWorkflowChatLinks";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
 import { VibeItemRoleModelChip, type VibeItemRoleModelConfig } from "./VibeItemRoleModelChip";
@@ -2819,6 +2820,60 @@ export function VibeItemDetailPanel({
               aria-label="Deploy recovery"
               className="space-y-2 rounded-xl border border-border/75 p-3"
             >
+              {(() => {
+                const carriedProvenance = resolveDeployRecoveryCarriedProvenance(
+                  item.deployRecovery,
+                  recentReleases,
+                );
+                if (!carriedProvenance) return null;
+                return (
+                  <div
+                    data-slot="vibe-detail-carried-provenance"
+                    className="space-y-1.5 rounded-lg border border-amber-500/30 bg-amber-500/8 px-2.5 py-2 text-[11px] leading-relaxed"
+                  >
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-amber-900 dark:text-amber-200">
+                      {carriedProvenance.targetLabel ? (
+                        <span className="font-mono text-[10px]">
+                          Failed deploy: <RedactedInlineText text={carriedProvenance.targetLabel} />
+                        </span>
+                      ) : null}
+                      <span>
+                        <RedactedInlineText text={carriedProvenance.compactSummary} />
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+                      <span>
+                        Earliest uncertified:{" "}
+                        <span className="font-mono text-foreground/90">
+                          <RedactedInlineText text={carriedProvenance.earliestUncertifiedLabel} />
+                        </span>
+                      </span>
+                      {carriedProvenance.earliestFailedLabel ? (
+                        <span>
+                          · Earliest failed:{" "}
+                          <span className="font-mono text-rose-700 dark:text-rose-300">
+                            <RedactedInlineText text={carriedProvenance.earliestFailedLabel} />
+                          </span>
+                        </span>
+                      ) : null}
+                    </div>
+                    {carriedProvenance.carriedLabels.length > 1 ? (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {carriedProvenance.carriedLabels.map((label) => (
+                          <span
+                            key={label}
+                            className="inline-flex max-w-full items-center rounded-md border border-amber-500/30 bg-background/70 px-1.5 py-0.5 font-mono text-[10px] text-foreground/90"
+                          >
+                            <span className="min-w-0 truncate">
+                              <RedactedInlineText text={label} />
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })()}
               {recoveryReason && !item.deployRecovery.capacityHold ? (
                 <p className="text-xs leading-relaxed">{recoveryReason}</p>
               ) : null}

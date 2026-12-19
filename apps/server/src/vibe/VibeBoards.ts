@@ -118,6 +118,7 @@ import {
   type VibeReleaseVersionSkip,
   type VibeReviewerEditRef,
   type VibeReviewerEditDiff,
+  type VibeWorkerActivityState,
   type VibeReleasePreviewItem,
   type VibeReleasePreviewResult,
   type VibeItemMergeWait,
@@ -1140,6 +1141,15 @@ export function toVibeItem(
           scheduleRunCount: NonNegativeInt.make(record.scheduleRunCount ?? 0),
         }
       : {}),
+    ...(record.workerActivityState !== undefined
+      ? { workerActivityState: record.workerActivityState ?? null }
+      : {}),
+    ...(record.lastWorkerActivityAt !== undefined
+      ? { lastWorkerActivityAt: record.lastWorkerActivityAt ?? null }
+      : {}),
+    ...(record.consecutiveInterruptCount !== undefined
+      ? { consecutiveInterruptCount: NonNegativeInt.make(record.consecutiveInterruptCount ?? 0) }
+      : {}),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     startedAt: record.startedAt,
@@ -1227,7 +1237,15 @@ export const resumeReviewerStart = Effect.fn("vibe.resumeReviewerStart")(functio
     // start under the board lock. A null dispatch time requests a fresh send.
     ...(replace ? { promptDispatchedAt: null } : {}),
   });
-  const next: VibeItemRecord = { ...item, status: "reviewing", attention: null, updatedAt: now };
+  const next: VibeItemRecord = {
+    ...item,
+    status: "reviewing",
+    attention: null,
+    workerActivityState: "running",
+    lastWorkerActivityAt: IsoDateTime.make(now),
+    consecutiveInterruptCount: NonNegativeInt.make(0),
+    updatedAt: now,
+  };
   yield* store.saveItem(next);
   return next;
 });
@@ -1261,6 +1279,9 @@ export const startQueuedItem = (item: VibeItemRecord, now: string): VibeItemReco
     status: "working",
     startedAt: item.startedAt ?? now,
     promptMessageId: item.resumeNote ? item.promptMessageId : null,
+    workerActivityState: "running",
+    lastWorkerActivityAt: IsoDateTime.make(now),
+    consecutiveInterruptCount: NonNegativeInt.make(0),
     updatedAt: now,
   };
 };
@@ -1616,6 +1637,8 @@ const landedVibeItem = (
   promptText: null,
   resumeNote: null,
   releaseConflictFiles: [],
+  workerActivityState: null,
+  consecutiveInterruptCount: NonNegativeInt.make(0),
   completedAt: now,
   updatedAt: now,
 });
@@ -4419,6 +4442,111 @@ export const make = Effect.gen(function* () {
     return byItem;
   });
 
+  const resolveLiveWorkerTelemetry = Effect.fn("VibeBoards.resolveLiveWorkerTelemetry")(function* (
+    items: ReadonlyArray<VibeItemRecord>,
+    reviews: ReadonlyArray<VibeReviewRecord>,
+  ) {
+    const byItem = new Map<
+      VibeItemId,
+      {
+        readonly workerActivityState: VibeWorkerActivityState | null;
+        readonly lastWorkerActivityAt: IsoDateTime | null;
+        readonly consecutiveInterruptCount?: number;
+      }
+    >();
+    const active = items.filter((item) => item.status === "working" || item.status === "reviewing");
+    if (active.length === 0) return byItem;
+    const reviewerThreads = new Map<string, ThreadId>(
+      reviews.map((review) => [review.reviewId, review.reviewerThreadId]),
+    );
+    const isStrictlyNewerIso = (
+      candidate: IsoDateTime | null | undefined,
+      baseline: IsoDateTime | null | undefined,
+    ): boolean => {
+      if (!candidate) return false;
+      const candMs = Date.parse(candidate);
+      if (Number.isNaN(candMs)) return false;
+      if (!baseline) return true;
+      const baseMs = Date.parse(baseline);
+      if (Number.isNaN(baseMs)) return true;
+      return candMs > baseMs;
+    };
+    const newerIso = (
+      current: IsoDateTime | null,
+      candidate: IsoDateTime | null | undefined,
+    ): IsoDateTime | null =>
+      isStrictlyNewerIso(candidate, current) ? (candidate ?? current) : current;
+    for (const item of active) {
+      const threadIds =
+        item.status === "reviewing"
+          ? [item.activeReviewId === null ? null : reviewerThreads.get(item.activeReviewId)]
+          : [item.workerThreadId, item.advisorThreadId];
+      let freshestAt: IsoDateTime | null = item.lastWorkerActivityAt ?? null;
+      let anyRunning = false;
+      let confirmedProgressAt: IsoDateTime | null = null;
+      for (const threadId of threadIds) {
+        if (!threadId) continue;
+        const shell = yield* projections
+          .getThreadShellById(threadId)
+          .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+        if (Option.isNone(shell)) continue;
+        freshestAt = newerIso(freshestAt, shell.value.session?.updatedAt);
+        freshestAt = newerIso(freshestAt, shell.value.updatedAt);
+        const latestTurn = shell.value.latestTurn;
+        if (
+          latestTurn?.state === "completed" &&
+          latestTurn.completedAt != null &&
+          isStrictlyNewerIso(latestTurn.completedAt, item.lastWorkerActivityAt)
+        ) {
+          freshestAt = newerIso(freshestAt, latestTurn.completedAt);
+          confirmedProgressAt = newerIso(confirmedProgressAt, latestTurn.completedAt);
+        }
+        if (shell.value.session?.status === "running") {
+          anyRunning = true;
+          const hasLiveWorkSignal =
+            shell.value.latestToolSummary != null || latestTurn?.assistantMessageId != null;
+          if (
+            hasLiveWorkSignal &&
+            isStrictlyNewerIso(shell.value.session.updatedAt, item.lastWorkerActivityAt)
+          ) {
+            confirmedProgressAt = newerIso(confirmedProgressAt, shell.value.session.updatedAt);
+          }
+        }
+      }
+      const nextState: VibeWorkerActivityState | null =
+        anyRunning || confirmedProgressAt !== null ? "running" : (item.workerActivityState ?? null);
+      if (confirmedProgressAt !== null) {
+        const persistedAt = newerIso(freshestAt, confirmedProgressAt);
+        const shouldPersist =
+          (item.consecutiveInterruptCount ?? 0) > 0 ||
+          (item.workerActivityState ?? null) !== "running" ||
+          persistedAt !== (item.lastWorkerActivityAt ?? null);
+        if (shouldPersist && persistedAt !== null) {
+          yield* store
+            .recordLiveWorkerProgress({
+              itemId: item.itemId,
+              lastWorkerActivityAt: persistedAt,
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+        }
+        byItem.set(item.itemId, {
+          workerActivityState: "running",
+          lastWorkerActivityAt: persistedAt,
+          consecutiveInterruptCount: NonNegativeInt.make(0),
+        });
+      } else if (
+        nextState !== (item.workerActivityState ?? null) ||
+        freshestAt !== (item.lastWorkerActivityAt ?? null)
+      ) {
+        byItem.set(item.itemId, {
+          workerActivityState: nextState,
+          lastWorkerActivityAt: freshestAt,
+        });
+      }
+    }
+    return byItem;
+  });
+
   /** The Reviewer or Advisor chat of an in-lane item that waits on a question card. */
   const askingRoleThread = Effect.fn("VibeBoards.askingRoleThread")(function* (
     item: VibeItemRecord,
@@ -4626,6 +4754,7 @@ export const make = Effect.gen(function* () {
       const steering = yield* resolveBoardSteering(storedBoard);
       const reviewerThreadExistsById = yield* resolveExistingReviewerThreads(reviews, doneItemIds);
       const openQuestionsById = yield* resolveOpenQuestions(items, reviews);
+      const liveTelemetryById = yield* resolveLiveWorkerTelemetry(items, reviews);
       const failedAutoIntakeRuns = yield* resolveAutoIntakeRunsForSnapshot(projectId);
       return {
         board,
@@ -4637,15 +4766,27 @@ export const make = Effect.gen(function* () {
           const mergeWait =
             item.status === "waiting-merge" ? (mergeWaitsByItem.get(item.itemId) ?? null) : null;
           const openQuestions = openQuestionsById.get(item.itemId);
-          const withQuestions = (dto: VibeItem): VibeItem =>
-            openQuestions ? { ...dto, openQuestions } : dto;
+          const liveTelemetry = liveTelemetryById.get(item.itemId);
+          const withLive = (dto: VibeItem): VibeItem => ({
+            ...dto,
+            ...(openQuestions ? { openQuestions } : {}),
+            ...(liveTelemetry
+              ? {
+                  workerActivityState: liveTelemetry.workerActivityState,
+                  lastWorkerActivityAt: liveTelemetry.lastWorkerActivityAt,
+                  ...(liveTelemetry.consecutiveInterruptCount !== undefined
+                    ? { consecutiveInterruptCount: liveTelemetry.consecutiveInterruptCount }
+                    : {}),
+                }
+              : {}),
+          });
           return Option.isSome(context) && item.workspaceKind === "worktree" && !item.repositoryRoot
             ? itemRepositoryRoot(item, context.value).pipe(
                 Effect.map((repositoryRoot) =>
-                  withQuestions(toVibeItem({ ...item, repositoryRoot }, wait, mergeWait)),
+                  withLive(toVibeItem({ ...item, repositoryRoot }, wait, mergeWait)),
                 ),
               )
-            : Effect.succeed(withQuestions(toVibeItem(item, wait, mergeWait)));
+            : Effect.succeed(withLive(toVibeItem(item, wait, mergeWait)));
         }),
         ...(stall ? { schedulerStall: stall } : {}),
         pendingInterrupts,
@@ -5446,6 +5587,9 @@ export const make = Effect.gen(function* () {
                   releaseWorkspaceFingerprint: null,
                   releaseAudit: null,
                   releaseNudgedAt: null,
+                  workerActivityState: "running",
+                  lastWorkerActivityAt: now,
+                  consecutiveInterruptCount: 0,
                   updatedAt: now,
                 }
               : isReviewerPause
@@ -5455,6 +5599,9 @@ export const make = Effect.gen(function* () {
                     attention: null,
                     activeReviewId: null,
                     submittedAt: now,
+                    workerActivityState: "running",
+                    lastWorkerActivityAt: now,
+                    consecutiveInterruptCount: 0,
                     updatedAt: now,
                   }
                 : {
@@ -5473,6 +5620,9 @@ export const make = Effect.gen(function* () {
                     advisorReason: null,
                     resumeNote:
                       "Model or account was updated after pausing. Pick up right where you left off.",
+                    workerActivityState: "queued",
+                    lastWorkerActivityAt: now,
+                    consecutiveInterruptCount: 0,
                     updatedAt: now,
                   };
             yield* store
@@ -5764,6 +5914,9 @@ export const make = Effect.gen(function* () {
     nextRunAt: input.nextRunAt ?? null,
     lastTriggeredAt: input.lastTriggeredAt ?? null,
     scheduleRunCount: input.scheduleRunCount ?? NonNegativeInt.make(0),
+    workerActivityState: "queued",
+    lastWorkerActivityAt: null,
+    consecutiveInterruptCount: NonNegativeInt.make(0),
     status: "queued",
     workerThreadId: null,
     advisorThreadId: null,
@@ -6105,6 +6258,9 @@ export const make = Effect.gen(function* () {
                   attention: null,
                   activeReviewId: null,
                   submittedAt: now,
+                  workerActivityState: "running",
+                  lastWorkerActivityAt: now,
+                  consecutiveInterruptCount: 0,
                   updatedAt: now,
                 };
                 revivedNotice =
@@ -6129,6 +6285,9 @@ export const make = Effect.gen(function* () {
                   advisorReason: null,
                   resumeNote:
                     "Model or account was updated after pausing. Pick up right where you left off.",
+                  workerActivityState: "queued",
+                  lastWorkerActivityAt: now,
+                  consecutiveInterruptCount: 0,
                   updatedAt: now,
                 };
                 revivedNotice = shouldReviveAdvisor
@@ -7968,6 +8127,9 @@ export const make = Effect.gen(function* () {
             status: retryReview ? "reviewing" : "merging",
             attention: null,
             ...(keepApprovedDecision ? {} : CLEARED_RELEASE_AUDIT_FIELDS),
+            workerActivityState: "running",
+            lastWorkerActivityAt: now,
+            consecutiveInterruptCount: 0,
             updatedAt: now,
           };
           yield* store
@@ -8009,6 +8171,9 @@ export const make = Effect.gen(function* () {
             ...item,
             status: "working",
             attention: null,
+            workerActivityState: "running",
+            lastWorkerActivityAt: now,
+            consecutiveInterruptCount: 0,
             updatedAt: now,
           };
           yield* store
@@ -8125,6 +8290,9 @@ export const make = Effect.gen(function* () {
                 ? Math.max(item.reviewRoundLimit, item.reviewRound + 1)
                 : item.reviewRoundLimit,
           resumeNote,
+          workerActivityState: "queued",
+          lastWorkerActivityAt: now,
+          consecutiveInterruptCount: 0,
           updatedAt: now,
         };
         yield* store
@@ -11749,6 +11917,15 @@ export const make = Effect.gen(function* () {
           kind: "progress",
           text: owner.review ? `Reviewer: ${text}` : owner.isRelease ? `Release: ${text}` : text,
         });
+        const progressNow = yield* nowIso;
+        yield* store
+          .saveItem({
+            ...owner.item,
+            workerActivityState: "running",
+            lastWorkerActivityAt: progressNow,
+            consecutiveInterruptCount: 0,
+          })
+          .pipe(Effect.mapError(storeFailure("recording live worker activity")));
         return owner.item.projectId;
       }),
     ).pipe(Effect.flatMap((projectId) => changed(projectId)));
@@ -11828,6 +12005,9 @@ export const make = Effect.gen(function* () {
           ...(stillAsking ? {} : { status: "working" as const, attention: null }),
           submittedSummary: clip(summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH),
           submittedAt: now,
+          workerActivityState: stillAsking ? "queued" : "running",
+          lastWorkerActivityAt: now,
+          consecutiveInterruptCount: 0,
           updatedAt: now,
         };
         yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("handing the work in")));
@@ -11971,8 +12151,18 @@ export const make = Effect.gen(function* () {
           }
         }
         yield* store.saveReview(next).pipe(Effect.mapError(storeFailure("saving the grades")));
+        const reviewProgressNow = yield* nowIso;
+        const progressedItem: VibeItemRecord = {
+          ...item,
+          workerActivityState: "running",
+          lastWorkerActivityAt: reviewProgressNow,
+          consecutiveInterruptCount: 0,
+        };
+        yield* store
+          .saveItem(progressedItem)
+          .pipe(Effect.mapError(storeFailure("recording reviewer progress")));
         yield* addNote({
-          item,
+          item: progressedItem,
           kind: "system",
           text: clip(
             [
@@ -11984,7 +12174,7 @@ export const make = Effect.gen(function* () {
             VIBE_NOTE_MAX_LENGTH,
           ),
         });
-        return item;
+        return progressedItem;
       }),
     ).pipe(Effect.flatMap((item) => finishChange(item.projectId)));
 

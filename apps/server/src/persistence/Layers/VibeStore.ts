@@ -64,6 +64,7 @@ import {
   VibeReviewEvidence,
   VibeTag,
   VibeTagStylesMap,
+  VibeWorkerActivityState,
   VibeWorkspaceKind,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -439,6 +440,9 @@ const ItemDbRow = Schema.Struct({
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastTriggeredAt: Schema.NullOr(IsoDateTime),
   scheduleRunCount: NonNegativeInt,
+  workerActivityState: Schema.NullOr(VibeWorkerActivityState),
+  lastWorkerActivityAt: Schema.NullOr(IsoDateTime),
+  consecutiveInterruptCount: NonNegativeInt,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   startedAt: Schema.NullOr(IsoDateTime),
@@ -452,7 +456,51 @@ const NoteDbRow = Schema.Struct({
   kind: VibeNoteKind,
   text: Schema.String,
   createdAt: IsoDateTime,
+  repeatCount: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
+  firstCreatedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  lastOccurredAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  recentTimestampsJson: Schema.optionalKey(NullableString),
 });
+
+const decodeNoteRecentTimestamps = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(Schema.String)),
+);
+const decodeIsoDateTime = Schema.decodeUnknownOption(IsoDateTime);
+
+function toVibeNote(row: typeof NoteDbRow.Type): VibeNote {
+  const repeatCount = row.repeatCount ?? null;
+  if (repeatCount === null || repeatCount <= 1) {
+    return {
+      noteId: row.noteId,
+      itemId: row.itemId,
+      kind: row.kind,
+      text: row.text,
+      createdAt: row.createdAt,
+    };
+  }
+  const decoded = row.recentTimestampsJson
+    ? Option.getOrUndefined(decodeNoteRecentTimestamps(row.recentTimestampsJson))
+    : undefined;
+  const filtered: Array<IsoDateTime> = [];
+  for (const entry of decoded ?? []) {
+    const parsed = decodeIsoDateTime(entry);
+    if (Option.isSome(parsed)) {
+      filtered.push(parsed.value);
+    }
+  }
+  const recentTimestamps = filtered.length > 0 ? filtered.slice(-10) : undefined;
+  return {
+    noteId: row.noteId,
+    itemId: row.itemId,
+    kind: row.kind,
+    text: row.text,
+    createdAt: row.createdAt,
+    repeatCount,
+    ...(row.firstCreatedAt != null ? { firstCreatedAt: row.firstCreatedAt } : {}),
+    ...(row.lastOccurredAt != null ? { lastOccurredAt: row.lastOccurredAt } : {}),
+    ...(recentTimestamps !== undefined ? { recentTimestamps } : {}),
+  };
+}
 
 const ReviewDbRow = Schema.Struct({
   reviewId: VibeReviewId,
@@ -545,6 +593,9 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     nextRunAt: row.nextRunAt,
     lastTriggeredAt: row.lastTriggeredAt,
     scheduleRunCount: row.scheduleRunCount,
+    workerActivityState: row.workerActivityState,
+    lastWorkerActivityAt: row.lastWorkerActivityAt,
+    consecutiveInterruptCount: row.consecutiveInterruptCount,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     startedAt: row.startedAt,
@@ -653,6 +704,9 @@ const ITEM_COLUMNS = `
   next_run_at AS "nextRunAt",
   last_triggered_at AS "lastTriggeredAt",
   schedule_run_count AS "scheduleRunCount",
+  worker_activity_state AS "workerActivityState",
+  last_worker_activity_at AS "lastWorkerActivityAt",
+  consecutive_interrupt_count AS "consecutiveInterruptCount",
   created_at AS "createdAt",
   updated_at AS "updatedAt",
   started_at AS "startedAt",
@@ -1527,6 +1581,9 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         nextRunAt: item.nextRunAt ?? null,
         lastTriggeredAt: item.lastTriggeredAt ?? null,
         scheduleRunCount: item.scheduleRunCount ?? 0,
+        workerActivityState: item.workerActivityState ?? null,
+        lastWorkerActivityAt: item.lastWorkerActivityAt ?? null,
+        consecutiveInterruptCount: item.consecutiveInterruptCount ?? 0,
         updatedAt: item.updatedAt,
         startedAt: item.startedAt,
         completedAt: item.completedAt,
@@ -1548,6 +1605,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             release_conflict_files_json, item_type, priority, tags_json, attachments_json,
             builder_model_selection_json, advisor_model_selection_json, reviewer_model_selection_json,
             fast_mode, schedule_json, schedule_paused, next_run_at, last_triggered_at, schedule_run_count,
+            worker_activity_state, last_worker_activity_at, consecutive_interrupt_count,
             created_at, updated_at, started_at, completed_at
           ) VALUES (
             ${item.keepWorktree ? 1 : 0},             ${item.repositoryRoot ?? null}, ${item.releaseTargetBranch ?? null},
@@ -1571,6 +1629,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             ${values.itemType}, ${values.priority}, ${values.tagsJson}, ${values.attachmentsJson},
             ${values.builderModelSelectionJson}, ${values.advisorModelSelectionJson}, ${values.reviewerModelSelectionJson},
             ${values.fastMode}, ${values.scheduleJson}, ${values.schedulePaused}, ${values.nextRunAt}, ${values.lastTriggeredAt}, ${values.scheduleRunCount},
+            ${values.workerActivityState}, ${values.lastWorkerActivityAt}, ${values.consecutiveInterruptCount},
             ${item.createdAt}, ${values.updatedAt}, ${values.startedAt}, ${values.completedAt}
           )
         `
@@ -1641,6 +1700,9 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             next_run_at = ${values.nextRunAt},
             last_triggered_at = ${values.lastTriggeredAt},
             schedule_run_count = ${values.scheduleRunCount},
+            worker_activity_state = ${values.workerActivityState},
+            last_worker_activity_at = ${values.lastWorkerActivityAt},
+            consecutive_interrupt_count = ${values.consecutiveInterruptCount},
             updated_at = ${values.updatedAt},
             started_at = ${values.startedAt},
             completed_at = ${values.completedAt}
@@ -1657,7 +1719,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         item_id AS "itemId",
         kind,
         text,
-        created_at AS "createdAt"
+        created_at AS "createdAt",
+        repeat_count AS "repeatCount",
+        first_created_at AS "firstCreatedAt",
+        last_occurred_at AS "lastOccurredAt",
+        recent_timestamps_json AS "recentTimestampsJson"
       FROM (
         SELECT
           note_id,
@@ -1665,6 +1731,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           kind,
           text,
           created_at,
+          repeat_count,
+          first_created_at,
+          last_occurred_at,
+          recent_timestamps_json,
           ROW_NUMBER() OVER (
             PARTITION BY item_id ORDER BY created_at DESC, rowid DESC
           ) AS recency
@@ -1689,7 +1759,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         item_id AS "itemId",
         kind,
         text,
-        created_at AS "createdAt"
+        created_at AS "createdAt",
+        repeat_count AS "repeatCount",
+        first_created_at AS "firstCreatedAt",
+        last_occurred_at AS "lastOccurredAt",
+        recent_timestamps_json AS "recentTimestampsJson"
       FROM (
         SELECT
           notes.note_id,
@@ -1697,6 +1771,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           notes.kind,
           notes.text,
           notes.created_at,
+          notes.repeat_count,
+          notes.first_created_at,
+          notes.last_occurred_at,
+          notes.recent_timestamps_json,
           items.status AS item_status,
           ROW_NUMBER() OVER (
             PARTITION BY notes.item_id ORDER BY notes.created_at DESC, notes.rowid DESC
@@ -1719,9 +1797,13 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         item_id AS "itemId",
         kind,
         text,
-        created_at AS "createdAt"
+        created_at AS "createdAt",
+        repeat_count AS "repeatCount",
+        first_created_at AS "firstCreatedAt",
+        last_occurred_at AS "lastOccurredAt",
+        recent_timestamps_json AS "recentTimestampsJson"
       FROM (
-        SELECT note_id, item_id, kind, text, created_at, rowid
+        SELECT note_id, item_id, kind, text, created_at, repeat_count, first_created_at, last_occurred_at, recent_timestamps_json, rowid
         FROM vibe_item_notes
         WHERE item_id = ${itemId}
         ORDER BY created_at DESC, rowid DESC
@@ -2999,6 +3081,19 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.asVoid,
           Effect.mapError(mapStoreError("VibeStore.saveItem")),
         ),
+      recordLiveWorkerProgress: (input) =>
+        sql`
+        UPDATE vibe_items
+        SET worker_activity_state = 'running',
+            last_worker_activity_at = CASE
+              WHEN last_worker_activity_at IS NULL OR last_worker_activity_at < ${input.lastWorkerActivityAt}
+                THEN ${input.lastWorkerActivityAt}
+              ELSE last_worker_activity_at
+            END,
+            consecutive_interrupt_count = 0
+        WHERE item_id = ${input.itemId}
+          AND status IN ('working', 'reviewing')
+      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.recordLiveWorkerProgress"))),
       deleteItem: (itemId) =>
         sql`DELETE FROM vibe_items WHERE item_id = ${itemId}`.pipe(
           Effect.asVoid,
@@ -3034,6 +3129,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.pruneNotes"))),
       listRecentNotes: (projectId, perItem) =>
         listRecentNoteRows({ projectId, perItem: NonNegativeInt.make(perItem) }).pipe(
+          Effect.map((rows) => rows.map(toVibeNote)),
           Effect.mapError(mapStoreError("VibeStore.listRecentNotes")),
         ),
       listSnapshotNotes: (projectId, perActiveItem, perDoneItem) =>
@@ -3041,9 +3137,13 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           projectId,
           perActiveItem: NonNegativeInt.make(perActiveItem),
           perDoneItem: NonNegativeInt.make(perDoneItem),
-        }).pipe(Effect.mapError(mapStoreError("VibeStore.listSnapshotNotes"))),
+        }).pipe(
+          Effect.map((rows) => rows.map(toVibeNote)),
+          Effect.mapError(mapStoreError("VibeStore.listSnapshotNotes")),
+        ),
       listItemNotes: (itemId, limit) =>
         listItemNoteRows({ itemId, limit: NonNegativeInt.make(limit) }).pipe(
+          Effect.map((rows) => rows.map(toVibeNote)),
           Effect.mapError(mapStoreError("VibeStore.listItemNotes")),
         ),
       getReview: (reviewId) =>
