@@ -1105,4 +1105,41 @@ describe("Vibe fast (expedited) modes", () => {
     expect(linked.linkedReleaseIds).toEqual(["rel-1", "rel-2"]);
     expect(linked.supersededRecoveryItemIds).toEqual(["item-dup-1"]);
   });
+
+  it("decodes device resource presets, spaced custom names like Unity Editor, and item requiredResources", () => {
+    const decodeUpdateBoard = Schema.decodeUnknownSync(VibeBoardUpdateInput);
+    const decodeCreateItem = Schema.decodeUnknownSync(VibeItemCreateInput);
+    const decodeUpdateItem = Schema.decodeUnknownSync(VibeItemUpdateInput);
+
+    const updated = decodeUpdateBoard({
+      projectId: "proj-acme",
+      hostResources: [
+        { name: "CPU", capacity: 2, kind: "preset", presetId: "cpu" },
+        { name: "Unity Editor", capacity: 1, kind: "custom", presetId: null },
+      ],
+    });
+    expect(updated.hostResources).toHaveLength(2);
+    expect(updated.hostResources?.[1]?.name).toBe("Unity Editor");
+
+    const heavyCreate = decodeCreateItem({
+      projectId: "proj-acme",
+      title: "Bake lighting",
+      description: "Needs Unity Editor",
+      requiredResources: ["Unity Editor", "CPU"],
+    });
+    expect(heavyCreate.requiredResources).toEqual(["Unity Editor", "CPU"]);
+
+    const routineCreate = decodeCreateItem({
+      projectId: "proj-acme",
+      title: "Fix typo",
+      description: "Routine text edit",
+    });
+    expect(routineCreate.requiredResources).toBeUndefined();
+
+    const cleared = decodeUpdateItem({
+      itemId: "item-1",
+      requiredResources: [],
+    });
+    expect(cleared.requiredResources).toEqual([]);
+  });
 });

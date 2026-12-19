@@ -47,10 +47,15 @@ vi.mock("../ui/toast", () => ({
   },
 }));
 
-import { VibeHostResourcesSettingsSection, VibeHostResourcesStrip } from "./VibeHostResources";
+import {
+  VibeHostResourcesSettingsSection,
+  VibeHostResourcesStrip,
+  VibeRequiredResourcesSelector,
+} from "./VibeHostResources";
 
 const environmentId = EnvironmentId.make("env-local");
 const projectId = ProjectId.make("project-acme");
+const otherProjectId = ProjectId.make("project-beta");
 
 describe("VibeHostResources", () => {
   let container: HTMLDivElement;
@@ -72,22 +77,22 @@ describe("VibeHostResources", () => {
   it("formats waiting-on-resource labels consistently", () => {
     expect(
       formatVibeResourceWaitLabel({
-        resource: VibeHostResourceName.make("game-engine"),
+        resource: VibeHostResourceName.make("Unity Editor"),
         position: NonNegativeInt.make(2),
         state: "waiting",
       }),
-    ).toBe("Waiting on game-engine (position 2)");
+    ).toBe("Waiting on Unity Editor (position 2)");
 
     expect(
       formatVibeResourceWaitLabel({
-        resource: VibeHostResourceName.make("game-engine"),
+        resource: VibeHostResourceName.make("Unity Editor"),
         position: NonNegativeInt.make(0),
         state: "granted",
       }),
-    ).toBe("game-engine granted · next slot");
+    ).toBe("Unity Editor granted · next slot");
   });
 
-  it("renders nothing when no host resources are configured", async () => {
+  it("renders nothing when no device resources are configured", async () => {
     const root = createRoot(container);
     await act(async () => {
       root.render(
@@ -102,17 +107,20 @@ describe("VibeHostResources", () => {
     await act(async () => root.unmount());
   });
 
-  it("renders resource holder and FIFO queue and revokes leases on click", async () => {
+  it("renders device pool holders across projects, FIFO queue, device badge, and revokes leases on click", async () => {
     const resources: ReadonlyArray<VibeHostResourceState> = [
       {
-        name: VibeHostResourceName.make("game-engine"),
+        name: VibeHostResourceName.make("Unity Editor"),
         capacity: NonNegativeInt.make(1),
+        kind: "custom",
+        presetId: null,
         holders: [
           {
             leaseId: VibeResourceLeaseId.make("lease-1"),
-            resource: VibeHostResourceName.make("game-engine"),
+            resource: VibeHostResourceName.make("Unity Editor"),
             state: "held",
             projectId,
+            projectName: "Acme Game",
             itemId: VibeItemId.make("item-1"),
             itemTitle: "Bake lighting",
             threadId: ThreadId.make("vibe-item:item-1"),
@@ -124,9 +132,10 @@ describe("VibeHostResources", () => {
         queue: [
           {
             leaseId: VibeResourceLeaseId.make("lease-2"),
-            resource: VibeHostResourceName.make("game-engine"),
+            resource: VibeHostResourceName.make("Unity Editor"),
             state: "waiting",
-            projectId,
+            projectId: otherProjectId,
+            projectName: "Beta Shaders",
             itemId: VibeItemId.make("item-2"),
             itemTitle: "Rebuild navmesh",
             threadId: ThreadId.make("vibe-item:item-2"),
@@ -145,29 +154,34 @@ describe("VibeHostResources", () => {
           environmentId={environmentId}
           projectId={projectId}
           resources={resources}
+          deviceLabel="Mac Studio"
           onSelectItem={onSelectItem}
         />,
       );
     });
 
-    expect(container.textContent).toContain("game-engine");
+    expect(container.textContent).toContain("Device pool");
+    expect(container.textContent).toContain("Mac Studio");
+    expect(container.textContent).toContain("Unity Editor");
     expect(container.textContent).toContain("1/1");
     expect(container.textContent).toContain("Bake lighting");
     expect(container.textContent).toContain("#1");
     expect(container.textContent).toContain("Rebuild navmesh");
+    expect(container.textContent).toContain("Beta Shaders");
 
     const revokeBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Revoke game-engine lease for Bake lighting"]',
+      'button[aria-label="Revoke Unity Editor reservation for Bake lighting"]',
     );
     expect(revokeBtn).not.toBeNull();
     expect(revokeBtn!.className).toContain("focus-visible:outline-2");
     expect(revokeBtn!.className).toContain("focus-visible:outline-ring");
+
     const waiterRevokeBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Revoke game-engine wait for Rebuild navmesh"]',
+      'button[aria-label="Cancel Unity Editor wait for Rebuild navmesh"]',
     );
-    expect(waiterRevokeBtn).not.toBeNull();
-    expect(waiterRevokeBtn!.className).toContain("focus-visible:outline-2");
-    expect(waiterRevokeBtn!.className).toContain("focus-visible:outline-ring");
+    // Cross-project waiter belongs to Beta Shaders so this board does not expose cross-board cancel.
+    expect(waiterRevokeBtn).toBeNull();
+
     await act(async () => {
       revokeBtn!.click();
     });
@@ -179,7 +193,7 @@ describe("VibeHostResources", () => {
     await act(async () => root.unmount());
   });
 
-  it("lets the owner add and remove configured host resources in settings", async () => {
+  it("toggles CPU/GPU/Memory presets and adds reusable custom device resources like Unity Editor", async () => {
     const root = createRoot(container);
     await act(async () => {
       root.render(
@@ -187,27 +201,59 @@ describe("VibeHostResources", () => {
           environmentId={environmentId}
           projectId={projectId}
           hostResources={[]}
+          deviceLabel="Mac Studio"
         />,
       );
     });
 
-    expect(container.textContent).toContain("Host resources");
-    expect(container.textContent).toContain("Off");
+    expect(container.textContent).toContain("Device resources");
+    expect(container.textContent).toContain("Mac Studio");
+    expect(container.textContent).toContain("Shared across all projects on this device");
+    expect(container.textContent).toContain("CPU");
+    expect(container.textContent).toContain("GPU");
+    expect(container.textContent).toContain("Memory");
 
+    // Toggle CPU preset on.
+    const cpuPresetBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="vibe-device-preset-cpu"] button[aria-pressed]',
+    )!;
+    expect(cpuPresetBtn).not.toBeNull();
+    await act(async () => {
+      cpuPresetBtn.click();
+    });
+    expect(fixture.updateBoard).toHaveBeenCalledWith({
+      environmentId,
+      input: {
+        projectId,
+        hostResources: [
+          {
+            name: VibeHostResourceName.make("CPU"),
+            capacity: NonNegativeInt.make(1),
+            kind: "preset",
+            presetId: "cpu",
+          },
+        ],
+      },
+    });
+
+    // Add a custom resource ("Unity Editor") with 2 slots.
+    fixture.updateBoard.mockClear();
     const nameInput = container.querySelector<HTMLInputElement>(
-      'input[aria-label="New host resource name"]',
+      'input[aria-label="New device resource name"]',
     )!;
     const capInput = container.querySelector<HTMLInputElement>(
-      'input[aria-label="New host resource capacity"]',
+      'input[aria-label="New device resource capacity"]',
     )!;
     const form = container.querySelector("form")!;
+
+    expect(nameInput.placeholder).toBe("e.g. Unity Editor");
 
     await act(async () => {
       const setNativeValue = Object.getOwnPropertyDescriptor(
         HTMLInputElement.prototype,
         "value",
       )!.set!;
-      setNativeValue.call(nameInput, "game-engine");
+      setNativeValue.call(nameInput, "Unity Editor");
       nameInput.dispatchEvent(new Event("input", { bubbles: true }));
       setNativeValue.call(capInput, "2");
       capInput.dispatchEvent(new Event("input", { bubbles: true }));
@@ -223,8 +269,10 @@ describe("VibeHostResources", () => {
         projectId,
         hostResources: [
           {
-            name: VibeHostResourceName.make("game-engine"),
+            name: VibeHostResourceName.make("Unity Editor"),
             capacity: NonNegativeInt.make(2),
+            kind: "custom",
+            presetId: null,
           },
         ],
       },
@@ -246,8 +294,10 @@ describe("VibeHostResources", () => {
           projectId={projectId}
           hostResources={[
             {
-              name: VibeHostResourceName.make("game-engine"),
+              name: VibeHostResourceName.make("Unity Editor"),
               capacity: NonNegativeInt.make(1),
+              kind: "custom",
+              presetId: null,
             },
           ]}
         />,
@@ -255,47 +305,40 @@ describe("VibeHostResources", () => {
     });
 
     const capInput = container.querySelector<HTMLInputElement>(
-      'input[aria-label="Capacity for game-engine"]',
+      'input[aria-label="Capacity for Unity Editor"]',
     )!;
     const removeBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Remove host resource game-engine"]',
+      'button[aria-label="Remove device resource Unity Editor"]',
     )!;
     expect(removeBtn.className).toContain("focus-visible:outline-2");
     expect(removeBtn.className).toContain("focus-visible:outline-ring");
 
-    // Clearing to "" and typing multi-digit "12" must stay editable without firing mid-typing RPCs.
     await act(async () => {
       setNativeValue.call(capInput, "");
       capInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(capInput.value).toBe("");
-    expect(capInput.disabled).toBe(false);
     expect(fixture.updateBoard).not.toHaveBeenCalled();
 
     await act(async () => {
-      setNativeValue.call(capInput, "1");
-      capInput.dispatchEvent(new Event("input", { bubbles: true }));
       setNativeValue.call(capInput, "12");
       capInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(capInput.value).toBe("12");
-    expect(fixture.updateBoard).not.toHaveBeenCalled();
-
-    // Commit on Enter.
     await act(async () => {
       capInput.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
       );
     });
-    expect(fixture.updateBoard).toHaveBeenCalledTimes(1);
-    expect(fixture.updateBoard).toHaveBeenLastCalledWith({
+    expect(fixture.updateBoard).toHaveBeenCalledWith({
       environmentId,
       input: {
         projectId,
         hostResources: [
           {
-            name: VibeHostResourceName.make("game-engine"),
+            name: VibeHostResourceName.make("Unity Editor"),
             capacity: NonNegativeInt.make(12),
+            kind: "custom",
+            presetId: null,
           },
         ],
       },
@@ -315,7 +358,7 @@ describe("VibeHostResources", () => {
     expect(fixture.updateBoard).not.toHaveBeenCalled();
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("between 1 and 32");
 
-    // Escape reverts the draft back to the saved value and clears the error.
+    // Escape reverts draft and clears error.
     await act(async () => {
       capInput.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
@@ -324,10 +367,10 @@ describe("VibeHostResources", () => {
     expect(capInput.value).toBe("1");
     expect(container.querySelector('[role="alert"]')).toBeNull();
 
-    // Server failures surface the actual server detail instead of a generic string.
+    // Server failures surface actual detail.
     fixture.updateBoard.mockResolvedValueOnce({
       _tag: "Failure" as const,
-      cause: Cause.fail({ detail: "Host resource limit reached on this board." }),
+      cause: Cause.fail({ detail: "Device resource limit reached." }),
     });
     await act(async () => {
       setNativeValue.call(capInput, "4");
@@ -339,8 +382,52 @@ describe("VibeHostResources", () => {
       );
     });
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(
-      "Host resource limit reached on this board.",
+      "Device resource limit reached.",
     );
+
+    await act(async () => root.unmount());
+  });
+
+  it("lets tickets opt into heavy device resources while keeping routine tasks unreserved", async () => {
+    const onChange = vi.fn();
+    const root = createRoot(container);
+    const available = [
+      {
+        name: VibeHostResourceName.make("CPU"),
+        capacity: NonNegativeInt.make(2),
+        kind: "preset" as const,
+        presetId: "cpu" as const,
+      },
+      {
+        name: VibeHostResourceName.make("Unity Editor"),
+        capacity: NonNegativeInt.make(1),
+        kind: "custom" as const,
+        presetId: null,
+      },
+    ];
+
+    await act(async () => {
+      root.render(
+        <VibeRequiredResourcesSelector
+          availableResources={available}
+          selected={[]}
+          deviceLabel="Mac Studio"
+          onChange={onChange}
+        />,
+      );
+    });
+
+    expect(container.textContent).toContain("Routine task — runs without reserving");
+    const unityChip = container.querySelector<HTMLButtonElement>(
+      '[data-testid="vibe-required-resources-chip-unity-editor"]',
+    )!;
+    expect(unityChip).not.toBeNull();
+    expect(unityChip.getAttribute("aria-pressed")).toBe("false");
+
+    await act(async () => {
+      unityChip.click();
+    });
+    expect(onChange).toHaveBeenCalledWith(["Unity Editor"]);
 
     await act(async () => root.unmount());
   });

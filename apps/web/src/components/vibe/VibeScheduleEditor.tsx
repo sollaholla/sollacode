@@ -16,6 +16,11 @@ import { useId, useMemo } from "react";
 
 import { Input } from "~/components/ui/input";
 import { cn } from "~/lib/utils";
+import {
+  VIBE_NATIVE_COMPACT_INPUT_CLASS,
+  VIBE_NUMERIC_INPUT_CLASS,
+  VIBE_NUMERIC_INPUT_INNER_CLASS,
+} from "./vibeFieldStyles";
 
 const MODE_OPTIONS: ReadonlyArray<{
   readonly mode: VibeScheduleDraftMode;
@@ -176,7 +181,7 @@ export function VibeScheduleEditor({
               disabled={disabled}
               value={draft.onceDateTimeLocal}
               onChange={(event) => onChange({ ...draft, onceDateTimeLocal: event.target.value })}
-              className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              className={cn(VIBE_NATIVE_COMPACT_INPUT_CLASS, "w-full")}
             />
           </div>
           <div className="flex flex-wrap items-center gap-1">
@@ -225,7 +230,8 @@ export function VibeScheduleEditor({
               disabled={disabled}
               value={draft.everyMinutes}
               aria-label="Repeat every minutes"
-              className="w-24"
+              className={cn(VIBE_NUMERIC_INPUT_CLASS, "w-24")}
+              inputClassName={VIBE_NUMERIC_INPUT_INNER_CLASS}
               onChange={(event) => onChange({ ...draft, everyMinutes: event.target.value })}
             />
             <span className="text-[11px] text-muted-foreground">minutes</span>
@@ -265,7 +271,7 @@ export function VibeScheduleEditor({
               disabled={disabled}
               value={draft.intervalStartAtLocal}
               onChange={(event) => onChange({ ...draft, intervalStartAtLocal: event.target.value })}
-              className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              className={cn(VIBE_NATIVE_COMPACT_INPUT_CLASS, "w-full")}
             />
           </div>
         </div>

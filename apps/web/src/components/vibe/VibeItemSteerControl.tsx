@@ -32,6 +32,7 @@ import {
   VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
   VIBE_DETAIL_ACTION_CONTROL_CLASS,
 } from "./vibeCardControls";
+import { VIBE_TEXTAREA_CLASS } from "./vibeFieldStyles";
 import {
   useVibeSteerAttachments,
   VibeSteerAttachmentStrip,
@@ -521,7 +522,10 @@ export function VibeItemSteerPanel({
         onChange={(event) => steer.setDraft(event.target.value)}
         onPaste={steer.handlePaste}
         onKeyDown={handleKeyDown}
-        className="w-full resize-none rounded-md border border-border/80 bg-background px-2 py-1.5 text-base leading-snug text-foreground placeholder:text-muted-foreground/75 focus-visible:border-primary/60 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 md:text-xs"
+        className={cn(
+          "w-full resize-none rounded-md border border-border/80 bg-background px-2.5 py-1.5 text-xs leading-snug text-foreground placeholder:text-muted-foreground/75 focus-visible:border-primary/60 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60",
+          VIBE_TEXTAREA_CLASS,
+        )}
       />
       {steer.error ? (
         <p id={steer.errorId} role="alert" className="text-[11px] leading-snug text-destructive">

@@ -29,6 +29,7 @@ import {
   VibeReleaseHistoryEntry,
   type VibeResourceLeaseId,
   type VibeResourceLeaseState,
+  type VibeHostResourceConfig,
   type VibeHostResourceName,
   VibeReview,
   type VibeItemId,
@@ -1041,6 +1042,16 @@ export interface VibeStoreShape {
     keepCount: number,
   ) => Effect.Effect<number, ProjectionRepositoryError>;
 
+  // Device-wide resource pool (shared across all projects on this execution device)
+  readonly listDeviceResources: () => Effect.Effect<
+    ReadonlyArray<VibeHostResourceConfig>,
+    ProjectionRepositoryError
+  >;
+  readonly replaceDeviceResources: (
+    resources: ReadonlyArray<VibeHostResourceConfig>,
+    updatedAt: IsoDateTime,
+  ) => Effect.Effect<ReadonlyArray<VibeHostResourceConfig>, ProjectionRepositoryError>;
+
   // Host-wide FIFO resource leases
   readonly listResourceLeases: (
     resourceKey?: string,
@@ -1161,6 +1172,7 @@ export interface VibeAutoIntakeRunRecord {
   readonly attachments: ReadonlyArray<ChatImageAttachment>;
   readonly modelSelection: ModelSelection | null;
   readonly keepWorktree: boolean | null;
+  readonly requiredResources: ReadonlyArray<VibeHostResourceName>;
   readonly threadId: ThreadId | null;
   readonly status: VibeAutoIntakeStatus;
   readonly failureKind: VibeAutoIntakeFailureKind | null;

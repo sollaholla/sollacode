@@ -66,4 +66,22 @@ describe("Input mobile and coarse-pointer sizing", () => {
     expect(inputMatch![0]).toContain("pointer-coarse:text-[length:max(1rem,1em)]");
     expect(inputMatch![0]).toContain("pointer-coarse:leading-11");
   });
+
+  it("supports custom compact inputClassName on desktop while preserving coarse-pointer protections", () => {
+    const html = renderToStaticMarkup(
+      <Input
+        size="sm"
+        className="border-input/80 bg-background/90 text-xs"
+        inputClassName="h-8 sm:h-7.5 px-2.5 text-xs leading-5"
+        aria-label="Compact Vibe field"
+      />,
+    );
+    const inputMatch = html.match(/<input[^>]*data-slot="input"[^>]*>/);
+    expect(inputMatch).not.toBeNull();
+    expect(inputMatch![0]).toContain("sm:h-7.5");
+    expect(inputMatch![0]).toContain("px-2.5");
+    expect(inputMatch![0]).toContain("pointer-coarse:h-11");
+    expect(inputMatch![0]).toContain("pointer-coarse:text-[length:max(1rem,1em)]");
+    expect(inputMatch![0]).toContain("pointer-coarse:leading-11");
+  });
 });

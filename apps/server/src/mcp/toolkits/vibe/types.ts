@@ -526,6 +526,14 @@ export const VibeBoardToolInput = Schema.Struct({
     description:
       "Optional persisted image attachment IDs (for example from a Vibe Auto intake prompt) to attach on create_item or add on update_item.",
   }),
+  requiredResources: Schema.optional(
+    Schema.NullOr(
+      Schema.Array(VibeHostResourceName).check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES)),
+    ),
+  ).annotate({
+    description:
+      "Optional device-wide resource names for heavy work on create_item or update_item (e.g. ['GPU', 'Unity Editor']). Only select resources the item is likely to need; omit for routine/lightweight work.",
+  }),
   schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)).annotate({
     description:
       "Optional one-time or recurring schedule for create_item or update_item (pass null on update_item to clear/unschedule). Supports { kind: 'once', runAt, timezone?, enabled? }, { kind: 'interval', everyMinutes, startAt?, timezone?, enabled? }, { kind: 'daily', hour, minute, timezone, enabled? }, { kind: 'weekly', weekdays: [0..6], hour, minute, timezone, enabled? }, or { kind: 'cron', expression: '<min> <hour> <dom> <mon> <dow>', timezone, enabled? }. Scheduled items run in place and never duplicate in the queue.",

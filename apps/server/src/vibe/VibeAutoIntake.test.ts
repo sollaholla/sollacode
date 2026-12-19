@@ -499,4 +499,75 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
       assert.equal((snap.autoIntakeRuns ?? []).length, 0);
     }).pipe(Effect.provide(makeTestLayer(world)));
   });
+
+  it.effect(
+    "shares device resource presets and custom resources into Auto intake prompts and persists requiredResources on heavy tickets while keeping routine tickets unreserved",
+    () => {
+      const world: TestWorld = {
+        commands: [],
+        shells: new Map(),
+        defaultModel: model,
+      };
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const boards = yield* VibeBoards;
+
+        // Configure device pool from Project A — Project B shares the exact same execution device pool.
+        yield* boards.updateBoard({
+          projectId: projectA,
+          hostResources: [
+            {
+              name: "CPU" as never,
+              capacity: NonNegativeInt.make(2),
+              kind: "preset",
+              presetId: "cpu",
+            },
+            {
+              name: "Unity Editor" as never,
+              capacity: NonNegativeInt.make(1),
+              kind: "custom",
+              presetId: null,
+            },
+          ],
+        });
+
+        const snapB = yield* boards.snapshot(projectB);
+        assert.deepEqual(
+          (snapB.board.hostResources ?? []).map((entry) => entry.name),
+          ["CPU", "Unity Editor"],
+        );
+
+        // Start Auto intake on Project B and verify the agent prompt exposes device resources + opt-in guidance.
+        yield* boards.autoIntake({
+          projectId: projectB,
+          prompt: "Rebuild scene lightmaps in Unity and also fix a README typo",
+        });
+        const turnStart = [...world.commands]
+          .toReversed()
+          .find((cmd) => cmd.type === "thread.turn.start");
+        assert.isDefined(turnStart);
+        if (turnStart?.type === "thread.turn.start") {
+          assert.include(turnStart.message.text, "Unity Editor");
+          assert.include(turnStart.message.text, "CPU");
+          assert.include(turnStart.message.text, "requiredResources");
+        }
+
+        // Heavy ticket persists requiredResources; routine ticket remains unreserved without extra prompt.
+        const heavy = yield* boards.createItem({
+          projectId: projectB,
+          title: "Rebuild scene lightmaps",
+          description: "Open Unity Editor and rebake lighting",
+          requiredResources: ["Unity Editor" as never],
+        });
+        const routine = yield* boards.createItem({
+          projectId: projectB,
+          title: "Fix README typo",
+          description: "Routine documentation edit",
+        });
+
+        assert.deepEqual(heavy.requiredResources, ["Unity Editor"]);
+        assert.deepEqual(routine.requiredResources ?? [], []);
+      }).pipe(Effect.provide(makeTestLayer(world)));
+    },
+  );
 });

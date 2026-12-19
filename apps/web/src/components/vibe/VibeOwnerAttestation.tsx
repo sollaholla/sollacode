@@ -17,6 +17,7 @@ import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 import { usePendingActionGuard } from "./usePendingActionGuard";
 import { Textarea } from "../ui/textarea";
+import { VIBE_TEXTAREA_CLASS } from "./vibeFieldStyles";
 
 const attestedAtFormat = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
@@ -166,7 +167,8 @@ function OwnerCriterionRow({
           <Textarea
             id={noteId}
             size="sm"
-            textareaClassName="sm:max-md:text-base pointer-coarse:text-base"
+            rows={2}
+            textareaClassName={VIBE_TEXTAREA_CLASS}
             value={note}
             maxLength={VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH}
             disabled={busy}
