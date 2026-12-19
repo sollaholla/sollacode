@@ -31,6 +31,7 @@ import {
   KanbanSquareIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  SparklesIcon,
   WifiOffIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -282,6 +283,7 @@ function VibeProjectCard({
   const activeAgents = displayStatus?.activeAgents ?? 0;
   const maxAgents = board?.maxConcurrentAgents ?? 1;
   const scheduled = board?.counts.scheduled ?? 0;
+  const routing = board?.counts.routing ?? 0;
   // Future and paused schedules are a subset of the server's queued rows.
   const ready = Math.max(0, (board?.counts.queued ?? 0) - scheduled);
 
@@ -359,13 +361,29 @@ function VibeProjectCard({
           <span className="tabular-nums font-semibold text-foreground">{activeAgents}</span>
           <span>/ {maxAgents} agents</span>
         </span>
-        {scheduled > 0 && (
+        {(scheduled > 0 || routing > 0) && (
           <span
-            data-slot="vibe-overview-scheduled-chip"
-            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground"
+            data-slot="vibe-overview-status-chips"
+            className="inline-flex flex-wrap items-center gap-1.5"
           >
-            <ClockIcon className="size-3 shrink-0" aria-hidden />
-            {scheduled} scheduled
+            {scheduled > 0 && (
+              <span
+                data-slot="vibe-overview-scheduled-chip"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground"
+              >
+                <ClockIcon className="size-3 shrink-0" aria-hidden />
+                {scheduled} scheduled
+              </span>
+            )}
+            {routing > 0 && (
+              <span
+                data-slot="vibe-overview-routing-chip"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium tabular-nums text-sky-700 dark:text-sky-300"
+              >
+                <SparklesIcon className="size-3 shrink-0" aria-hidden />
+                {routing} routing
+              </span>
+            )}
           </span>
         )}
         <span className="tabular-nums">

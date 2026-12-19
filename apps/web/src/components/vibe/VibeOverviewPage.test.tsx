@@ -363,6 +363,157 @@ describe("VibeOverviewPage", () => {
     },
   );
 
+  it.each([
+    { queued: 2, scheduled: 0, routing: 0, expectedReady: 2 },
+    { queued: 2, scheduled: 0, routing: 1, expectedReady: 2 },
+    { queued: 0, scheduled: 0, routing: 3, expectedReady: 0 },
+    { queued: 3, scheduled: 1, routing: 1, expectedReady: 2 },
+    { queued: 14, scheduled: 12, routing: 4, expectedReady: 2 },
+  ])(
+    "renders routing chip beside scheduled independently of queued/scheduled (queued=$queued, scheduled=$scheduled, routing=$routing)",
+    async ({ queued, scheduled, routing, expectedReady }) => {
+      const environmentId = "env-1" as EnvironmentId;
+      const projectId = "proj-routing" as ProjectId;
+      fixture.projects = [
+        { environmentId, id: projectId, title: "Studio", workspaceRoot: "/studio" },
+      ];
+      const board = makeBoardSummary(projectId);
+      fixture.overviewResult = AsyncResult.success({
+        boards: [
+          {
+            ...board,
+            counts: {
+              ...board.counts,
+              queued,
+              ...(scheduled > 0 ? { scheduled } : {}),
+              ...(routing > 0 ? { routing } : {}),
+            },
+          },
+        ],
+      });
+      const container = document.body.appendChild(document.createElement("div"));
+      const root = createRoot(container);
+      try {
+        await act(async () =>
+          root.render(
+            <SidebarProvider>
+              <VibeOverviewPage />
+            </SidebarProvider>,
+          ),
+        );
+        const card = container
+          .querySelector('[data-testid="vibe-overview-project-title"]')!
+          .closest("button")!;
+        const queueTile = card.querySelector('[data-slot="vibe-overview-queue-tile"]')!;
+        expect(queueTile.textContent).toBe(`${expectedReady}Queue`);
+        const scheduledChip = card.querySelector('[data-slot="vibe-overview-scheduled-chip"]');
+        const routingChip = card.querySelector('[data-slot="vibe-overview-routing-chip"]');
+        if (scheduled > 0) {
+          expect(scheduledChip?.textContent).toBe(`${scheduled} scheduled`);
+        } else {
+          expect(scheduledChip).toBeNull();
+        }
+        if (routing > 0) {
+          expect(routingChip?.textContent).toBe(`${routing} routing`);
+          if (scheduled > 0) {
+            // Routing sits directly beside Scheduled inside the shared status chips cluster.
+            expect(scheduledChip?.nextElementSibling).toBe(routingChip);
+          }
+        } else {
+          expect(routingChip).toBeNull();
+        }
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    },
+  );
+
+  it("updates routing counts live across transitions while keeping projects isolated", async () => {
+    const environmentId = "env-1" as EnvironmentId;
+    const projectA = "proj-alpha" as ProjectId;
+    const projectB = "proj-beta" as ProjectId;
+    fixture.projects = [
+      { environmentId, id: projectA, title: "Alpha", workspaceRoot: "/alpha" },
+      { environmentId, id: projectB, title: "Beta", workspaceRoot: "/beta" },
+    ];
+    const boardA = makeBoardSummary(projectA);
+    const boardB = makeBoardSummary(projectB);
+    fixture.overviewResult = AsyncResult.success({
+      boards: [
+        { ...boardA, counts: { ...boardA.counts, queued: 2, scheduled: 1 } },
+        { ...boardB, counts: { ...boardB.counts, queued: 1 } },
+      ],
+    });
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const cardFor = (title: string) =>
+      [...container.querySelectorAll('[data-testid="vibe-overview-project-title"]')]
+        .find((node) => node.textContent === title)!
+        .closest("button")!;
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(cardFor("Alpha").querySelector('[data-slot="vibe-overview-routing-chip"]')).toBeNull();
+      expect(cardFor("Beta").querySelector('[data-slot="vibe-overview-routing-chip"]')).toBeNull();
+
+      // Transition 0 -> 1 -> 2 on Alpha while Beta stays isolated at 0.
+      fixture.overviewResult = AsyncResult.success({
+        boards: [
+          { ...boardA, counts: { ...boardA.counts, queued: 2, scheduled: 1, routing: 1 } },
+          { ...boardB, counts: { ...boardB.counts, queued: 1 } },
+        ],
+      });
+      await act(async () => publishFixture());
+      expect(
+        cardFor("Alpha").querySelector('[data-slot="vibe-overview-routing-chip"]')?.textContent,
+      ).toBe("1 routing");
+      expect(
+        cardFor("Alpha").querySelector('[data-slot="vibe-overview-scheduled-chip"]')?.textContent,
+      ).toBe("1 scheduled");
+      expect(
+        cardFor("Alpha").querySelector('[data-slot="vibe-overview-queue-tile"]')?.textContent,
+      ).toBe("1Queue");
+      expect(cardFor("Beta").querySelector('[data-slot="vibe-overview-routing-chip"]')).toBeNull();
+
+      fixture.overviewResult = AsyncResult.success({
+        boards: [
+          { ...boardA, counts: { ...boardA.counts, queued: 2, scheduled: 1, routing: 2 } },
+          { ...boardB, counts: { ...boardB.counts, queued: 1 } },
+        ],
+      });
+      await act(async () => publishFixture());
+      expect(
+        cardFor("Alpha").querySelector('[data-slot="vibe-overview-routing-chip"]')?.textContent,
+      ).toBe("2 routing");
+      expect(cardFor("Beta").querySelector('[data-slot="vibe-overview-routing-chip"]')).toBeNull();
+
+      // Transition back to 0 (completion/failure/cancellation).
+      fixture.overviewResult = AsyncResult.success({
+        boards: [
+          { ...boardA, counts: { ...boardA.counts, queued: 3, scheduled: 1 } },
+          { ...boardB, counts: { ...boardB.counts, queued: 1 } },
+        ],
+      });
+      await act(async () => publishFixture());
+      expect(cardFor("Alpha").querySelector('[data-slot="vibe-overview-routing-chip"]')).toBeNull();
+      expect(
+        cardFor("Alpha").querySelector('[data-slot="vibe-overview-scheduled-chip"]')?.textContent,
+      ).toBe("1 scheduled");
+      expect(
+        cardFor("Alpha").querySelector('[data-slot="vibe-overview-queue-tile"]')?.textContent,
+      ).toBe("2Queue");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   it("bounds long project and environment labels and opens the same scoped board", async () => {
     const environmentId = "env-1" as EnvironmentId;
     const projectId = "proj-long-name" as ProjectId;
@@ -2021,7 +2172,7 @@ describe("VibeOverviewPage", () => {
   });
 
   defineTest.runIf(inBrowser)(
-    "browser geometry keeps Queue readable and scheduled chips single-line and unclipped on narrow cards and desktop grids",
+    "browser geometry keeps Queue readable and scheduled + routing chips single-line and unclipped on narrow cards and desktop grids",
     async () => {
       const environmentId = "env-1" as EnvironmentId;
       fixture.projects = [
@@ -2050,11 +2201,27 @@ describe("VibeOverviewPage", () => {
             counts: { queued: 2, working: 1, reviewing: 0, done: 0, needsYou: 0, scheduled: 0 },
           }),
           makeBoardSummary("proj-one", {
-            counts: { queued: 1, working: 1, reviewing: 0, done: 0, needsYou: 0, scheduled: 1 },
+            counts: {
+              queued: 1,
+              working: 1,
+              reviewing: 0,
+              done: 0,
+              needsYou: 0,
+              scheduled: 0,
+              routing: 1,
+            },
             activeTitles: ["Verify narrow card counts without clipping or wrapping"],
           }),
           makeBoardSummary("proj-many", {
-            counts: { queued: 14, working: 0, reviewing: 1, done: 3, needsYou: 0, scheduled: 12 },
+            counts: {
+              queued: 14,
+              working: 0,
+              reviewing: 1,
+              done: 3,
+              needsYou: 0,
+              scheduled: 12,
+              routing: 4,
+            },
           }),
         ],
       });
@@ -2103,9 +2270,9 @@ describe("VibeOverviewPage", () => {
             );
 
             const expectations = [
-              { title: "Acme", ready: "2", scheduled: 0 },
-              { title: "Studio", ready: "0", scheduled: 1 },
-              { title: "Harbor", ready: "2", scheduled: 12 },
+              { title: "Acme", ready: "2", scheduled: 0, routing: 0 },
+              { title: "Studio", ready: "1", scheduled: 0, routing: 1 },
+              { title: "Harbor", ready: "2", scheduled: 12, routing: 4 },
             ] as const;
 
             for (const item of expectations) {
@@ -2126,21 +2293,46 @@ describe("VibeOverviewPage", () => {
                 (Number.isFinite(queueLineHeight) ? queueLineHeight : 16) * 1.4,
               );
 
-              const chip = card.querySelector<HTMLElement>(
+              const chipGroup = card.querySelector<HTMLElement>(
+                '[data-slot="vibe-overview-status-chips"]',
+              );
+              const scheduledChip = card.querySelector<HTMLElement>(
                 '[data-slot="vibe-overview-scheduled-chip"]',
               );
+              const routingChip = card.querySelector<HTMLElement>(
+                '[data-slot="vibe-overview-routing-chip"]',
+              );
               if (item.scheduled === 0) {
-                expect(chip).toBeNull();
+                expect(scheduledChip).toBeNull();
               } else {
-                expect(chip).not.toBeNull();
-                expect(chip!.textContent).toBe(`${item.scheduled} scheduled`);
-                const chipRect = chip!.getBoundingClientRect();
-                expect(chip!.scrollWidth).toBeLessThanOrEqual(chip!.clientWidth + 1);
-                // Dedicated single-line pill stays within card bounds and never overlaps siblings.
+                expect(scheduledChip).not.toBeNull();
+                expect(scheduledChip!.textContent).toBe(`${item.scheduled} scheduled`);
+                const chipRect = scheduledChip!.getBoundingClientRect();
+                expect(scheduledChip!.scrollWidth).toBeLessThanOrEqual(
+                  scheduledChip!.clientWidth + 1,
+                );
                 expect(chipRect.height).toBeLessThanOrEqual(26);
                 expect(chipRect.left).toBeGreaterThanOrEqual(cardRect.left - 1);
                 expect(chipRect.right).toBeLessThanOrEqual(cardRect.right + 1);
-                const statsRow = chip!.parentElement!;
+              }
+              if (item.routing === 0) {
+                expect(routingChip).toBeNull();
+              } else {
+                expect(routingChip).not.toBeNull();
+                expect(routingChip!.textContent).toBe(`${item.routing} routing`);
+                const chipRect = routingChip!.getBoundingClientRect();
+                expect(routingChip!.scrollWidth).toBeLessThanOrEqual(routingChip!.clientWidth + 1);
+                expect(chipRect.height).toBeLessThanOrEqual(26);
+                expect(chipRect.left).toBeGreaterThanOrEqual(cardRect.left - 1);
+                expect(chipRect.right).toBeLessThanOrEqual(cardRect.right + 1);
+              }
+              if (item.scheduled === 0 && item.routing === 0) {
+                expect(chipGroup).toBeNull();
+              } else {
+                expect(chipGroup).not.toBeNull();
+                // Both chips inside the cluster and siblings in the meta row stay separate and non-overlapping.
+                expectSeparateTargets([...chipGroup!.children] as HTMLElement[], []);
+                const statsRow = chipGroup!.parentElement!;
                 expectSeparateTargets([...statsRow.children] as HTMLElement[], []);
               }
             }
