@@ -67,8 +67,8 @@ jobs:
       !failure() && !cancelled() &&
       (github.event_name != 'schedule' || needs.check_changes.outputs.has_changes == 'true')
     runs-on: ubuntu-24.04
-    # Only names the release and stops anything private. Checks and tests run
-    # beside the builds, and nothing is published unless all of them pass.
+    # Only names the release. Public-safety, checks, tests, and builds fan out
+    # immediately in parallel, and nothing is published unless all of them pass.
     timeout-minutes: 10
     outputs:
       release_channel: ${{ steps.release_meta.outputs.release_channel }}
@@ -150,9 +150,6 @@ jobs:
             fi
           fi
 
-      - name: Check nothing private is published
-        run: node scripts/check-public-safety.ts --tree
-
       - id: previous_tag
         name: Resolve previous release tag
         run: |
@@ -160,6 +157,28 @@ jobs:
             --channel "${{ steps.release_meta.outputs.release_channel }}" \
             --current-tag "${{ steps.release_meta.outputs.tag }}" \
             --github-output
+
+  public_safety:
+    name: Check public safety
+    needs: [check_changes]
+    if: |
+      !failure() && !cancelled() &&
+      (github.event_name != 'schedule' || needs.check_changes.outputs.has_changes == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Check nothing private is published
+        run: node scripts/check-public-safety.ts --tree
 
   check_ci:
     name: Check if CI already passed
@@ -236,16 +255,49 @@ jobs:
       fail-fast: false
       matrix:
         # The server suite runs one file at a time because parallel files turn
-        # flaky under load, so it is split across machines instead.
+        # flaky under load, so it is split across 6 machines. Web tests install
+        # Chromium and run across 3 shards while non-web packages run without it.
         include:
           - label: packages
-            command: vp run --filter '!t3' --filter '!@t3tools/monorepo' test
-          - label: server 1 of 3
-            command: vp run --filter t3 test --shard=1/3
-          - label: server 2 of 3
-            command: vp run --filter t3 test --shard=2/3
-          - label: server 3 of 3
-            command: vp run --filter t3 test --shard=3/3
+            command: vp run --filter '!t3' --filter '!@t3tools/web' --filter '!@t3tools/monorepo' test
+            needs_electron: true
+            needs_chromium: false
+          - label: web 1 of 3
+            command: vp run --filter @t3tools/web test --shard=1/3
+            needs_electron: false
+            needs_chromium: true
+          - label: web 2 of 3
+            command: vp run --filter @t3tools/web test --shard=2/3
+            needs_electron: false
+            needs_chromium: true
+          - label: web 3 of 3
+            command: vp run --filter @t3tools/web test --shard=3/3
+            needs_electron: false
+            needs_chromium: true
+          - label: server 1 of 6
+            command: vp run --filter t3 test --shard=1/6
+            needs_electron: false
+            needs_chromium: false
+          - label: server 2 of 6
+            command: vp run --filter t3 test --shard=2/6
+            needs_electron: false
+            needs_chromium: false
+          - label: server 3 of 6
+            command: vp run --filter t3 test --shard=3/6
+            needs_electron: false
+            needs_chromium: false
+          - label: server 4 of 6
+            command: vp run --filter t3 test --shard=4/6
+            needs_electron: false
+            needs_chromium: false
+          - label: server 5 of 6
+            command: vp run --filter t3 test --shard=5/6
+            needs_electron: false
+            needs_chromium: false
+          - label: server 6 of 6
+            command: vp run --filter t3 test --shard=6/6
+            needs_electron: false
+            needs_chromium: false
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -260,16 +312,73 @@ jobs:
           run-install: true
 
       - name: Ensure Electron runtime is installed
+        if: matrix.needs_electron
         run: vp run --filter @t3tools/desktop ensure:electron
 
       - name: Install Chromium for web tests
-        if: matrix.label == 'packages'
+        if: matrix.needs_chromium
         working-directory: apps/web
         run: vp exec playwright install chromium --only-shell --with-deps
 
       - name: Test
         shell: bash
         run: ${{ matrix.command }} 2>&1 | cat
+
+  # Build the OS-independent web/server/desktop JS bundles once on fast Linux so
+  # macOS, Windows, and Linux packaging jobs (plus CLI publishing) skip redundant
+  # Vite/TypeScript/Brotli builds via `--skip-build`.
+  build_bundle:
+    name: Build shared desktop bundle
+    needs: [preflight]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version-file: package.json
+          cache: true
+          run-install: |
+            args:
+              - --filter=.
+              - --filter=@t3tools/scripts...
+              - --filter=@t3tools/desktop...
+              - --filter=@t3tools/web...
+              - --filter=t3...
+
+      - name: Cache Brotli precompression outputs
+        uses: actions/cache@v6
+        with:
+          path: .solla-cache/precompress-br
+          key: precompress-br-${{ hashFiles('pnpm-lock.yaml', 'apps/web/package.json', 'apps/web/src/**', 'apps/web/public/**') }}
+          restore-keys: |
+            precompress-br-
+
+      - name: Align package versions to release version
+        run: node scripts/update-release-package-versions.ts "${{ needs.preflight.outputs.version }}"
+
+      - name: Build desktop/server/web bundles
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.preflight.outputs.version }}
+        run: vp run --no-cache --filter @t3tools/desktop --filter t3 build 2>&1 | cat
+
+      - name: Package shared desktop bundle
+        shell: bash
+        run: tar -cf desktop-bundle.tar apps/desktop/dist-electron apps/server/dist
+
+      - name: Upload shared desktop bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-bundle
+          path: desktop-bundle.tar
+          if-no-files-found: error
 
   # node-pty publishes no Linux prebuilt and the WSL backend runs under the
   # distro's own (Linux) Node, which can't load the Windows/Electron binary. We
@@ -331,13 +440,13 @@ jobs:
     name: Build ${{ matrix.label }}
     # build_wsl_node_pty stays in `needs` so it runs first and its artifact is
     # available to download, but only the Windows matrix entry consumes it. We
-    # therefore gate the job on preflight + relay (must succeed) WITHOUT requiring
+    # therefore gate the job on preflight + build_bundle WITHOUT requiring
     # build_wsl_node_pty, so a failed Linux prebuild doesn't skip the macOS/Linux
     # builds. `!cancelled()` (not `!failure()`) lets the job run even when
     # build_wsl_node_pty failed; the Windows-only download step below then fails
     # that single platform if the prebuild is missing.
-    needs: [preflight, build_wsl_node_pty]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' }}
+    needs: [preflight, build_bundle, build_wsl_node_pty]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.build_bundle.result == 'success' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -353,6 +462,9 @@ jobs:
             arch: arm64
             rust_target: aarch64-apple-darwin
             resource_key: darwin-arm64
+            electron_cache_paths: |
+              ~/Library/Caches/electron
+              ~/Library/Caches/electron-builder
           - label: macOS x64
             runner: macos-26-intel
             platform: mac
@@ -360,6 +472,9 @@ jobs:
             arch: x64
             rust_target: x86_64-apple-darwin
             resource_key: darwin-x64
+            electron_cache_paths: |
+              ~/Library/Caches/electron
+              ~/Library/Caches/electron-builder
           - label: Linux x64
             runner: ubuntu-24.04
             platform: linux
@@ -367,6 +482,9 @@ jobs:
             arch: x64
             rust_target: x86_64-unknown-linux-gnu
             resource_key: linux-x64
+            electron_cache_paths: |
+              ~/.cache/electron
+              ~/.cache/electron-builder
           - label: Windows x64
             runner: windows-2025
             platform: win
@@ -374,12 +492,33 @@ jobs:
             arch: x64
             rust_target: x86_64-pc-windows-msvc
             resource_key: win32-x64
+            electron_cache_paths: |
+              ~/AppData/Local/electron/Cache
+              ~/AppData/Local/electron-builder/Cache
           # - label: Windows arm64
           #   runner: windows-11-arm
           #   platform: win
           #   target: nsis
           #   arch: arm64
     steps:
+      - name: Exclude workspace and build caches from Windows Defender
+        if: matrix.platform == 'win'
+        shell: pwsh
+        run: |
+          $paths = @(
+            $env:GITHUB_WORKSPACE,
+            $env:RUNNER_TEMP,
+            $env:TEMP,
+            "$env:LOCALAPPDATA\electron",
+            "$env:LOCALAPPDATA\electron-builder",
+            "$env:LOCALAPPDATA\Programs"
+          ) | Where-Object { $_ }
+          foreach ($p in $paths) {
+            try {
+              Add-MpPreference -ExclusionPath $p -ErrorAction SilentlyContinue
+            } catch {}
+          }
+
       - name: Checkout
         uses: actions/checkout@v6
         with:
@@ -390,14 +529,41 @@ jobs:
         with:
           node-version-file: package.json
           cache: true
-          # Mobile and marketing are most of the install and no part of a desktop app.
+          # Shared JS/web/server/desktop bundles come from build_bundle (--skip-build),
+          # so packagers only need root, scripts, and desktop (electron-builder) deps.
           run-install: |
             args:
               - --filter=.
               - --filter=@t3tools/scripts...
               - --filter=@t3tools/desktop...
-              - --filter=@t3tools/web...
-              - --filter=t3...
+
+      - name: Download shared desktop bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-bundle
+          path: .
+
+      - name: Unpack shared desktop bundle
+        shell: bash
+        run: |
+          tar -xf desktop-bundle.tar
+          rm -f desktop-bundle.tar
+
+      - name: Cache desktop packaging helpers and staged prod dependencies
+        uses: actions/cache@v6
+        with:
+          path: .solla-cache/desktop-build
+          key: desktop-build-${{ matrix.platform }}-${{ matrix.arch }}-${{ hashFiles('pnpm-lock.yaml', 'apps/server/package.json', 'apps/desktop/package.json', 'apps/desktop/resources/**', 'patches/**', 'apps/desktop/scripts/**') }}
+          restore-keys: |
+            desktop-build-${{ matrix.platform }}-${{ matrix.arch }}-
+
+      - name: Cache Electron and electron-builder downloads
+        uses: actions/cache@v6
+        with:
+          path: ${{ matrix.electron_cache_paths }}
+          key: electron-builder-cache-${{ matrix.platform }}-${{ matrix.arch }}-${{ hashFiles('pnpm-lock.yaml', 'apps/desktop/package.json') }}
+          restore-keys: |
+            electron-builder-cache-${{ matrix.platform }}-${{ matrix.arch }}-
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -503,6 +669,7 @@ jobs:
       - name: Build desktop artifact
         shell: bash
         env:
+          T3CODE_DESKTOP_CACHE_DIR: .solla-cache/desktop-build
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
@@ -524,6 +691,7 @@ jobs:
             --target "${{ matrix.target }}"
             --arch "${{ matrix.arch }}"
             --build-version "${{ needs.preflight.outputs.version }}"
+            --skip-build
             --verbose
           )
 
@@ -654,10 +822,10 @@ jobs:
 
   publish_cli:
     name: Publish CLI to npm
-    needs: [preflight, check_ci, checks, test, build]
+    needs: [preflight, public_safety, check_ci, checks, test, build_bundle, build]
     # Publishing targets the `t3` package on npm, which only the upstream project
     # owns. Forks leave RELEASE_PUBLISH_CLI unset and ship desktop artifacts only.
-    if: ${{ !failure() && !cancelled() && vars.RELEASE_PUBLISH_CLI == 'true' && needs.preflight.result == 'success' && (needs.checks.result == 'success' || (needs.checks.result == 'skipped' && needs.check_ci.outputs.ci_passed == 'true')) && (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.check_ci.outputs.ci_passed == 'true')) && needs.build.result == 'success' }}
+    if: ${{ !failure() && !cancelled() && vars.RELEASE_PUBLISH_CLI == 'true' && needs.preflight.result == 'success' && needs.public_safety.result == 'success' && (needs.checks.result == 'success' || (needs.checks.result == 'skipped' && needs.check_ci.outputs.ci_passed == 'true')) && (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.check_ci.outputs.ci_passed == 'true')) && needs.build_bundle.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -677,17 +845,22 @@ jobs:
           run-install: |
             args:
               - --filter=t3...
-              - --filter=@t3tools/web...
               - --filter=@t3tools/scripts...
 
       - name: Align package versions to release version
         run: node scripts/update-release-package-versions.ts "${{ needs.preflight.outputs.version }}"
 
-      - name: Build web package
-        run: vp run --filter @t3tools/web build
+      - name: Download shared desktop bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-bundle
+          path: .
 
-      - name: Build CLI package
-        run: vp run --filter t3 build
+      - name: Unpack shared desktop bundle
+        shell: bash
+        run: |
+          tar -xf desktop-bundle.tar
+          rm -f desktop-bundle.tar
 
       - name: Download resource monitors
         uses: actions/download-artifact@v8
@@ -712,8 +885,8 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [preflight, check_ci, checks, test, build, publish_cli]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && (needs.checks.result == 'success' || (needs.checks.result == 'skipped' && needs.check_ci.outputs.ci_passed == 'true')) && (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.check_ci.outputs.ci_passed == 'true')) && needs.build.result == 'success' && (needs.publish_cli.result == 'success' || needs.publish_cli.result == 'skipped') }}
+    needs: [preflight, public_safety, check_ci, checks, test, build, publish_cli]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.public_safety.result == 'success' && (needs.checks.result == 'success' || (needs.checks.result == 'skipped' && needs.check_ci.outputs.ci_passed == 'true')) && (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.check_ci.outputs.ci_passed == 'true')) && needs.build.result == 'success' && (needs.publish_cli.result == 'success' || needs.publish_cli.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # Needed so the release can be cut with the built-in GITHUB_TOKEN when no
