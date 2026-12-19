@@ -122,6 +122,21 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
         "effort",
       ],
     },
+    {
+      title: "Shared Mode Usage & Budgets",
+      anchor: "setting-general-shared-usage",
+      keywords: [
+        "shared mode",
+        "usage",
+        "budget",
+        "budgets",
+        "tokens",
+        "weighted",
+        "overhead",
+        "alerts",
+        "calls",
+      ],
+    },
     { title: "Resume unfinished threads on startup", keywords: ["resume", "restart", "crash"] },
     {
       title: "Agent mode answers for you",

@@ -1418,8 +1418,9 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       const fieldTokens = field.className.split(/\s+/);
 
       // >= 16px on mobile (< sm) and coarse pointers; never unprefixed text-xs.
+      // Coarse pointers enforce >= 16px on the inner field via max(1rem, 1em) so
+      // callers with intentionally larger text-lg wrappers are never shrunk.
       expect(wrapperTokens).toContain("text-base");
-      expect(wrapperTokens).toContain("pointer-coarse:text-base");
       expect(wrapperTokens).not.toContain("text-xs");
       expect(fieldTokens).toContain("pointer-coarse:text-[length:max(1rem,1em)]");
 
