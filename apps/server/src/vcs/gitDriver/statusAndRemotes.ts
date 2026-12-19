@@ -519,7 +519,7 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
   const readUpstreamDivergence = (
     cwd: string,
     upstreamRef: string,
-  ): Effect.Effect<UpstreamDivergence, GitCommandError> =>
+  ): Effect.Effect<UpstreamDivergence | null, GitCommandError> =>
     assertSafeGitRef(
       "GitVcsDriver.statusDetailsRemote.divergence",
       cwd,
@@ -535,7 +535,9 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
         ),
       ),
       Effect.map((divergence) => {
-        if (divergence.exitCode !== 0) return { upstreamRef, aheadCount: 0, behindCount: 0 };
+        // Non-zero exit means the tracking ref cannot be resolved (e.g. pruned/gone upstream or unborn HEAD).
+        // Treat upstream as unavailable instead of falsely reporting 0 ahead / 0 behind ("up to date").
+        if (divergence.exitCode !== 0) return null;
         const [aheadRaw, behindRaw] = divergence.stdout.trim().split(/\s+/);
         const parsedAhead = Number.parseInt(aheadRaw ?? "0", 10);
         const parsedBehind = Number.parseInt(behindRaw ?? "0", 10);
@@ -815,6 +817,7 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
 
     let refName: string | null = null;
     let upstreamRef: string | null = null;
+    let hasBranchAb = false;
     let aheadCount = 0;
     let behindCount = 0;
     let aheadOfDefaultCount = 0;
@@ -835,6 +838,7 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
       if (line.startsWith("# branch.ab ")) {
         const value = line.slice("# branch.ab ".length).trim();
         const parsed = parseBranchAb(value);
+        hasBranchAb = true;
         aheadCount = parsed.ahead;
         behindCount = parsed.behind;
         continue;
@@ -844,6 +848,12 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
         const pathValue = parsePorcelainPath(line);
         if (pathValue) changedFilesWithoutNumstat.add(pathValue);
       }
+    }
+
+    // When git reports `# branch.upstream` without `# branch.ab`, the remote-tracking ref
+    // is gone/pruned (or HEAD is unborn). Clear upstreamRef so it is not misclassified as up to date.
+    if (upstreamRef !== null && !hasBranchAb) {
+      upstreamRef = null;
     }
 
     const fallbackAheadCount =

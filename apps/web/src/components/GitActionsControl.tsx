@@ -64,6 +64,7 @@ import {
   CommitChangesDialog,
   type CommitDialogSubmitInput,
   DefaultBranchConfirmDialog,
+  GitDivergedSyncDialog,
 } from "./gitActions/GitActionDialogs";
 import { GitActionsMenuPopup, GitQuickActionIcon } from "./gitActions/GitActionsMenu";
 import { PublishRepositoryDialog } from "./gitActions/PublishRepositoryDialog";
@@ -173,6 +174,8 @@ export default function GitActionsControl({
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
   const [isCommitDialogOpen, setIsCommitDialogOpen] = useState(false);
   const [isPublishDialogOpen, setIsPublishDialogOpen] = useState(false);
+  const [isDivergedDialogOpen, setIsDivergedDialogOpen] = useState(false);
+  const [isRefreshingDivergedStatus, setIsRefreshingDivergedStatus] = useState(false);
   const [pendingDefaultBranchAction, setPendingDefaultBranchAction] =
     useState<PendingDefaultBranchAction | null>(null);
   const activeGitActionProgressRef = useRef<ActiveGitActionProgress | null>(null);
@@ -594,6 +597,10 @@ export default function GitActionsControl({
       setIsPublishDialogOpen(true);
       return;
     }
+    if (quickAction.kind === "open_diverged_help") {
+      setIsDivergedDialogOpen(true);
+      return;
+    }
     if (quickAction.kind === "run_pull") {
       const toastId = toastManager.add({
         type: "loading",
@@ -850,7 +857,7 @@ export default function GitActionsControl({
                 />
                 <span className={quickActionLabelClassName}>{quickAction.label}</span>
               </TooltipTrigger>
-              <TooltipPopup side="bottom">{quickAction.label}</TooltipPopup>
+              <TooltipPopup side="bottom">{quickAction.hint ?? quickAction.label}</TooltipPopup>
             </Tooltip>
           ) : (
             <ToolbarControl
@@ -889,6 +896,26 @@ export default function GitActionsControl({
         onOpenChange={setIsPublishDialogOpen}
         environmentId={activeEnvironmentId}
         gitCwd={gitCwd}
+      />
+
+      <GitDivergedSyncDialog
+        open={isDivergedDialogOpen}
+        gitStatus={gitStatusForActions}
+        isDefaultRef={isDefaultRef}
+        isRefreshing={isRefreshingDivergedStatus}
+        onOpenChange={setIsDivergedDialogOpen}
+        onRefreshStatus={() => {
+          if (activeEnvironmentId === null || gitCwd === null || isRefreshingDivergedStatus) {
+            return;
+          }
+          setIsRefreshingDivergedStatus(true);
+          void refreshVcsStatus({
+            environmentId: activeEnvironmentId,
+            input: { cwd: gitCwd },
+          }).finally(() => {
+            setIsRefreshingDivergedStatus(false);
+          });
+        }}
       />
 
       <DefaultBranchConfirmDialog
