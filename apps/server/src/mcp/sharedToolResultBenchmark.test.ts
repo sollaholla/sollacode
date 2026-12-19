@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off,preferSchemaOverJson:off,globalDate:off,globalConsoleInEffect:off - Scratch temp dir & performance comparison benchmark.
+// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off globalDate:off globalConsole:off - Scratch temp dir & performance comparison benchmark.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off,preferSchemaOverJson:off - Tests verify scratch spill cleanup and exact SHA-256 reconstruction.
+// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - Tests verify scratch spill cleanup and exact SHA-256 reconstruction.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

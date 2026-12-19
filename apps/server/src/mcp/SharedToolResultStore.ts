@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off,globalDate:off,preferSchemaOverJson:off - Bounded scratch spill files for shared tool evidence.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off preferSchemaOverJson:off - Bounded scratch spill files for shared tool evidence.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
