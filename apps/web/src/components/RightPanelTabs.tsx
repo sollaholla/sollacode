@@ -396,14 +396,15 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
           // Electron drag regions never dispatch pointer or wheel input. The
           // whole strip must stay interactive, including tab padding, gaps,
           // close controls, and the empty space after the final tab.
-          className="min-w-0 flex-1 rounded-none [-webkit-app-region:no-drag] [&_[data-slot=scroll-area-viewport]]:[--fade-size:2.5rem]"
+          className="min-w-0 flex-1 rounded-none [-webkit-app-region:no-drag] [&_[data-slot=scroll-area-viewport]]:[--fade-size:2.5rem] [&_[data-slot=scroll-area-viewport]]:overflow-y-hidden! [&_[data-slot=scroll-area-viewport]]:overscroll-y-none! [&_[data-slot=scroll-area-viewport]]:touch-pan-x!"
           data-right-panel-tab-list
         >
           <div className="flex h-full w-max min-w-full items-center gap-1">
             <DndContext
               sensors={tabSensors}
               collisionDetection={closestCenter}
-              modifiers={[restrictToHorizontalAxis, restrictToFirstScrollableAncestor]}
+              autoScroll={{ threshold: { x: 0.2, y: 0 }, layoutShiftCompensation: false }}
+              modifiers={[restrictToFirstScrollableAncestor, restrictToHorizontalAxis]}
               onDragStart={handleTabDragStart}
               onDragEnd={handleTabDragEnd}
               onDragCancel={handleTabDragCancel}
