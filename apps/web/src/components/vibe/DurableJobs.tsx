@@ -10,6 +10,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { vibeEnvironment } from "../../state/vibe";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
+import { VIBE_TEXTAREA_CLASS } from "./vibeFieldStyles";
 import { randomUUID } from "~/lib/utils";
 
 type Request = DurableJobInput["request"];
@@ -147,7 +148,7 @@ export function DurableJobs({
               <label>
                 Command as JSON
                 <textarea
-                  className="mt-1 block w-full rounded-md border bg-background p-2 font-mono"
+                  className={`mt-1 block w-full rounded-lg border border-input bg-background px-2.5 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${VIBE_TEXTAREA_CLASS}`}
                   value={command}
                   maxLength={8192}
                   rows={3}

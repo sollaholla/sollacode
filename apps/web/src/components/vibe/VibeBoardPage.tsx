@@ -340,7 +340,18 @@ import {
   type VibeDragItemKind,
 } from "./vibeBoardDnd";
 import { buildVibeRolePresets } from "./vibePresets";
-import { VibeHostResourcesSettingsSection, VibeHostResourcesStrip } from "./VibeHostResources";
+import {
+  VibeHostResourcesSettingsSection,
+  VibeHostResourcesStrip,
+  VibeRequiredResourcesSelector,
+} from "./VibeHostResources";
+import {
+  VIBE_COMPACT_INPUT_CLASS,
+  VIBE_COMPACT_INPUT_INNER_CLASS,
+  VIBE_FIELD_LABEL_CLASS,
+  VIBE_NUMERIC_INPUT_CLASS,
+  VIBE_NUMERIC_INPUT_INNER_CLASS,
+} from "./vibeFieldStyles";
 import { VibeSchedulerStallBanner } from "./VibeSchedulerStallBanner";
 import {
   useVibeConnectionRetry,
@@ -1505,10 +1516,23 @@ function VibeItemCard({
         </div>
       ) : null}
 
-      {hasTagRow ? (
+      {hasTagRow || (item.requiredResources?.length ?? 0) > 0 ? (
         <div className="flex flex-wrap items-center gap-1">
           <VibeItemQuestionChip item={item} />
           <VibeFastModeBadge fast={fastMode.fast} inherited={fastMode.inherited} />
+          {(item.requiredResources ?? []).map((resourceName) => (
+            <span
+              key={resourceName}
+              data-testid={`vibe-item-required-resource-${item.itemId}-${resourceName}`}
+              title={`Reserves device resource: ${resourceName}`}
+              className={cn(
+                VIBE_CARD_TAG_PILL_CLASS,
+                "border-sky-500/35 bg-sky-500/10 font-medium text-sky-800 dark:text-sky-200",
+              )}
+            >
+              <span className="min-w-0 truncate">{resourceName}</span>
+            </span>
+          ))}
           {item.priority ? (
             <span
               className={cn(
@@ -2981,6 +3005,7 @@ export function VibeBoardPage({
   const [newFastMode, setNewFastMode] = useState<VibeFastModeChoice>("inherit");
   const newFastModeLabelId = useId();
   const [newTags, setNewTags] = useState<ReadonlyArray<VibeTag>>([]);
+  const [newRequiredResources, setNewRequiredResources] = useState<ReadonlyArray<string>>([]);
   const [newScheduleOpen, setNewScheduleOpen] = useState(false);
   const [newScheduleDraft, setNewScheduleDraft] = useState<VibeScheduleDraft>(() =>
     createDefaultVibeScheduleDraft(Date.now()),
@@ -4282,6 +4307,9 @@ export function VibeBoardPage({
           ...(newPriority !== null ? { priority: newPriority } : {}),
           ...(newFastMode !== "inherit" ? { fastMode: vibeFastModeOverrideOf(newFastMode) } : {}),
           ...(newTags.length > 0 ? { tags: [...newTags] } : {}),
+          ...(newRequiredResources.length > 0
+            ? { requiredResources: [...newRequiredResources] }
+            : {}),
           ...(newAttachments.length > 0
             ? { attachments: newAttachments.map((entry) => entry.upload) }
             : {}),
@@ -4298,6 +4326,7 @@ export function VibeBoardPage({
       setNewPriority(null);
       setNewFastMode("inherit");
       setNewTags([]);
+      setNewRequiredResources([]);
       setNewScheduleOpen(false);
       setNewScheduleDraft(createDefaultVibeScheduleDraft(Date.now()));
       clearNewAttachments();
@@ -6933,6 +6962,7 @@ export function VibeBoardPage({
                 environmentId={environmentId}
                 projectId={projectId}
                 hostResources={board.hostResources ?? []}
+                deviceLabel={boardEnvironmentLabel ?? undefined}
               />
             </div>
           ) : null}
@@ -7212,6 +7242,7 @@ export function VibeBoardPage({
                 environmentId={environmentId}
                 projectId={projectId}
                 resources={snapshot.hostResources}
+                deviceLabel={boardEnvironmentLabel ?? undefined}
                 onSelectItem={(itemId) => openItem(itemId)}
               />
             ) : null}
@@ -8561,6 +8592,8 @@ export function VibeBoardPage({
           tagStyles={board?.tagStyles}
           allowedTags={board?.allowedTags}
           roleModelConfig={itemRoleModelConfig}
+          hostResources={board?.hostResources}
+          deviceLabel={boardEnvironmentLabel ?? undefined}
           mobileLayoutOverride={releaseOpen ? detailMobileLayoutAtReleaseOpen : undefined}
           onOpenRelease={(resolveTarget) => openReleaseDialog("current", resolveTarget)}
           onOpenDeployHistory={(resolveTarget) => {
@@ -9355,7 +9388,9 @@ export function VibeBoardPage({
           <DialogPanel className="flex flex-col gap-2">
             <Input
               type="number"
-              className="sm:max-md:[&_input]:text-base"
+              size="sm"
+              className={cn(VIBE_NUMERIC_INPUT_CLASS, "w-full sm:max-md:[&_input]:text-base")}
+              inputClassName={VIBE_NUMERIC_INPUT_INNER_CLASS}
               inputMode="numeric"
               min={1}
               max={VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD}
@@ -9862,12 +9897,18 @@ export function VibeBoardPage({
                 className="flex flex-col gap-3.5 max-md:[[data-keyboard-open=true]_&]:gap-2"
               >
                 <div className="flex flex-col gap-1.5 max-md:[[data-keyboard-open=true]_&]:gap-1">
-                  <label htmlFor="vibe-new-title" className="text-xs font-medium text-foreground">
+                  <label
+                    htmlFor="vibe-new-title"
+                    className={cn(VIBE_FIELD_LABEL_CLASS, "text-xs text-foreground")}
+                  >
                     Title
                   </label>
                   <Input
                     ref={createManualTitleRef}
                     id="vibe-new-title"
+                    size="sm"
+                    className={cn(VIBE_COMPACT_INPUT_CLASS, "w-full")}
+                    inputClassName={VIBE_COMPACT_INPUT_INNER_CLASS}
                     value={newTitle}
                     onChange={(event) => setNewTitle(event.target.value)}
                     onKeyDown={(event) => {
@@ -10022,6 +10063,17 @@ export function VibeBoardPage({
                     labelId={newFastModeLabelId}
                   />
                 </div>
+
+                {(board?.hostResources?.length ?? 0) > 0 ? (
+                  <VibeRequiredResourcesSelector
+                    availableResources={board?.hostResources ?? []}
+                    selected={newRequiredResources}
+                    onChange={setNewRequiredResources}
+                    disabled={creating}
+                    deviceLabel={boardEnvironmentLabel ?? undefined}
+                    idPrefix="vibe-create-required-resources"
+                  />
+                ) : null}
 
                 <div className="flex flex-col gap-1.5">
                   <span className="text-xs font-medium text-foreground">Tags</span>

@@ -37,8 +37,11 @@ import {
   clearSharedHost,
   registerSharedHostChat,
   registerSharedHostContext,
+  subscribeSharedHostObservations,
   unregisterSharedHostChat,
+  type SharedLocalObservation,
 } from "../sharedConversationRegistry.ts";
+import { SharedRequestMonitor, type SharedMonitorPolicy } from "../sharedRequestMonitor.ts";
 import {
   SharedContextState,
   type SharedProtocolInvalidationReason,
@@ -50,6 +53,7 @@ import {
   isSharedHost,
   requestMissingReplies,
   sharedCursor,
+  sharedEventWake,
   sharedHostPrefix,
   sharedProtocolPolicyVersion,
   sharedReplyReader,
@@ -60,6 +64,10 @@ import {
 const TOOL_LIFECYCLE_ITEM_TYPE_SET: ReadonlySet<string> = new Set(TOOL_LIFECYCLE_ITEM_TYPES);
 
 export interface SharedConversationOptions {
+  readonly policy?: Partial<SharedMonitorPolicy> | undefined;
+  readonly wakeCoalesceMs?: number | undefined;
+  /** Disables local event deferral for baseline before/after benchmark comparisons. */
+  readonly legacyPollingOnly?: boolean | undefined;
   /** Maximum distinct unfinished requests in one native conversation. */
   readonly maxActiveRequests?: number;
   /** Rotate at the next safe boundary once either budget is spent. */
@@ -72,6 +80,8 @@ export interface SharedConversationOptions {
   /** Optional summarizer for compacting active-request intent/steering; failures fall back safely. */
   readonly summarizer?: (text: string) => string;
 }
+
+export type SharedConversationMonitorOptions = SharedConversationOptions;
 
 type Adapter = ProviderAdapterShape<ProviderAdapterError>;
 const now = Effect.map(DateTime.now, DateTime.formatIso);
@@ -90,6 +100,13 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const sessions = new Map<ThreadId, ProviderSession>();
   const pending = new Map<ThreadId, TurnId>();
   const events = yield* Queue.unbounded<ProviderRuntimeEvent>();
+  const monitor = new SharedRequestMonitor(options?.policy);
+  const wakeCoalesceMs = Math.max(0, options?.wakeCoalesceMs ?? 200);
+  const legacyPollingOnly = options?.legacyPollingOnly === true;
+  const localObservations = yield* Queue.unbounded<{
+    readonly chatId: ThreadId;
+    readonly observation: SharedLocalObservation;
+  }>();
   const reports = new Map<
     ThreadId,
     {
@@ -107,6 +124,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     }
   >();
   let wake = Deferred.makeUnsafe<void>();
+  let wakeFlushSignal = Deferred.makeUnsafe<void>();
+  let wakeFlushScheduled = false;
+  let unsubscribeObservations: (() => void) | undefined;
   const reader = sharedReplyReader();
   const contextState = new SharedContextState();
   const inFlightHostTools = new Set<string>();
@@ -183,6 +203,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     pending.delete(threadId);
     notifyNext();
     reports.delete(threadId);
+    monitor.unregisterRequest(threadId, turnId);
     contextState.recordCompletedRequest(threadId, turnId);
     const ts = yield* now;
     sessions.set(threadId, { ...session, status: "ready", activeTurnId: undefined, updatedAt: ts });
@@ -204,6 +225,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const retire = Effect.fnUntraced(function* () {
     const previous = host;
     host = undefined;
+    unsubscribeObservations?.();
+    unsubscribeObservations = undefined;
     contextState.invalidateProtocol("restart");
     clearTurn();
     if (previous) {
@@ -220,7 +243,10 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       // active IDs valid for its guarded handoffs, but never send their IDs
       // to the replacement conversation as missing replies.
       const changedAt = yield* Clock.currentTimeMillis;
-      for (const id of pending.keys()) reports.set(id, { last: changedAt, hints: 0 });
+      for (const id of pending.keys()) {
+        reports.set(id, { last: changedAt, hints: 0 });
+        monitor.unregisterRequest(id);
+      }
       invalidateWaiters();
       pending.clear();
       sessionReason = "provider_or_model_switch";
@@ -244,6 +270,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     hasOpenedHost = true;
     contextState.beginHostSession(id, sessionReason);
     registerSharedHostContext(id, contextState);
+    unsubscribeObservations?.();
+    unsubscribeObservations = subscribeSharedHostObservations(id, (chatId, observation) => {
+      if (legacyPollingOnly) return;
+      Queue.offerUnsafe(localObservations, { chatId, observation });
+    });
   });
   const cancel = Effect.fnUntraced(function* (threadId: ThreadId, expected?: TurnId) {
     const requestId = sessions.get(threadId)?.activeTurnId;
@@ -297,8 +328,13 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         delete previous.probeAt;
       }
       if (substantive) previous.statusOnly = false;
-      previous.last = yield* Clock.currentTimeMillis;
+      const nowMs = yield* Clock.currentTimeMillis;
+      previous.last = nowMs;
       previous.hints = 0;
+      monitor.recordModelSignal(threadId, nowMs, {
+        substantive,
+        answeredProbe,
+      });
     }
     if (previous.state === state) {
       // Refresh this turn's watchdog once per answered probe. Omit sharedState
@@ -320,8 +356,116 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     });
   });
 
-  // A chat can be forgotten even while its siblings stream normally. Coalesce
-  // only silent requests into one reminder and never re-submit their work.
+  const flushCoalescedWakeups = Effect.gen(function* () {
+    if (!host || !nativeTurn || !canSteer()) return;
+    const rawEntries = monitor.drainCoalescedWakeups();
+    const entries = rawEntries.filter((entry) => pending.get(entry.chatId) === entry.requestId);
+    if (entries.length === 0) return;
+
+    const allPureStallProbes = entries.every((entry) =>
+      entry.events.every((event) => event.kind === "stall_probe"),
+    );
+    const inputPayload = allPureStallProbes
+      ? encodeSharedMessage({
+          type: "statusCheck",
+          pending: entries.map(({ chatId, requestId }) => ({ chatId, requestId })),
+          message:
+            "Report working or waiting for unfinished requests using their JSON IDs. " +
+            completionHint,
+        })
+      : sharedEventWake(entries);
+
+    const time = yield* Clock.currentTimeMillis;
+    const accepted = yield* native
+      .sendTurn({
+        threadId: host.id,
+        modelSelection: host.selection,
+        liveSteerTarget: { providerInstanceId: instanceId, activeTurnId: nativeTurn },
+        input: inputPayload,
+      })
+      .pipe(Effect.isSuccess);
+    if (accepted) {
+      for (const entry of entries) {
+        if (entry.events.some((event) => event.kind === "stall_probe")) {
+          const info = reports.get(entry.chatId);
+          if (info) info.probeAt ??= time;
+        }
+      }
+    }
+  });
+
+  const scheduleWakeFlush = () => {
+    if (wakeFlushScheduled) return;
+    wakeFlushScheduled = true;
+    Deferred.doneUnsafe(wakeFlushSignal, Effect.void);
+  };
+
+  // Dedicated coalescing fiber: collects bursts of process exits / durable receipts
+  // across sibling requests into one prompt retaining every request ID and event.
+  yield* Effect.gen(function* () {
+    while (true) {
+      yield* Deferred.await(wakeFlushSignal);
+      wakeFlushSignal = Deferred.makeUnsafe<void>();
+      if (wakeCoalesceMs > 0) {
+        yield* Effect.sleep(`${wakeCoalesceMs} millis`);
+      }
+      yield* lock.withPermits(1)(
+        Effect.gen(function* () {
+          wakeFlushScheduled = false;
+          yield* flushCoalescedWakeups;
+        }),
+      );
+    }
+  }).pipe(Effect.forkScoped);
+
+  // Local observation consumer: updates attributable per-chat activity and watchdogs
+  // locally without waking the shared provider on routine progress.
+  yield* Effect.gen(function* () {
+    while (true) {
+      const { chatId, observation } = yield* Queue.take(localObservations);
+      yield* lock.withPermits(1)(
+        Effect.gen(function* () {
+          const turnId = pending.get(chatId);
+          if (!turnId) return;
+          const time = yield* Clock.currentTimeMillis;
+          const outcome = monitor.observe(chatId, observation, time);
+          if (outcome.localActivity) {
+            const info = reports.get(chatId);
+            if (info) {
+              info.state = outcome.localActivity.state;
+              info.progressed = true;
+            }
+            const ts = yield* now;
+            if (outcome.localActivity.emitVisibleActivity) {
+              yield* emit({
+                ...base(chatId, turnId, ts),
+                type: "session.state.changed",
+                payload: {
+                  state: "running",
+                  sharedState: outcome.localActivity.state,
+                  detail: { local: true, summary: outcome.localActivity.summary },
+                },
+              });
+            } else if (outcome.localActivity.refreshWatchdog) {
+              yield* emit({
+                ...base(chatId, turnId, ts),
+                type: "session.state.changed",
+                payload: { state: "running" },
+              });
+            }
+          }
+          if (outcome.wakeRequested) {
+            scheduleWakeFlush();
+          }
+        }),
+      );
+    }
+  }).pipe(Effect.forkScoped);
+
+  // A chat can be forgotten even while its siblings stream normally. Evaluate
+  // liveness per request: healthy quiet builds and local progress defer idle
+  // model checks, while genuinely silent or noisy-only siblings still get
+  // bounded probes and independent timeouts.
   const checkProgress = Effect.gen(function* () {
     const time = yield* Clock.currentTimeMillis;
     for (const [id, info] of reports) {
@@ -334,60 +478,24 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       }
     }
     if (!host || !nativeTurn) return;
-    const silent = [];
-    for (const [chatId, requestId] of pending) {
-      const info = reports.get(chatId);
-      if (!info) continue;
-      const elapsed = time - info.last;
-      if (elapsed >= 600_000) {
-        yield* finish(
-          chatId,
-          "failed",
-          "The agent stopped reporting progress for this chat. Check completed work before resuming.",
-        );
-        continue;
+
+    const evaluation = monitor.evaluateStalls(time);
+    for (const { chatId, reason } of evaluation.timedOut) {
+      if (pending.has(chatId)) {
+        yield* finish(chatId, "failed", reason);
       }
-      // Give the provider one polling interval to answer before changing the visible state.
-      if (
-        info.probeAt !== undefined &&
-        time - info.probeAt >= 30_000 &&
-        info.state !== "checking"
-      ) {
+    }
+    for (const { chatId, requestId } of evaluation.checking) {
+      if (pending.get(chatId) === requestId) {
         yield* report(chatId, requestId, "checking");
       }
-      const firstCheck = info.statusOnly ? 300_000 : 90_000;
-      // Keep the original 210-second gap between the first and last attempts.
-      const nextCheck = firstCheck + info.hints * 210_000;
-      if (elapsed < nextCheck || info.hints >= 2) continue;
-      info.hints++;
-      silent.push({ chatId, requestId });
     }
     if (!pending.size) {
       yield* retire();
       return;
     }
-    if (canSteer() && silent.length) {
-      const accepted = yield* native
-        .sendTurn({
-          threadId: host.id,
-          modelSelection: host.selection,
-          liveSteerTarget: { providerInstanceId: instanceId, activeTurnId: nativeTurn },
-          input: encodeSharedMessage({
-            type: "statusCheck",
-            pending: silent,
-            message:
-              "Report working or waiting for unfinished requests using their JSON IDs. " +
-              completionHint,
-          }),
-        })
-        .pipe(Effect.isSuccess);
-      if (accepted) {
-        for (const { chatId } of silent) {
-          const info = reports.get(chatId);
-          if (!info) continue;
-          info.probeAt ??= time;
-        }
-      }
+    if (canSteer() && (evaluation.wakeQueued || monitor.hasPendingWakeups())) {
+      yield* flushCoalescedWakeups;
     }
   });
   yield* Effect.gen(function* () {
@@ -576,6 +684,12 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         clearTurn();
         return;
       }
+      const drainedWakeups = monitor.drainCoalescedWakeups();
+      const localEventsByChat = new Map(
+        drainedWakeups
+          .filter((entry) => requested.get(entry.chatId) === entry.requestId)
+          .map((entry) => [entry.chatId, entry.events] as const),
+      );
       const hasReviewInRecovery = Array.from(requested.keys()).some((id) =>
         isVibeReviewThreadId(id),
       );
@@ -606,13 +720,16 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           input: requestMissingReplies(
             requested,
             options?.legacyFullProtocol
-              ? undefined
+              ? localEventsByChat.size > 0
+                ? { localEventsByChat }
+                : undefined
               : {
                   policyVersion: recoveryProtocol.policyVersion,
                   installBase: recoveryProtocol.installBase,
                   installReview: recoveryProtocol.installReview,
                   installReason: recoveryProtocol.reason,
                   activeRecords,
+                  ...(localEventsByChat.size > 0 ? { localEventsByChat } : {}),
                 },
           ),
         })
@@ -655,7 +772,13 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
       if (host) clearSharedHost(host.id);
-    }).pipe(Effect.andThen(Queue.shutdown(events))),
+      unsubscribeObservations?.();
+      unsubscribeObservations = undefined;
+      monitor.disposeAll();
+    }).pipe(
+      Effect.andThen(Queue.shutdown(localObservations)),
+      Effect.andThen(Queue.shutdown(events)),
+    ),
   );
 
   // Keep a FIFO of small wake handles. Only its head can enter send. Steering
@@ -916,8 +1039,10 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             contextBytes += Buffer.byteLength(request);
             nativeTurn = result.turnId;
             const ts = yield* now;
+            const startedAt = yield* Clock.currentTimeMillis;
             pending.set(threadId, turnId);
-            reports.set(threadId, { last: nowMs, hints: 0 });
+            reports.set(threadId, { last: startedAt, hints: 0 });
+            monitor.registerRequest(threadId, turnId, startedAt);
             Deferred.doneUnsafe(wake, Effect.void);
             sessions.set(threadId, {
               ...session,
@@ -964,6 +1089,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         ),
     stopAll: () =>
       Effect.suspend(() => {
+        unsubscribeObservations?.();
+        unsubscribeObservations = undefined;
+        monitor.disposeAll();
         if (host) clearSharedHost(host.id);
         sessions.clear();
         invalidateWaiters();

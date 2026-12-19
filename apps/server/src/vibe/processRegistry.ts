@@ -10,11 +10,12 @@ import {
   isVibeReviewThreadId,
   isVibeAdvisorThreadId,
   isVibeDeployThreadId,
+  ThreadId,
   type ProjectId,
-  type ThreadId,
   type VibeReleaseId,
   VIBE_MAX_NOTES_PER_ITEM,
 } from "@t3tools/contracts";
+import { publishSharedThreadObservation } from "../provider/sharedConversationRegistry.ts";
 import { formatVibeChatInactiveDetail, formatVibeItemStatusLabel } from "@t3tools/shared/vibe";
 import { Clock, DateTime, Duration, Effect, Semaphore, Schema, Option } from "effect";
 import type { SqlClient } from "effect/unstable/sql/SqlClient";
@@ -582,6 +583,21 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
           if (settled) yield* prune(row);
         }),
       );
+      if (settled) {
+        publishSharedThreadObservation(ThreadId.make(row.thread_id), {
+          kind: "process.exited",
+          processId: token,
+          label: role(row.thread_id),
+          exitCode: interrupted.length > 0 ? 1 : 0,
+        });
+      } else if (live.length > 0) {
+        publishSharedThreadObservation(ThreadId.make(row.thread_id), {
+          kind: "process.alive",
+          processId: token,
+          label: live[0] ? processLabel(live[0]) : role(row.thread_id),
+          pid: live[0]?.pid,
+        });
+      }
       if (row.stopping && live.length) {
         yield* Effect.tryPromise(() => host.stop(row, live)).pipe(
           Effect.timeoutOrElse({
@@ -833,6 +849,11 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
               if (exit._tag === "Failure") return prepared.close();
               prepared.bind();
               if (!reuse) launching.add(token);
+              publishSharedThreadObservation(ThreadId.make(thread), {
+                kind: "process.started",
+                processId: token,
+                label: role(thread),
+              });
             }),
         );
       }),

@@ -38,6 +38,7 @@ import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
 import { VIBE_CARD_TAG_PILL_CLASS } from "./vibeCardControls";
+import { VIBE_TEXTAREA_CLASS } from "./vibeFieldStyles";
 
 const ROLE_LABELS = { builder: "Builder", reviewer: "Reviewer", advisor: "Advisor" } as const;
 
@@ -311,7 +312,7 @@ function VibeItemQuestionCard({
                     placeholder={
                       prompt.options.length > 0 ? "Or type your own answer…" : "Your answer…"
                     }
-                    textareaClassName="pointer-coarse:text-base"
+                    textareaClassName={VIBE_TEXTAREA_CLASS}
                     onChange={(event) => {
                       const value = event.target.value;
                       hold.markActive();

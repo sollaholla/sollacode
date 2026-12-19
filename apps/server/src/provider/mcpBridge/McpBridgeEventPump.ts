@@ -18,6 +18,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 
+import { publishSharedHostObservation } from "../sharedConversationRegistry.ts";
 import {
   isMcpBridgeTransportCause,
   McpBridgeRequestTimeoutError,
@@ -98,6 +99,10 @@ export function makeMcpBridgeEventPump(input: {
       );
       context.resumeCursor = response.resumeCursor ?? context.resumeCursor;
       context.afterSequence = 0;
+      publishSharedHostObservation(context.session.threadId, {
+        kind: "session.reconnected",
+        reason: "External provider bridge reconnected",
+      });
     } finally {
       context.recovering = false;
     }
@@ -221,6 +226,10 @@ export function makeMcpBridgeEventPump(input: {
             );
             assertSessionResponse(snapshot, threadId, "provider_bridge.thread_read recovery");
             context.afterSequence = page.nextSequence;
+            publishSharedHostObservation(threadId, {
+              kind: "session.reconnected",
+              reason: "External provider event stream resynchronized",
+            });
             emit({
               eventId: EventId.make(NodeCrypto.randomUUID()),
               provider: MCP_BRIDGE_DRIVER_KIND,

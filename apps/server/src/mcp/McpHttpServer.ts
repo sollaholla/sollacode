@@ -19,6 +19,11 @@ import {
 } from "effect/unstable/http";
 
 import packageJson from "../../package.json" with { type: "json" };
+import {
+  publishSharedThreadObservation,
+  type SharedLocalObservation,
+  type SharedReceiptKind,
+} from "../provider/sharedConversationRegistry.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { mcpServerInstructionsForScope } from "./McpServerInstructions.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
@@ -348,12 +353,200 @@ function normalizeMcpJsonResponse(
   return response;
 }
 
+function extractRequestedToolCalls(payload: unknown): Map<string, string> {
+  const calls = new Map<string, string>();
+  const entries = Array.isArray(payload) ? payload : [payload];
+  for (const entry of entries) {
+    if (!isRecord(entry)) continue;
+    if (entry.method !== "tools/call") continue;
+    const params = isRecord(entry.params) ? entry.params : null;
+    const toolName = typeof params?.name === "string" ? params.name : null;
+    if (!toolName) continue;
+    const callKey =
+      entry.id === undefined || entry.id === null ? `anon:${calls.size}` : String(entry.id);
+    calls.set(callKey, toolName);
+  }
+  return calls;
+}
+
+function parseToolResultBody(result: Record<string, unknown>): Record<string, unknown> | null {
+  if (isRecord(result.structuredContent)) return result.structuredContent;
+  if (Array.isArray(result.content)) {
+    for (const part of result.content) {
+      if (isRecord(part) && part.type === "text" && typeof part.text === "string") {
+        const trimmed = part.text.trim();
+        if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+          try {
+            const parsed = JSON.parse(trimmed) as unknown;
+            if (isRecord(parsed)) return parsed;
+          } catch {
+            // plain text tool response
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function classifyMcpToolReceipt(
+  toolName: string,
+  callId: string,
+  result: Record<string, unknown>,
+): SharedLocalObservation {
+  const isError = result.isError === true;
+  if (isError) {
+    return {
+      kind: "tool.completed",
+      toolName,
+      callId,
+      isError: true,
+      summary: `${toolName} failed`,
+    };
+  }
+  const body = parseToolResultBody(result);
+  const status = typeof body?.status === "string" ? body.status : null;
+  const requestId =
+    typeof body?.requestId === "string" && body.requestId.trim().length > 0
+      ? body.requestId.trim()
+      : null;
+
+  const makeReceipt = (
+    receiptKind: SharedReceiptKind,
+    receiptId: string,
+    summary: string,
+  ): SharedLocalObservation => ({
+    kind: "tool.receipt",
+    toolName,
+    receiptKind,
+    receiptId,
+    summary,
+  });
+
+  if (
+    (toolName === "vibe_submit_work" ||
+      toolName === "vibe_submit_review" ||
+      toolName === "vibe_submit_release_decision" ||
+      toolName === "vibe_submit_deploy_result") &&
+    status === "recorded"
+  ) {
+    return makeReceipt(
+      "recorded_submission",
+      requestId ?? `${toolName}:${callId}`,
+      `${toolName} recorded`,
+    );
+  }
+  if (toolName === "vibe_report_progress" && status === "recorded") {
+    return makeReceipt("progress_note", `${toolName}:${callId}`, "Reported progress on board");
+  }
+  if (toolName === "ask_user_question" && status === "pending") {
+    return makeReceipt(
+      "pending_user_input",
+      requestId ?? `question:${callId}`,
+      "Waiting for user answer",
+    );
+  }
+  if (toolName === "request_action_approval" && status === "pending") {
+    return makeReceipt(
+      "pending_approval",
+      requestId ?? `approval:${callId}`,
+      "Waiting for action approval",
+    );
+  }
+  if (toolName === "preview_request_credentials" && status === "pending") {
+    return makeReceipt(
+      "pending_credential",
+      requestId ?? `credential:${callId}`,
+      "Waiting for user sign-in or credentials",
+    );
+  }
+  if (toolName === "present_ship_it" && status === "pending") {
+    return makeReceipt(
+      "pending_ship_it",
+      requestId ?? `ship-it:${callId}`,
+      "Waiting for release approval",
+    );
+  }
+  if (toolName === "agent_workspace" && body?.action === "report_blocker") {
+    return makeReceipt(
+      "pending_blocker",
+      requestId ?? `blocker:${callId}`,
+      "Waiting on reported blocker",
+    );
+  }
+
+  return {
+    kind: "tool.completed",
+    toolName,
+    callId,
+    isError: false,
+    summary: `Completed ${toolName}`,
+  };
+}
+
+function observeMcpResponseForSharedChat(
+  response: HttpServerResponse.HttpServerResponse,
+  invocation: McpInvocationContext.McpInvocationScope | undefined,
+  requestedToolCalls: ReadonlyMap<string, string>,
+): void {
+  if (!invocation || requestedToolCalls.size === 0) return;
+  if (
+    response.status !== 200 ||
+    response.body._tag !== "Uint8Array" ||
+    !response.body.contentType.includes("json") ||
+    response.body.contentLength === 0
+  ) {
+    return;
+  }
+  try {
+    const payload = JSON.parse(new TextDecoder().decode(response.body.body)) as unknown;
+    const entries = Array.isArray(payload) ? payload : [payload];
+    for (const entry of entries) {
+      if (!isRecord(entry)) continue;
+      const callKey = entry.id === undefined || entry.id === null ? "anon:0" : String(entry.id);
+      const toolName = requestedToolCalls.get(callKey);
+      if (!toolName) continue;
+      if (isRecord(entry.error)) {
+        publishSharedThreadObservation(invocation.threadId, {
+          kind: "tool.completed",
+          toolName,
+          callId: callKey,
+          isError: true,
+          summary: `${toolName} failed`,
+        });
+      } else if (isRecord(entry.result)) {
+        publishSharedThreadObservation(
+          invocation.threadId,
+          classifyMcpToolReceipt(toolName, callKey, entry.result),
+        );
+      }
+    }
+  } catch {
+    // Ignore non-JSON or streamed payloads.
+  }
+}
+
 export const normalizeMcpHttpResponse = (
   response: HttpServerResponse.HttpServerResponse,
   invocation?: McpInvocationContext.McpInvocationScope,
   toolCallsById?: ReadonlyMap<string | number, McpToolCallMetadata>,
+  requestedToolCalls?: ReadonlyMap<string, string>,
 ): HttpServerResponse.HttpServerResponse => {
   const normalized = normalizeMcpJsonResponse(response, invocation, toolCallsById);
+  const observedToolCalls =
+    requestedToolCalls && requestedToolCalls.size > 0
+      ? requestedToolCalls
+      : toolCallsById && toolCallsById.size > 0
+        ? new Map(
+            Array.from(toolCallsById.entries(), ([callId, meta]) => [
+              String(callId),
+              meta.toolName,
+            ]),
+          )
+        : undefined;
+  if (observedToolCalls && observedToolCalls.size > 0) {
+    observeMcpResponseForSharedChat(normalized, invocation, observedToolCalls);
+  }
   const bodyIsEmpty =
     normalized.body._tag === "Empty" ||
     (normalized.body._tag === "Uint8Array" && normalized.body.contentLength === 0) ||
@@ -385,6 +578,7 @@ const makeMcpAuthMiddleware = McpSessionRegistry.McpSessionRegistry.pipe(
           return unauthorized;
         }
 
+        let requestedToolCalls: ReadonlyMap<string, string> = new Map();
         let toolCallsById: ReadonlyMap<string | number, McpToolCallMetadata> | undefined;
         if (request.method === "POST") {
           const declaredLength = request.headers["content-length"];
@@ -417,13 +611,23 @@ const makeMcpAuthMiddleware = McpSessionRegistry.McpSessionRegistry.pipe(
               return mcpMalformedJsonResponse;
             }
             toolCallsById = extractMcpToolCalls(parsedResult.success);
+            requestedToolCalls = extractRequestedToolCalls(parsedResult.success);
+            for (const [callId, toolName] of requestedToolCalls) {
+              publishSharedThreadObservation(invocation.threadId, {
+                kind: "tool.started",
+                toolName,
+                callId,
+              });
+            }
           }
         }
 
         return yield* httpEffect.pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
           Effect.provideService(HttpIncomingMessage.MaxBodySize, FileSystem.Size(maxBodyBytes)),
-          Effect.map((response) => normalizeMcpHttpResponse(response, invocation, toolCallsById)),
+          Effect.map((response) =>
+            normalizeMcpHttpResponse(response, invocation, toolCallsById, requestedToolCalls),
+          ),
         );
       }),
   ),

@@ -536,9 +536,12 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
       const board = yield* boards.snapshot(projectId).pipe(Effect.mapError(mapErr));
       const allowedTags = resolveVibeAllowedTags(board.board.allowedTags);
+      const deviceResourceNames = (board.board.hostResources ?? []).map((entry) =>
+        entry.capacity > 1 ? `${entry.name}(${entry.capacity})` : entry.name,
+      );
       return {
         action: input.action,
-        detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval}, fastMode=${board.board.fastMode ? "on" : "off"}, fastRelease=${board.board.fastRelease ? "on" : "off"}, fastDeploy=${board.board.fastDeploy ? "on" : "off"}, allowedTags=[${allowedTags.join(", ")}]).`,
+        detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval}, fastMode=${board.board.fastMode ? "on" : "off"}, fastRelease=${board.board.fastRelease ? "on" : "off"}, fastDeploy=${board.board.fastDeploy ? "on" : "off"}, allowedTags=[${allowedTags.join(", ")}]${deviceResourceNames.length > 0 ? `, deviceResources=[${deviceResourceNames.join(", ")}]` : ""}).`,
         board,
       };
     }
@@ -672,6 +675,9 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ...(input.priority !== undefined ? { priority: input.priority } : {}),
             ...(input.tags != null ? { tags: input.tags } : {}),
             ...(input.attachmentIds != null ? { attachmentIds: input.attachmentIds } : {}),
+            ...(input.requiredResources != null
+              ? { requiredResources: input.requiredResources }
+              : {}),
             ...(builderModelSelection !== undefined ? { builderModelSelection } : {}),
             ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
             ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
@@ -750,6 +756,9 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ...(input.priority !== undefined ? { priority: input.priority } : {}),
             ...(input.tags != null ? { tags: input.tags } : {}),
             ...(input.attachmentIds != null ? { addAttachmentIds: input.attachmentIds } : {}),
+            ...(input.requiredResources != null
+              ? { requiredResources: input.requiredResources }
+              : {}),
             ...(builderModelSelection !== undefined ? { builderModelSelection } : {}),
             ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
             ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),

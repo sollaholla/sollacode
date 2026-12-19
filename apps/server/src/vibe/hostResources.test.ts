@@ -1618,4 +1618,232 @@ describe("Vibe host resource leases", () => {
         }
       }),
   );
+
+  it.effect(
+    "shares one device pool across projects, enforces pre-start FIFO contention while freeing worker slots for routine unreserved work, and releases on completion/cancellation",
+    () =>
+      Effect.gen(function* () {
+        const dirs = makeTempDirs();
+        try {
+          const world = makeWorld(dirs.rootA, dirs.rootB);
+          const layer = buildServerLayer({ world, runtimeEpoch: "epoch-device-pool" });
+
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+
+            // Configure custom resource "Unity Editor" (1 slot) and preset "CPU" (2 slots) once on Project A.
+            // Because the pool is device-wide, Project B automatically sees and shares the exact same pool.
+            yield* boards.updateBoard({
+              projectId: projectA,
+              maxConcurrentAgents: NonNegativeInt.make(1),
+              hostResources: [
+                {
+                  name: VibeHostResourceName.make("Unity Editor"),
+                  capacity: NonNegativeInt.make(1),
+                  kind: "custom",
+                  presetId: null,
+                },
+                {
+                  name: VibeHostResourceName.make("CPU"),
+                  capacity: NonNegativeInt.make(2),
+                  kind: "preset",
+                  presetId: "cpu",
+                },
+              ],
+            });
+            yield* boards.updateBoard({
+              projectId: projectB,
+              maxConcurrentAgents: NonNegativeInt.make(1),
+            });
+
+            const snapBInitial = yield* boards.snapshot(projectB);
+            assert.deepEqual(
+              (snapBInitial.board.hostResources ?? []).map((r) => r.name),
+              ["CPU", "Unity Editor"],
+            );
+
+            // Project A creates a heavy item requiring Unity Editor.
+            const heavyA = yield* boards.createItem({
+              projectId: projectA,
+              title: "Bake lighting in Unity",
+              description: "Heavy Unity scene bake",
+              requiredResources: [VibeHostResourceName.make("Unity Editor")],
+            });
+
+            // Project B creates a heavy item requiring BOTH CPU + Unity Editor (atomic multi-resource check)
+            // AND a routine light item requiring no device resources.
+            const heavyB = yield* boards.createItem({
+              projectId: projectB,
+              title: "Rebuild shaders in Unity",
+              description: "Needs both CPU and Unity Editor",
+              requiredResources: [
+                VibeHostResourceName.make("CPU"),
+                VibeHostResourceName.make("Unity Editor"),
+              ],
+            });
+            const routineB = yield* boards.createItem({
+              projectId: projectB,
+              title: "Fix docs typo",
+              description: "Light task without device reservation",
+            });
+            const routineB2 = yield* boards.createItem({
+              projectId: projectB,
+              title: "Update changelog wording",
+              description: "Queued light task that should yield to granted heavyB",
+            });
+
+            // Drain scheduler:
+            // 1. heavyA starts on Project A and reserves Unity Editor (1/1).
+            // 2. heavyB contends on Unity Editor -> enters waiting-resource (FIFO #1), holds NO CPU slot
+            //    (atomic multi-resource!), AND frees Project B's worker slot.
+            // 3. routineB starts IMMEDIATELY on Project B without waiting or reserving any resource!
+            yield* drainTimes(scheduler, 3);
+
+            const snapA = yield* boards.snapshot(projectA);
+            const snapB = yield* boards.snapshot(projectB);
+
+            assert.strictEqual(
+              snapA.items.find((i) => i.itemId === heavyA.itemId)?.status,
+              "working",
+            );
+            assert.strictEqual(
+              snapB.items.find((i) => i.itemId === heavyB.itemId)?.status,
+              "waiting-resource",
+            );
+            assert.strictEqual(
+              snapB.items.find((i) => i.itemId === routineB.itemId)?.status,
+              "working",
+            );
+
+            const unityState = (snapB.hostResources ?? []).find((r) => r.name === "Unity Editor");
+            const cpuState = (snapB.hostResources ?? []).find((r) => r.name === "CPU");
+            assert.isDefined(unityState);
+            assert.isDefined(cpuState);
+            assert.strictEqual(unityState.holders.length, 1);
+            assert.strictEqual(unityState.holders[0]?.projectId, projectA);
+            assert.strictEqual(unityState.holders[0]?.projectName, "Acme Game");
+            assert.strictEqual(unityState.queue.length, 1);
+            assert.strictEqual(unityState.queue[0]?.projectId, projectB);
+            assert.strictEqual(unityState.queue[0]?.projectName, "Acme Tools");
+            // Atomic multi-resource guarantee: heavyB must NOT hold CPU while waiting on Unity Editor.
+            assert.strictEqual(cpuState.holders.length, 0);
+
+            // Releasing/cancelling heavyA (returning it to queue) frees Unity Editor and promotes heavyB!
+            yield* boards.moveItem({ itemId: heavyA.itemId, beforeItemId: null });
+            const snapAfterRelease = yield* boards.snapshot(projectB);
+            const unityAfter = (snapAfterRelease.hostResources ?? []).find(
+              (r) => r.name === "Unity Editor",
+            );
+            assert.isDefined(unityAfter);
+            assert.strictEqual(unityAfter.holders.length, 1);
+            assert.strictEqual(unityAfter.holders[0]?.itemId, heavyB.itemId);
+            assert.strictEqual(unityAfter.holders[0]?.state, "granted");
+            assert.strictEqual(unityAfter.queue.length, 0);
+
+            // Once routineB finishes/returns to queue, Project B's worker slot opens and heavyB resumes holding BOTH resources!
+            yield* boards.moveItem({ itemId: routineB.itemId, beforeItemId: null });
+            yield* drainTimes(scheduler, 2);
+            const snapFinalB = yield* boards.snapshot(projectB);
+            assert.strictEqual(
+              snapFinalB.items.find((i) => i.itemId === heavyB.itemId)?.status,
+              "working",
+            );
+            assert.strictEqual(
+              snapFinalB.items.find((i) => i.itemId === routineB2.itemId)?.status,
+              "queued",
+            );
+            assert.strictEqual(
+              snapFinalB.hostResources?.find((r) => r.name === "Unity Editor")?.holders[0]?.itemId,
+              heavyB.itemId,
+            );
+            assert.strictEqual(
+              snapFinalB.hostResources?.find((r) => r.name === "CPU")?.holders[0]?.itemId,
+              heavyB.itemId,
+            );
+
+            // Cancelling heavyB (returning it to queue) and deleting it releases BOTH device resources cleanly.
+            yield* boards.moveItem({ itemId: heavyB.itemId, beforeItemId: null });
+            const snapClean = yield* boards.snapshot(projectB);
+            assert.strictEqual(
+              snapClean.hostResources?.find((r) => r.name === "Unity Editor")?.holders.length,
+              0,
+            );
+            assert.strictEqual(
+              snapClean.hostResources?.find((r) => r.name === "CPU")?.holders.length,
+              0,
+            );
+            yield* boards.deleteItem(heavyB.itemId);
+          }).pipe(Effect.provide(layer));
+        } finally {
+          dirs.cleanup();
+        }
+      }),
+  );
+
+  it.effect("keeps resource pools completely independent across separate execution devices", () =>
+    Effect.gen(function* () {
+      const dirs1 = makeTempDirs();
+      const dirs2 = makeTempDirs();
+      try {
+        const worldDevice1 = makeWorld(dirs1.rootA, dirs1.rootB);
+        const worldDevice2 = makeWorld(dirs2.rootA, dirs2.rootB);
+        const device1Layer = buildServerLayer({ world: worldDevice1, runtimeEpoch: "device-1" });
+        const device2Layer = buildServerLayer({ world: worldDevice2, runtimeEpoch: "device-2" });
+
+        // Device 1 holds Unity Editor (1/1).
+        const device1HolderStatus = yield* Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({
+            projectId: projectA,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+            hostResources: [
+              { name: VibeHostResourceName.make("Unity Editor"), capacity: NonNegativeInt.make(1) },
+            ],
+          });
+          const item = yield* boards.createItem({
+            projectId: projectA,
+            title: "Device 1 Unity bake",
+            description: "Holds Device 1 Unity Editor",
+            requiredResources: [VibeHostResourceName.make("Unity Editor")],
+          });
+          yield* drainTimes(scheduler, 2);
+          return (yield* boards.snapshot(projectA)).items.find((i) => i.itemId === item.itemId)
+            ?.status;
+        }).pipe(Effect.provide(device1Layer));
+
+        // Device 2 has its own independent Unity Editor pool and immediately runs without contention!
+        const device2HolderStatus = yield* Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({
+            projectId: projectB,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+            hostResources: [
+              { name: VibeHostResourceName.make("Unity Editor"), capacity: NonNegativeInt.make(1) },
+            ],
+          });
+          const item = yield* boards.createItem({
+            projectId: projectB,
+            title: "Device 2 Unity bake",
+            description: "Holds Device 2 Unity Editor independently",
+            requiredResources: [VibeHostResourceName.make("Unity Editor")],
+          });
+          yield* drainTimes(scheduler, 2);
+          return (yield* boards.snapshot(projectB)).items.find((i) => i.itemId === item.itemId)
+            ?.status;
+        }).pipe(Effect.provide(device2Layer));
+
+        assert.strictEqual(device1HolderStatus, "working");
+        assert.strictEqual(device2HolderStatus, "working");
+      } finally {
+        dirs1.cleanup();
+        dirs2.cleanup();
+      }
+    }),
+  );
 });

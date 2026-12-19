@@ -40,6 +40,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { VIBE_COMPACT_INPUT_CLASS, VIBE_COMPACT_INPUT_INNER_CLASS } from "./vibeFieldStyles";
 import { toastManager } from "../ui/toast";
 import {
   resolveCustomTagPresentation,
@@ -979,7 +980,9 @@ export function VibeTagFilterBar({
                 </label>
                 <Input
                   id="vibe-edit-tag-name"
-                  className="sm:max-md:[&_input]:text-base"
+                  size="sm"
+                  className={cn(VIBE_COMPACT_INPUT_CLASS, "sm:max-md:[&_input]:text-base")}
+                  inputClassName={VIBE_COMPACT_INPUT_INNER_CLASS}
                   maxLength={VIBE_TAG_MAX_LENGTH}
                   autoFocus
                   value={nameDraft}

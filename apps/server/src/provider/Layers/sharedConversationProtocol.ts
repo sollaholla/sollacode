@@ -12,6 +12,7 @@ import {
   ThreadId,
   TurnId,
 } from "@t3tools/contracts";
+import type { SharedCoalescedWakeEntry } from "../sharedRequestMonitor.ts";
 
 /** This cursor never identifies the account's native conversation. It tells
  * the next owner of a Solla transcript to restore it from local history. */
@@ -119,18 +120,74 @@ export function sharedRequest(
   });
 }
 
+export function sharedEventWake(entries: ReadonlyArray<SharedCoalescedWakeEntry>) {
+  const hasRecordedReceipt = entries.some((entry) =>
+    entry.events.some(
+      (event) =>
+        event.kind === "receipt_recorded" ||
+        event.kind === "decision_needed" ||
+        event.kind === "user_input_needed",
+    ),
+  );
+  const messageParts = [
+    "Handle only the listed shared requests using the new local events; skip prior setup.",
+  ];
+  if (hasRecordedReceipt) {
+    messageParts.push(
+      "For any recorded submission or pending prompt receipt, do NOT repeat or re-submit; emit its addressed final now.",
+    );
+  }
+  messageParts.push(completionHint);
+  return encodeSharedMessage({
+    type: "eventWake",
+    message: messageParts.join(" "),
+    pending: entries.map((entry) => ({
+      chatId: entry.chatId,
+      requestId: entry.requestId,
+      events: entry.events.map((event) => ({
+        kind: event.kind,
+        summary: event.summary,
+        ...(event.processId ? { processId: event.processId } : {}),
+        ...(event.exitCode !== undefined ? { exitCode: event.exitCode } : {}),
+        ...(event.signal ? { signal: event.signal } : {}),
+        ...(event.toolName ? { toolName: event.toolName } : {}),
+        ...(event.receiptId ? { receiptId: event.receiptId } : {}),
+        ...(event.receiptKind ? { receiptKind: event.receiptKind } : {}),
+      })),
+    })),
+  });
+}
+
 export interface RequestMissingRepliesOptions {
   readonly policyVersion?: string | undefined;
   readonly installBase?: boolean | undefined;
   readonly installReview?: boolean | undefined;
   readonly installReason?: string | null | undefined;
   readonly activeRecords?: ReadonlyArray<CompactRecoveryRequestEntry> | undefined;
+  readonly localEventsByChat?:
+    | ReadonlyMap<ThreadId, ReadonlyArray<SharedCoalescedWakeEntry["events"][number]>>
+    | undefined;
+}
+
+function isLocalEventsMap(
+  value:
+    | RequestMissingRepliesOptions
+    | ReadonlyMap<ThreadId, ReadonlyArray<SharedCoalescedWakeEntry["events"][number]>>
+    | undefined,
+): value is ReadonlyMap<ThreadId, ReadonlyArray<SharedCoalescedWakeEntry["events"][number]>> {
+  return value instanceof Map;
 }
 
 export function requestMissingReplies(
   pending: ReadonlyMap<ThreadId, TurnId>,
-  options?: RequestMissingRepliesOptions,
+  optionsOrEvents?:
+    | RequestMissingRepliesOptions
+    | ReadonlyMap<ThreadId, ReadonlyArray<SharedCoalescedWakeEntry["events"][number]>>,
 ) {
+  const options: RequestMissingRepliesOptions | undefined = isLocalEventsMap(optionsOrEvents)
+    ? { localEventsByChat: optionsOrEvents }
+    : optionsOrEvents;
+  const localEventsByChat = options?.localEventsByChat;
   const hasReview = Array.from(pending.keys()).some((chatId) => isVibeReviewThreadId(chatId));
   const installBase = options === undefined ? true : options.installBase !== false;
   const installReview =
@@ -181,7 +238,24 @@ export function requestMissingReplies(
       ...extraRules,
       completionHint,
     ].join(" "),
-    pending: Array.from(pending, ([chatId, requestId]) => ({ chatId, requestId })),
+    pending: Array.from(pending, ([chatId, requestId]) => {
+      const events = localEventsByChat?.get(chatId);
+      return {
+        chatId,
+        requestId,
+        ...(events && events.length > 0
+          ? {
+              events: events.map((event) => ({
+                kind: event.kind,
+                summary: event.summary,
+                ...(event.receiptId ? { receiptId: event.receiptId } : {}),
+                ...(event.receiptKind ? { receiptKind: event.receiptKind } : {}),
+                ...(event.exitCode !== undefined ? { exitCode: event.exitCode } : {}),
+              })),
+            }
+          : {}),
+      };
+    }),
     ...(activeRecords.length > 0 ? { activeRecords } : {}),
   });
 }
