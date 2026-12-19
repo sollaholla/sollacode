@@ -24,6 +24,7 @@ import {
   VibeReleaseId,
   VibeReviewId,
   isVibeAdvisorThreadId,
+  isVibeIntakeThreadId,
   isVibeReviewThreadId,
   isVibeSteerThreadId,
   isVibeThreadId,
@@ -576,6 +577,9 @@ export function shouldWakeVibeSchedulerForEvent(event: OrchestrationEvent): bool
       );
     case "thread.turn-interrupt-requested":
     case "thread.session-stop-requested":
+      return (
+        isVibeSteerThreadId(event.payload.threadId) || isVibeIntakeThreadId(event.payload.threadId)
+      );
     case "thread.unarchived":
       return isVibeSteerThreadId(event.payload.threadId);
     case "thread.turn-diff-completed":
@@ -9816,6 +9820,13 @@ export const make = Effect.gen(function* () {
         Stream.suspend(() => rawEngine.streamDomainEvents).pipe(
           Stream.runForEach((event) =>
             onRoleQuestionEvent(event).pipe(
+              Effect.andThen(
+                event.type === "thread.deleted" && isVibeIntakeThreadId(event.payload.threadId)
+                  ? boards.reconcileAutoIntakeRuns(undefined, {
+                      deletedThreadId: event.payload.threadId,
+                    })
+                  : Effect.void,
+              ),
               Effect.andThen(shouldWakeVibeSchedulerForEvent(event) ? boards.wake : Effect.void),
             ),
           ),
