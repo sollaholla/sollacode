@@ -1,4 +1,4 @@
-// @effect-diagnostics preferSchemaOverJson:off,globalConsoleInEffect:off - Benchmark harness parses protocol envelopes and prints comparison metrics.
+// @effect-diagnostics preferSchemaOverJson:off globalConsoleInEffect:off - Benchmark harness parses protocol envelopes and prints comparison metrics.
 import {
   EventId,
   ProviderDriverKind,
@@ -7,19 +7,15 @@ import {
   TurnId,
   type ProviderRuntimeEvent,
 } from "@t3tools/contracts";
-// @effect-diagnostics preferSchemaOverJson:off,globalConsoleInEffect:off - Benchmark harness parses protocol envelopes and prints comparison metrics.
 import { assert, describe, it, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-// @effect-diagnostics preferSchemaOverJson:off,globalConsoleInEffect:off - Benchmark harness parses protocol envelopes and prints comparison metrics.
 import { publishSharedThreadObservation } from "../sharedConversationRegistry.ts";
 import type { ProviderAdapterShape } from "../Services/ProviderAdapter.ts";
 import type { ProviderAdapterError } from "../Errors.ts";
-// @effect-diagnostics preferSchemaOverJson:off,globalConsoleInEffect:off - Benchmark harness parses protocol envelopes and prints comparison metrics.
 import { makeSharedConversation } from "./sharedConversation.ts";
-// @effect-diagnostics preferSchemaOverJson:off,globalConsoleInEffect:off - Benchmark harness parses protocol envelopes and prints comparison metrics.
 import { isSharedHost } from "./sharedConversationProtocol.ts";
 
 type Adapter = ProviderAdapterShape<ProviderAdapterError>;

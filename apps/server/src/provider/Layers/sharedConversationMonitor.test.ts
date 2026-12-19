@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off,preferSchemaOverJson:off - Real temp-file log rotation, watcher disposal, and protocol JSON envelope tests.
+// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - Real temp-file log rotation, watcher disposal, and protocol JSON envelope tests.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
