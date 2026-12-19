@@ -297,6 +297,26 @@ export function buildWindowsScpArgs(input: {
   return [...SSH_OPTIONS, ...input.localPaths, `${input.destination}:${input.remoteDirectory}/`];
 }
 
+const WINDOWS_TAR_EXE = "%SystemRoot%\\System32\\tar.exe";
+
+export function buildWindowsTarArchiveArgs(
+  localPaths: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  const args: string[] = ["-cf", "-"];
+  for (const localPath of localPaths) {
+    const resolved = NodePath.resolve(localPath);
+    args.push("-C", NodePath.dirname(resolved), NodePath.basename(resolved));
+  }
+  return args;
+}
+
+export function buildWindowsTarExtractCommand(remoteDirectory: string): string {
+  // Streamed through gzip + tar.exe under System32 so long Windows User PATH
+  // values that overflow cmd.exe's lookup limit cannot break scp.exe or
+  // sftp-server, while shrinking uncompressed local NSIS payloads (~3x) over SSH.
+  return `${WINDOWS_TAR_EXE} -xzf - -C %USERPROFILE%\\${remoteDirectory}`;
+}
+
 export async function runWindowsThenMacRelease(input: {
   readonly mac: (windowsBuilt: boolean) => Promise<void>;
   readonly onWindowsFailure?: (error: unknown) => void;
@@ -712,14 +732,115 @@ async function copyFilesToWindows(
   localPaths: ReadonlyArray<string>,
   remoteDirectory: string,
 ): Promise<void> {
-  await runCommand(
-    "scp",
-    buildWindowsScpArgs({
-      destination: probe.destination,
-      localPaths,
-      remoteDirectory,
-    }),
-  );
+  const tarArgs = buildWindowsTarArchiveArgs(localPaths);
+  const sshArgs = [
+    ...SSH_OPTIONS,
+    ...SSH_KEEPALIVE_OPTIONS,
+    probe.destination,
+    buildWindowsTarExtractCommand(remoteDirectory),
+  ];
+  await new Promise<void>((resolve, reject) => {
+    const tarChild = NodeChildProcess.spawn("tar", tarArgs, {
+      env: { ...process.env, COPYFILE_DISABLE: "1" },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const gzipChild = NodeChildProcess.spawn("gzip", ["-1"], {
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    const sshChild = NodeChildProcess.spawn("ssh", sshArgs, {
+      stdio: ["pipe", "inherit", "inherit"],
+    });
+    if (!tarChild.stdout || !gzipChild.stdin || !gzipChild.stdout || !sshChild.stdin) {
+      tarChild.kill("SIGTERM");
+      gzipChild.kill("SIGTERM");
+      sshChild.kill("SIGTERM");
+      reject(new Error("Could not wire tar/gzip-over-ssh pipes for Windows file transfer."));
+      return;
+    }
+
+    let settled = false;
+    let tarExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+    let gzipExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+    let sshExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      tarChild.kill("SIGTERM");
+      gzipChild.kill("SIGTERM");
+      sshChild.kill("SIGTERM");
+      reject(error);
+    };
+
+    const maybeFinish = () => {
+      if (settled || !tarExit || !gzipExit || !sshExit) return;
+      if (tarExit.code === 0 && gzipExit.code === 0 && sshExit.code === 0) {
+        settled = true;
+        resolve();
+        return;
+      }
+      if (sshExit.code !== 0) {
+        fail(
+          new Error(
+            `ssh tar transfer exited ${sshExit.code === null ? `from signal ${sshExit.signal ?? "unknown"}` : `with code ${String(sshExit.code)}`}.`,
+          ),
+        );
+        return;
+      }
+      if (gzipExit.code !== 0) {
+        fail(
+          new Error(
+            `gzip exited ${gzipExit.code === null ? `from signal ${gzipExit.signal ?? "unknown"}` : `with code ${String(gzipExit.code)}`}.`,
+          ),
+        );
+        return;
+      }
+      fail(
+        new Error(
+          `tar exited ${tarExit.code === null ? `from signal ${tarExit.signal ?? "unknown"}` : `with code ${String(tarExit.code)}`}.`,
+        ),
+      );
+    };
+
+    const ignoreEpipe = (error: Error) => {
+      if ((error as NodeJS.ErrnoException).code === "EPIPE") return;
+      fail(error);
+    };
+
+    tarChild.stdout.on("error", (error) => fail(error));
+    gzipChild.stdin.on("error", ignoreEpipe);
+    gzipChild.stdout.on("error", (error) => fail(error));
+    sshChild.stdin.on("error", ignoreEpipe);
+    tarChild.stdout.pipe(gzipChild.stdin);
+    gzipChild.stdout.pipe(sshChild.stdin);
+
+    tarChild.once("error", (error) => fail(error));
+    gzipChild.once("error", (error) => fail(error));
+    sshChild.once("error", (error) => fail(error));
+    tarChild.once("exit", (code, signal) => {
+      tarExit = { code, signal };
+      if (code !== 0) {
+        gzipChild.stdin?.end();
+      }
+      maybeFinish();
+    });
+    gzipChild.once("exit", (code, signal) => {
+      gzipExit = { code, signal };
+      if (code !== 0) {
+        tarChild.kill("SIGTERM");
+        sshChild.stdin?.end();
+      }
+      maybeFinish();
+    });
+    sshChild.once("exit", (code, signal) => {
+      sshExit = { code, signal };
+      if (code !== 0) {
+        tarChild.kill("SIGTERM");
+        gzipChild.kill("SIGTERM");
+      }
+      maybeFinish();
+    });
+  });
 }
 
 async function cleanRemoteDirectory(probe: WindowsSshProbe, relativePath: string): Promise<void> {
