@@ -101,6 +101,43 @@ export class VibeProcessError extends Schema.TaggedErrorClass<VibeProcessError>(
   }
 }
 
+const SQLITE_BUSY_RETRY_DELAYS_MS = [25, 50, 100, 200] as const;
+
+export function isTransientSqliteLockError(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    const message =
+      current instanceof Error
+        ? current.message
+        : typeof (current as { message?: unknown }).message === "string"
+          ? (current as { message: string }).message
+          : "";
+    if (/database is locked|database table is locked|SQLITE_BUSY/i.test(message)) {
+      return true;
+    }
+    const next = (current as { reason?: unknown }).reason ?? (current as { cause?: unknown }).cause;
+    current = next;
+  }
+  return false;
+}
+
+const retryTransientSqliteLock = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  Effect.gen(function* () {
+    for (let attempt = 0; ; attempt += 1) {
+      const outcome = yield* Effect.result(effect);
+      if (outcome._tag === "Success") return outcome.success;
+      const delayMs = SQLITE_BUSY_RETRY_DELAYS_MS[attempt];
+      if (delayMs === undefined || !isTransientSqliteLockError(outcome.failure)) {
+        return yield* Effect.fail(outcome.failure);
+      }
+      yield* Effect.sleep(Duration.millis(delayMs));
+    }
+  });
+
 /**
  * A Vibe chat asked for a turn while the board has no work for it. Retrying
  * cannot help: only a board change (Retry, the next round) makes it active.
@@ -1019,11 +1056,13 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
 
   return {
     epoch,
-    start,
+    start: (thread: string, cwd: string | undefined, reusesSession?: Effect.Effect<boolean>) =>
+      retryTransientSqliteLock(start(thread, cwd, reusesSession)),
     finishLaunch,
     stop,
     sweep,
-    recovery,
+    recovery: (thread: string, turn?: { cwd: string | undefined }) =>
+      retryTransientSqliteLock(recovery(thread, turn)),
     admit,
     isActiveOwner,
     isTokenPendingLaunch,

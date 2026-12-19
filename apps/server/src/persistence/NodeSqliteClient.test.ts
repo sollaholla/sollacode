@@ -158,3 +158,53 @@ it.effect(
       }).pipe(Effect.provide(SqliteClient.layer({ filename })));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "acquires the write lock at transaction start (BEGIN IMMEDIATE) so concurrent WAL writers cannot cause SQLITE_BUSY_SNAPSHOT upgrades",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-wal-tx-" });
+      const filename = path.join(directory, "state.sqlite");
+      const peer = yield* Effect.acquireRelease(
+        Effect.sync(() => new NodeSqlite.DatabaseSync(filename, { timeout: 0 })),
+        (database) => Effect.sync(() => database.close()),
+      );
+      yield* Effect.sync(() => {
+        peer.exec(
+          "PRAGMA journal_mode = WAL; CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL); INSERT INTO notes VALUES (1, 'initial');",
+        );
+      });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`PRAGMA busy_timeout = 5000`;
+        yield* sql`PRAGMA journal_mode = WAL`;
+
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const rows = yield* sql<{ readonly body: string }>`SELECT body FROM notes WHERE id = 1`;
+            assert.deepEqual(rows, [{ body: "initial" }]);
+
+            // Because withTransaction opens with BEGIN IMMEDIATE, a peer connection with
+            // timeout=0 cannot slip a write in between SELECT and UPDATE and trigger
+            // SQLITE_BUSY_SNAPSHOT ("database is locked") on our subsequent UPDATE.
+            let peerBlocked = false;
+            try {
+              peer.exec("UPDATE notes SET body = 'peer' WHERE id = 1");
+            } catch (error) {
+              peerBlocked = /database is locked/i.test(String(error));
+            }
+            assert.isTrue(peerBlocked);
+
+            yield* sql`UPDATE notes SET body = 'server' WHERE id = 1`;
+          }),
+        );
+
+        assert.deepEqual(
+          yield* sql<{ readonly body: string }>`SELECT body FROM notes WHERE id = 1`,
+          [{ body: "server" }],
+        );
+      }).pipe(Effect.provide(SqliteClient.layer({ filename })));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
