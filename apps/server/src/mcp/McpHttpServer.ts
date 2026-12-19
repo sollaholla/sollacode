@@ -1,3 +1,4 @@
+import { ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -22,6 +23,11 @@ import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { mcpServerInstructionsForScope } from "./McpServerInstructions.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
+import { getActiveSharedToolResultStore } from "./SharedToolResultStore.ts";
+import { isChatInSharedMode, sharedHostOwnsChat } from "../provider/sharedConversationRegistry.ts";
+import { isSharedHost } from "../provider/Layers/sharedConversationProtocol.ts";
+import { SharedEvidenceToolkitHandlersLive } from "./toolkits/evidence/handlers.ts";
+import { SharedEvidenceToolkit } from "./toolkits/evidence/tools.ts";
 import { ActionApprovalToolkitHandlersLive } from "./toolkits/actionApproval/handlers.ts";
 import * as ActionApprovalPrompt from "./toolkits/actionApproval/prompt.ts";
 import { ActionApprovalToolkit } from "./toolkits/actionApproval/tools.ts";
@@ -174,55 +180,180 @@ function removeInvalidStructuredContent(value: unknown): boolean {
   return true;
 }
 
+export interface McpToolCallMetadata {
+  readonly toolName: string;
+  readonly args?: Record<string, unknown> | undefined;
+}
+
+function extractMcpToolCalls(
+  parsedBody: unknown,
+): ReadonlyMap<string | number, McpToolCallMetadata> {
+  const calls = new Map<string | number, McpToolCallMetadata>();
+  const recordEntry = (entry: unknown) => {
+    if (!isRecord(entry) || entry.method !== "tools/call") return;
+    if (typeof entry.id !== "string" && typeof entry.id !== "number") return;
+    if (!isRecord(entry.params) || typeof entry.params.name !== "string") return;
+    calls.set(entry.id, {
+      toolName: entry.params.name,
+      args: isRecord(entry.params.arguments) ? entry.params.arguments : undefined,
+    });
+  };
+  if (Array.isArray(parsedBody)) {
+    for (const entry of parsedBody) recordEntry(entry);
+  } else {
+    recordEntry(parsedBody);
+  }
+  return calls;
+}
+
+function resolveSharedToolResultOwnerThread(
+  invocation: McpInvocationContext.McpInvocationScope,
+  toolCall: McpToolCallMetadata,
+): ThreadId | undefined {
+  const hostSession = isSharedHost(invocation.threadId);
+  if (!hostSession && !isChatInSharedMode(invocation.threadId)) {
+    return undefined;
+  }
+  if (hostSession && typeof toolCall.args?.chatId === "string" && toolCall.args.chatId.length > 0) {
+    const requestedChat = ThreadId.make(toolCall.args.chatId);
+    if (sharedHostOwnsChat(invocation.threadId, requestedChat)) {
+      return requestedChat;
+    }
+  }
+  return invocation.threadId;
+}
+
+function boundSharedToolResultEntry(
+  entry: unknown,
+  invocation: McpInvocationContext.McpInvocationScope | undefined,
+  toolCallsById: ReadonlyMap<string | number, McpToolCallMetadata> | undefined,
+): boolean {
+  if (
+    invocation === undefined ||
+    toolCallsById === undefined ||
+    toolCallsById.size === 0 ||
+    !isRecord(entry) ||
+    (typeof entry.id !== "string" && typeof entry.id !== "number") ||
+    !isRecord(entry.result)
+  ) {
+    return false;
+  }
+  const toolCall = toolCallsById.get(entry.id);
+  if (!toolCall || toolCall.toolName === "read_shared_evidence") {
+    return false;
+  }
+  const ownerThreadId = resolveSharedToolResultOwnerThread(invocation, toolCall);
+  if (ownerThreadId === undefined) {
+    return false;
+  }
+  const bounded = getActiveSharedToolResultStore().boundMcpToolResult({
+    ownerThreadId,
+    providerSessionId: invocation.providerSessionId,
+    environmentId: invocation.environmentId,
+    toolName: toolCall.toolName,
+    result: entry.result,
+  });
+  if (!bounded.bounded) {
+    return false;
+  }
+  entry.result = bounded.result;
+  return true;
+}
+
+function normalizeMcpJsonPayload(
+  payload: unknown,
+  invocation: McpInvocationContext.McpInvocationScope | undefined,
+  toolCallsById: ReadonlyMap<string | number, McpToolCallMetadata> | undefined,
+): boolean {
+  const instructions =
+    invocation === undefined ? undefined : mcpServerInstructionsForScope(invocation);
+  const applyEntryNormalization = (entry: unknown): boolean => {
+    let entryChanged = false;
+    if (instructions !== undefined) {
+      entryChanged = injectInitializeInstructions(entry, instructions) || entryChanged;
+    }
+    entryChanged = removeInvalidStructuredContent(entry) || entryChanged;
+    entryChanged = boundSharedToolResultEntry(entry, invocation, toolCallsById) || entryChanged;
+    return entryChanged;
+  };
+  let changed = false;
+  if (Array.isArray(payload)) {
+    for (const entry of payload) {
+      changed = applyEntryNormalization(entry) || changed;
+    }
+  } else {
+    changed = applyEntryNormalization(payload);
+  }
+  return changed;
+}
+
 function normalizeMcpJsonResponse(
   response: HttpServerResponse.HttpServerResponse,
   invocation: McpInvocationContext.McpInvocationScope | undefined,
+  toolCallsById?: ReadonlyMap<string | number, McpToolCallMetadata>,
 ): HttpServerResponse.HttpServerResponse {
   if (
     response.status !== 200 ||
     response.body._tag !== "Uint8Array" ||
-    !response.body.contentType.includes("json") ||
     response.body.contentLength === 0
   ) {
     return response;
   }
 
-  try {
-    const payload = JSON.parse(new TextDecoder().decode(response.body.body)) as unknown;
-    const instructions =
-      invocation === undefined ? undefined : mcpServerInstructionsForScope(invocation);
-    const applyEntryNormalization = (entry: unknown): boolean => {
-      let entryChanged = false;
-      if (instructions !== undefined) {
-        entryChanged = injectInitializeInstructions(entry, instructions) || entryChanged;
-      }
-      entryChanged = removeInvalidStructuredContent(entry) || entryChanged;
-      return entryChanged;
-    };
-    let changed = false;
-    if (Array.isArray(payload)) {
-      for (const entry of payload) {
-        changed = applyEntryNormalization(entry) || changed;
-      }
-    } else {
-      changed = applyEntryNormalization(payload);
+  if (response.body.contentType.includes("json")) {
+    try {
+      const payload = JSON.parse(new TextDecoder().decode(response.body.body)) as unknown;
+      const changed = normalizeMcpJsonPayload(payload, invocation, toolCallsById);
+      return changed
+        ? HttpServerResponse.setBody(
+            response,
+            HttpBody.jsonUnsafe(payload, response.body.contentType),
+          )
+        : response;
+    } catch {
+      return response;
     }
-    return changed
-      ? HttpServerResponse.setBody(
-          response,
-          HttpBody.jsonUnsafe(payload, response.body.contentType),
-        )
-      : response;
-  } catch {
-    return response;
   }
+
+  if (response.body.contentType.includes("text/event-stream")) {
+    try {
+      const raw = new TextDecoder().decode(response.body.body);
+      let changed = false;
+      const nextLines = raw.split(/\r?\n/u).map((line) => {
+        if (!line.startsWith("data:")) return line;
+        const jsonPart = line.slice(5).trim();
+        if (jsonPart.length === 0) return line;
+        try {
+          const payload = JSON.parse(jsonPart) as unknown;
+          if (normalizeMcpJsonPayload(payload, invocation, toolCallsById)) {
+            changed = true;
+            return `data: ${JSON.stringify(payload)}`;
+          }
+          return line;
+        } catch {
+          return line;
+        }
+      });
+      return changed
+        ? HttpServerResponse.setBody(
+            response,
+            HttpBody.text(nextLines.join("\n"), response.body.contentType),
+          )
+        : response;
+    } catch {
+      return response;
+    }
+  }
+
+  return response;
 }
 
 export const normalizeMcpHttpResponse = (
   response: HttpServerResponse.HttpServerResponse,
   invocation?: McpInvocationContext.McpInvocationScope,
+  toolCallsById?: ReadonlyMap<string | number, McpToolCallMetadata>,
 ): HttpServerResponse.HttpServerResponse => {
-  const normalized = normalizeMcpJsonResponse(response, invocation);
+  const normalized = normalizeMcpJsonResponse(response, invocation, toolCallsById);
   const bodyIsEmpty =
     normalized.body._tag === "Empty" ||
     (normalized.body._tag === "Uint8Array" && normalized.body.contentLength === 0) ||
@@ -254,6 +385,7 @@ const makeMcpAuthMiddleware = McpSessionRegistry.McpSessionRegistry.pipe(
           return unauthorized;
         }
 
+        let toolCallsById: ReadonlyMap<string | number, McpToolCallMetadata> | undefined;
         if (request.method === "POST") {
           const declaredLength = request.headers["content-length"];
           if (declaredLength !== undefined) {
@@ -284,13 +416,14 @@ const makeMcpAuthMiddleware = McpSessionRegistry.McpSessionRegistry.pipe(
             if (parsedResult._tag === "Failure") {
               return mcpMalformedJsonResponse;
             }
+            toolCallsById = extractMcpToolCalls(parsedResult.success);
           }
         }
 
         return yield* httpEffect.pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
           Effect.provideService(HttpIncomingMessage.MaxBodySize, FileSystem.Size(maxBodyBytes)),
-          Effect.map((response) => normalizeMcpHttpResponse(response, invocation)),
+          Effect.map((response) => normalizeMcpHttpResponse(response, invocation, toolCallsById)),
         );
       }),
   ),
@@ -532,6 +665,10 @@ export const VibeBoardToolkitRegistrationLive = McpServer.toolkit(VibeBoardToolk
   Layer.provide(VibeBoardToolkitHandlersLive),
 );
 
+export const SharedEvidenceToolkitRegistrationLive = McpServer.toolkit(SharedEvidenceToolkit).pipe(
+  Layer.provide(SharedEvidenceToolkitHandlersLive),
+);
+
 export const McpTransportLive = McpServer.layerHttp({
   name: "Solla Code",
   version: packageJson.version,
@@ -562,4 +699,5 @@ export const layer = Layer.mergeAll(
   ThreadArtifactToolkitRegistrationLive,
   VibeToolkitRegistrationLive,
   VibeBoardToolkitRegistrationLive,
+  SharedEvidenceToolkitRegistrationLive,
 ).pipe(Layer.provideMerge(McpTransportLive));
