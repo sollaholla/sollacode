@@ -91,6 +91,9 @@ const unitTestProject = {
 const vibeGeometryTestProject = {
   define: {
     "import.meta.env.VIBE_CODEX_TRACE": JSON.stringify(process.env.VIBE_CODEX_TRACE ?? ""),
+    "import.meta.env.VITE_CAPTURE_ONBOARDING_SHOTS": JSON.stringify(
+      process.env.VITE_CAPTURE_ONBOARDING_SHOTS ?? "",
+    ),
   },
   extends: true,
   test: {
@@ -99,6 +102,7 @@ const vibeGeometryTestProject = {
       "src/components/vibe/{VibeBoardPage,VibeOverviewPage,VibeReleaseDialog}.test.tsx",
       "src/components/ui/button.browser.tsx",
       "src/components/ui/dialogGeometry.browser.tsx",
+      "src/components/onboarding/Onboarding.browser.tsx",
       "src/components/settings/settingsGeometry.browser.tsx",
       "src/components/chat/ChatOverviewImages.browser.tsx",
       "src/components/sidebar/v2/SidebarV2RowGeometry.browser.tsx",

@@ -11,7 +11,6 @@ export default defineConfig({
   test: {
     environment: "node",
     exclude: [
-      "**/.repos/**",
       // Nested git worktrees are full checkouts of this repo, so the default
       // globs collect every one of their test files too. Their dependencies
       // are not installed, so they all fail to collect: a run from the primary
@@ -33,8 +32,6 @@ export default defineConfig({
   fmt: {
     ignorePatterns: [
       ".reference",
-      ".repos/**",
-      ".plans",
       ".alchemy",
       "dist",
       "dist-electron",
@@ -52,19 +49,9 @@ export default defineConfig({
       "*.icon/**",
     ],
     sortPackageJson: {},
-    overrides: [
-      {
-        files: [".devcontainer/devcontainer.json"],
-        options: {
-          trailingComma: "none",
-        },
-      },
-    ],
   },
   lint: {
     ignorePatterns: [
-      ".repos",
-      ".repos/**",
       "dist",
       "dist-electron",
       "node_modules",

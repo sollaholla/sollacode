@@ -3147,6 +3147,7 @@ describe("Vibe repository selection", () => {
           [152, "VibeDeployReconciliation"],
           [153, "EventStoreRetentionIndexesAndCursor"],
           [154, "VibeAttentionResumeStatus"],
+          [155, "VibeWorkerTelemetryAndInterruptRollup"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>

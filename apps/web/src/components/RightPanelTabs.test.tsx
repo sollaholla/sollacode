@@ -27,6 +27,7 @@ import {
   shouldShowFloatingPreviewIcon,
   shouldShowSideChatProviderIcon,
 } from "./RightPanelTabs";
+import { pinHorizontalTabTransform } from "./rightPanelTabs/SortableTab";
 
 describe("right-panel artifact access", () => {
   it("leaves closing the sheet to the one control in the header", () => {
@@ -426,6 +427,9 @@ describe("right-panel tab-strip wheel routing", () => {
     );
 
     expect(markup).toContain("[-webkit-app-region:no-drag]");
+    expect(markup).toContain("overflow-y-hidden!");
+    expect(markup).toContain("overscroll-y-none!");
+    expect(markup).toContain("touch-pan-x!");
     expect(markup).toContain('data-right-panel-tab-list="true"');
     const previewStyle = resolveHostedBrowserWebviewWrapperStyle({
       active: true,
@@ -436,6 +440,23 @@ describe("right-panel tab-strip wheel routing", () => {
     expect(markup).toContain(`style="z-index:${RIGHT_PANEL_HEADER_Z_INDEX}"`);
     expect(markup).toContain("pointer-events-auto relative isolate");
     expect(markup).toContain('aria-label="Toggle right panel"');
+  });
+
+  it("pins tab drag transforms strictly to the horizontal axis (y === 0)", () => {
+    expect(pinHorizontalTabTransform(null)).toBeNull();
+    expect(
+      pinHorizontalTabTransform({
+        x: 64,
+        y: -120,
+        scaleX: 1,
+        scaleY: 1,
+      }),
+    ).toEqual({
+      x: 64,
+      y: 0,
+      scaleX: 1,
+      scaleY: 1,
+    });
   });
 
   it("uses native horizontal trackpad movement even when a child control owns the pointer", () => {

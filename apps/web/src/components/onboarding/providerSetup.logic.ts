@@ -48,6 +48,14 @@ type ProviderSettingsSlice = Pick<ServerSettings, "providers" | "providerInstanc
 
 const CURSOR = ProviderDriverKind.make("cursor");
 const MCP_BRIDGE = ProviderDriverKind.make("mcpBridge");
+const CODEX = ProviderDriverKind.make("codex");
+const ANTIGRAVITY = ProviderDriverKind.make("antigravity");
+
+/** Built-in providers eligible to opt in to Shared Mode during onboarding. */
+export const SHARED_MODE_ELIGIBLE_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set([
+  CODEX,
+  ANTIGRAVITY,
+]);
 
 type LegacyProviderSettings = ServerSettings["providers"][keyof ServerSettings["providers"]];
 
@@ -209,4 +217,38 @@ export function deriveProviderSetupNeed(option: ProviderSetupOption): ProviderSe
   // Installed, with no way to confirm the account (API-key providers, or a
   // CLI that does not report it). It can still run threads.
   return { kind: "ready", account: null };
+}
+
+/**
+ * Connected built-in providers that support Shared Mode onboarding (Codex and/or
+ * Antigravity). Returns empty until at least one eligible provider is enabled,
+ * installed, and ready to run.
+ */
+export function resolveSharedModeEligibleProviders(
+  options: ReadonlyArray<ProviderSetupOption>,
+): ReadonlyArray<ProviderSetupOption> {
+  return options.filter(
+    (option) =>
+      SHARED_MODE_ELIGIBLE_DRIVERS.has(option.driver) &&
+      option.enabled &&
+      option.provider?.enabled === true &&
+      option.provider.installed &&
+      deriveProviderSetupNeed(option).kind === "ready",
+  );
+}
+
+/** True when Codex or Antigravity (AGY) is connected and ready for Shared Mode opt-in. */
+export function shouldOfferSharedModeOnboarding(
+  options: ReadonlyArray<ProviderSetupOption>,
+): boolean {
+  return resolveSharedModeEligibleProviders(options).length > 0;
+}
+
+/** Human-readable list of eligible Shared Mode provider labels (e.g. "Codex and Antigravity"). */
+export function formatSharedModeProviderNames(options: ReadonlyArray<ProviderSetupOption>): string {
+  const labels = options.map((option) => option.definition.label);
+  if (labels.length === 0) return "";
+  if (labels.length === 1) return labels[0]!;
+  if (labels.length === 2) return `${labels[0]} and ${labels[1]}`;
+  return `${labels.slice(0, -1).join(", ")}, and ${labels.at(-1)}`;
 }
