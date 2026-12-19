@@ -21,6 +21,7 @@ import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import { isProviderHandoffTurnInput } from "../../orchestration/ProviderHandoff.ts";
 import * as Equal from "effect/Equal";
 import * as Queue from "effect/Queue";
 import * as Semaphore from "effect/Semaphore";
@@ -744,6 +745,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             const cwd = session.cwd ?? root;
             if (input.compactBeforeSend) {
               contextState.invalidateProtocol("compaction");
+            }
+            if (isProviderHandoffTurnInput(input.input)) {
+              contextState.invalidateProtocol("provider_or_model_switch");
             }
             contextState.upsertRequest({
               chatId: threadId,
