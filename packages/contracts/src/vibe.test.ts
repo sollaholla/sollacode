@@ -1178,4 +1178,71 @@ describe("Vibe fast (expedited) modes", () => {
     });
     expect(cleared.requiredResources).toEqual([]);
   });
+
+  it("validates percentage vs count host resource modes, 90% percentage cap, structured estimates, and legacy string fallback", () => {
+    const decodeUpdateBoard = Schema.decodeUnknownSync(VibeBoardUpdateInput);
+    const decodeCreateItem = Schema.decodeUnknownSync(VibeItemCreateInput);
+
+    // Percentage mode accepts up to 90%, rejects 91% and 0%.
+    const pctBoard = decodeUpdateBoard({
+      projectId: "proj-acme",
+      hostResources: [
+        { name: "CPU", mode: "percentage", capacity: 90, kind: "preset", presetId: "cpu" },
+        { name: "GPU", mode: "percentage", capacity: 90, kind: "preset", presetId: "gpu" },
+        { name: "Unity Editor", mode: "count", capacity: 2, kind: "custom", presetId: null },
+      ],
+    });
+    expect(pctBoard.hostResources?.[0]?.mode).toBe("percentage");
+    expect(pctBoard.hostResources?.[0]?.capacity).toBe(90);
+    expect(pctBoard.hostResources?.[2]?.mode).toBe("count");
+
+    expect(() =>
+      decodeUpdateBoard({
+        projectId: "proj-acme",
+        hostResources: [{ name: "GPU", mode: "percentage", capacity: 91 }],
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeUpdateBoard({
+        projectId: "proj-acme",
+        hostResources: [{ name: "GPU", mode: "percentage", capacity: 0 }],
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeUpdateBoard({
+        projectId: "proj-acme",
+        hostResources: [{ name: "Unity Editor", mode: "count", capacity: 33 }],
+      }),
+    ).toThrow();
+
+    // Structured estimates validate positive integers and percent <= 90%.
+    const structured = decodeCreateItem({
+      projectId: "proj-acme",
+      title: "Render pass",
+      description: "Uses GPU + Unity",
+      requiredResources: [
+        { resource: "GPU", amount: 50, unit: "percent" },
+        { resource: "Unity Editor", amount: 1, unit: "count" },
+      ],
+    });
+    expect(structured.requiredResources).toHaveLength(2);
+
+    // Reject 0, negative, >90% percentage, and non-integer estimates.
+    for (const bad of [
+      { resource: "GPU", amount: 0, unit: "percent" },
+      { resource: "GPU", amount: -10, unit: "percent" },
+      { resource: "GPU", amount: 91, unit: "percent" },
+      { resource: "GPU", amount: 12.5, unit: "percent" },
+      { resource: "Unity Editor", amount: 0, unit: "count" },
+    ]) {
+      expect(() =>
+        decodeCreateItem({
+          projectId: "proj-acme",
+          title: "Bad estimate",
+          description: "",
+          requiredResources: [bad],
+        }),
+      ).toThrow();
+    }
+  });
 });

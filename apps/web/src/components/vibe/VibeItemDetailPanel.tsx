@@ -15,6 +15,7 @@ import {
   type ChatImageAttachment,
   type EnvironmentId,
   type UploadChatImageAttachment,
+  type VibeDeviceHardwareSummary,
   type VibeHostResourceConfig,
   type VibeHostResourceState,
   type VibeItem,
@@ -24,6 +25,7 @@ import {
   type VibeNote,
   type VibeReleaseApprovalMode,
   type VibeReleaseHistoryEntry,
+  type VibeResourceEstimate,
   type VibeResourceLeaseEntry,
   type VibeResourceLeaseId,
   type VibeReview,
@@ -37,6 +39,7 @@ import {
   describeVibeAcceptOutcome,
   formatVibeItemStatusLabel,
   formatVibeMergeWaitLabel,
+  formatVibeResourceEstimate,
   formatVibeResourceWaitLabel,
   getVibeItemAcceptIneligibilityReason,
   isKnownVibeItemStatus,
@@ -864,6 +867,7 @@ export function VibeItemDetailPanel({
   roleModelConfig,
   hostResources,
   hostResourceStates,
+  deviceHardware,
   deviceLabel,
   mobileLayoutOverride,
   onOpenRelease,
@@ -900,6 +904,7 @@ export function VibeItemDetailPanel({
   readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
   readonly hostResources?: ReadonlyArray<VibeHostResourceConfig> | undefined;
   readonly hostResourceStates?: ReadonlyArray<VibeHostResourceState> | undefined;
+  readonly deviceHardware?: VibeDeviceHardwareSummary | null | undefined;
   readonly deviceLabel?: string | undefined;
   /** Keeps the detail surface in place while Release is above it. */
   readonly mobileLayoutOverride?: boolean | undefined;
@@ -1654,7 +1659,7 @@ export function VibeItemDetailPanel({
     });
   }
 
-  async function handleUpdateRequiredResources(nextResources: ReadonlyArray<string>) {
+  async function handleUpdateRequiredResources(nextResources: ReadonlyArray<VibeResourceEstimate>) {
     await detailActionGuard.run("update-required-resources", async () => {
       setSavingResources(true);
       setError(null);
@@ -3310,6 +3315,7 @@ export function VibeItemDetailPanel({
                 <VibeRequiredResourcesSelector
                   availableResources={hostResources ?? []}
                   selected={item.requiredResources ?? []}
+                  deviceHardware={deviceHardware}
                   deviceLabel={deviceLabel}
                   disabled={saving || savingResources || item.status === "done"}
                   idPrefix={`vibe-detail-resources-${item.itemId}`}
@@ -3323,12 +3329,17 @@ export function VibeItemDetailPanel({
               ) : (
                 <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                   <span className="font-medium text-foreground">Required resources:</span>
-                  {(item.requiredResources ?? []).map((resourceName) => (
+                  {(item.requiredResources ?? []).map((entry) => (
                     <span
-                      key={resourceName}
-                      className="inline-flex items-center rounded-full border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-800 dark:text-sky-200"
+                      key={entry.resource}
+                      className="inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-800 dark:text-sky-200"
                     >
-                      {resourceName}
+                      <span>{formatVibeResourceEstimate(entry)}</span>
+                      {entry.legacyFallback ? (
+                        <span className="rounded bg-amber-500/20 px-1 text-[9px] text-amber-800 dark:text-amber-200">
+                          Legacy
+                        </span>
+                      ) : null}
                     </span>
                   ))}
                 </div>

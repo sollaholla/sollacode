@@ -3169,6 +3169,7 @@ describe("Vibe repository selection", () => {
           [156, "VibeDeviceResources"],
           [157, "VibeDeployEta"],
           [158, "VibeResourceLeaseOrigin"],
+          [159, "VibeResourceModesAndEstimates"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>

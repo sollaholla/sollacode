@@ -125,6 +125,7 @@ function getInnerContentWidth(input: HTMLInputElement): number {
 describe("VibeHostResources & Vibe input geometry (narrow vs wide)", () => {
   it.each([
     { label: "narrow", width: 390, height: 844 },
+    { label: "medium narrow", width: 640, height: 844 },
     { label: "wide", width: 1280, height: 800 },
   ])(
     "renders proportional unclipped fields, separate targets, and comfortable long-form editing at $label ($width px)",
@@ -169,7 +170,7 @@ describe("VibeHostResources & Vibe input geometry (narrow vs wide)", () => {
                 />
                 <VibeRequiredResourcesSelector
                   availableResources={sampleConfigs}
-                  selected={["Unity Editor"]}
+                  selected={[{ resource: "Unity Editor", amount: 1, unit: "count" }]}
                   deviceLabel="Mac Studio"
                   onChange={() => {}}
                 />
@@ -229,12 +230,25 @@ describe("VibeHostResources & Vibe input geometry (narrow vs wide)", () => {
 
         const presets = Array.from(
           container.querySelectorAll<HTMLButtonElement>(
-            '[data-testid^="vibe-device-preset-"] button[aria-pressed]',
+            '[data-testid^="vibe-device-preset-toggle-"]',
           ),
         );
         expect(presets).toHaveLength(3);
         presets[0]?.scrollIntoView({ block: "center" });
         expectSeparateTargets(presets);
+
+        const modeButtons = Array.from(
+          container.querySelectorAll<HTMLButtonElement>('[data-testid^="vibe-resource-mode-"]'),
+        );
+        expect(modeButtons).toHaveLength(2);
+        modeButtons[0]?.scrollIntoView({ block: "center" });
+        expectSeparateTargets(modeButtons);
+
+        // Active preset card must never clip or overflow its own bounds at narrow, 640px, or wide widths.
+        const cpuCard = container.querySelector<HTMLElement>(
+          '[data-testid="vibe-device-preset-cpu"]',
+        )!;
+        expect(cpuCard.scrollWidth).toBeLessThanOrEqual(cpuCard.clientWidth + 1);
       } finally {
         await act(async () => root.unmount());
         container.remove();
@@ -272,13 +286,13 @@ describe("VibeHostResources & Vibe input geometry (narrow vs wide)", () => {
       );
 
       const cpuBtn = container.querySelector<HTMLButtonElement>(
-        '[data-testid="vibe-device-preset-cpu"] button[aria-pressed]',
+        '[data-testid="vibe-device-preset-toggle-cpu"]',
       )!;
       cpuBtn.focus();
       expect(document.activeElement).toBe(cpuBtn);
 
       const visited = new Set<string>();
-      for (let i = 0; i < 12; i++) {
+      for (let i = 0; i < 24; i++) {
         await userEvent.tab();
         const active = document.activeElement as HTMLElement | null;
         if (!active) break;
@@ -290,6 +304,8 @@ describe("VibeHostResources & Vibe input geometry (narrow vs wide)", () => {
         visited.add(label);
       }
 
+      expect(visited.has("vibe-resource-mode-percentage-cpu")).toBe(true);
+      expect(visited.has("vibe-resource-mode-count-cpu")).toBe(true);
       expect(visited.has("New device resource name")).toBe(true);
       expect(visited.has("New device resource capacity")).toBe(true);
       expect(

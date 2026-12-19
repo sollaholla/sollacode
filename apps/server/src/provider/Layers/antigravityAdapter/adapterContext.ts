@@ -229,6 +229,15 @@ export interface LiveProcess {
       readonly cursor: AntigravityTranscriptCursor;
     }
   >;
+  readonly pendingSubagentCompletions: Map<
+    string,
+    {
+      readonly summary: string | undefined;
+      readonly fullOutput: string | undefined;
+      readonly stepIndex: number | null;
+    }
+  >;
+  readonly pollLock: Semaphore.Semaphore;
   readonly thoughtSteps: Set<number>;
   readonly usageRecordedTranscriptSteps: Set<number>;
   readonly transcript: {

@@ -385,7 +385,8 @@ describe("VibeHostResources", () => {
         hostResources: [
           {
             name: VibeHostResourceName.make("CPU"),
-            capacity: NonNegativeInt.make(1),
+            mode: "percentage",
+            capacity: NonNegativeInt.make(90),
             kind: "preset",
             presetId: "cpu",
           },
@@ -427,6 +428,7 @@ describe("VibeHostResources", () => {
         hostResources: [
           {
             name: VibeHostResourceName.make("Unity Editor"),
+            mode: "count",
             capacity: NonNegativeInt.make(2),
             kind: "custom",
             presetId: null,
@@ -584,7 +586,183 @@ describe("VibeHostResources", () => {
     await act(async () => {
       unityChip.click();
     });
-    expect(onChange).toHaveBeenCalledWith(["Unity Editor"]);
+    expect(onChange).toHaveBeenCalledWith([
+      {
+        resource: VibeHostResourceName.make("Unity Editor"),
+        amount: NonNegativeInt.make(1),
+        unit: "count",
+      },
+    ]);
+
+    await act(async () => root.unmount());
+  });
+
+  it("displays percentage caps, over-budget excess warnings, priority badges, hardware summaries, and validates inline estimates", async () => {
+    const onChange = vi.fn();
+    const root = createRoot(container);
+    const states: ReadonlyArray<VibeHostResourceState> = [
+      {
+        name: VibeHostResourceName.make("GPU"),
+        mode: "percentage",
+        capacity: NonNegativeInt.make(90),
+        used: NonNegativeInt.make(110),
+        excess: NonNegativeInt.make(20),
+        overBudget: true,
+        kind: "preset",
+        presetId: "gpu",
+        holders: [
+          {
+            leaseId: VibeResourceLeaseId.make("lease-over-1"),
+            resource: VibeHostResourceName.make("GPU"),
+            projectId,
+            projectName: "Acme Game",
+            itemId: VibeItemId.make("item-1"),
+            itemTitle: "Heavy render pass",
+            priority: "blocker",
+            threadId: ThreadId.make("thread-1"),
+            state: "held",
+            origin: "reserved",
+            amount: NonNegativeInt.make(60),
+            unit: "percent",
+            position: null,
+            requestedAt: IsoDateTime.make("2026-12-19T12:00:00.000Z"),
+            grantedAt: IsoDateTime.make("2026-12-19T12:00:01.000Z"),
+          },
+          {
+            leaseId: VibeResourceLeaseId.make("lease-over-2"),
+            resource: VibeHostResourceName.make("GPU"),
+            projectId,
+            projectName: "Acme Game",
+            itemId: VibeItemId.make("item-2"),
+            itemTitle: "Night window capture",
+            priority: "high",
+            threadId: ThreadId.make("thread-2"),
+            state: "held",
+            origin: "reserved",
+            amount: NonNegativeInt.make(50),
+            unit: "percent",
+            position: null,
+            requestedAt: IsoDateTime.make("2026-12-19T12:00:02.000Z"),
+            grantedAt: IsoDateTime.make("2026-12-19T12:00:03.000Z"),
+          },
+        ],
+        queue: [
+          {
+            leaseId: VibeResourceLeaseId.make("lease-wait-1"),
+            resource: VibeHostResourceName.make("GPU"),
+            projectId,
+            projectName: "Acme Game",
+            itemId: VibeItemId.make("item-3"),
+            itemTitle: "Blocker follow-up",
+            priority: "blocker",
+            threadId: ThreadId.make("thread-3"),
+            state: "waiting",
+            origin: "reserved",
+            amount: NonNegativeInt.make(30),
+            unit: "percent",
+            position: NonNegativeInt.make(1),
+            requestedAt: IsoDateTime.make("2026-12-19T12:00:04.000Z"),
+            grantedAt: null,
+          },
+        ],
+      },
+    ];
+
+    await act(async () => {
+      root.render(
+        <div>
+          <VibeHostResourcesStrip
+            environmentId={environmentId}
+            projectId={projectId}
+            resources={states}
+          />
+          <VibeRequiredResourcesSelector
+            availableResources={[
+              {
+                name: VibeHostResourceName.make("GPU"),
+                mode: "percentage",
+                capacity: NonNegativeInt.make(90),
+                kind: "preset",
+                presetId: "gpu",
+              },
+            ]}
+            selected={[
+              {
+                resource: VibeHostResourceName.make("GPU"),
+                amount: NonNegativeInt.make(50),
+                unit: "percent",
+                legacyFallback: true,
+              },
+            ]}
+            deviceHardware={{
+              cpuModel: null,
+              cpuCores: null,
+              memoryGiB: null,
+              gpuSummary: null,
+              platform: "darwin",
+              arch: "arm64",
+              unavailableReason: "Hardware probe unavailable on this host.",
+            }}
+            onChange={onChange}
+          />
+        </div>,
+      );
+    });
+
+    expect(container.textContent).toContain("110%/90%");
+    expect(container.textContent).toContain("Over +20%");
+    expect(container.textContent).toContain("Device hardware unavailable");
+    expect(container.textContent).toContain("Legacy");
+
+    // Open popover to inspect excess warning and priority badges.
+    const stripTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="vibe-host-resource-GPU"]',
+    )!;
+    await act(async () => {
+      stripTrigger.click();
+    });
+    expect(document.body.textContent).toContain("Over budget by +20%");
+    expect(document.body.textContent).toContain("Blocker");
+    expect(document.body.textContent).toContain("60%");
+    expect(document.body.textContent).toContain("30%");
+
+    // Invalid percentage (> 90%) shows inline alert and does not call onChange.
+    const setNativeValue = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+    const gpuInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="GPU peak estimate (percent)"]',
+    )!;
+    await act(async () => {
+      setNativeValue.call(gpuInput, "95");
+      gpuInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      gpuInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("1 to 90%");
+
+    // Valid percentage (30%) commits clean non-legacy estimate.
+    await act(async () => {
+      setNativeValue.call(gpuInput, "30");
+      gpuInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      gpuInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(onChange).toHaveBeenCalledWith([
+      {
+        resource: VibeHostResourceName.make("GPU"),
+        amount: NonNegativeInt.make(30),
+        unit: "percent",
+      },
+    ]);
 
     await act(async () => root.unmount());
   });

@@ -136,6 +136,7 @@ import {
 import { manageSparse, journalPath, pathKey } from "./vibeSparse.ts";
 import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { getCachedVibeDeviceHardware } from "./hostHardware.ts";
 import { acquireItemRequiredResourcesTx, pendingResourceWaitThreadId } from "./hostResources.ts";
 import { buildMergeWaitResumeNote, buildMergeWaitResumeSystemNote } from "./mergeWaits.ts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
@@ -2023,6 +2024,7 @@ export const make = Effect.gen(function* () {
     ...((item.requiredResources?.length ?? 0) > 0
       ? { requiredResources: item.requiredResources! }
       : {}),
+    deviceHardware: getCachedVibeDeviceHardware(),
   });
 
   /**
@@ -7774,7 +7776,13 @@ export const make = Effect.gen(function* () {
                 continue;
               }
               const now = yield* nowIso;
-              const resourceLabels = itemLeases.map((entry) => entry.resourceName).join(", ");
+              const resourceLabels = itemLeases
+                .map((entry) =>
+                  entry.unit === "percent"
+                    ? `${entry.resourceName} (${entry.amount}%)`
+                    : `${entry.resourceName} (${entry.amount} ${entry.amount === 1 ? "slot" : "slots"})`,
+                )
+                .join(", ");
               const isPreStartWait = waiting.workerThreadId === null;
               const resumed: VibeItemRecord = {
                 ...waiting,
@@ -7928,7 +7936,13 @@ export const make = Effect.gen(function* () {
                 item: resourceOutcome.item,
                 noteText:
                   resourceOutcome.outcome.status === "acquired"
-                    ? `Picked up from the queue with device resource(s): ${resourceOutcome.outcome.resources.join(", ")}.`
+                    ? `Picked up from the queue with device resource(s): ${resourceOutcome.outcome.resources
+                        .map((entry) =>
+                          entry.unit === "percent"
+                            ? `${entry.resource} (${entry.amount}%)`
+                            : `${entry.resource} (${entry.amount} ${entry.amount === 1 ? "slot" : "slots"})`,
+                        )
+                        .join(", ")}.`
                     : "Picked up from the queue.",
               });
               if (needsFreshWorktree) claimedNewWorktrees += 1;

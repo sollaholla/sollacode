@@ -32,6 +32,8 @@ import {
   type VibeResourceLeaseState,
   type VibeHostResourceConfig,
   type VibeHostResourceName,
+  type VibeResourceEstimate,
+  type VibeResourceUnit,
   VibeReview,
   type VibeItemId,
   type VibeItemMergeWaitResolution,
@@ -340,6 +342,8 @@ export interface VibeResourceLeaseRow {
   readonly threadId: ThreadId;
   readonly state: VibeResourceLeaseState;
   readonly origin: VibeResourceLeaseOrigin;
+  readonly amount: number;
+  readonly unit: VibeResourceUnit;
   readonly processToken: string | null;
   readonly holderEpoch: string | null;
   readonly processObserved: boolean;
@@ -1095,6 +1099,8 @@ export interface VibeStoreShape {
     readonly threadId: ThreadId;
     readonly state: VibeResourceLeaseState;
     readonly origin: VibeResourceLeaseOrigin;
+    readonly amount: number;
+    readonly unit: VibeResourceUnit;
     readonly processToken: string | null;
     readonly holderEpoch: string | null;
     readonly processObserved: boolean;
@@ -1105,6 +1111,8 @@ export interface VibeStoreShape {
     readonly leaseId: VibeResourceLeaseId;
     readonly state: VibeResourceLeaseState;
     readonly origin?: VibeResourceLeaseOrigin;
+    readonly amount?: number;
+    readonly unit?: VibeResourceUnit;
     readonly processToken: string | null;
     readonly holderEpoch: string | null;
     readonly processObserved: boolean;
@@ -1198,7 +1206,7 @@ export interface VibeAutoIntakeRunRecord {
   readonly attachments: ReadonlyArray<ChatImageAttachment>;
   readonly modelSelection: ModelSelection | null;
   readonly keepWorktree: boolean | null;
-  readonly requiredResources: ReadonlyArray<VibeHostResourceName>;
+  readonly requiredResources: ReadonlyArray<VibeResourceEstimate>;
   readonly threadId: ThreadId | null;
   readonly status: VibeAutoIntakeStatus;
   readonly failureKind: VibeAutoIntakeFailureKind | null;
