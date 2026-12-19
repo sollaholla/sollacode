@@ -12938,10 +12938,7 @@ export const make = Effect.gen(function* () {
     for (const dup of secondaryDuplicates) supersededSet.add(dup.itemId);
     const supersededRecoveryItemIds = [...supersededSet].slice(-32);
     const preservedActive =
-      prior !== undefined &&
-      !overflow &&
-      vibeItemHoldsAgentSlot(prior.status) &&
-      prior.status !== "done";
+      continueCurrentWork && prior !== undefined && !overflow && prior.status !== "done";
 
     // Only structured metadata crosses into the brief and future agent prompts.
     const deployRecovery = {
