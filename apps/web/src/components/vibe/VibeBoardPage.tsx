@@ -274,6 +274,7 @@ import {
 } from "./VibeBoardSteerControl";
 import { VibeBoardTerminalDrawer } from "./VibeBoardTerminalDrawer";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import { VibeDeployEtaProgress } from "./VibeDeployEtaProgress";
 import { resolveDeployRecoveryCarriedProvenance } from "./vibeCarriedReleaseProvenance";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
 import { VibeItemQuestionChip } from "./VibeItemQuestions";
@@ -4368,6 +4369,15 @@ export function VibeBoardPage({
       snapshot?.activeDeployCount ?? snapshot?.recentReleases.filter(isActiveDeploy).length ?? 0,
     [snapshot?.activeDeployCount, snapshot?.recentReleases],
   );
+  const primaryActiveDeployRelease = useMemo(
+    () =>
+      snapshot?.recentReleases.find(
+        (entry) => entry.deployStatus === "running" && Boolean(entry.deployEstimatedCompletionAt),
+      ) ??
+      snapshot?.recentReleases.find((entry) => entry.deployStatus === "running") ??
+      null,
+    [snapshot?.recentReleases],
+  );
   const manualDeployBanner = useMemo(
     () =>
       snapshot
@@ -8190,6 +8200,12 @@ export function VibeBoardPage({
                         >
                           Open deployments
                         </Button>
+                        {primaryActiveDeployRelease?.deployEstimatedCompletionAt ? (
+                          <VibeDeployEtaProgress
+                            entry={primaryActiveDeployRelease}
+                            variant="banner"
+                          />
+                        ) : null}
                       </div>
                     ) : manualDeployBannerStatus === "running" && activeDeployCount > 1 ? (
                       <div
@@ -8374,6 +8390,13 @@ export function VibeBoardPage({
                             </Button>
                           )}
                         </div>
+                        {manualDeployBannerStatus === "running" &&
+                        manualDeployBanner.latestRelease.deployEstimatedCompletionAt ? (
+                          <VibeDeployEtaProgress
+                            entry={manualDeployBanner.latestRelease}
+                            variant="banner"
+                          />
+                        ) : null}
                       </div>
                     ) : null}
                     {columns.done.map((item) => (

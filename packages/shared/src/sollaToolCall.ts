@@ -60,6 +60,7 @@ export const SOLLA_MCP_TOOL_NAMES = [
   "vibe_board",
   "vibe_ci_receipts",
   "vibe_merge_wait",
+  "vibe_report_deploy_eta",
   "vibe_report_progress",
   "vibe_resource_lease",
   "vibe_submit_deploy_result",
@@ -951,6 +952,8 @@ export function describeSollaToolCall(
     }
     case "vibe_ci_receipts":
       return described("task", "Inspected attested CI receipts");
+    case "vibe_report_deploy_eta":
+      return described("rocket", "Updated deployment ETA", text(args, "estimatedCompletionAt"));
     case "vibe_report_progress":
       return described("task", "Noted progress on the board", text(args, "note"));
     case "vibe_merge_wait": {

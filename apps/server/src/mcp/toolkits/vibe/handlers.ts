@@ -36,6 +36,7 @@ import {
   type VibeBoardToolAction,
   type VibeBoardToolInput,
   type VibeMergeWaitInput,
+  type VibeReportDeployEtaInput,
   type VibeReportProgressInput,
   type VibeResourceLeaseInput,
   type VibeSubmitDeployResultInput,
@@ -184,6 +185,22 @@ export const handleVibeSubmitDeployResult = Effect.fn("VibeToolkit.submitDeployR
       input.status === "succeeded"
         ? "Deployment marked succeeded. End your turn with AGENT_STOP."
         : "Deployment failure recorded. End your turn with AGENT_STOP.",
+  };
+});
+
+export const handleVibeReportDeployEta = Effect.fn("VibeToolkit.reportDeployEta")(function* (
+  input: VibeReportDeployEtaInput,
+) {
+  const { threadId, boards } = yield* invokingVibeChat;
+  const recorded = yield* boards
+    .reportDeployEta({
+      threadId,
+      estimatedCompletionAt: input.estimatedCompletionAt,
+    })
+    .pipe(Effect.mapError(toToolError(threadId)));
+  return {
+    status: "recorded" as const,
+    detail: `Estimated deployment completion updated to ${recorded.estimatedCompletionAt}.`,
   };
 });
 
@@ -401,6 +418,7 @@ export const VibeToolkitHandlersLive = VibeToolkit.toLayer({
   vibe_submit_review: handleVibeSubmitReview,
   vibe_submit_release_decision: handleVibeSubmitReleaseDecision,
   vibe_submit_deploy_result: handleVibeSubmitDeployResult,
+  vibe_report_deploy_eta: handleVibeReportDeployEta,
   vibe_verification: handleVibeVerification,
 } satisfies Parameters<typeof VibeToolkit.toLayer>[0]);
 

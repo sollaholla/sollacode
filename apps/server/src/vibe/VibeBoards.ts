@@ -1008,6 +1008,18 @@ export interface VibeBoardsShape {
     readonly error?: string | undefined;
     readonly failureCategory?: VibeDeployFailureCategory | undefined;
   }) => Effect.Effect<void, VibeError>;
+  /** MCP: the active Deploy Agent optionally sets or revises the deployment ETA. */
+  readonly reportDeployEta: (input: {
+    readonly threadId: ThreadId;
+    readonly estimatedCompletionAt: string;
+  }) => Effect.Effect<
+    {
+      readonly releaseId: VibeReleaseId;
+      readonly estimatedCompletionAt: IsoDateTime;
+      readonly updatedAt: IsoDateTime;
+    },
+    VibeError
+  >;
   /** Reconciles host-wide FIFO resource leases against item states and the process registry. */
   readonly reconcileResourceLeases: () => Effect.Effect<void>;
   /** MCP: active worker requests a configured host resource lease. */
@@ -1348,6 +1360,102 @@ function compactOverflowRelease(release: VibeReleaseHistoryEntry, index: number)
       };
 }
 
+const MAX_DEPLOY_ETA_HORIZON_MS = 7 * 24 * 60 * 60 * 1000;
+const DEPLOY_ETA_ISO_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:\d{2})$/u;
+
+function daysInUtcMonth(year: number, month: number): number {
+  switch (month) {
+    case 2:
+      return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+    case 4:
+    case 6:
+    case 9:
+    case 11:
+      return 30;
+    default:
+      return 31;
+  }
+}
+
+export function parseDeployEstimatedCompletionAt(
+  raw: string,
+  input: { readonly nowMs: number; readonly startedAtMs: number },
+):
+  | { readonly ok: true; readonly iso: IsoDateTime; readonly ms: number }
+  | { readonly ok: false; readonly detail: string } {
+  const trimmed = raw.trim();
+  const match = DEPLOY_ETA_ISO_PATTERN.exec(trimmed);
+  if (!match) {
+    return {
+      ok: false,
+      detail:
+        "Invalid estimatedCompletionAt timestamp. Provide a full ISO-8601 date and time with timezone offset or 'Z' (for example '2026-12-19T18:30:00Z').",
+    };
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+  const tz = match[8]!;
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > daysInUtcMonth(year, month) ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    return {
+      ok: false,
+      detail: "Invalid estimatedCompletionAt calendar date or time.",
+    };
+  }
+  if (tz !== "Z") {
+    const offsetHour = Number(tz.slice(1, 3));
+    const offsetMinute = Number(tz.slice(4, 6));
+    if (offsetHour > 23 || offsetMinute > 59) {
+      return {
+        ok: false,
+        detail: "Invalid estimatedCompletionAt timezone offset.",
+      };
+    }
+  }
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) {
+    return {
+      ok: false,
+      detail: "Invalid estimatedCompletionAt timestamp.",
+    };
+  }
+  if (ms <= input.startedAtMs) {
+    return {
+      ok: false,
+      detail: "Estimated completion time must be after the deployment started.",
+    };
+  }
+  if (ms <= input.nowMs) {
+    return {
+      ok: false,
+      detail: "Estimated completion time must be in the future.",
+    };
+  }
+  if (ms > input.nowMs + MAX_DEPLOY_ETA_HORIZON_MS) {
+    return {
+      ok: false,
+      detail: "Estimated completion time is too far in the future (maximum 7 days).",
+    };
+  }
+  return {
+    ok: true,
+    iso: IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(ms))),
+    ms,
+  };
+}
+
 /** The client-facing release history entry, without Deploy Agent scheduler bookkeeping. */
 export function toVibeReleaseHistoryEntry(
   record: VibeReleaseRecord,
@@ -1414,6 +1522,12 @@ export function toVibeReleaseHistoryEntry(
       : (record.deploySummary ?? null),
     deployError: record.deployError ?? null,
     deployStartedAt: record.deployStartedAt ?? null,
+    ...(record.deployStatus === "running" && record.deployEstimatedCompletionAt
+      ? {
+          deployEstimatedCompletionAt: record.deployEstimatedCompletionAt,
+          ...(record.deployEtaUpdatedAt ? { deployEtaUpdatedAt: record.deployEtaUpdatedAt } : {}),
+        }
+      : {}),
     deployCompletedAt: record.deployCompletedAt ?? null,
     deployFailureAcknowledgedAt: record.deployFailureAcknowledgedAt ?? null,
     // Abandonment describes the failed attempt it was recorded on; a newer attempt clears it.
@@ -1463,6 +1577,8 @@ export function makeInitialReleaseRecord(
     deploySummary: null,
     deployError: null,
     deployStartedAt: null,
+    deployEstimatedCompletionAt: null,
+    deployEtaUpdatedAt: null,
     deployCompletedAt: null,
     deployFailureAcknowledgedAt: null,
     deployPromptMessageId: null,
@@ -1491,6 +1607,8 @@ export function clearCancelledVibeDeploy(
     deploySummary: preserveThread ? release.deploySummary : null,
     deployError: preserveThread ? release.deployError : null,
     deployStartedAt: preserveThread ? release.deployStartedAt : null,
+    deployEstimatedCompletionAt: null,
+    deployEtaUpdatedAt: null,
     deployCompletedAt: preserveThread ? release.deployCompletedAt : null,
     deployPromptMessageId: null,
     deployPromptDispatchedAt: null,
@@ -12974,6 +13092,8 @@ export const make = Effect.gen(function* () {
           deploySummary: null,
           deployError: null,
           deployStartedAt: null,
+          deployEstimatedCompletionAt: null,
+          deployEtaUpdatedAt: null,
           deployCompletedAt: null,
           deployFailureAcknowledgedAt: null,
           deployAbandonedAt: null,
@@ -13611,6 +13731,8 @@ export const make = Effect.gen(function* () {
       deploySummary: result.summary,
       deployError: result.error,
       deployCompletedAt: now,
+      deployEstimatedCompletionAt: null,
+      deployEtaUpdatedAt: null,
       deployFailureAcknowledgedAt: null,
       deployAbandonedAt: null,
       deployAbandonNote: null,
@@ -14059,6 +14181,79 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  const reportDeployEta: VibeBoardsShape["reportDeployEta"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        if (!isVibeDeployThreadId(input.threadId)) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Only an active Deploy Agent chat can update a deployment ETA.",
+          });
+        }
+        const stored = yield* store
+          .getReleaseByDeployThread(input.threadId)
+          .pipe(Effect.mapError(storeFailure("loading the release deploy")));
+        if (Option.isNone(stored)) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This chat is not bound to an active Vibe release deploy.",
+          });
+        }
+        const release = stored.value;
+        if (
+          release.deployStatus !== "running" ||
+          release.deployThreadId !== input.threadId ||
+          release.deployStartedAt === null ||
+          release.deploySupersededBy != null ||
+          release.duplicateOf != null
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This deployment attempt is no longer active; stale ETA update rejected.",
+          });
+        }
+        const nowMs = yield* Clock.currentTimeMillis;
+        const startedAtMs = Date.parse(release.deployStartedAt);
+        if (!Number.isFinite(startedAtMs)) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This deployment attempt does not have a valid start time.",
+          });
+        }
+        const parsedEta = parseDeployEstimatedCompletionAt(input.estimatedCompletionAt, {
+          nowMs,
+          startedAtMs,
+        });
+        if (!parsedEta.ok) {
+          return yield* new VibeInvalidRequestError({ detail: parsedEta.detail });
+        }
+        const updatedAt = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nowMs)));
+        const updated = yield* store
+          .updateDeployEtaAtomic({
+            projectId: release.projectId,
+            releaseId: release.releaseId,
+            deployThreadId: input.threadId,
+            estimatedCompletionAt: parsedEta.iso,
+            updatedAt,
+          })
+          .pipe(Effect.mapError(storeFailure("updating the deployment ETA")));
+        if (updated.outcome !== "applied") {
+          return yield* new VibeInvalidRequestError({
+            detail: "This deployment attempt is no longer active; stale ETA update rejected.",
+          });
+        }
+        return {
+          projectId: release.projectId,
+          releaseId: release.releaseId,
+          estimatedCompletionAt: parsedEta.iso,
+          updatedAt,
+        };
+      }),
+    ).pipe(
+      Effect.tap(({ projectId }) => finishChange(projectId)),
+      Effect.map(({ releaseId, estimatedCompletionAt, updatedAt }) => ({
+        releaseId,
+        estimatedCompletionAt,
+        updatedAt,
+      })),
+    );
+
   const reconcileSchedules: VibeBoardsShape["reconcileSchedules"] = () =>
     Effect.gen(function* () {
       const now = yield* nowIso;
@@ -14388,6 +14583,7 @@ export const make = Effect.gen(function* () {
     submitReview,
     submitReleaseDecision,
     submitDeployResult,
+    reportDeployEta,
     failDeploy,
     clearInterruptHold,
     reconcileResourceLeases,

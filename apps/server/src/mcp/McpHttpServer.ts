@@ -436,8 +436,17 @@ function classifyMcpToolReceipt(
       `${toolName} recorded`,
     );
   }
-  if (toolName === "vibe_report_progress" && status === "recorded") {
-    return makeReceipt("progress_note", `${toolName}:${callId}`, "Reported progress on board");
+  if (
+    (toolName === "vibe_report_progress" || toolName === "vibe_report_deploy_eta") &&
+    status === "recorded"
+  ) {
+    return makeReceipt(
+      "progress_note",
+      `${toolName}:${callId}`,
+      toolName === "vibe_report_deploy_eta"
+        ? "Updated deployment ETA on board"
+        : "Reported progress on board",
+    );
   }
   if (toolName === "ask_user_question" && status === "pending") {
     return makeReceipt(
