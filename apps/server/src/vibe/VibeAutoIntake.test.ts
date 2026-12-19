@@ -36,6 +36,7 @@ import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
+import { shouldWakeVibeSchedulerForEvent } from "./VibeScheduler.ts";
 
 const encodeUnknownJson = Schema.encodeEffect(Schema.UnknownFromJsonString);
 
@@ -499,4 +500,154 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
       assert.equal((snap.autoIntakeRuns ?? []).length, 0);
     }).pipe(Effect.provide(makeTestLayer(world)));
   });
+
+  it.effect(
+    "tracks live overview routing counts across entry, concurrency, routing completion, failure, cancellation, deletion, retry, and project isolation",
+    () => {
+      const world: TestWorld = {
+        commands: [],
+        shells: new Map(),
+        defaultModel: model,
+      };
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const boards = yield* VibeBoards;
+
+        // Seed queued + future-scheduled items on projectA and ensure projectB exists.
+        yield* boards.createItem({
+          projectId: projectA,
+          title: "Ready item",
+          description: "Ready to run now",
+        });
+        yield* boards.createItem({
+          projectId: projectA,
+          title: "Scheduled item",
+          description: "Runs in the future",
+          schedule: {
+            kind: "once",
+            runAt: IsoDateTime.make("2099-01-01T00:00:00.000Z"),
+            timezone: "UTC",
+          },
+        });
+        yield* boards.createItem({
+          projectId: projectB,
+          title: "Beta item",
+          description: "Isolated project",
+        });
+
+        const countsFor = (
+          overview: {
+            readonly boards: ReadonlyArray<{
+              readonly projectId: ProjectId;
+              readonly counts: {
+                readonly queued: number;
+                readonly scheduled?: number;
+                readonly routing?: number;
+              };
+            }>;
+          },
+          pid: ProjectId,
+        ) => overview.boards.find((entry) => entry.projectId === pid)?.counts;
+
+        // Baseline: zero routing, independent queued and scheduled totals.
+        const initial = yield* boards.overview;
+        assert.equal(countsFor(initial, projectA)?.routing, undefined);
+        assert.equal(countsFor(initial, projectA)?.queued, 2);
+        assert.equal(countsFor(initial, projectA)?.scheduled, 1);
+        assert.equal(countsFor(initial, projectB)?.routing, undefined);
+
+        // Enter routing: 1 then 2 concurrent runs on projectA; projectB stays isolated at 0.
+        const run1 = yield* boards.autoIntake({ projectId: projectA, prompt: "First route" });
+        const afterOne = yield* boards.overview;
+        assert.equal(countsFor(afterOne, projectA)?.routing, 1);
+        assert.equal(countsFor(afterOne, projectA)?.queued, 2);
+        assert.equal(countsFor(afterOne, projectA)?.scheduled, 1);
+        assert.equal(countsFor(afterOne, projectB)?.routing, undefined);
+
+        const run2 = yield* boards.autoIntake({ projectId: projectA, prompt: "Second route" });
+        const afterTwo = yield* boards.overview;
+        assert.equal(countsFor(afterTwo, projectA)?.routing, 2);
+        assert.equal(countsFor(afterTwo, projectA)?.queued, 2);
+        assert.equal(countsFor(afterTwo, projectA)?.scheduled, 1);
+        assert.equal(countsFor(afterTwo, projectB)?.routing, undefined);
+
+        // Leave routing via successful createItem (routed): routing drops 2 -> 1, queued increases 2 -> 3.
+        yield* boards.createItem(
+          {
+            projectId: projectA,
+            title: "Created by first route",
+            description: "Routed cleanly",
+          },
+          { intakeThreadId: run1.threadId },
+        );
+        const afterRouted = yield* boards.overview;
+        assert.equal(countsFor(afterRouted, projectA)?.routing, 1);
+        assert.equal(countsFor(afterRouted, projectA)?.queued, 3);
+        assert.equal(countsFor(afterRouted, projectA)?.scheduled, 1);
+
+        // Leave routing via cancellation (interrupted turn) -> drops 1 -> 0 (omitted).
+        const shell2 = world.shells.get(run2.threadId)!;
+        world.shells.set(run2.threadId, {
+          ...shell2,
+          latestTurn: {
+            ...shell2.latestTurn!,
+            state: "interrupted",
+            completedAt: IsoDateTime.make("2026-01-01T00:01:00.000Z"),
+          },
+          session: { ...shell2.session!, status: "ready", activeTurnId: null, lastError: null },
+        });
+        // Even before reconciliation runs, overview excludes settled/cancelled shells.
+        const beforeReconcile = yield* boards.overview;
+        assert.equal(countsFor(beforeReconcile, projectA)?.routing, undefined);
+        yield* boards.reconcileAutoIntakeRuns();
+        const afterCancel = yield* boards.overview;
+        assert.equal(countsFor(afterCancel, projectA)?.routing, undefined);
+
+        // Retry failed run2: counts once (1), never duplicated.
+        assert.isDefined(run2.intakeId);
+        const retried = yield* boards.retryAutoIntake({
+          projectId: projectA,
+          intakeId: run2.intakeId!,
+        });
+        assert.equal(retried.status, "started");
+        const afterRetry = yield* boards.overview;
+        assert.equal(countsFor(afterRetry, projectA)?.routing, 1);
+
+        // Explicit deletion of intake thread within grace window clears routing immediately.
+        world.shells.delete(retried.threadId!);
+        yield* boards.reconcileAutoIntakeRuns(undefined, { deletedThreadId: retried.threadId! });
+        const afterDelete = yield* boards.overview;
+        assert.equal(countsFor(afterDelete, projectA)?.routing, undefined);
+
+        // Startup failure never leaves a stale routing count.
+        world.failTurnStart = true;
+        const failExit = yield* boards
+          .autoIntake({ projectId: projectA, prompt: "Startup failure" })
+          .pipe(Effect.exit);
+        assert.equal(failExit._tag, "Failure");
+        const afterStartFailure = yield* boards.overview;
+        assert.equal(countsFor(afterStartFailure, projectA)?.routing, undefined);
+      }).pipe(Effect.provide(makeTestLayer(world)));
+    },
+  );
+
+  it.effect("wakes scheduler immediately on intake turn interruption and session stop events", () =>
+    Effect.sync(() => {
+      const intakeThreadId = ThreadId.make(`vibe-intake:${projectA}:abc123:clean`);
+      assert.equal(
+        shouldWakeVibeSchedulerForEvent({
+          type: "thread.turn-interrupt-requested",
+          payload: { threadId: intakeThreadId },
+        } as OrchestrationEvent),
+        true,
+      );
+      assert.equal(
+        shouldWakeVibeSchedulerForEvent({
+          type: "thread.session-stop-requested",
+          payload: { threadId: intakeThreadId },
+        } as OrchestrationEvent),
+        true,
+      );
+    }),
+  );
 });
