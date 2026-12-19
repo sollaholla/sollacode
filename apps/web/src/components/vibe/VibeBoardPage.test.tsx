@@ -12447,6 +12447,84 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("omits the redundant blue dot on the mobile overflow button when the status light is shown while preserving distinct menu badges", async () => {
+    const steerThreadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:steer-dot` as ThreadId;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      // Deploying + active steering: status light already shows blue deploying indicator and surfaces steering,
+      // so the adjacent overflow button must not render a duplicate blue dot.
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({
+          status: "running",
+          items: [{ ...makeItem("tagged-1", "queued"), tags: ["ui"] }],
+          steering: {
+            active: true,
+            threadId: steerThreadId,
+            startedAt: "2026-12-15T10:00:00.000Z" as IsoDateTime,
+            promptSummary: "Audit board status",
+          },
+        }),
+        activeDeployCount: 1,
+      });
+      await render();
+
+      const header = container.querySelector<HTMLElement>("header")!;
+      const statusLight = header.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-status-light"]',
+      )!;
+      const mobileMenuToggle = header.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-mobile-menu-toggle"]',
+      )!;
+      expect(statusLight).not.toBeNull();
+      expect(statusLight.getAttribute("data-status-kind")).toBe("deploying");
+      expect(header.querySelector('[data-testid="vibe-board-mobile-menu-indicator"]')).toBeNull();
+
+      // Overflow menu actions stay intact.
+      await act(async () => mobileMenuToggle.click());
+      const menu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+      expect(menu).not.toBeNull();
+      expect(menu.querySelector('[data-testid="vibe-board-mobile-steer-button"]')).not.toBeNull();
+      await act(async () => mobileMenuToggle.click());
+
+      // Ready-to-release items (distinct menu-only state) show the emerald dot on the overflow button.
+      const readyBase = makeSnapshot({ status: "running", usesWorktrees: true, items: [] });
+      fixture.boardResult = AsyncResult.success({
+        ...readyBase,
+        repositoryRoot: "/Users/me/acme",
+        items: [
+          {
+            ...makeItem("ready-1", "ready-to-release"),
+            repositoryRoot: "/Users/me/acme",
+          },
+        ],
+      });
+      await render();
+      const readyIndicator = header.querySelector<HTMLElement>(
+        '[data-testid="vibe-board-mobile-menu-indicator"]',
+      );
+      expect(readyIndicator).not.toBeNull();
+      expect(readyIndicator?.className).toContain("bg-emerald-600");
+
+      // Failed deploy (distinct error state) renders the rose dot on the overflow button.
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({ status: "running", items: [] }),
+        failedDeployCount: 1,
+      });
+      await render();
+      const failedIndicator = header.querySelector<HTMLElement>(
+        '[data-testid="vibe-board-mobile-menu-indicator"]',
+      );
+      expect(failedIndicator).not.toBeNull();
+      expect(failedIndicator?.className).toContain("bg-rose-600");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   defineTest.runIf(inBrowser)(
     "keeps mobile status popover and nested three-dots menu host vitals interactive within viewport bounds and closes mobile popovers cleanly on resize to desktop",
     async () => {

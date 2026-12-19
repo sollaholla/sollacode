@@ -5431,6 +5431,10 @@ export function VibeBoardPage({
     });
   };
 
+  const hasMobileStatusLight = Boolean(board);
+  const showOverflowActivityIndicator = hasMobileStatusLight
+    ? boardTerminalWorking
+    : activeDeployCount > 0 || boardSteeringActive || boardTerminalWorking;
   const mobileMenuIndicatorClass =
     failedDeployCount > 0
       ? "bg-rose-600"
@@ -5438,7 +5442,7 @@ export function VibeBoardPage({
         ? "bg-emerald-600"
         : dirtyRoleCount > 0 || activeTagFilterCount > 0
           ? "bg-primary"
-          : activeDeployCount > 0 || boardSteeringActive || boardTerminalWorking
+          : showOverflowActivityIndicator
             ? "bg-sky-500"
             : null;
 
