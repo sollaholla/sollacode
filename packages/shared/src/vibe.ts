@@ -865,9 +865,42 @@ export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
   }
 }
 
-/** Canonical case-insensitive lookup key for a host resource name. */
+/** Built-in editable device resource presets offered in Vibe settings. */
+export const VIBE_DEVICE_RESOURCE_PRESETS = [
+  {
+    presetId: "cpu",
+    name: "CPU" as VibeHostResourceName,
+    defaultCapacity: 1,
+    description: "Heavy compiles, test sweeps, or multi-core builds",
+  },
+  {
+    presetId: "gpu",
+    name: "GPU" as VibeHostResourceName,
+    defaultCapacity: 1,
+    description: "GPU training, rendering, or shader/video pipelines",
+  },
+  {
+    presetId: "memory",
+    name: "Memory" as VibeHostResourceName,
+    defaultCapacity: 1,
+    description: "High-RAM builds, indexing, or large datasets",
+  },
+] as const;
+
+export function inferVibeHostResourcePresetId(name: string): "cpu" | "gpu" | "memory" | null {
+  const key = vibeHostResourceKey(name);
+  if (key === "cpu") return "cpu";
+  if (key === "gpu") return "gpu";
+  if (key === "memory" || key === "ram") return "memory";
+  return null;
+}
+
+/** Canonical case-insensitive lookup key for a device resource name (normalizing whitespace and separators). */
 export function vibeHostResourceKey(name: string): string {
-  return name.trim().toLowerCase();
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/gu, "-");
 }
 
 /** Human-readable badge label for an item waiting on a host resource lease. */
@@ -904,40 +937,45 @@ export function formatVibeMergeWaitLabel(
   return `Waiting on ${wait.targetItemTitle} to merge`;
 }
 
-/** Validates and deduplicates owner-configured host resource definitions for a board. */
+/** Validates and deduplicates owner-configured device resource definitions for an execution device. */
 export function normalizeVibeHostResources(
-  resources: ReadonlyArray<{ readonly name: string; readonly capacity?: number | undefined }>,
+  resources: ReadonlyArray<{
+    readonly name: string;
+    readonly capacity?: number | undefined;
+    readonly kind?: "preset" | "custom" | undefined;
+    readonly presetId?: "cpu" | "gpu" | "memory" | null | undefined;
+  }>,
 ):
   | { readonly ok: true; readonly resources: ReadonlyArray<VibeHostResourceConfig> }
   | { readonly ok: false; readonly detail: string } {
   const seen = new Set<string>();
   const normalized: Array<VibeHostResourceConfig> = [];
   for (const entry of resources) {
-    const trimmed = entry.name.trim();
+    const trimmed = entry.name.trim().replace(/\s+/gu, " ");
     if (trimmed.length === 0) {
-      return { ok: false, detail: "Host resource names cannot be empty." };
+      return { ok: false, detail: "Device resource names cannot be empty." };
     }
     if (containsControlChar(trimmed)) {
       return {
         ok: false,
-        detail: `Host resource "${trimmed}" cannot contain control characters.`,
+        detail: `Device resource "${trimmed}" cannot contain control characters.`,
       };
     }
     if (trimmed.length > VIBE_HOST_RESOURCE_NAME_MAX_LENGTH) {
       return {
         ok: false,
-        detail: `Host resource "${trimmed.slice(0, 32)}…" exceeds the ${VIBE_HOST_RESOURCE_NAME_MAX_LENGTH}-character limit.`,
+        detail: `Device resource "${trimmed.slice(0, 32)}…" exceeds the ${VIBE_HOST_RESOURCE_NAME_MAX_LENGTH}-character limit.`,
       };
     }
     if (!/^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$/u.test(trimmed)) {
       return {
         ok: false,
-        detail: `Host resource "${trimmed}" must start with a letter or digit and use only letters, digits, spaces, ".", "_" or "-".`,
+        detail: `Device resource "${trimmed}" must start with a letter or digit and use only letters, digits, spaces, ".", "_" or "-".`,
       };
     }
     const key = vibeHostResourceKey(trimmed);
     if (seen.has(key)) {
-      return { ok: false, detail: `Duplicate host resource "${trimmed}".` };
+      return { ok: false, detail: `Duplicate device resource "${trimmed}".` };
     }
     seen.add(key);
     const rawCapacity = entry.capacity ?? 1;
@@ -948,21 +986,74 @@ export function normalizeVibeHostResources(
     ) {
       return {
         ok: false,
-        detail: `Host resource "${trimmed}" capacity must be an integer between 1 and ${VIBE_MAX_HOST_RESOURCE_CAPACITY}.`,
+        detail: `Device resource "${trimmed}" capacity must be an integer between 1 and ${VIBE_MAX_HOST_RESOURCE_CAPACITY}.`,
       };
     }
+    const presetId =
+      entry.presetId !== undefined ? entry.presetId : inferVibeHostResourcePresetId(trimmed);
+    const kind = entry.kind ?? (presetId ? "preset" : "custom");
     normalized.push({
       name: trimmed as VibeHostResourceName,
       capacity: NonNegativeInt.make(rawCapacity),
+      kind,
+      presetId: presetId ?? null,
     });
     if (normalized.length > VIBE_MAX_HOST_RESOURCES) {
       return {
         ok: false,
-        detail: `At most ${VIBE_MAX_HOST_RESOURCES} host resources can be configured per board.`,
+        detail: `At most ${VIBE_MAX_HOST_RESOURCES} device resources can be configured per device.`,
       };
     }
   }
   return { ok: true, resources: normalized };
+}
+
+/** Validates and resolves an item's requested heavy device resources against the active device pool. */
+export function resolveVibeRequiredResources(
+  requested: ReadonlyArray<string>,
+  configured: ReadonlyArray<Pick<VibeHostResourceConfig, "name">>,
+):
+  | { readonly ok: true; readonly resources: ReadonlyArray<VibeHostResourceName> }
+  | { readonly ok: false; readonly detail: string } {
+  if (requested.length === 0) {
+    return { ok: true, resources: [] };
+  }
+  const byKey = new Map<string, VibeHostResourceName>();
+  for (const entry of configured) {
+    byKey.set(vibeHostResourceKey(entry.name), entry.name);
+  }
+  if (byKey.size === 0) {
+    return {
+      ok: false,
+      detail:
+        "No device resources are currently enabled on this device. Enable resources in Vibe settings before reserving them.",
+    };
+  }
+  const seen = new Set<string>();
+  const resolved: Array<VibeHostResourceName> = [];
+  for (const raw of requested) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) continue;
+    const key = vibeHostResourceKey(trimmed);
+    const canonical = byKey.get(key);
+    if (!canonical) {
+      const available = [...byKey.values()].join(", ");
+      return {
+        ok: false,
+        detail: `Device resource "${trimmed}" is not configured on this device (available: ${available}).`,
+      };
+    }
+    if (seen.has(key)) continue;
+    seen.add(key);
+    resolved.push(canonical);
+    if (resolved.length > VIBE_MAX_HOST_RESOURCES) {
+      return {
+        ok: false,
+        detail: `At most ${VIBE_MAX_HOST_RESOURCES} device resources can be reserved per item.`,
+      };
+    }
+  }
+  return { ok: true, resources: resolved };
 }
 
 /** Worktree items or items with a landed merge commit move to the shipped archive after landing. */

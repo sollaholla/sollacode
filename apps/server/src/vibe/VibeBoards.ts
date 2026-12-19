@@ -140,6 +140,7 @@ import {
 } from "@t3tools/contracts";
 import {
   buildHostResourceView,
+  loadEffectiveDeviceResources,
   readWorkerHostResourceStatus,
   reconcileHostResourceLeasesTx,
   releaseHostResourceLeaseTx,
@@ -212,6 +213,7 @@ import {
   normalizeVibeHumanTags,
   resolveVibeAllowedTags,
   resolveVibeFastMode,
+  resolveVibeRequiredResources,
   resolveVibeReleaseLegacyFallbackScope,
   sameVibeWorkspacePath,
   validateVibeAgentTags,
@@ -1131,6 +1133,9 @@ export function toVibeItem(
     itemType: record.itemType ?? null,
     priority: record.priority ?? null,
     tags: record.tags ?? [],
+    ...((record.requiredResources?.length ?? 0) > 0
+      ? { requiredResources: record.requiredResources }
+      : {}),
     attachments: record.attachments ?? [],
     builderModelSelection: record.builderModelSelection ?? null,
     advisorModelSelection: record.advisorModelSelection ?? null,
@@ -3167,11 +3172,21 @@ export const make = Effect.gen(function* () {
 
   const scopedBoard: VibeBoardsShape["scopedBoard"] = (board, context) =>
     Effect.gen(function* () {
-      const deploy = yield* workspaceSettings(board, context, context.deployWorkspaceRoot);
+      const [deploy, deviceResources] = yield* Effect.all([
+        workspaceSettings(board, context, context.deployWorkspaceRoot),
+        loadEffectiveDeviceResources(store).pipe(
+          Effect.orElseSucceed(() => board.hostResources ?? []),
+        ),
+      ]);
       const git = sameVibeWorkspacePath(context.workspaceRoot, context.deployWorkspaceRoot)
         ? deploy
         : yield* workspaceSettings(board, context, context.workspaceRoot);
-      return { ...board, ...deploy, targetBranch: git.targetBranch };
+      return {
+        ...board,
+        ...deploy,
+        targetBranch: git.targetBranch,
+        hostResources: deviceResources,
+      };
     });
 
   const deployDirectoryIdentity = (root: string) =>
@@ -4705,9 +4720,16 @@ export const make = Effect.gen(function* () {
       const allLeases = yield* store
         .listResourceLeases()
         .pipe(Effect.mapError(storeFailure("reading host resource leases")));
+      const deviceResources = yield* loadEffectiveDeviceResources(store).pipe(
+        Effect.mapError(storeFailure("reading device resources")),
+      );
+      const effectiveBoard: VibeBoard = {
+        ...board,
+        hostResources: deviceResources,
+      };
       const needResourceView =
-        (board.hostResources?.length ?? 0) > 0 ||
-        allLeases.some((lease) => lease.projectId === projectId) ||
+        deviceResources.length > 0 ||
+        allLeases.length > 0 ||
         items.some((item) => item.status === "waiting-resource");
       let itemWaits = new Map<VibeItemId, VibeItemResourceWait>();
       let boardResources: VibeBoardSnapshot["hostResources"] = undefined;
@@ -4718,6 +4740,20 @@ export const make = Effect.gen(function* () {
         const itemTitles = new Map<VibeItemId, string>(
           items.map((item) => [item.itemId, item.title]),
         );
+        const projectIdsToName = new Set<ProjectId>([
+          projectId,
+          ...allBoards.map((entry) => entry.projectId),
+          ...allLeases.map((lease) => lease.projectId),
+        ]);
+        const projectNames = new Map<ProjectId, string>();
+        for (const pid of projectIdsToName) {
+          const ctx = yield* projectContext(pid).pipe(
+            Effect.orElseSucceed(() => Option.none<VibeProjectContext>()),
+          );
+          if (Option.isSome(ctx)) {
+            projectNames.set(pid, ctx.value.title);
+          }
+        }
         for (const lease of allLeases) {
           if (!itemTitles.has(lease.itemId)) {
             const other = Option.getOrNull(
@@ -4730,9 +4766,11 @@ export const make = Effect.gen(function* () {
         }
         const view = buildHostResourceView({
           projectId,
+          deviceResources,
           boards: allBoards,
           leases: allLeases,
           itemTitles,
+          projectNames,
         });
         itemWaits = view.itemWaits;
         if (view.boardResources.length > 0) {
@@ -4760,7 +4798,7 @@ export const make = Effect.gen(function* () {
       const liveTelemetryById = yield* resolveLiveWorkerTelemetry(items, reviews);
       const failedAutoIntakeRuns = yield* resolveAutoIntakeRunsForSnapshot(projectId);
       return {
-        board,
+        board: effectiveBoard,
         ...(Option.isSome(context) ? repositoryFields(context.value) : {}),
         steering: steering.state,
         items: yield* Effect.forEach(items, (item) => {
@@ -5418,6 +5456,12 @@ export const make = Effect.gen(function* () {
             : store.saveScopedBoard(next, settings, disarmDeployRoot)
         ).pipe(Effect.mapError(storeFailure("saving board settings")));
 
+        if (nextHostResources !== undefined) {
+          yield* store
+            .replaceDeviceResources(nextHostResources, now)
+            .pipe(Effect.mapError(storeFailure("saving device resources")));
+        }
+
         // Apply delay and queue-policy changes immediately to waiting queued deploys and
         // still-shipping releases in this deploy directory so lowering or clearing the
         // settle delay does not trap already-queued releases on an obsolete countdown.
@@ -5708,6 +5752,20 @@ export const make = Effect.gen(function* () {
         input.modelSelection !== undefined ||
         input.advisorModelSelection !== undefined
           ? reconcileResourceLeases()
+          : Effect.void,
+      ),
+      Effect.tap(() =>
+        input.hostResources !== undefined
+          ? store.listBoards().pipe(
+              Effect.flatMap((allBoards) =>
+                Effect.forEach(
+                  allBoards.filter((entry) => entry.projectId !== input.projectId),
+                  (entry) => changed(entry.projectId),
+                  { discard: true },
+                ),
+              ),
+              Effect.ignoreCause({ log: true }),
+            )
           : Effect.void,
       ),
       Effect.tap(() => finishChange(input.projectId)),
@@ -6037,6 +6095,20 @@ export const make = Effect.gen(function* () {
                 allowedTags: board.allowedTags,
               })
             : validatedTags;
+        const deviceResources = yield* loadEffectiveDeviceResources(store).pipe(
+          Effect.mapError(storeFailure("reading device resources")),
+        );
+        let resolvedRequiredResources: ReadonlyArray<string> = [];
+        if (input.requiredResources !== undefined && input.requiredResources.length > 0) {
+          const checkedResources = resolveVibeRequiredResources(
+            input.requiredResources,
+            deviceResources,
+          );
+          if (!checkedResources.ok) {
+            return yield* new VibeInvalidRequestError({ detail: checkedResources.detail });
+          }
+          resolvedRequiredResources = checkedResources.resources;
+        }
         const bounds = yield* store
           .queuePositionBounds(input.projectId)
           .pipe(Effect.mapError(storeFailure("reading the queue")));
@@ -6088,6 +6160,9 @@ export const make = Effect.gen(function* () {
           itemType: input.itemType ?? null,
           priority: input.priority ?? null,
           tags: resolvedTags,
+          ...(resolvedRequiredResources.length > 0
+            ? { requiredResources: resolvedRequiredResources }
+            : {}),
           attachments,
           ...(input.builderModelSelection !== undefined
             ? { builderModelSelection: input.builderModelSelection }
@@ -6162,6 +6237,24 @@ export const make = Effect.gen(function* () {
             options?.enforceAllowedTags,
           );
         }
+        let resolvedRequiredResources: ReadonlyArray<string> | undefined;
+        if (input.requiredResources !== undefined) {
+          if (input.requiredResources.length === 0) {
+            resolvedRequiredResources = [];
+          } else {
+            const deviceResources = yield* loadEffectiveDeviceResources(store).pipe(
+              Effect.mapError(storeFailure("reading device resources")),
+            );
+            const checkedResources = resolveVibeRequiredResources(
+              input.requiredResources,
+              deviceResources,
+            );
+            if (!checkedResources.ok) {
+              return yield* new VibeInvalidRequestError({ detail: checkedResources.detail });
+            }
+            resolvedRequiredResources = checkedResources.resources;
+          }
+        }
 
         const existingAttachments = item.attachments ?? [];
         const removeIds = new Set(input.removeAttachmentIds ?? []);
@@ -6227,6 +6320,9 @@ export const make = Effect.gen(function* () {
           ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
           ...(input.priority !== undefined ? { priority: input.priority } : {}),
           ...(resolvedTags !== undefined ? { tags: resolvedTags } : {}),
+          ...(resolvedRequiredResources !== undefined
+            ? { requiredResources: resolvedRequiredResources }
+            : {}),
           ...(input.builderModelSelection !== undefined
             ? { builderModelSelection: input.builderModelSelection }
             : {}),
@@ -9475,15 +9571,28 @@ export const make = Effect.gen(function* () {
           : Effect.succeed(item.repositoryRoot ?? null),
         item.status === "waiting-resource"
           ? Effect.gen(function* () {
-              const [boards, leases] = yield* Effect.all([
+              const [boards, leases, deviceResources] = yield* Effect.all([
                 store.listBoards(),
                 store.listResourceLeases(),
+                loadEffectiveDeviceResources(store),
               ]);
+              const projectNames = new Map<ProjectId, string>();
+              for (const pid of new Set([
+                item.projectId,
+                ...leases.map((lease) => lease.projectId),
+              ])) {
+                const ctx = yield* projectContext(pid).pipe(
+                  Effect.orElseSucceed(() => Option.none<VibeProjectContext>()),
+                );
+                if (Option.isSome(ctx)) projectNames.set(pid, ctx.value.title);
+              }
               const view = buildHostResourceView({
                 projectId: item.projectId,
+                deviceResources,
                 boards,
                 leases,
                 itemTitles: new Map([[item.itemId, item.title]]),
+                projectNames,
               });
               return view.itemWaits.get(item.itemId) ?? null;
             }).pipe(Effect.orElseSucceed(() => null))
@@ -10865,6 +10974,9 @@ export const make = Effect.gen(function* () {
       };
       yield* store.updateAutoIntakeRun(runningWithThread).pipe(Effect.ignoreCause({ log: true }));
 
+      const deviceResources = yield* loadEffectiveDeviceResources(store).pipe(
+        Effect.orElseSucceed(() => []),
+      );
       const messageId = MessageId.make(
         `${VIBE_PROMPT_MESSAGE_ID_PREFIX}intake:${params.attemptSuffix}`,
       );
@@ -10884,6 +10996,7 @@ export const make = Effect.gen(function* () {
                 name: entry.name,
               })),
               allowedTags: resolveVibeAllowedTags(params.board.allowedTags),
+              deviceResources,
               openItems: preloadedOpenItems,
               openItemsTruncatedCount,
             }),
@@ -10961,6 +11074,7 @@ export const make = Effect.gen(function* () {
             projectId: input.projectId,
             prompt,
             attachments,
+            requiredResources: [],
             modelSelection,
             keepWorktree: keep,
             threadId: null,
@@ -10993,6 +11107,7 @@ export const make = Effect.gen(function* () {
             projectId: input.projectId,
             prompt,
             attachments,
+            requiredResources: [],
             modelSelection: null,
             keepWorktree: keep,
             threadId: null,
@@ -11018,6 +11133,7 @@ export const make = Effect.gen(function* () {
         projectId: input.projectId,
         prompt,
         attachments,
+        requiredResources: [],
         modelSelection,
         keepWorktree: keep,
         threadId: null,

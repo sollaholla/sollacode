@@ -7,6 +7,7 @@ import { CodeExternalFolderDialog } from "../code/CodeExternalFolderDialog";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { VIBE_COMPACT_INPUT_CLASS, VIBE_COMPACT_INPUT_INNER_CLASS } from "./vibeFieldStyles";
 
 export function VibeRepositoryPicker({
   environmentId,
@@ -144,6 +145,7 @@ export function VibeRepositoryPicker({
         <Input
           id={id}
           ref={pathRef}
+          size="sm"
           type={redactSensitiveTextInline(draft) === draft ? "text" : "password"}
           value={draft}
           onChange={(event) => {
@@ -159,7 +161,8 @@ export function VibeRepositoryPicker({
           spellCheck={false}
           maxLength={4096}
           readOnly={busy}
-          className="min-h-10 min-w-0 basis-full font-mono text-base sm:flex-1 sm:text-xs"
+          className={`${VIBE_COMPACT_INPUT_CLASS} min-w-0 basis-full font-mono sm:flex-1`}
+          inputClassName={`${VIBE_COMPACT_INPUT_INNER_CLASS} font-mono`}
         />
         {projectRoot ? (
           <Button

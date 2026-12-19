@@ -136,6 +136,7 @@ import {
 import { manageSparse, journalPath, pathKey } from "./vibeSparse.ts";
 import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { acquireItemRequiredResourcesTx, pendingResourceWaitThreadId } from "./hostResources.ts";
 import { buildMergeWaitResumeNote, buildMergeWaitResumeSystemNote } from "./mergeWaits.ts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import {
@@ -1959,6 +1960,9 @@ export const make = Effect.gen(function* () {
       folderReason: context.detection.kind === "folder" ? context.detection.reason : null,
     },
     ...((board.hostResources?.length ?? 0) > 0 ? { hostResources: board.hostResources! } : {}),
+    ...((item.requiredResources?.length ?? 0) > 0
+      ? { requiredResources: item.requiredResources! }
+      : {}),
   });
 
   /**
@@ -7576,6 +7580,7 @@ export const make = Effect.gen(function* () {
           readonly item: VibeItemRecord;
           readonly noteText: string;
         }> = [];
+        const resourceWaitChangedProjects = new Set<ProjectId>();
         let claimedNewWorktrees = 0;
         let progressed = true;
         while (progressed && active.length + started.length < VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) {
@@ -7612,8 +7617,10 @@ export const make = Effect.gen(function* () {
             for (const grantedWaiter of grantedWaiters) {
               const waiting = Option.getOrNull(yield* store.getItem(grantedWaiter.itemId));
               if (waiting === null || waiting.status !== "waiting-resource") continue;
-              const lease = Option.getOrNull(yield* store.getResourceLease(grantedWaiter.leaseId));
-              if (lease === null || lease.state !== "granted") continue;
+              const itemLeases = yield* store.listItemResourceLeases(waiting.itemId);
+              if (itemLeases.some((entry) => entry.state === "waiting")) continue;
+              const grantedLeases = itemLeases.filter((entry) => entry.state === "granted");
+              if (grantedLeases.length === 0) continue;
               // Wait for turn 1 to finish winding down before resuming the waiter so we never
               // dispatch over a live turn or bind stale pre-wait process snapshots.
               const shell =
@@ -7625,33 +7632,43 @@ export const make = Effect.gen(function* () {
                 continue;
               }
               const now = yield* nowIso;
+              const resourceLabels = itemLeases.map((entry) => entry.resourceName).join(", ");
+              const isPreStartWait = waiting.workerThreadId === null;
               const resumed: VibeItemRecord = {
                 ...waiting,
                 status: "working",
+                ...(isPreStartWait ? { startedAt: waiting.startedAt ?? now } : {}),
                 attention: null,
                 promptMessageId: null,
                 promptText: null,
                 promptDispatchedAt: null,
                 promptAttempts: 0,
-                resumeNote: `Host resource lease granted for "${grantedWaiter.resourceName}". You now hold the lease. Proceed with the work that needed "${grantedWaiter.resourceName}" and call \`vibe_resource_lease\` with \`action: "release"\` as soon as you finish using it.`,
+                resumeNote: isPreStartWait
+                  ? null
+                  : `Device resource lease granted for "${resourceLabels}". You now hold the lease. Proceed with the work that needed "${resourceLabels}" and call \`vibe_resource_lease\` with \`action: "release"\` as soon as you finish using it.`,
                 updatedAt: now,
               };
               yield* store.withTransaction(
                 Effect.gen(function* () {
                   yield* store.saveItem(resumed);
-                  yield* store.updateResourceLease({
-                    leaseId: lease.leaseId,
-                    state: "held",
-                    processToken: null,
-                    holderEpoch: store.runtimeEpoch,
-                    processObserved: false,
-                    grantedAt: lease.grantedAt ?? now,
-                  });
+                  for (const grantedLease of grantedLeases) {
+                    yield* store.updateResourceLease({
+                      leaseId: grantedLease.leaseId,
+                      state: "held",
+                      processToken: null,
+                      holderEpoch: store.runtimeEpoch,
+                      processObserved: false,
+                      grantedAt: grantedLease.grantedAt ?? now,
+                    });
+                  }
                 }),
               );
+              for (const b of allBoards) resourceWaitChangedProjects.add(b.projectId);
               started.push({
                 item: resumed,
-                noteText: `Host resource lease granted: ${grantedWaiter.resourceName}. Resuming work.`,
+                noteText: isPreStartWait
+                  ? `Device resource lease granted: ${resourceLabels}. Starting work.`
+                  : `Device resource lease granted: ${resourceLabels}. Resuming work.`,
               });
               reservedByProject.set(board.projectId, occupied + 1);
               progressed = true;
@@ -7731,6 +7748,52 @@ export const make = Effect.gen(function* () {
               }
             }
             const now = yield* nowIso;
+            if ((next.value.requiredResources?.length ?? 0) > 0) {
+              const resourceOutcome = yield* store.withTransaction(
+                Effect.gen(function* () {
+                  const outcome = yield* acquireItemRequiredResourcesTx({
+                    store,
+                    item: next.value,
+                    threadId:
+                      next.value.workerThreadId ?? pendingResourceWaitThreadId(next.value.itemId),
+                    now,
+                    addSystemNote: (target, text) =>
+                      store.insertNote({
+                        noteId: VibeNoteId.make(NodeCrypto.randomUUID()),
+                        itemId: target.itemId,
+                        kind: "system",
+                        text,
+                        createdAt: now,
+                      }),
+                  });
+                  if (outcome.status === "waiting") {
+                    return { outcome, item: null as VibeItemRecord | null };
+                  }
+                  const startedItem = startQueuedItem(next.value, now);
+                  yield* store.saveItem(startedItem);
+                  return { outcome, item: startedItem };
+                }),
+              );
+              for (const pid of resourceOutcome.outcome.changedProjects) {
+                resourceWaitChangedProjects.add(pid);
+              }
+              if (resourceOutcome.outcome.status === "waiting" || resourceOutcome.item === null) {
+                // Waiting frees the board worker slot immediately so routine queued tasks can start.
+                progressed = true;
+                continue;
+              }
+              started.push({
+                item: resourceOutcome.item,
+                noteText:
+                  resourceOutcome.outcome.status === "acquired"
+                    ? `Picked up from the queue with device resource(s): ${resourceOutcome.outcome.resources.join(", ")}.`
+                    : "Picked up from the queue.",
+              });
+              if (needsFreshWorktree) claimedNewWorktrees += 1;
+              reservedByProject.set(board.projectId, occupied + 1);
+              progressed = true;
+              continue;
+            }
             const item = startQueuedItem(next.value, now);
             yield* store.saveItem(item);
             started.push({ item, noteText: "Picked up from the queue." });
@@ -7739,12 +7802,19 @@ export const make = Effect.gen(function* () {
             progressed = true;
           }
         }
-        return started;
+        return { started, resourceWaitChangedProjects };
       }),
     );
-    for (const { item, noteText } of claimed) {
+    const notifiedProjects = new Set<ProjectId>();
+    for (const { item, noteText } of claimed.started) {
+      notifiedProjects.add(item.projectId);
       yield* boards.changed(item.projectId);
       yield* note(item, noteText);
+    }
+    for (const pid of claimed.resourceWaitChangedProjects) {
+      if (!notifiedProjects.has(pid)) {
+        yield* boards.changed(pid);
+      }
     }
   });
 

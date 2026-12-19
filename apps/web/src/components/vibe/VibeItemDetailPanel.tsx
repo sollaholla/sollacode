@@ -15,6 +15,7 @@ import {
   type ChatImageAttachment,
   type EnvironmentId,
   type UploadChatImageAttachment,
+  type VibeHostResourceConfig,
   type VibeItem,
   type VibeItemImage,
   type VibeItemPriority,
@@ -152,6 +153,12 @@ import { VibeRoleChatButtonContent, VibeWorkflowChatStrip } from "./VibeWorkflow
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
 import { VibeItemRoleModelChip, type VibeItemRoleModelConfig } from "./VibeItemRoleModelChip";
 import { VibeFastModeBadge, VibeItemFastModeSection } from "./VibeFastMode";
+import { VibeRequiredResourcesSelector } from "./VibeHostResources";
+import {
+  VIBE_COMPACT_INPUT_CLASS,
+  VIBE_COMPACT_INPUT_INNER_CLASS,
+  VIBE_LONG_FORM_TEXTAREA_INNER_CLASS,
+} from "./vibeFieldStyles";
 import {
   useVibeItemSteer,
   VibeItemSteerPanel,
@@ -852,6 +859,8 @@ export function VibeItemDetailPanel({
   tagStyles,
   allowedTags,
   roleModelConfig,
+  hostResources,
+  deviceLabel,
   mobileLayoutOverride,
   onOpenRelease,
   onOpenDeployHistory,
@@ -885,6 +894,8 @@ export function VibeItemDetailPanel({
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null | undefined;
   readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
+  readonly hostResources?: ReadonlyArray<VibeHostResourceConfig> | undefined;
+  readonly deviceLabel?: string | undefined;
   /** Keeps the detail surface in place while Release is above it. */
   readonly mobileLayoutOverride?: boolean | undefined;
   readonly onOpenDeployHistory?:
@@ -903,6 +914,7 @@ export function VibeItemDetailPanel({
     vibeScheduleToDraft(item.schedule, Date.now()),
   );
   const [savingSchedule, setSavingSchedule] = useState(false);
+  const [savingResources, setSavingResources] = useState(false);
   const [showCuratedTags, setShowCuratedTags] = useState(false);
   const [saving, setSaving] = useState(false);
   type PauseDecisionTracker = {
@@ -1593,6 +1605,27 @@ export function VibeItemDetailPanel({
         });
       } finally {
         setSavingSchedule(false);
+      }
+    });
+  }
+
+  async function handleUpdateRequiredResources(nextResources: ReadonlyArray<string>) {
+    await detailActionGuard.run("update-required-resources", async () => {
+      setSavingResources(true);
+      setError(null);
+      try {
+        const result = await updateItem({
+          environmentId,
+          input: {
+            itemId: item.itemId,
+            requiredResources: [...nextResources],
+          },
+        });
+        if (result._tag === "Failure") {
+          setError("Could not update device resource requirements.");
+        }
+      } finally {
+        setSavingResources(false);
       }
     });
   }
@@ -3220,6 +3253,37 @@ export function VibeItemDetailPanel({
             disabled={saving}
           />
 
+          {(hostResources?.length ?? 0) > 0 || (item.requiredResources?.length ?? 0) > 0 ? (
+            <section
+              data-slot="vibe-item-resources-section"
+              aria-label="Heavy device resources"
+              className="flex flex-col gap-2"
+            >
+              {(hostResources?.length ?? 0) > 0 ? (
+                <VibeRequiredResourcesSelector
+                  availableResources={hostResources ?? []}
+                  selected={item.requiredResources ?? []}
+                  deviceLabel={deviceLabel}
+                  disabled={saving || savingResources || item.status === "done"}
+                  idPrefix={`vibe-detail-resources-${item.itemId}`}
+                  onChange={(next) => void handleUpdateRequiredResources(next)}
+                />
+              ) : (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                  <span className="font-medium text-foreground">Required resources:</span>
+                  {(item.requiredResources ?? []).map((resourceName) => (
+                    <span
+                      key={resourceName}
+                      className="inline-flex items-center rounded-full border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-800 dark:text-sky-200"
+                    >
+                      {resourceName}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </section>
+          ) : null}
+
           {/* Schedule & Recurrence */}
           {(() => {
             const scheduleInfo = getVibeItemSchedulePresentation(item, Date.now());
@@ -3426,14 +3490,15 @@ export function VibeItemDetailPanel({
                 <Input
                   size="sm"
                   value={title}
-                  className="sm:max-md:[&_input]:text-base"
+                  className={VIBE_COMPACT_INPUT_CLASS}
+                  inputClassName={VIBE_COMPACT_INPUT_INNER_CLASS}
                   aria-label="Item title"
                   onChange={(event) => setTitle(event.target.value)}
                 />
                 <Textarea
                   size="sm"
                   value={description}
-                  textareaClassName="sm:max-md:text-base pointer-coarse:text-base"
+                  textareaClassName={VIBE_LONG_FORM_TEXTAREA_INNER_CLASS}
                   aria-label="Item description"
                   rows={6}
                   onChange={(event) => setDescription(event.target.value)}

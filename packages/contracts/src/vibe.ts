@@ -146,6 +146,19 @@ export const VIBE_AUTO_INTAKE_ROUTED_OUTCOMES = [
 export const VibeAutoIntakeRoutedOutcome = Schema.Literals(VIBE_AUTO_INTAKE_ROUTED_OUTCOMES);
 export type VibeAutoIntakeRoutedOutcome = typeof VibeAutoIntakeRoutedOutcome.Type;
 
+export const VibeHostResourceName = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(VIBE_HOST_RESOURCE_NAME_MAX_LENGTH),
+);
+export type VibeHostResourceName = typeof VibeHostResourceName.Type;
+
+export const VIBE_HOST_RESOURCE_KINDS = ["preset", "custom"] as const;
+export const VibeHostResourceKind = Schema.Literals(VIBE_HOST_RESOURCE_KINDS);
+export type VibeHostResourceKind = typeof VibeHostResourceKind.Type;
+
+export const VIBE_HOST_RESOURCE_PRESET_IDS = ["cpu", "gpu", "memory"] as const;
+export const VibeHostResourcePresetId = Schema.Literals(VIBE_HOST_RESOURCE_PRESET_IDS);
+export type VibeHostResourcePresetId = typeof VibeHostResourcePresetId.Type;
+
 export const VibeAutoIntakeRun = Schema.Struct({
   intakeId: VibeAutoIntakeRunId,
   projectId: ProjectId,
@@ -168,6 +181,7 @@ export const VibeAutoIntakeRun = Schema.Struct({
   routedOutcome: Schema.NullOr(VibeAutoIntakeRoutedOutcome),
   routedItemId: Schema.NullOr(VibeItemId),
   routedThreadId: Schema.NullOr(ThreadId),
+  requiredResources: Schema.optionalKey(Schema.Array(VibeHostResourceName)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -188,23 +202,20 @@ export const VibeReleaseId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)
 );
 export type VibeReleaseId = typeof VibeReleaseId.Type;
 
-export const VibeHostResourceName = TrimmedNonEmptyString.check(
-  Schema.isMaxLength(VIBE_HOST_RESOURCE_NAME_MAX_LENGTH),
-);
-export type VibeHostResourceName = typeof VibeHostResourceName.Type;
-
 export const VibeResourceLeaseId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
   Schema.brand("VibeResourceLeaseId"),
 );
 export type VibeResourceLeaseId = typeof VibeResourceLeaseId.Type;
 
-/** Owner-configured named heavy host resource for FIFO leasing. */
+/** Owner-configured named heavy device resource for cross-project FIFO leasing. */
 export const VibeHostResourceConfig = Schema.Struct({
   name: VibeHostResourceName,
   capacity: NonNegativeInt.check(
     Schema.isGreaterThanOrEqualTo(1),
     Schema.isLessThanOrEqualTo(VIBE_MAX_HOST_RESOURCE_CAPACITY),
   ),
+  kind: Schema.optionalKey(VibeHostResourceKind),
+  presetId: Schema.optionalKey(Schema.NullOr(VibeHostResourcePresetId)),
 });
 export type VibeHostResourceConfig = typeof VibeHostResourceConfig.Type;
 
@@ -324,6 +335,7 @@ export const VibeResourceLeaseEntry = Schema.Struct({
   resource: VibeHostResourceName,
   state: VibeResourceLeaseState,
   projectId: ProjectId,
+  projectName: Schema.optionalKey(Schema.String),
   itemId: VibeItemId,
   itemTitle: Schema.String.check(Schema.isMaxLength(VIBE_ITEM_TITLE_MAX_LENGTH)),
   threadId: ThreadId,
@@ -338,6 +350,8 @@ export type VibeResourceLeaseEntry = typeof VibeResourceLeaseEntry.Type;
 export const VibeHostResourceState = Schema.Struct({
   name: VibeHostResourceName,
   capacity: NonNegativeInt,
+  kind: Schema.optionalKey(VibeHostResourceKind),
+  presetId: Schema.optionalKey(Schema.NullOr(VibeHostResourcePresetId)),
   holders: Schema.Array(VibeResourceLeaseEntry),
   queue: Schema.Array(VibeResourceLeaseEntry),
 });
@@ -877,6 +891,8 @@ export const VibeItem = Schema.Struct({
   submittedSummary: Schema.NullOr(Schema.String),
   /** Live wait/grant status while `status === "waiting-resource"`. */
   resourceWait: Schema.optionalKey(Schema.NullOr(VibeItemResourceWait)),
+  /** Device resources selected at ticket creation for heavy work and reserved during execution. */
+  requiredResources: Schema.optionalKey(Schema.Array(VibeHostResourceName)),
   /** Live wait/ready status while `status === "waiting-merge"`. */
   mergeWait: Schema.optionalKey(Schema.NullOr(VibeItemMergeWait)),
   /**
@@ -1656,6 +1672,9 @@ export const VibeItemCreateInput = Schema.Struct({
   reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   fastMode: Schema.optional(Schema.NullOr(Schema.Boolean)),
   schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)),
+  requiredResources: Schema.optional(
+    Schema.Array(VibeHostResourceName).check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES)),
+  ),
 });
 export type VibeItemCreateInput = typeof VibeItemCreateInput.Type;
 
@@ -1678,6 +1697,9 @@ export const VibeItemUpdateInput = Schema.Struct({
   reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   fastMode: Schema.optional(Schema.NullOr(Schema.Boolean)),
   schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)),
+  requiredResources: Schema.optional(
+    Schema.Array(VibeHostResourceName).check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES)),
+  ),
 });
 export type VibeItemUpdateInput = typeof VibeItemUpdateInput.Type;
 

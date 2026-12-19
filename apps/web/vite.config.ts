@@ -100,6 +100,7 @@ const vibeGeometryTestProject = {
     name: "vibe-geometry",
     include: [
       "src/components/vibe/{VibeBoardPage,VibeOverviewPage,VibeReleaseDialog}.test.tsx",
+      "src/components/vibe/VibeHostResourcesGeometry.browser.tsx",
       "src/components/ui/button.browser.tsx",
       "src/components/ui/dialogGeometry.browser.tsx",
       "src/components/onboarding/Onboarding.browser.tsx",

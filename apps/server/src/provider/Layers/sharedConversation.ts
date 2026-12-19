@@ -148,7 +148,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const byteLimit = options?.maxContextBytes ?? 128 * 1024;
   let admitted = 0;
   let contextBytes = 0;
-  const exhausted = () => admitted >= contextLimit || contextBytes >= byteLimit;
+  const exhausted = (nextBytes: number) =>
+    admitted > 0 && (admitted >= contextLimit || contextBytes + nextBytes >= byteLimit);
   const waiting = new Map<symbol, { threadId: ThreadId; ready: Deferred.Deferred<void> }>();
   const notifyNext = () => {
     const first = waiting.values().next().value;
@@ -245,6 +246,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         reports.set(id, { last: changedAt, hints: 0 });
         monitor.unregisterRequest(id);
       }
+      invalidateWaiters();
       pending.clear();
       sessionReason = "provider_or_model_switch";
       yield* retire();
@@ -267,9 +269,6 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     hasOpenedHost = true;
     contextState.beginHostSession(id, sessionReason);
     registerSharedHostContext(id, contextState);
-    for (const sessionThreadId of sessions.keys()) {
-      registerSharedHostChat(id, sessionThreadId);
-    }
     unsubscribeObservations?.();
     unsubscribeObservations = subscribeSharedHostObservations(id, (chatId, observation) => {
       if (legacyPollingOnly) return;
@@ -790,10 +789,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       if (!session || (canSteer() && (input.liveSteerTarget || pending.has(threadId)))) return send;
       const key = Symbol();
       const ticket = { threadId, ready: Deferred.makeUnsafe<void>() };
+      const nextBytes = Buffer.byteLength(input.input ?? "");
       const fits = () =>
         pending.size < activeLimit &&
         (canSteer() || !nativeTurn) &&
-        (!exhausted() || (!nativeTurn && !pending.size));
+        (!exhausted(nextBytes) || (!nativeTurn && !pending.size));
       let announced = false;
       const release = Effect.sync(() => {
         const first = waiting.keys().next().value === key;
@@ -848,7 +848,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         return yield* lock.withPermits(1)(
           Effect.gen(function* () {
             yield* cancel(threadId);
-            invalidateWaiters(threadId);
+            if (sessions.has(threadId)) invalidateWaiters(threadId);
             yield* open(input);
             const ts = yield* now;
             const session: ProviderSession = {
@@ -864,7 +864,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               updatedAt: ts,
             };
             sessions.set(threadId, session);
-            if (host) registerSharedHostChat(host.id, threadId);
+
             return session;
           }),
         );
@@ -887,13 +887,20 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               return yield* new ProviderAdapterSessionClosedError({ provider, threadId });
             // Never retire a busy host, including after a sibling final while
             // its native turn is still delivering tool receipts.
-            if (!previous && host && exhausted() && !pending.size && !nativeTurn) {
+            const selection = input.modelSelection ?? host?.selection;
+            if (
+              !previous &&
+              host &&
+              exhausted(Buffer.byteLength(input.input ?? "")) &&
+              !pending.size &&
+              !nativeTurn
+            ) {
               yield* retire();
             }
             if (!host)
               yield* open({
                 threadId,
-                modelSelection: input.modelSelection,
+                modelSelection: selection,
                 runtimeMode: "full-access",
               });
             if (!host) return yield* failure("Shared provider unavailable.");
