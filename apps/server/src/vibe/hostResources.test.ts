@@ -43,6 +43,7 @@ import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { currentSession, ownedCommand, type JobProcess } from "./processHost.ts";
 import type { JobOwner } from "./posixJobs.ts";
 import { VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
+import { setCachedVibeDeviceHardwareForTest } from "./hostHardware.ts";
 import { VibeScheduler, VibeSchedulerLive } from "./VibeScheduler.ts";
 
 const encodeJson = Schema.encodeSync(Schema.UnknownFromJsonString);
@@ -282,7 +283,20 @@ const buildServerLayer = (options: {
 
 const callResourceLease = (
   threadId: ThreadId,
-  input: { readonly action: "request" | "release" | "status"; readonly resource?: string },
+  input: {
+    readonly action: "request" | "release" | "status" | "revise";
+    readonly resource?: string;
+    readonly amount?: number;
+    readonly unit?: "percent" | "count";
+    readonly requiredResources?: ReadonlyArray<
+      | string
+      | {
+          readonly resource: string;
+          readonly amount: number;
+          readonly unit: "percent" | "count";
+        }
+    >;
+  },
 ): Effect.Effect<{ readonly result: VibeResourceLeaseResult }, VibeToolError, VibeBoards> =>
   Effect.gen(function* () {
     const toolkit = yield* VibeToolkit.pipe(Effect.provide(VibeToolkitHandlersLive));
@@ -2041,6 +2055,635 @@ describe("Vibe host resource leases", () => {
             );
             assert.strictEqual((yield* store.listItemResourceLeases(waiter3.itemId)).length, 0);
           }).pipe(Effect.provide(layer));
+        } finally {
+          dirs.cleanup();
+        }
+      }),
+  );
+
+  it.effect(
+    "enforces 90% percentage budgets across projects (50+50 separate, 10+30+50 concurrent), simultaneous mixed-mode admission, priority tie-breaking, and legacy/missing-hardware handling",
+    () =>
+      Effect.gen(function* () {
+        const dirs = makeTempDirs();
+        setCachedVibeDeviceHardwareForTest({
+          cpuModel: null,
+          cpuCores: null,
+          memoryGiB: null,
+          gpuSummary: null,
+          platform: "darwin",
+          arch: "arm64",
+          unavailableReason: "Host probe unavailable in test.",
+        });
+        try {
+          const world = makeWorld(dirs.rootA, dirs.rootB);
+          const layer = buildServerLayer({ world, runtimeEpoch: "epoch-pct-1" });
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+
+            // Default CPU/GPU/Memory to percentage (90% cap) while keeping discrete count mode for Unity Editor.
+            yield* boards.updateBoard({
+              projectId: projectA,
+              status: "running",
+              maxConcurrentAgents: NonNegativeInt.make(4),
+              hostResources: [
+                {
+                  name: VibeHostResourceName.make("GPU"),
+                  mode: "percentage",
+                  capacity: NonNegativeInt.make(90),
+                  kind: "preset",
+                  presetId: "gpu",
+                },
+                {
+                  name: VibeHostResourceName.make("Unity Editor"),
+                  mode: "count",
+                  capacity: NonNegativeInt.make(1),
+                  kind: "custom",
+                  presetId: null,
+                },
+              ],
+            });
+            yield* boards.updateBoard({
+              projectId: projectB,
+              status: "running",
+              maxConcurrentAgents: NonNegativeInt.make(4),
+            });
+
+            // Snapshot exposes unavailable hardware reason explicitly.
+            const initialSnap = yield* boards.snapshot(projectA);
+            assert.strictEqual(
+              initialSnap.deviceHardware?.unavailableReason,
+              "Host probe unavailable in test.",
+            );
+
+            // 1) Two 50% requests across projects must run separately (50 + 50 = 100 > 90).
+            const halfA = yield* boards.createItem({
+              projectId: projectA,
+              title: "Heavy shader pass A",
+              description: "Needs 50% GPU.",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(50),
+                  unit: "percent",
+                },
+              ],
+            });
+            const halfB = yield* boards.createItem({
+              projectId: projectB,
+              title: "Heavy shader pass B",
+              description: "Also needs 50% GPU on same device.",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(50),
+                  unit: "percent",
+                },
+              ],
+            });
+            yield* drainTimes(scheduler, 3);
+            const snapHalf = yield* boards.snapshot(projectA);
+            const snapHalfB = yield* boards.snapshot(projectB);
+            assert.strictEqual(
+              snapHalf.items.find((i) => i.itemId === halfA.itemId)?.status,
+              "working",
+            );
+            assert.strictEqual(
+              snapHalfB.items.find((i) => i.itemId === halfB.itemId)?.status,
+              "waiting-resource",
+            );
+            const gpuHalfState = (snapHalf.hostResources ?? []).find((r) => r.name === "GPU")!;
+            assert.strictEqual(gpuHalfState.mode, "percentage");
+            assert.strictEqual(gpuHalfState.capacity, 90);
+            assert.strictEqual(gpuHalfState.used, 50);
+            assert.strictEqual(gpuHalfState.overBudget, false);
+
+            const cancelAndRemove = (itemId: import("@t3tools/contracts").VibeItemId) =>
+              Effect.gen(function* () {
+                const latest =
+                  (yield* boards.snapshot(projectA)).items.find((i) => i.itemId === itemId) ??
+                  (yield* boards.snapshot(projectB)).items.find((i) => i.itemId === itemId);
+                if (latest && latest.status !== "queued") {
+                  yield* boards.moveItem({
+                    itemId,
+                    beforeItemId: null,
+                    pauseAutoDequeue: false,
+                  });
+                }
+                yield* boards.deleteItem(itemId);
+                if (latest) {
+                  yield* boards.updateBoard({ projectId: latest.projectId, status: "running" });
+                }
+              });
+
+            // 2) Cancel halfB and verify 10% + 30% + 50% run concurrently (= 90% <= 90%).
+            yield* cancelAndRemove(halfB.itemId);
+            const pct30 = yield* boards.createItem({
+              projectId: projectB,
+              title: "Medium bake 30%",
+              description: "30% GPU.",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(30),
+                  unit: "percent",
+                },
+              ],
+            });
+            const pct10 = yield* boards.createItem({
+              projectId: projectA,
+              title: "Light check 10%",
+              description: "10% GPU.",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(10),
+                  unit: "percent",
+                },
+              ],
+            });
+            yield* drainTimes(scheduler, 4);
+            const snapFull90 = yield* boards.snapshot(projectA);
+            const snapFull90B = yield* boards.snapshot(projectB);
+            assert.strictEqual(
+              snapFull90.items.find((i) => i.itemId === halfA.itemId)?.status,
+              "working",
+            );
+            assert.strictEqual(
+              snapFull90B.items.find((i) => i.itemId === pct30.itemId)?.status,
+              "working",
+            );
+            assert.strictEqual(
+              snapFull90.items.find((i) => i.itemId === pct10.itemId)?.status,
+              "working",
+            );
+            const gpu90 = (snapFull90.hostResources ?? []).find((r) => r.name === "GPU")!;
+            assert.strictEqual(gpu90.used, 90);
+            assert.strictEqual(gpu90.excess, 0);
+            assert.strictEqual(gpu90.overBudget, false);
+
+            // 3) Simultaneous multi-resource atomic admission:
+            // Cancel pct30 + pct10 (GPU used = 50%, 40% free; Unity Editor 0/1 free).
+            // Occupy Unity Editor with a 1-slot job. Then queue a job needing BOTH GPU 30% + Unity Editor 1 slot.
+            // It must wait WITHOUT holding GPU 30%, so another GPU 30% job can still run.
+            yield* cancelAndRemove(pct30.itemId);
+            yield* cancelAndRemove(pct10.itemId);
+            const unityOnly = yield* boards.createItem({
+              projectId: projectA,
+              title: "Unity scene lock",
+              description: "Holds discrete Unity Editor count slot.",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("Unity Editor"),
+                  amount: NonNegativeInt.make(1),
+                  unit: "count",
+                },
+              ],
+            });
+            yield* drainTimes(scheduler, 2);
+            const bothJob = yield* boards.createItem({
+              projectId: projectB,
+              title: "Atomic GPU + Unity job",
+              description: "Needs GPU 30% and Unity Editor 1 slot together.",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(30),
+                  unit: "percent",
+                },
+                {
+                  resource: VibeHostResourceName.make("Unity Editor"),
+                  amount: NonNegativeInt.make(1),
+                  unit: "count",
+                },
+              ],
+            });
+            yield* drainTimes(scheduler, 2);
+            assert.strictEqual(
+              (yield* boards.snapshot(projectB)).items.find((i) => i.itemId === bothJob.itemId)
+                ?.status,
+              "waiting-resource",
+            );
+            // GPU should still be at 50% (NOT 80%), proving atomic all-or-nothing admission.
+            assert.strictEqual(
+              ((yield* boards.snapshot(projectA)).hostResources ?? []).find((r) => r.name === "GPU")
+                ?.used,
+              50,
+            );
+            // Release Unity -> now bothJob fits on GPU (50+30=80) AND Unity (0+1=1) and starts immediately.
+            yield* cancelAndRemove(unityOnly.itemId);
+            yield* drainTimes(scheduler, 3);
+            assert.strictEqual(
+              (yield* boards.snapshot(projectB)).items.find((i) => i.itemId === bothJob.itemId)
+                ?.status,
+              "working",
+            );
+
+            // 4) Priority ordering (blocker > high > medium > low) with stable FIFO tie order.
+            // Currently GPU is at 80% (halfA 50% + bothJob 30%). Queue low, medium1, medium2, high, blocker (each 50%).
+            const lowItem = yield* boards.createItem({
+              projectId: projectB,
+              title: "Low priority GPU",
+              description: "Low",
+              priority: "low",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(50),
+                  unit: "percent",
+                },
+              ],
+            });
+            const med1 = yield* boards.createItem({
+              projectId: projectB,
+              title: "Medium 1 GPU",
+              description: "Med 1",
+              priority: "medium",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(50),
+                  unit: "percent",
+                },
+              ],
+            });
+            const med2 = yield* boards.createItem({
+              projectId: projectB,
+              title: "Medium 2 GPU",
+              description: "Med 2",
+              priority: "medium",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(50),
+                  unit: "percent",
+                },
+              ],
+            });
+            const highItem = yield* boards.createItem({
+              projectId: projectB,
+              title: "High priority GPU",
+              description: "High",
+              priority: "high",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(50),
+                  unit: "percent",
+                },
+              ],
+            });
+            const blockerItem = yield* boards.createItem({
+              projectId: projectB,
+              title: "Blocker priority GPU",
+              description: "Blocker",
+              priority: "blocker",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(50),
+                  unit: "percent",
+                },
+              ],
+            });
+            yield* drainTimes(scheduler, 6);
+            const gpuQueueSnap = ((yield* boards.snapshot(projectB)).hostResources ?? []).find(
+              (r) => r.name === "GPU",
+            )!;
+            assert.deepStrictEqual(
+              gpuQueueSnap.queue.map((q) => q.itemId),
+              [blockerItem.itemId, highItem.itemId, med1.itemId, med2.itemId, lowItem.itemId],
+            );
+
+            // Free both active GPU holders -> blocker wins immediately, high/med1/med2/low remain in priority order.
+            yield* cancelAndRemove(halfA.itemId);
+            yield* cancelAndRemove(bothJob.itemId);
+            yield* drainTimes(scheduler, 3);
+            assert.strictEqual(
+              (yield* boards.snapshot(projectB)).items.find((i) => i.itemId === blockerItem.itemId)
+                ?.status,
+              "working",
+            );
+
+            // 5) Legacy string ticket resolves cleanly with explicit legacyFallback marker.
+            const legacyTicket = yield* boards.createItem({
+              projectId: projectA,
+              title: "Legacy GPU ticket",
+              description: "Created with legacy string resource name.",
+              requiredResources: [VibeHostResourceName.make("GPU")],
+            });
+            assert.strictEqual(legacyTicket.requiredResources?.[0]?.resource, "GPU");
+            assert.strictEqual(legacyTicket.requiredResources?.[0]?.unit, "percent");
+            assert.strictEqual(legacyTicket.requiredResources?.[0]?.legacyFallback, true);
+          }).pipe(Effect.provide(layer));
+        } finally {
+          setCachedVibeDeviceHardwareForTest(null);
+          dirs.cleanup();
+        }
+      }),
+  );
+
+  it.effect(
+    "lets assigned Builder and Reviewer revise estimates live, recalculating admission immediately, displaying over-budget excess, and blocking conflicting starts until capacity returns",
+    () =>
+      Effect.gen(function* () {
+        const dirs = makeTempDirs();
+        try {
+          const world = makeWorld(dirs.rootA, dirs.rootB);
+          const layer = buildServerLayer({ world, runtimeEpoch: "epoch-live-revise" });
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+            const store = yield* VibeStore;
+
+            yield* boards.updateBoard({
+              projectId: projectA,
+              status: "running",
+              maxConcurrentAgents: NonNegativeInt.make(4),
+              hostResources: [
+                {
+                  name: VibeHostResourceName.make("GPU"),
+                  mode: "percentage",
+                  capacity: NonNegativeInt.make(90),
+                  kind: "preset",
+                  presetId: "gpu",
+                },
+              ],
+            });
+
+            // Start two running items at 50% + 30% = 80%, plus a waiting 30% item.
+            const itemA = yield* boards.createItem({
+              projectId: projectA,
+              title: "Builder live revise A",
+              description: "Starts at 50% GPU.",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(50),
+                  unit: "percent",
+                },
+              ],
+            });
+            const itemB = yield* boards.createItem({
+              projectId: projectA,
+              title: "Builder live revise B",
+              description: "Starts at 30% GPU.",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(30),
+                  unit: "percent",
+                },
+              ],
+            });
+            const waiter = yield* boards.createItem({
+              projectId: projectA,
+              title: "Waiting 30% item",
+              description: "Waits for 30% GPU.",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(30),
+                  unit: "percent",
+                },
+              ],
+            });
+            yield* drainTimes(scheduler, 4);
+            const runningA = (yield* boards.snapshot(projectA)).items.find(
+              (i) => i.itemId === itemA.itemId,
+            )!;
+            const runningB = (yield* boards.snapshot(projectA)).items.find(
+              (i) => i.itemId === itemB.itemId,
+            )!;
+            assert.strictEqual(runningA.status, "working");
+            assert.strictEqual(runningB.status, "working");
+            assert.strictEqual(
+              (yield* boards.snapshot(projectA)).items.find((i) => i.itemId === waiter.itemId)
+                ?.status,
+              "waiting-resource",
+            );
+
+            // 1) Assigned Builder on itemA raises its estimate live from 50% -> 75% via vibe_resource_lease.
+            // Total running becomes 75% + 30% = 105% (> 90% cap -> overBudget=true, excess=15).
+            const raiseResult = yield* callResourceLease(runningA.workerThreadId!, {
+              action: "revise",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(75),
+                  unit: "percent",
+                },
+              ],
+            });
+            assert.strictEqual(raiseResult.result.status, "updated");
+            const overSnap = yield* boards.snapshot(projectA);
+            const gpuOver = (overSnap.hostResources ?? []).find((r) => r.name === "GPU")!;
+            assert.strictEqual(gpuOver.used, 105);
+            assert.strictEqual(gpuOver.excess, 15);
+            assert.strictEqual(gpuOver.overBudget, true);
+
+            // A tiny 5% GPU request must still be BLOCKED while over budget!
+            const tinyConflict = yield* boards.createItem({
+              projectId: projectA,
+              title: "Tiny 5% GPU task",
+              description: "Blocked while GPU is over budget.",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(5),
+                  unit: "percent",
+                },
+              ],
+            });
+            yield* drainTimes(scheduler, 2);
+            assert.strictEqual(
+              (yield* boards.snapshot(projectA)).items.find((i) => i.itemId === tinyConflict.itemId)
+                ?.status,
+              "waiting-resource",
+            );
+
+            // 2) Assigned Builder on itemA lowers its estimate live from 75% -> 20% (total 20+30=50%).
+            // Both waiter (30% -> 80%) and tinyConflict (5% -> 85%) fit and get promoted immediately!
+            const lowerResult = yield* callResourceLease(runningA.workerThreadId!, {
+              action: "revise",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(20),
+                  unit: "percent",
+                },
+              ],
+            });
+            assert.strictEqual(lowerResult.result.status, "updated");
+            const afterLower = yield* boards.snapshot(projectA);
+            const gpuAfterLower = (afterLower.hostResources ?? []).find((r) => r.name === "GPU")!;
+            assert.strictEqual(gpuAfterLower.overBudget, false);
+            assert.strictEqual(gpuAfterLower.excess, 0);
+            assert.strictEqual(gpuAfterLower.used, 85);
+            yield* drainTimes(scheduler, 3);
+            assert.strictEqual(
+              (yield* boards.snapshot(projectA)).items.find((i) => i.itemId === waiter.itemId)
+                ?.status,
+              "working",
+            );
+            assert.strictEqual(
+              (yield* boards.snapshot(projectA)).items.find((i) => i.itemId === tinyConflict.itemId)
+                ?.status,
+              "working",
+            );
+
+            // 3) Assigned Reviewer can also revise estimates live on the item they are reviewing.
+            const reviewerThreadId = ThreadId.make(`vibe-review:${itemA.itemId}:run-1`);
+            const reviewId = "rev-live-1" as never;
+            const latestA = Option.getOrThrow(yield* store.getItem(itemA.itemId));
+            yield* store.saveItem({
+              ...latestA,
+              status: "reviewing",
+              activeReviewId: reviewId,
+            });
+            yield* store.saveReview({
+              reviewId,
+              itemId: itemA.itemId,
+              round: NonNegativeInt.make(1),
+              status: "running",
+              reviewerThreadId,
+              promptMessageId: "vibe:review:rev-live-1" as never,
+              promptDispatchedAt: IsoDateTime.make("2026-12-19T12:00:00.000Z"),
+              promptAttempts: NonNegativeInt.make(0),
+              nudgedAt: null,
+              grades: [],
+              targetGrade: "A+",
+              summary: null,
+              reviewedCommit: null,
+              workspaceFingerprint: null,
+              createdAt: IsoDateTime.make("2026-12-19T12:00:00.000Z"),
+              completedAt: null,
+            });
+            const reviewerRevise = yield* callResourceLease(reviewerThreadId, {
+              action: "revise",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(40),
+                  unit: "percent",
+                },
+              ],
+            });
+            assert.strictEqual(reviewerRevise.result.status, "updated");
+            const afterReviewerRevise = yield* boards.snapshot(projectA);
+            assert.strictEqual(
+              afterReviewerRevise.items.find((i) => i.itemId === itemA.itemId)
+                ?.requiredResources?.[0]?.amount,
+              40,
+            );
+            // Total is now 40 + 30 + 30 + 5 = 105% (over budget by +15%).
+            const gpuAfterReviewer = (afterReviewerRevise.hostResources ?? []).find(
+              (r) => r.name === "GPU",
+            )!;
+            assert.strictEqual(gpuAfterReviewer.used, 105);
+            assert.strictEqual(gpuAfterReviewer.excess, 15);
+            assert.strictEqual(gpuAfterReviewer.overBudget, true);
+          }).pipe(Effect.provide(layer));
+        } finally {
+          dirs.cleanup();
+        }
+      }),
+  );
+
+  it.effect(
+    "preserves pre-migration count configurations and active leases safely across Migration 159",
+    () =>
+      Effect.gen(function* () {
+        const dirs = makeTempDirs();
+        const dbPath = NodePath.join(dirs.rootA, "migration159.sqlite");
+        try {
+          const world = makeWorld(dirs.rootA, dirs.rootB);
+          // Boot once, save legacy count-mode board & active lease without mode/amount/unit columns, then reload.
+          const layer1 = buildServerLayer({
+            world,
+            databasePath: dbPath,
+            runtimeEpoch: "epoch-mig-1",
+          });
+          let savedItemId!: ReturnType<typeof boardsCreateId>;
+          function boardsCreateId(id: import("@t3tools/contracts").VibeItemId) {
+            return id;
+          }
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+            const sql = yield* SqlClient.SqlClient;
+
+            yield* boards.updateBoard({
+              projectId: projectA,
+              status: "running",
+              hostResources: [
+                {
+                  name: VibeHostResourceName.make("GPU"),
+                  mode: "count",
+                  capacity: NonNegativeInt.make(2),
+                  kind: "preset",
+                  presetId: "gpu",
+                },
+              ],
+            });
+            const item = yield* boards.createItem({
+              projectId: projectA,
+              title: "Pre-migration count job",
+              description: "Holds 1 count slot across upgrade.",
+              requiredResources: [
+                {
+                  resource: VibeHostResourceName.make("GPU"),
+                  amount: NonNegativeInt.make(1),
+                  unit: "count",
+                },
+              ],
+            });
+            savedItemId = item.itemId;
+            yield* drainTimes(scheduler, 2);
+
+            // Simulate pre-159 persisted JSON rows (bare string required_resources_json and host_resources_json without mode).
+            yield* sql`
+              UPDATE vibe_boards
+              SET host_resources_json = ${encodeJson([{ name: "GPU", capacity: 2, kind: "preset", presetId: "gpu" }])}
+              WHERE project_id = ${projectA}
+            `;
+            yield* sql`
+              UPDATE vibe_items
+              SET required_resources_json = ${encodeJson(["GPU"])}
+              WHERE item_id = ${savedItemId}
+            `;
+            yield* sql`
+              UPDATE vibe_resource_leases
+              SET amount = 1, unit = 'count'
+              WHERE item_id = ${savedItemId}
+            `;
+          }).pipe(Effect.provide(layer1));
+
+          // Re-open DB on a fresh runtime: existing count config (capacity 2) and active lease stay preserved!
+          const layer2 = buildServerLayer({
+            world,
+            databasePath: dbPath,
+            runtimeEpoch: "epoch-mig-1",
+          });
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const boards = yield* VibeBoards;
+            const snap = yield* boards.snapshot(projectA);
+            const gpuConfig = snap.board?.hostResources?.find((r) => r.name === "GPU");
+            assert.strictEqual(gpuConfig?.mode, "count");
+            assert.strictEqual(gpuConfig?.capacity, 2);
+            const gpuState = (snap.hostResources ?? []).find((r) => r.name === "GPU")!;
+            assert.strictEqual(gpuState.mode, "count");
+            assert.strictEqual(gpuState.capacity, 2);
+            assert.strictEqual(gpuState.holders.length, 1);
+            assert.strictEqual(gpuState.holders[0]?.itemId, savedItemId);
+            assert.strictEqual(gpuState.holders[0]?.amount, 1);
+            assert.strictEqual(gpuState.holders[0]?.unit, "count");
+          }).pipe(Effect.provide(layer2));
         } finally {
           dirs.cleanup();
         }

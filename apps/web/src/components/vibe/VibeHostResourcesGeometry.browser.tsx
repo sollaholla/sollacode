@@ -169,7 +169,7 @@ describe("VibeHostResources & Vibe input geometry (narrow vs wide)", () => {
                 />
                 <VibeRequiredResourcesSelector
                   availableResources={sampleConfigs}
-                  selected={["Unity Editor"]}
+                  selected={[{ resource: "Unity Editor", amount: 1, unit: "count" }]}
                   deviceLabel="Mac Studio"
                   onChange={() => {}}
                 />

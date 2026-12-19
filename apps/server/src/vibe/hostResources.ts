@@ -11,19 +11,30 @@ import {
   type VibeError,
   type VibeHostResourceConfig,
   type VibeHostResourceKind,
+  type VibeHostResourceMode,
   type VibeHostResourceName,
   type VibeHostResourcePresetId,
   type VibeHostResourceState,
   type VibeItemId,
+  type VibeItemPriority,
   type VibeItemResourceWait,
+  type VibeRequiredResourceInput,
+  type VibeResourceEstimate,
   type VibeResourceLeaseEntry,
   type VibeResourceLeaseOrigin,
+  type VibeResourceUnit,
 } from "@t3tools/contracts";
 import {
+  formatVibeResourceAmount,
+  formatVibeResourceEstimate,
   inferVibeHostResourcePresetId,
   isVibeUsageLimitedAttention,
   resolveVibeRequiredResources,
+  vibeHostResourceBudgetCap,
+  vibeHostResourceEffectiveMode,
   vibeHostResourceKey,
+  vibeHostResourceUnit,
+  vibeItemPriorityRank,
 } from "@t3tools/shared/vibe";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -41,13 +52,15 @@ export interface HostResourceCapacityInfo {
   readonly name: VibeHostResourceName;
   readonly kind: VibeHostResourceKind;
   readonly presetId?: VibeHostResourcePresetId | undefined;
+  readonly mode: VibeHostResourceMode;
   readonly capacity: number;
+  readonly budgetCap: number;
   readonly projectIds: ReadonlySet<ProjectId>;
 }
 
 /**
- * Computes effective capacities from the single device-wide resource pool shared
- * by all projects on this execution device.
+ * Computes effective capacities and scheduling modes from the single device-wide
+ * resource pool shared by all projects on this execution device.
  */
 export function computeDeviceResourceCapacities(
   deviceResources: ReadonlyArray<VibeHostResourceConfig>,
@@ -59,6 +72,8 @@ export function computeDeviceResourceCapacities(
     const resourceKey = vibeHostResourceKey(resource.name);
     const presetId = resource.presetId ?? inferVibeHostResourcePresetId(resource.name);
     const kind: VibeHostResourceKind = presetId ? "preset" : (resource.kind ?? "custom");
+    const mode = vibeHostResourceEffectiveMode(resource);
+    const budgetCap = vibeHostResourceBudgetCap({ ...resource, mode, presetId: presetId ?? null });
     const existing = result.get(resourceKey);
     if (!existing) {
       result.set(resourceKey, {
@@ -66,13 +81,17 @@ export function computeDeviceResourceCapacities(
         name: resource.name,
         kind,
         ...(presetId ? { presetId } : {}),
-        capacity: Math.max(1, resource.capacity),
+        mode,
+        capacity: budgetCap,
+        budgetCap,
         projectIds: projectSet,
       });
     } else {
+      const nextCap = Math.min(existing.budgetCap, budgetCap);
       result.set(resourceKey, {
         ...existing,
-        capacity: Math.min(existing.capacity, Math.max(1, resource.capacity)),
+        capacity: nextCap,
+        budgetCap: nextCap,
       });
     }
   }
@@ -92,7 +111,8 @@ export function computeHostResourceCapacities(
       name: VibeHostResourceName;
       kind: VibeHostResourceKind;
       presetId?: VibeHostResourcePresetId | undefined;
-      capacity: number;
+      mode: VibeHostResourceMode;
+      budgetCap: number;
       projectIds: Set<ProjectId>;
     }
   >();
@@ -101,17 +121,24 @@ export function computeHostResourceCapacities(
       const key = vibeHostResourceKey(resource.name);
       const presetId = resource.presetId ?? inferVibeHostResourcePresetId(resource.name);
       const kind: VibeHostResourceKind = presetId ? "preset" : (resource.kind ?? "custom");
+      const mode = vibeHostResourceEffectiveMode(resource);
+      const budgetCap = vibeHostResourceBudgetCap({
+        ...resource,
+        mode,
+        presetId: presetId ?? null,
+      });
       const existing = map.get(key);
       if (!existing) {
         map.set(key, {
           name: resource.name,
           kind,
           ...(presetId ? { presetId } : {}),
-          capacity: Math.max(1, resource.capacity),
+          mode,
+          budgetCap,
           projectIds: new Set([board.projectId]),
         });
       } else {
-        existing.capacity = Math.min(existing.capacity, Math.max(1, resource.capacity));
+        existing.budgetCap = Math.min(existing.budgetCap, budgetCap);
         existing.projectIds.add(board.projectId);
       }
     }
@@ -123,7 +150,9 @@ export function computeHostResourceCapacities(
       name: info.name,
       kind: info.kind,
       ...(info.presetId ? { presetId: info.presetId } : {}),
-      capacity: info.capacity,
+      mode: info.mode,
+      capacity: info.budgetCap,
+      budgetCap: info.budgetCap,
       projectIds: info.projectIds,
     });
   }
@@ -160,19 +189,39 @@ export const loadEffectiveDeviceResources = (
     if (fallback.size === 0) return [];
     return [...fallback.values()].map((entry) => ({
       name: entry.name,
+      mode: entry.mode,
       kind: entry.kind,
       ...(entry.presetId ? { presetId: entry.presetId } : {}),
-      capacity: NonNegativeInt.make(entry.capacity),
+      capacity: NonNegativeInt.make(entry.budgetCap),
     }));
   });
 
 function itemRequiresResource(item: VibeItemRecord, resourceKey: string): boolean {
-  return (item.requiredResources ?? []).some((name) => vibeHostResourceKey(name) === resourceKey);
+  return (item.requiredResources ?? []).some(
+    (entry) => vibeHostResourceKey(entry.resource) === resourceKey,
+  );
+}
+
+function compareWaitingLeasePriority(
+  left: VibeResourceLeaseRow,
+  right: VibeResourceLeaseRow,
+  itemPriorities: ReadonlyMap<VibeItemId, VibeItemPriority | null | undefined>,
+  minSeqByItem: ReadonlyMap<VibeItemId, number>,
+): number {
+  const rankDiff =
+    vibeItemPriorityRank(itemPriorities.get(left.itemId)) -
+    vibeItemPriorityRank(itemPriorities.get(right.itemId));
+  if (rankDiff !== 0) return rankDiff;
+  const minSeqDiff =
+    (minSeqByItem.get(left.itemId) ?? left.seq) - (minSeqByItem.get(right.itemId) ?? right.seq);
+  if (minSeqDiff !== 0) return minSeqDiff;
+  if (left.seq !== right.seq) return left.seq - right.seq;
+  return left.leaseId < right.leaseId ? -1 : left.leaseId > right.leaseId ? 1 : 0;
 }
 
 /**
- * Derives live per-item `resourceWait` badges (with exact 1-based device-wide FIFO positions)
- * and the device-wide resource holder/queue summary from the authoritative lease rows.
+ * Derives live per-item `resourceWait` badges (with exact 1-based priority queue positions)
+ * and the device-wide resource holder/budget/queue summary from the authoritative lease rows.
  */
 export function buildHostResourceView(input: {
   readonly projectId: ProjectId;
@@ -180,6 +229,9 @@ export function buildHostResourceView(input: {
   readonly deviceResources?: ReadonlyArray<VibeHostResourceConfig> | undefined;
   readonly leases: ReadonlyArray<VibeResourceLeaseRow>;
   readonly itemTitles: ReadonlyMap<VibeItemId, string>;
+  readonly itemPriorities?:
+    | ReadonlyMap<VibeItemId, VibeItemPriority | null | undefined>
+    | undefined;
   readonly projectNames?: ReadonlyMap<ProjectId, string> | undefined;
 }): {
   readonly itemWaits: Map<VibeItemId, VibeItemResourceWait>;
@@ -212,6 +264,16 @@ export function buildHostResourceView(input: {
     }
   }
 
+  const itemPriorities = input.itemPriorities ?? new Map<VibeItemId, VibeItemPriority | null>();
+  const minSeqByItem = new Map<VibeItemId, number>();
+  for (const lease of input.leases) {
+    if (lease.state !== "waiting") continue;
+    const prev = minSeqByItem.get(lease.itemId);
+    if (prev === undefined || lease.seq < prev) {
+      minSeqByItem.set(lease.itemId, lease.seq);
+    }
+  }
+
   const leasesByKey = new Map<string, Array<VibeResourceLeaseRow>>();
   for (const lease of input.leases) {
     const bucket = leasesByKey.get(lease.resourceKey);
@@ -224,31 +286,39 @@ export function buildHostResourceView(input: {
 
   const itemWaits = new Map<VibeItemId, VibeItemResourceWait>();
   for (const [, rows] of leasesByKey) {
+    const waitingRows = rows
+      .filter((row) => row.state === "waiting")
+      .toSorted((a, b) => compareWaitingLeasePriority(a, b, itemPriorities, minSeqByItem));
     let waitPosition = 0;
+    for (const row of waitingRows) {
+      waitPosition += 1;
+      const prev = itemWaits.get(row.itemId);
+      // Keep the highest queue position (the bottleneck resource) if an item waits on multiple resources.
+      if (!prev || prev.state === "granted" || waitPosition > prev.position) {
+        itemWaits.set(row.itemId, {
+          resource: row.resourceName,
+          position: NonNegativeInt.make(waitPosition),
+          state: "waiting",
+          amount: NonNegativeInt.make(row.amount),
+          unit: row.unit,
+          priority: itemPriorities.get(row.itemId) ?? null,
+          requestedAt: row.requestedAt,
+          grantedAt: null,
+        });
+      }
+    }
     for (const row of rows) {
-      if (row.state === "waiting") {
-        waitPosition += 1;
-        const prev = itemWaits.get(row.itemId);
-        // Keep the highest queue position (the bottleneck resource) if an item waits on multiple resources.
-        if (!prev || prev.state === "granted" || waitPosition > prev.position) {
-          itemWaits.set(row.itemId, {
-            resource: row.resourceName,
-            position: NonNegativeInt.make(waitPosition),
-            state: "waiting",
-            requestedAt: row.requestedAt,
-            grantedAt: null,
-          });
-        }
-      } else if (row.state === "granted") {
-        if (!itemWaits.has(row.itemId)) {
-          itemWaits.set(row.itemId, {
-            resource: row.resourceName,
-            position: NonNegativeInt.make(0),
-            state: "granted",
-            requestedAt: row.requestedAt,
-            grantedAt: row.grantedAt,
-          });
-        }
+      if (row.state === "granted" && !itemWaits.has(row.itemId)) {
+        itemWaits.set(row.itemId, {
+          resource: row.resourceName,
+          position: NonNegativeInt.make(0),
+          state: "granted",
+          amount: NonNegativeInt.make(row.amount),
+          unit: row.unit,
+          priority: itemPriorities.get(row.itemId) ?? null,
+          requestedAt: row.requestedAt,
+          grantedAt: row.grantedAt,
+        });
       }
     }
   }
@@ -277,51 +347,84 @@ export function buildHostResourceView(input: {
     const kind: VibeHostResourceKind = presetId
       ? "preset"
       : (configured?.kind ?? capInfo?.kind ?? "custom");
-    const capacity = NonNegativeInt.make(capInfo?.capacity ?? configured?.capacity ?? 1);
+    const mode: VibeHostResourceMode =
+      configured !== undefined
+        ? vibeHostResourceEffectiveMode(configured)
+        : (capInfo?.mode ?? (rows[0]?.unit === "percent" ? "percentage" : "count"));
+    const budgetCap =
+      capInfo?.budgetCap ??
+      (configured !== undefined
+        ? vibeHostResourceBudgetCap(configured)
+        : mode === "percentage"
+          ? 90
+          : 1);
+    const capacity = NonNegativeInt.make(budgetCap);
     const holders: Array<VibeResourceLeaseEntry> = [];
-    const queue: Array<VibeResourceLeaseEntry> = [];
-    let waitPos = 0;
-    for (const row of rows) {
+    const waitingRows = rows
+      .filter((row) => row.state === "waiting")
+      .toSorted((a, b) => compareWaitingLeasePriority(a, b, itemPriorities, minSeqByItem));
+    const activeRows = rows.filter((row) => row.state !== "waiting");
+
+    let usedTotal = 0;
+    for (const row of activeRows) {
+      usedTotal += row.amount;
       const title = input.itemTitles.get(row.itemId) ?? row.itemId;
       const projectName = input.projectNames?.get(row.projectId);
-      if (row.state === "waiting") {
-        waitPos += 1;
-        queue.push({
-          leaseId: row.leaseId,
-          resource: displayName,
-          state: "waiting",
-          origin: row.origin,
-          projectId: row.projectId,
-          ...(projectName ? { projectName } : {}),
-          itemId: row.itemId,
-          itemTitle: title,
-          threadId: row.threadId,
-          position: NonNegativeInt.make(waitPos),
-          requestedAt: row.requestedAt,
-          grantedAt: null,
-        });
-      } else {
-        holders.push({
-          leaseId: row.leaseId,
-          resource: displayName,
-          state: row.state,
-          origin: row.origin,
-          projectId: row.projectId,
-          ...(projectName ? { projectName } : {}),
-          itemId: row.itemId,
-          itemTitle: title,
-          threadId: row.threadId,
-          position: null,
-          requestedAt: row.requestedAt,
-          grantedAt: row.grantedAt,
-        });
-      }
+      holders.push({
+        leaseId: row.leaseId,
+        resource: displayName,
+        state: row.state,
+        origin: row.origin,
+        amount: NonNegativeInt.make(row.amount),
+        unit: row.unit,
+        priority: itemPriorities.get(row.itemId) ?? null,
+        projectId: row.projectId,
+        ...(projectName ? { projectName } : {}),
+        itemId: row.itemId,
+        itemTitle: title,
+        threadId: row.threadId,
+        position: null,
+        requestedAt: row.requestedAt,
+        grantedAt: row.grantedAt,
+      });
     }
+
+    const queue: Array<VibeResourceLeaseEntry> = [];
+    let waitPos = 0;
+    for (const row of waitingRows) {
+      waitPos += 1;
+      const title = input.itemTitles.get(row.itemId) ?? row.itemId;
+      const projectName = input.projectNames?.get(row.projectId);
+      queue.push({
+        leaseId: row.leaseId,
+        resource: displayName,
+        state: "waiting",
+        origin: row.origin,
+        amount: NonNegativeInt.make(row.amount),
+        unit: row.unit,
+        priority: itemPriorities.get(row.itemId) ?? null,
+        projectId: row.projectId,
+        ...(projectName ? { projectName } : {}),
+        itemId: row.itemId,
+        itemTitle: title,
+        threadId: row.threadId,
+        position: NonNegativeInt.make(waitPos),
+        requestedAt: row.requestedAt,
+        grantedAt: null,
+      });
+    }
+
+    const excess = Math.max(0, usedTotal - budgetCap);
     boardResources.push({
       name: displayName,
+      mode,
       kind,
       ...(presetId ? { presetId } : {}),
       capacity,
+      budgetCap: NonNegativeInt.make(budgetCap),
+      used: NonNegativeInt.make(usedTotal),
+      excess: NonNegativeInt.make(excess),
+      overBudget: usedTotal > budgetCap,
       holders,
       queue,
     });
@@ -480,7 +583,9 @@ export const reconcileHostResourceLeasesTx = (input: {
       const item = yield* loadItem(lease.itemId);
       const itemStillValid =
         item !== null &&
-        ((lease.state === "held" && item.status === "working") ||
+        ((lease.state === "held" &&
+          (item.status === "working" ||
+            (item.status === "reviewing" && lease.origin === "reserved"))) ||
           (lease.state === "waiting" && item.status === "waiting-resource") ||
           (lease.state === "granted" &&
             (item.status === "waiting-resource" || item.status === "working")));
@@ -715,12 +820,15 @@ export const reconcileHostResourceLeasesTx = (input: {
       promotedAny = true;
     }
 
-    // Track current active (`held` or `granted`) counts per resource key.
-    const activeCountByKey = new Map<string, number>();
+    // Track current active (`held` or `granted`) reserved amounts per resource key.
+    const activeUsedByKey = new Map<string, number>();
     const waitingByItem = new Map<VibeItemId, Array<VibeResourceLeaseRow>>();
     for (const row of activeSurviving) {
       if (row.state === "held" || row.state === "granted") {
-        activeCountByKey.set(row.resourceKey, (activeCountByKey.get(row.resourceKey) ?? 0) + 1);
+        activeUsedByKey.set(
+          row.resourceKey,
+          (activeUsedByKey.get(row.resourceKey) ?? 0) + row.amount,
+        );
       } else if (row.state === "waiting") {
         const bucket = waitingByItem.get(row.itemId);
         if (bucket) {
@@ -731,13 +839,37 @@ export const reconcileHostResourceLeasesTx = (input: {
       }
     }
 
-    // Atomically promote multi-resource waiters in strict FIFO order (earliest seq first).
-    const orderedWaitingItems = [...waitingByItem.entries()].sort(
-      (a, b) => (a[1][0]?.seq ?? 0) - (b[1][0]?.seq ?? 0),
-    );
-
-    for (const [itemId, waiterRows] of orderedWaitingItems) {
+    // Load waiting items ahead of sorting so priority order (blocker > high > medium > low)
+    // and stable earliest-seq tie-breaking govern admission atomically.
+    const waitingItemsWithMeta: Array<{
+      readonly itemId: VibeItemId;
+      readonly item: VibeItemRecord | null;
+      readonly rows: ReadonlyArray<VibeResourceLeaseRow>;
+      readonly minSeq: number;
+      readonly firstLeaseId: string;
+    }> = [];
+    for (const [itemId, waiterRows] of waitingByItem) {
       const item = yield* loadItem(itemId);
+      let minSeq = Number.MAX_SAFE_INTEGER;
+      let firstLeaseId = "";
+      for (const row of waiterRows) {
+        if (row.seq < minSeq) {
+          minSeq = row.seq;
+          firstLeaseId = row.leaseId;
+        }
+      }
+      waitingItemsWithMeta.push({ itemId, item, rows: waiterRows, minSeq, firstLeaseId });
+    }
+
+    waitingItemsWithMeta.sort((a, b) => {
+      const rankDiff =
+        vibeItemPriorityRank(a.item?.priority) - vibeItemPriorityRank(b.item?.priority);
+      if (rankDiff !== 0) return rankDiff;
+      if (a.minSeq !== b.minSeq) return a.minSeq - b.minSeq;
+      return a.firstLeaseId < b.firstLeaseId ? -1 : a.firstLeaseId > b.firstLeaseId ? 1 : 0;
+    });
+
+    for (const { itemId, item, rows: waiterRows } of waitingItemsWithMeta) {
       const firstRow = waiterRows[0];
       if (!firstRow) continue;
       if (!item || item.status !== "waiting-resource") {
@@ -751,11 +883,11 @@ export const reconcileHostResourceLeasesTx = (input: {
         continue;
       }
 
-      // Atomic all-or-nothing check across every resource this item needs.
+      // Atomic all-or-nothing budget check across every resource this item needs.
       const allAvailable = waiterRows.every((row) => {
-        const cap = capacities.get(row.resourceKey)?.capacity ?? 1;
-        const current = activeCountByKey.get(row.resourceKey) ?? 0;
-        return current < cap;
+        const cap = capacities.get(row.resourceKey)?.budgetCap ?? 1;
+        const currentUsed = activeUsedByKey.get(row.resourceKey) ?? 0;
+        return currentUsed + row.amount <= cap;
       });
       if (!allAvailable) continue;
 
@@ -768,10 +900,15 @@ export const reconcileHostResourceLeasesTx = (input: {
           processObserved: false,
           grantedAt: now,
         });
-        activeCountByKey.set(row.resourceKey, (activeCountByKey.get(row.resourceKey) ?? 0) + 1);
+        activeUsedByKey.set(
+          row.resourceKey,
+          (activeUsedByKey.get(row.resourceKey) ?? 0) + row.amount,
+        );
       }
       promotedAny = true;
-      const names = waiterRows.map((row) => row.resourceName).join(", ");
+      const names = waiterRows
+        .map((row) => `${row.resourceName} (${formatVibeResourceAmount(row.amount, row.unit)})`)
+        .join(", ");
       yield* addSystemNote(
         item,
         `Device resource lease granted: ${names}. Taking the next free slot.`,
@@ -786,12 +923,12 @@ export type AcquireItemResourcesOutcome =
   | { readonly status: "not-needed"; readonly changedProjects: ReadonlySet<ProjectId> }
   | {
       readonly status: "acquired";
-      readonly resources: ReadonlyArray<VibeHostResourceName>;
+      readonly resources: ReadonlyArray<VibeResourceEstimate>;
       readonly changedProjects: ReadonlySet<ProjectId>;
     }
   | {
       readonly status: "waiting";
-      readonly resources: ReadonlyArray<VibeHostResourceName>;
+      readonly resources: ReadonlyArray<VibeResourceEstimate>;
       readonly changedProjects: ReadonlySet<ProjectId>;
     };
 
@@ -799,9 +936,10 @@ export type AcquireItemResourcesOutcome =
  * Atomically reserves an item's declared `requiredResources` before starting work.
  * - Routine tasks (`requiredResources` empty) or items whose resources are not enabled
  *   on the device proceed immediately without holding any lease.
- * - If all required resources have spare capacity, acquires all of them as `held`.
- * - If any required resource is busy, holds NONE (preventing deadlock), queues `waiting`
- *   leases in FIFO order, and parks the item in `waiting-resource` so its worker slot stays free.
+ * - If all required resources fit within their device-wide budgets (90% for percentage
+ *   resources, configured slot capacity for count resources), acquires all of them as `held`.
+ * - If any required resource does not fit, holds NONE (preventing deadlock), queues `waiting`
+ *   leases in priority order, and parks the item in `waiting-resource` so its worker slot stays free.
  */
 export const acquireItemRequiredResourcesTx = (input: {
   readonly store: VibeStoreShape;
@@ -854,37 +992,45 @@ export const acquireItemRequiredResourcesTx = (input: {
     ]);
     const itemLeasesByKey = new Map(itemLeases.map((lease) => [lease.resourceKey, lease]));
 
-    const activeCountByKey = new Map<string, number>();
+    const activeUsedByKey = new Map<string, number>();
     for (const lease of allLeases) {
       if (lease.state === "held" || lease.state === "granted") {
-        activeCountByKey.set(lease.resourceKey, (activeCountByKey.get(lease.resourceKey) ?? 0) + 1);
+        activeUsedByKey.set(
+          lease.resourceKey,
+          (activeUsedByKey.get(lease.resourceKey) ?? 0) + lease.amount,
+        );
       }
     }
 
-    const canAcquireAll = resolved.every((name) => {
-      const key = vibeHostResourceKey(name);
+    const canAcquireAll = resolved.every((estimate) => {
+      const key = vibeHostResourceKey(estimate.resource);
       const existing = itemLeasesByKey.get(key);
-      if (existing && (existing.state === "held" || existing.state === "granted")) return true;
-      const cap = capacities.get(key)?.capacity ?? 1;
-      const active = activeCountByKey.get(key) ?? 0;
-      return active < cap;
+      const ownActive =
+        existing && (existing.state === "held" || existing.state === "granted")
+          ? existing.amount
+          : 0;
+      const cap = capacities.get(key)?.budgetCap ?? 1;
+      const otherUsed = Math.max(0, (activeUsedByKey.get(key) ?? 0) - ownActive);
+      return otherUsed + estimate.amount <= cap;
     });
 
     if (canAcquireAll) {
-      const resolvedKeys = new Set(resolved.map((name) => vibeHostResourceKey(name)));
+      const resolvedKeys = new Set(resolved.map((entry) => vibeHostResourceKey(entry.resource)));
       for (const stale of itemLeases) {
         if (stale.origin === "reserved" && !resolvedKeys.has(stale.resourceKey)) {
           yield* store.deleteResourceLease(stale.leaseId);
         }
       }
-      for (const name of resolved) {
-        const key = vibeHostResourceKey(name);
+      for (const estimate of resolved) {
+        const key = vibeHostResourceKey(estimate.resource);
         const existing = itemLeasesByKey.get(key);
         if (existing) {
           yield* store.updateResourceLease({
             leaseId: existing.leaseId,
             state: "held",
             origin: "reserved",
+            amount: estimate.amount,
+            unit: estimate.unit,
             processToken: null,
             holderEpoch: store.runtimeEpoch,
             processObserved: false,
@@ -894,12 +1040,14 @@ export const acquireItemRequiredResourcesTx = (input: {
           yield* store.insertResourceLease({
             leaseId: VibeResourceLeaseId.make(NodeCrypto.randomUUID()),
             resourceKey: key,
-            resourceName: name,
+            resourceName: estimate.resource,
             projectId: item.projectId,
             itemId: item.itemId,
             threadId,
             state: "held",
             origin: "reserved",
+            amount: estimate.amount,
+            unit: estimate.unit,
             processToken: null,
             holderEpoch: store.runtimeEpoch,
             processObserved: false,
@@ -908,26 +1056,29 @@ export const acquireItemRequiredResourcesTx = (input: {
           });
         }
       }
-      yield* addSystemNote(item, `Reserved device resource(s): ${resolved.join(", ")}.`);
+      const labels = resolved.map((entry) => formatVibeResourceEstimate(entry)).join(", ");
+      yield* addSystemNote(item, `Reserved device resource(s): ${labels}.`);
       markAll();
       return { status: "acquired", resources: resolved, changedProjects };
     }
 
-    // At least one required resource is busy: hold none, enqueue all in FIFO order, free worker slot.
+    // At least one required resource cannot fit: hold none, enqueue all in priority order, free worker slot.
     if (itemLeases.length > 0) {
       yield* store.deleteItemResourceLeases(item.itemId);
     }
-    for (const name of resolved) {
-      const key = vibeHostResourceKey(name);
+    for (const estimate of resolved) {
+      const key = vibeHostResourceKey(estimate.resource);
       yield* store.insertResourceLease({
         leaseId: VibeResourceLeaseId.make(NodeCrypto.randomUUID()),
         resourceKey: key,
-        resourceName: name,
+        resourceName: estimate.resource,
         projectId: item.projectId,
         itemId: item.itemId,
         threadId,
         state: "waiting",
         origin: "reserved",
+        amount: estimate.amount,
+        unit: estimate.unit,
         processToken: null,
         holderEpoch: null,
         processObserved: false,
@@ -942,9 +1093,10 @@ export const acquireItemRequiredResourcesTx = (input: {
       updatedAt: now,
     };
     yield* store.saveItem(waitingItem);
+    const labels = resolved.map((entry) => formatVibeResourceEstimate(entry)).join(", ");
     yield* addSystemNote(
       waitingItem,
-      `Waiting for device resource(s): ${resolved.join(", ")}. Worker slot stays free for routine work.`,
+      `Waiting for device resource(s): ${labels}. Worker slot stays free for routine work.`,
     );
     markAll();
     return { status: "waiting", resources: resolved, changedProjects };
@@ -957,18 +1109,21 @@ export interface ReconcileRequiredResourcesChangeOutcome {
 }
 
 /**
- * Reconciles live leases when an owner edits an item's saved `requiredResources`:
+ * Reconciles live leases when an owner, assigned Builder, or assigned Reviewer edits
+ * an item's saved `requiredResources` live:
  * - Drops `reserved` leases for resources turned off (unless bound to an unsettled live process),
  *   freeing capacity immediately so waiting tasks advance.
- * - Preserves legitimate active `on-demand` leases when `requiredResources` is cleared,
- *   while upgrading an active `on-demand` lease to `reserved` if the owner saves that resource.
+ * - Updates held lease amounts/units in place for running (`working` or `reviewing`) items;
+ *   if an increase pushes total device usage over budget, keeps the running work alive while
+ *   recording the higher amount so excess is displayed and conflicting starts are blocked until
+ *   capacity returns. If a decrease frees capacity, recalculates admission immediately.
  * - For `waiting-resource` items, updates waiting/granted `reserved` leases atomically and
  *   returns the item to the front of the queue when no resource waits remain.
  */
 export const reconcileItemRequiredResourcesChangeTx = (input: {
   readonly store: VibeStoreShape;
   readonly item: VibeItemRecord;
-  readonly nextRequiredResources: ReadonlyArray<string>;
+  readonly nextRequiredResources: ReadonlyArray<VibeRequiredResourceInput>;
   readonly now: IsoDateTime;
   readonly addSystemNote: (
     item: VibeItemRecord,
@@ -982,7 +1137,12 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
   Effect.gen(function* () {
     const { store, item, nextRequiredResources, now, addSystemNote, isThreadTurnEnded } = input;
     const itemLeases = yield* store.listItemResourceLeases(item.itemId);
-    if (itemLeases.length === 0 && item.status !== "waiting-resource") {
+    const isActiveExecution = item.status === "working" || item.status === "reviewing";
+    if (
+      itemLeases.length === 0 &&
+      item.status !== "waiting-resource" &&
+      !(isActiveExecution && nextRequiredResources.length > 0)
+    ) {
       return { item, changedProjects: new Set<ProjectId>(), wake: false };
     }
 
@@ -990,7 +1150,9 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
     const deviceResources = yield* loadEffectiveDeviceResources(store, boards);
     const checked = resolveVibeRequiredResources(nextRequiredResources, deviceResources);
     const resolved = checked.ok ? checked.resources : [];
-    const nextKeys = new Set(resolved.map((name) => vibeHostResourceKey(name)));
+    const nextByKey = new Map(
+      resolved.map((entry) => [vibeHostResourceKey(entry.resource), entry]),
+    );
     const changedProjects = new Set<ProjectId>();
     const markAll = () => {
       changedProjects.add(item.projectId);
@@ -1001,10 +1163,13 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
     let wake = false;
     let nextItem = item;
 
-    if (item.status === "working") {
+    if (isActiveExecution) {
+      const existingByKey = new Map(itemLeases.map((lease) => [lease.resourceKey, lease]));
       const releasedNames: Array<VibeHostResourceName> = [];
+      const revisedLabels: Array<string> = [];
       for (const lease of itemLeases) {
-        if (lease.origin === "reserved" && !nextKeys.has(lease.resourceKey)) {
+        const nextEstimate = nextByKey.get(lease.resourceKey);
+        if (lease.origin === "reserved" && !nextEstimate) {
           if (
             lease.state === "held" &&
             lease.processToken !== null &&
@@ -1018,21 +1183,59 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
             }
           }
           yield* store.deleteResourceLease(lease.leaseId);
+          existingByKey.delete(lease.resourceKey);
           releasedNames.push(lease.resourceName);
           mutated = true;
-        } else if (lease.origin === "on-demand" && nextKeys.has(lease.resourceKey)) {
-          yield* store.updateResourceLease({
-            leaseId: lease.leaseId,
-            state: lease.state,
-            origin: "reserved",
-            processToken: lease.processToken,
-            holderEpoch: lease.holderEpoch,
-            processObserved: lease.processObserved,
-            grantedAt: lease.grantedAt,
-          });
-          mutated = true;
+        } else if (nextEstimate) {
+          const needsUpdate =
+            lease.origin !== "reserved" ||
+            lease.amount !== nextEstimate.amount ||
+            lease.unit !== nextEstimate.unit;
+          if (needsUpdate) {
+            yield* store.updateResourceLease({
+              leaseId: lease.leaseId,
+              state: lease.state,
+              origin: "reserved",
+              amount: nextEstimate.amount,
+              unit: nextEstimate.unit,
+              processToken: lease.processToken,
+              holderEpoch: lease.holderEpoch,
+              processObserved: lease.processObserved,
+              grantedAt: lease.grantedAt,
+            });
+            revisedLabels.push(formatVibeResourceEstimate(nextEstimate));
+            mutated = true;
+          }
         }
       }
+
+      // Add newly estimated resources to already-running work so live increases show over-budget
+      // excess immediately and block conflicting starts until capacity returns.
+      const activeThreadId = item.workerThreadId ?? pendingResourceWaitThreadId(item.itemId);
+      for (const estimate of resolved) {
+        const key = vibeHostResourceKey(estimate.resource);
+        if (existingByKey.has(key)) continue;
+        yield* store.insertResourceLease({
+          leaseId: VibeResourceLeaseId.make(NodeCrypto.randomUUID()),
+          resourceKey: key,
+          resourceName: estimate.resource,
+          projectId: item.projectId,
+          itemId: item.itemId,
+          threadId: activeThreadId,
+          state: "held",
+          origin: "reserved",
+          amount: estimate.amount,
+          unit: estimate.unit,
+          processToken: null,
+          holderEpoch: store.runtimeEpoch,
+          processObserved: false,
+          requestedAt: now,
+          grantedAt: now,
+        });
+        revisedLabels.push(formatVibeResourceEstimate(estimate));
+        mutated = true;
+      }
+
       if (releasedNames.length > 0) {
         yield* addSystemNote(
           item,
@@ -1040,34 +1243,57 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
         );
         wake = true;
       }
+      if (revisedLabels.length > 0) {
+        yield* addSystemNote(
+          item,
+          `Updated live device resource estimate(s): ${revisedLabels.join(", ")}.`,
+        );
+        wake = true;
+      }
     } else if (item.status === "waiting-resource") {
       const existingByKey = new Map(itemLeases.map((lease) => [lease.resourceKey, lease]));
       const droppedNames: Array<VibeHostResourceName> = [];
+      let increasedOrAdded = false;
       for (const lease of itemLeases) {
-        if (lease.origin === "reserved" && !nextKeys.has(lease.resourceKey)) {
+        const nextEstimate = nextByKey.get(lease.resourceKey);
+        if (lease.origin === "reserved" && !nextEstimate) {
           yield* store.deleteResourceLease(lease.leaseId);
           existingByKey.delete(lease.resourceKey);
           droppedNames.push(lease.resourceName);
           mutated = true;
-        } else if (lease.origin === "on-demand" && nextKeys.has(lease.resourceKey)) {
-          yield* store.updateResourceLease({
-            leaseId: lease.leaseId,
-            state: lease.state,
-            origin: "reserved",
-            processToken: lease.processToken,
-            holderEpoch: lease.holderEpoch,
-            processObserved: lease.processObserved,
-            grantedAt: lease.grantedAt,
-          });
-          mutated = true;
+        } else if (nextEstimate) {
+          if (nextEstimate.amount > lease.amount || nextEstimate.unit !== lease.unit) {
+            increasedOrAdded = true;
+          }
+          if (
+            lease.origin !== "reserved" ||
+            lease.amount !== nextEstimate.amount ||
+            lease.unit !== nextEstimate.unit
+          ) {
+            yield* store.updateResourceLease({
+              leaseId: lease.leaseId,
+              state: lease.state,
+              origin: "reserved",
+              amount: nextEstimate.amount,
+              unit: nextEstimate.unit,
+              processToken: lease.processToken,
+              holderEpoch: lease.holderEpoch,
+              processObserved: lease.processObserved,
+              grantedAt: lease.grantedAt,
+            });
+            mutated = true;
+          }
         }
       }
 
-      const addedResources = resolved.filter(
-        (name) => !existingByKey.has(vibeHostResourceKey(name)),
+      const addedEstimates = resolved.filter(
+        (entry) => !existingByKey.has(vibeHostResourceKey(entry.resource)),
       );
-      if (addedResources.length > 0) {
-        // Demote any granted leases back to waiting so multi-resource acquisition stays atomic.
+      if (addedEstimates.length > 0) {
+        increasedOrAdded = true;
+      }
+      if (increasedOrAdded) {
+        // Demote any granted leases back to waiting so multi-resource budget admission stays atomic.
         for (const lease of existingByKey.values()) {
           if (lease.state === "granted") {
             yield* store.updateResourceLease({
@@ -1078,19 +1304,24 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
               processObserved: false,
               grantedAt: null,
             });
+            mutated = true;
           }
         }
+      }
+      if (addedEstimates.length > 0) {
         const threadId = item.workerThreadId ?? pendingResourceWaitThreadId(item.itemId);
-        for (const name of addedResources) {
+        for (const estimate of addedEstimates) {
           yield* store.insertResourceLease({
             leaseId: VibeResourceLeaseId.make(NodeCrypto.randomUUID()),
-            resourceKey: vibeHostResourceKey(name),
-            resourceName: name,
+            resourceKey: vibeHostResourceKey(estimate.resource),
+            resourceName: estimate.resource,
             projectId: item.projectId,
             itemId: item.itemId,
             threadId,
             state: "waiting",
             origin: "reserved",
+            amount: estimate.amount,
+            unit: estimate.unit,
             processToken: null,
             holderEpoch: null,
             processObserved: false,
@@ -1144,6 +1375,8 @@ export interface RequestResourceLeaseResult {
   readonly status: "granted" | "waiting";
   readonly resource: VibeHostResourceName;
   readonly leaseId: VibeResourceLeaseId;
+  readonly amount: number;
+  readonly unit: VibeResourceUnit;
   readonly position?: number;
   readonly detail: string;
 }
@@ -1155,10 +1388,17 @@ export interface ReleaseResourceLeaseResult {
 
 export interface ResourceLeaseStatusEntry {
   readonly name: VibeHostResourceName;
+  readonly mode: VibeHostResourceMode;
   readonly capacity: typeof NonNegativeInt.Type;
+  readonly budgetCap: typeof NonNegativeInt.Type;
+  readonly used: typeof NonNegativeInt.Type;
+  readonly excess: typeof NonNegativeInt.Type;
+  readonly overBudget: boolean;
   readonly heldCount: typeof NonNegativeInt.Type;
   readonly queueLength: typeof NonNegativeInt.Type;
   readonly myState: "held" | "granted" | "waiting" | null;
+  readonly myAmount: typeof NonNegativeInt.Type | null;
+  readonly myUnit: VibeResourceUnit | null;
   readonly myPosition: typeof NonNegativeInt.Type | null;
 }
 
@@ -1171,6 +1411,8 @@ export const requestHostResourceLeaseTx = (input: {
   readonly store: VibeStoreShape;
   readonly threadId: ThreadId;
   readonly resource: string;
+  readonly amount?: number | undefined;
+  readonly unit?: VibeResourceUnit | undefined;
   readonly now: IsoDateTime;
   readonly addSystemNote: (
     item: VibeItemRecord,
@@ -1218,6 +1460,56 @@ export const requestHostResourceLeaseTx = (input: {
       });
     }
 
+    const resourceKey = vibeHostResourceKey(configured.name);
+    const capacities = computeDeviceResourceCapacities(
+      deviceResources,
+      boards.map((b) => b.projectId),
+    );
+    const capInfo = capacities.get(resourceKey);
+    const mode = capInfo?.mode ?? vibeHostResourceEffectiveMode(configured);
+    const effectiveCap = capInfo?.budgetCap ?? vibeHostResourceBudgetCap(configured);
+    const expectedUnit = vibeHostResourceUnit(mode);
+
+    const savedEstimate = (item.requiredResources ?? []).find(
+      (entry) => vibeHostResourceKey(entry.resource) === resourceKey,
+    );
+    let requestedAmount: number;
+    if (input.amount !== undefined) {
+      if (input.unit !== undefined && input.unit !== expectedUnit) {
+        return yield* new VibeInvalidRequestError({
+          detail:
+            mode === "percentage"
+              ? `Device resource "${configured.name}" uses percentage mode; specify unit "percent" (1-${effectiveCap}%) instead of "${input.unit}".`
+              : `Device resource "${configured.name}" uses count mode; specify unit "count" (1-${effectiveCap}) instead of "${input.unit}".`,
+        });
+      }
+      if (
+        !Number.isFinite(input.amount) ||
+        !Number.isInteger(input.amount) ||
+        input.amount < 1 ||
+        input.amount > effectiveCap
+      ) {
+        return yield* new VibeInvalidRequestError({
+          detail:
+            mode === "percentage"
+              ? `Estimate for "${configured.name}" must be a whole percentage between 1 and ${effectiveCap}% (received ${String(input.amount)}).`
+              : `Estimate for "${configured.name}" must be a whole slot count between 1 and ${effectiveCap} (received ${String(input.amount)}).`,
+        });
+      }
+      requestedAmount = input.amount;
+    } else if (input.unit !== undefined && input.unit !== expectedUnit) {
+      return yield* new VibeInvalidRequestError({
+        detail:
+          mode === "percentage"
+            ? `Device resource "${configured.name}" uses percentage mode; specify unit "percent" (1-${effectiveCap}%) instead of "${input.unit}".`
+            : `Device resource "${configured.name}" uses count mode; specify unit "count" (1-${effectiveCap}) instead of "${input.unit}".`,
+      });
+    } else if (savedEstimate && savedEstimate.unit === expectedUnit) {
+      requestedAmount = Math.min(effectiveCap, Math.max(1, savedEstimate.amount));
+    } else {
+      requestedAmount = mode === "percentage" ? effectiveCap : 1;
+    }
+
     const reconciled = yield* reconcileHostResourceLeasesTx({
       store,
       now,
@@ -1227,16 +1519,10 @@ export const requestHostResourceLeaseTx = (input: {
     const changedProjects = new Set<ProjectId>(reconciled.changedProjects);
     let wake = reconciled.promotedAny;
 
-    const resourceKey = vibeHostResourceKey(configured.name);
     const [resourceLeases, itemLeases] = yield* Effect.all([
       store.listResourceLeases(resourceKey),
       store.listItemResourceLeases(item.itemId),
     ]);
-    const capacities = computeDeviceResourceCapacities(
-      deviceResources,
-      boards.map((b) => b.projectId),
-    );
-    const effectiveCapacity = capacities.get(resourceKey)?.capacity ?? configured.capacity;
     const markAffected = () => {
       changedProjects.add(item.projectId);
       for (const b of boards) changedProjects.add(b.projectId);
@@ -1245,12 +1531,35 @@ export const requestHostResourceLeaseTx = (input: {
     const existing = itemLeases.find((entry) => entry.resourceKey === resourceKey);
     if (existing) {
       if (existing.state === "held") {
+        if (input.amount !== undefined && existing.amount !== requestedAmount) {
+          yield* store.updateResourceLease({
+            leaseId: existing.leaseId,
+            state: "held",
+            amount: requestedAmount,
+            unit: expectedUnit,
+            processToken: existing.processToken,
+            holderEpoch: existing.holderEpoch,
+            processObserved: existing.processObserved,
+            grantedAt: existing.grantedAt,
+          });
+          markAffected();
+          const after = yield* reconcileHostResourceLeasesTx({
+            store,
+            now,
+            addSystemNote,
+            ...(isThreadTurnEnded ? { isThreadTurnEnded } : {}),
+          });
+          for (const pid of after.changedProjects) changedProjects.add(pid);
+          if (after.promotedAny) wake = true;
+        }
         return {
           result: {
             status: "granted",
             resource: configured.name,
             leaseId: existing.leaseId,
-            detail: `You already hold the device resource lease for "${configured.name}".`,
+            amount: input.amount !== undefined ? requestedAmount : existing.amount,
+            unit: expectedUnit,
+            detail: `You already hold the device resource lease for "${configured.name}" (${formatVibeResourceAmount(input.amount !== undefined ? requestedAmount : existing.amount, expectedUnit)}).`,
           },
           changedProjects,
           wake,
@@ -1266,6 +1575,8 @@ export const requestHostResourceLeaseTx = (input: {
           yield* store.updateResourceLease({
             leaseId: existing.leaseId,
             state: "held",
+            amount: input.amount !== undefined ? requestedAmount : existing.amount,
+            unit: expectedUnit,
             processToken: token,
             holderEpoch: store.runtimeEpoch,
             processObserved: false,
@@ -1273,12 +1584,15 @@ export const requestHostResourceLeaseTx = (input: {
           });
           markAffected();
         }
+        const effectiveAmt = input.amount !== undefined ? requestedAmount : existing.amount;
         return {
           result: {
             status: "granted",
             resource: configured.name,
             leaseId: existing.leaseId,
-            detail: `Lease granted for "${configured.name}". Release it with vibe_resource_lease action='release' when finished.`,
+            amount: effectiveAmt,
+            unit: expectedUnit,
+            detail: `Lease granted for "${configured.name}" (${formatVibeResourceAmount(effectiveAmt, expectedUnit)}). Release it with vibe_resource_lease action='release' when finished.`,
           },
           changedProjects,
           wake,
@@ -1293,17 +1607,19 @@ export const requestHostResourceLeaseTx = (input: {
           status: "waiting",
           resource: configured.name,
           leaseId: existing.leaseId,
+          amount: existing.amount,
+          unit: existing.unit,
           position: Math.max(1, waitPosition),
-          detail: `Waiting on ${configured.name} (position ${Math.max(1, waitPosition)}). Your concurrency slot is freed while you wait; end your turn with AGENT_STOP and Solla will resume this chat once the lease is granted.`,
+          detail: `Waiting on ${configured.name} (${formatVibeResourceAmount(existing.amount, existing.unit)}, position ${Math.max(1, waitPosition)}). Your concurrency slot is freed while you wait; end your turn with AGENT_STOP and Solla will resume this chat once the lease is granted.`,
         },
         changedProjects,
         wake,
       };
     }
 
-    const activeCount = resourceLeases.filter(
-      (entry) => entry.state === "held" || entry.state === "granted",
-    ).length;
+    const activeUsed = resourceLeases
+      .filter((entry) => entry.state === "held" || entry.state === "granted")
+      .reduce((sum, entry) => sum + entry.amount, 0);
     const waitersCount = resourceLeases.filter((entry) => entry.state === "waiting").length;
 
     const leaseId = VibeResourceLeaseId.make(NodeCrypto.randomUUID());
@@ -1311,7 +1627,7 @@ export const requestHostResourceLeaseTx = (input: {
       ? "reserved"
       : "on-demand";
 
-    if (item.status === "working" && activeCount < effectiveCapacity) {
+    if (item.status === "working" && activeUsed + requestedAmount <= effectiveCap) {
       const session = Option.getOrNull(
         yield* store.findActiveProcessSession(threadId, item.itemId),
       );
@@ -1325,6 +1641,8 @@ export const requestHostResourceLeaseTx = (input: {
         threadId,
         state: "held",
         origin: leaseOrigin,
+        amount: requestedAmount,
+        unit: expectedUnit,
         processToken: token,
         holderEpoch: store.runtimeEpoch,
         processObserved: false,
@@ -1334,8 +1652,8 @@ export const requestHostResourceLeaseTx = (input: {
       yield* addSystemNote(
         item,
         leaseOrigin === "on-demand"
-          ? `Acquired on-demand device resource lease: ${configured.name}.`
-          : `Acquired device resource lease: ${configured.name}.`,
+          ? `Acquired on-demand device resource lease: ${configured.name} (${formatVibeResourceAmount(requestedAmount, expectedUnit)}).`
+          : `Acquired device resource lease: ${configured.name} (${formatVibeResourceAmount(requestedAmount, expectedUnit)}).`,
       );
       markAffected();
       return {
@@ -1343,7 +1661,9 @@ export const requestHostResourceLeaseTx = (input: {
           status: "granted",
           resource: configured.name,
           leaseId,
-          detail: `Lease granted for "${configured.name}". Release it with vibe_resource_lease action='release' as soon as you finish using the resource.`,
+          amount: requestedAmount,
+          unit: expectedUnit,
+          detail: `Lease granted for "${configured.name}" (${formatVibeResourceAmount(requestedAmount, expectedUnit)}). Release it with vibe_resource_lease action='release' as soon as you finish using the resource.`,
         },
         changedProjects,
         wake,
@@ -1368,6 +1688,8 @@ export const requestHostResourceLeaseTx = (input: {
       threadId,
       state: "waiting",
       origin: leaseOrigin,
+      amount: requestedAmount,
+      unit: expectedUnit,
       processToken: null,
       holderEpoch: null,
       processObserved: false,
@@ -1384,7 +1706,7 @@ export const requestHostResourceLeaseTx = (input: {
     yield* store.saveItem(waitingItem);
     yield* addSystemNote(
       waitingItem,
-      `Waiting on ${configured.name} (position ${position}). Freed concurrency slot until lease is granted.`,
+      `Waiting on ${configured.name} (${formatVibeResourceAmount(requestedAmount, expectedUnit)}, position ${position}). Freed concurrency slot until lease is granted.`,
     );
     markAffected();
     wake = true;
@@ -1393,8 +1715,10 @@ export const requestHostResourceLeaseTx = (input: {
         status: "waiting",
         resource: configured.name,
         leaseId,
+        amount: requestedAmount,
+        unit: expectedUnit,
         position,
-        detail: `Waiting on ${configured.name} (position ${position}). Your concurrency slot has been freed so other items can start. End your turn now with AGENT_STOP; Solla will automatically resume this chat when the lease is granted.`,
+        detail: `Waiting on ${configured.name} (${formatVibeResourceAmount(requestedAmount, expectedUnit)}, position ${position}). Your concurrency slot has been freed so other items can start. End your turn now with AGENT_STOP; Solla will automatically resume this chat when the lease is granted.`,
       },
       changedProjects,
       wake,
@@ -1672,14 +1996,18 @@ export const revokeHostResourceLeaseTx = (input: {
 export const readWorkerHostResourceStatus = (input: {
   readonly store: VibeStoreShape;
   readonly threadId: ThreadId;
+  readonly itemId?: VibeItemId | undefined;
   readonly resource?: string;
 }): Effect.Effect<ResourceLeaseStatusResult, VibeError | ProjectionRepositoryError> =>
   Effect.gen(function* () {
     const { store, threadId } = input;
-    const itemOption = yield* store.getItemByWorkerThread(threadId);
+    const itemOption =
+      input.itemId !== undefined
+        ? yield* store.getItem(input.itemId)
+        : yield* store.getItemByWorkerThread(threadId);
     if (Option.isNone(itemOption)) {
       return yield* new VibeInvalidRequestError({
-        detail: "This chat is not bound to an active Vibe worker item.",
+        detail: "This chat is not bound to an active Vibe worker or reviewer item.",
       });
     }
     const item = itemOption.value;
@@ -1709,37 +2037,69 @@ export const readWorkerHostResourceStatus = (input: {
       configuredResources,
       boards.map((b) => b.projectId),
     );
+    const waiterItemIds = new Set(
+      allLeases.filter((lease) => lease.state === "waiting").map((lease) => lease.itemId),
+    );
+    const itemPriorities = new Map<VibeItemId, VibeItemPriority | null>();
+    for (const waiterItemId of waiterItemIds) {
+      const waiterItem = Option.getOrNull(yield* store.getItem(waiterItemId));
+      itemPriorities.set(waiterItemId, waiterItem?.priority ?? null);
+    }
+    const minSeqByItem = new Map<VibeItemId, number>();
+    for (const lease of allLeases) {
+      if (lease.state !== "waiting") continue;
+      const prev = minSeqByItem.get(lease.itemId);
+      if (prev === undefined || lease.seq < prev) minSeqByItem.set(lease.itemId, lease.seq);
+    }
+
     const entries: Array<ResourceLeaseStatusEntry> = targets.map((target) => {
       const key = vibeHostResourceKey(target.name);
       const rows = allLeases.filter((lease) => lease.resourceKey === key);
       const holders = rows.filter((row) => row.state === "held" || row.state === "granted");
-      const waiters = rows.filter((row) => row.state === "waiting");
+      const waiters = rows
+        .filter((row) => row.state === "waiting")
+        .toSorted((a, b) => compareWaitingLeasePriority(a, b, itemPriorities, minSeqByItem));
       const mine = rows.find((row) => row.itemId === item.itemId) ?? null;
       const myPosition =
         mine?.state === "waiting"
           ? NonNegativeInt.make(waiters.findIndex((row) => row.leaseId === mine.leaseId) + 1)
           : null;
+      const capInfo = capacities.get(key);
+      const mode = capInfo?.mode ?? vibeHostResourceEffectiveMode(target);
+      const budgetCap = capInfo?.budgetCap ?? vibeHostResourceBudgetCap(target);
+      const used = holders.reduce((sum, row) => sum + row.amount, 0);
+      const excess = Math.max(0, used - budgetCap);
       return {
         name: target.name,
-        capacity: NonNegativeInt.make(capacities.get(key)?.capacity ?? target.capacity),
+        mode,
+        capacity: NonNegativeInt.make(budgetCap),
+        budgetCap: NonNegativeInt.make(budgetCap),
+        used: NonNegativeInt.make(used),
+        excess: NonNegativeInt.make(excess),
+        overBudget: used > budgetCap,
         heldCount: NonNegativeInt.make(holders.length),
         queueLength: NonNegativeInt.make(waiters.length),
         myState: mine?.state ?? null,
+        myAmount: mine ? NonNegativeInt.make(mine.amount) : null,
+        myUnit: mine?.unit ?? null,
         myPosition,
       };
     });
 
     const summary = entries
-      .map(
-        (entry) =>
-          `${entry.name}: ${entry.heldCount}/${entry.capacity} held, ${entry.queueLength} waiting${
-            entry.myState === "waiting" && entry.myPosition !== null
-              ? ` (you: waiting position ${entry.myPosition})`
-              : entry.myState
-                ? ` (you: ${entry.myState})`
-                : ""
-          }`,
-      )
+      .map((entry) => {
+        const usageText =
+          entry.mode === "percentage"
+            ? `${entry.used}%/${entry.budgetCap}% used${entry.overBudget ? ` (over budget by +${entry.excess}%)` : ""}`
+            : `${entry.used}/${entry.budgetCap} slots used${entry.overBudget ? ` (over budget by +${entry.excess})` : ""}`;
+        const mineText =
+          entry.myState === "waiting" && entry.myPosition !== null
+            ? ` (you: waiting #${entry.myPosition}${entry.myAmount && entry.myUnit ? ` · ${formatVibeResourceAmount(entry.myAmount, entry.myUnit)}` : ""})`
+            : entry.myState
+              ? ` (you: ${entry.myState}${entry.myAmount && entry.myUnit ? ` · ${formatVibeResourceAmount(entry.myAmount, entry.myUnit)}` : ""})`
+              : "";
+        return `${entry.name}: ${usageText}, ${entry.queueLength} waiting${mineText}`;
+      })
       .join("; ");
 
     return {

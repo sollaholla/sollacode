@@ -2,21 +2,30 @@ import {
   NonNegativeInt,
   VIBE_MAX_HOST_RESOURCE_CAPACITY,
   VIBE_MAX_HOST_RESOURCES,
+  VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP,
   type EnvironmentId,
   type ProjectId,
+  type VibeDeviceHardwareSummary,
   type VibeHostResourceConfig,
+  type VibeHostResourceMode,
   type VibeHostResourcePresetId,
   type VibeHostResourceState,
   type VibeItemId,
+  type VibeItemPriority,
+  type VibeResourceEstimate,
   type VibeResourceLeaseEntry,
   type VibeResourceLeaseId,
 } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   VIBE_DEVICE_RESOURCE_PRESETS,
+  formatVibeResourceAmount,
   inferVibeHostResourcePresetId,
   normalizeVibeHostResources,
+  vibeHostResourceBudgetCap,
+  vibeHostResourceEffectiveMode,
   vibeHostResourceKey,
+  vibeHostResourceUnit,
 } from "@t3tools/shared/vibe";
 import {
   CheckIcon,
@@ -78,6 +87,61 @@ function parseCapacityDraft(raw: string): number | null {
   const parsed = Number.parseInt(trimmed, 10);
   if (parsed < 1 || parsed > VIBE_MAX_HOST_RESOURCE_CAPACITY) return null;
   return parsed;
+}
+
+function parseEstimateDraft(raw: string, max: number): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/u.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (parsed < 1 || parsed > max) return null;
+  return parsed;
+}
+
+function formatDeviceHardwareLine(hardware: VibeDeviceHardwareSummary | null | undefined): string {
+  if (!hardware) {
+    return "Target device hardware details are unavailable — choose conservative peak estimates.";
+  }
+  const parts: Array<string> = [];
+  if (hardware.cpuModel && hardware.cpuCores) {
+    parts.push(`${hardware.cpuModel} (${hardware.cpuCores} cores)`);
+  } else if (hardware.cpuCores) {
+    parts.push(`${hardware.cpuCores} CPU cores`);
+  }
+  if (hardware.memoryGiB != null) {
+    parts.push(`${hardware.memoryGiB} GiB RAM`);
+  }
+  if (hardware.gpuSummary) {
+    parts.push(`GPU: ${hardware.gpuSummary}`);
+  }
+  if (parts.length === 0) {
+    return hardware.unavailableReason
+      ? `Device hardware unavailable (${hardware.unavailableReason}).`
+      : "Target device hardware details are unavailable — choose conservative peak estimates.";
+  }
+  return hardware.unavailableReason
+    ? `${parts.join(" · ")} (${hardware.unavailableReason})`
+    : parts.join(" · ");
+}
+
+function PriorityBadge({ priority }: { readonly priority?: VibeItemPriority | null | undefined }) {
+  if (!priority) return null;
+  const styles: Record<VibeItemPriority, string> = {
+    blocker: "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200",
+    high: "border-amber-500/40 bg-amber-500/12 text-amber-800 dark:text-amber-200",
+    medium: "border-border/70 bg-background/80 text-muted-foreground",
+    low: "border-border/60 bg-background/60 text-muted-foreground/80",
+  };
+  return (
+    <span
+      data-lease-priority={priority}
+      className={cn(
+        "inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium capitalize",
+        styles[priority],
+      )}
+    >
+      {priority}
+    </span>
+  );
 }
 
 function PresetResourceIcon({ presetId }: { readonly presetId: VibeHostResourcePresetId | null }) {
@@ -190,12 +254,25 @@ export function VibeHostResourcesStrip({
       <div className="flex min-w-0 shrink-0 flex-nowrap items-center gap-1.5">
         {resources.map((resource) => {
           const resourceKey = vibeHostResourceKey(resource.name);
-          const busy = resource.holders.length >= resource.capacity;
+          const mode: VibeHostResourceMode = resource.mode ?? "count";
+          const isPercentage = mode === "percentage";
+          const budgetCap =
+            resource.budgetCap ??
+            (isPercentage ? VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP : resource.capacity);
+          const used =
+            resource.used ?? resource.holders.reduce((sum, entry) => sum + (entry.amount ?? 1), 0);
+          const excess = resource.excess ?? Math.max(0, used - budgetCap);
+          const overBudget = resource.overBudget ?? excess > 0;
+          const busy = used >= budgetCap;
+          const usageText = isPercentage ? `${used}%/${budgetCap}%` : `${used}/${budgetCap}`;
+          const excessText = isPercentage ? `+${excess}%` : `+${excess}`;
           const presetId = resource.presetId ?? inferVibeHostResourcePresetId(resource.name);
           const isOpen = openResourceKey === resourceKey;
           const waitCount = resource.queue.length;
-          const summaryAriaLabel = `${resource.name}: ${resource.holders.length} of ${resource.capacity} in use${
-            waitCount > 0 ? `, ${waitCount} waiting` : resource.holders.length === 0 ? ", idle" : ""
+          const summaryAriaLabel = `${resource.name}: ${
+            isPercentage ? `${used}% of ${budgetCap}% cap` : `${used} of ${budgetCap}`
+          } in use${overBudget ? `, over budget by ${excessText}` : ""}${
+            waitCount > 0 ? `, ${waitCount} waiting` : used === 0 ? ", idle" : ""
           }. Show ${resource.name} details`;
 
           return (
@@ -258,13 +335,23 @@ export function VibeHostResourcesStrip({
                 <span
                   className={cn(
                     "rounded-full px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums",
-                    busy
-                      ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
-                      : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+                    overBudget
+                      ? "bg-rose-500/15 text-rose-800 dark:text-rose-200"
+                      : busy
+                        ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                        : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
                   )}
                 >
-                  {resource.holders.length}/{resource.capacity}
+                  {usageText}
                 </span>
+                {overBudget ? (
+                  <span
+                    data-testid={`vibe-host-resource-over-budget-${resource.name}`}
+                    className="rounded-full border border-rose-500/40 bg-rose-500/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-rose-800 dark:text-rose-200"
+                  >
+                    Over {excessText}
+                  </span>
+                ) : null}
                 {waitCount > 0 ? (
                   <span
                     data-testid={`vibe-host-resource-wait-count-${resource.name}`}
@@ -272,7 +359,7 @@ export function VibeHostResourcesStrip({
                   >
                     {waitCount} waiting
                   </span>
-                ) : resource.holders.length === 0 ? (
+                ) : used === 0 ? (
                   <span className="hidden text-[11px] text-muted-foreground sm:inline">Idle</span>
                 ) : null}
               </PopoverTrigger>
@@ -299,22 +386,37 @@ export function VibeHostResourcesStrip({
                       <span
                         className={cn(
                           "rounded-full px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums",
-                          busy
-                            ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
-                            : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+                          overBudget
+                            ? "bg-rose-500/15 text-rose-800 dark:text-rose-200"
+                            : busy
+                              ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                              : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
                         )}
                       >
-                        {resource.holders.length}/{resource.capacity}
+                        {usageText}
                       </span>
                     </div>
                     <span className="text-[11px] text-muted-foreground tabular-nums">
-                      {waitCount > 0
-                        ? `${waitCount} waiting`
-                        : resource.holders.length === 0
-                          ? "Idle"
-                          : "No queue"}
+                      {overBudget
+                        ? `Over by ${excessText}`
+                        : waitCount > 0
+                          ? `${waitCount} waiting`
+                          : used === 0
+                            ? "Idle"
+                            : "No queue"}
                     </span>
                   </div>
+
+                  {overBudget ? (
+                    <div
+                      role="status"
+                      data-testid={`vibe-host-resource-popover-over-budget-${resource.name}`}
+                      className="rounded-md border border-rose-500/35 bg-rose-500/10 px-2 py-1.5 text-[11px] text-rose-900 dark:text-rose-100"
+                    >
+                      Over budget by <span className="font-mono font-semibold">{excessText}</span>.
+                      Running work continues; new conflicting starts wait until capacity returns.
+                    </div>
+                  ) : null}
 
                   {/* In use section */}
                   <div
@@ -366,9 +468,16 @@ export function VibeHostResourcesStrip({
                                   </span>
                                 )}
                                 <div className="flex flex-wrap items-center gap-1">
+                                  <span className="rounded-full border border-sky-500/35 bg-background/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-sky-900 dark:text-sky-100">
+                                    {formatVibeResourceAmount(
+                                      holder.amount ?? 1,
+                                      holder.unit ?? (isPercentage ? "percent" : "count"),
+                                    )}
+                                  </span>
                                   <span className="text-[10px] font-medium text-sky-800 dark:text-sky-200">
                                     {holder.state === "granted" ? "Granted" : "In use"}
                                   </span>
+                                  <PriorityBadge priority={holder.priority} />
                                   <LeaseOriginBadge origin={holder.origin} />
                                   {projectTag ? (
                                     <span className="rounded-full border border-border/70 bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground">
@@ -449,16 +558,21 @@ export function VibeHostResourcesStrip({
                                       {waiter.itemTitle}
                                     </span>
                                   )}
-                                  {waiter.origin || projectTag ? (
-                                    <div className="flex flex-wrap items-center gap-1">
-                                      <LeaseOriginBadge origin={waiter.origin} />
-                                      {projectTag ? (
-                                        <span className="rounded-full border border-border/70 bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                                          {projectTag}
-                                        </span>
-                                      ) : null}
-                                    </div>
-                                  ) : null}
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <span className="rounded-full border border-amber-500/35 bg-background/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-amber-900 dark:text-amber-100">
+                                      {formatVibeResourceAmount(
+                                        waiter.amount ?? 1,
+                                        waiter.unit ?? (isPercentage ? "percent" : "count"),
+                                      )}
+                                    </span>
+                                    <PriorityBadge priority={waiter.priority} />
+                                    <LeaseOriginBadge origin={waiter.origin} />
+                                    {projectTag ? (
+                                      <span className="rounded-full border border-border/70 bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                        {projectTag}
+                                      </span>
+                                    ) : null}
+                                  </div>
                                 </div>
                               </div>
                               {sameBoard ? (
@@ -501,37 +615,99 @@ export function VibeRequiredResourcesSelector({
   onChange,
   disabled = false,
   deviceLabel,
+  deviceHardware,
   idPrefix = "vibe-required-resources",
   activeLeases,
   onRevokeLease,
   isRevokingLease,
 }: {
   readonly availableResources: ReadonlyArray<VibeHostResourceConfig>;
-  readonly selected: ReadonlyArray<string>;
-  readonly onChange: (next: ReadonlyArray<string>) => void;
+  readonly selected: ReadonlyArray<VibeResourceEstimate>;
+  readonly onChange: (next: ReadonlyArray<VibeResourceEstimate>) => void;
   readonly disabled?: boolean;
   readonly deviceLabel?: string | undefined;
+  readonly deviceHardware?: VibeDeviceHardwareSummary | null | undefined;
   readonly idPrefix?: string;
   readonly activeLeases?: ReadonlyArray<VibeResourceLeaseEntry> | undefined;
   readonly onRevokeLease?: (leaseId: VibeResourceLeaseId, resourceName: string) => void;
   readonly isRevokingLease?: (leaseId: VibeResourceLeaseId) => boolean;
 }) {
+  const [amountDrafts, setAmountDrafts] = useState<Readonly<Record<string, string>>>({});
+  const [validationError, setValidationError] = useState<string | null>(null);
   const liveLeases = activeLeases ?? [];
-  if (availableResources.length === 0 && liveLeases.length === 0) return null;
+  if (availableResources.length === 0 && liveLeases.length === 0 && selected.length === 0) {
+    return null;
+  }
 
-  const selectedKeys = new Set(selected.map((name) => vibeHostResourceKey(name)));
+  const selectedByKey = new Map(
+    selected.map((entry) => [vibeHostResourceKey(entry.resource), entry]),
+  );
   const hasOnDemandOnly =
     selected.length === 0 &&
     liveLeases.length > 0 &&
     liveLeases.every((lease) => lease.origin !== "reserved");
 
-  const toggleResource = (name: string) => {
-    const key = vibeHostResourceKey(name);
-    if (selectedKeys.has(key)) {
-      onChange(selected.filter((entry) => vibeHostResourceKey(entry) !== key));
+  const toggleResource = (resource: VibeHostResourceConfig) => {
+    const key = vibeHostResourceKey(resource.name);
+    setValidationError(null);
+    if (selectedByKey.has(key)) {
+      setAmountDrafts((prev) => {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      onChange(selected.filter((entry) => vibeHostResourceKey(entry.resource) !== key));
     } else {
-      onChange([...selected, name]);
+      const mode = vibeHostResourceEffectiveMode(resource);
+      const unit = vibeHostResourceUnit(mode);
+      const defaultAmount = mode === "percentage" ? 50 : 1;
+      onChange([
+        ...selected,
+        {
+          resource: resource.name,
+          amount: NonNegativeInt.make(defaultAmount),
+          unit,
+        },
+      ]);
     }
+  };
+
+  const commitAmountDraft = (resource: VibeHostResourceConfig, current: VibeResourceEstimate) => {
+    const key = vibeHostResourceKey(resource.name);
+    const raw = amountDrafts[key];
+    if (raw === undefined) return;
+    const mode = vibeHostResourceEffectiveMode(resource);
+    const max = vibeHostResourceBudgetCap(resource);
+    const parsed = parseEstimateDraft(raw, max);
+    if (parsed === null) {
+      setValidationError(
+        mode === "percentage"
+          ? `"${resource.name}" estimate must be a whole number from 1 to ${max}%.`
+          : `"${resource.name}" estimate must be a whole number from 1 to ${max} ${max === 1 ? "slot" : "slots"}.`,
+      );
+      return;
+    }
+    setValidationError(null);
+    setAmountDrafts((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    if (parsed === current.amount && current.legacyFallback !== true) return;
+    const unit = vibeHostResourceUnit(mode);
+    onChange(
+      selected.map((entry) =>
+        vibeHostResourceKey(entry.resource) === key
+          ? {
+              resource: resource.name,
+              amount: NonNegativeInt.make(parsed),
+              unit,
+            }
+          : entry,
+      ),
+    );
   };
 
   return (
@@ -547,9 +723,17 @@ export function VibeRequiredResourcesSelector({
         <span className="text-[11px] text-muted-foreground">
           {selected.length === 0
             ? "Routine task — runs without reserving"
-            : `${selected.length} reserved on ${deviceLabel ?? "this device"}`}
+            : `${selected.length} estimated on ${deviceLabel ?? "this device"}`}
         </span>
       </div>
+      {deviceHardware !== undefined ? (
+        <p
+          data-testid={`${idPrefix}-hardware`}
+          className="text-[10px] leading-snug text-muted-foreground"
+        >
+          {formatDeviceHardwareLine(deviceHardware)}
+        </p>
+      ) : null}
       {availableResources.length > 0 ? (
         <div
           className="flex flex-wrap items-center gap-1.5"
@@ -558,36 +742,96 @@ export function VibeRequiredResourcesSelector({
         >
           {availableResources.map((resource) => {
             const key = vibeHostResourceKey(resource.name);
-            const isSelected = selectedKeys.has(key);
+            const selectedEntry = selectedByKey.get(key);
+            const isSelected = selectedEntry !== undefined;
+            const mode = vibeHostResourceEffectiveMode(resource);
+            const max = vibeHostResourceBudgetCap(resource);
             const presetId = resource.presetId ?? inferVibeHostResourcePresetId(resource.name);
             return (
-              <button
+              <div
                 key={resource.name}
-                type="button"
-                disabled={disabled}
-                aria-pressed={isSelected}
-                data-testid={`${idPrefix}-chip-${key}`}
-                onClick={() => toggleResource(resource.name)}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50",
+                  "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors",
                   isSelected
                     ? "border-primary/60 bg-primary/12 text-foreground"
                     : "border-border/70 bg-background/90 text-muted-foreground hover:border-border hover:text-foreground",
                 )}
               >
-                {isSelected ? (
-                  <CheckIcon aria-hidden="true" className="size-3 shrink-0 text-primary" />
-                ) : (
-                  <PresetResourceIcon presetId={presetId} />
-                )}
-                <span>{resource.name}</span>
-                <span className="font-mono text-[10px] tabular-nums opacity-75">
-                  {resource.capacity}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  aria-pressed={isSelected}
+                  data-testid={`${idPrefix}-chip-${key}`}
+                  onClick={() => toggleResource(resource)}
+                  className="inline-flex items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                >
+                  {isSelected ? (
+                    <CheckIcon aria-hidden="true" className="size-3 shrink-0 text-primary" />
+                  ) : (
+                    <PresetResourceIcon presetId={presetId} />
+                  )}
+                  <span>{resource.name}</span>
+                  {!isSelected ? (
+                    <span className="font-mono text-[10px] tabular-nums opacity-75">
+                      {mode === "percentage" ? `≤${max}%` : `${max}`}
+                    </span>
+                  ) : null}
+                </button>
+                {isSelected && selectedEntry ? (
+                  <span className="inline-flex items-center gap-1 pl-0.5">
+                    <Input
+                      type="text"
+                      size="sm"
+                      inputMode="numeric"
+                      aria-label={`${resource.name} peak estimate (${mode === "percentage" ? "percent" : "slots"})`}
+                      data-testid={`${idPrefix}-amount-${key}`}
+                      value={amountDrafts[key] ?? String(selectedEntry.amount)}
+                      onChange={(event) => {
+                        setAmountDrafts((prev) => ({ ...prev, [key]: event.target.value }));
+                        if (validationError) setValidationError(null);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          commitAmountDraft(resource, selectedEntry);
+                        } else if (event.key === "Escape") {
+                          event.preventDefault();
+                          setAmountDrafts((prev) => {
+                            const next = { ...prev };
+                            delete next[key];
+                            return next;
+                          });
+                          setValidationError(null);
+                        }
+                      }}
+                      onBlur={() => commitAmountDraft(resource, selectedEntry)}
+                      disabled={disabled}
+                      className="w-11 shrink-0 border-input/80 bg-background/90 text-xs shadow-xs/4"
+                      inputClassName="h-5.5 px-1 text-center font-mono text-[11px] tabular-nums leading-4"
+                    />
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      {mode === "percentage" ? "%" : selectedEntry.amount === 1 ? "slot" : "slots"}
+                    </span>
+                    {selectedEntry.legacyFallback ? (
+                      <span
+                        data-testid={`${idPrefix}-legacy-${key}`}
+                        title="Converted from a legacy reservation without an explicit numeric estimate"
+                        className="rounded-full border border-amber-500/40 bg-amber-500/12 px-1 py-0.25 text-[9px] font-medium text-amber-800 dark:text-amber-200"
+                      >
+                        Legacy
+                      </span>
+                    ) : null}
+                  </span>
+                ) : null}
+              </div>
             );
           })}
         </div>
+      ) : null}
+      {validationError ? (
+        <p role="alert" className={VIBE_FIELD_ERROR_CLASS}>
+          {validationError}
+        </p>
       ) : null}
       {liveLeases.length > 0 ? (
         <div
@@ -631,6 +875,11 @@ export function VibeRequiredResourcesSelector({
                 >
                   <PresetResourceIcon presetId={presetId} />
                   <span className="font-medium">{lease.resource}</span>
+                  {lease.amount !== undefined && lease.unit !== undefined ? (
+                    <span className="font-mono text-[10px] font-semibold tabular-nums">
+                      {formatVibeResourceAmount(lease.amount, lease.unit)}
+                    </span>
+                  ) : null}
                   <span className="text-[10px] text-muted-foreground">{statusLabel}</span>
                   <LeaseOriginBadge origin={lease.origin} />
                   {onRevokeLease ? (
@@ -678,6 +927,7 @@ export function VibeHostResourcesSettingsSection({
 }) {
   const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
   const [nameInput, setNameInput] = useState("");
+  const [customMode, setCustomMode] = useState<VibeHostResourceMode>("count");
   const [capacityInput, setCapacityInput] = useState("1");
   const [capacityDrafts, setCapacityDrafts] = useState<Readonly<Record<string, string>>>({});
   const saveGuard = usePendingActionGuard();
@@ -735,6 +985,7 @@ export function VibeHostResourcesSettingsSection({
         name: preset.name,
         kind: "preset",
         presetId: preset.presetId,
+        mode: preset.defaultMode,
         capacity: preset.defaultCapacity,
       },
     ]);
@@ -745,16 +996,40 @@ export function VibeHostResourcesSettingsSection({
     await persistResources(candidate.resources);
   };
 
+  const handleToggleResourceMode = async (
+    resource: VibeHostResourceConfig,
+    nextMode: VibeHostResourceMode,
+  ) => {
+    const currentMode = vibeHostResourceEffectiveMode(resource);
+    if (currentMode === nextMode || saving) return;
+    const nextCapacity =
+      nextMode === "percentage"
+        ? NonNegativeInt.make(VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP)
+        : NonNegativeInt.make(
+            resource.capacity >= 1 && resource.capacity <= VIBE_MAX_HOST_RESOURCE_CAPACITY
+              ? resource.capacity
+              : 1,
+          );
+    const next = hostResources.map((entry) =>
+      entry.name === resource.name ? { ...entry, mode: nextMode, capacity: nextCapacity } : entry,
+    );
+    const ok = await persistResources(next);
+    if (ok) clearCapacityDraft(resource.name);
+  };
+
   const handleAddCustom = async (event: FormEvent) => {
     event.preventDefault();
-    const parsedCapacity = parseCapacityDraft(capacityInput.trim() || "1");
+    const parsedCapacity =
+      customMode === "percentage"
+        ? VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP
+        : parseCapacityDraft(capacityInput.trim() || "1");
     if (parsedCapacity === null) {
       setError(`Slots must be a whole number between 1 and ${VIBE_MAX_HOST_RESOURCE_CAPACITY}.`);
       return;
     }
     const candidate = normalizeVibeHostResources([
       ...hostResources,
-      { name: nameInput, kind: "custom", capacity: parsedCapacity },
+      { name: nameInput, kind: "custom", mode: customMode, capacity: parsedCapacity },
     ]);
     if (!candidate.ok) {
       setError(candidate.detail);
@@ -763,6 +1038,7 @@ export function VibeHostResourcesSettingsSection({
     const ok = await persistResources(candidate.resources);
     if (ok) {
       setNameInput("");
+      setCustomMode("count");
       setCapacityInput("1");
     }
   };
@@ -834,8 +1110,9 @@ export function VibeHostResourcesSettingsSection({
             ) : null}
           </div>
           <p className={VIBE_FIELD_HELPER_CLASS}>
-            Shared across all projects on this device. Agents reserve them only for heavy work;
-            routine tasks run unreserved, and waiting tasks free their worker slot in FIFO order.
+            Shared across all projects on this device. Percentage resources (CPU, GPU, Memory by
+            default) cap total reservations at 90%; count resources obey configured slots. Queued
+            waiters run in priority order (blocker, high, medium, low).
           </p>
         </div>
       </div>
@@ -887,26 +1164,73 @@ export function VibeHostResourcesSettingsSection({
                   </div>
                 </button>
                 {active ? (
-                  <label className="flex shrink-0 items-center gap-1 text-[10px] text-muted-foreground">
-                    <span>Slots</span>
-                    <Input
-                      type="text"
-                      size="sm"
-                      inputMode="numeric"
-                      aria-label={`Capacity for ${active.name}`}
-                      value={capacityDrafts[active.name] ?? String(active.capacity)}
-                      onChange={(event) => {
-                        const nextValue = event.target.value;
-                        setCapacityDrafts((prev) => ({ ...prev, [active.name]: nextValue }));
-                        if (error) setError(null);
-                      }}
-                      onKeyDown={(event) => handleCapacityKeyDown(event, active)}
-                      onBlur={() => void commitCapacityDraft(active)}
-                      disabled={saving}
-                      className="w-12 shrink-0 border-input/80 bg-background/90 text-xs shadow-xs/4"
-                      inputClassName="h-7 px-1 text-center font-mono text-xs tabular-nums leading-5"
-                    />
-                  </label>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <div
+                      role="group"
+                      aria-label={`Reservation mode for ${active.name}`}
+                      className="inline-flex rounded-md border border-border/70 bg-background/90 p-0.5 text-[10px]"
+                    >
+                      <button
+                        type="button"
+                        disabled={saving}
+                        aria-pressed={vibeHostResourceEffectiveMode(active) === "percentage"}
+                        data-testid={`vibe-resource-mode-percentage-${preset.presetId}`}
+                        onClick={() => void handleToggleResourceMode(active, "percentage")}
+                        className={cn(
+                          "rounded px-1.5 py-0.5 font-medium transition-colors",
+                          vibeHostResourceEffectiveMode(active) === "percentage"
+                            ? "bg-primary text-primary-foreground"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        %
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        aria-pressed={vibeHostResourceEffectiveMode(active) === "count"}
+                        data-testid={`vibe-resource-mode-count-${preset.presetId}`}
+                        onClick={() => void handleToggleResourceMode(active, "count")}
+                        className={cn(
+                          "rounded px-1.5 py-0.5 font-medium transition-colors",
+                          vibeHostResourceEffectiveMode(active) === "count"
+                            ? "bg-primary text-primary-foreground"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        Slots
+                      </button>
+                    </div>
+                    {vibeHostResourceEffectiveMode(active) === "percentage" ? (
+                      <span
+                        data-testid={`vibe-resource-cap-${preset.presetId}`}
+                        className="rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground"
+                      >
+                        90% cap
+                      </span>
+                    ) : (
+                      <label className="flex shrink-0 items-center gap-1 text-[10px] text-muted-foreground">
+                        <span>Slots</span>
+                        <Input
+                          type="text"
+                          size="sm"
+                          inputMode="numeric"
+                          aria-label={`Capacity for ${active.name}`}
+                          value={capacityDrafts[active.name] ?? String(active.capacity)}
+                          onChange={(event) => {
+                            const nextValue = event.target.value;
+                            setCapacityDrafts((prev) => ({ ...prev, [active.name]: nextValue }));
+                            if (error) setError(null);
+                          }}
+                          onKeyDown={(event) => handleCapacityKeyDown(event, active)}
+                          onBlur={() => void commitCapacityDraft(active)}
+                          disabled={saving}
+                          className="w-12 shrink-0 border-input/80 bg-background/90 text-xs shadow-xs/4"
+                          inputClassName="h-7 px-1 text-center font-mono text-xs tabular-nums leading-5"
+                        />
+                      </label>
+                    )}
+                  </div>
                 ) : null}
               </div>
             );
@@ -930,26 +1254,66 @@ export function VibeHostResourcesSettingsSection({
                   <PresetResourceIcon presetId={null} />
                   <span>{resource.name}</span>
                 </span>
-                <label className="inline-flex items-center gap-1 text-[10px] text-muted-foreground">
-                  <span>Slots</span>
-                  <Input
-                    type="text"
-                    size="sm"
-                    inputMode="numeric"
-                    aria-label={`Capacity for ${resource.name}`}
-                    value={capacityDrafts[resource.name] ?? String(resource.capacity)}
-                    onChange={(event) => {
-                      const nextValue = event.target.value;
-                      setCapacityDrafts((prev) => ({ ...prev, [resource.name]: nextValue }));
-                      if (error) setError(null);
-                    }}
-                    onKeyDown={(event) => handleCapacityKeyDown(event, resource)}
-                    onBlur={() => void commitCapacityDraft(resource)}
+                <div
+                  role="group"
+                  aria-label={`Reservation mode for ${resource.name}`}
+                  className="inline-flex rounded-md border border-border/70 bg-background/90 p-0.5 text-[10px]"
+                >
+                  <button
+                    type="button"
                     disabled={saving}
-                    className="w-12 shrink-0 border-input/80 bg-background/90 text-xs shadow-xs/4"
-                    inputClassName="h-7 px-1 text-center font-mono text-xs tabular-nums leading-5"
-                  />
-                </label>
+                    aria-pressed={vibeHostResourceEffectiveMode(resource) === "percentage"}
+                    onClick={() => void handleToggleResourceMode(resource, "percentage")}
+                    className={cn(
+                      "rounded px-1.5 py-0.5 font-medium transition-colors",
+                      vibeHostResourceEffectiveMode(resource) === "percentage"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    %
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    aria-pressed={vibeHostResourceEffectiveMode(resource) === "count"}
+                    onClick={() => void handleToggleResourceMode(resource, "count")}
+                    className={cn(
+                      "rounded px-1.5 py-0.5 font-medium transition-colors",
+                      vibeHostResourceEffectiveMode(resource) === "count"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    Slots
+                  </button>
+                </div>
+                {vibeHostResourceEffectiveMode(resource) === "percentage" ? (
+                  <span className="rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
+                    90% cap
+                  </span>
+                ) : (
+                  <label className="inline-flex items-center gap-1 text-[10px] text-muted-foreground">
+                    <span>Slots</span>
+                    <Input
+                      type="text"
+                      size="sm"
+                      inputMode="numeric"
+                      aria-label={`Capacity for ${resource.name}`}
+                      value={capacityDrafts[resource.name] ?? String(resource.capacity)}
+                      onChange={(event) => {
+                        const nextValue = event.target.value;
+                        setCapacityDrafts((prev) => ({ ...prev, [resource.name]: nextValue }));
+                        if (error) setError(null);
+                      }}
+                      onKeyDown={(event) => handleCapacityKeyDown(event, resource)}
+                      onBlur={() => void commitCapacityDraft(resource)}
+                      disabled={saving}
+                      className="w-12 shrink-0 border-input/80 bg-background/90 text-xs shadow-xs/4"
+                      inputClassName="h-7 px-1 text-center font-mono text-xs tabular-nums leading-5"
+                    />
+                  </label>
+                )}
                 <button
                   type="button"
                   disabled={saving}
@@ -967,7 +1331,7 @@ export function VibeHostResourcesSettingsSection({
         {hostResources.length < VIBE_MAX_HOST_RESOURCES ? (
           <form
             onSubmit={(event) => void handleAddCustom(event)}
-            className="grid grid-cols-1 items-end gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]"
+            className="grid grid-cols-1 items-end gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto_auto]"
           >
             <div className="flex min-w-0 flex-col gap-1">
               <label htmlFor="vibe-device-resource-name" className={VIBE_FIELD_LABEL_CLASS}>
@@ -990,27 +1354,73 @@ export function VibeHostResourcesSettingsSection({
               />
             </div>
             <div className="flex flex-col gap-1">
-              <label htmlFor="vibe-device-resource-slots" className={VIBE_FIELD_LABEL_CLASS}>
-                Slots
-              </label>
-              <Input
-                id="vibe-device-resource-slots"
-                type="number"
-                size="sm"
-                min={1}
-                max={VIBE_MAX_HOST_RESOURCE_CAPACITY}
-                value={capacityInput}
-                onChange={(event) => {
-                  setCapacityInput(event.target.value);
-                  if (error) setError(null);
-                }}
-                aria-label="New device resource capacity"
-                title="Simultaneous reservations allowed across all projects on this device"
-                disabled={saving}
-                className={VIBE_NUMERIC_INPUT_CLASS}
-                inputClassName={VIBE_NUMERIC_INPUT_INNER_CLASS}
-              />
+              <span className={VIBE_FIELD_LABEL_CLASS}>Mode</span>
+              <div
+                role="group"
+                aria-label="New device resource mode"
+                className="inline-flex h-8 sm:h-7.5 items-center rounded-md border border-input/80 bg-background/90 p-0.5 text-xs"
+              >
+                <button
+                  type="button"
+                  disabled={saving}
+                  aria-pressed={customMode === "count"}
+                  onClick={() => setCustomMode("count")}
+                  className={cn(
+                    "rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
+                    customMode === "count"
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  Slots
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  aria-pressed={customMode === "percentage"}
+                  onClick={() => setCustomMode("percentage")}
+                  className={cn(
+                    "rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
+                    customMode === "percentage"
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  %
+                </button>
+              </div>
             </div>
+            {customMode === "count" ? (
+              <div className="flex flex-col gap-1">
+                <label htmlFor="vibe-device-resource-slots" className={VIBE_FIELD_LABEL_CLASS}>
+                  Slots
+                </label>
+                <Input
+                  id="vibe-device-resource-slots"
+                  type="number"
+                  size="sm"
+                  min={1}
+                  max={VIBE_MAX_HOST_RESOURCE_CAPACITY}
+                  value={capacityInput}
+                  onChange={(event) => {
+                    setCapacityInput(event.target.value);
+                    if (error) setError(null);
+                  }}
+                  aria-label="New device resource capacity"
+                  title="Simultaneous reservations allowed across all projects on this device"
+                  disabled={saving}
+                  className={VIBE_NUMERIC_INPUT_CLASS}
+                  inputClassName={VIBE_NUMERIC_INPUT_INNER_CLASS}
+                />
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1">
+                <span className={VIBE_FIELD_LABEL_CLASS}>Cap</span>
+                <span className="inline-flex h-8 sm:h-7.5 items-center rounded-md border border-border/70 bg-muted/40 px-2.5 font-mono text-xs tabular-nums text-muted-foreground">
+                  90%
+                </span>
+              </div>
+            )}
             <Button
               type="submit"
               size="sm"

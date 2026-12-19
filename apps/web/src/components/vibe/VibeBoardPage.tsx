@@ -71,6 +71,7 @@ import {
   type VibeStorageCleanupResult,
   type VibeNote,
   type VibeReleaseHistoryEntry,
+  type VibeResourceEstimate,
   type VibeReview,
   type VibeReleaseId,
   type VibeTag,
@@ -90,6 +91,7 @@ import {
   formatVibeMergeWaitLabel,
   formatVibePriorityBlockerRefusal,
   formatVibeReleaseDeployLabel,
+  formatVibeResourceEstimate,
   formatVibeResourceWaitLabel,
   getVibeItemAcceptIneligibilityReason,
   hasUnacknowledgedDeployFailure,
@@ -1521,17 +1523,17 @@ function VibeItemCard({
         <div className="flex flex-wrap items-center gap-1">
           <VibeItemQuestionChip item={item} />
           <VibeFastModeBadge fast={fastMode.fast} inherited={fastMode.inherited} />
-          {(item.requiredResources ?? []).map((resourceName) => (
+          {(item.requiredResources ?? []).map((entry) => (
             <span
-              key={resourceName}
-              data-testid={`vibe-item-required-resource-${item.itemId}-${resourceName}`}
-              title={`Reserves device resource: ${resourceName}`}
+              key={entry.resource}
+              data-testid={`vibe-item-required-resource-${item.itemId}-${entry.resource}`}
+              title={`Reserves device resource: ${formatVibeResourceEstimate(entry)}${entry.legacyFallback ? " (legacy default estimate)" : ""}`}
               className={cn(
                 VIBE_CARD_TAG_PILL_CLASS,
                 "border-sky-500/35 bg-sky-500/10 font-medium text-sky-800 dark:text-sky-200",
               )}
             >
-              <span className="min-w-0 truncate">{resourceName}</span>
+              <span className="min-w-0 truncate">{formatVibeResourceEstimate(entry)}</span>
             </span>
           ))}
           {item.priority ? (
@@ -3006,7 +3008,9 @@ export function VibeBoardPage({
   const [newFastMode, setNewFastMode] = useState<VibeFastModeChoice>("inherit");
   const newFastModeLabelId = useId();
   const [newTags, setNewTags] = useState<ReadonlyArray<VibeTag>>([]);
-  const [newRequiredResources, setNewRequiredResources] = useState<ReadonlyArray<string>>([]);
+  const [newRequiredResources, setNewRequiredResources] = useState<
+    ReadonlyArray<VibeResourceEstimate>
+  >([]);
   const [newScheduleOpen, setNewScheduleOpen] = useState(false);
   const [newScheduleDraft, setNewScheduleDraft] = useState<VibeScheduleDraft>(() =>
     createDefaultVibeScheduleDraft(Date.now()),
@@ -8617,6 +8621,7 @@ export function VibeBoardPage({
           roleModelConfig={itemRoleModelConfig}
           hostResources={board?.hostResources}
           hostResourceStates={snapshot?.hostResources}
+          deviceHardware={snapshot?.deviceHardware}
           deviceLabel={boardEnvironmentLabel ?? undefined}
           mobileLayoutOverride={releaseOpen ? detailMobileLayoutAtReleaseOpen : undefined}
           onOpenRelease={(resolveTarget) => openReleaseDialog("current", resolveTarget)}
@@ -10094,6 +10099,7 @@ export function VibeBoardPage({
                     selected={newRequiredResources}
                     onChange={setNewRequiredResources}
                     disabled={creating}
+                    deviceHardware={snapshot?.deviceHardware}
                     deviceLabel={boardEnvironmentLabel ?? undefined}
                     idPrefix="vibe-create-required-resources"
                   />
