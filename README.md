@@ -1,112 +1,134 @@
 <p align="center">
-  <img src="./apps/marketing/public/brand/solla-bolt.svg" alt="Solla Code gold S logo" width="120" />
+  <img src="./apps/marketing/public/brand/solla-bolt.svg" alt="Solla Code logo" width="112" />
 </p>
 
 <h1 align="center">Solla Code</h1>
 
 <p align="center">
   <b>One workspace for every coding agent you already pay for.</b><br />
-  Run Codex, Claude Code, Cursor, Grok, and more on a machine you control, and pick up the same work from desktop, browser, or phone.
+  Orchestrate Codex, Claude Code, Antigravity, Cursor, Grok, Gemini, and more on your own machine — from desktop, browser, or phone.
 </p>
 
 <p align="center">
   <a href="https://github.com/sollaholla/sollacode/actions/workflows/ci.yml?query=branch%3Amain"><img alt="CI status" src="https://github.com/sollaholla/sollacode/actions/workflows/ci.yml/badge.svg?branch=main" /></a>
-  <a href="https://github.com/sollaholla/sollacode/releases"><img alt="Published release" src="https://img.shields.io/github/v/release/sollaholla/sollacode?display_name=tag&amp;include_prereleases&amp;color=C89B3C" /></a>
+  <a href="https://github.com/sollaholla/sollacode/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/sollaholla/sollacode?display_name=tag&amp;include_prereleases&amp;color=C89B3C" /></a>
   <a href="./LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-C89B3C" /></a>
   <a href="#providers"><img alt="Ten provider integrations" src="https://img.shields.io/badge/providers-10-18181B" /></a>
-  <a href="#clients-and-remote-access"><img alt="Web, desktop, and mobile" src="https://img.shields.io/badge/surfaces-web%20%C2%B7%20desktop%20%C2%B7%20mobile-18181B" /></a>
-  <a href="https://github.com/pingdotgg/t3code"><img alt="Built on T3 Code" src="https://img.shields.io/badge/built%20on-T3%20Code-6D5EF7" /></a>
+  <a href="#clients-and-remote-access"><img alt="Desktop, web, and mobile" src="https://img.shields.io/badge/surfaces-desktop%20%C2%B7%20web%20%C2%B7%20mobile-18181B" /></a>
 </p>
 
 <p align="center">
   <a href="#quick-start"><b>Quick start</b></a> &nbsp;·&nbsp;
-  <a href="#highlights"><b>Highlights</b></a> &nbsp;·&nbsp;
+  <a href="#vibe-kanban"><b>Vibe Kanban</b></a> &nbsp;·&nbsp;
   <a href="#see-it-in-action"><b>Demos</b></a> &nbsp;·&nbsp;
-  <a href="./docs/README.md"><b>Documentation</b></a> &nbsp;·&nbsp;
+  <a href="#providers"><b>Providers</b></a> &nbsp;·&nbsp;
+  <a href="./docs/README.md"><b>Docs</b></a> &nbsp;·&nbsp;
   <a href="./CONTRIBUTING.md"><b>Contributing</b></a>
 </p>
 
 <p align="center">
   <a href="./docs/media/readme/solla-code-hero.png">
-    <img src="./docs/media/readme/solla-code-hero.png" alt="The Solla Code client: a project search conversation with a code answer, a sidebar of Lumen, Fieldnotes, and Orbit API threads, and two custom agents" width="1000" />
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/media/readme/solla-code-hero.png" />
+      <source media="(prefers-color-scheme: light)" srcset="./docs/media/readme/solla-code-hero-light.png" />
+      <img src="./docs/media/readme/solla-code-hero.png" alt="Solla Code workspace showing a multi-provider project thread with code output, live quota bar, and project sidebar" width="1000" />
+    </picture>
   </a>
 </p>
 
-Solla Code is an open source, bring-your-own-subscription workspace for coding agents. One environment serves the desktop app, browsers on your network, and the mobile app. Threads, terminals, agents, and artifacts live on that environment, so every connected surface shows the same work.
-
-Solla Code is an independently maintained fork of [T3 Code](https://github.com/pingdotgg/t3code) from T3 Tools. It adds voice orchestration, persistent terminal workspaces, custom agents, collaboration, portable artifacts, and provider reliability tools on top of the upstream architecture.
+Solla Code is an open-source, bring-your-own-subscription command center for coding agents. One host environment owns your projects, Git worktrees, terminals, custom agents, and artifacts — so desktop, browser, and native mobile clients always stay in sync on the same live work.
 
 ## Highlights
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>Voice orchestrator</h3>
-      Talk to one workspace-level agent that reads threads, routes work, opens focused threads, reads terminals, and reports back. OpenAI Realtime and Grok Voice keep separate saved keys.
+      <h3>Vibe Kanban</h3>
+      Queue tasks on an autonomous board where Builders work in isolated Git worktrees, independent Reviewers grade changes against a target bar, and Release audits and ships approved updates.
     </td>
     <td width="50%" valign="top">
-      <h3>Persistent terminals</h3>
-      Run agent CLIs or shells in split panes that survive navigation and relaunch. Supported CLIs resume their own session after a restart.
+      <h3>Multi-provider &amp; Shared Mode</h3>
+      Switch between 10 coding providers in one workspace, track live plan quotas, or run concurrent chats and Vibe work through a single shared Codex or Antigravity session.
     </td>
   </tr>
   <tr>
     <td valign="top">
-      <h3>Custom agents</h3>
-      Give a named agent its own chat, rules, tasks, inbox, and dashboard. Scheduled work keeps running with the page closed.
+      <h3>Voice orchestrator</h3>
+      Talk hands-free to a workspace-wide agent that inspects threads, reads terminals, opens focused chats, and routes tasks using OpenAI Realtime or Grok Voice.
     </td>
     <td valign="top">
-      <h3>Bounded collaboration</h3>
-      An agent can ask another agent for help or start a short-lived worker. Questions, approvals, and results stay visible in the thread that asked.
+      <h3>Persistent terminal workspaces</h3>
+      Split terminal panes live alongside chat, survive navigation and app restarts, and reconnect supported agent CLIs to their active sessions automatically.
     </td>
   </tr>
   <tr>
+    <td valign="top">
+      <h3>Custom agents &amp; collaboration</h3>
+      Give named agents their own rules, memory, inbox, dashboard, and server-side schedules — plus bounded delegation with approvals routed back to your thread.
+    </td>
     <td valign="top">
       <h3>Thread artifacts</h3>
-      Publish revisioned web pages, Markdown, images, PDFs, or data from any chat. Signed URLs make them viewable from every authorized client.
-    </td>
-    <td valign="top">
-      <h3>Recoverable failures</h3>
-      When a provider stops a turn for a limit, refusal, or outage, the thread pauses with its context intact. You choose: resume, switch model, or switch account.
+      Publish revisioned interactive HTML previews, Markdown reports, images, PDFs, or structured data from any thread and inspect them from desktop, browser, or phone.
     </td>
   </tr>
   <tr>
     <td valign="top">
-      <h3>External providers</h3>
-      Connect any separately installed provider through the versioned <code>solla.provider-bridge/1</code> MCP contract.
+      <h3>Automatic failover &amp; recovery</h3>
+      When a provider hits a rate limit, refusal, or outage, your turn pauses with full context intact — switch accounts, swap models, or resume cleanly without losing progress.
     </td>
     <td valign="top">
-      <h3>Remote-first clients</h3>
-      Desktop, responsive web, and native iOS and Android clients all drive the same environment, over LAN, Tailscale, or a relay.
+      <h3>Desktop, web, and mobile</h3>
+      Run locally on macOS, Windows, or Linux and pair browsers or native iOS and Android apps over LAN, Tailscale, or a secure relay.
     </td>
   </tr>
 </table>
+
+## Vibe Kanban
+
+Turn backlogs into reviewed, merge-ready updates. Each ticket runs in its own Git worktree, gets checked by an independent Reviewer with structured verification evidence, and surfaces a single **Approve & Ship** bar once it clears your quality bar.
+
+<p align="center">
+  <a href="./docs/media/readme/vibe-board.png">
+    <img src="./docs/media/readme/vibe-board.png" alt="Solla Code Vibe Kanban board showing queued, in-progress, and staged tasks with live agent status, grades, and Approve and Ship controls" width="1000" />
+  </a>
+</p>
 
 ## See it in action
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <a href="./docs/media/readme/terminal-workspaces.gif"><img src="./docs/media/readme/terminal-workspaces.gif" alt="Two Solla Code terminal panes: one prints the search implementation, the other runs five passing Node tests" /></a>
-      <p><b>Terminal workspaces.</b> Read the implementation in one pane while the other runs the project's five search tests for real.</p>
+      <a href="./docs/media/readme/multi-provider.gif"><img src="./docs/media/readme/multi-provider.gif" alt="Switching providers and models inside the Solla Code thread composer" /></a>
+      <p><b>Multi-provider threads.</b> Pick the right provider and model for each task without leaving your workspace or switching apps.</p>
     </td>
     <td width="50%" valign="top">
-      <a href="./docs/media/readme/thread-artifacts.gif"><img src="./docs/media/readme/thread-artifacts.gif" alt="Opening revision two of the Lumen dashboard artifact beside its conversation, maximizing it, and restoring the panel" /></a>
-      <p><b>Thread artifacts.</b> Open a dashboard revision beside the chat that produced it, expand it, then bring the conversation back.</p>
+      <a href="./docs/media/readme/provider-failover.gif"><img src="./docs/media/readme/provider-failover.gif" alt="Automatic account handoff banner when a primary provider reaches its usage limit" /></a>
+      <p><b>Quota tracking &amp; failover.</b> Keep live usage bars in view and hand off cleanly to a backup account when a plan hits its limit.</p>
     </td>
   </tr>
   <tr>
     <td valign="top">
-      <a href="./docs/media/readme/custom-agents.gif"><img src="./docs/media/readme/custom-agents.gif" alt="Opening the Code Reviewer agent and its saved working rules" /></a>
-      <p><b>Custom agents.</b> Open the Code Reviewer agent and read the rules that define how it works.</p>
+      <a href="./docs/media/readme/voice-orchestrator.gif"><img src="./docs/media/readme/voice-orchestrator.gif" alt="Voice orchestrator answering a spoken question about projects in the workspace" /></a>
+      <p><b>Voice orchestrator.</b> Ask about active threads, projects, or terminals out loud and get a live spoken and written response.</p>
     </td>
     <td valign="top">
-      <a href="./docs/media/readme/voice-orchestrator.gif"><img src="./docs/media/readme/voice-orchestrator.gif" alt="The voice orchestrator naming the projects in a demonstration workspace" /></a>
-      <p><b>Voice orchestrator.</b> Ask about the workspace out loud and hear a live answer. The prompt is synthesized speech; the response is a real provider reply.</p>
+      <a href="./docs/media/readme/terminal-workspaces.gif"><img src="./docs/media/readme/terminal-workspaces.gif" alt="Split terminal panes showing source code alongside live passing tests" /></a>
+      <p><b>Terminal workspaces.</b> Inspect code in one pane while running tests or CLIs in another, persisted across sessions.</p>
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="./docs/media/readme/thread-artifacts.gif"><img src="./docs/media/readme/thread-artifacts.gif" alt="Opening a revisioned dashboard artifact beside its chat thread, expanding it, and returning to chat" /></a>
+      <p><b>Thread artifacts.</b> Open live revisioned previews beside the conversation that built them, expand full-width, or share across paired devices.</p>
+    </td>
+    <td valign="top">
+      <a href="./docs/media/readme/custom-agents.gif"><img src="./docs/media/readme/custom-agents.gif" alt="Opening a named Code Reviewer custom agent and inspecting its working rules" /></a>
+      <p><b>Custom agents.</b> Configure specialized agents with persistent rules, schedules, dashboards, and inbox notifications.</p>
     </td>
   </tr>
 </table>
 
-<p align="center"><sub>Recordings of the production client running against a disposable demonstration workspace with made-up projects. The capture scripts and their limits are documented in <a href="./tools/motion/README.md">tools/motion</a>.</sub></p>
+<p align="center"><sub>Captured directly from the Solla Code client against disposable demo workspaces. Capture tooling lives in <a href="./tools/motion/README.md">tools/motion</a>.</sub></p>
 
 ## Quick start
 
@@ -121,100 +143,95 @@ vp i
 **2. Run** the server and web client:
 
 ```bash
-vp run dev            # this machine only
-vp run dev --share    # also reachable from your tailnet
+vp run dev            # local machine only
+vp run dev --share    # also reachable over your LAN or Tailscale
 ```
 
-**3. Open** the complete `pairingUrl` the runner prints. The token in it is required, so the bare origin is not enough.
+**3. Open** the full `pairingUrl` printed in the terminal (it includes the one-time pairing token).
 
-The runner prints the real ports it chose. Each worktree keeps its state in its own gitignored `.t3` directory.
+Each checkout keeps its local state in its own gitignored `.t3` folder and selects open ports automatically.
 
 > [!TIP]
-> Prefer an installer? Builds published by this fork are on [Solla Code Releases](https://github.com/sollaholla/sollacode/releases). The source in this repository can be newer than the latest published build.
-
-> [!NOTE]
-> `npx t3`, the `t3-code` Homebrew cask, and the upstream hosted services install or host **T3 Code**, not this fork. Internal names such as `@t3tools/*`, `T3CODE_*`, `t3.json`, and the `t3` executable are kept for compatibility only. See [Fork identity](./docs/reference/fork-identity.md).
+> Prefer a desktop installer? Download packaged builds from [Solla Code Releases](https://github.com/sollaholla/sollacode/releases).
 
 ## Providers
 
-Solla Code drives provider software that is already installed and signed in on the host. Settings can install a missing CLI for you; signing in stays your own step.
+Solla Code connects to provider CLIs already installed and authenticated on your host. Settings can install missing CLIs for you while sign-in stays on your machine.
 
 | Provider                                              | Host setup                                   | Highlights                                                     |
 | ----------------------------------------------------- | -------------------------------------------- | -------------------------------------------------------------- |
-| [Codex](./docs/providers/codex.md)                    | Install Codex CLI, run `codex login`         | App-server protocol, approvals, usage status, session resume   |
+| [Codex](./docs/providers/codex.md)                    | Install Codex CLI, run `codex login`         | App-server protocol, Shared Mode, usage bar, approvals, resume |
 | [Claude Code](./docs/providers/claude.md)             | Install Claude Code, run `claude auth login` | Agent SDK events, rate-limit status, approvals, session resume |
+| [Antigravity](./docs/providers/antigravity.md)        | Install `agy` and sign in from a terminal    | Streamed tools, Shared Mode, model discovery, native resume    |
 | [Cursor](https://cursor.com/cli)                      | Install Cursor CLI, run `cursor-agent login` | Agent sessions and model selection                             |
-| [Grok Build](https://x.ai/cli)                        | Install Grok CLI, run `grok login`           | Thought streaming, usage status, session resume                |
+| [Grok Build](https://x.ai/cli)                        | Install Grok CLI, run `grok login`           | Thought streaming, usage status, account failover, resume      |
 | [OpenCode](./docs/providers/opencode.md)              | Install OpenCode, run `opencode auth login`  | Agent sessions, free models, model selection                   |
-| [Antigravity](./docs/providers/antigravity.md)        | Install `agy` and sign in from a terminal    | Streamed tools, model discovery, native resume                 |
 | [Deep Code](./docs/providers/deepcode.md)             | Install `deepcode`, add a DeepSeek API key   | Model and effort selection, native resume                      |
 | [Muse Code](./docs/providers/muse.md)                 | Install `muse`, run `muse login`             | Live reasoning and tools, native steering, image input         |
 | [Kimi Code](./docs/providers/kimi.md)                 | Install `kimi`, run `kimi login`             | Thinking, tools, plans, images, session resume                 |
-| [MCP Provider Bridge](./docs/providers/mcp-bridge.md) | Point Settings at a trusted local bridge     | Versioned capability negotiation for external providers        |
+| [MCP Provider Bridge](./docs/providers/mcp-bridge.md) | Point Settings at a trusted local bridge     | Versioned `solla.provider-bridge/1` capability negotiation     |
 
-Features turn on only when a provider's adapter or bridge advertises them. The [provider guide](./docs/providers/README.md) covers setup, limits, and verification status for each one.
+Capabilities turn on automatically based on what each provider adapter advertises. See the [Provider guide](./docs/providers/README.md) for full setup and verification notes.
 
 ## Clients and remote access
 
-One environment stays authoritative for its projects, credentials, agents, threads, terminals, and artifacts. Clients connect to it rather than copying its state.
+One host environment remains authoritative for projects, credentials, threads, terminals, agents, and artifacts. Every connected client views and controls the same live state.
 
-| Surface     | Best for                                    | Notes                                                                                                 |
-| ----------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| **Desktop** | Hosting and full-time local work            | Electron shell with desktop lifecycle, permissions, updates, and host integration.                    |
-| **Web**     | Browsers on the LAN, Tailscale, and tunnels | The same-origin web app pairs with a server and adapts to desktop and phone layouts.                  |
-| **Mobile**  | Directing work away from the desk           | Native iOS and Android clients for threads, agents, approvals, and artifacts. Terminals stay in chat. |
+| Surface     | Best for                                    | Highlights                                                                                         |
+| ----------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| **Desktop** | Hosting and full-time local development     | Electron shell with tray/menu-bar controls, permissions, auto-updates, and deep host integration.  |
+| **Web**     | Browsers on LAN, Tailscale, or tunnels      | Responsive web client served from your host with explicit token pairing and desktop/phone layouts. |
+| **Mobile**  | Reviewing, steering, and approving remotely | Native iOS and Android clients for threads, Vibe boards, custom agents, approvals, and artifacts.  |
 
-Remote connections use explicit pairing and environment-scoped identities. Artifact files are served through short-lived signed URLs from the owning host, so a remote browser can render an artifact without learning a private file path. Read [Remote access](./docs/user/remote-access.md) for the trust boundaries.
+Remote clients connect through explicit pairing and environment-scoped identities, and artifacts load via short-lived signed URLs without exposing host paths. Read [Remote access](./docs/user/remote-access.md) for security details.
 
-## Feature guide
+## Feature deep dives
 
 <details>
-<summary><b>Orchestrator and voice</b></summary>
+<summary><b>Vibe Kanban boards</b></summary>
 <br />
 
-The orchestrator is one pinned agent for the whole workspace. It can read and search threads, inspect projects, list terminals and read their output, send messages, type into live terminals, create threads, and rename or settle work. Higher-authority actions run only when its configured authority allows them.
-
-Spoken and typed turns land in the same durable orchestrator thread. OpenAI Realtime uses WebRTC; Grok Voice uses WebSocket PCM audio with a short-lived client secret minted by the server, so long-lived voice keys never leave it. Read [The orchestrator](./docs/user/orchestrator.md) and [Grok Voice setup](./docs/integrations/orchestrator-grok-voice.md).
+Vibe boards automate multi-step engineering workflows on any Git project. Each ticket runs on an isolated worktree branch (or directly in a folder), supports optional Advisor planning, undergoes independent review against a configurable target grade with verified test receipts, and merges through a dedicated Release audit. Read [Vibe boards](./docs/user/vibe.md).
 
 </details>
 
 <details>
-<summary><b>Terminal mode</b></summary>
+<summary><b>Shared Mode &amp; provider reliability</b></summary>
 <br />
 
-Web and desktop threads switch between chat and a full terminal workspace without changing thread identity. Pane layout and sizing persist separately from the PTY session. Hidden renderers can be released while the server keeps the terminals running, and provider-specific resume records reconnect supported CLIs to the right session after a relaunch.
-
-Chats and the orchestrator can list open panes, see which thread owns each one, read the screen, and type into them through scoped terminal tools. Read [Terminal mode](./docs/user/terminal-mode.md).
+Shared Mode coordinates concurrent chats and Vibe workers through one live Codex or Antigravity session so context stays unified without spinning up redundant backends. Across all providers, health, quota telemetry, approvals, structured questions, and interruptions stay typed per turn — and failed or rate-limited turns pause cleanly with context preserved. Read [Shared backend mode](./docs/user/shared-backend-mode.md) and [Provider account switching](./docs/user/provider-account-switching.md).
 
 </details>
 
 <details>
-<summary><b>Agents and collaboration</b></summary>
+<summary><b>Voice orchestrator</b></summary>
 <br />
 
-Each custom agent has a persistent chat plus Tasks, Artifact, Inbox, and Collaborate views. Scheduling runs on the server, so it survives closed pages and restarts. Recurring work that an agent creates or materially changes stays a draft until you approve it.
-
-Collaboration is bounded by the environment. An agent can delegate to another agent on the same host or start an ephemeral worker for a focused task, and human questions and approvals return to the thread that started the work. Read [Custom agents](./docs/user/custom-agents.md) and [Custom-agent architecture](./docs/architecture/custom-agent-workspaces.md).
+The orchestrator is a single pinned workspace agent that searches threads, reads terminals, creates chats, and routes work within its configured authority. Spoken and typed turns share one durable transcript. OpenAI Realtime streams over WebRTC; Grok Voice streams PCM audio using short-lived server-minted tokens so long-lived API keys never leave your host. Read [The orchestrator](./docs/user/orchestrator.md) and [Grok Voice setup](./docs/integrations/orchestrator-grok-voice.md).
 
 </details>
 
 <details>
-<summary><b>Artifacts</b></summary>
+<summary><b>Terminal workspaces</b></summary>
 <br />
 
-Thread artifacts are named, revisioned bundles owned by a thread. Web bundles render in an opaque sandbox that blocks popups, downloads, forms, same-origin access, and top-level navigation. Mobile WebViews accept only the selected host's signed asset subtree.
-
-A custom agent's Artifact Dashboard is separate: a structured schedule, metrics, checklist, table, timeline, or cards view, or an HTML/CSS page in the same sandbox. Read [Thread artifacts](./docs/user/thread-artifacts.md) and [Artifact architecture](./docs/architecture/thread-artifacts.md).
+Switch any desktop or web thread into a split terminal workspace without losing thread identity. Pane layouts persist separately from PTY sessions, background terminals stay alive when switching tabs, and supported CLIs reconnect to their native sessions on relaunch. Read [Terminal mode](./docs/user/terminal-mode.md).
 
 </details>
 
 <details>
-<summary><b>Provider status, approvals, and pausing</b></summary>
+<summary><b>Custom agents &amp; collaboration</b></summary>
 <br />
 
-Provider adapters translate each provider's native events into one typed orchestration model. Health, sign-in, model availability, quota signals, approval requests, structured questions, interruptions, and completion all stay attached to their provider instance, session, and turn.
+Named custom agents come with persistent chat, Tasks, Artifact Dashboards, Inbox notifications, and server-side scheduling that runs even when every browser tab is closed. Agents can consult peers or spawn bounded workers while routing questions and approvals back to the initiating thread. Read [Custom agents](./docs/user/custom-agents.md) and [Custom-agent architecture](./docs/architecture/custom-agent-workspaces.md).
 
-Solla Code runs the model you picked and never switches it behind your back. When a provider stops a turn, the thread pauses with its context intact and waits for your decision.
+</details>
+
+<details>
+<summary><b>Thread artifacts</b></summary>
+<br />
+
+Publish named, revisioned web bundles, Markdown documents, images, PDFs, or datasets directly from chat. HTML artifacts render inside an opaque sandbox that blocks popups, forms, downloads, and top-level navigation across desktop, web, and mobile clients. Read [Thread artifacts](./docs/user/thread-artifacts.md) and [Artifact architecture](./docs/architecture/thread-artifacts.md).
 
 </details>
 
@@ -222,65 +239,65 @@ Solla Code runs the model you picked and never switches it behind your back. Whe
 
 ```mermaid
 flowchart LR
-    C[Web, Desktop, Mobile] -->|Typed HTTP and WebSocket contracts| S[Node.js server]
-    S --> O[Event-sourced orchestration]
-    O --> P[Provider adapters]
-    P --> X[Codex, Claude, Cursor, Grok, OpenCode, MCP, ...]
-    O --> W[Queue-backed reactors and receipts]
-    O --> D[(Environment-local durable state)]
-    S --> A[Signed artifact assets]
+    C[Desktop · Web · Mobile] -->|Typed HTTP & WebSocket RPC| S[Node.js Host Server]
+    S --> O[Event-Sourced Orchestration]
+    O --> V[Vibe Kanban Scheduler & Receipts]
+    O --> P[Provider Adapters & Shared Backend]
+    P --> X[Codex · Claude · AGY · Cursor · Grok · MCP]
+    O --> D[(Local Durable SQLite State)]
+    S --> A[Signed Artifact & Media Assets]
 ```
 
-The server turns typed client commands into persisted events, projects the read model that clients render, and keeps provider-specific complexity behind adapter boundaries. Queue-backed reactors handle side effects such as provider commands and checkpoints, and typed receipts let orchestration and tests wait for real milestones instead of polling timers.
+The server turns typed commands into persisted events, projects the live read model to every connected surface, and isolates provider-specific protocols behind clean adapters. Queue-backed reactors handle side effects, checkpoints, and verification receipts deterministically.
 
-| Area                                                  | Location                                               |
-| ----------------------------------------------------- | ------------------------------------------------------ |
-| Server, WebSocket transport, providers, orchestration | [`apps/server`](./apps/server)                         |
-| React web client                                      | [`apps/web`](./apps/web)                               |
-| Electron desktop shell                                | [`apps/desktop`](./apps/desktop)                       |
-| React Native mobile clients                           | [`apps/mobile`](./apps/mobile)                         |
-| Shared wire schemas                                   | [`packages/contracts`](./packages/contracts)           |
-| Shared web and mobile runtime                         | [`packages/client-runtime`](./packages/client-runtime) |
-| Runtime utilities                                     | [`packages/shared`](./packages/shared)                 |
+| Package / App                                          | Role                                                          |
+| ------------------------------------------------------ | ------------------------------------------------------------- |
+| [`apps/server`](./apps/server)                         | Node.js server, WebSocket RPC, orchestration, Vibe, providers |
+| [`apps/web`](./apps/web)                               | React & Vite+ web client                                      |
+| [`apps/desktop`](./apps/desktop)                       | Electron desktop wrapper and host integration                 |
+| [`apps/mobile`](./apps/mobile)                         | React Native iOS & Android clients                            |
+| [`packages/contracts`](./packages/contracts)           | Shared Effect Schema wire contracts                           |
+| [`packages/client-runtime`](./packages/client-runtime) | State and runtime shared across web and mobile                |
+| [`packages/shared`](./packages/shared)                 | Shared pure utilities                                         |
 
-Start with the [Architecture overview](./docs/architecture/overview.md), [Connection runtime](./docs/architecture/connection-runtime.md), and [Encyclopedia](./docs/reference/encyclopedia.md).
+Explore the [Architecture overview](./docs/architecture/overview.md), [Connection runtime](./docs/architecture/connection-runtime.md), and [Encyclopedia](./docs/reference/encyclopedia.md).
 
 ## Documentation
 
 <table>
   <tr>
     <td width="33%" valign="top">
-      <b>Use it</b><br />
-      <a href="./docs/getting-started/quick-start.md">Getting started</a><br />
-      <a href="./docs/user/remote-access.md">Remote access</a><br />
-      <a href="./docs/user/orchestrator.md">Orchestrator</a><br />
+      <b>Guides</b><br />
+      <a href="./docs/getting-started/quick-start.md">Quick start</a><br />
+      <a href="./docs/user/vibe.md">Vibe Kanban boards</a><br />
+      <a href="./docs/user/shared-backend-mode.md">Shared Mode</a><br />
+      <a href="./docs/user/orchestrator.md">Voice orchestrator</a><br />
       <a href="./docs/user/custom-agents.md">Custom agents</a><br />
       <a href="./docs/user/terminal-mode.md">Terminal mode</a><br />
-      <a href="./docs/user/thread-artifacts.md">Thread artifacts</a>
+      <a href="./docs/user/thread-artifacts.md">Thread artifacts</a><br />
+      <a href="./docs/user/remote-access.md">Remote access</a>
     </td>
     <td width="33%" valign="top">
-      <b>Understand it</b><br />
+      <b>Architecture &amp; Providers</b><br />
       <a href="./docs/architecture/overview.md">Architecture overview</a><br />
       <a href="./docs/architecture/connection-runtime.md">Connection runtime</a><br />
-      <a href="./docs/providers/README.md">Provider guides</a><br />
-      <a href="./docs/reference/encyclopedia.md">Encyclopedia</a><br />
-      <a href="./docs/reference/fork-identity.md">Fork identity</a>
+      <a href="./docs/architecture/shared-backend.md">Shared backend</a><br />
+      <a href="./docs/providers/README.md">Provider setup guides</a><br />
+      <a href="./docs/reference/encyclopedia.md">Encyclopedia</a>
     </td>
     <td width="33%" valign="top">
-      <b>Ship it</b><br />
-      <a href="./docs/operations/ci.md">CI operations</a><br />
-      <a href="./docs/operations/release.md">Release operations</a><br />
-      <a href="./CONTRIBUTING.md">Contributing</a><br />
-      <a href="./docs/README.md">Full documentation index</a>
+      <b>Operations &amp; Contributing</b><br />
+      <a href="./docs/operations/ci.md">CI pipeline</a><br />
+      <a href="./docs/operations/release.md">Release workflow</a><br />
+      <a href="./CONTRIBUTING.md">Contributing guide</a><br />
+      <a href="./docs/README.md">Full docs index</a>
     </td>
   </tr>
 </table>
 
-## Development and quality
+## Development & contributing
 
-The CI badge reflects the latest `main` result on GitHub Actions: repository checks, tests, mobile native static analysis, and release smoke validation. See [CI operations](./docs/operations/ci.md) for the pipeline.
-
-While developing, run the smallest focused proof for the behavior you changed:
+Run focused checks while iterating on a change:
 
 ```bash
 vp test run path/to/focused.test.ts
@@ -288,22 +305,12 @@ vp lint path/to/changed.ts --report-unused-disable-directives
 vp fmt --check path/to/changed.ts
 ```
 
-Verify frontend changes on every affected surface. Provider-shaped changes need an explicit support decision for each provider and configured MCP bridge. Changes that cross the wire belong in `packages/contracts` and must be followed through the server, web, desktop, and mobile consumers.
+Read [CONTRIBUTING.md](./CONTRIBUTING.md) before opening a pull request. Keep changes scoped, add targeted regression tests for behavioral changes, and include before-and-after visuals for UI updates.
 
-## Contributing
+## License & attribution
 
-Read [CONTRIBUTING.md](./CONTRIBUTING.md) before proposing changes. Keep each contribution focused, preserve performance and remote behavior, add a targeted regression test for backend behavior, and attach real before and after media for user-visible UI work.
+Solla Code is licensed under the [MIT License](./LICENSE).
 
-For the upstream project's community and support channels, visit [T3 Code](https://github.com/pingdotgg/t3code) and the [T3 Code Discord](https://discord.gg/jn4EGJjrvv).
-
-## Credits
-
-Solla Code is a downstream project built on [T3 Code](https://github.com/pingdotgg/t3code), created by [T3 Tools](https://t3.codes) and its contributors. The architecture, product principles, and much of the original implementation come from that open source project. Solla-specific work builds on that foundation with gratitude and keeps attribution in the repository history and license.
-
-Thank you to the maintainers and contributors of T3 Code, Vite+, Effect, React, Electron, React Native, and the provider ecosystems that make this project possible.
-
-## License
-
-This repository is licensed under the [MIT License](./LICENSE).
+Solla Code originated as an independently maintained offshoot of [T3 Code](https://github.com/pingdotgg/t3code) by [T3 Tools](https://t3.codes) and retains internal package compatibility names documented in [Fork identity](./docs/reference/fork-identity.md). Thank you to the contributors of T3 Code, Vite+, Effect, React, Electron, React Native, and the coding-agent provider ecosystems.
 
 Copyright (c) 2026 T3 Tools Inc.
