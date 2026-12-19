@@ -1,5 +1,6 @@
 import { assignableProvider, isProviderDriverKind, isProviderAvailable } from "./providerDriver.ts";
 import {
+  DEFAULT_SHARED_USAGE_BUDGET_CONFIG,
   type ModelSelection,
   type ProviderDriverKind,
   type ProviderInstanceId,
@@ -203,10 +204,35 @@ function mergeSharedBackendSettings(
     }
     providerSelections = Object.keys(next).length ? next : undefined;
   }
+  const usageBudget =
+    patch.usageBudget === undefined
+      ? current.usageBudget
+      : {
+          ...(current.usageBudget ?? DEFAULT_SHARED_USAGE_BUDGET_CONFIG),
+          ...(patch.usageBudget.enabled !== undefined
+            ? { enabled: patch.usageBudget.enabled }
+            : {}),
+          ...(patch.usageBudget.windowMinutes !== undefined
+            ? { windowMinutes: patch.usageBudget.windowMinutes }
+            : {}),
+          ...(patch.usageBudget.maxWeightedUsage !== undefined
+            ? { maxWeightedUsage: patch.usageBudget.maxWeightedUsage }
+            : {}),
+          ...(patch.usageBudget.maxModelCalls !== undefined
+            ? { maxModelCalls: patch.usageBudget.maxModelCalls }
+            : {}),
+          ...(patch.usageBudget.sustainedBreachesRequired !== undefined
+            ? { sustainedBreachesRequired: patch.usageBudget.sustainedBreachesRequired }
+            : {}),
+          ...(patch.usageBudget.cooldownMinutes !== undefined
+            ? { cooldownMinutes: patch.usageBudget.cooldownMinutes }
+            : {}),
+        };
   return {
     ...(providerSelections ? { providerSelections } : {}),
     maxActiveThreads: patch.maxActiveThreads ?? current.maxActiveThreads,
     instances,
+    ...(usageBudget ? { usageBudget } : {}),
   };
 }
 

@@ -10,6 +10,7 @@ import {
   ProviderInstanceConfig,
   ProviderInstanceId,
 } from "../providerInstance.ts";
+import { SharedUsageBudgetConfig, SharedUsageBudgetConfigPatch } from "../sharedUsage.ts";
 import { DEFAULT_SPARK_SUMMARY_CHARS, SparkSummaryChars } from "../spark.ts";
 import { OrchestratorSettings, OrchestratorSettingsPatch } from "./orchestrator.ts";
 import {
@@ -89,6 +90,8 @@ export const SharedBackendSettings = Schema.Struct({
   instances: Schema.Record(ProviderInstanceId, SharedBackendInstanceConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  /** Optional owner-set advisory budget for sustained shared-mode usage alerts (off by default). */
+  usageBudget: Schema.optionalKey(SharedUsageBudgetConfig),
 }).pipe(Schema.withDecodingDefault(Effect.succeed({})));
 export type SharedBackendSettings = typeof SharedBackendSettings.Type;
 
@@ -105,6 +108,8 @@ export const SharedBackendSettingsPatch = Schema.Struct({
   instances: Schema.optionalKey(
     Schema.Record(ProviderInstanceId, Schema.NullOr(SharedBackendInstanceConfig)),
   ),
+  /** Merges optional advisory budget fields into `sharedBackend.usageBudget`. */
+  usageBudget: Schema.optionalKey(SharedUsageBudgetConfigPatch),
 });
 export type SharedBackendSettingsPatch = typeof SharedBackendSettingsPatch.Type;
 

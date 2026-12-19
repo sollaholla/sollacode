@@ -40,9 +40,11 @@
  */
 import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import {
+  DEFAULT_SHARED_USAGE_BUDGET_CONFIG,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
   ServerSettings,
+  type SharedUsageBudgetConfig,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -55,6 +57,7 @@ import { ProviderInstanceRegistryMutator } from "../Services/ProviderInstanceReg
 import * as Path from "effect/Path";
 import * as FileSystem from "effect/FileSystem";
 import { ServerConfig } from "../../config.ts";
+import { configureSharedUsageLedger } from "../sharedUsageLedger.ts";
 import { makeSharedConversation } from "./sharedConversation.ts";
 import { ProviderInstanceRegistryMutableLayer } from "./ProviderInstanceRegistryLive.ts";
 
@@ -122,9 +125,16 @@ export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
         : deriveProviderInstanceConfigMap(settings);
 
     const path = yield* Path.Path;
-    const attachmentsDir = (yield* ServerConfig).attachmentsDir;
+    const serverConfig = yield* ServerConfig;
+    const attachmentsDir = serverConfig.attachmentsDir;
     const fileSystem = yield* FileSystem.FileSystem;
     const root = path.parse(path.resolve(".")).root;
+    let currentUsageBudget: SharedUsageBudgetConfig =
+      settings?.sharedBackend.usageBudget ?? DEFAULT_SHARED_USAGE_BUDGET_CONFIG;
+    const usageLedger = configureSharedUsageLedger({
+      persistPath: path.join(serverConfig.stateDir, "shared-usage-ledger.json"),
+      getBudgetConfig: () => currentUsageBudget,
+    });
     const enabled = serverSettings.getSettings.pipe(
       Effect.map((settings) => settings.chatMode === "shared-backend"),
       Effect.orElseSucceed(() => false),
@@ -140,6 +150,7 @@ export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
             root,
             enabled,
             { attachmentsDir, fileSystem, path },
+            { usageLedger },
           );
           return { ...instance, adapter };
         }),
@@ -153,6 +164,8 @@ export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
         yield* changes.pipe(
           Stream.runForEach((next) =>
             Effect.gen(function* () {
+              currentUsageBudget =
+                next.sharedBackend.usageBudget ?? DEFAULT_SHARED_USAGE_BUDGET_CONFIG;
               yield* mutator
                 .reconcile(deriveProviderInstanceConfigMap(next))
                 .pipe(

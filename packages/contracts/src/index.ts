@@ -52,5 +52,6 @@ export * from "./appUpdate.ts";
 export * from "./devices.ts";
 export * from "./relayedEnvironments.ts";
 export * from "./resourceTelemetry.ts";
+export * from "./sharedUsage.ts";
 export * from "./webPageLifecycle.ts";
 export * from "./rpc.ts";

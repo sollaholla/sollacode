@@ -25,6 +25,7 @@ import {
   ResourceTelemetryRetryResult,
   ResourceTelemetrySnapshot,
 } from "../resourceTelemetry.ts";
+import { SharedUsageResetInput, SharedUsageSnapshot } from "../sharedUsage.ts";
 import {
   ChatHistoryCleanupError,
   ChatHistoryCleanupInput,
@@ -252,6 +253,18 @@ export const WsServerDiscoverSourceControlRpc = Rpc.make(WS_METHODS.serverDiscov
 export const WsServerGetTraceDiagnosticsRpc = Rpc.make(WS_METHODS.serverGetTraceDiagnostics, {
   payload: Schema.Struct({}),
   success: ServerTraceDiagnosticsResult,
+  error: EnvironmentAuthorizationError,
+});
+
+export const WsServerGetSharedUsageRpc = Rpc.make(WS_METHODS.serverGetSharedUsage, {
+  payload: Schema.Struct({}),
+  success: SharedUsageSnapshot,
+  error: EnvironmentAuthorizationError,
+});
+
+export const WsServerResetSharedUsageRpc = Rpc.make(WS_METHODS.serverResetSharedUsage, {
+  payload: SharedUsageResetInput,
+  success: SharedUsageSnapshot,
   error: EnvironmentAuthorizationError,
 });
 

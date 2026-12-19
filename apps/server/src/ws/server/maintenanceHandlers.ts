@@ -34,6 +34,7 @@ import * as OrchestrationEngine from "../../orchestration/Services/Orchestration
 import * as ProjectionSnapshotQuery from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { makeChatHistoryCleanup } from "../../persistence/ChatHistoryCleanup.ts";
 import * as DatabaseCompaction from "../../persistence/DatabaseCompaction.ts";
+import { getSharedUsageLedger } from "../../provider/sharedUsageLedger.ts";
 import * as ResourceTelemetry from "../../resourceTelemetry/ResourceTelemetry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import {
@@ -53,6 +54,8 @@ const isStorageError = Schema.is(ProjectStorageError);
 type MaintenanceServerHandlers = Pick<
   ServerWsHandlers,
   | typeof WS_METHODS.serverGetTraceDiagnostics
+  | typeof WS_METHODS.serverGetSharedUsage
+  | typeof WS_METHODS.serverResetSharedUsage
   | typeof WS_METHODS.serverGetProcessDiagnostics
   | typeof WS_METHODS.serverGetProcessResourceHistory
   | typeof WS_METHODS.serverGetResourceTelemetryHistory
@@ -382,6 +385,26 @@ export const makeMaintenanceServerHandlers = (
           TraceDiagnostics.readTraceDiagnostics({
             traceFilePath: config.serverTracePath,
             maxFiles: config.traceMaxFiles,
+          }),
+          {
+            "rpc.aggregate": "server",
+          },
+        ),
+      [WS_METHODS.serverGetSharedUsage]: (_input) =>
+        observeRpcEffect(
+          WS_METHODS.serverGetSharedUsage,
+          Effect.sync(() => getSharedUsageLedger().snapshot()),
+          {
+            "rpc.aggregate": "server",
+          },
+        ),
+      [WS_METHODS.serverResetSharedUsage]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.serverResetSharedUsage,
+          Effect.sync(() => {
+            const ledger = getSharedUsageLedger();
+            ledger.reset(input.instanceId);
+            return ledger.snapshot();
           }),
           {
             "rpc.aggregate": "server",

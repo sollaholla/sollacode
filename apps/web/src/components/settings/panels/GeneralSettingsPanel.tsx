@@ -35,6 +35,7 @@ import {
 } from "./GeneralDesktopAndAboutSections";
 import { GeneralModelsSection, GeneralVoiceSection } from "./GeneralModelsAndVoiceSections";
 import { GeneralChatModeRow } from "./SharedBackendSettingsSection";
+import { SharedUsageRow } from "../SharedUsageSection";
 import { GeneralStorageSection } from "./GeneralStorageSection";
 
 export function SoundAndVoiceSettingsPanel() {
@@ -158,6 +159,7 @@ function GeneralCoreSections() {
         ) : null}
 
         <GeneralChatModeRow />
+        <SharedUsageRow />
 
         <SettingsRow
           title="Resume unfinished threads on startup"
