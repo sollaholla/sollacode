@@ -18,7 +18,13 @@ import {
 import { ServerConfig } from "../../../config.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { isSharedHost } from "../../../provider/Layers/sharedConversationProtocol.ts";
-import { sharedHostOwnsChat } from "../../../provider/sharedConversationRegistry.ts";
+import * as Clock from "effect/Clock";
+import { noteVisualProgress } from "../../../provider/sharedVisualProgress.ts";
+import {
+  getSharedHostForChat,
+  getLiveSharedTurn,
+  sharedHostOwnsChat,
+} from "../../../provider/sharedConversationRegistry.ts";
 import { deriveWorktreeScratchDir } from "../../../vibe/vibeScratch.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { DisplayImageToolkit } from "./tools.ts";
@@ -228,6 +234,8 @@ export const displayImage = Effect.fn("DisplayImageToolkit.displayImage")(functi
     requestedChatId: input.chatId,
   });
 
+  const owner = getSharedHostForChat(targetThreadId);
+  const turn = getLiveSharedTurn(targetThreadId)?.turnId;
   const rawPath = input.path.trim();
   if (rawPath.length === 0 || rawPath.includes("\0")) {
     return yield* new DisplayImageError({
@@ -362,7 +370,10 @@ export const displayImage = Effect.fn("DisplayImageToolkit.displayImage")(functi
     Option.isSome(scratchRootOpt) &&
     isPathInsideRoot(pathSvc, resolvedFilePath, scratchRootOpt.value)
   ) {
-    const ownScratchCandidates = [threadRow.worktreePath, threadRow.workspaceRoot]
+    const ownScratchCandidates = [
+      threadRow.worktreePath,
+      owner && threadRow.worktreePath ? null : threadRow.workspaceRoot,
+    ]
       .filter((root): root is string => typeof root === "string" && root.trim().length > 0)
       .map((root) => deriveWorktreeScratchDir(config.scratchRootDir, root));
     const resolvedOwnScratchRoots = yield* Effect.forEach(ownScratchCandidates, (root) =>
@@ -382,8 +393,9 @@ export const displayImage = Effect.fn("DisplayImageToolkit.displayImage")(functi
   } else {
     const rawAllowedRoots = [
       threadRow.worktreePath,
-      threadRow.workspaceRoot,
-      NodeOS.tmpdir(),
+      owner && threadRow.worktreePath ? null : threadRow.workspaceRoot,
+      // A machine-wide temp directory also contains sibling chats' captures.
+      owner ? null : NodeOS.tmpdir(),
     ].filter((root): root is string => typeof root === "string" && root.trim().length > 0);
     const resolvedAllowedRoots = yield* Effect.forEach(rawAllowedRoots, (root) =>
       resolveRootOpt(root),
@@ -398,8 +410,9 @@ export const displayImage = Effect.fn("DisplayImageToolkit.displayImage")(functi
   if (!withinAllowedRoot) {
     return yield* new DisplayImageError({
       code: "path_outside_allowed_roots",
-      detail:
-        "Image path is outside the target chat's permitted workspace, scratch, attachment, or temporary directories.",
+      detail: owner
+        ? "Use an inspected image in this chat's worktree, scoped scratch or own media."
+        : "Image path is outside the target chat's permitted workspace, scratch, attachment, or temporary directories.",
     });
   }
 
@@ -456,6 +469,7 @@ export const displayImage = Effect.fn("DisplayImageToolkit.displayImage")(functi
     });
   }
 
+  if (turn) noteVisualProgress(targetThreadId, turn, "observed", yield* Clock.currentTimeMillis);
   const attachmentId = createAttachmentId(targetThreadId);
   if (!attachmentId) {
     return yield* new DisplayImageError({
@@ -516,6 +530,18 @@ export const displayImage = Effect.fn("DisplayImageToolkit.displayImage")(functi
   );
   const createdAt = DateTime.formatIso(yield* DateTime.now);
 
+  if (
+    owner !== getSharedHostForChat(targetThreadId) ||
+    turn !== getLiveSharedTurn(targetThreadId)?.turnId ||
+    (isSharedHost(invocation.threadId) && invocation.threadId !== owner)
+  ) {
+    yield* fs.remove(destinationPath, { force: true }).pipe(Effect.ignore);
+    return yield* new DisplayImageError({
+      code: "cross_chat_forbidden",
+      detail: "The owning shared session changed before the image could be posted.",
+    });
+  }
+
   yield* engine
     .dispatch({
       type: "thread.message.assistant.media.post",
@@ -537,6 +563,16 @@ export const displayImage = Effect.fn("DisplayImageToolkit.displayImage")(functi
       ),
     );
 
+  // Only a committed media post can satisfy the request. The turn may have
+  // closed during dispatch, so never look up a replacement request here.
+  if (turn)
+    noteVisualProgress(
+      targetThreadId,
+      turn,
+      "displayed",
+      yield* Clock.currentTimeMillis,
+      messageId,
+    );
   return {
     status: "displayed" as const,
     detail: "Displayed inline in chat.",

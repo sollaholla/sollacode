@@ -32,6 +32,7 @@ import {
   updateSharedRequestContext,
 } from "../sharedConversationRegistry.ts";
 import { makeSharedConversation, type SharedConversationOptions } from "./sharedConversation.ts";
+import { visualReminder, noteVisualProgress, visualEvidence } from "../sharedVisualProgress.ts";
 import { isSharedHost, sharedWaitMessage } from "./sharedConversationProtocol.ts";
 
 type Adapter = ProviderAdapterShape<ProviderAdapterError>;
@@ -231,6 +232,139 @@ function makeHarness(
 }
 
 describe("sharedContextCompaction", () => {
+  it.effect("closes chart metadata work without a visual continuation", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      const threadId = ThreadId.make("chart-api");
+      yield* h.adapter.startSession({ threadId, cwd: "/workspace", runtimeMode: "full-access" });
+      const { turnId } = yield* h.adapter.sendTurn({
+        threadId,
+        input: "Fix the chart metadata API. Server code only.",
+      });
+      assert.isTrue(
+        visualEvidence(getSharedRequestContext(threadId)!, "Rendered the updated chart."),
+      );
+      const final = "Fixed the chart metadata API. The endpoint now rejects empty IDs.";
+      yield* h.emitReply(threadId, turnId, "final", final);
+      yield* h.emitHostEvent("turn.completed", { state: "completed" });
+      assert.isUndefined(getSharedRequestContext(threadId));
+      assert.equal(h.sendTurnCalls.length, 1);
+      assert.isTrue(
+        h.emitted.some(
+          (event) =>
+            event.threadId === threadId &&
+            event.type === "content.delta" &&
+            event.payload.delta === final,
+        ),
+      );
+    }).pipe(Effect.scoped),
+  );
+  it.effect(
+    "uses visual intent for previews and does not trap unavailable tools or re-arm a delivered request",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        const threadId = ThreadId.make("ordinary");
+        yield* h.adapter.startSession({ threadId, cwd: "/workspace", runtimeMode: "full-access" });
+        const { turnId } = yield* h.adapter.sendTurn({ threadId, input: "Fix image metadata API" });
+        assert.isFalse(visualEvidence(getSharedRequestContext(threadId)!));
+        yield* h.adapter.sendTurn({ threadId, input: "Now design a dashboard" });
+        assert.isTrue(visualEvidence(getSharedRequestContext(threadId)!));
+        yield* h.emitReply(
+          threadId,
+          turnId,
+          "final",
+          "Rendered the dashboard. display_image is unavailable.",
+        );
+        assert.isUndefined(getSharedRequestContext(threadId));
+        const next = yield* h.adapter.sendTurn({ threadId, input: "Create a chart" });
+        noteVisualProgress(threadId, turnId, "displayed", 2, "old");
+        assert.deepEqual(getSharedRequestContext(threadId)?.receipts, []);
+        noteVisualProgress(threadId, next.turnId, "displayed", 3, "posted");
+        for (let i = 0; i < 12; i++)
+          recordSharedRequestReceipt(threadId, next.turnId, {
+            kind: "progress_note",
+            toolName: "progress",
+            receiptId: String(i),
+            summary: "step",
+            recordedAt: i + 4,
+          });
+        yield* h.emitReply(threadId, next.turnId, "final", "Rendered a chart.");
+        assert.isUndefined(getSharedRequestContext(threadId));
+      }).pipe(Effect.scoped),
+  );
+  it.effect(
+    "reminds only the ordinary chat with visual evidence once across follow-ups and failed delivery",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        const a = ThreadId.make("visual-a"),
+          b = ThreadId.make("visual-ab");
+        for (const threadId of [a, b])
+          yield* h.adapter.startSession({
+            threadId,
+            cwd: "/workspace/" + threadId,
+            runtimeMode: "full-access",
+          });
+        const ta = yield* h.adapter.sendTurn({ threadId: a, input: "Redesign the dashboard" });
+        assert.include(String(h.lastEnvelope().protocol), "first meaningful result");
+        const tb = yield* h.adapter.sendTurn({ threadId: b, input: "Fix image upload API" });
+        yield* h.emitReply(a, tb.turnId, "update", "Rendered the dashboard.");
+        assert.deepEqual(getSharedRequestContext(a)?.receipts, []);
+        yield* h.emitReply(a, ta.turnId, "update", "Rendered the dashboard.");
+        yield* h.adapter.sendTurn({ threadId: a, input: "Use shorter labels." });
+        assert.include(
+          JSON.stringify(h.lastEnvelope().activeContext),
+          "Inline delivery unconfirmed",
+        );
+        yield* h.emitReply(b, tb.turnId, "final", "Fixed image metadata validation.");
+        yield* h.emitReply(a, ta.turnId, "final", "Screenshot saved locally.");
+        assert.isUndefined(getSharedRequestContext(b));
+        assert.isDefined(getSharedRequestContext(a));
+        yield* h.emitHostEvent("turn.completed", { state: "completed" });
+        const repair = h.lastEnvelope();
+        assert.equal(repair.type, "missingReplies");
+        assert.deepEqual(repair.pending, [{ chatId: a, requestId: ta.turnId, visualReminder }]);
+        assert.include(JSON.stringify(repair.pending), "display_image");
+        assert.notInclude(String(repair.message), "Never replay");
+        yield* h.emitReply(a, ta.turnId, "update", "Captured another screenshot.");
+        yield* h.emitReply(
+          a,
+          ta.turnId,
+          "final",
+          "Inline post failed. The updated dashboard is saved.",
+        );
+        assert.isUndefined(getSharedRequestContext(a));
+        assert.isFalse(
+          h.emitted.some(
+            (e) => e.type === "content.delta" && e.payload.delta === "Screenshot saved locally.",
+          ),
+        );
+      }).pipe(Effect.scoped),
+  );
+  it.effect("does not interrupt opt-outs, pending decisions, recorded submissions or a stop", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      for (const kind of ["no images", "pending_approval", "recorded_submission", "AGENT_STOP"]) {
+        const threadId = ThreadId.make("chat-" + kind);
+        yield* h.adapter.startSession({ threadId, cwd: "/workspace", runtimeMode: "full-access" });
+        const { turnId } = yield* h.adapter.sendTurn({
+          threadId,
+          input: kind === "no images" ? "Fix layout, no images" : "Fix layout",
+        });
+        if (kind.includes("_") && kind !== "AGENT_STOP")
+          recordSharedRequestReceipt(threadId, turnId, {
+            kind,
+            toolName: "example",
+            receiptId: "1",
+            summary: "recorded",
+            recordedAt: 1,
+          });
+        yield* h.emitReply(threadId, turnId, "final", "Updated the layout. " + kind);
+        assert.isUndefined(getSharedRequestContext(threadId));
+      }
+    }).pipe(Effect.scoped),
+  );
   it.effect(
     "installs stable rules once per confirmed host session and sends compact deltas thereafter",
     () =>

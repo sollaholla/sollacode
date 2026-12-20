@@ -47,6 +47,13 @@ import {
 } from "../sharedConversationRegistry.ts";
 import { SharedRequestMonitor, type SharedMonitorPolicy } from "../sharedRequestMonitor.ts";
 import {
+  canRemind,
+  noteVisualProgress,
+  visualEvidence,
+  visualReminder,
+  reportsUnavailable,
+} from "../sharedVisualProgress.ts";
+import {
   SharedContextState,
   type ActiveSharedRequestRecord,
   type SharedContextCheckpointEvent,
@@ -142,6 +149,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       probeAt?: number;
       statusOnly?: boolean;
       lastUpdate?: string;
+      terminalReceipt?: boolean;
       continuations?: number;
       toolContinuations?: number;
       repair?: "batch" | "queued" | "deferred" | "focused" | "answered";
@@ -622,6 +630,20 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     });
   });
 
+  // Attach advice to an existing provider wake only. No polling, extra tool
+  // calls or dependency on another request's progress.
+  const takeVisualReminders = (pendingTurns: ReadonlyMap<ThreadId, TurnId>, time: number) => {
+    const reminders = new Set<ThreadId>();
+    for (const [chatId, requestId] of pendingTurns) {
+      const record = contextState.getActiveRecord(chatId, requestId);
+      if (record && canRemind(record) && !reports.get(chatId)?.terminalReceipt) {
+        noteVisualProgress(chatId, requestId, "reminded", time);
+        reminders.add(chatId);
+      }
+    }
+    return reminders;
+  };
+
   const flushCoalescedWakeups = Effect.gen(function* () {
     if (!host || !canSteer()) return;
     if (!nativeTurn && !pending.size) return;
@@ -632,17 +654,24 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     const allPureStallProbes = entries.every((entry) =>
       entry.events.every((event) => event.kind === "stall_probe"),
     );
+    const time = yield* Clock.currentTimeMillis;
+    const reminders = allPureStallProbes
+      ? takeVisualReminders(new Map(entries.map((e) => [e.chatId, e.requestId])), time)
+      : undefined;
     const inputPayload = allPureStallProbes
       ? encodeSharedMessage({
           type: "statusCheck",
-          pending: entries.map(({ chatId, requestId }) => ({ chatId, requestId })),
+          pending: entries.map(({ chatId, requestId }) => ({
+            chatId,
+            requestId,
+            ...(reminders?.has(chatId) ? { visualReminder } : {}),
+          })),
           message:
             "Report working or waiting for unfinished requests using their JSON IDs. " +
             completionHint,
         })
       : sharedEventWake(entries);
 
-    const time = yield* Clock.currentTimeMillis;
     for (const entry of entries) {
       unparkChat(entry.chatId, time);
     }
@@ -712,6 +741,14 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           const turnId = pending.get(chatId);
           if (!turnId) return;
           const time = yield* Clock.currentTimeMillis;
+          if (
+            observation.kind === "tool.receipt" &&
+            (observation.receiptKind === "recorded_submission" ||
+              observation.receiptKind.startsWith("pending_"))
+          ) {
+            const info = reports.get(chatId);
+            if (info) info.terminalReceipt = true;
+          }
           const outcome = monitor.observe(chatId, observation, time);
           if (outcome.localActivity) {
             const info = reports.get(chatId);
@@ -917,6 +954,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         info.toolContinuations = 0;
       }
       const frameNowMs = yield* Clock.currentTimeMillis;
+      if (frame.text && (frame.type === "update" || frame.type === "final")) {
+        const record = contextState.getActiveRecord(threadId, turnId);
+        if (record && visualEvidence(record, frame.text))
+          noteVisualProgress(threadId, turnId, "observed", frameNowMs);
+      }
       if (frame.type === "working" || (frame.type === "update" && frame.text)) {
         // Credit provider liveness even when identical text must not advance the
         // missing-final watchdog or append another transcript entry.
@@ -952,6 +994,23 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         }
       }
       if (!frame.text) continue;
+      if (
+        frame.type === "final" &&
+        info &&
+        !info.terminalReceipt &&
+        !reportsUnavailable(frame.text) &&
+        !frame.text.includes("AGENT_STOP") &&
+        (info.continuations ?? 0) < 4 &&
+        (info.toolContinuations ?? 0) < 12 &&
+        !monitor.hasActiveHealthyProcess(threadId, frameNowMs)
+      ) {
+        const record = contextState.getActiveRecord(threadId, turnId);
+        if (record && canRemind(record)) {
+          // Reuse the existing bounded continuation. Other finals still drain.
+          info.progressed = true;
+          continue;
+        }
+      }
       const ts = yield* now;
       const itemId = RuntimeItemId.make(NodeCrypto.randomUUID());
       yield* emit({
@@ -1082,6 +1141,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         isVibeReviewThreadId(id),
       );
       const recoveryProtocol = resolveProtocolInstall(hasReviewInRecovery);
+      const visualReminders = takeVisualReminders(requested, turnNowMs);
       const candidateRecords = options?.legacyFullProtocol
         ? undefined
         : contextState.buildRecoveryEntries(requested);
@@ -1095,6 +1155,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             (entry) =>
               (entry.latestSteering?.length ?? 0) > 0 ||
               (entry.decisions?.length ?? 0) > 0 ||
+              entry.visualProgress !== undefined ||
               (entry.receipts?.length ?? 0) > 0 ||
               (entry.images?.length ?? 0) > 0 ||
               entry.reconcileBeforeRetry !== undefined,
@@ -1104,10 +1165,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       const recoveryInput = requestMissingReplies(
         requested,
         options?.legacyFullProtocol
-          ? localEventsByChat.size > 0
-            ? { localEventsByChat }
-            : undefined
+          ? { localEventsByChat, visualReminders }
           : {
+              visualReminders,
               policyVersion: recoveryProtocol.policyVersion,
               installBase: recoveryProtocol.installBase,
               installReview: recoveryProtocol.installReview,

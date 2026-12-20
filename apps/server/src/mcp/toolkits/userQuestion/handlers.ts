@@ -1,3 +1,5 @@
+import { isVibeWorkerThreadId } from "@t3tools/contracts";
+import { ServerSettingsService } from "../../../serverSettings.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -31,11 +33,30 @@ export const handleUserQuestion = Effect.fn("UserQuestion.handle")(function* (
   }
 
   const prompt = yield* UserQuestionPrompt.UserQuestionPrompt;
+  const settings = yield* ServerSettingsService;
+  const enabled =
+    isVibeWorkerThreadId(invocation.threadId) &&
+    (yield* settings.getSettings.pipe(
+      Effect.map((s) => s.askFewerQuestionsEnabled === true),
+      Effect.orElseSucceed(() => false),
+    ));
   const outcome = yield* prompt.request(input, {
     threadId: invocation.threadId,
+    ...(enabled && projection.getThreadQuestionHistory
+      ? {
+          history: projection
+            .getThreadQuestionHistory(invocation.threadId)
+            .pipe(
+              Effect.mapError(
+                () => new UserQuestionOperationFailedError({ threadId: invocation.threadId }),
+              ),
+            ),
+        }
+      : {}),
     turnId: thread.value.session?.activeTurnId ?? thread.value.latestTurn?.turnId ?? null,
   });
 
+  if (outcome.status === "answered") return outcome;
   return {
     status: outcome.status,
     requestId: outcome.requestId,

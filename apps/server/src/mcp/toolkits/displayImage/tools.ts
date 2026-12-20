@@ -11,7 +11,7 @@ import { DisplayImageError, DisplayImageInput, DisplayImageResult } from "./type
 
 export const DisplayImageTool = Tool.make("display_image", {
   description:
-    "Display a local PNG, JPEG, WebP, or GIF image inline in the chat transcript as an iMessage-style media bubble (with optional caption and lightbox support). Persists a safe durable copy into Solla's chat attachment store. In shared mode, call through the target chat's session-scoped MCP client or pass `chatId` when invoking natively on the shared host so the image forwards strictly to that chat.",
+    "Display a local PNG, JPEG, WebP, or GIF image inline in the chat transcript as an iMessage-style media bubble (with optional caption and lightbox support). Persists a safe durable copy into Solla's chat attachment store. In shared mode, call through the target chat's session-scoped MCP client or pass `chatId` when invoking natively on the shared host so the image forwards strictly to that chat. Use only inspected, safe visuals from that chat’s worktree or its own scratch directory. Include a short caption. Verify displayed and the exact chatId before reporting delivery.",
   parameters: DisplayImageInput,
   success: DisplayImageResult,
   failure: DisplayImageError,

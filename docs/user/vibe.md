@@ -72,6 +72,8 @@ Vibe roles check the brief, project conventions and existing receipts before ask
 
 Turn on **Ask fewer questions** on a regular Codex or Claude question card. The choice applies to the connected environment. The web and desktop apps carry an existing opt-in over to each connected environment that has no saved choice. An explicit opt-out on another computer stays off. Turn it off on the same kind of card to stop adding the guidance to future turns.
 
+With this setting on, steering and recovery briefs tell builders to finish authorized, reversible preparation and summarize their work. Preparing an isolated release candidate still leaves live changes and publishing behind their own approval steps. Builders can reuse a recorded selection on an identical scoped Solla question in the same chat. Changing the target, revision or choices requires a fresh decision. An open card stays pending.
+
 The switch adds a note to your answer. Solla also sends the current preference to Vibe Builders across providers when they start or resume work. If generated exports are missing from a worktree, Builders are asked to check compatible files in the same project's primary checkout read-only before asking you to stage anything. Writes stay in the assigned worktree or a folder the Builder creates in the OS temp dir.
 
 This guides the agent’s decisions. It grants no access and leaves approval prompts, sandbox rules and Agent mode answers unchanged. If permitted alternatives fail, the Builder should ask once and name the access or decision it still needs.

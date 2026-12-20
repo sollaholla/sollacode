@@ -290,6 +290,33 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
       }),
   );
 
+  it.effect("reads durable question history in order for only the requested thread", () =>
+    Effect.gen(function* () {
+      const query = yield* ProjectionSnapshotQuery;
+      const sql = yield* SqlClient.SqlClient;
+      const thread = ThreadId.make("vibe-item:sample:worker");
+      const history = query.getThreadQuestionHistory;
+      assert.ok(history);
+      for (const [index, kind] of [
+        "user-input.requested",
+        "user-input.resolved",
+        "message.delivered",
+        "user-input.requested",
+      ].entries()) {
+        yield* sql`INSERT INTO projection_thread_activities
+          (activity_id,thread_id,turn_id,tone,kind,summary,payload_json,sequence,created_at)
+          VALUES (${"card-" + index}, ${thread}, NULL, 'info', ${kind}, 'sample',
+          ${JSON.stringify({ requestId: index === 3 ? "action-approval:example" : "user-question:example" })},
+          ${index + 1}, '2026-09-11T00:00:00.000Z')`;
+      }
+      assert.deepEqual(
+        (yield* history(thread)).map((row) => row.kind),
+        ["user-input.requested", "user-input.resolved"],
+      );
+      assert.deepEqual(yield* history(ThreadId.make("vibe-item:other:worker")), []);
+    }),
+  );
+
   /**
    * The duplicate-message defect: a message steered into an already-running
    * turn starts no provider turn of its own, so a `message.delivered` activity

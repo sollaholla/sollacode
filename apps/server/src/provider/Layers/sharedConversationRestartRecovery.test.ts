@@ -181,6 +181,8 @@ function makeRestartableHarness(
   });
 }
 
+import { noteVisualProgress } from "../sharedVisualProgress.ts";
+
 describe("SharedConversation SQLite restart checkpoint recovery", () => {
   it.effect("restores a parked request after closing and reopening the database", () =>
     Effect.gen(function* () {
@@ -207,14 +209,16 @@ describe("SharedConversation SQLite restart checkpoint recovery", () => {
           if (!resume) {
             yield* host.emitReply(threadId, turn.turnId, "working");
             yield* host.emitReply(threadId, turn.turnId, "update", "Build is still running");
+            noteVisualProgress(threadId, turn.turnId, "displayed", 1, "agent-image:test");
             yield* host.emitReply(threadId, turn.turnId, "waiting");
             yield* TestClock.adjust("30 seconds");
             yield* Effect.yieldNow;
           } else {
             assert.include(host.sendTurnCalls[0]?.input ?? "", "Build is still running");
             const envelope = JSON.parse(host.sendTurnCalls[0]?.input ?? "{}") as {
-              activeContext?: { waitSummary?: string };
+              activeContext?: { waitSummary?: string; visualProgress?: string };
             };
+            assert.include(envelope.activeContext?.visualProgress ?? "", "Inline image delivered");
             assert.include(envelope.activeContext?.waitSummary ?? "", "Build is still running");
           }
           yield* host.adapter.stopAll();
