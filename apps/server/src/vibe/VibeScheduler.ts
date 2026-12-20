@@ -2537,7 +2537,10 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       let current = item;
       if (current.workspaceKind === null) {
-        if (context.gitRepoPath !== null && context.detection.kind === "folder") {
+        if (
+          context.detection.kind === "folder" &&
+          (context.gitRepoPath !== null || context.detection.setupBlocked)
+        ) {
           yield* needsYou(current, "setup-failed", context.detection.reason);
           return;
         }
@@ -7674,7 +7677,21 @@ export const make = Effect.gen(function* () {
             .listProjectItemsByStatus(board.projectId, ["queued"])
             .pipe(Effect.orElseSucceed(() => []));
           if (queued.length === 0) continue;
-          const context = liveContexts.get(board.projectId);
+          let context = liveContexts.get(board.projectId);
+          if (
+            context?.detection.kind === "folder" &&
+            context.detection.bootstrap &&
+            context.gitRepoPath === null
+          ) {
+            // Cards queued before the upgrade may have no open board client.
+            context = Option.getOrUndefined(
+              yield* boards.projectContext(board.projectId, { prepare: true }),
+            );
+            if (context) {
+              liveContexts.set(board.projectId, context);
+              liveProjects.set(board.projectId, context.detection.kind === "worktree");
+            }
+          }
           if (!context || context.detection.kind !== "worktree") continue;
           const scoped = storagePolicy(board.projectId)
             ? yield* boards.scopedBoard(board, context).pipe(Effect.orElseSucceed(() => board))

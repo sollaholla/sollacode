@@ -105,7 +105,13 @@ export type VibeWorkspaceDetection =
       /** Top of the repository; the project folder may sit below it. */
       readonly repositoryRoot: string;
     }
-  | { readonly kind: "folder"; readonly reason: string; readonly repositoryRoot?: string };
+  | {
+      readonly kind: "folder";
+      readonly reason: string;
+      readonly repositoryRoot?: string;
+      readonly bootstrap?: "missing" | "unborn";
+      readonly setupBlocked?: boolean;
+    };
 
 export type VibeLandResult =
   | {
@@ -572,11 +578,17 @@ export const prepareVibeReviewWorktree = (
 /** Decides whether a project folder can give each item its own worktree. */
 export const detectVibeWorkspace = (git: VibeGitRunner, root: string) =>
   Effect.gen(function* () {
-    const inside = yield* git.run(root, ["rev-parse", "--is-inside-work-tree"]);
+    const inside = yield* git.run(root, ["rev-parse", "--is-inside-work-tree"], {
+      env: { LC_ALL: "C" },
+    });
     if (inside.exitCode !== 0 || firstLine(inside.stdout) !== "true") {
       return {
         kind: "folder",
         reason: "That directory is not inside a Git work tree.",
+        // A failed probe can also mean unsafe ownership, inaccessible metadata or a bare repo.
+        ...(inside.exitCode === 128 && /^fatal: not a git repository(?: |:)/u.test(inside.stderr)
+          ? { bootstrap: "missing" as const }
+          : {}),
       } satisfies VibeWorkspaceDetection;
     }
     const [top, head, branch] = yield* Effect.all(
@@ -599,6 +611,9 @@ export const detectVibeWorkspace = (git: VibeGitRunner, root: string) =>
         kind: "folder",
         repositoryRoot,
         reason: "The repository has no commits yet, so there is nothing to branch from.",
+        ...(head.exitCode === 1 && branch.exitCode === 0 && firstLine(branch.stdout)
+          ? { bootstrap: "unborn" as const }
+          : {}),
       } satisfies VibeWorkspaceDetection;
     }
     const baseBranch = firstLine(branch.stdout);

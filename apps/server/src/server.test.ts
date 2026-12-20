@@ -3035,6 +3035,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     createdAt: string,
     onCommand?: (command: OrchestrationCommand) => void,
     streamDomainEvents: Stream.Stream<OrchestrationEvent> = Stream.empty,
+    realGit = false,
   ) => {
     const host = Layer.mergeAll(
       Layer.mock(ProjectionSnapshotQuery.ProjectionSnapshotQuery)({
@@ -3055,16 +3056,22 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
               : Option.none(),
           ),
       }),
-      Layer.mock(GitVcsDriver.GitVcsDriver)({
-        execute: () =>
-          Effect.succeed({
-            exitCode: ChildProcessSpawner.ExitCode(1),
-            stdout: "",
-            stderr: "No git repository",
-            stdoutTruncated: false,
-            stderrTruncated: false,
+      realGit
+        ? GitVcsDriver.layer.pipe(
+            Layer.provide(
+              ServerConfig.ServerConfig.layerTest(workspaceRoot, { prefix: "vibe-open-" }),
+            ),
+          )
+        : Layer.mock(GitVcsDriver.GitVcsDriver)({
+            execute: () =>
+              Effect.succeed({
+                exitCode: ChildProcessSpawner.ExitCode(1),
+                stdout: "",
+                stderr: "No git repository",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              }),
           }),
-      }),
       Layer.mock(OrchestrationEngine.OrchestrationEngineService)({
         streamDomainEvents,
         dispatch: (command) =>
@@ -3079,6 +3086,63 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       VibeSchedulerLive.pipe(Layer.provideMerge(VibeBoardsLive), Layer.provideMerge(host)),
     );
   };
+
+  it.effect(
+    "opens a Vibe board with Git only for operators and refreshes a read-only viewer",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "vibe-open-board-" });
+        const projectId = defaultProjectId;
+        const context = yield* makeVibeContext(
+          projectId,
+          root,
+          "2026-01-01T00:00:00.000Z",
+          undefined,
+          Stream.empty,
+          true,
+        );
+        const boards = Context.get(context, VibeBoards);
+        yield* buildAppUnderTest({ vibeBoards: boards });
+        const operator = yield* getWsServerUrl("/ws");
+        const { body } = yield* exchangeAccessToken(defaultDesktopBootstrapToken, {
+          scope: "orchestration:read",
+        });
+        assert.equal(body.scope, "orchestration:read");
+        const ticket = yield* HttpClient.post("/api/auth/websocket-ticket", {
+          headers: { authorization: `Bearer ${body.access_token}` },
+        });
+        const token = (yield* ticket.json) as { readonly ticket: string };
+        const reader =
+          (yield* getWsServerUrl("/ws", { authenticated: false })) +
+          "?wsTicket=" +
+          encodeURIComponent(token.ticket);
+        yield* Effect.scoped(
+          withWsRpcClient(reader, (viewer) =>
+            Effect.gen(function* () {
+              const updates = yield* viewer[WS_METHODS.vibeBoardSubscribe]({ projectId }).pipe(
+                Stream.toQueue({ capacity: 4 }),
+              );
+              assert.isFalse((yield* Queue.take(updates)).snapshot.usesWorktrees);
+              assert.isFalse(yield* fs.exists(path.join(root, ".git")));
+              const opened = Option.getOrThrow(
+                yield* withWsRpcClient(operator, (client) =>
+                  Stream.runHead(client[WS_METHODS.vibeBoardSubscribe]({ projectId })),
+                ),
+              );
+              assert.isTrue(opened.snapshot.usesWorktrees);
+              assert.isOk(opened.snapshot.baseBranch);
+              assert.isTrue(yield* fs.exists(path.join(root, ".git", "HEAD")));
+              const refreshed = (yield* Queue.take(updates)).snapshot;
+              assert.isTrue(refreshed.usesWorktrees);
+              assert.equal(refreshed.baseBranch, opened.snapshot.baseBranch);
+            }),
+          ),
+        );
+      }).pipe(Effect.provide(NodeHttpServer.layerTest), TestClock.withLive),
+    15000,
+  );
 
   it.effect(
     "streams only the owning Vibe item's posted images and restores them on reconnect",

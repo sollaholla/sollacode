@@ -57,6 +57,9 @@ import {
   type VibeGitRunner,
 } from "./vibeGit.ts";
 import { withVibeWorkerQuestionGuidance } from "./vibePrompts.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { makeVibeRepositoryBootstrap } from "./vibeRepositoryBootstrap.ts";
 import { makeVibeGitRunner } from "./vibeGitRunner.ts";
 
 // Real git against a throwaway repository: these paths only ever touch the
@@ -257,6 +260,170 @@ describe("detectVibeWorkspace", () => {
       if (detected.kind !== "worktree") return;
       expect(NodeFS.realpathSync(detected.repositoryRoot)).toBe(NodeFS.realpathSync(repo));
     }),
+  );
+});
+
+describe("Vibe initial snapshot", () => {
+  const services = Layer.merge(
+    GitVcsDriver.layer,
+    VcsDriverRegistry.layer.pipe(Layer.provide(VcsProcess.layer)),
+  ).pipe(
+    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "vibe-bootstrap-" })),
+    Layer.provideMerge(NodeServices.layer),
+  );
+  const bootstrap = (forbidden: (path: string) => boolean = () => false) =>
+    Effect.gen(function* () {
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      return yield* makeVibeRepositoryBootstrap(makeVibeGitRunner(driver), driver, forbidden);
+    });
+
+  it.effect(
+    "serializes alias opens and refreshes a cached registry miss without a restart",
+    () =>
+      Effect.gen(function* () {
+        NodeFS.mkdirSync(repo);
+        const alias = NodePath.join(scratch, "alias");
+        NodeFS.symlinkSync(repo, alias, "junction");
+        const registry = yield* VcsDriverRegistry.VcsDriverRegistry;
+        expect(yield* registry.detect({ cwd: repo })).toBeNull();
+        const ensure = yield* bootstrap();
+        const results = yield* Effect.all([ensure(repo), ensure(alias)], { concurrency: 2 });
+        for (const result of results)
+          expect(result).toMatchObject({
+            kind: "worktree",
+            baseBranch: git(repo, "branch", "--show-current"),
+          });
+        expect((yield* registry.detect({ cwd: repo }))?.repository.kind).toBe("git");
+        expect(git(repo, "rev-list", "--count", "HEAD")).toBe("1");
+        expect(git(repo, "ls-tree", "-r", "HEAD")).toBe("");
+      }).pipe(Effect.provide(services)),
+    15000,
+  );
+
+  it.effect(
+    "imports project files, keeps staged content private and skips caches and nested repositories",
+    () =>
+      Effect.gen(function* () {
+        NodeFS.mkdirSync(repo);
+        git(repo, "init", "--initial-branch=custom");
+        for (const dir of ["src", "src/node_modules", ".solla-cache", "nested", "secrets"])
+          NodeFS.mkdirSync(NodePath.join(repo, dir));
+        git(NodePath.join(repo, "nested"), "init");
+        write(repo, ".gitignore", "ignored.txt\n");
+        write(repo, "src/a [1].md", "keep");
+        NodeFS.symlinkSync(
+          NodePath.join(repo, "secrets"),
+          NodePath.join(repo, "alias"),
+          "junction",
+        );
+        write(repo, "large.dat", "");
+        NodeFS.truncateSync(NodePath.join(repo, "large.dat"), 100 * 1024 * 1024 + 1);
+        write(repo, "credentials.json", "staged version");
+        git(repo, "add", "credentials.json");
+        write(repo, "credentials.json", "local version");
+        const excluded = [
+          ".env",
+          "src/.env.local",
+          "src/signing.pem",
+          "ignored.txt",
+          "secrets/token",
+          ".solla-cache/save",
+          "src/node_modules/dep",
+          "nested/app.md",
+          "backup.zip",
+        ];
+        for (const path of excluded) write(repo, path, "local");
+        const ensure = yield* bootstrap();
+        expect(yield* ensure(repo)).toMatchObject({ kind: "worktree", baseBranch: "custom" });
+        expect(git(repo, "ls-tree", "--name-only", "-r", "HEAD").split("\n")).toEqual([
+          ".gitignore",
+          "src/a [1].md",
+        ]);
+        expect(git(repo, "show", ":credentials.json")).toBe("staged version");
+        expect(read(repo, "credentials.json")).toBe("local version");
+        expect(git(repo, "diff", "--cached", "--name-only")).toBe("credentials.json");
+        for (const path of excluded) expect(read(repo, path)).toBe("local");
+        expect(read(repo, ".gitignore")).toBe("ignored.txt\n");
+        expect(
+          read(
+            addWorktree({ cwd: repo, baseBranch: "custom", branch: "vibe/example" }),
+            "src/a [1].md",
+          ),
+        ).toBe("keep");
+      }).pipe(Effect.provide(services)),
+    15000,
+  );
+
+  it.effect("refuses forbidden paths and symlink aliases before any init", () =>
+    Effect.gen(function* () {
+      NodeFS.mkdirSync(repo);
+      const alias = NodePath.join(scratch, "alias");
+      NodeFS.symlinkSync(repo, alias, "junction");
+      const canonical = NodeFS.realpathSync(repo);
+      const ensure = yield* bootstrap((path) => path === canonical);
+      for (const path of [canonical, alias])
+        expect(yield* ensure(path)).toMatchObject({ kind: "folder", setupBlocked: true });
+      expect(NodeFS.existsSync(NodePath.join(repo, ".git"))).toBe(false);
+      git(repo, "init", "--initial-branch=trunk");
+      expect((yield* ensure(alias)).kind).toBe("folder");
+      expect(git(repo, "branch", "--list")).toBe("");
+    }).pipe(Effect.provide(services)),
+  );
+
+  it.effect(
+    "leaves existing history, detached HEAD and orphan checkouts alone",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const ensure = yield* bootstrap();
+        const tip = git(repo, "rev-parse", "HEAD");
+        write(repo, "extra", "untracked");
+        expect((yield* ensure(repo)).kind).toBe("worktree");
+        git(repo, "switch", "--detach");
+        expect((yield* ensure(repo)).kind).toBe("folder");
+        expect(git(repo, "rev-parse", "HEAD")).toBe(tip);
+        git(repo, "switch", "--orphan", "draft");
+        expect((yield* ensure(repo)).kind).toBe("folder");
+        expect(git(repo, "branch", "--list").trim()).toBe("main");
+        expect(git(repo, "rev-parse", "main")).toBe(tip);
+        expect(read(repo, "extra")).toBe("untracked");
+      }).pipe(Effect.provide(services)),
+    15000,
+  );
+
+  it.effect("never nests Git under malformed metadata or initializes an unborn ancestor", () =>
+    Effect.gen(function* () {
+      NodeFS.mkdirSync(repo);
+      const child = NodePath.join(repo, "child");
+      NodeFS.mkdirSync(child);
+      const ensure = yield* bootstrap();
+      write(repo, ".git", "invalid metadata");
+      expect((yield* ensure(child)).kind).toBe("folder");
+      expect(read(repo, ".git")).toBe("invalid metadata");
+      expect(NodeFS.existsSync(NodePath.join(child, ".git"))).toBe(false);
+      NodeFS.unlinkSync(NodePath.join(repo, ".git"));
+      git(repo, "init", "--initial-branch=trunk");
+      expect((yield* ensure(child)).kind).toBe("folder");
+      expect(git(repo, "branch", "--list")).toBe("");
+      expect(NodeFS.existsSync(NodePath.join(child, ".git"))).toBe(false);
+    }).pipe(Effect.provide(services)),
+  );
+
+  it.effect(
+    "leaves an unrelated index lock intact and recovers on retry",
+    () =>
+      Effect.gen(function* () {
+        NodeFS.mkdirSync(repo);
+        git(repo, "init", "--initial-branch=trunk");
+        write(repo, ".git/index.lock", "owned elsewhere");
+        const ensure = yield* bootstrap();
+        expect(yield* ensure(repo)).toMatchObject({ kind: "folder", setupBlocked: true });
+        expect(read(repo, ".git/index.lock")).toBe("owned elsewhere");
+        expect(git(repo, "branch", "--list")).toBe("");
+        NodeFS.unlinkSync(NodePath.join(repo, ".git/index.lock"));
+        expect(yield* ensure(repo)).toMatchObject({ kind: "worktree", baseBranch: "trunk" });
+      }).pipe(Effect.provide(services)),
+    15000,
   );
 });
 

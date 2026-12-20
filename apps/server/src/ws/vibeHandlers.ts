@@ -1,4 +1,4 @@
-import { WS_METHODS } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, WS_METHODS } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
@@ -45,7 +45,12 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
       [WS_METHODS.vibeBoardSubscribe]: (input) =>
         observeRpcStream(
           WS_METHODS.vibeBoardSubscribe,
-          latestOnly(boards.boardStream(input.projectId)),
+          latestOnly(
+            boards.boardStream(
+              input.projectId,
+              ctx.currentSession.scopes.includes(AuthOrchestrationOperateScope),
+            ),
+          ),
           { "rpc.aggregate": "vibe-board" },
         ),
       [WS_METHODS.vibeBoardUpdate]: (input) =>

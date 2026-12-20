@@ -18,6 +18,27 @@ const reproducibleFile =
 const sensitivePath =
   /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[\w.-]+)?|credentials\.json|secrets\.json|service-account[\w.-]*\.json|\.npmrc|\.netrc|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|[^/]+\.(?:pem|key|p12|pfx|jks|keystore))$/iu;
 const sensitiveDirectory = /(?:^|\/)\.?(?:secrets|credentials)\/$/iu;
+
+/** Initial commits must also exclude sensitive names below arbitrary directory names. */
+export function excludeVibeBaselinePath(path: string): boolean {
+  if (path.endsWith("/") || sensitivePath.test(path)) return true;
+  const parts = path.split("/");
+  const file = parts.pop()!;
+  return (
+    parts.some(
+      (part) =>
+        reproducibleDirectory.test(part + "/") ||
+        sensitiveDirectory.test(part + "/") ||
+        /^(?:\.git|\.svn|\.hg|\.ssh|\.aws|\.docker|\.kube|\.azure|\.gnupg|\.config|\.cache|\.idea|tmp|temp|logs|intermediate|saved|binaries|deriveddatacache)$/iu.test(
+          part,
+        ),
+    ) ||
+    /^(?:\.env.*|\.DS_Store|\.git-credentials|\.pypirc|\.dockerconfigjson|\.htpasswd|\.authinfo|(?:credentials?|secrets?|tokens?|passwords?)(?:[.-].*)?|.*\.(?:tsbuildinfo|pyc|log|tmp|bak|swp|sqlite3?|db|zip|tgz|tar|gz|mobileprovision))$/iu.test(
+      file,
+    )
+  );
+}
+
 const cacheFileLimit = 64;
 const totalPathLimit = 50_000;
 const sensitiveScanMaxDepth = 2;

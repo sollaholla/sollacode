@@ -272,6 +272,12 @@ const gitLayer = (
   world?: World,
 ) =>
   Layer.mock(GitVcsDriver)({
+    initRepo: ({ cwd }) =>
+      Effect.sync(() => {
+        assert.isTrue(real);
+        const result = runGit(cwd, ["init", "--initial-branch=trunk"]);
+        assert.strictEqual(result.exitCode, 0, result.stderr);
+      }),
     execute: (input) =>
       Effect.gen(function* () {
         if (world?.onGitExecute) {
@@ -1520,6 +1526,113 @@ describe("interrupted reviewer", () => {
         assert.strictEqual((yield* boards.retryItem(itemId, "front")).status, "queued");
       }).pipe(Effect.provide(makeLayer(world)));
     });
+  }
+});
+
+describe("Vibe repository bootstrap", () => {
+  for (const entry of ["open", "enable", "queue", "retry", "pickup", "start"] as const) {
+    it.effect(
+      "prepares a verifiable worktree on " + entry,
+      () => {
+        const world = newWorld();
+        const scratch = NodeFS.realpathSync(
+          NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-bootstrap-")),
+        );
+        const root = NodePath.join(scratch, "project");
+        world.workspaceRoot = root;
+        const populate = () => {
+          NodeFS.mkdirSync(root);
+          NodeFS.writeFileSync(NodePath.join(root, "prior.md"), "previous work");
+        };
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const create = () =>
+            boards.createItem({
+              projectId,
+              title: "Check project",
+              description: "[inspection] Read the file.",
+            });
+          let id: VibeItemId;
+          if (entry === "retry") {
+            // An older folder-only board, including its original chat and invalid verdict.
+            const original = yield* startItem(world);
+            id = original.itemId;
+            const review = yield* handInAndOpenReview(world, id);
+            yield* gradeAndSettle(world, review, passingGrades);
+            assert.include((yield* getItem(id)).attention?.message ?? "", "No verifiable");
+            populate();
+            yield* boards.retryItem(id, "front");
+            const queued = yield* getItem(id);
+            assert.isNull(queued.workerThreadId);
+            assert.isNull(queued.workspaceKind);
+            assert.isNull(queued.submittedAt);
+            assert.isNull(queued.activeReviewId);
+          } else if (entry === "pickup" || entry === "start") {
+            if (entry === "start") yield* boards.updateBoard({ projectId, autoDequeue: false });
+            id = (yield* create()).itemId;
+            populate();
+            yield* boards.projectContext(projectId, { fresh: true });
+            if (entry === "start") yield* boards.startItem(id);
+          } else {
+            populate();
+            if (entry === "enable") {
+              assert.strictEqual(runGit(root, ["init", "--initial-branch=trunk"]).exitCode, 0);
+            }
+            const read = Option.getOrThrow(
+              yield* Stream.runHead(boards.boardStream(projectId, false)),
+            );
+            assert.isFalse(read.snapshot.usesWorktrees);
+            if (entry === "open") {
+              assert.isFalse(NodeFS.existsSync(NodePath.join(root, ".git")));
+              const opened = Option.getOrThrow(
+                yield* Stream.runHead(boards.boardStream(projectId, true)),
+              );
+              assert.isTrue(opened.snapshot.usesWorktrees);
+              assert.strictEqual(opened.snapshot.baseBranch, "trunk");
+            }
+            if (entry === "enable") {
+              const enabled = yield* boards.updateBoard({ projectId, status: "running" });
+              assert.isTrue(enabled.usesWorktrees);
+              assert.strictEqual(enabled.baseBranch, "trunk");
+            }
+            id = (yield* create()).itemId;
+          }
+          if (entry !== "pickup") assert.isTrue((yield* boards.snapshot(projectId)).usesWorktrees);
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const item = yield* getItem(id);
+          assert.strictEqual(item.workspaceKind, "worktree", item.attention?.message);
+          assert.strictEqual(item.baseBranch, "trunk");
+          assert.ok(item.worktreePath);
+          assert.strictEqual(
+            NodeFS.readFileSync(NodePath.join(item.worktreePath, "prior.md"), "utf8"),
+            "previous work",
+          );
+          assert.strictEqual(runGit(root, ["rev-list", "--count", "HEAD"]).stdout.trim(), "1");
+          if (entry === "retry") {
+            const review = yield* handInAndOpenReview(world, id);
+            assert.strictEqual(
+              review.reviewedCommit,
+              runGit(root, ["rev-parse", "HEAD"]).stdout.trim(),
+            );
+            yield* gradeAndSettle(world, review, passingGrades);
+            const result = yield* getItem(id);
+            assert.include(["merging", "staged", "done"], result.status, result.attention?.message);
+            assert.strictEqual(
+              Option.getOrThrow(yield* boards.store.getReview(review.reviewId)).status,
+              "passed",
+            );
+          }
+        }).pipe(
+          Effect.provide(makeLayer(world, { realGit: true })),
+          Effect.ensuring(
+            Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+          ),
+        );
+      },
+      15000,
+    );
   }
 });
 

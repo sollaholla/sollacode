@@ -399,6 +399,7 @@ import {
   repoVolumeRunsDirectory,
   resolveVerificationRunsDirectory,
 } from "./verification/runsDirectory.ts";
+import { makeVibeRepositoryBootstrap } from "./vibeRepositoryBootstrap.ts";
 import { makeVibeGitRunner } from "./vibeGitRunner.ts";
 import {
   appendQueuedSteeringNote,
@@ -666,6 +667,8 @@ export interface VibeBoardsShape {
     projectId: ProjectId,
     options?: {
       readonly fresh?: boolean;
+      /** Only on an authorized board open or work request, never for discovery. */
+      readonly prepare?: boolean;
       readonly gitRepoPath?: string | null;
       readonly deployWorkspacePath?: string | null;
     },
@@ -733,7 +736,10 @@ export interface VibeBoardsShape {
   /** The oldest running scheduler step once it has outlived `VIBE_SCHEDULER_STALL_MS`, else `null`. */
   readonly schedulerStall: Effect.Effect<VibeSchedulerStall | null>;
   readonly overview: Effect.Effect<VibeOverview, VibeError>;
-  readonly boardStream: (projectId: ProjectId) => Stream.Stream<VibeBoardStreamItem, VibeError>;
+  readonly boardStream: (
+    projectId: ProjectId,
+    canOperate?: boolean,
+  ) => Stream.Stream<VibeBoardStreamItem, VibeError>;
   readonly overviewStream: Stream.Stream<VibeOverviewStreamItem, VibeError>;
 
   readonly updateBoard: (
@@ -1988,7 +1994,8 @@ export const make = Effect.gen(function* () {
           )
         : Effect.succeed(false);
 
-  const git = makeVibeGitRunner(yield* GitVcsDriver);
+  const driver = yield* GitVcsDriver;
+  const git = makeVibeGitRunner(driver);
   const lock = yield* Semaphore.make(1);
   const changes = yield* PubSub.unbounded<ProjectId>();
   const wakeQueue = yield* Queue.sliding<void>(1);
@@ -3179,16 +3186,36 @@ export const make = Effect.gen(function* () {
       baseDir: Option.getOrUndefined(serverConfig)?.baseDir,
     });
 
+  const ensureRepository = yield* makeVibeRepositoryBootstrap(git, driver, isForbiddenRepository);
+  let detectionGeneration = 0;
   const detectRepository = Effect.fn("VibeBoards.detectRepository")(function* (
     root: string,
     fresh = false,
+    prepare = false,
   ) {
+    const generation = detectionGeneration;
     const cached = detections.get(root);
     const now = yield* Clock.currentTimeMillis;
-    if (!fresh && cached && now - cached.at < WORKSPACE_DETECTION_TTL_MS) {
+    if (
+      !fresh &&
+      cached &&
+      now - cached.at < WORKSPACE_DETECTION_TTL_MS &&
+      (!prepare || cached.detection.kind === "worktree")
+    ) {
       return cached.detection;
     }
-    const detection = yield* checkVibeRepository(git, root, isForbiddenRepository);
+    const detection = prepare
+      ? yield* ensureRepository(root)
+      : yield* checkVibeRepository(git, root, isForbiddenRepository);
+    if (prepare && detection.kind === "worktree" && cached?.detection.kind !== "worktree") {
+      // Other keys (including aliases) and probes still in flight can predate git init.
+      detectionGeneration++;
+      for (const [key, entry] of detections) {
+        if (entry.detection.kind === "folder") detections.delete(key);
+      }
+    } else if (generation !== detectionGeneration) {
+      return detections.get(root)?.detection ?? detection;
+    }
     if (detections.size >= 256) {
       const oldest = detections.keys().next();
       if (!oldest.done) detections.delete(oldest.value);
@@ -3216,7 +3243,14 @@ export const make = Effect.gen(function* () {
             ? (stored?.deployWorkspacePath ?? null)
             : deployWorkspacePath;
       }
-      const detection = yield* detectRepository(gitRepoPath ?? projectRoot, options?.fresh);
+      const prepare = options?.prepare === true && gitRepoPath === null;
+      const wasFolder = prepare && detections.get(projectRoot)?.detection.kind === "folder";
+      const detection = yield* detectRepository(
+        gitRepoPath ?? projectRoot,
+        options?.fresh,
+        prepare,
+      );
+      if (wasFolder && detection.kind === "worktree") yield* changed(projectId);
       const workspaceRoot = detection.kind === "worktree" ? detection.repositoryRoot : projectRoot;
       const deployWorkspaceRoot =
         deployWorkspacePath ??
@@ -5795,9 +5829,9 @@ export const make = Effect.gen(function* () {
       }),
     );
 
-  const boardStream: VibeBoardsShape["boardStream"] = (projectId) =>
+  const boardStream: VibeBoardsShape["boardStream"] = (projectId, canOperate = false) =>
     Stream.unwrap(
-      requireProject(projectId).pipe(
+      requireProject(projectId, { prepare: canOperate }).pipe(
         Effect.as(
           changeStream(
             (changedId) => changedId === projectId,
@@ -6476,6 +6510,11 @@ export const make = Effect.gen(function* () {
       }),
     ).pipe(
       Effect.tap(() =>
+        input.status === "running" || input.autoDequeue === true
+          ? projectContext(input.projectId, { prepare: true })
+          : Effect.void,
+      ),
+      Effect.tap(() =>
         input.hostResources !== undefined ||
         input.status !== undefined ||
         input.modelSelection !== undefined ||
@@ -6939,6 +6978,7 @@ export const make = Effect.gen(function* () {
         return item;
       }),
     ).pipe(
+      Effect.tap((item) => projectContext(item.projectId, { prepare: true })),
       Effect.tap((item) => cleanUpItemReviewWorktreeBestEffort(item)),
       Effect.tap(() => reconcileResourceLeases()),
       Effect.tap((item) => finishChange(item.projectId)),
@@ -9066,9 +9106,24 @@ export const make = Effect.gen(function* () {
           });
           return next;
         }
+        const retryContext =
+          item.workspaceKind !== "worktree"
+            ? yield* requireProject(item.projectId, { prepare: true, fresh: true })
+            : null;
+        if (retryContext?.detection.kind === "folder" && retryContext.detection.setupBlocked) {
+          return yield* new VibeInvalidRequestError({ detail: retryContext.detection.reason });
+        }
+        // A folder chat is bound to the original directory. Never resume its
+        // old prompt or verdict in a newly created worktree.
+        const migrateFolder =
+          item.workspaceKind === "folder" &&
+          item.attention.kind === "review-not-submitted" &&
+          retryContext?.gitRepoPath === null &&
+          retryContext.detection.kind === "worktree";
         // Manual Retry stays queued. Start reconciles the retained prompt
         // under the board lock before it can send another one.
         if (
+          !migrateFolder &&
           (board.autoDequeue !== false || placement !== "front" || options?.allowVetoed === true) &&
           (yield* hasBuilderDelivery(store, item).pipe(
             Effect.mapError(storeFailure("checking builder delivery")),
@@ -9145,8 +9200,9 @@ export const make = Effect.gen(function* () {
           /only verification findings|verification runner|attested CI/iu.test(
             item.attention.message,
           );
-        const baseResumeNote =
-          item.attention.kind === "reviewer-edit-cancelled"
+        const baseResumeNote = migrateFolder
+          ? "Git is ready. Check the previous work in this new worktree, complete any missing work and submit it for a fresh review."
+          : item.attention.kind === "reviewer-edit-cancelled"
             ? "A previous attempt on this checkout was cancelled after checkout changes. Inspect the current checkout and verify the work before submitting."
             : item.attention.kind === "review-not-submitted"
               ? `The last review could not be used: ${item.attention.message} If the work is complete, verify it once more and submit it again.`
@@ -9169,7 +9225,7 @@ export const make = Effect.gen(function* () {
           status: "queued",
           position,
           attention: null,
-          ...(wasCommitBlocked
+          ...(wasCommitBlocked || migrateFolder
             ? CLEARED_REVIEW_FIELDS
             : {
                 activeReviewId: item.reviewAcknowledgment ? null : item.activeReviewId,
@@ -9183,10 +9239,12 @@ export const make = Effect.gen(function* () {
           ...(item.deployRecovery
             ? { deployRecovery: { ...item.deployRecovery, manual: false } }
             : {}),
+          ...(migrateFolder ? { workspaceKind: null, submittedSummary: null } : {}),
           // A deleted chat cannot be resumed, and a chat that could not be opened
           // (before any prompt) cannot be opened again under the same command:
           // either way the item starts a new chat in the same worktree.
           workerThreadId:
+            migrateFolder ||
             item.attention.kind === "chat-deleted" ||
             ((item.attention.kind === "setup-failed" || item.attention.kind === "low-disk") &&
               item.promptSeq === 0)
@@ -9195,7 +9253,7 @@ export const make = Effect.gen(function* () {
           reviewRoundLimit:
             item.attention.kind === "review-cap"
               ? item.reviewRound + Math.max(1, board.maxReviewRounds)
-              : wasCommitBlocked
+              : wasCommitBlocked || migrateFolder
                 ? Math.max(item.reviewRoundLimit, item.reviewRound + 1)
                 : item.reviewRoundLimit,
           resumeNote,
@@ -9207,7 +9265,7 @@ export const make = Effect.gen(function* () {
         yield* store
           .withTransaction(
             Effect.gen(function* () {
-              if (wasCommitBlocked) {
+              if (wasCommitBlocked || migrateFolder) {
                 yield* abandonActiveReview(item, now);
               }
               yield* store.saveItem(next);
@@ -9260,7 +9318,7 @@ export const make = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       const initial = yield* requireItem(itemId);
-      const context = yield* requireProject(initial.projectId);
+      const context = yield* requireProject(initial.projectId, { prepare: true });
       return yield* withLock(
         Effect.gen(function* () {
           const prepared = prelude ? yield* prelude : null;
@@ -11829,7 +11887,7 @@ export const make = Effect.gen(function* () {
           detail: "Enter a request or attach media before submitting.",
         });
       }
-      const context = yield* requireProject(input.projectId);
+      const context = yield* requireProject(input.projectId, { prepare: true });
       const board = yield* ensureBoard(input.projectId);
       let modelSelection: ModelSelection | null =
         input.modelSelection ??
@@ -12219,7 +12277,7 @@ export const make = Effect.gen(function* () {
           }
         }
 
-        const context = yield* requireProject(input.projectId);
+        const context = yield* requireProject(input.projectId, { prepare: true });
         const board = yield* ensureBoard(input.projectId);
         const nextPrompt =
           input.prompt !== undefined ? input.prompt.trim() : existing.prompt.trim();
