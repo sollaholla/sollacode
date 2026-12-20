@@ -29,7 +29,7 @@ import {
   SqlitePersistenceMemory,
 } from "../../persistence/Layers/Sqlite.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
-import type { ProviderAdapterError } from "../Errors.ts";
+import { ProviderAdapterRequestError, type ProviderAdapterError } from "../Errors.ts";
 import type { ProviderAdapterShape } from "../Services/ProviderAdapter.ts";
 import {
   getSharedRequestContext,
@@ -44,6 +44,7 @@ type Adapter = ProviderAdapterShape<ProviderAdapterError>;
 function makeRestartableHarness(
   instanceId: ProviderInstanceId,
   options?: SharedConversationOptions,
+  rejectSend = false,
 ) {
   return Effect.gen(function* () {
     const provider = ProviderDriverKind.make("codex");
@@ -85,6 +86,14 @@ function makeRestartableHarness(
       ),
       sendTurn: vi.fn((input) => {
         sendTurnCalls.push(input);
+        if (rejectSend)
+          return Effect.fail(
+            new ProviderAdapterRequestError({
+              provider,
+              method: "sendTurn",
+              detail: "Lost connection before admission",
+            }),
+          );
         hostTurnSeq += 1;
         const nextTurnId = TurnId.make(`host-turn-${hostTurnSeq}`);
         const envelope = JSON.parse(input.input ?? "{}") as { readonly type?: string };
@@ -339,7 +348,35 @@ describe("SharedConversation SQLite restart checkpoint recovery", () => {
           ["lease-keep-1"],
         );
 
-        // Boot #2: fresh adapter hydrated solely from SQLite on the same DB.
+        // Lose each first post-restart send before admission. The following
+        // boot must still get both checkpoints, including the terminal receipt.
+        const failedScope = yield* Scope.make();
+        const offline = yield* makeRestartableHarness(instanceId, { checkpointStore }, true).pipe(
+          Effect.provideService(Scope.Scope, failedScope),
+        );
+        for (const threadId of [chatLive, chatSubmitted]) {
+          yield* offline.adapter.startSession({
+            threadId,
+            cwd: "/worktree/retry",
+            runtimeMode: "full-access",
+          });
+          yield* Effect.flip(
+            offline.adapter.sendTurn({
+              threadId,
+              input: "Resume after restart",
+              interactionMode: "default",
+            }),
+          );
+        }
+        yield* Scope.close(failedScope, Exit.void);
+        const retained = yield* checkpointStore.listByInstance(instanceId);
+        assert.sameMembers(
+          retained.map((row) => row.chatId),
+          [chatLive, chatSubmitted],
+        );
+        assert.strictEqual(offline.sendTurnCalls.length, 2);
+
+        // Boot #3: fresh adapter hydrated solely from SQLite on the same DB.
         const scope2 = yield* Scope.make();
         const boot2 = yield* makeRestartableHarness(instanceId, {
           checkpointStore,

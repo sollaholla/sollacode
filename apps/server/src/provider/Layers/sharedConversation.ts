@@ -1481,6 +1481,15 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                         "Follow-up delivery failed before host confirmation; reconcile current state before retrying.",
                         nowMs,
                       );
+                    } else if (hadDisconnectedCheckpoint) {
+                      // This was an attempt to resume existing work. Keep the
+                      // receipts and wait state for the next reconnect.
+                      contextState.recordDisconnectedCheckpoint(
+                        threadId,
+                        turnId,
+                        "Reconnect failed before confirmation. Reconcile pending work and receipts before retrying. Never repeat an external action, grant approval, or mark parked work complete.",
+                        nowMs,
+                      );
                     } else {
                       contextState.recordCompletedRequest(threadId, turnId);
                     }
