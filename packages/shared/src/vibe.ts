@@ -2813,3 +2813,63 @@ export function resolveVibeFastMode(
 ): boolean {
   return item.fastMode ?? board?.fastMode ?? false;
 }
+
+export type VibeActiveComposerLockRole = "builder" | "reviewer" | "advisor";
+
+export interface VibeActiveComposerLock {
+  readonly role: VibeActiveComposerLockRole;
+  readonly itemId: VibeItemId;
+  readonly message: string;
+}
+
+export function isVibeRoleComposerLockCandidateThreadId(threadId: ThreadId): boolean {
+  return vibeItemIdForThread(threadId) !== null;
+}
+
+/** Resolve only the current assignee. Previous workers may keep their chat histories. */
+export function resolveVibeActiveComposerLockForThread(input: {
+  readonly threadId: ThreadId;
+  readonly items: ReadonlyArray<
+    Pick<VibeItem, "itemId" | "status" | "workerThreadId" | "advisorThreadId">
+  >;
+  readonly reviews: ReadonlyArray<Pick<VibeReview, "itemId" | "reviewerThreadId" | "status">>;
+}): VibeActiveComposerLock | null {
+  const { threadId, items, reviews } = input;
+  const itemId = vibeItemIdForThread(threadId);
+  if (!itemId) return null;
+  const item = items.find((row) => row.itemId === itemId);
+  if (!item) return null;
+  const waiting = item.status === "waiting-resource";
+  if (!waiting && item.status !== "working" && item.status !== "reviewing") return null;
+  const review = reviews.find((row) => row.itemId === itemId && row.status === "running");
+  const reviewing = item.status === "reviewing" || (waiting && review !== undefined);
+  const assigned = reviewing
+    ? review?.reviewerThreadId
+    : (item.advisorThreadId ?? item.workerThreadId);
+  if (threadId !== assigned) return null;
+  const role = reviewing ? "reviewer" : item.advisorThreadId ? "advisor" : "builder";
+  const reason = waiting
+    ? "waiting for a host resource"
+    : reviewing
+      ? "reviewing this change"
+      : role === "advisor"
+        ? "advising on this item"
+        : "building this item";
+  return { role, itemId, message: `Vibe is ${reason}. Sending is disabled.` };
+}
+
+const VIBE_AUTOMATED_PROMPT_MESSAGE_PREFIXES = [
+  VIBE_PROMPT_MESSAGE_ID_PREFIX,
+  "vibe-steer:",
+  "agent-auto-resume-message:",
+  "startup-auto-resume-message:",
+  "active-turn-recovery-delivery:",
+  "user-question-response:",
+  "user-input-response:",
+  "response-approval-response:",
+  "response-request-nudge:",
+] as const;
+
+export function isVibeAutomatedPromptMessageId(messageId: string): boolean {
+  return VIBE_AUTOMATED_PROMPT_MESSAGE_PREFIXES.some((prefix) => messageId.startsWith(prefix));
+}

@@ -161,6 +161,11 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeAutoIntake,
       scheduler: mutationScheduler,
     }),
+    steerAutoIntake: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:auto-intake-steer",
+      tag: WS_METHODS.vibeAutoIntakeSteer,
+      scheduler: mutationScheduler,
+    }),
     retryAutoIntake: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:auto-intake-retry",
       tag: WS_METHODS.vibeAutoIntakeRetry,

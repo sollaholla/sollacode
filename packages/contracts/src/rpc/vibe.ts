@@ -6,6 +6,7 @@ import {
   VibeAutoIntakeDismissInput,
   VibeAutoIntakeInput,
   VibeAutoIntakeResult,
+  VibeAutoIntakeSteerInput,
   VibeAutoIntakeRetryInput,
   VibeAutoIntakeRetryResult,
   VibeBoardRef,
@@ -239,6 +240,12 @@ export const WsVibeCleanupStorageRpc = Rpc.make(WS_METHODS.vibeCleanupStorage, {
 export const WsVibeAutoIntakeRpc = Rpc.make(WS_METHODS.vibeAutoIntake, {
   payload: VibeAutoIntakeInput,
   success: VibeAutoIntakeResult,
+  error: VibeRpcError,
+});
+
+export const WsVibeAutoIntakeSteerRpc = Rpc.make(WS_METHODS.vibeAutoIntakeSteer, {
+  payload: VibeAutoIntakeSteerInput,
+  success: Schema.Void,
   error: VibeRpcError,
 });
 

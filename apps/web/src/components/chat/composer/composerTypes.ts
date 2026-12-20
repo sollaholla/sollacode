@@ -1,4 +1,5 @@
 import type { RequestProviderAccountAction } from "../providerAccountActions";
+import type { VibeActiveComposerLock } from "@t3tools/shared/vibe";
 import type {
   ApprovalRequestId,
   EnvironmentId,
@@ -173,6 +174,7 @@ export interface ChatComposerProps {
   isConnecting: boolean;
   isSendBusy: boolean;
   sendDisabledReason: string | null;
+  vibeComposerLock?: VibeActiveComposerLock | null | undefined;
   isPreparingWorktree: boolean;
   pushToTalkStatus: "recording" | "loading" | "transcribing" | "refining" | null;
   pushToTalkDisabled: boolean;

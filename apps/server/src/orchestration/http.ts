@@ -21,6 +21,7 @@ import { orchestrationCommandRequiresTerminalScope } from "../auth/RpcAuthorizat
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import { OrchestrationCommandReceiptRepository } from "../persistence/Services/OrchestrationCommandReceipts.ts";
+import { VibeStore } from "../persistence/Services/VibeStore.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
@@ -50,6 +51,7 @@ export const orchestrationHttpApiLayer = HttpApiBuilder.group(
     const startup = yield* Effect.serviceOption(ServerRuntimeStartup.ServerRuntimeStartup);
     const terminalManager = yield* Effect.serviceOption(TerminalManager.TerminalManager);
     const commandReceipts = yield* Effect.serviceOption(OrchestrationCommandReceiptRepository);
+    const vibeStore = yield* Effect.serviceOption(VibeStore);
     const gitWorkflow = yield* Effect.serviceOption(GitWorkflowService.GitWorkflowService);
     const vcsStatusBroadcaster = yield* Effect.serviceOption(
       VcsStatusBroadcaster.VcsStatusBroadcaster,
@@ -93,6 +95,7 @@ export const orchestrationHttpApiLayer = HttpApiBuilder.group(
       ...(Option.isSome(startup) ? { startup: startup.value } : {}),
       ...(Option.isSome(terminalManager) ? { terminalManager: terminalManager.value } : {}),
       ...(Option.isSome(commandReceipts) ? { commandReceipts: commandReceipts.value } : {}),
+      ...(Option.isSome(vibeStore) ? { vibeStore: vibeStore.value } : {}),
       ...(dispatchBootstrapTurnStart ? { dispatchBootstrapTurnStart } : {}),
     });
 

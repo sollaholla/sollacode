@@ -1,3 +1,4 @@
+import { useVibeActiveComposerLock } from "./useVibeActiveComposerLock";
 import { IMAGE_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/userMessagePresentation";
 import { flattenComposerReferenceLinks } from "@t3tools/shared/composerReferences";
 import { backgroundHeldMessageId } from "@t3tools/shared/heldMessages";
@@ -217,8 +218,14 @@ export function useChatViewSendActions(
     localCheckoutBranchMismatch,
   } = rightPanel;
 
+  const vibeComposerLock = useVibeActiveComposerLock({
+    environmentId,
+    projectId: activeThread?.projectId ?? null,
+    threadId: isServerThread ? (activeThread?.id ?? null) : null,
+    connectionPhase: threadState.activeEnvironmentUnavailableState?.connection.phase ?? "available",
+  });
   const promoteNextQueuedGrokMessage = useCallback(async () => {
-    if (!activeThread || !activeThreadKey) return false;
+    if (vibeComposerLock || !activeThread || !activeThreadKey) return false;
     const nextMessageId = nextQueuedMessageToPromote({
       queuedMessageIds: queuedGrokMessageIdsRef.current,
       deliveredMessageIds: deliveredMessageIdsRef.current,
@@ -265,6 +272,7 @@ export function useChatViewSendActions(
       },
     });
   }, [
+    vibeComposerLock,
     activeThread,
     activeThreadKey,
     awaitingQueuedDeliveryIdsRef,
@@ -279,10 +287,12 @@ export function useChatViewSendActions(
   ]);
 
   const promoteQueuedMessagesNow = useCallback(async () => {
-    if (!activeThread || !activeThreadKey || !hasQueuedGrokMessages) return false;
+    if (vibeComposerLock || !activeThread || !activeThreadKey || !hasQueuedGrokMessages)
+      return false;
     setQueuedGrokDrainActive(true);
     return promoteNextQueuedGrokMessage();
   }, [
+    vibeComposerLock,
     activeThread,
     activeThreadKey,
     hasQueuedGrokMessages,
@@ -294,7 +304,10 @@ export function useChatViewSendActions(
     awaitingQueuedDeliveryIdsRef.current = awaitingQueuedDeliveryIdsRef.current.filter(
       (messageId) => !deliveredMessageIds.has(messageId),
     );
-    if (!hasQueuedGrokMessages && awaitingQueuedDeliveryIdsRef.current.length === 0) {
+    if (
+      vibeComposerLock ||
+      (!hasQueuedGrokMessages && awaitingQueuedDeliveryIdsRef.current.length === 0)
+    ) {
       if (queuedGrokDrainActive) setQueuedGrokDrainActive(false);
       return;
     }
@@ -314,6 +327,7 @@ export function useChatViewSendActions(
     }, delayMs);
     return () => window.clearTimeout(timer);
   }, [
+    vibeComposerLock,
     activeThreadKey,
     awaitingQueuedDeliveryIdsRef,
     deliveredMessageIds,
@@ -336,6 +350,10 @@ export function useChatViewSendActions(
     },
   ) => {
     e?.preventDefault();
+    if (vibeComposerLock && !activePendingProgress) {
+      deferredSendOriginRef.current = null;
+      return;
+    }
     const imageMarkup = sendOptions?.imageMarkup;
     if (imageMarkup && (activePendingProgress || activePendingApproval)) {
       throw new Error("Resolve this chat’s pending question or approval before sending the image.");
@@ -1084,6 +1102,7 @@ export function useChatViewSendActions(
   // what they wrote — and if they kept editing in the meantime, it sends the
   // edited version, which is what someone who kept typing would expect.
   useEffect(() => {
+    if (vibeComposerLock) deferredSendOriginRef.current = null;
     if (deferredSendOriginRef.current === null) return;
     if (threadCatchingUp || isConnecting || isSendBusy || sendInFlightRef.current) return;
     const deferred = deferredSendOriginRef.current;
@@ -1113,12 +1132,14 @@ export function useChatViewSendActions(
     isConnecting,
     isSendBusy,
     sendInFlightRef,
+    vibeComposerLock,
     threadCatchingUp,
   ]);
 
   return {
     promoteNextQueuedGrokMessage,
     promoteQueuedMessagesNow,
+    vibeComposerLock,
     onSend,
     onSendRef,
     sendAwayVoiceTranscriptRef,

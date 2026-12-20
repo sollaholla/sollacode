@@ -1,3 +1,4 @@
+import { formatVibeChatInactiveDetail } from "@t3tools/shared/vibe";
 import {
   CommandId,
   MessageId,
@@ -91,6 +92,12 @@ export function makeQueuedMessageHandlers(
       !isResponseRequestNudgeMessageId(String(message.id)) &&
       !isBrowserTabCleanupMessageId(String(message.id));
     if (!isHeldQueued && !isPendingNonHeldUserSend) return;
+    if (vibeStore.getActiveComposerLockForThread) {
+      const activeLock = yield* vibeStore
+        .getActiveComposerLockForThread(thread.id)
+        .pipe(Effect.orElseSucceed(() => true));
+      if (activeLock) return;
+    }
     // Parked and delivered rows must stay put. A claimed or executing send
     // is owned by the scheduler, even if the provider announces it before its receipt.
     const owner = yield* threadWorkObligations.getByKey({
@@ -213,6 +220,25 @@ export function makeQueuedMessageHandlers(
             "1970-01-01T00:00:00.000Z",
           );
           if (delivered.has(String(messageId))) return;
+        }
+      }
+
+      if (vibeStore.getActiveComposerLockForThread) {
+        const activeLock = yield* vibeStore
+          .getActiveComposerLockForThread(threadId)
+          .pipe(
+            Effect.orElseSucceed(() => ({ message: "Could not verify the Vibe chat assignment." })),
+          );
+        if (activeLock) {
+          yield* appendProviderFailureActivity({
+            threadId,
+            kind: "provider.turn.start.failed",
+            summary: activeLock.message,
+            detail: formatVibeChatInactiveDetail("wait", activeLock.message),
+            turnId: null,
+            createdAt: event.payload.createdAt,
+          });
+          return;
         }
       }
 

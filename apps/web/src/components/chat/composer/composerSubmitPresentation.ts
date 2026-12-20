@@ -103,6 +103,7 @@ export function deriveComposerSubmitPresentationState(input: {
   readonly isPromotingQueued: boolean;
   readonly isSendBusy: boolean;
   readonly isSendDisabled: boolean;
+  readonly isManualComposerLocked?: boolean;
   readonly isInterrupting: boolean;
   readonly isMobileViewport: boolean;
   readonly activePendingApproval: PendingApproval | null;
@@ -132,14 +133,18 @@ export function deriveComposerSubmitPresentationState(input: {
   const showPlanSidebarToggle = Boolean(
     input.activePlan || input.sidebarProposedPlan || input.planSidebarOpen,
   );
-  const sendWhileRunning = shouldSendComposerWhileProcessing({
-    isProcessing:
-      input.isInterruptible || input.phase === "running" || input.phase === "connecting",
-    hasCurrentEditorText: input.currentEditorHasText,
-    hasPendingComposerContent: input.hasSendableContent,
-  });
+  const isManualComposerLocked = input.isManualComposerLocked === true;
+  const sendWhileRunning = isManualComposerLocked
+    ? false
+    : shouldSendComposerWhileProcessing({
+        isProcessing:
+          input.isInterruptible || input.phase === "running" || input.phase === "connecting",
+        hasCurrentEditorText: input.currentEditorHasText,
+        hasPendingComposerContent: input.hasSendableContent,
+      });
   const hasCurrentSendableContent = input.hasSendableContent || input.currentEditorHasText;
   const canSendEmptyResume =
+    !isManualComposerLocked &&
     input.isServerThread &&
     ((input.activeThread?.messages.length ?? 0) > 0 ||
       (input.activeThread?.latestTurn ?? null) !== null) &&
@@ -148,6 +153,7 @@ export function deriveComposerSubmitPresentationState(input: {
     !input.hasQueuedSendNow &&
     input.pendingUserInputs.length === 0;
   const queuedPromotionDisabled =
+    isManualComposerLocked ||
     input.isPromotingQueued ||
     input.isSendBusy ||
     input.isSendDisabled ||
@@ -178,6 +184,7 @@ export function deriveComposerSubmitPresentationState(input: {
     !input.activePendingApproval &&
     input.pendingPrimaryAction !== null;
   const showComposerCutButton =
+    !isManualComposerLocked &&
     !input.isComposerApprovalState &&
     input.pendingUserInputs.length === 0 &&
     hasTransferableComposerContent(input.prompt, input.composerImageCount);

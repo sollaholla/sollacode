@@ -62,6 +62,7 @@ import {
   type VibeAutoIntakeFailureKind,
   type VibeAutoIntakeInput,
   type VibeAutoIntakeResult,
+  type VibeAutoIntakeSteerInput,
   type VibeAutoIntakeRetryInput,
   type VibeAutoIntakeRetryResult,
   type VibeAutoIntakeRoutedOutcome,
@@ -373,6 +374,7 @@ import {
 } from "./vibeRepository.ts";
 import { isThreadWorking } from "@t3tools/shared/threadWorking";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { storagePolicy, minWorktreeFreeDiskBytes } from "./vibeStoragePolicy.ts";
 import { manageSparse, journalPath, readJournal, pendingSparseItems } from "./vibeSparse.ts";
@@ -900,6 +902,7 @@ export interface VibeBoardsShape {
   readonly autoIntake: (
     input: VibeAutoIntakeInput,
   ) => Effect.Effect<VibeAutoIntakeResult, VibeError>;
+  readonly steerAutoIntake: (input: VibeAutoIntakeSteerInput) => Effect.Effect<void, VibeError>;
   readonly retryAutoIntake: (
     input: VibeAutoIntakeRetryInput,
   ) => Effect.Effect<VibeAutoIntakeRetryResult, VibeError>;
@@ -1881,6 +1884,7 @@ export const make = Effect.gen(function* () {
   const engine = yield* Effect.serviceOption(OrchestrationEngine.OrchestrationEngineService);
   const serverConfig = yield* Effect.serviceOption(ServerConfig);
   const databaseStorage = yield* Effect.serviceOption(DatabaseStorage);
+  const intakeProvider = yield* Effect.serviceOption(ProviderService);
   const retentionSettings = yield* Effect.serviceOption(ServerSettingsService);
   const hostPlatformOption = yield* Effect.serviceOption(HostProcessPlatform);
   const hostPlatform = Option.getOrUndefined(hostPlatformOption);
@@ -5492,7 +5496,7 @@ export const make = Effect.gen(function* () {
       const rows = candidatesByProject.get(board.projectId);
       if (rows) failuresByProject.set(board.projectId, yield* currentDeployFailures(board, rows));
     }
-    const activeDeploysByProject = new Map(activeDeploys.map((row) => [row.projectId, row.count]));
+    const activeDeploysByProject = new Map(activeDeploys.map((row) => [row.projectId, row]));
     const steeringByProject = new Map<ProjectId, VibeBoardSteeringState | null>();
     for (const board of boards) {
       if (board.steeringThreadId != null) {
@@ -5573,6 +5577,7 @@ export const make = Effect.gen(function* () {
         error: row.error,
         at: row.at,
       }));
+      const deploy = activeDeploysByProject.get(board.projectId);
       return {
         projectId: board.projectId,
         status: board.status,
@@ -5606,7 +5611,17 @@ export const make = Effect.gen(function* () {
             at: row.attention.at,
           })),
         ...(itemChatLinks ? { itemChatLinks } : {}),
-        activeDeployCount: activeDeploysByProject.get(board.projectId) ?? 0,
+        activeDeployCount: deploy?.count ?? 0,
+        ...(deploy?.deployStatus === "running" && deploy.deployEstimatedCompletionAt
+          ? {
+              activeDeploy: {
+                releaseId: deploy.releaseId,
+                deployStatus: deploy.deployStatus,
+                deployStartedAt: deploy.deployStartedAt,
+                deployEstimatedCompletionAt: deploy.deployEstimatedCompletionAt,
+              },
+            }
+          : {}),
         ...(boardDeployFailures.length > 0 ? { deployFailures: boardDeployFailures } : {}),
         ...(steeringByProject.has(board.projectId)
           ? { steering: steeringByProject.get(board.projectId) ?? null }
@@ -11949,6 +11964,72 @@ export const make = Effect.gen(function* () {
       }
     }).pipe(Effect.ignoreCause({ log: true }));
 
+  // An ordinary turn.start can queue a fresh turn if the steer misses.
+  // Pin this follow-up to the exact provider turn and never fall back to pickup.
+  const steerAutoIntake: VibeBoardsShape["steerAutoIntake"] = ({
+    projectId,
+    threadId,
+    activeTurnId,
+    message,
+  }) =>
+    Effect.gen(function* () {
+      const providerInstanceId = yield* withLock(
+        Effect.gen(function* () {
+          const run = Option.getOrNull(
+            yield* store
+              .getAutoIntakeRunByThreadId(threadId)
+              .pipe(Effect.mapError(storeFailure("reading Auto-route status"))),
+          );
+          const stale = new VibeInvalidRequestError({
+            detail: "This Auto-route request is no longer active.",
+          });
+          if (
+            !run ||
+            run.projectId !== projectId ||
+            run.status !== "running" ||
+            run.routedOutcome !== null ||
+            run.threadId !== threadId
+          )
+            return yield* stale;
+          const shell = Option.getOrNull(
+            yield* projections
+              .getThreadShellById(threadId)
+              .pipe(Effect.mapError(storeFailure("checking the Auto-route chat"))),
+          );
+          if (
+            !shell ||
+            shell.projectId !== projectId ||
+            shell.archivedAt !== null ||
+            shell.session?.activeTurnId !== activeTurnId ||
+            shell.session.status !== "running" ||
+            !vibeThreadHasActiveTurn(shell)
+          )
+            return yield* stale;
+          return shell.session.providerInstanceId ?? shell.modelSelection.instanceId;
+        }),
+      );
+      if (Option.isNone(intakeProvider) || !message.trim())
+        return yield* new VibeInvalidRequestError({
+          detail: "This request cannot accept a steering message.",
+        });
+      // Do not hold the board lock while waiting for provider I/O.
+      yield* intakeProvider.value
+        .sendTurn({
+          threadId,
+          input: message.trim(),
+          liveSteerTarget: { providerInstanceId, activeTurnId },
+        })
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new VibeOperationError({
+                operation: "steering an Auto-route request",
+                detail: error.message,
+              }),
+          ),
+        );
+    });
+
   const retryAutoIntake: VibeBoardsShape["retryAutoIntake"] = (input) =>
     withLock(
       Effect.gen(function* () {
@@ -14931,6 +15012,7 @@ export const make = Effect.gen(function* () {
     archiveOrphanedItemThreads,
     withInFlightWorktree,
     autoIntake,
+    steerAutoIntake,
     retryAutoIntake,
     dismissAutoIntake,
     recordAutoIntakeRouting,

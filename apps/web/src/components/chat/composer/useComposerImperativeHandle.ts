@@ -29,6 +29,7 @@ import type { ComposerPromptEditorHandle } from "../../ComposerPromptEditor";
 import type { ChatComposerHandle, ChatComposerProps, ComposerSnapshot } from "./composerTypes";
 
 export interface UseComposerImperativeHandleParams {
+  readonly isManualComposerLocked: boolean;
   readonly composerRef: RefObject<ChatComposerHandle | null>;
   readonly composerEditorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly composerDraftTarget: ScopedThreadRef | DraftId;
@@ -77,6 +78,7 @@ export interface UseComposerImperativeHandleParams {
 /** Exposes ChatComposer's imperative handle methods to ChatView and keyboard shortcuts. */
 export function useComposerImperativeHandle(params: UseComposerImperativeHandleParams): void {
   const {
+    isManualComposerLocked,
     composerRef,
     composerEditorRef,
     composerDraftTarget,
@@ -139,6 +141,7 @@ export function useComposerImperativeHandle(params: UseComposerImperativeHandleP
           transcript,
           pendingQuestionId,
         });
+        if (isManualComposerLocked) return { ...update, prompt: promptRef.current };
         const nextExpandedCursor = update.prompt.length;
         const nextCursor = collapseExpandedComposerCursor(update.prompt, nextExpandedCursor);
 
@@ -189,7 +192,7 @@ export function useComposerImperativeHandle(params: UseComposerImperativeHandleP
         );
       },
       addTerminalContext: (selection: TerminalContextSelection) => {
-        if (!activeThread) return;
+        if (isManualComposerLocked || !activeThread) return;
         const snapshot = composerEditorRef.current?.readSnapshot() ?? {
           value: promptRef.current,
           cursor: composerCursor,
@@ -258,6 +261,7 @@ export function useComposerImperativeHandle(params: UseComposerImperativeHandleP
       insertComposerDraftTerminalContext,
       insertComposerTextAtEnd,
       handleClipboardPaste,
+      isManualComposerLocked,
       isComposerModelPickerOpen,
       noProviderAvailable,
       onChangeActivePendingUserInputCustomAnswer,
