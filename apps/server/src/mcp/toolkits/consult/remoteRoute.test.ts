@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
 import { HttpRouter } from "effect/unstable/http";
 import { describe, expect, it } from "vite-plus/test";
@@ -72,6 +73,7 @@ function fixture(
           threads: options.threads ?? [],
           updatedAt: "",
         } as never),
+      getThreadMessageById: () => Effect.succeed(Option.none()),
       getThreadShellById: (threadId) =>
         Effect.succeed(
           (options.threads ?? []).find((t) => (t as { id: string }).id === threadId)

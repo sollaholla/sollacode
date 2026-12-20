@@ -380,6 +380,26 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         "2026-09-11T00:00:00.000Z",
       );
 
+      yield* sql`
+        INSERT INTO projection_thread_activities (
+          activity_id, thread_id, turn_id, tone, kind, summary, payload_json, sequence, created_at
+        ) VALUES (
+          'activity-failure', 'thread-carry', NULL, 'error', 'provider.turn.start.failed',
+          'failed', '{"messageId":"failed"}', 3, '2026-09-11T00:10:02.000Z'
+        )
+      `;
+      const receipt = (id: string, since = "2026-09-11T00:00:00.000Z") =>
+        snapshotQuery.getMessageDeliveryReceipt!(
+          ThreadId.make("thread-carry"),
+          MessageId.make(id),
+          since,
+        );
+      assert.deepEqual(yield* receipt("failed"), { failed: true, turnId: null });
+      assert.isNull(yield* receipt("failed", "2026-09-11T00:15:00.000Z"));
+      assert.isNull(yield* receipt("other"));
+      for (const id of ["message-steered", "message-held"]) {
+        assert.deepEqual(yield* receipt(id), { failed: false, turnId: null });
+      }
       // Both receipt shapes survive, however deeply buried.
       assert.isTrue(
         delivered.has("message-steered"),

@@ -1,3 +1,4 @@
+import * as NodeCrypto from "node:crypto";
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import { parseRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import {
@@ -10,7 +11,6 @@ import {
   type ProviderInteractionMode,
   type RuntimeMode,
   ThreadId,
-  type TurnId,
   type UsageLimitPauseInfo,
 } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
@@ -36,6 +36,7 @@ import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts
 import { VibeBoards } from "../../../vibe/VibeBoards.ts";
 import {
   availableAlternativeProviders,
+  consultSendBlock,
   detectThreadUsageLimit,
   findProviderUsageLimit,
   formatMessageUsageLimitRefusal,
@@ -69,7 +70,6 @@ import {
   owningAgentOf,
   readActorUpstream,
   readConsultShell,
-  REPLY_READ_LIMIT,
   requireTarget,
   resolveCaller,
   resolveMaxChars,
@@ -78,6 +78,7 @@ import {
   titleFromQuestion,
   wakesReplyWait,
 } from "./context.ts";
+import { deliveryStatus, readDelivery, recovery } from "./delivery.ts";
 import {
   WorkspaceConsultFailedError,
   WorkspaceConsultInvalidInputError,
@@ -161,7 +162,7 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
       (targetAgent.value.status === "stopped" || targetAgent.value.status === "stopping")
     ) {
       return yield* new WorkspaceConsultRefusedError({
-        reason: `${targetAgent.value.name} is stopped, so it cannot answer. The person can start it again from its chat.`,
+        reason: `${targetAgent.value.name} is stopped, so it cannot answer in thread "${target.id}". The person can start it again from its chat. ${recovery}`,
       });
     }
     destination = { kind: "thread", thread: target };
@@ -215,6 +216,44 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
     destination = { kind: "project", project, modelSelection };
   }
 
+  // Resolve saved asks before handing off a direct reply. A newer waiter
+  // must never receive a replay of an earlier question.
+  const now = yield* DateTime.now;
+  const nowMs = DateTime.toEpochMillis(now);
+  const target = destination.kind === "thread" ? destination.thread : undefined;
+  // The orchestration engine deduplicates command IDs durably, including concurrent
+  // dispatches. Never bind a retry to a different sender, target or question.
+  const scope =
+    input.retryKey !== undefined
+      ? ["key", input.retryKey]
+      : ["turn", callerThread?.latestTurn?.turnId ?? Math.floor(nowMs / ASK_WINDOW_MS)];
+  const sendKey = target
+    ? NodeCrypto.createHash("sha256")
+        .update(JSON.stringify([actor.threadId, senderThreadId, target.id, scope, question]))
+        .digest("hex")
+    : yield* randomId;
+  const messageId = MessageId.make("consult-" + sendKey);
+  const previous =
+    target && projection.getThreadMessageById
+      ? Option.getOrNull(
+          yield* projection
+            .getThreadMessageById(target.id, messageId)
+            .pipe(Effect.mapError(failed("checking a previous ask"))),
+        )
+      : null;
+  if (previous && target) {
+    const outcome = yield* readDelivery(projection, target.id, messageId, previous.createdAt);
+    return consultResult({
+      action: "ask",
+      threadId: target.id,
+      messageId,
+      delivery: outcome.delivery,
+      answered: outcome.delivery === "answered",
+      ...(outcome.delivery === "answered" ? { answerMessageId: outcome.reply.id } : {}),
+      status: "Already saved. " + deliveryStatus(target.id, messageId, outcome.delivery),
+    });
+  }
+
   // Wait for the reply, but never indefinitely: the caller gets the thread
   // id either way and can poll `read_thread`.
   const waitMs = Math.min(MAX_WAIT_MS, Math.max(0, Math.trunc(input.waitMs ?? DEFAULT_WAIT_MS)));
@@ -255,6 +294,7 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
             status: `Delivered your reply directly to "${destination.thread.title}" (it was waiting on your answer).`,
             threadId: destination.thread.id,
             answered: true,
+            delivery: "answered",
           });
         }
       }
@@ -291,9 +331,17 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
     });
   }
 
-  const now = yield* DateTime.now;
-  const nowMs = DateTime.toEpochMillis(now);
-  const providers = yield* readProviders();
+  const targetLabel =
+    destination.kind === "thread"
+      ? 'thread "' + destination.thread.id + '"'
+      : 'project "' + destination.project.id + '"';
+  const refuse = (cause: string) =>
+    new WorkspaceConsultRefusedError({
+      reason: `Cannot send to ${targetLabel}: ${cause}. ${recovery}`,
+    });
+  const providers = yield* providerRegistry.getProviders.pipe(
+    Effect.catchCause(() => Effect.fail(refuse("provider readiness could not be checked"))),
+  );
   if (destination.kind === "thread") {
     const usageLimit = detectThreadUsageLimit(destination.thread, providers, nowMs);
     if (usageLimit !== null) {
@@ -331,6 +379,11 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
       });
     }
   }
+
+  const selection =
+    destination.kind === "thread" ? destination.thread.modelSelection : destination.modelSelection;
+  const blocked = consultSendBlock(selection, providers, target);
+  if (blocked) return yield* refuse(blocked);
 
   const recentAsks = (askLog.get(actor.threadId) ?? []).filter((at) => nowMs - at < ASK_WINDOW_MS);
   if (recentAsks.length >= MAX_ASKS_PER_WINDOW) {
@@ -371,16 +424,18 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
   const askAndAwaitReply = Effect.gen(function* () {
     const askedAt = DateTime.formatIso(now);
     let targetId: ThreadId;
-    // The turn already on the thread before we ask. Its reply answered an
-    // earlier message, unless it was running and our question joined it.
-    let priorTurnId: TurnId | null = null;
-    let priorTurnWasRunning = false;
+    let delivery: "queued" | "accepted" | "failed" = "queued";
     if (destination.kind === "thread") {
       targetId = destination.thread.id;
     } else {
       targetId = ThreadId.make(yield* randomId);
     }
 
+    const dispatchFailure = () =>
+      new WorkspaceConsultFailedError({
+        operation: "sending the question",
+        detail: `Delivery to thread "${targetId}" could not be confirmed. Do not resend. Check read_thread with threadId "${targetId}" and messageId "${messageId}". ${recovery}`,
+      });
     const directReplyDeferred = waitMs > 0 ? yield* Deferred.make<string>() : null;
     const directWaiter: ConsultDirectReplyWaiter | null =
       directReplyDeferred === null ? null : { deferred: directReplyDeferred };
@@ -409,8 +464,6 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
       Effect.gen(function* () {
         if (destination.kind === "thread") {
           const target = destination.thread;
-          priorTurnId = target.latestTurn?.turnId ?? null;
-          priorTurnWasRunning = target.latestTurn?.state === "running";
           const dispatchedRuntimeMode = clampRuntimeMode(target.runtimeMode, callerRuntimeMode);
           const dispatchedInteractionMode = clampInteractionMode(
             target.interactionMode,
@@ -419,10 +472,10 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
           yield* engine
             .dispatch({
               type: "thread.turn.start",
-              commandId: CommandId.make(yield* randomId),
+              commandId: CommandId.make("consult-start-" + sendKey),
               threadId: targetId,
               message: {
-                messageId: MessageId.make(yield* randomId),
+                messageId,
                 role: "user",
                 senderThreadId,
                 senderThreadTitle,
@@ -433,7 +486,7 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
               interactionMode: dispatchedInteractionMode,
               createdAt: askedAt,
             })
-            .pipe(Effect.mapError(failed("asking the conversation")));
+            .pipe(Effect.mapError(dispatchFailure));
         } else {
           const { project, modelSelection } = destination;
           // Clamped to `min(caller.runtimeMode, "auto")`: a consulted
@@ -472,10 +525,10 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
           yield* engine
             .dispatch({
               type: "thread.turn.start",
-              commandId: CommandId.make(yield* randomId),
+              commandId: CommandId.make("consult-start-" + sendKey),
               threadId: targetId,
               message: {
-                messageId: MessageId.make(yield* randomId),
+                messageId,
                 role: "user",
                 senderThreadId,
                 senderThreadTitle,
@@ -488,7 +541,7 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
               interactionMode: consultedInteractionMode,
               createdAt: askedAt,
             })
-            .pipe(Effect.mapError(failed("asking the question")));
+            .pipe(Effect.mapError(dispatchFailure));
         }
         if (actor.kind === "local" && isVibeIntakeThreadId(actor.threadId)) {
           const boardsOpt = yield* Effect.serviceOption(VibeBoards);
@@ -503,21 +556,19 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
           }
         }
 
-        /**
-         * One look at the asked thread: `some(reply)` once its reply has settled,
-         * `some(null)` when it settled with nothing to say, `none` while it is
-         * still working. A reply counts once the turn carrying it settles and it
-         * was written after the question, so a question steered into a running
-         * turn is answered by that turn.
-         */
+        // Keep waiting while queued or accepted. Only the matching message's
+        // reply or failure (or a usage pause) should end this wait.
         const checkReply = Effect.gen(function* (): Effect.fn.Return<
           Option.Option<AskReplyOutcome>,
           WorkspaceConsultFailedError
         > {
           const current = yield* projection
             .getThreadShellById(targetId)
-            .pipe(Effect.mapError(failed("waiting for the reply")));
-          if (Option.isNone(current)) return Option.some(null);
+            .pipe(Effect.mapError(dispatchFailure));
+          if (Option.isNone(current)) {
+            delivery = "failed";
+            return Option.some(null);
+          }
           // Wake immediately if the target chat hits a usage limit or runs out
           // of credits mid-wait, even before a new turn finishes projecting.
           const currentProviders = yield* readProviders();
@@ -540,39 +591,17 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
               usageLimit: pausedUsageLimit,
             });
           }
-          const latest = current.value.latestTurn;
-          if (latest === null || latest.state === "running") return Option.none();
-          // The prior turn carries the answer only when it was running when we
-          // asked and finished normally; an interrupted one handed our question
-          // to a turn of its own.
-          const priorTurn = latest.turnId === priorTurnId;
-          if (priorTurn && (!priorTurnWasRunning || latest.state !== "completed")) {
-            return Option.none();
+          const receipt = yield* readDelivery(projection, targetId, messageId, askedAt);
+          if (receipt.delivery === "answered") {
+            noteAskAnswered(targetId, actor.threadId, receipt.turnId);
+            return Option.some({
+              kind: "message" as const,
+              id: receipt.reply.id,
+              text: receipt.reply.text,
+            });
           }
-          const detail = yield* projection
-            .getThreadDetailById(targetId, { messageLimit: REPLY_READ_LIMIT, activityLimit: 0 })
-            .pipe(Effect.mapError(failed("reading the reply")));
-          if (Option.isNone(detail)) return Option.none();
-          const replies = detail.value.messages.filter(
-            (message) =>
-              message.role === "assistant" &&
-              !message.streaming &&
-              message.text.trim().length > 0 &&
-              message.createdAt >= askedAt,
-          );
-          const reply =
-            replies.findLast((message) => message.turnId === latest.turnId) ?? replies.at(-1);
-          if (reply) {
-            // The asker has this turn's reply in hand: a "finished" notice for
-            // a chat it started would only say so again.
-            noteAskAnswered(targetId, actor.threadId, latest.turnId);
-            return Option.some({ kind: "message" as const, id: reply.id, text: reply.text });
-          }
-          // Settled with nothing to say (interrupted, errored): stop waiting.
-          if (!priorTurn && (latest.state === "error" || latest.state === "interrupted")) {
-            return Option.some(null);
-          }
-          return Option.none();
+          delivery = receipt.delivery;
+          return delivery === "failed" ? Option.some(null) : Option.none();
         });
 
         // Each event on the thread wakes one re-check; nothing polls on a timer.
@@ -611,11 +640,11 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
                 beginAskWait(targetId, actor.threadId);
                 return awaitReply;
               }).pipe(Effect.ensuring(Effect.sync(() => endAskWait(targetId, actor.threadId))));
-        return { targetId, outcome };
+        return { targetId, outcome, delivery };
       }),
     );
   });
-  const { targetId, outcome } = yield* registeredAsWaiting(askAndAwaitReply);
+  const { targetId, outcome, delivery } = yield* registeredAsWaiting(askAndAwaitReply);
   const resolvedAnswer = Option.getOrNull(outcome);
   const where = destination.kind === "project" ? "a new conversation" : "that conversation";
 
@@ -624,6 +653,8 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
       action: "ask",
       status: `Asked ${where} and received a reply.`,
       threadId: targetId,
+      messageId,
+      delivery: "answered",
       answered: true,
       answer: resolvedAnswer.text,
     });
@@ -641,6 +672,8 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
         ? `Asked ${where} and received a reply (${sliced.textChars} chars; truncated at ${sliced.nextCharOffset}). Call read_thread with threadId "${targetId}", messageId "${resolvedAnswer.id}", charOffset ${sliced.nextCharOffset} to read the rest.`
         : `Asked ${where} and received a reply.`,
       threadId: targetId,
+      messageId,
+      delivery: "answered",
       answered: true,
       answer: sliced.text,
       ...(sliced.truncated
@@ -668,13 +701,18 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
       destination.kind === "thread" ? `"${destination.thread.title}"` : "The new conversation";
     return consultResult({
       action: "ask",
-      status: formatMidWaitUsageLimitStatus({
-        targetLabel,
-        usageLimit: resolvedAnswer.usageLimit,
-        alternatives,
-      }),
+      status:
+        formatMidWaitUsageLimitStatus({
+          targetLabel,
+          usageLimit: resolvedAnswer.usageLimit,
+          alternatives,
+        }) +
+        " " +
+        deliveryStatus(targetId, messageId, "failed"),
       threadId: targetId,
       answered: false,
+      messageId,
+      delivery: "failed",
       pausedOnUsageLimit: true,
       usageLimit: resolvedAnswer.usageLimit,
     });
@@ -682,9 +720,9 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
 
   return consultResult({
     action: "ask",
-    status: Option.isSome(outcome)
-      ? `Asked ${where}, but it ended without a reply, so it may have failed. read_thread shows how far it got.`
-      : `Asked ${where}; it is still working. Poll read_thread with this threadId for the reply.`,
+    status: deliveryStatus(targetId, messageId, delivery),
+    messageId,
+    delivery,
     threadId: targetId,
     answered: false,
   });

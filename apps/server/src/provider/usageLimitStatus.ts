@@ -179,6 +179,40 @@ export function findProviderUsageLimit(
   return null;
 }
 
+/** Readiness is independent of quota. Never echo provider diagnostics or account data. */
+export function consultSendBlock(
+  selection: ModelSelection,
+  providers: ReadonlyArray<ServerProvider>,
+  thread?: OrchestrationThreadShell,
+): string | null {
+  const provider = providers.find((entry) => entry.instanceId === selection.instanceId);
+  if (!provider) return "the selected provider is missing";
+  if (!provider.enabled || provider.status === "disabled")
+    return "the selected provider is disabled";
+  if (!provider.installed) return "the selected provider is not installed";
+  if (provider.auth.status === "unauthenticated") return "the selected provider is signed out";
+  if (!isProviderUsable(provider) || provider.status === "error" || provider.modelAccess) {
+    return "the selected provider is unavailable";
+  }
+  if (!thread || thread.settledOverride === "settled") return null;
+  const session = thread.session;
+  if (session?.providerInstanceId && session.providerInstanceId !== selection.instanceId)
+    return null;
+  if (isPausedFailedSession(thread)) {
+    const reason = classifyThreadPause(session?.lastError?.slice(0, 4096) ?? "");
+    return "the chat is paused (" + reason.replaceAll("-", " ") + ")";
+  }
+  if (
+    session?.status === "stopped" &&
+    !session.activeTurnId &&
+    thread.latestTurn?.state !== "running" &&
+    !thread.pendingWork
+  ) {
+    return "the provider session is stopped";
+  }
+  return null;
+}
+
 /**
  * Detects whether an existing thread is currently paused on a usage limit
  * (from its session error) or idle on an exhausted provider/model.

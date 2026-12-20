@@ -304,6 +304,16 @@ export interface ProjectionSnapshotQueryShape {
     sequenceWindow?: { readonly after: number; readonly before: number },
   ) => Effect.Effect<ReadonlySet<string>, ProjectionRepositoryError>;
 
+  /** Exact delivery event even after the activity has left the thread snapshot. */
+  readonly getMessageDeliveryReceipt?: (
+    threadId: ThreadId,
+    messageId: MessageId,
+    since: string,
+  ) => Effect.Effect<
+    { readonly failed: boolean; readonly turnId: TurnId | null } | null,
+    ProjectionRepositoryError
+  >;
+
   readonly getThreadTurnStartContext?: (
     threadId: ThreadId,
     messageId: MessageId,
