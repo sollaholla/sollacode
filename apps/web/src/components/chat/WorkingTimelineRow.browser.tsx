@@ -1,4 +1,4 @@
-import { TurnId } from "@t3tools/contracts";
+import { MessageId, TurnId } from "@t3tools/contracts";
 import {
   sharedTimelineStatus,
   sharedAgentStatus,
@@ -137,7 +137,8 @@ describe("WorkingTimelineRow browser geometry", () => {
         }
       }
 
-      // A reconnect can restore shared ownership without an activity receipt.
+      // A reconnect can restore shared ownership without a pickup receipt.
+      const pickupId = MessageId.make("vibe:resume:example:abc");
       for (const width of [320, 1280])
         for (const dark of [false, true]) {
           const startedAt = new Date(Date.now() - 277000).toISOString();
@@ -151,8 +152,13 @@ describe("WorkingTimelineRow browser geometry", () => {
             isWorking: false,
             authenticationPaused: false,
             startupPending: true,
+            pendingWork: { kind: "startup-resume", state: "executing", since: startedAt },
+            newestUserMessageId: pickupId,
           });
           await mount(width, dark, {
+            newestUserMessageId: pickupId,
+            deliveryReceiptsExpected: true,
+            deliveryProviderName: "Antigravity",
             isWorking: shared.working,
             activeTurnStartedAt: shared.startedAt ?? null,
             pendingContinuation: shared.visibleStartupAutoResumePending,
