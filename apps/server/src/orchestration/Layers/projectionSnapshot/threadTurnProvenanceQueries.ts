@@ -1,5 +1,5 @@
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId, TurnId } from "@t3tools/contracts";
 import {
   ACTION_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX,
   isActionApprovalResponseMessageId,
@@ -73,6 +73,32 @@ export function makeThreadTurnProvenanceQueries(deps: {
           "ProjectionSnapshotQuery.getThreadLatestTurnStartContext:query",
           "ProjectionSnapshotQuery.getThreadLatestTurnStartContext:decodeRow",
         ),
+      ),
+    );
+
+  const getMessageDeliveryReceipt: NonNullable<
+    ProjectionSnapshotQueryShape["getMessageDeliveryReceipt"]
+  > = (threadId, messageId, since) =>
+    sql<{ kind: string; turnId: string | null }>`
+      SELECT kind, turn_id AS "turnId"
+      FROM projection_thread_activities
+      WHERE thread_id = ${threadId} AND created_at >= ${since}
+        AND kind IN ('message.delivered', 'provider.turn.start.failed', 'provider.queue.promoted')
+        AND CASE WHEN kind = 'provider.queue.promoted' THEN
+          EXISTS (SELECT 1 FROM json_each(payload_json, '$.messageIds') WHERE value = ${messageId})
+        ELSE json_extract(payload_json, '$.messageId') = ${messageId} END
+      ORDER BY sequence DESC, created_at DESC, rowid DESC LIMIT 1
+    `.pipe(
+      Effect.map(([row]) =>
+        row
+          ? {
+              failed: row.kind === "provider.turn.start.failed",
+              turnId: row.turnId ? TurnId.make(row.turnId) : null,
+            }
+          : null,
+      ),
+      Effect.mapError(
+        toPersistenceSqlError("ProjectionSnapshotQuery.getMessageDeliveryReceipt:query"),
       ),
     );
 
@@ -382,6 +408,27 @@ export function makeThreadTurnProvenanceQueries(deps: {
   return {
     listOpenBackgroundTasksBefore: listOpenBackgroundTasksBeforeQuery,
     getThreadLatestTurnStartContext,
+    getMessageDeliveryReceipt,
+    getThreadQuestionHistory: (threadId: ThreadId) =>
+      sql<{ kind: string; payload: string }>`
+        SELECT kind, payload_json AS payload
+        FROM projection_thread_activities
+        WHERE thread_id = ${threadId}
+          AND kind IN ('user-input.requested','user-input.resolved','user-input.auto-answered')
+          AND json_valid(payload_json)
+          AND json_extract(payload_json, '$.requestId') LIKE 'user-question:%'
+        ORDER BY sequence DESC, created_at DESC, rowid DESC LIMIT 64
+      `.pipe(
+        Effect.map((rows) =>
+          rows.toReversed().map((row) => ({
+            kind: row.kind,
+            payload: row.payload.length <= 65536 ? (JSON.parse(row.payload) as unknown) : null,
+          })),
+        ),
+        Effect.mapError(
+          toPersistenceSqlError("ProjectionSnapshotQuery.getThreadQuestionHistory:query"),
+        ),
+      ),
     getThreadDeliveredMessageIds,
     getThreadTurnStartContext,
     getThreadProviderTurnForMessage,

@@ -18,6 +18,7 @@ export const checkVibeRepository = Effect.fn("checkVibeRepository")(function* (
   const forbidden = {
     kind: "folder",
     reason: "Choose a Git repository in a workspace directory.",
+    setupBlocked: true,
   } as const;
   if (isForbidden(directory)) return forbidden;
   const canonical = yield* Effect.tryPromise(() => NodeFSP.realpath(directory)).pipe(

@@ -1,3 +1,8 @@
+import { Inspection } from "../../vibe/inspection.ts";
+import {
+  parseThreadSegmentFromAttachmentId,
+  toSafeThreadAttachmentSegment,
+} from "../../attachmentStore.ts";
 import { missingSharedReply } from "../../provider/Errors.ts";
 import { makeProcessRegistry } from "../../vibe/processRegistry.ts";
 import { processHost as defaultProcessHost } from "../../vibe/processHost.ts";
@@ -440,6 +445,7 @@ const ItemDbRow = Schema.Struct({
   attentionResumeStatus: Schema.NullOr(VibeAttentionResumeStatus),
   reviewerEditPause: Schema.NullOr(Schema.fromJsonString(VibeReviewerEditPause)),
   releaseAudit: Schema.NullOr(Schema.fromJsonString(VibeReleaseAudit)),
+  inspection: Schema.NullOr(Schema.fromJsonString(Inspection)),
   reviewAcknowledgment: Schema.NullOr(Schema.fromJsonString(VibeCheckoutSnapshot)),
   mergedCommit: NullableString,
   acceptedReleaseId: Schema.NullOr(VibeReleaseId),
@@ -649,6 +655,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     releasePromptMessageId: row.releasePromptMessageId,
     releasePromptDispatchedAt: row.releasePromptDispatchedAt,
     releasePromptAttempts: row.releasePromptAttempts,
+    ...(row.inspection ? { inspection: row.inspection } : {}),
     ...(row.reviewAcknowledgment ? { reviewAcknowledgment: row.reviewAcknowledgment } : {}),
     ...(row.releaseAudit !== null ? { releaseAudit: row.releaseAudit } : {}),
     releaseWorkspaceFingerprint: row.releaseWorkspaceFingerprint,
@@ -709,6 +716,7 @@ const ITEM_COLUMNS = `
   attention_resume_status AS "attentionResumeStatus",
   reviewer_edit_pause_json AS "reviewerEditPause",
   release_audit_json AS "releaseAudit",
+  inspection_json AS "inspection",
   review_acknowledgment_json AS "reviewAcknowledgment",
   merged_commit AS "mergedCommit",
   accepted_release_id AS "acceptedReleaseId",
@@ -1587,6 +1595,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ? JSON.stringify(item.attention.reviewerEditPause)
           : null,
         releaseAudit: item.releaseAudit ? JSON.stringify(item.releaseAudit) : null,
+        inspection: item.inspection ? JSON.stringify(item.inspection) : null,
         reviewAcknowledgment: item.reviewAcknowledgment
           ? JSON.stringify(item.reviewAcknowledgment)
           : null,
@@ -1639,7 +1648,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             prompt_dispatched_at, prompt_attempts, resume_note, submitted_summary, submitted_at,
             advisor_prompt_message_id, advisor_prompt_dispatched_at, advisor_prompt_attempts,
             advisor_reason, attention_kind, attention_message, attention_at, attention_resume_status, reviewer_edit_pause_json,
-            release_audit_json, review_acknowledgment_json, merged_commit,
+            release_audit_json, inspection_json, review_acknowledgment_json, merged_commit,
             accepted_release_id, owner_accepted_fingerprint, release_approved_at, release_thread_id, release_decision, release_summary,
             release_version, merge_priority, release_prompt_message_id, release_prompt_dispatched_at,
             release_prompt_attempts, release_workspace_fingerprint, release_nudged_at,
@@ -1660,7 +1669,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             ${values.submittedAt}, ${values.advisorPromptMessageId},
             ${values.advisorPromptDispatchedAt}, ${values.advisorPromptAttempts},
             ${values.advisorReason}, ${values.attentionKind}, ${values.attentionMessage},
-            ${values.attentionAt}, ${values.attentionResumeStatus}, ${values.reviewerEditPause}, ${values.releaseAudit}, ${values.reviewAcknowledgment},
+            ${values.attentionAt}, ${values.attentionResumeStatus}, ${values.reviewerEditPause}, ${values.releaseAudit}, ${values.inspection}, ${values.reviewAcknowledgment},
             ${values.mergedCommit}, ${values.acceptedReleaseId}, ${values.ownerAcceptedFingerprint}, ${values.releaseApprovedAt},
             ${values.releaseThreadId}, ${values.releaseDecision}, ${values.releaseSummary},
             ${values.releaseVersion}, ${values.mergePriority}, ${values.releasePromptMessageId},
@@ -1712,6 +1721,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             attention_resume_status = ${values.attentionResumeStatus},
             reviewer_edit_pause_json = ${values.reviewerEditPause},
             release_audit_json = ${values.releaseAudit},
+            inspection_json = ${values.inspection},
             review_acknowledgment_json = ${values.reviewAcknowledgment},
             merged_commit = ${values.mergedCommit},
             accepted_release_id = ${values.acceptedReleaseId},
@@ -2379,7 +2389,43 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
     const listThreadImages: VibeStoreShape["listThreadImages"] = ({ threadIds, limit }) =>
       Effect.gen(function* () {
         const images: Array<VibeImageRow & { readonly rowOrder: number }> = [];
-        for (const threadId of threadIds) {
+        for (const threadId of new Set(threadIds)) {
+          // display_image posts one durable assistant attachment outside a turn.
+          // Never include user uploads or use an ID belonging to another chat.
+          const posted = yield* sql<{
+            readonly attachments: string;
+            readonly createdAt: string;
+            readonly rowId: number;
+          }>`
+            SELECT attachments_json AS attachments, created_at AS createdAt, rowid AS rowId
+            FROM projection_thread_messages
+            WHERE thread_id = ${threadId} AND role = 'assistant'
+              AND message_id GLOB 'agent-image:*' AND turn_id IS NULL AND is_streaming = 0
+              AND length(attachments_json) BETWEEN 2 AND 4096
+            ORDER BY created_at DESC, rowid DESC
+            LIMIT ${IMAGE_SCAN_ROWS_PER_THREAD}
+          `;
+          const segment = toSafeThreadAttachmentSegment(threadId);
+          for (const row of posted) {
+            const attachments = Option.getOrNull(decodeAttachmentsJson(row.attachments));
+            const image = attachments?.[0];
+            if (
+              !image ||
+              attachments?.length !== 1 ||
+              !segment ||
+              parseThreadSegmentFromAttachmentId(image.id) !== segment
+            ) {
+              continue;
+            }
+            images.push({
+              threadId,
+              source: "display_image",
+              attachmentId: image.id,
+              title: image.name,
+              createdAt: row.createdAt,
+              rowOrder: row.rowId * 1_000,
+            });
+          }
           const rows = yield* sql<{
             readonly payloadJson: string;
             readonly createdAt: string;
@@ -2410,6 +2456,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             }
           }
         }
+        // A replay or a tool echo must not take another gallery slot.
+        const seen = new Set<string>();
+        const postedIds = new Set(
+          images.filter((image) => image.source).map((image) => image.attachmentId),
+        );
         return images
           .toSorted((a, b) => {
             const bMs = Date.parse(b.createdAt);
@@ -2421,6 +2472,12 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               return a.createdAt < b.createdAt ? 1 : -1;
             }
             return b.rowOrder - a.rowOrder;
+          })
+          .filter((image) => {
+            if (!image.source && postedIds.has(image.attachmentId)) return false;
+            if (seen.has(image.attachmentId)) return false;
+            seen.add(image.attachmentId);
+            return true;
           })
           .slice(0, limit)
           .map(({ rowOrder: _rowOrder, ...rest }) => rest);

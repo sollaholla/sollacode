@@ -367,7 +367,7 @@ describe("VibeOverviewPage", () => {
           .querySelector('[data-testid="vibe-overview-project-title"]')!
           .closest("button")!;
         const queueTile = card.querySelector('[data-slot="vibe-overview-queue-tile"]')!;
-        expect(queueTile.textContent).toBe(`${expectedReady}Queue`);
+        expect(queueTile.firstElementChild?.textContent).toBe(String(expectedReady));
         expect(card.textContent).not.toContain("Queue (");
         const scheduledChip = card.querySelector('[data-slot="vibe-overview-scheduled-chip"]');
         if (scheduled > 0) {
@@ -424,7 +424,7 @@ describe("VibeOverviewPage", () => {
           .querySelector('[data-testid="vibe-overview-project-title"]')!
           .closest("button")!;
         const queueTile = card.querySelector('[data-slot="vibe-overview-queue-tile"]')!;
-        expect(queueTile.textContent).toBe(`${expectedReady}Queue`);
+        expect(queueTile.firstElementChild?.textContent).toBe(String(expectedReady));
         const scheduledChip = card.querySelector('[data-slot="vibe-overview-scheduled-chip"]');
         const routingChip = card.querySelector('[data-slot="vibe-overview-routing-chip"]');
         if (scheduled > 0) {
@@ -496,8 +496,9 @@ describe("VibeOverviewPage", () => {
         cardFor("Alpha").querySelector('[data-slot="vibe-overview-scheduled-chip"]')?.textContent,
       ).toBe("1 scheduled");
       expect(
-        cardFor("Alpha").querySelector('[data-slot="vibe-overview-queue-tile"]')?.textContent,
-      ).toBe("1Queue");
+        cardFor("Alpha").querySelector('[data-slot="vibe-overview-queue-tile"]')?.firstElementChild
+          ?.textContent,
+      ).toBe("1");
       expect(cardFor("Beta").querySelector('[data-slot="vibe-overview-routing-chip"]')).toBeNull();
 
       fixture.overviewResult = AsyncResult.success({
@@ -525,8 +526,9 @@ describe("VibeOverviewPage", () => {
         cardFor("Alpha").querySelector('[data-slot="vibe-overview-scheduled-chip"]')?.textContent,
       ).toBe("1 scheduled");
       expect(
-        cardFor("Alpha").querySelector('[data-slot="vibe-overview-queue-tile"]')?.textContent,
-      ).toBe("2Queue");
+        cardFor("Alpha").querySelector('[data-slot="vibe-overview-queue-tile"]')?.firstElementChild
+          ?.textContent,
+      ).toBe("2");
     } finally {
       await act(async () => root.unmount());
       container.remove();
@@ -1802,14 +1804,91 @@ describe("VibeOverviewPage", () => {
     },
   );
 
+  defineTest("updates Needs You and Queued together when a ticket changes lanes", async () => {
+    const id = "Acme" as ProjectId;
+    fixture.projects = [
+      { environmentId: "env-1" as EnvironmentId, id, title: "Acme", workspaceRoot: "/acme" },
+    ];
+    const board = makeBoardSummary(id);
+    const update = (needsYou: number, queued: number) => {
+      fixture.overviewResult = AsyncResult.success({
+        boards: [
+          {
+            ...board,
+            counts: {
+              ...board.counts,
+              needsYou,
+              queued,
+              scheduled: 1,
+              working: 2,
+              waitingMerge: 1,
+            },
+          },
+        ],
+      });
+    };
+    update(1, 1);
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <TooltipProvider delay={0}>
+            <SidebarProvider>
+              <VibeOverviewPage />
+            </SidebarProvider>
+          </TooltipProvider>,
+        ),
+      );
+      const tile = container.querySelector<HTMLElement>('[data-slot="vibe-overview-queue-tile"]')!;
+      const counts = tile.firstElementChild!;
+      expect(tile.tabIndex).toBe(-1);
+      expect(counts.getAttribute("aria-hidden")).toBe("true");
+      expect(counts.textContent).toBe("0 • 1");
+      expect(tile.querySelector(".sr-only")?.textContent).toBe(
+        "0 queued. 1 item needs your attention.",
+      );
+      for (const [needsYou, queued, expected] of [
+        [0, 4, "3"],
+        [0, 1, "0"],
+        [2, 1, "0 • 2"],
+        [2, 4, "3 • 2"],
+        [0, 4, "3"],
+        [12, 35, "34 • 12"],
+      ] as const) {
+        update(needsYou, queued);
+        await act(async () => publishFixture());
+        expect(counts.textContent).toBe(expected);
+        expect(counts.firstElementChild?.textContent).toBe(String(queued - 1));
+        expect(counts.childElementCount).toBe(needsYou > 0 ? 2 : 1);
+        expect(counts.querySelector(".text-yellow-800")?.textContent).toBe(
+          needsYou > 0 ? String(needsYou) : undefined,
+        );
+        expect(
+          container.querySelector('[data-slot="vibe-overview-working-tile"] span')?.textContent,
+        ).toBe("2 • 1");
+      }
+      expect(tile.querySelector(".sr-only")?.textContent).toBe(
+        "34 queued. 12 items need your attention.",
+      );
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   defineTest("shows active and waiting counts separately on dashboard Working tiles", async () => {
     const page = inBrowser ? (await import("vite-plus/test/browser")).page : null;
     if (page) await import("../../index.css");
     const cases = [
       ["Alpha", { working: 6 }, "6"],
-      ["Beta", { working: 5, waitingResource: 1 }, "5 • 1"],
-      ["Gamma", { working: 0, waitingResource: 1, waitingMerge: 1 }, "0 • 2"],
-      ["Delta", { working: 1, waitingMerge: 2 }, "1 • 2"],
+      ["Beta", { working: 5, waitingResource: 1, needsYou: 12, queued: 34 }, "5 • 1"],
+      [
+        "Gamma",
+        { working: 0, waitingResource: 1, waitingMerge: 1, needsYou: 200, queued: 300 },
+        "0 • 2",
+      ],
+      ["Delta", { working: 1, waitingMerge: 2, queued: 3 }, "1 • 2"],
     ] as const;
     fixture.projects = cases.map(([title]) => ({
       title,
@@ -1873,7 +1952,54 @@ describe("VibeOverviewPage", () => {
               const value = tileFor(name).firstElementChild!;
               expect(value.scrollWidth).toBeLessThanOrEqual(value.clientWidth + 1);
             }
+            const large = tileFor("Gamma")
+              .closest("button")!
+              .querySelector('[data-slot="vibe-overview-queue-tile"]')!.firstElementChild!;
+            expect(large.textContent).toBe("300 • 200");
+            expect(large.scrollWidth).toBeLessThanOrEqual(large.clientWidth + 1);
             const beta = tileFor("Beta");
+            const queue = beta
+              .closest("button")!
+              .querySelector<HTMLElement>('[data-slot="vibe-overview-queue-tile"]')!;
+            const counts = queue.firstElementChild!;
+            expect(counts.textContent).toBe("34 • 12");
+            expect(counts.scrollWidth).toBeLessThanOrEqual(counts.clientWidth + 1);
+            const waitingColor = getComputedStyle(beta.querySelector("span span")!).color;
+            const empty = tileFor("Alpha")
+              .closest("button")!
+              .querySelector('[data-slot="vibe-overview-queue-tile"]')!.firstElementChild!;
+            expect(empty.textContent).toBe("0");
+            expect(empty.childElementCount).toBe(1);
+            expect(getComputedStyle(empty.firstElementChild!).color).toBe(
+              getComputedStyle(counts.firstElementChild!).color,
+            );
+            const solo = tileFor("Delta")
+              .closest("button")!
+              .querySelector('[data-slot="vibe-overview-queue-tile"]')!.firstElementChild!;
+            expect(solo.textContent).toBe("3");
+            expect(getComputedStyle(solo.firstElementChild!).color).toBe(
+              getComputedStyle(empty.firstElementChild!).color,
+            );
+            expect(counts.firstElementChild?.textContent).toBe("34");
+            expect(getComputedStyle(counts.firstElementChild!).color).toBe(
+              theme === "dark" ? "rgb(255, 255, 255)" : getComputedStyle(counts).color,
+            );
+            expect(counts.lastElementChild?.textContent).toBe("12");
+            expect(getComputedStyle(counts.lastElementChild!).color).toBe(waitingColor);
+            expect(getComputedStyle(counts).color).not.toBe(waitingColor);
+            await act(async () => userEvent.hover(queue));
+            await settle();
+            await vi.waitFor(() =>
+              expect(tooltip()?.textContent).toBe("34 queued. 12 items need your attention."),
+            );
+            if (import.meta.env.VITE_CAPTURE_QUEUE === "1") {
+              await page.screenshot({
+                path: `../../../../../.solla-cache/counts/queue-${theme}-${width}.png`,
+              });
+            }
+            await act(async () => userEvent.unhover(queue));
+            await settle();
+            await vi.waitFor(() => expect(tooltip()).toBeNull());
             expect(getComputedStyle(beta.querySelector("span span")!).color).not.toBe(
               getComputedStyle(beta.querySelector("span")!).color,
             );
@@ -2605,7 +2731,9 @@ describe("VibeOverviewPage", () => {
               const queueTile = card.querySelector<HTMLElement>(
                 '[data-slot="vibe-overview-queue-tile"]',
               )!;
-              expect(queueTile.children[0]?.textContent).toBe(item.ready);
+              const counts = queueTile.children[0] as HTMLElement;
+              expect(counts.textContent).toBe(item.ready);
+              expect(counts.scrollWidth).toBeLessThanOrEqual(counts.clientWidth + 1);
               const queueLabel = queueTile.children[1] as HTMLElement;
               expect(queueLabel.textContent).toBe("Queue");
               // Single-line Queue label with zero horizontal clipping.

@@ -272,6 +272,12 @@ const gitLayer = (
   world?: World,
 ) =>
   Layer.mock(GitVcsDriver)({
+    initRepo: ({ cwd }) =>
+      Effect.sync(() => {
+        assert.isTrue(real);
+        const result = runGit(cwd, ["init", "--initial-branch=trunk"]);
+        assert.strictEqual(result.exitCode, 0, result.stderr);
+      }),
     execute: (input) =>
       Effect.gen(function* () {
         if (world?.onGitExecute) {
@@ -339,6 +345,16 @@ const makeLayer = (
   } = {},
 ) => {
   const projections = Layer.mock(ProjectionSnapshotQuery)({
+    getThreadMessageById: (threadId, messageId) =>
+      Effect.succeed(
+        messageId === "agent-image:" + threadId
+          ? Option.some({
+              role: "assistant",
+              createdAt: "2026-06-01T12:01:00.000Z",
+              attachments: [{ type: "image" }],
+            } as never)
+          : Option.none(),
+      ),
     getProjectShellById: (id) =>
       Effect.succeed(
         id === projectId && world.hideProject !== true
@@ -784,14 +800,52 @@ const inspectionRepairReview = Effect.fn("test.inspectionRepairReview")(function
   return yield* handInAndOpenReview(world, itemId);
 });
 
+const inspectBuilder = Effect.fn("test.inspectBuilder")(function* (threadId: ThreadId) {
+  const boards = yield* VibeBoards;
+  const item = Option.getOrThrow(yield* (yield* VibeStore).getItemByWorkerThread(threadId));
+  if (!item.inspection || item.submittedAt || item.mergeResolution) return {};
+  const raw = yield* boards.reportProgress({
+    threadId,
+    text: "Read inspection state",
+    inspection: { action: "status" },
+  });
+  assert.ok(raw);
+  const { revision } = JSON.parse(raw) as { revision: string };
+  const checks = reviewCriteria(item)
+    .filter((c) => c.required !== "owner")
+    .map((c) => ({
+      criterion: c.id,
+      kind: "behavior" as const,
+      status: "passed" as const,
+      expected: "The page retains its title",
+      risk: "The title disappears after reload",
+      steps: "Open and reload the settings page",
+      observed: "The heading remained after reload",
+      artifact: "settings.test.ts:12",
+    }));
+  if (checks.length)
+    yield* boards.reportProgress({
+      threadId,
+      text: "Checked the settings page",
+      inspection: { action: "record", revision, checks },
+    });
+  return { inspectionRevision: revision };
+});
+const submitInspected = Effect.fn("test.submitInspected")(function* (input: {
+  threadId: ThreadId;
+  summary: string;
+}) {
+  const boards = yield* VibeBoards;
+  yield* boards.submitWork({ ...input, ...(yield* inspectBuilder(input.threadId)) });
+});
+
 /** Hands the worker's prompt in and runs the loop until the reviewer has its prompt. */
 const handInAndOpenReview = (world: World, itemId: VibeItemId) =>
   Effect.gen(function* () {
-    const boards = yield* VibeBoards;
     const scheduler = yield* VibeScheduler;
     const item = yield* getItem(itemId);
     assert.ok(item.workerThreadId && item.promptMessageId);
-    yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Built and verified." });
+    yield* submitInspected({ threadId: item.workerThreadId, summary: "Built and verified." });
     yield* settleTurn(world, {
       threadId: item.workerThreadId,
       messageId: item.promptMessageId,
@@ -812,7 +866,28 @@ const passingEvidence = (threadId: ThreadId) =>
   Effect.gen(function* () {
     const review = Option.getOrThrow(yield* (yield* VibeStore).getReviewByThread(threadId));
     const item = yield* getItem(review.itemId);
+    if (
+      item.inspection &&
+      !review.fastMode &&
+      ((review.status === "running" && item.status === "reviewing") ||
+        item.attention?.kind === "owner-question") &&
+      !review.grades.length
+    )
+      yield* (yield* VibeBoards).reportProgress({
+        threadId,
+        text: "Inspected the result",
+        inspection: {
+          action: "review",
+          revision: reviewRevision(item, review),
+          criterion: reviewCriteria(item)[0]!.id,
+          expected: "The title remains visible on a second visit",
+          observation: "The title persists on a second visit",
+          artifact: "review.diff:2",
+          discrepancy: false,
+        },
+      });
     return {
+      reconciliation: "The reload observation agrees with the saved heading in review.diff.",
       revision: reviewRevision(item, review),
       checks: reviewCriteria(item).map(({ id }) => ({
         criterion: id,
@@ -907,6 +982,71 @@ describe("interrupted reviewer", () => {
     `;
   });
 
+  for (const outcome of ["retry", "stop", "cancel", "usage", "approval", "manual"] as const) {
+    it.effect(
+      `checks an undelivered builder after repeated process interruptions: ${outcome}`,
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const item = yield* startItem(world);
+          const threadId = item.workerThreadId!;
+          const initialStarts = turnStarts(world).length;
+          if (outcome === "manual") yield* boards.updateBoard({ projectId, autoDequeue: false });
+          for (let round = 0; round < (outcome === "retry" ? 5 : 1); round++) {
+            const current = yield* getItem(item.itemId);
+            const messageId = current.promptMessageId!;
+            yield* failStart(
+              threadId,
+              messageId,
+              round + 1,
+              outcome === "usage"
+                ? "Gave up after 8 failed attempts: usage limit"
+                : outcome === "cancel"
+                  ? "thread.turn-interrupt-requested"
+                  : "Gave up after 8 failed attempts: Codex App Server process exited with code 1",
+            );
+            if (outcome === "stop")
+              yield* recordEvent(threadId, 2, undefined, "thread.session-stop-requested");
+            const shell = world.shells.get(threadId)!;
+            world.shells.set(threadId, {
+              ...shell,
+              hasPendingApprovals: outcome === "approval",
+              session: null,
+            });
+            const now = DateTime.formatIso(yield* DateTime.now);
+            yield* store.saveItem({
+              ...current,
+              status: "needs-you",
+              workerActivityState: "stalled",
+              consecutiveInterruptCount: 3 + round,
+              attention: { kind: "turn-failed", message: "Builder interrupted", at: now },
+            });
+            yield* scheduler.drain;
+            assert.equal((yield* getItem(item.itemId)).status, "needs-you");
+            yield* TestClock.adjust(Duration.minutes(6));
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+            const recovered = yield* getItem(item.itemId);
+            if (outcome !== "retry") {
+              assert.equal(recovered.status, "needs-you");
+              assert.lengthOf(turnStarts(world), initialStarts);
+              return;
+            }
+            assert.equal(recovered.status, "working");
+            assert.equal(recovered.workerThreadId, threadId);
+            assert.notEqual(recovered.promptMessageId, messageId);
+            assert.equal(recovered.promptText, current.promptText);
+            assert.lengthOf(turnStarts(world), initialStarts + round + 1);
+          }
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+  }
+
   const interruptReview = Effect.fn("test.interruptReview")(function* (
     world: World,
     threadId: ThreadId,
@@ -973,6 +1113,7 @@ describe("interrupted reviewer", () => {
         if (outcome === "grades") {
           const boards = yield* VibeBoards;
           yield* boards.submitReview({
+            evidence: yield* passingEvidence(threadId),
             threadId,
             grades: failingGrades,
             summary: "Needs changes.",
@@ -1407,7 +1548,12 @@ describe("interrupted reviewer", () => {
         state: "interrupted",
       });
       yield* drainSettled;
-      yield* boards.submitReview({ threadId, grades: failingGrades, summary: "Needs changes." });
+      yield* boards.submitReview({
+        threadId,
+        evidence: yield* passingEvidence(threadId),
+        grades: failingGrades,
+        summary: "Needs changes.",
+      });
       yield* afterGrace;
       assert.strictEqual(
         Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
@@ -1455,6 +1601,113 @@ describe("interrupted reviewer", () => {
         assert.strictEqual((yield* boards.retryItem(itemId, "front")).status, "queued");
       }).pipe(Effect.provide(makeLayer(world)));
     });
+  }
+});
+
+describe("Vibe repository bootstrap", () => {
+  for (const entry of ["open", "enable", "queue", "retry", "pickup", "start"] as const) {
+    it.effect(
+      "prepares a verifiable worktree on " + entry,
+      () => {
+        const world = newWorld();
+        const scratch = NodeFS.realpathSync(
+          NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-bootstrap-")),
+        );
+        const root = NodePath.join(scratch, "project");
+        world.workspaceRoot = root;
+        const populate = () => {
+          NodeFS.mkdirSync(root);
+          NodeFS.writeFileSync(NodePath.join(root, "prior.md"), "previous work");
+        };
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const create = () =>
+            boards.createItem({
+              projectId,
+              title: "Check project",
+              description: "[inspection] Read the file.",
+            });
+          let id: VibeItemId;
+          if (entry === "retry") {
+            // An older folder-only board, including its original chat and invalid verdict.
+            const original = yield* startItem(world);
+            id = original.itemId;
+            const review = yield* handInAndOpenReview(world, id);
+            yield* gradeAndSettle(world, review, passingGrades);
+            assert.include((yield* getItem(id)).attention?.message ?? "", "No verifiable");
+            populate();
+            yield* boards.retryItem(id, "front");
+            const queued = yield* getItem(id);
+            assert.isNull(queued.workerThreadId);
+            assert.isNull(queued.workspaceKind);
+            assert.isNull(queued.submittedAt);
+            assert.isNull(queued.activeReviewId);
+          } else if (entry === "pickup" || entry === "start") {
+            if (entry === "start") yield* boards.updateBoard({ projectId, autoDequeue: false });
+            id = (yield* create()).itemId;
+            populate();
+            yield* boards.projectContext(projectId, { fresh: true });
+            if (entry === "start") yield* boards.startItem(id);
+          } else {
+            populate();
+            if (entry === "enable") {
+              assert.strictEqual(runGit(root, ["init", "--initial-branch=trunk"]).exitCode, 0);
+            }
+            const read = Option.getOrThrow(
+              yield* Stream.runHead(boards.boardStream(projectId, false)),
+            );
+            assert.isFalse(read.snapshot.usesWorktrees);
+            if (entry === "open") {
+              assert.isFalse(NodeFS.existsSync(NodePath.join(root, ".git")));
+              const opened = Option.getOrThrow(
+                yield* Stream.runHead(boards.boardStream(projectId, true)),
+              );
+              assert.isTrue(opened.snapshot.usesWorktrees);
+              assert.strictEqual(opened.snapshot.baseBranch, "trunk");
+            }
+            if (entry === "enable") {
+              const enabled = yield* boards.updateBoard({ projectId, status: "running" });
+              assert.isTrue(enabled.usesWorktrees);
+              assert.strictEqual(enabled.baseBranch, "trunk");
+            }
+            id = (yield* create()).itemId;
+          }
+          if (entry !== "pickup") assert.isTrue((yield* boards.snapshot(projectId)).usesWorktrees);
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const item = yield* getItem(id);
+          assert.strictEqual(item.workspaceKind, "worktree", item.attention?.message);
+          assert.strictEqual(item.baseBranch, "trunk");
+          assert.ok(item.worktreePath);
+          assert.strictEqual(
+            NodeFS.readFileSync(NodePath.join(item.worktreePath, "prior.md"), "utf8"),
+            "previous work",
+          );
+          assert.strictEqual(runGit(root, ["rev-list", "--count", "HEAD"]).stdout.trim(), "1");
+          if (entry === "retry") {
+            const review = yield* handInAndOpenReview(world, id);
+            assert.strictEqual(
+              review.reviewedCommit,
+              runGit(root, ["rev-parse", "HEAD"]).stdout.trim(),
+            );
+            yield* gradeAndSettle(world, review, passingGrades);
+            const result = yield* getItem(id);
+            assert.include(["merging", "staged", "done"], result.status, result.attention?.message);
+            assert.strictEqual(
+              Option.getOrThrow(yield* boards.store.getReview(review.reviewId)).status,
+              "passed",
+            );
+          }
+        }).pipe(
+          Effect.provide(makeLayer(world, { realGit: true })),
+          Effect.ensuring(
+            Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+          ),
+        );
+      },
+      15000,
+    );
   }
 });
 
@@ -1550,6 +1803,274 @@ describe("VibeScheduler in a folder project", () => {
     });
   }
 
+  it.effect(
+    "binds a motion image to this builder and reuses a matching persisted inspection",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const item = yield* startItem(world);
+        const threadId = item.workerThreadId!;
+        const read = {
+          threadId,
+          text: "Read current revision",
+          inspection: { action: "status" as const },
+        };
+        const reply = yield* boards.reportProgress(read);
+        assert.ok(reply);
+        const { revision } = JSON.parse(reply) as { revision: string };
+        const capture = (displayedImage: string) =>
+          boards.reportProgress({
+            ...read,
+            inspection: {
+              action: "record",
+              revision,
+              checks: [
+                {
+                  criterion: "C1",
+                  kind: "motion",
+                  status: "passed",
+                  expected: "The panel opens without touching the hand",
+                  risk: "The panel clips the index finger",
+                  steps: "Watch the opening in the player camera",
+                  observed: "The panel edge stays behind the hand",
+                  artifact: "open.mp4",
+                  motion: {
+                    playerCameraClip: "open.mp4 at 1x",
+                    criticalFrames: "14, 16 and 18",
+                    zoomedContacts: "The hinge clears both thumbs",
+                    rigsPosesLighting: "Both hands reaching in day and night lighting",
+                    displayedImage,
+                  },
+                },
+              ],
+            },
+          });
+        assert.include(
+          (yield* Effect.flip(capture("agent-image:other"))).message,
+          "this builder chat",
+        );
+        const proof = yield* capture("agent-image:" + threadId);
+        assert.ok(proof);
+        const notes = yield* boards.store.listItemNotes(item.itemId, 100);
+        assert.deepEqual(
+          JSON.parse(String(yield* capture("agent-image:" + threadId))),
+          JSON.parse(proof),
+        );
+        assert.deepEqual(JSON.parse(String(yield* boards.reportProgress(read))), JSON.parse(proof));
+        assert.deepEqual(yield* boards.store.listItemNotes(item.itemId, 100), notes);
+        assert.include(
+          (yield* Effect.flip(
+            boards.submitWork({
+              threadId,
+              summary: "Panel verified",
+              inspectionRevision: "obsolete",
+            }),
+          )).message,
+          "inspectionRevision",
+        );
+        yield* boards.submitWork({
+          threadId,
+          summary: "Panel verified",
+          inspectionRevision: revision,
+        });
+        yield* boards.submitWork({
+          threadId,
+          summary: "Repeated hand-in",
+          inspectionRevision: revision,
+        });
+        assert.strictEqual((yield* getItem(item.itemId)).submittedSummary, "Panel verified");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect("surfaces a genuine inspection blocker without prompting for another attempt", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const item = yield* startItem(world);
+      assert.ok(item.workerThreadId && item.promptMessageId);
+      const threadId = item.workerThreadId;
+      const status = yield* boards.reportProgress({
+        threadId,
+        text: "Read inspection",
+        inspection: { action: "status" },
+      });
+      assert.ok(status);
+      const { revision } = JSON.parse(status) as { revision: string };
+      yield* boards.reportProgress({
+        threadId,
+        text: "Translation service blocked",
+        inspection: {
+          action: "record",
+          revision,
+          checks: [
+            {
+              criterion: "C1",
+              kind: "behavior",
+              status: "blocked",
+              expected: "The selected locale persists",
+              risk: "The menu resets to English",
+              steps: "Reload the translated menu",
+              observed: "The locale service requires owner access",
+              artifact: "preferences.log:5",
+            },
+          ],
+        },
+      });
+      yield* settleTurn(world, {
+        threadId,
+        messageId: item.promptMessageId,
+        state: "completed",
+        reply: "Cannot load translations.\nAGENT_STOP",
+      });
+      yield* drainSettled;
+      const paused = yield* getItem(item.itemId);
+      assert.strictEqual(paused.status, "needs-you");
+      assert.include(paused.attention?.message ?? "", "locale service");
+      assert.isNull(paused.activeReviewId);
+      assert.strictEqual(paused.inspection?.retries, 0);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("holds an uninspected stop and automatically asks for the missing check", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const item = yield* startItem(world);
+      assert.ok(item.workerThreadId && item.promptMessageId);
+      assert.include(lastTurnStart(world).message.text, "inspectionRevision");
+      const refusal = yield* Effect.flip(
+        boards.submitWork({ threadId: item.workerThreadId, summary: "All checks passed" }),
+      );
+      assert.include(refusal.message, "C1 missing");
+      yield* settleTurn(world, {
+        threadId: item.workerThreadId,
+        messageId: item.promptMessageId,
+        state: "completed",
+        reply: "Looks good.\nAGENT_STOP",
+      });
+      yield* drainSettled;
+      yield* (yield* VibeScheduler).drain;
+      const held = yield* getItem(item.itemId);
+      assert.strictEqual(held.status, "working");
+      assert.isNull(held.activeReviewId);
+      assert.isNull(held.submittedAt);
+      assert.include(lastTurnStart(world).message.text, "C1 missing");
+      assert.strictEqual(held.inspection?.retries, 1);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect(
+    "requires independent evidence before exposing claims and resolving a discrepancy",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const item = yield* startItem(world);
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        const threadId = review.reviewerThreadId;
+        const revision = reviewRevision(item, review);
+        assert.include(lastTurnStart(world).message.text, "independently before reading");
+        assert.notInclude(lastTurnStart(world).message.text, "Built and verified.");
+        const grade = { threadId, summary: "Reviewed", grades: passingGrades };
+        assert.include(
+          (yield* Effect.flip(boards.submitReview(grade))).message,
+          "independent observation",
+        );
+        const read = {
+          threadId,
+          text: "Read inspection",
+          inspection: { action: "status" as const },
+        };
+        assert.include((yield* Effect.flip(boards.reportProgress(read))).message, "independently");
+        const initial = {
+          action: "review" as const,
+          revision,
+          criterion: "C1",
+          expected: "The heading appears on first load",
+          observation: "The heading was missing on first load",
+          artifact: "before.diff",
+          discrepancy: true,
+        };
+        for (const observation of [
+          "All unit tests passed.",
+          "The release build succeeded.",
+          "The score reached 100 percent.",
+          "The unrelated toggle stayed enabled.",
+        ]) {
+          const denied = yield* Effect.flip(
+            boards.reportProgress({
+              ...read,
+              inspection: { ...initial, observation },
+            }),
+          );
+          assert.include(denied.message, "specific observation");
+          assert.include(
+            (yield* Effect.flip(boards.reportProgress(read))).message,
+            "independently",
+          );
+        }
+        const claims = yield* boards.reportProgress({ ...read, inspection: initial });
+        assert.ok(claims);
+        assert.include(claims, "Built and verified.");
+        assert.strictEqual(yield* boards.reportProgress(read), claims);
+        const evidence = yield* passingEvidence(threadId);
+        assert.include(
+          (yield* Effect.flip(boards.submitReview({ ...grade, evidence }))).message,
+          "reconciliation",
+        );
+        const resolution = {
+          criterion: "C1",
+          initialArtifact: initial.artifact,
+          retestArtifact: "review.diff",
+          outcome: "resolved" as const,
+        };
+        const resolved = {
+          ...evidence,
+          resolution,
+          checks: evidence.checks.map((check) => ({
+            ...check,
+            steps: "Open the settings page with an empty cache",
+            result: "The saved heading appears on first load",
+          })),
+          reconciliation:
+            "before.diff lacked a heading but the fresh reload in review.diff shows the saved heading.",
+        };
+        for (const invalid of [
+          {
+            reconciliation: initial.observation,
+            checks: resolved.checks.map((c) => ({ ...c, result: initial.observation })),
+          },
+          { reconciliation: initial.observation.toUpperCase() + "!" },
+          { checks: resolved.checks.map((c) => ({ ...c, result: initial.observation + "." })) },
+          {
+            reconciliation:
+              "before.diff and review.diff still disagree. The missing heading remains unresolved.",
+          },
+          { resolution: { ...resolution, outcome: "unresolved" as const } },
+          { resolution: { ...resolution, criterion: "C2" } },
+          { resolution: { ...resolution, initialArtifact: "other.diff" } },
+          { resolution: { ...resolution, retestArtifact: "other.diff" } },
+          { checks: resolved.checks.map((c) => ({ ...c, criterion: "C2" })) },
+          { checks: resolved.checks.map((c) => ({ ...c, result: "All unit tests passed." })) },
+          {
+            checks: resolved.checks.map((c) => ({ ...c, result: "The heading is still missing." })),
+          },
+        ]) {
+          const denied = yield* Effect.flip(
+            boards.submitReview({ ...grade, evidence: { ...resolved, ...invalid } }),
+          );
+          assert.include(denied.message, "reconciliation");
+        }
+        yield* boards.submitReview({ ...grade, evidence: resolved });
+        assert.ok(
+          Option.getOrThrow(yield* (yield* VibeStore).getReview(review.reviewId)).grades.length,
+        );
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
   it.effect("requires explicit acceptance when a folder has no verifiable snapshot", () => {
     const world = newWorld();
     return Effect.gen(function* () {
@@ -1573,7 +2094,7 @@ describe("VibeScheduler in a folder project", () => {
       assert.isTrue(review.reviewerThreadId.startsWith(VIBE_REVIEW_THREAD_ID_PREFIX));
       const reviewerPrompt = lastTurnStart(world);
       assert.strictEqual(reviewerPrompt.threadId, review.reviewerThreadId);
-      assert.include(reviewerPrompt.message.text, "Built and verified.");
+      assert.notInclude(reviewerPrompt.message.text, "Built and verified.");
       assert.include(reviewerPrompt.message.text, "vibe_submit_review");
 
       assert.isNull(review.workspaceFingerprint);
@@ -1840,10 +2361,10 @@ describe("VibeScheduler in a folder project", () => {
   it.effect("starts review for handed-in work even when the builder's turn was interrupted", () => {
     const world = newWorld();
     return Effect.gen(function* () {
-      const boards = yield* setUp;
+      yield* setUp;
       const item = yield* startItem(world);
       assert.ok(item.workerThreadId && item.promptMessageId);
-      yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Built and verified." });
+      yield* submitInspected({ threadId: item.workerThreadId, summary: "Built and verified." });
       yield* settleTurn(world, {
         threadId: item.workerThreadId,
         messageId: item.promptMessageId,
@@ -1862,6 +2383,7 @@ describe("VibeScheduler in a folder project", () => {
       yield* setUp;
       const item = yield* startItem(world);
       assert.ok(item.workerThreadId && item.promptMessageId);
+      yield* inspectBuilder(item.workerThreadId);
       yield* settleTurn(world, {
         threadId: item.workerThreadId,
         messageId: item.promptMessageId,
@@ -1885,6 +2407,7 @@ describe("VibeScheduler in a folder project", () => {
           const item = yield* startItem(world);
           const { workerThreadId: threadId, promptMessageId } = item;
           assert.ok(threadId && promptMessageId);
+          yield* inspectBuilder(threadId);
           let messageId: string = promptMessageId;
           yield* settleTurn(world, {
             threadId,
@@ -2044,7 +2567,7 @@ describe("VibeScheduler in a folder project", () => {
         }
         if (state === "cancelled") return;
         yield* sql`UPDATE thread_work_obligations SET state = 'completed', next_attempt_at = NULL WHERE obligation_id = 'delivery'`;
-        yield* boards.submitWork({ threadId, summary: "Ready." });
+        yield* submitInspected({ threadId, summary: "Ready." });
         yield* settleTurn(world, { threadId, messageId, state: "completed" });
         // An old Vibe retry may have inserted a newer placeholder after delivery.
         yield* sql`INSERT INTO projection_turns
@@ -2086,7 +2609,7 @@ describe("VibeScheduler in a folder project", () => {
           assert.strictEqual((yield* getItem(item.itemId)).status, "working");
           if (lateSuccess) {
             yield* settleTurn(world, { threadId, messageId, state: "completed" });
-            yield* boards.submitWork({ threadId, summary: "Finished" });
+            yield* submitInspected({ threadId, summary: "Finished" });
             yield* drainSettled;
             assert.strictEqual((yield* getItem(item.itemId)).status, "reviewing");
             assert.lengthOf(
@@ -2167,8 +2690,9 @@ describe("VibeScheduler in a folder project", () => {
           const { workerThreadId: threadId, promptMessageId: messageId } = item;
           assert.ok(threadId && messageId);
           const at = DateTime.formatIso(yield* DateTime.now);
+          yield* inspectBuilder(threadId);
           yield* boards.store.saveItem({
-            ...item,
+            ...(yield* getItem(item.itemId)),
             status: "needs-you",
             attention: { kind: "dispatch-failed", at, message: "Startup stalled." },
           });
@@ -2261,8 +2785,9 @@ describe("VibeScheduler in a folder project", () => {
           assert.ok(threadId && messageId);
           const scheduler = yield* VibeScheduler;
           const at = DateTime.formatIso(yield* DateTime.now);
+          yield* inspectBuilder(threadId);
           yield* boards.store.saveItem({
-            ...item,
+            ...(yield* getItem(item.itemId)),
             status: "needs-you",
             attention: { kind: "dispatch-failed", at, message: "Startup stalled." },
           });
@@ -2519,7 +3044,7 @@ describe("VibeScheduler in a folder project", () => {
           messageId: resumed.message.messageId,
           state: "completed",
         });
-        yield* boards.submitWork({ threadId, summary: "Verified." });
+        yield* submitInspected({ threadId, summary: "Verified." });
         yield* drainSettled;
         assert.strictEqual((yield* getItem(itemId)).status, "reviewing");
         assert.lengthOf(
@@ -2655,6 +3180,33 @@ describe("VibeScheduler in a folder project", () => {
     );
   }
 
+  it.effect("holds a stale checkout before hand-in and again before review", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const item = yield* startItem(world);
+        assert.ok(item.workerThreadId && item.worktreePath && item.promptMessageId);
+        const threadId = item.workerThreadId;
+        const saved = yield* inspectBuilder(threadId);
+        const file = NodePath.join(item.worktreePath, "app.txt");
+        NodeFS.writeFileSync(file, "edited after inspection");
+        const error = yield* Effect.flip(
+          boards.submitWork({ threadId, summary: "Ready", ...saved }),
+        );
+        assert.include(error.message, "C1 stale");
+        yield* submitInspected({ threadId, summary: "Checked the edited file" });
+        NodeFS.writeFileSync(file, "edited after hand-in");
+        yield* settleTurn(world, { threadId, messageId: item.promptMessageId, state: "completed" });
+        yield* drainSettled;
+        const held = yield* getItem(item.itemId);
+        assert.isNull(held.activeReviewId);
+        assert.isNull(held.submittedAt);
+        assert.strictEqual(held.status, "working");
+        assert.include(held.resumeNote ?? held.promptText ?? "", "C1 stale");
+      }),
+    ),
+  );
+
   it.effect("blocks grade-only approval before automatic release", () => {
     const world = newWorld();
     return Effect.gen(function* () {
@@ -2669,7 +3221,8 @@ describe("VibeScheduler in a folder project", () => {
         })
         .pipe(Effect.result);
       assert.strictEqual(result._tag, "Failure");
-      if (result._tag === "Failure") assert.include(result.failure.message, "Retest");
+      if (result._tag === "Failure")
+        assert.include(result.failure.message, "independent observation");
       const saved = Option.getOrThrow(yield* (yield* VibeStore).getReview(review.reviewId));
       assert.isEmpty(saved.grades);
       assert.strictEqual((yield* getItem(item.itemId)).status, "reviewing");
@@ -3265,6 +3818,8 @@ describe("Vibe repository selection", () => {
           [157, "VibeDeployEta"],
           [158, "VibeResourceLeaseOrigin"],
           [159, "VibeResourceModesAndEstimates"],
+          [160, "SharedConversationCheckpoints"],
+          [161, "VibeInspection"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -6279,6 +6834,29 @@ describe("VibeScheduler deploy failure recovery", () => {
       ),
   );
 
+  it.effect("keeps a configuration repair separate from a release retry", () =>
+    deployRecoveryFixture(() =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const deploy = yield* launchTestDeploy("v9.0.0");
+        yield* boards.submitDeployResult({
+          threadId: deploy.threadId,
+          status: "failed",
+          failureCategory: "configuration",
+          summary: "Installation succeeded but publication was blocked.",
+        });
+        const repair = (yield* boards.snapshot(projectId)).items.find(
+          (item) => item.deployRecovery?.releaseId === deploy.releaseId,
+        );
+        assert.ok(repair);
+        assert.include(repair.description, "Preserve successful installs");
+        assert.include(repair.description, "Do not publish, redeploy");
+        assert.include(repair.description, "Submit the repair and its verification for review");
+        assert.notInclude(repair.description, "retry the deploy");
+      }),
+    ),
+  );
+
   it.effect(
     "keeps unrelated active board items running on configuration/authentication deploy failures, handles active re-fail/capacity holds, and cleanly upgrades to blocking recovery on code build failures",
     () =>
@@ -6921,7 +7499,7 @@ for (const erased of [false, true]) {
           messageId: retry.message.messageId,
           state: "completed",
         });
-        yield* boards.submitWork({ threadId, summary: "Ready." });
+        yield* submitInspected({ threadId, summary: "Ready." });
         yield* drainSettled;
         assert.strictEqual((yield* getItem(itemId)).status, "reviewing");
         assert.lengthOf(
@@ -7303,6 +7881,20 @@ describe("VibeScheduler reviewer-edited decisions", () => {
               gitOutput(item.worktreePath, "show", "HEAD:app.txt"),
               "edited by reviewer",
             );
+            yield* drainSettled;
+            assert.equal((yield* getItem(item.itemId)).status, "working");
+            const updated = yield* getItem(item.itemId);
+            assert.ok(updated.workerThreadId && updated.promptMessageId);
+            yield* submitInspected({
+              threadId: updated.workerThreadId,
+              summary: "Rechecked the edited file",
+            });
+            yield* settleTurn(world, {
+              threadId: updated.workerThreadId,
+              messageId: updated.promptMessageId,
+              state: "completed",
+              reply: "Rechecked.\nAGENT_STOP",
+            });
             yield* drainSettled;
             const fresh = Option.getOrThrow(yield* store.latestReview(item.itemId));
             assert.notEqual(fresh.reviewId, review.reviewId);
@@ -8846,7 +9438,7 @@ describe("VibeScheduler in a git project", () => {
         NodeFS.writeFileSync(NodePath.join(withAdvisor.worktreePath!, "app.txt"), "updated");
         // Builder submits Round 1 -> Reviewer side chat created under Builder
         const working1 = yield* getItem(created.itemId);
-        yield* boards.submitWork({ threadId: workerId, summary: "First pass" });
+        yield* submitInspected({ threadId: workerId, summary: "First pass" });
         yield* settleTurn(world, {
           threadId: workerId,
           messageId: working1.promptMessageId!,
@@ -8865,6 +9457,7 @@ describe("VibeScheduler in a git project", () => {
 
         // Round 1 fails (grade C) -> Reviewer side chat must NOT be settled mid-item
         yield* boards.submitReview({
+          evidence: yield* passingEvidence(rev1.reviewerThreadId),
           threadId: rev1.reviewerThreadId,
           grades: [{ discipline: "Correctness", grade: "C", findings: "Fix edge case" }],
           summary: "Needs revision",
@@ -8886,7 +9479,7 @@ describe("VibeScheduler in a git project", () => {
         // Builder submits Round 2 -> reuses the EXACT SAME Reviewer side chat
         yield* scheduler.drain;
         const working2 = yield* getItem(created.itemId);
-        yield* boards.submitWork({ threadId: workerId, summary: "Second pass" });
+        yield* submitInspected({ threadId: workerId, summary: "Second pass" });
         yield* settleTurn(world, {
           threadId: workerId,
           messageId: working2.promptMessageId!,
@@ -8902,6 +9495,7 @@ describe("VibeScheduler in a git project", () => {
 
         // Round 2 stalls at C -> Advisor reuses the EXACT SAME Advisor side chat
         yield* boards.submitReview({
+          evidence: yield* passingEvidence(rev2.reviewerThreadId),
           threadId: rev2.reviewerThreadId,
           grades: [{ discipline: "Correctness", grade: "C", findings: "Still broken" }],
           summary: "Still needs work",
@@ -8929,7 +9523,7 @@ describe("VibeScheduler in a git project", () => {
         yield* scheduler.drain;
 
         const working3 = yield* getItem(created.itemId);
-        yield* boards.submitWork({ threadId: workerId, summary: "Fixed completely" });
+        yield* submitInspected({ threadId: workerId, summary: "Fixed completely" });
         yield* settleTurn(world, {
           threadId: workerId,
           messageId: working3.promptMessageId!,
@@ -8978,7 +9572,7 @@ describe("VibeScheduler in a git project", () => {
         yield* boards.updateBoard({ projectId, reuseChats: false });
 
         const item = yield* startItem(world);
-        yield* boards.submitWork({ threadId: item.workerThreadId!, summary: "Pass 1" });
+        yield* submitInspected({ threadId: item.workerThreadId!, summary: "Pass 1" });
         yield* settleTurn(world, {
           threadId: item.workerThreadId!,
           messageId: item.promptMessageId!,
@@ -8993,6 +9587,7 @@ describe("VibeScheduler in a git project", () => {
         assert.strictEqual(world.shells.get(rev1.reviewerThreadId)?.isSideChat, false);
 
         yield* boards.submitReview({
+          evidence: yield* passingEvidence(rev1.reviewerThreadId),
           threadId: rev1.reviewerThreadId,
           grades: [{ discipline: "Correctness", grade: "C", findings: "Fix" }],
           summary: "Needs fix",
@@ -9014,7 +9609,7 @@ describe("VibeScheduler in a git project", () => {
         // Round 2 spawns a fresh distinct top-level reviewer thread
         yield* scheduler.drain;
         const working2 = yield* getItem(item.itemId);
-        yield* boards.submitWork({ threadId: item.workerThreadId!, summary: "Pass 2" });
+        yield* submitInspected({ threadId: item.workerThreadId!, summary: "Pass 2" });
         yield* settleTurn(world, {
           threadId: item.workerThreadId!,
           messageId: working2.promptMessageId!,
@@ -9446,7 +10041,7 @@ describe("VibeScheduler in a git project", () => {
 
         // Complete builder round 1 and open canonical reviewer chat.
         const worker1 = (yield* getItem(created.itemId)).workerThreadId!;
-        yield* boards.submitWork({ threadId: worker1, summary: "Round 1 implementation" });
+        yield* submitInspected({ threadId: worker1, summary: "Round 1 implementation" });
         yield* settleTurn(world, {
           threadId: worker1,
           messageId: (yield* getItem(created.itemId)).promptMessageId!,
@@ -9478,7 +10073,7 @@ describe("VibeScheduler in a git project", () => {
         assert.ok(worker2Item.promptMessageId);
 
         // Submit round 2 -> Reviewer must skip archived canonical reviewer and spawn a fresh one.
-        yield* boards.submitWork({
+        yield* submitInspected({
           threadId: worker2Item.workerThreadId!,
           summary: "Round 2 implementation",
         });
@@ -10634,7 +11229,7 @@ describe("VibeBoards", () => {
 
   for (const origin of ["startup", "builder"] as const) {
     it.effect(
-      `continues a dropped shared ${origin} reply up to the bounded limit without replaying the builder brief`,
+      `continues a dropped shared ${origin} reply past the previous limit without replaying the builder brief`,
       () => {
         const world = newWorld();
         return Effect.gen(function* () {
@@ -10659,7 +11254,7 @@ describe("VibeBoards", () => {
           yield* scheduler.drain;
           assert.equal((yield* getItem(item.itemId)).status, "needs-you");
           let previousPromptMessageId = item.promptMessageId!;
-          for (let attempt = 1; attempt <= VIBE_MAX_SHARED_RECOVERY_ATTEMPTS; attempt += 1) {
+          for (let attempt = 1; attempt <= VIBE_MAX_SHARED_RECOVERY_ATTEMPTS + 2; attempt += 1) {
             yield* pause(
               origin === "startup"
                 ? `startup-auto-resume-message:builder:${attempt}`
@@ -10672,6 +11267,7 @@ describe("VibeBoards", () => {
               assert.equal((yield* getItem(item.itemId)).status, "needs-you");
               world.shells.set(threadId, shell);
             }
+            yield* TestClock.adjust(Duration.minutes(6));
             yield* scheduler.drain;
             yield* scheduler.drain;
             const recovered = yield* getItem(item.itemId);
@@ -10682,21 +11278,13 @@ describe("VibeBoards", () => {
             assert.lengthOf(turnStarts(world), attempt + 1);
             previousPromptMessageId = recovered.promptMessageId!;
           }
-          yield* pause(
-            origin === "startup"
-              ? "startup-auto-resume-message:builder:exhausted"
-              : previousPromptMessageId,
-          );
-          yield* scheduler.drain;
-          assert.equal((yield* getItem(item.itemId)).status, "needs-you");
-          assert.lengthOf(turnStarts(world), VIBE_MAX_SHARED_RECOVERY_ATTEMPTS + 1);
         }).pipe(Effect.provide(makeLayer(world)));
       },
     );
   }
 
   it.effect(
-    "auto-resumes a live builder missing shared reply (including switched/resumed prompts) after the short grace window, then stops cleanly once retries exhaust",
+    "auto-resumes a live builder missing shared reply (including switched/resumed prompts) after the short grace window, with capped backoff past the former limit",
     () => {
       const world = newWorld();
       return Effect.gen(function* () {
@@ -10717,16 +11305,20 @@ describe("VibeBoards", () => {
         });
 
         let currentMessageId = switchedMessageId;
-        for (let attempt = 1; attempt <= VIBE_MAX_SHARED_RECOVERY_ATTEMPTS; attempt += 1) {
+        for (let attempt = 1; attempt <= VIBE_MAX_SHARED_RECOVERY_ATTEMPTS + 2; attempt += 1) {
           yield* settleTurn(world, {
             threadId,
             messageId: currentMessageId,
             state: "error",
             lastError,
           });
-          yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + 1));
+          yield* TestClock.adjust(
+            Duration.millis(VIBE_RESTART_RESUME_GRACE_MS * 2 ** (attempt - 1) + 1),
+          );
           yield* scheduler.drain;
-          yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + 1));
+          yield* TestClock.adjust(
+            Duration.millis(VIBE_RESTART_RESUME_GRACE_MS * 2 ** (attempt - 1) + 1),
+          );
           yield* scheduler.drain;
 
           const recovered = yield* getItem(item.itemId);
@@ -10741,29 +11333,6 @@ describe("VibeBoards", () => {
           assert.deepEqual(boardWhileRecovered?.attentionItems ?? [], []);
           currentMessageId = recovered.promptMessageId!;
         }
-
-        // Next missing shared reply after bounded recoveries exhaust genuinely enters `needs-you`
-        // and surfaces in `overview.boards[].attentionItems`.
-        yield* settleTurn(world, {
-          threadId,
-          messageId: currentMessageId,
-          state: "error",
-          lastError,
-        });
-        yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + 1));
-        yield* scheduler.drain;
-        yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + 1));
-        yield* scheduler.drain;
-
-        const exhausted = yield* getItem(item.itemId);
-        assert.equal(exhausted.status, "needs-you");
-        assert.equal(exhausted.attention?.kind, "turn-failed");
-        const overviewAfterExhaustion = yield* boards.overview;
-        const boardAfterExhaustion = overviewAfterExhaustion.boards.find(
-          (entry) => entry.projectId === projectId,
-        );
-        assert.lengthOf(boardAfterExhaustion?.attentionItems ?? [], 1);
-        assert.equal(boardAfterExhaustion?.attentionItems?.[0]?.itemId, item.itemId);
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );
@@ -12146,6 +12715,53 @@ describe("VibeBoards", () => {
     },
   );
 
+  for (const staged of [false, true]) {
+    it.effect(
+      `automatically stashes only overlapping edits before landing (staged: ${staged})`,
+      () =>
+        withReviewerEditRepo((world) =>
+          Effect.gen(function* () {
+            const boards = yield* setUp;
+            yield* boards.updateBoard({
+              projectId,
+              releaseApproval: "auto",
+              autoReleaseReview: false,
+            });
+            const repo = world.workspaceRoot;
+            NodeFS.writeFileSync(NodePath.join(repo, "other.txt"), "base");
+            gitOutput(repo, "add", "other.txt");
+            gitOutput(repo, "commit", "-m", "Add unrelated file");
+            const item = yield* startItem(world);
+            NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "app.txt"), "approved");
+            const review = yield* handInAndOpenReview(world, item.itemId);
+            yield* gradeAndSettle(world, review, passingGrades);
+            NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "pending");
+            if (staged) gitOutput(repo, "add", "app.txt");
+            NodeFS.writeFileSync(NodePath.join(repo, "other.txt"), "unrelated");
+            NodeFS.writeFileSync(NodePath.join(repo, "scratch.txt"), "private");
+            yield* (yield* VibeScheduler).drain;
+            const landed = yield* getItem(item.itemId);
+            assert.strictEqual(landed.status, "done", landed.attention?.message);
+            assert.strictEqual(gitOutput(repo, "show", "HEAD:app.txt"), "approved");
+            assert.strictEqual(gitOutput(repo, "show", "refs/stash:app.txt"), "pending");
+            assert.strictEqual(gitOutput(repo, "stash", "show", "--name-only"), "app.txt");
+            assert.strictEqual(
+              NodeFS.readFileSync(NodePath.join(repo, "other.txt"), "utf8"),
+              "unrelated",
+            );
+            assert.strictEqual(
+              NodeFS.readFileSync(NodePath.join(repo, "scratch.txt"), "utf8"),
+              "private",
+            );
+            const sha = gitOutput(repo, "rev-parse", "refs/stash");
+            assert.isTrue(
+              (yield* boards.snapshot(projectId)).notes.some((n) => n.text.includes(sha)),
+            );
+          }),
+        ),
+    );
+  }
+
   it.effect(
     "stashes overlapping target local changes on retryItem({ stashTargetChanges: true }) and allows moving a merge-blocked item to the end of the queue",
     () => {
@@ -12169,9 +12785,10 @@ describe("VibeBoards", () => {
         const firstReview = yield* handInAndOpenReview(world, first.itemId);
         yield* gradeAndSettle(world, firstReview, passingGrades);
 
-        // Leave overlapping uncommitted edits + an untracked file in checked-out main.
+        // Unrelated staged work requires the explicit stash path.
         NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "uncommitted local edit\n");
         NodeFS.writeFileSync(NodePath.join(repo, "local-notes.txt"), "keep me\n");
+        gitOutput(repo, "add", "local-notes.txt");
 
         yield* boards.shipRelease({ projectId });
         yield* scheduler.drain;
@@ -12217,6 +12834,8 @@ describe("VibeBoards", () => {
         const secondReview = yield* handInAndOpenReview(world, second.itemId);
         yield* gradeAndSettle(world, secondReview, passingGrades);
         NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "dirty again\n");
+        NodeFS.writeFileSync(NodePath.join(repo, "other.txt"), "stage separately");
+        gitOutput(repo, "add", "other.txt");
 
         const release = yield* boards.shipRelease({ projectId });
         yield* scheduler.drain;
@@ -15759,10 +16378,10 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
       () => {
         const world = newWorld();
         return Effect.gen(function* () {
-          const boards = yield* setUp;
+          yield* setUp;
           const scheduler = yield* VibeScheduler;
           const item = yield* startItem(world, "Hand in, then ask");
-          yield* boards.submitWork({ threadId: item.workerThreadId!, summary: "Built." });
+          yield* submitInspected({ threadId: item.workerThreadId!, summary: "Built." });
           yield* askOwner(world, item.workerThreadId!, "q-accept");
           // The turn ends with AGENT_STOP while the card stays open.
           yield* settleTurn(world, {
@@ -16040,6 +16659,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
                 "user-question:chat-reply-1",
           );
           assert.ok(resolvedCmd, "expected stale question card to be resolved");
+          yield* inspectBuilder(threadId);
 
           yield* settleTurn(world, {
             threadId,
@@ -16081,6 +16701,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           // A structured answer (from the chat or the board) closes the card AND the
           // Builder completes its follow-up turn before the scheduler drains again.
           yield* TestClock.adjust(Duration.seconds(1));
+          yield* inspectBuilder(threadId);
           yield* answerOwner(world, threadId, "user-question:fast-1");
           yield* settleTurn(world, {
             threadId,
@@ -16312,7 +16933,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
 
         // 1. Calling vibe_submit_work right after the owner answers must succeed even before
         //    reconcileNeedsYou runs and while priorityBlocker holds mergePriority.
-        yield* boards.submitWork({
+        yield* submitInspected({
           threadId: askingItem.workerThreadId!,
           summary: "Owner approved proceeding as-is.",
         });
@@ -17134,7 +17755,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.strictEqual(runGit(worktree, ["commit", "--no-edit"]).exitCode, 0);
 
         const reviewsBefore = (yield* store.listItemReviews(kicked.itemId)).length;
-        yield* boards.submitWork({
+        yield* submitInspected({
           threadId: kicked.workerThreadId!,
           summary: "Resolved auth.txt.",
         });
@@ -17585,6 +18206,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
 
         const review1 = yield* handInAndOpenReview(world, item.itemId);
         const currentItem = yield* getItem(item.itemId);
+        yield* passingEvidence(review1.reviewerThreadId);
         yield* boards.submitReview({
           threadId: review1.reviewerThreadId,
           grades: [
@@ -17596,6 +18218,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
             },
           ],
           evidence: {
+            reconciliation: "Cannot verify the reported behavior without the runner.",
             revision: reviewRevision(currentItem, review1),
             checks: [
               {
@@ -18137,7 +18760,7 @@ describe("scheduler stall", () => {
           assert.ok(handedInItem.promptMessageId);
 
           // Hand in the second item and settle its builder turn so it is ready to start review.
-          yield* boards.submitWork({
+          yield* submitInspected({
             threadId: handedInItem.workerThreadId,
             summary: "Ready for independent review.",
           });
@@ -18263,7 +18886,7 @@ describe("scheduler stall", () => {
           assert.strictEqual((yield* getItem(itemB.itemId)).status, "merging");
 
           // Hand in itemC and let it pass the settle window so it is ready to start review.
-          yield* boards.submitWork({
+          yield* submitInspected({
             threadId: itemC.workerThreadId,
             summary: "Feature C ready for review.",
           });
@@ -19442,11 +20065,11 @@ describe("review loop stops", () => {
   it.effect("starts no review past the limit from a normal hand-in", () => {
     const world = newWorld();
     return Effect.gen(function* () {
-      const boards = yield* setUp;
+      yield* setUp;
       const item = yield* startItem(world);
       assert.ok(item.workerThreadId && item.promptMessageId);
       yield* exhaustRounds(item.itemId);
-      yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Done." });
+      yield* submitInspected({ threadId: item.workerThreadId, summary: "Done." });
       yield* settleTurn(world, {
         threadId: item.workerThreadId,
         messageId: item.promptMessageId,
@@ -19486,11 +20109,11 @@ describe("review loop stops", () => {
         return Effect.gen(function* () {
           // Before the restart: the work was handed in.
           const itemId = yield* Effect.gen(function* () {
-            const boards = yield* setUp;
+            yield* setUp;
             const item = yield* startItem(world);
             assert.ok(item.workerThreadId && item.promptMessageId);
             yield* exhaustRounds(item.itemId);
-            yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Done." });
+            yield* submitInspected({ threadId: item.workerThreadId, summary: "Done." });
             yield* settleTurn(world, {
               threadId: item.workerThreadId,
               messageId: item.promptMessageId,
@@ -19530,7 +20153,7 @@ describe("review loop stops", () => {
       assert.strictEqual(resumed.status, "working");
       assert.strictEqual(resumed.reviewRoundLimit, 1, "only a review-cap Retry adds rounds");
       assert.ok(resumed.workerThreadId && resumed.promptMessageId);
-      yield* boards.submitWork({ threadId: resumed.workerThreadId, summary: "Done." });
+      yield* submitInspected({ threadId: resumed.workerThreadId, summary: "Done." });
       yield* settleTurn(world, {
         threadId: resumed.workerThreadId,
         messageId: resumed.promptMessageId,
@@ -19584,7 +20207,7 @@ describe("review loop stops", () => {
       const item = yield* startItem(world);
       assert.ok(item.workerThreadId && item.promptMessageId);
       yield* exhaustRounds(item.itemId);
-      yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Done." });
+      yield* submitInspected({ threadId: item.workerThreadId, summary: "Done." });
       yield* settleTurn(world, {
         threadId: item.workerThreadId,
         messageId: item.promptMessageId,
@@ -19640,7 +20263,7 @@ describe("review loop stops", () => {
 
           // 2. Remove x.tar to hand in, then re-introduce x.tar before startReview commits leftovers.
           NodeFS.unlinkSync(NodePath.join(worktreePath, "x.tar"));
-          yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Done." });
+          yield* submitInspected({ threadId: item.workerThreadId, summary: "Done." });
           NodeFS.writeFileSync(NodePath.join(worktreePath, "x.tar"), "tar header bytes\n");
           yield* settleTurn(world, {
             threadId: item.workerThreadId,
@@ -19678,7 +20301,7 @@ describe("review loop stops", () => {
           const resumed = yield* getItem(item.itemId);
           assert.strictEqual(resumed.status, "working");
           assert.ok(resumed.workerThreadId && resumed.promptMessageId);
-          yield* boards.submitWork({
+          yield* submitInspected({
             threadId: resumed.workerThreadId,
             summary: "Cleaned archive.",
           });
@@ -20630,7 +21253,7 @@ describe("inline item steering (steerItem)", () => {
         const item = yield* startItem(world, "Race steer with startReview");
         assert.ok(item.workerThreadId && item.promptMessageId);
 
-        yield* boards.submitWork({ threadId: item.workerThreadId, summary: "First pass done." });
+        yield* submitInspected({ threadId: item.workerThreadId, summary: "First pass done." });
         yield* settleTurn(world, {
           threadId: item.workerThreadId,
           messageId: item.promptMessageId,
@@ -20714,7 +21337,7 @@ describe("inline item steering (steerItem)", () => {
         assert.ok(item.workerThreadId && item.promptMessageId);
         const initialLimit = item.reviewRoundLimit;
 
-        yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Initial pass." });
+        yield* submitInspected({ threadId: item.workerThreadId, summary: "Initial pass." });
         yield* settleTurn(world, {
           threadId: item.workerThreadId,
           messageId: item.promptMessageId,
@@ -20771,7 +21394,7 @@ describe("inline item steering (steerItem)", () => {
 
         // Once the steered turn completes and hands in, Round 2 starts and creates a live reviewer thread.
         const steerMsgId = lastTurnStart(world).message.messageId;
-        yield* boards.submitWork({
+        yield* submitInspected({
           threadId: item.workerThreadId,
           summary: "Switched to compact banner layout.",
         });
@@ -20802,7 +21425,7 @@ describe("inline item steering (steerItem)", () => {
         const item = yield* startItem(world, "Race steer with stepReviewing createChat");
         assert.ok(item.workerThreadId && item.promptMessageId);
 
-        yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Ready for review." });
+        yield* submitInspected({ threadId: item.workerThreadId, summary: "Ready for review." });
         yield* settleTurn(world, {
           threadId: item.workerThreadId,
           messageId: item.promptMessageId,
@@ -20930,7 +21553,7 @@ describe("inline item steering (steerItem)", () => {
             updatedAt: runningNow,
           } as never,
         });
-        yield* boards.submitWork({
+        yield* submitInspected({
           threadId: item.workerThreadId,
           summary: "Pre-steer hand-in.",
         });
@@ -21055,7 +21678,7 @@ describe("inline item steering (steerItem)", () => {
         const item = yield* startItem(world, "Race steer with stepReviewing setup-failed");
         assert.ok(item.workerThreadId && item.promptMessageId);
 
-        yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Ready for review." });
+        yield* submitInspected({ threadId: item.workerThreadId, summary: "Ready for review." });
         yield* settleTurn(world, {
           threadId: item.workerThreadId,
           messageId: item.promptMessageId,

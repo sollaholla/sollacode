@@ -36,7 +36,7 @@ const boardDependencies = [
 
 export const VibeReportProgressTool = Tool.make("vibe_report_progress", {
   description:
-    "Add a progress note to the Vibe board item this chat is working on or reviewing, so the person watching the board can follow along. One short note per meaningful step.",
+    "Add a progress note to the Vibe board item this chat is working on or reviewing, so the person watching the board can follow along. Use inspection status to resume, record to save observations, review to save independent findings before comparing claims.",
   parameters: VibeReportProgressInput,
   success: VibeToolResult,
   failure: VibeToolError,
@@ -50,7 +50,7 @@ export const VibeReportProgressTool = Tool.make("vibe_report_progress", {
 
 export const VibeSubmitWorkTool = Tool.make("vibe_submit_work", {
   description:
-    "Hand this chat's Vibe board item in for review once it is fully done and verified. An independent reviewer then grades it; call it once, then end your turn with AGENT_STOP.",
+    "Hand this chat's Vibe board item in for review with the current inspectionRevision after all standard checks are clear. An independent reviewer then grades it; call it once, then end your turn with AGENT_STOP.",
   parameters: VibeSubmitWorkInput,
   success: VibeToolResult,
   failure: VibeToolError,

@@ -105,7 +105,13 @@ export type VibeWorkspaceDetection =
       /** Top of the repository; the project folder may sit below it. */
       readonly repositoryRoot: string;
     }
-  | { readonly kind: "folder"; readonly reason: string; readonly repositoryRoot?: string };
+  | {
+      readonly kind: "folder";
+      readonly reason: string;
+      readonly repositoryRoot?: string;
+      readonly bootstrap?: "missing" | "unborn";
+      readonly setupBlocked?: boolean;
+    };
 
 export type VibeLandResult =
   | {
@@ -572,11 +578,17 @@ export const prepareVibeReviewWorktree = (
 /** Decides whether a project folder can give each item its own worktree. */
 export const detectVibeWorkspace = (git: VibeGitRunner, root: string) =>
   Effect.gen(function* () {
-    const inside = yield* git.run(root, ["rev-parse", "--is-inside-work-tree"]);
+    const inside = yield* git.run(root, ["rev-parse", "--is-inside-work-tree"], {
+      env: { LC_ALL: "C" },
+    });
     if (inside.exitCode !== 0 || firstLine(inside.stdout) !== "true") {
       return {
         kind: "folder",
         reason: "That directory is not inside a Git work tree.",
+        // A failed probe can also mean unsafe ownership, inaccessible metadata or a bare repo.
+        ...(inside.exitCode === 128 && /^fatal: not a git repository(?: |:)/u.test(inside.stderr)
+          ? { bootstrap: "missing" as const }
+          : {}),
       } satisfies VibeWorkspaceDetection;
     }
     const [top, head, branch] = yield* Effect.all(
@@ -599,6 +611,9 @@ export const detectVibeWorkspace = (git: VibeGitRunner, root: string) =>
         kind: "folder",
         repositoryRoot,
         reason: "The repository has no commits yet, so there is nothing to branch from.",
+        ...(head.exitCode === 1 && branch.exitCode === 0 && firstLine(branch.stdout)
+          ? { bootstrap: "unborn" as const }
+          : {}),
       } satisfies VibeWorkspaceDetection;
     }
     const baseBranch = firstLine(branch.stdout);
@@ -1333,6 +1348,9 @@ export type VibeLeftoverCommitResult =
       readonly untrackedArchives?: undefined;
     };
 
+// Both commit paths can reach public history. Keep private board titles out of Git.
+const pendingItemMessage = "vibe: Commit pending item changes";
+
 /** Commits whatever the agent left uncommitted, so nothing stays behind when the item stages or lands. */
 export const commitVibeWorktreeLeftovers = (
   git: VibeGitRunner,
@@ -1428,7 +1446,7 @@ export const commitVibeWorktreeLeftovers = (
           const commit = yield* git.run(input.worktree, [
             "commit",
             "--message",
-            `vibe: ${input.title.replace(/\s+/gu, " ").slice(0, 120)}`,
+            pendingItemMessage,
           ]);
           if (commit.exitCode !== 0) return { ok: false as const, detail: brief(commit) };
           committed = true;
@@ -1453,11 +1471,7 @@ export const commitVibeWorktreeLeftovers = (
         return { ok: true as const, committed: false };
       }
     }
-    const commit = yield* git.run(input.worktree, [
-      "commit",
-      "--message",
-      `vibe: ${input.title.replace(/\s+/gu, " ").slice(0, 120)}`,
-    ]);
+    const commit = yield* git.run(input.worktree, ["commit", "--message", pendingItemMessage]);
     if (commit.exitCode !== 0) return { ok: false as const, detail: brief(commit) };
     return { ok: true as const, committed: true };
   });
@@ -1803,7 +1817,15 @@ export const prepareVibeMergeInWorktree = (
     if (targetCommit === null) {
       return { kind: "blocked", detail: `Could not read the branch ${input.targetBranch}.` };
     }
-    const merge = yield* git.run(input.worktree, ["merge", "--no-edit", targetCommit]);
+    // Git's default subject includes the item branch, which can contain private title text.
+    const merge = yield* git.run(input.worktree, [
+      "merge",
+      "--no-edit",
+      "--no-log",
+      "--message",
+      "vibe: Merge target changes into item",
+      targetCommit,
+    ]);
     if (merge.exitCode !== 0) {
       const unmerged = yield* git.run(input.worktree, ["diff", "--name-only", "--diff-filter=U"]);
       yield* git.run(input.worktree, ["merge", "--abort"]);
@@ -1869,9 +1891,9 @@ const lockGitFile = (file: string) =>
 const CHECKED_OUT_ENTRY_NOT_UPTODATE =
   /^error:\s+Entry '([^']+)' not uptodate\.\s+Cannot merge\.$/iu;
 const CHECKED_OUT_ENTRY_OVERWRITTEN =
-  /^error:\s+Entry '([^']+)' would be overwritten by merge\.$/iu;
+  /^error:\s+Entry '([^']+)' would be overwritten by merge\.(?:\s+Cannot merge\.)?$/iu;
 const CHECKED_OUT_UNTRACKED_OVERWRITTEN =
-  /^error:\s+Untracked working tree file '([^']+)' would be overwritten by merge\.$/iu;
+  /^error:\s+Untracked working tree file '([^']+)' would be overwritten by merge\.(?:\s+Cannot merge\.)?$/iu;
 const CHECKED_OUT_UNTRACKED_DIR =
   /^error:\s+Updating '([^']+)' would lose untracked files in it\.?$/iu;
 
@@ -1964,6 +1986,53 @@ export function formatCheckedOutAdvanceError(ref: string, result: GitRunResult):
   return `${prefix}${list}${suffix}`;
 }
 
+type StashNotice = (message: string) => Effect.Effect<void>;
+
+// Run under the same HEAD, index and branch locks as read-tree. Only save
+// tracked paths changed by both sides. Never scoop up untracked files or
+// somebody else's staged work into an automatic stash.
+const stashLandingOverlap = Effect.fn("stashLandingOverlap")(function* (
+  git: VibeGitRunner,
+  target: string,
+  indexPath: string,
+  staged: string,
+  oldCommit: string,
+  newCommit: string,
+  notify: StashNotice,
+) {
+  const admin = yield* gitFileOperation("Inspect target operations", () =>
+    NodeFSP.readdir(NodePath.dirname(indexPath)),
+  );
+  if (admin.some((name) => activeOperationAdminEntries.has(name))) return false;
+  const options = { env: { GIT_INDEX_FILE: staged } };
+  const run = (args: string[]) => git.run(target, args, options);
+
+  const changes = ["diff", "--name-only", "--no-renames", "--ignore-submodules=all", "-z"];
+  const incoming = yield* run([...changes, oldCommit, newCommit, "--"]);
+  const cached = yield* run([...changes, "--cached", oldCommit, "--"]);
+  const local = yield* run([...changes, "--diff-filter=AMD", oldCommit, "--"]);
+  if (
+    [incoming, local, cached].some(
+      (r) => r.exitCode !== 0 || r.stdoutTruncated || r.stdout.includes("\uFFFD"),
+    )
+  )
+    return false;
+  const paths = new Set(incoming.stdout.split("\0"));
+  const overlap = local.stdout.split("\0").filter((path) => path && paths.has(path));
+  // Git stores the entire index as a second parent, even with pathspecs.
+  if (cached.stdout.split("\0").some((path) => path && !overlap.includes(path))) return false;
+  if (!overlap.length || overlap.join("\0").length > 16000) return false;
+  const label = `vibe: local changes before ${newCommit.slice(0, 12)} (${NodeCrypto.randomUUID()})`;
+  const saved = yield* run(["--literal-pathspecs", "stash", "push", "-m", label, "--", ...overlap]);
+  const head = yield* run(["log", "-1", "--format=%H %s", "refs/stash"]);
+  if (head.exitCode !== 0 || !head.stdout.trimEnd().endsWith(label)) return false;
+  const sha = head.stdout.split(" ")[0]!;
+  yield* notify(
+    `Saved overlapping local edits in Git stash ${sha}. Restore with git stash apply ${sha}.`,
+  );
+  return saved.exitCode === 0;
+});
+
 const advanceCheckedOutRef = Effect.fn("advanceCheckedOutRef")(function* (
   git: VibeGitRunner,
   source: string,
@@ -1971,6 +2040,7 @@ const advanceCheckedOutRef = Effect.fn("advanceCheckedOutRef")(function* (
   ref: string,
   oldCommit: string,
   newCommit: string,
+  onStash?: StashNotice,
 ): Effect.fn.Return<VibeLandResult, VibeGitError> {
   const moved = {
     kind: "target-moved",
@@ -2054,11 +2124,31 @@ const advanceCheckedOutRef = Effect.fn("advanceCheckedOutRef")(function* (
           yield* git
             .run(target, ["update-index", "-q", "--ignore-submodules", "--refresh"], useIndex)
             .pipe(Effect.ignore);
-          const switched = yield* git.run(
-            target,
-            ["read-tree", "-m", "-u", oldCommit, newCommit],
-            useIndex,
-          );
+          const advance = () =>
+            git.run(target, ["read-tree", "-m", "-u", oldCommit, newCommit], useIndex);
+          let switched = yield* advance();
+          if (
+            switched.exitCode !== 0 &&
+            onStash &&
+            switched.stderr
+              .split(/\r?\n/u)
+              .some(
+                (line) =>
+                  CHECKED_OUT_ENTRY_NOT_UPTODATE.test(line) ||
+                  CHECKED_OUT_ENTRY_OVERWRITTEN.test(line),
+              ) &&
+            (yield* stashLandingOverlap(
+              git,
+              target,
+              indexPath,
+              staged,
+              oldCommit,
+              newCommit,
+              onStash,
+            ))
+          ) {
+            switched = yield* advance();
+          }
           if (switched.exitCode !== 0) {
             return { kind: "blocked", detail: formatCheckedOutAdvanceError(ref, switched) };
           }
@@ -2419,6 +2509,7 @@ export const fastForwardTargetToWorktree = Effect.fn("vibeGit.fastForwardTargetT
       readonly expectedTargetCommit?: string;
       readonly expectedItemCommit?: string;
       readonly expectedHead?: string;
+      readonly onStash?: StashNotice;
     },
   ): Effect.fn.Return<VibeLandResult, VibeGitError> {
     const head = yield* git.run(input.worktree, ["rev-parse", "HEAD"]);
@@ -2503,6 +2594,7 @@ export const fastForwardTargetToWorktree = Effect.fn("vibeGit.fastForwardTargetT
         baseRef,
         baseHead,
         itemHead,
+        input.onStash,
       );
       return advanced.kind === "landed" ? { ...advanced, previousCommit: baseHead } : advanced;
     }
@@ -2753,6 +2845,7 @@ export const landVibeItem = Effect.fn("vibeGit.landVibeItem")(function* (
     readonly fallbackBaseBranch?: string | null;
     readonly requireExistingTarget?: boolean;
     readonly title: string;
+    readonly onStash?: StashNotice;
   },
 ): Effect.fn.Return<VibeLandResult, VibeGitError> {
   let lastResult: VibeLandResult = {
@@ -2775,6 +2868,7 @@ export const landVibeItem = Effect.fn("vibeGit.landVibeItem")(function* (
       root: input.root,
       worktree: input.worktree,
       targetBranch: input.baseBranch,
+      ...(input.onStash ? { onStash: input.onStash } : {}),
       expectedTargetCommit: prepared.targetCommit,
       expectedItemCommit: prepared.commit,
     });

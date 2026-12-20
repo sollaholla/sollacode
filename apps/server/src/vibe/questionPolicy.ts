@@ -187,6 +187,11 @@ export function vibeQuestionDecision(payload: unknown): VibeQuestionDecision {
   if (isActionApprovalRequestId(requestId) || questions.some(isActionApprovalQuestion)) {
     return { kind: "owner", reason: "external-action" };
   }
+  // A scoped decision is explicitly addressed to the owner, even if the
+  // recommended option looks routine to Agent mode.
+  if (typeof payload === "object" && payload !== null && "decisionScope" in payload) {
+    return { kind: "owner", reason: "owner-decision" };
+  }
   // Sign-in, contact and response-approval cards, or a card with no questions.
   const agentAnswer = agentModeAnswersForRequest(payload);
   if (agentAnswer === null || questions.length === 0) {
@@ -276,3 +281,6 @@ export function vibeQuestionPrompts(payload: unknown): {
       questions.some((question) => question.id.length > VIBE_ITEM_QUESTION_HEADER_MAX_LENGTH),
   };
 }
+
+export const VIBE_PREPARATION_POLICY =
+  "Finish authorized reversible preparation and verification with sensible defaults and summarize briefly. Never invent a plan signoff. Preparing an isolated candidate does not authorize changing a live pin, migration, publishing, destructive actions, external sends, credentials or human signoff. Honor explicit approvals and stops.";

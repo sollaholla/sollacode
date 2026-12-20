@@ -281,6 +281,7 @@ export const WS_METHODS = {
   vibeItemHoldDecision: "vibe.item.holdDecision",
   vibeItemSteer: "vibe.item.steer",
   vibeItemImages: "vibe.item.images",
+  vibeItemImagesSubscribe: "vibe.item.images.subscribe",
   vibeDurableJobs: "vibe.durableJobs",
   vibeItemDetail: "vibe.item.detail",
   vibeClearDone: "vibe.board.clearDone",

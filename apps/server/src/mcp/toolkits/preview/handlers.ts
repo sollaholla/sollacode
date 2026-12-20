@@ -3,6 +3,12 @@ import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import * as NodePath from "node:path";
 
 import * as Effect from "effect/Effect";
+import * as Clock from "effect/Clock";
+import {
+  getSharedRequestContext,
+  getLiveSharedTurn,
+} from "../../../provider/sharedConversationRegistry.ts";
+import { noteVisualProgress, visualEvidence } from "../../../provider/sharedVisualProgress.ts";
 import * as Option from "effect/Option";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { normalizePreviewPressKey } from "@t3tools/shared/preview";
@@ -312,7 +318,23 @@ const handlers = {
     invokeTargeted<PreviewAutomationResizeResult>("resize", input, input.timeoutMs),
   preview_set_appearance: (input) =>
     invokeTargeted<PreviewAutomationSetColorSchemeResult>("setColorScheme", input),
-  preview_snapshot: (input) => invokeTargeted<PreviewAutomationSnapshot>("snapshot", input ?? {}),
+  preview_snapshot: (input) =>
+    Effect.gen(function* () {
+      const { threadId } = yield* McpInvocationContext.McpInvocationContext;
+      const turn = getLiveSharedTurn(threadId)?.turnId;
+      const snapshot = yield* invokeTargeted<PreviewAutomationSnapshot>("snapshot", input ?? {});
+      if (
+        turn &&
+        snapshot.screenshot?.data &&
+        !snapshot.humanVerification &&
+        /^(?:file:|https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])[:/])/i.test(snapshot.url)
+      ) {
+        const record = getSharedRequestContext(threadId, turn);
+        if (record && visualEvidence(record))
+          noteVisualProgress(threadId, turn, "observed", yield* Clock.currentTimeMillis);
+      }
+      return snapshot;
+    }),
   preview_click: (input) =>
     invokeTargeted<void>("click", input, input.timeoutMs).pipe(Effect.as({})),
   preview_drag: (input) => invokeTargeted<void>("drag", input, input.timeoutMs).pipe(Effect.as({})),

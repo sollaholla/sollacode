@@ -1,3 +1,4 @@
+import { deliveryStatus, readDelivery } from "./delivery.ts";
 import { MessageId } from "@t3tools/contracts";
 import { threadRenameIdentityFields } from "@t3tools/shared/threadTitleAliases";
 import * as DateTime from "effect/DateTime";
@@ -193,6 +194,10 @@ export const handleReadThread = Effect.fn("WorkspaceConsult.readThread")(functio
       });
     }
     const message = found.value;
+    const receipt =
+      message.role === "user" && message.senderThreadId
+        ? yield* readDelivery(projection, target.id, message.id, message.createdAt)
+        : null;
     const sliced = sliceConsultText(message.text, {
       threadId: requestedThreadId,
       messageId: message.id,
@@ -216,7 +221,9 @@ export const handleReadThread = Effect.fn("WorkspaceConsult.readThread")(functio
         sliced.truncated
           ? `Read chars ${rangeStart}-${rangeEnd} of ${sliced.textChars} from message ${message.id}. Pass charOffset ${rangeEnd} to read the rest.`
           : `Read chars ${rangeStart}-${rangeEnd} of ${sliced.textChars} from message ${message.id} (end of message).`
-      }${usageLimitWarning}`,
+      }${usageLimitWarning}${receipt ? " " + deliveryStatus(requestedThreadId, message.id, receipt.delivery) : ""}`,
+      ...(receipt ? { messageId: message.id, delivery: receipt.delivery } : {}),
+      ...(receipt?.delivery === "answered" ? { answerMessageId: receipt.reply.id } : {}),
       threadId: requestedThreadId,
       messages: [messageEntry],
       ...usageLimitFields,

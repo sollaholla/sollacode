@@ -304,6 +304,16 @@ export interface ProjectionSnapshotQueryShape {
     sequenceWindow?: { readonly after: number; readonly before: number },
   ) => Effect.Effect<ReadonlySet<string>, ProjectionRepositoryError>;
 
+  /** Exact delivery event even after the activity has left the thread snapshot. */
+  readonly getMessageDeliveryReceipt?: (
+    threadId: ThreadId,
+    messageId: MessageId,
+    since: string,
+  ) => Effect.Effect<
+    { readonly failed: boolean; readonly turnId: TurnId | null } | null,
+    ProjectionRepositoryError
+  >;
+
   readonly getThreadTurnStartContext?: (
     threadId: ThreadId,
     messageId: MessageId,
@@ -395,6 +405,14 @@ export interface ProjectionSnapshotQueryShape {
     threadId: ThreadId,
   ) => Effect.Effect<
     Option.Option<{ readonly sequence: number; readonly createdAt: string }>,
+    ProjectionRepositoryError
+  >;
+
+  /** Keep decision history independent of the recent tool activity window. */
+  readonly getThreadQuestionHistory?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly kind: string; readonly payload: unknown }>,
     ProjectionRepositoryError
   >;
 

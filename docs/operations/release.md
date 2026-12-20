@@ -40,6 +40,40 @@ This document covers the checked-in workflow for Solla Code stable and nightly d
 - **Name the repository in `gh` commands.** With both `origin` and `upstream` configured, `gh` can resolve to upstream `pingdotgg/t3code`. Pass `-R sollaholla/sollacode`.
 - **Check what you are publishing.** `origin` is public. Scan unpushed commits for credentials and personal details, because a push cannot be taken back.
 
+## Repairing private commit messages before publication
+
+A clean tip can still have unsafe ancestors. Stop publication if the outgoing check rejects
+a message. A later commit cannot fix that message. Keep the original pin, refs and release
+records intact.
+
+1. Verify the public destination and refresh its tracking refs through the approved workflow.
+   Use a trusted full checkout on the machine that detected the problem, with local safety
+   checks enabled. Review the findings privately. Resolve the pin and each flagged commit
+   to full IDs. Never put the private text in a command, report or review.
+2. Run a dry run from the repository root. Supply only the reviewed message commits.
+
+   ```sh
+   node scripts/repair-public-history.ts "$pin" "$first" "$second"
+   ```
+
+   The tool uses the new-ref pre-push boundary for `origin`. It replaces flagged message
+   lines in selected commits, remaps parent IDs and checks the resulting graph with the
+   real pre-push scanner. It preserves trees, identities, dates and attribution trailers.
+   Signed commits requiring changes, unsafe authors, file leaks and incomplete repairs
+   require separate review. The default run discards its temporary objects.
+
+3. To inspect a successful candidate, repeat with `--keep` before the pin. Compare the
+   candidate ID to the dry run. The private temporary object directory includes
+   `mapping.json` for changed IDs and depends on the original repository for unchanged
+   objects. Inspect it locally, for example with
+   `GIT_ALTERNATE_OBJECT_DIRECTORIES="$objectDirectory" git diff --exit-code "$pin" "$candidate"`.
+   Remove the temporary directory after review.
+4. Obtain owner authorization for any history migration and a new release pin. Reconcile
+   remote-only commits separately, preserve existing tags and choose an unused version.
+   Verify mapped landed commits and rerun all applicable release gates on the approved pin.
+   Never substitute the candidate for an existing deployment pin. The tool cannot update
+   branches, publish, or certify a deployment.
+
 ## T3 Connect is not part of this fork
 
 Upstream resolves Clerk sign-in and relay endpoints from a Cloudflare-deployed

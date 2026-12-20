@@ -42,6 +42,15 @@ export const UserQuestionItemInput = Schema.Struct({
 export type UserQuestionItemInput = typeof UserQuestionItemInput.Type;
 
 export const UserQuestionInput = Schema.Struct({
+  decisionScope: Schema.optional(
+    Schema.Struct({
+      target: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+      revision: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+    }).annotate({
+      description:
+        "For ordinary Vibe choices only. Name the specific target and immutable revision shown to the owner. Never use for action approvals.",
+    }),
+  ),
   questions: Schema.Array(UserQuestionItemInput)
     .check(Schema.isMinLength(1), Schema.isMaxLength(5))
     .annotate({
@@ -51,7 +60,7 @@ export const UserQuestionInput = Schema.Struct({
 export type UserQuestionInput = typeof UserQuestionInput.Type;
 
 export const UserQuestionResult = Schema.Struct({
-  status: Schema.Literals(["pending"]),
+  status: Schema.Literals(["pending", "answered"]),
   requestId: ApprovalRequestId,
   message: Schema.String,
 });

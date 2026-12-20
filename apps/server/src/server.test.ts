@@ -175,6 +175,9 @@ import {
   type VibeBoardsShape,
 } from "./vibe/VibeBoards.ts";
 import { VibeScheduler, VibeSchedulerLive } from "./vibe/VibeScheduler.ts";
+import { createAttachmentId } from "./attachmentStore.ts";
+import { ProjectionThreadMessageRepositoryLive } from "./persistence/Layers/ProjectionThreadMessages.ts";
+import { ProjectionThreadMessageRepository } from "./persistence/Services/ProjectionThreadMessages.ts";
 import { VibeStoreLive } from "./persistence/Layers/VibeStore.ts";
 import { ThreadWorkObligationRepository } from "./persistence/Services/ThreadWorkObligations.ts";
 import * as ImageThumbnails from "./assets/ImageThumbnails.ts";
@@ -3031,6 +3034,8 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     workspaceRoot: string,
     createdAt: string,
     onCommand?: (command: OrchestrationCommand) => void,
+    streamDomainEvents: Stream.Stream<OrchestrationEvent> = Stream.empty,
+    realGit = false,
   ) => {
     const host = Layer.mergeAll(
       Layer.mock(ProjectionSnapshotQuery.ProjectionSnapshotQuery)({
@@ -3051,17 +3056,24 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
               : Option.none(),
           ),
       }),
-      Layer.mock(GitVcsDriver.GitVcsDriver)({
-        execute: () =>
-          Effect.succeed({
-            exitCode: ChildProcessSpawner.ExitCode(1),
-            stdout: "",
-            stderr: "No git repository",
-            stdoutTruncated: false,
-            stderrTruncated: false,
+      realGit
+        ? GitVcsDriver.layer.pipe(
+            Layer.provide(
+              ServerConfig.ServerConfig.layerTest(workspaceRoot, { prefix: "vibe-open-" }),
+            ),
+          )
+        : Layer.mock(GitVcsDriver.GitVcsDriver)({
+            execute: () =>
+              Effect.succeed({
+                exitCode: ChildProcessSpawner.ExitCode(1),
+                stdout: "",
+                stderr: "No git repository",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              }),
           }),
-      }),
       Layer.mock(OrchestrationEngine.OrchestrationEngineService)({
+        streamDomainEvents,
         dispatch: (command) =>
           Effect.sync(() => {
             onCommand?.(command);
@@ -3074,6 +3086,183 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       VibeSchedulerLive.pipe(Layer.provideMerge(VibeBoardsLive), Layer.provideMerge(host)),
     );
   };
+
+  it.effect(
+    "opens a Vibe board with Git only for operators and refreshes a read-only viewer",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "vibe-open-board-" });
+        const projectId = defaultProjectId;
+        const context = yield* makeVibeContext(
+          projectId,
+          root,
+          "2026-01-01T00:00:00.000Z",
+          undefined,
+          Stream.empty,
+          true,
+        );
+        const boards = Context.get(context, VibeBoards);
+        yield* buildAppUnderTest({ vibeBoards: boards });
+        const operator = yield* getWsServerUrl("/ws");
+        const { body } = yield* exchangeAccessToken(defaultDesktopBootstrapToken, {
+          scope: "orchestration:read",
+        });
+        assert.equal(body.scope, "orchestration:read");
+        const ticket = yield* HttpClient.post("/api/auth/websocket-ticket", {
+          headers: { authorization: `Bearer ${body.access_token}` },
+        });
+        const token = (yield* ticket.json) as { readonly ticket: string };
+        const reader =
+          (yield* getWsServerUrl("/ws", { authenticated: false })) +
+          "?wsTicket=" +
+          encodeURIComponent(token.ticket);
+        yield* Effect.scoped(
+          withWsRpcClient(reader, (viewer) =>
+            Effect.gen(function* () {
+              const updates = yield* viewer[WS_METHODS.vibeBoardSubscribe]({ projectId }).pipe(
+                Stream.toQueue({ capacity: 4 }),
+              );
+              assert.isFalse((yield* Queue.take(updates)).snapshot.usesWorktrees);
+              assert.isFalse(yield* fs.exists(path.join(root, ".git")));
+              const opened = Option.getOrThrow(
+                yield* withWsRpcClient(operator, (client) =>
+                  Stream.runHead(client[WS_METHODS.vibeBoardSubscribe]({ projectId })),
+                ),
+              );
+              assert.isTrue(opened.snapshot.usesWorktrees);
+              assert.isOk(opened.snapshot.baseBranch);
+              assert.isTrue(yield* fs.exists(path.join(root, ".git", "HEAD")));
+              const refreshed = (yield* Queue.take(updates)).snapshot;
+              assert.isTrue(refreshed.usesWorktrees);
+              assert.equal(refreshed.baseBranch, opened.snapshot.baseBranch);
+            }),
+          ),
+        );
+      }).pipe(Effect.provide(NodeHttpServer.layerTest), TestClock.withLive),
+    15000,
+  );
+
+  it.effect(
+    "streams only the owning Vibe item's posted images and restores them on reconnect",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "vibe-images-" });
+        const at = "2026-01-01T00:00:00.000Z";
+        const events = yield* PubSub.unbounded<OrchestrationEvent>();
+        const context = yield* makeVibeContext(
+          defaultProjectId,
+          root,
+          at,
+          undefined,
+          Stream.fromPubSub(events),
+        );
+        const boards = Context.get(context, VibeBoards);
+        const messages = yield* ProjectionThreadMessageRepository.pipe(
+          Effect.provide(ProjectionThreadMessageRepositoryLive),
+          Effect.provide(context),
+        );
+        const seed = Effect.fn("seedImages")(function* (title: string) {
+          const { itemId } = yield* boards.createItem({
+            projectId: defaultProjectId,
+            title,
+            description: "",
+          });
+          const item = Option.getOrThrow(yield* boards.store.getItem(itemId));
+          const threadId = ThreadId.make(`vibe-item:${itemId}:12345678`);
+          yield* boards.store.saveItem({ ...item, status: "working", workerThreadId: threadId });
+          return { itemId, threadId };
+        });
+        const a = yield* seed("First");
+        const b = yield* seed("Second");
+        const post = Effect.fn("postImage")(function* (
+          threadId: ThreadId,
+          key: string,
+          id: string,
+        ) {
+          const payload = {
+            threadId,
+            messageId: MessageId.make("agent-image:" + key),
+            role: "assistant",
+            text: "",
+            turnId: null,
+            attachments: [
+              { type: "image", id, name: "Progress.png", mimeType: "image/png", sizeBytes: 42 },
+            ],
+            streaming: false,
+            createdAt: at,
+            updatedAt: at,
+          } as const;
+          yield* messages.upsert({ ...payload, isStreaming: false });
+          yield* PubSub.publish(events, {
+            sequence: 1,
+            eventId: EventId.make(key),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: at,
+            commandId: null,
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            type: "thread.message-sent",
+            payload,
+          });
+        });
+        yield* buildAppUnderTest({ vibeBoards: boards });
+        const url = yield* getWsServerUrl("/ws");
+        const first = createAttachmentId(a.threadId)!;
+        const second = createAttachmentId(b.threadId)!;
+        yield* Effect.scoped(
+          withWsRpcClient(url, (client) =>
+            Effect.gen(function* () {
+              const watch = (itemId: typeof a.itemId) =>
+                client[WS_METHODS.vibeItemImagesSubscribe]({ itemId }).pipe(
+                  Stream.toQueue({ capacity: 4 }),
+                );
+              const left = yield* watch(a.itemId);
+              const right = yield* watch(b.itemId);
+              assert.deepEqual((yield* Queue.take(left)).images, []);
+              assert.deepEqual((yield* Queue.take(right)).images, []);
+              yield* post(a.threadId, "first", first);
+              const preview = (yield* Queue.take(left)).images;
+              assert.deepEqual(preview, [
+                {
+                  threadId: a.threadId,
+                  attachmentId: first,
+                  source: "display_image",
+                  title: "Progress.png",
+                  createdAt: at,
+                },
+              ]);
+              yield* post(b.threadId, "second", second);
+              assert.deepEqual(
+                (yield* Queue.take(right)).images.map((image) => image.attachmentId),
+                [second],
+              );
+              yield* post(a.threadId, "first", first);
+              assert.deepEqual((yield* Queue.take(left)).images, preview);
+            }).pipe(Effect.scoped),
+          ),
+        );
+        yield* Effect.scoped(
+          withWsRpcClient(url, (client) =>
+            Effect.gen(function* () {
+              const input = { itemId: a.itemId };
+              const restored = Option.getOrThrow(
+                yield* Stream.runHead(client[WS_METHODS.vibeItemImagesSubscribe](input)),
+              );
+              assert.deepEqual(
+                restored.images.map((image) => image.attachmentId),
+                [first],
+              );
+              assert.deepEqual(restored, yield* client[WS_METHODS.vibeItemImages](input));
+            }),
+          ),
+        );
+      }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
 
   it.effect("reconnects Vibe board, detail and warnings after offline builder recovery", () =>
     Effect.gen(function* () {

@@ -117,6 +117,7 @@ export function makeTurnStartHandlers(
       yield* appendProviderFailureActivity({
         threadId: event.payload.threadId,
         kind: "provider.turn.start.failed",
+        delivery: { messageId: event.payload.messageId, cancelled: true },
         summary: "Provider turn start failed",
         detail: `User message '${event.payload.messageId}' was not found for turn start request.`,
         turnId: null,
@@ -166,6 +167,7 @@ export function makeTurnStartHandlers(
         yield* appendProviderFailureActivity({
           threadId: event.payload.threadId,
           kind: "provider.turn.start.failed",
+          delivery: { messageId: event.payload.messageId, cancelled: true },
           summary: activeLock.message,
           detail,
           turnId: null,

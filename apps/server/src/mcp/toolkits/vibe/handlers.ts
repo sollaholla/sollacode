@@ -17,6 +17,7 @@ import {
   resolveVibeAllowedTags,
   validateVibeAgentTags,
   vibeCanActivate,
+  vibeItemIdForThread,
   vibeHostResourceBudgetCap,
   vibeHostResourceEffectiveMode,
 } from "@t3tools/shared/vibe";
@@ -94,19 +95,21 @@ export const handleVibeReportProgress = Effect.fn("VibeToolkit.reportProgress")(
   input: VibeReportProgressInput,
 ) {
   const { threadId, boards } = yield* invokingVibeChat;
-  yield* boards
-    .reportProgress({ threadId, text: input.note })
+  const detail = yield* boards
+    .reportProgress({
+      threadId,
+      text: input.note,
+      ...(input.inspection ? { inspection: input.inspection } : {}),
+    })
     .pipe(Effect.mapError(toToolError(threadId)));
-  return { status: "recorded" as const, detail: "Noted on the board." };
+  return { status: "recorded" as const, detail: detail ?? "Noted on the board." };
 });
 
 export const handleVibeSubmitWork = Effect.fn("VibeToolkit.submitWork")(function* (
   input: VibeSubmitWorkInput,
 ) {
   const { threadId, boards } = yield* invokingVibeChat;
-  yield* boards
-    .submitWork({ threadId, summary: input.summary })
-    .pipe(Effect.mapError(toToolError(threadId)));
+  yield* boards.submitWork({ ...input, threadId }).pipe(Effect.mapError(toToolError(threadId)));
   yield* boards.wake;
   return {
     status: "recorded" as const,
@@ -616,7 +619,22 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     }
     case "get_board": {
       const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
-      const board = yield* boards.snapshot(projectId).pipe(Effect.mapError(mapErr));
+      const snapshot = yield* boards.snapshot(projectId).pipe(Effect.mapError(mapErr));
+      // Reviewers get claims from the inspection handshake, never an incidental board read.
+      const own = isVibeReviewThreadId(threadId) ? vibeItemIdForThread(threadId) : null;
+      const board = own
+        ? {
+            ...snapshot,
+            items: snapshot.items.map((item) =>
+              item.itemId === own ? { ...item, submittedSummary: null } : item,
+            ),
+            notes: snapshot.notes.filter(
+              (note) =>
+                note.itemId !== own ||
+                (note.kind === "system" && !note.text.startsWith("Builder summary:")),
+            ),
+          }
+        : snapshot;
       const allowedTags = resolveVibeAllowedTags(board.board.allowedTags);
       const deviceResourceNames = (board.board.hostResources ?? []).map((entry) => {
         const mode = vibeHostResourceEffectiveMode(entry);
@@ -656,7 +674,17 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     }
     case "get_item_detail": {
       const itemId = yield* requireItemId(threadId, input.itemId, input.action);
-      const itemDetail = yield* boards.itemDetail(itemId).pipe(Effect.mapError(mapErr));
+      const detail = yield* boards.itemDetail(itemId).pipe(Effect.mapError(mapErr));
+      const itemDetail =
+        isVibeReviewThreadId(threadId) && vibeItemIdForThread(threadId) === itemId
+          ? {
+              ...detail,
+              item: { ...detail.item, submittedSummary: null },
+              notes: detail.notes.filter(
+                (note) => note.kind === "system" && !note.text.startsWith("Builder summary:"),
+              ),
+            }
+          : detail;
       // The board's default is in get_board; this names the item's own choice.
       const fastChoice =
         itemDetail.item.fastMode == null

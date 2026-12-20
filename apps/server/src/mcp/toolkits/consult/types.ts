@@ -57,6 +57,12 @@ export const WorkspaceConsultInput = Schema.Struct({
     description:
       "The connected computer a thread or project is on, from the `environmentId` on its `list_threads` or `list_projects` row. Omit for this computer. On `list_threads` and `list_projects` it limits the list to that computer; without it they cover this computer and every connected one.",
   }),
+  retryKey: Schema.optional(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  ).annotate({
+    description:
+      "For ask on an existing thread, reuse the same key on retry. Use a new key for a separate intentional repeat. By default identical asks in one caller turn share a delivery.",
+  }),
   question: Schema.optional(Schema.String.check(Schema.isMaxLength(32_000))).annotate({
     description:
       'What to ask or reply back. Include the context the other conversation needs — it cannot see your screen or your chat. It is told which chat sent this, so start with the point, not "From the … chat". Required for `ask`.',
@@ -246,6 +252,9 @@ export const WorkspaceConsultResult = Schema.Struct({
   answerTruncated: Schema.optional(Schema.Boolean),
   answerNextCharOffset: Schema.optional(Schema.Int),
   answered: Schema.optional(Schema.Boolean),
+  /** The outgoing question, distinct from the assistant's answerMessageId. */
+  messageId: Schema.optional(MessageId),
+  delivery: Schema.optional(Schema.Literals(["queued", "accepted", "answered", "failed"])),
   /** Present and true when the target chat is paused on a usage limit. */
   pausedOnUsageLimit: Schema.optional(Schema.Boolean),
   /** Present when the target chat is paused on a usage limit or its provider/model is out of usage. */

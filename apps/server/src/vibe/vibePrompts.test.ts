@@ -71,6 +71,20 @@ describe("withVibeWorkerQuestionGuidance", () => {
     expect(withVibeWorkerQuestionGuidance(prompt, worker, undefined)).toBe(prompt);
   });
 
+  it.each(["vibe-steer:sample", "vibe-advisor:sample", "vibe-intake:sample", "vibe-item:sample"])(
+    "separates candidate preparation from a real release decision in %s",
+    (id) => {
+      const prompt = "Prepare and verify an isolated history candidate. Do not publish.";
+      const thread = { ...worker, id };
+      const result = withVibeWorkerQuestionGuidance(prompt, thread, true);
+      expect(result).toContain("Never invent a plan signoff");
+      expect(result).toContain("does not authorize changing a live pin");
+      expect(result).toContain("recommendation and consequences");
+      expect(result).toContain("Honor explicit approvals and stops");
+      expect(withVibeWorkerQuestionGuidance(prompt, thread, false)).toBe(prompt);
+    },
+  );
+
   it("keeps folder workers and unrelated chats inside their own scope", () => {
     for (const worktreePath of [null, "", " "]) {
       const input = withVibeWorkerQuestionGuidance("Verify", { ...worker, worktreePath }, true);

@@ -1,3 +1,4 @@
+import { InspectionAction } from "../../../vibe/inspection.ts";
 import {
   DurableJobControl,
   DurableJobSnapshot,
@@ -78,6 +79,7 @@ const NonBlank = (maxLength: number) =>
   Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maxLength));
 
 export const VibeReportProgressInput = Schema.Struct({
+  inspection: Schema.optionalKey(InspectionAction),
   note: NonBlank(VIBE_NOTE_MAX_LENGTH).annotate({
     description: "One short line on the step you just finished or are starting.",
   }),
@@ -85,9 +87,10 @@ export const VibeReportProgressInput = Schema.Struct({
 export type VibeReportProgressInput = typeof VibeReportProgressInput.Type;
 
 export const VibeSubmitWorkInput = Schema.Struct({
+  inspectionRevision: Schema.optionalKey(NonBlank(64)),
   summary: NonBlank(VIBE_REVIEW_SUMMARY_MAX_LENGTH).annotate({
     description:
-      "What you changed and how you verified it. The independent reviewer reads this before grading.",
+      "What you changed and how you verified it. The reviewer sees this after independent inspection.",
   }),
 });
 export type VibeSubmitWorkInput = typeof VibeSubmitWorkInput.Type;

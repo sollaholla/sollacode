@@ -144,7 +144,6 @@ import {
   LayersIcon,
   LoaderCircleIcon,
   MessageCircleQuestionIcon,
-  MessageSquareIcon,
   PaperclipIcon,
   PauseIcon,
   PlayIcon,
@@ -273,7 +272,6 @@ import { VibeHoldDecisionControls } from "./VibeHoldDecisionControls";
 import {
   resolveEffectiveBoardSteering,
   VibeBoardSteerDialog,
-  VibeBoardSteeringChatLink,
   VibeBoardSteeringStrip,
   type VibeBoardSteerOutcome,
 } from "./VibeBoardSteerControl";
@@ -398,6 +396,8 @@ const VIBE_TOPBAR_OUTLINE_BUTTON_CLASS = cn(
   TOOLBAR_CONTROL_OUTLINE_SURFACE,
   "[&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
 );
+const CARD_ALERT_TYPE = "text-[11px] leading-relaxed";
+const CARD_WARNING_COLOR = "text-amber-800 dark:text-amber-300";
 const VIBE_LANE_MODE_PILL_BASE_CLASS =
   "inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[10px] font-medium transition-colors";
 const VIBE_LANE_MODE_PILL_AUTO_CLASS =
@@ -1603,7 +1603,11 @@ function VibeItemCard({
       {carriedProvenance ? (
         <div
           data-slot="vibe-card-carried-provenance"
-          className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border border-amber-500/25 bg-amber-500/8 px-2 py-1 text-[10px] leading-snug text-amber-900 dark:text-amber-200"
+          className={cn(
+            "flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border border-amber-500/25 bg-amber-500/8 px-2 py-1 wrap-anywhere",
+            CARD_ALERT_TYPE,
+            CARD_WARNING_COLOR,
+          )}
         >
           {carriedProvenance.targetLabel ? (
             <span className="font-mono font-semibold">
@@ -1613,7 +1617,7 @@ function VibeItemCard({
           <span className="min-w-0 wrap-anywhere">
             <RedactedInlineText text={carriedProvenance.compactSummary} />
           </span>
-          <span className="text-amber-900/80 dark:text-amber-200/80">
+          <span>
             · Earliest:{" "}
             <span className="font-mono font-medium">
               <RedactedInlineText text={carriedProvenance.earliestUncertifiedLabel} />
@@ -1621,7 +1625,7 @@ function VibeItemCard({
           </span>
           {carriedProvenance.earliestFailedLabel &&
           carriedProvenance.earliestFailedLabel !== carriedProvenance.earliestUncertifiedLabel ? (
-            <span className="text-amber-900/80 dark:text-amber-200/80">
+            <span>
               · Earliest failed:{" "}
               <span className="font-mono font-medium">
                 <RedactedInlineText text={carriedProvenance.earliestFailedLabel} />
@@ -1635,12 +1639,13 @@ function VibeItemCard({
         <div
           data-stalled-alert={stalledEscalation ? "true" : undefined}
           className={cn(
-            "flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed",
+            "flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5",
+            CARD_ALERT_TYPE,
             cancelled
               ? "border-border bg-muted/40 text-muted-foreground"
               : stalledEscalation
                 ? "border-rose-500/35 bg-rose-500/10 text-rose-800 dark:text-rose-200"
-                : "border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+                : ["border-amber-500/25 bg-amber-500/10", CARD_WARNING_COLOR],
           )}
         >
           {cancelled ? null : <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />}
@@ -5998,62 +6003,41 @@ export function VibeBoardPage({
                           </span>
                         </button>
 
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            data-testid="vibe-board-mobile-steer-button"
-                            aria-label={
-                              boardSteeringActive ? "Board steering is running" : "Steer Vibe board"
-                            }
-                            className={cn(MOBILE_MENU_ROW_CLASS, "min-w-0 flex-1")}
-                            onClick={() => {
-                              setMobileMenuOpen(false);
-                              setBoardSteerOpen(true);
-                            }}
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <VibeActionIcon
-                                action="steer"
-                                size="toolbar"
-                                className={
-                                  boardSteeringActive
-                                    ? "text-sky-600 dark:text-sky-400"
-                                    : "text-muted-foreground"
-                                }
-                              />
-                              <span>Steer board</span>
+                        <button
+                          type="button"
+                          data-testid="vibe-board-mobile-steer-button"
+                          aria-label={
+                            boardSteeringActive ? "Board steering is running" : "Steer Vibe board"
+                          }
+                          className={MOBILE_MENU_ROW_CLASS}
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            setBoardSteerOpen(true);
+                          }}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <VibeActionIcon
+                              action="steer"
+                              size="toolbar"
+                              className={
+                                boardSteeringActive
+                                  ? "text-sky-600 dark:text-sky-400"
+                                  : "text-muted-foreground"
+                              }
+                            />
+                            <span>Steer board</span>
+                          </span>
+                          {boardSteeringActive ? (
+                            <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-sky-500/18 px-1.5 text-[10px] font-semibold leading-none text-sky-700 dark:text-sky-300">
+                              Active
                             </span>
-                            {boardSteeringActive ? (
-                              <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-sky-500/18 px-1.5 text-[10px] font-semibold leading-none text-sky-700 dark:text-sky-300">
-                                Active
-                              </span>
-                            ) : !boardSteering ? (
-                              <ChevronRightIcon
-                                className="size-3.5 shrink-0 text-muted-foreground/70"
-                                aria-hidden="true"
-                              />
-                            ) : null}
-                          </button>
-                          {boardSteering && !boardSteering.active ? (
-                            <Link
-                              to="/$environmentId/$threadId"
-                              params={buildThreadRouteParams(
-                                scopeThreadRef(environmentId, boardSteering.threadId),
-                              )}
-                              data-testid="vibe-board-steering-chat-link"
-                              aria-label="Open steering chat for follow-ups"
-                              onClick={() => setMobileMenuOpen(false)}
-                              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-border/75 bg-background/80 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-sky-800 dark:hover:text-sky-200"
-                            >
-                              <MessageSquareIcon className="size-3 shrink-0" aria-hidden="true" />
-                              <span>Chat</span>
-                              <ExternalLinkIcon
-                                className="size-2.5 shrink-0 opacity-70"
-                                aria-hidden="true"
-                              />
-                            </Link>
-                          ) : null}
-                        </div>
+                          ) : (
+                            <ChevronRightIcon
+                              className="size-3.5 shrink-0 text-muted-foreground/70"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </button>
 
                         {openQuestionItemCount > 0 ? (
                           <button
@@ -6537,7 +6521,6 @@ export function VibeBoardPage({
                     <span>Steer</span>
                   </button>
                 ) : null}
-                <VibeBoardSteeringChatLink environmentId={environmentId} steering={boardSteering} />
                 {openQuestionItemCount > 0 ? (
                   <button
                     type="button"

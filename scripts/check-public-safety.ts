@@ -15,7 +15,7 @@
  * addresses and credentials.
  *
  * A generic word that a local project happens to be named after can be allowed
- * with PUBLIC_SAFETY_ALLOW="word,word". Images are not read.
+ * with PUBLIC_SAFETY_ALLOW="word,word". PNG text metadata is inspected without decoding pixels.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -24,6 +24,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
+import { isPng, maxImageBytes, pngProblem } from "./png-metadata.ts";
 import { PUBLIC_SAFETY_TERM_HASHES } from "./public-safety-terms.ts";
 
 const HASH_SALT = "solla-public-safety-v1";
@@ -234,6 +235,25 @@ function readLocalTerms(): ReadonlySet<string> {
   return terms;
 }
 
+export function outgoingRules(): SafetyRules {
+  return {
+    termHashes: new Set(PUBLIC_SAFETY_TERM_HASHES),
+    localTerms: readLocalTerms(),
+    checkNewTextPatterns: true,
+  };
+}
+
+export function redactMessageBody(message: string, rules: SafetyRules): string {
+  return message
+    .split("\n")
+    .map((line) => {
+      // Also protect recognizable credit lines outside the parsed trailer block.
+      if (ATTRIBUTION_TRAILER.test(line) || !findProblem(line, rules)) return line;
+      return "[Private commit text removed]";
+    })
+    .join("\n");
+}
+
 function scanCommit(commit: string, rules: SafetyRules, problems: Array<string>): void {
   const short = commit.slice(0, 10);
   // A contributor's address is theirs to publish, so names and hashes are all
@@ -265,13 +285,94 @@ function scanCommit(commit: string, rules: SafetyRules, problems: Array<string>)
   }
 }
 
-function readPushedCommits(): ReadonlyArray<string> {
+// A text patch cannot establish whether a binary was safe. Read the exact
+// index/commit blobs, including files removed before the final pushed tip.
+function scanImages(ids: Set<string>, rules: SafetyRules, problems: string[]): void {
+  if (!ids.size) return;
+  const batch = (flag: string, names: string[]) =>
+    NodeChildProcess.execFileSync("git", ["cat-file", flag], {
+      input: names.join("\n") + "\n",
+      maxBuffer: maxImageBytes + 1024 * 1024,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+  const names = [...ids];
+  const sizes = batch("--batch-check", names).toString("ascii").trimEnd().split("\n");
+  let group: string[] = [];
+  let total = 0;
+  function flush() {
+    if (!group.length) return;
+    const data = batch("--batch", group);
+    let offset = 0;
+    for (const id of group) {
+      const stop = data.indexOf(10, offset);
+      if (stop < 0) throw new Error("Incomplete Git batch");
+      const [oid, type, size] = data.toString("ascii", offset, stop).split(" ");
+      const end = stop + 1 + Number(size);
+      if (oid !== id || type !== "blob" || !Number.isSafeInteger(end) || data[end] !== 10)
+        throw new Error("Invalid Git blob");
+      const issue = pngProblem(data.subarray(stop + 1, end), (line) => findProblem(line, rules));
+      if (issue) problems.push(id.slice(0, 10) + ": " + issue);
+      offset = end + 1;
+    }
+    group = [];
+    total = 0;
+  }
+  for (const [index, id] of names.entries()) {
+    const [oid, type, size] = (sizes[index] ?? "").split(" ");
+    const bytes = Number(size);
+    if (oid !== id || type !== "blob" || !Number.isSafeInteger(bytes) || bytes < 0)
+      throw new Error("Missing Git blob");
+    if (bytes > maxImageBytes) {
+      problems.push(id.slice(0, 10) + ": exceeds binary inspection limit");
+      continue;
+    }
+    if (total + bytes > maxImageBytes || group.length === 2048) flush();
+    group.push(id);
+    total += bytes;
+  }
+  flush();
+}
+
+function collectImages(ids: Set<string>, commit?: string): void {
+  const args = commit
+    ? ["diff-tree", "--root", "--no-commit-id", "-m", "-r"]
+    : ["diff", "--cached"];
+  const entries = git(
+    ...args,
+    "--no-renames",
+    "--no-abbrev",
+    "--raw",
+    "-z",
+    "--diff-filter=AMT",
+    ...(commit ? [commit] : []),
+    "--",
+  ).split("\0");
+  for (let i = 0; i < entries.length - 1; i += 2) {
+    const [, mode, , id] = entries[i]!.split(" ");
+    if (mode?.startsWith("100") && id) ids.add(id);
+  }
+}
+
+function readPushedCommits(problems: string[], remote?: string): ReadonlyArray<string> {
   const commits = new Set<string>();
   for (const line of NodeFS.readFileSync(0, "utf8").split("\n")) {
-    const local = line.trim().split(/\s+/u)[1];
+    const [, local, , old] = line.trim().split(/\s+/u);
     if (!local || /^0+$/u.test(local)) continue;
-    // A tag or branch ref is judged by its commits; anything on a remote is already public.
-    for (const commit of git("rev-list", local, "--not", "--remotes").split("\n")) {
+    // Private remotes must never exempt an outgoing commit from review.
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(local)) throw new Error("Invalid push object");
+    // rev-list silently returns no commits for blob and tree tags. Peel
+    // annotated tags, then refuse targets outside the commit scanner.
+    if (git("cat-file", "-t", local + "^{}").trim() !== "commit") {
+      problems.push(local.slice(0, 10) + ": non-commit push target cannot be inspected");
+      continue;
+    }
+    const exclude =
+      old && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(old) && !/^0+$/u.test(old)
+        ? ["^" + old]
+        : remote && /^[a-zA-Z0-9._-]+$/u.test(remote)
+          ? ["--not", "--remotes=" + remote]
+          : [];
+    for (const commit of git("rev-list", local, ...exclude, "--").split("\n")) {
       if (commit) commits.add(commit);
     }
   }
@@ -289,9 +390,20 @@ function scanTree(rules: SafetyRules, problems: Array<string>): void {
     } catch {
       continue;
     }
-    if (!stats.isFile() || stats.size > MAX_SCANNED_FILE_BYTES) continue;
+    if (!stats.isFile()) continue;
+    if (stats.size > maxImageBytes) {
+      problems.push("Tracked file exceeds binary inspection limit");
+      continue;
+    }
     const content = NodeFS.readFileSync(file);
-    if (content.includes(0)) continue;
+    if (isPng(content)) {
+      const issue = pngProblem(content, (line) =>
+        findProblem(line, { ...rules, checkNewTextPatterns: true }),
+      );
+      if (issue) problems.push(file + ": " + issue);
+      continue;
+    }
+    if (content.length > MAX_SCANNED_FILE_BYTES || content.includes(0)) continue;
     content
       .toString("utf8")
       .split("\n")
@@ -308,12 +420,12 @@ function main(): void {
     console.log(`  "${hashTerm(argument)}",`);
     return;
   }
-  const baseRules = {
-    termHashes: new Set(PUBLIC_SAFETY_TERM_HASHES),
-    localTerms: readLocalTerms(),
-  };
+  const baseRules = outgoingRules();
   const problems: Array<string> = [];
   if (mode === "--staged") {
+    const ids = new Set<string>();
+    collectImages(ids);
+    scanImages(ids, { ...baseRules, checkNewTextPatterns: true }, problems);
     const diff = git(
       "diff",
       "--cached",
@@ -327,9 +439,12 @@ function main(): void {
       if (problem !== null) problems.push(`${file}: ${problem}`);
     }
   } else if (mode === "--pre-push") {
-    for (const commit of readPushedCommits()) {
+    const ids = new Set<string>();
+    for (const commit of readPushedCommits(problems, argument)) {
+      collectImages(ids, commit);
       scanCommit(commit, { ...baseRules, checkNewTextPatterns: true }, problems);
     }
+    scanImages(ids, { ...baseRules, checkNewTextPatterns: true }, problems);
   } else if (mode === "--tree") {
     scanTree({ ...baseRules, checkNewTextPatterns: false }, problems);
   } else {

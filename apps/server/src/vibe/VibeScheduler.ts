@@ -1,3 +1,11 @@
+import {
+  folderStamp,
+  contentRevision,
+  inspectionFor,
+  inspectionStatus,
+  inspectionGuide,
+  independentGuide,
+} from "./inspection.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeUtil from "node:util";
 
@@ -58,6 +66,7 @@ import {
   reviewBlockers,
   reviewProofBoundToCommit,
   reviewRevision,
+  reviewCriteria,
 } from "./reviewEvidence.ts";
 import { type ProvenReceipt, runnerGateFor } from "./verification/VibeVerification.ts";
 import {
@@ -383,7 +392,7 @@ const SHARED_RECOVERY_WINDOW_MS = 60 * 60_000;
 const LEGACY_SHARED_RECOVERY = "The shared provider ended during startup recovery.";
 const SHARED_RECOVERY =
   "The shared provider ended without an addressed reply. Continue this item in the existing checkout. Check persisted history, tool receipts and live state first. Never repeat a recorded action or hand-in. Finish the remaining work and follow the original submission instructions.";
-const SHARED_RECOVERY_ATTEMPT_RE = /\(Recovery follow-up (\d+) of \d+\.\)\s*$/u;
+const SHARED_RECOVERY_ATTEMPT_RE = /\(Recovery follow-up (\d+)(?: of \d+)?\.\)\s*$/u;
 const sharedRecoveryAttemptCount = (promptText: string | null): number => {
   if (!promptText) return 0;
   if (promptText.startsWith(LEGACY_SHARED_RECOVERY)) return 1;
@@ -393,10 +402,10 @@ const sharedRecoveryAttemptCount = (promptText: string | null): number => {
   const parsed = Number.parseInt(match[1] ?? "1", 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
 };
+const builderRecoveryDelay = (prior: number) =>
+  Math.min(300_000, VIBE_RESTART_RESUME_GRACE_MS * 2 ** Math.min(prior, 5));
 const buildSharedRecoveryPrompt = (attempt: number): string =>
-  attempt <= 1
-    ? SHARED_RECOVERY
-    : `${SHARED_RECOVERY} (Recovery follow-up ${attempt} of ${VIBE_MAX_SHARED_RECOVERY_ATTEMPTS}.)`;
+  attempt <= 1 ? SHARED_RECOVERY : `${SHARED_RECOVERY} (Recovery follow-up ${attempt}.)`;
 const parsePrefixedSharedRecoveryAttempt = (
   messageId: MessageId | null,
   prefix: string,
@@ -2537,7 +2546,10 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       let current = item;
       if (current.workspaceKind === null) {
-        if (context.gitRepoPath !== null && context.detection.kind === "folder") {
+        if (
+          context.detection.kind === "folder" &&
+          (context.gitRepoPath !== null || context.detection.setupBlocked)
+        ) {
           yield* needsYou(current, "setup-failed", context.detection.reason);
           return;
         }
@@ -2918,10 +2930,16 @@ export const make = Effect.gen(function* () {
               ? `${latest.promptText}\n\n${latest.resumeNote.trim()}`
               : latest.promptText
             : defaultWorkerPrompt(latest, board, context, openFindings, isFreshThread);
+        const standard = !resolveVibeFastMode(latest, board) && !latest.mergeResolution;
+        const { inspection: _previous, ...base } = latest;
         return {
-          ...latest,
+          ...base,
           promptSeq: seq,
-          promptText: finalText,
+          ...(standard ? { inspection: inspectionFor(latest) } : {}),
+          promptText:
+            standard && !finalText.includes(inspectionGuide)
+              ? finalText + "\n" + inspectionGuide
+              : finalText,
           promptMessageId: messageId,
           promptDispatchedAt: now,
           promptAttempts: 0,
@@ -3106,6 +3124,39 @@ export const make = Effect.gen(function* () {
     return true;
   });
 
+  const reviewInstructions = (item: VibeItemRecord, review: VibeReviewRecord) =>
+    evidencePrompt(item, review) +
+    (item.inspection && !review.fastMode ? "\n" + independentGuide : "");
+
+  const resumeInspection = Effect.fn("VibeScheduler.resumeInspection")(function* (
+    item: VibeItemRecord,
+    reason: string,
+  ) {
+    const state = inspectionFor(item);
+    if (state.retries >= 2) {
+      yield* needsYou(item, "no-submit", reason, { builderAttempt: true });
+      return;
+    }
+    const saved = yield* patchItem(item, (latest, now) =>
+      sameBuilderAttempt(latest, item)
+        ? {
+            ...latest,
+            inspection: { ...inspectionFor(latest), retries: state.retries + 1 },
+            promptMessageId: null,
+            promptDispatchedAt: null,
+            promptText: null,
+            submittedAt: null,
+            submittedSummary: null,
+            resumeNote:
+              reason +
+              " Check inspection status. Reuse current proof, address only missing checks. If blocked, report why and stop.",
+            updatedAt: now,
+          }
+        : null,
+    );
+    if (saved) yield* boards.wake;
+  });
+
   const startReview = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       const round = item.reviewRound + 1;
@@ -3193,6 +3244,61 @@ export const make = Effect.gen(function* () {
         return;
       }
       const now = yield* nowIso;
+      if (!resolveVibeFastMode(item, board) && !item.mergeResolution) {
+        // A retried reviewer advances the review counter without starting a new builder attempt.
+        const state = inspectionFor({
+          ...item,
+          reviewRound: item.inspection?.round ?? item.reviewRound,
+        });
+        const snapshot = checkoutFromFingerprint(fingerprint);
+        const stamp =
+          snapshot?.worktreeTree ??
+          (yield* Effect.tryPromise(() => folderStamp(checkout)).pipe(
+            Effect.orElseSucceed(() => null),
+          ));
+        if (!stamp) {
+          yield* needsYou(
+            item,
+            "review-not-submitted",
+            "Cannot verify the inspection folder. Check permissions and project size.",
+            { builderAttempt: true },
+          );
+          return;
+        }
+        const revision = contentRevision(state, stamp);
+        const status = inspectionStatus(state, revision, reviewCriteria(item));
+        if (status.blocked.length) {
+          yield* needsYou(
+            item,
+            "no-submit",
+            clip("Inspection blocked. " + status.blocked.join("\n"), 1600),
+            { builderAttempt: true },
+          );
+          return;
+        }
+        const committed =
+          item.workspaceKind !== "worktree" ||
+          (snapshot &&
+            reviewedCommit === snapshot.head &&
+            snapshot.indexTree === snapshot.worktreeTree &&
+            (yield* boards.git.run(checkout, ["rev-parse", "HEAD^{tree}"]).pipe(
+              Effect.map((r) => r.exitCode === 0 && r.stdout.trim() === snapshot.worktreeTree),
+              Effect.orElseSucceed(() => false),
+            )));
+        if (!status.ready || !committed) {
+          yield* resumeInspection(
+            item,
+            clip(
+              "Review held. " +
+                (committed
+                  ? status.missing.join(", ")
+                  : "Commit the inspected files. The checkout differs from the review commit."),
+              1600,
+            ),
+          );
+          return;
+        }
+      }
       const review: VibeReviewRecord = {
         reviewId,
         itemId: item.itemId,
@@ -4322,13 +4428,13 @@ export const make = Effect.gen(function* () {
               );
               return;
             }
+            const priorSharedRecoveries = sharedRecoveryAttemptCount(item.promptText);
             const errorGraceMs =
               lastError === missingSharedReply
-                ? VIBE_RESTART_RESUME_GRACE_MS
+                ? builderRecoveryDelay(priorSharedRecoveries)
                 : VIBE_TURN_ERROR_GRACE_MS;
             if (observed.settledForMs < errorGraceMs) return;
             const latestTurnId = observed.shell.latestTurn?.turnId ?? null;
-            const priorSharedRecoveries = sharedRecoveryAttemptCount(item.promptText);
             if (
               board.status === "running" &&
               board.autoDequeue !== false &&
@@ -4338,7 +4444,6 @@ export const make = Effect.gen(function* () {
               !item.releaseThreadId &&
               item.promptMessageId !== null &&
               item.promptMessageId.startsWith(VIBE_PROMPT_MESSAGE_ID_PREFIX) &&
-              priorSharedRecoveries < VIBE_MAX_SHARED_RECOVERY_ATTEMPTS &&
               canContinueSharedTurn(observed.shell) &&
               latestTurnId !== null &&
               (yield* store
@@ -4380,7 +4485,7 @@ export const make = Effect.gen(function* () {
                   settleSeen.delete(threadId);
                   yield* note(
                     recovered,
-                    `Continuing the existing builder after the shared provider dropped its addressed reply (attempt ${nextAttempt} of ${VIBE_MAX_SHARED_RECOVERY_ATTEMPTS}).`,
+                    `Continuing the existing builder after the shared provider dropped its addressed reply (attempt ${nextAttempt}).`,
                   );
                   yield* sendWorkerPrompt(recovered, board, context);
                   return;
@@ -4406,7 +4511,8 @@ export const make = Effect.gen(function* () {
                 `${VIBE_PROMPT_MESSAGE_ID_PREFIX}resume:${item.itemId}:${randomSuffix()}`,
               );
               const resumeText =
-                "Solla restarted while this Vibe item was in progress. Pick up right where you left off, verify your changes, and call `vibe_submit_work` once complete, then end with AGENT_STOP on its own line.";
+                "Solla restarted while this Vibe item was in progress. Pick up right where you left off, verify your changes, and call `vibe_submit_work` once complete, then end with AGENT_STOP on its own line." +
+                (item.inspection ? "\n" + inspectionGuide : "");
               const saved = yield* patchItem(item, (latest, now) =>
                 sameBuilderAttempt(latest, item)
                   ? {
@@ -5195,7 +5301,7 @@ export const make = Effect.gen(function* () {
       return {
         text: vibeReviewerPrompt({
           item: brief,
-          workerSummary: item.submittedSummary,
+          workerSummary: item.inspection && !review.fastMode ? null : item.submittedSummary,
           reviewWorktreePath,
           reviewedCommit: review.reviewedCommit,
           ownerSteering,
@@ -5231,7 +5337,7 @@ export const make = Effect.gen(function* () {
       return {
         text: vibeReviewerPrompt({
           item: brief,
-          workerSummary: item.submittedSummary,
+          workerSummary: item.inspection && !review.fastMode ? null : item.submittedSummary,
           reviewWorktreePath,
           reviewedCommit: review.reviewedCommit,
           ownerSteering,
@@ -5248,7 +5354,7 @@ export const make = Effect.gen(function* () {
       text: vibeReviewerFollowUpPrompt({
         item: brief,
         round: review.round,
-        workerSummary: item.submittedSummary,
+        workerSummary: item.inspection && !review.fastMode ? null : item.submittedSummary,
         ownerSteering,
         lockedDisciplines: firstGraded ? firstGraded.grades.map((entry) => entry.discipline) : [],
         previousReviewedCommit,
@@ -5633,7 +5739,7 @@ export const make = Effect.gen(function* () {
           reviewerFollowUp: { kind: "initial", review: saved },
           threadId: review.reviewerThreadId,
           messageId: saved.promptMessageId,
-          text: reviewerPromptText + "\n\n" + evidencePrompt(item, review),
+          text: reviewerPromptText + "\n\n" + reviewInstructions(item, review),
           ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
           ...(!isWarmReusedReviewer && item.attachments && item.attachments.length > 0
             ? { attachments: item.attachments }
@@ -5766,7 +5872,7 @@ export const make = Effect.gen(function* () {
             threadId,
             messageId,
             reviewerFollowUp: { kind: "retry", review, observed },
-            text: retryText + "\n\n" + evidencePrompt(item, review),
+            text: retryText + "\n\n" + reviewInstructions(item, review),
             ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
             ...(!warm && !review.nudgedAt && item.attachments?.length
               ? { attachments: item.attachments }
@@ -5822,7 +5928,7 @@ export const make = Effect.gen(function* () {
                   : "") +
                 vibeReviewerNudgePrompt() +
                 "\n\n" +
-                evidencePrompt(item, review),
+                reviewInstructions(item, review),
               ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
             });
           };
@@ -5887,7 +5993,7 @@ export const make = Effect.gen(function* () {
                       "The shared provider ended without an addressed reply. Continue the same review. Check existing evidence and never repeat a recorded submission.\n" +
                       vibeReviewerNudgePrompt() +
                       "\n\n" +
-                      evidencePrompt(item, review),
+                      reviewInstructions(item, review),
                     ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
                   }).pipe(Effect.orElseSucceed(() => false));
                   if (sent) {
@@ -5986,7 +6092,7 @@ export const make = Effect.gen(function* () {
                   ? "Your review was interrupted."
                   : "Solla restarted while your review was in progress.") +
                 ` Pick up right where you left off.\n${reviewSubmissionPrompt}\n` +
-                evidencePrompt(item, review),
+                reviewInstructions(item, review),
               ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
             }).pipe(Effect.orElseSucceed(() => false));
             if (sent) {
@@ -6438,6 +6544,7 @@ export const make = Effect.gen(function* () {
       ) {
         if (!(yield* stillMerging)) return;
         const landed = yield* landVibeItem(boards.git, {
+          onStash: (message) => note(item, message),
           root: repositoryRoot,
           worktree: worktreePath,
           baseBranch: targetBranch,
@@ -6556,6 +6663,7 @@ export const make = Effect.gen(function* () {
         }
         if (!(yield* stillMerging)) return;
         let landed = yield* fastForwardTargetToWorktree(boards.git, {
+          onStash: (message) => note(item, message),
           root: repositoryRoot,
           worktree: worktreePath,
           targetBranch,
@@ -6652,6 +6760,7 @@ export const make = Effect.gen(function* () {
           }
           if (!(yield* stillMerging)) return;
           landed = yield* fastForwardTargetToWorktree(boards.git, {
+            onStash: (message) => note(item, message),
             root: repositoryRoot,
             worktree: worktreePath,
             targetBranch,
@@ -6757,6 +6866,7 @@ export const make = Effect.gen(function* () {
             if (zeroDrift) {
               if (!(yield* stillMerging)) return;
               const fastLanded = yield* fastForwardTargetToWorktree(boards.git, {
+                onStash: (message) => note(item, message),
                 root: repositoryRoot,
                 worktree: worktreePath,
                 targetBranch,
@@ -7671,7 +7781,21 @@ export const make = Effect.gen(function* () {
             .listProjectItemsByStatus(board.projectId, ["queued"])
             .pipe(Effect.orElseSucceed(() => []));
           if (queued.length === 0) continue;
-          const context = liveContexts.get(board.projectId);
+          let context = liveContexts.get(board.projectId);
+          if (
+            context?.detection.kind === "folder" &&
+            context.detection.bootstrap &&
+            context.gitRepoPath === null
+          ) {
+            // Cards queued before the upgrade may have no open board client.
+            context = Option.getOrUndefined(
+              yield* boards.projectContext(board.projectId, { prepare: true }),
+            );
+            if (context) {
+              liveContexts.set(board.projectId, context);
+              liveProjects.set(board.projectId, context.detection.kind === "worktree");
+            }
+          }
           if (!context || context.detection.kind !== "worktree") continue;
           const scoped = storagePolicy(board.projectId)
             ? yield* boards.scopedBoard(board, context).pipe(Effect.orElseSucceed(() => board))
@@ -8001,6 +8125,95 @@ export const make = Effect.gen(function* () {
     !item.deployRecovery?.manual &&
     !vibeItemHoldVetoed(item);
 
+  // A process sweep can park the card before the provider finishes its own
+  // retries. Only retry a confirmed, undelivered automatic builder prompt.
+  const retryBuilderStartup = Effect.fn("VibeScheduler.retryBuilderStartup")(function* (
+    item: VibeItemRecord,
+  ) {
+    const { workerThreadId: threadId, promptMessageId: messageId, attention } = item;
+    if (
+      !threadId ||
+      !messageId ||
+      !item.promptText ||
+      messageId !== `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${item.itemId}:${item.promptSeq}` ||
+      item.submittedAt ||
+      item.activeReviewId ||
+      item.releaseThreadId ||
+      !canAutoRecoverActiveNeedsYou(item) ||
+      !(
+        attention?.kind === "dispatch-failed" ||
+        (attention?.kind === "turn-failed" && item.workerActivityState === "stalled")
+      )
+    )
+      return;
+    const receipt = Option.getOrNull(yield* store.getPromptTurn({ threadId, messageId }));
+    if (!receipt?.deliveryUpdatedAt || !exhaustedBeforeStart(receipt)) return;
+    const delay = Math.min(300_000, 15_000 * 2 ** Math.min(item.consecutiveInterruptCount ?? 0, 5));
+    if ((yield* Clock.currentTimeMillis) - Date.parse(receipt.deliveryUpdatedAt) < delay) return;
+
+    const saved = yield* patchItem(
+      item,
+      (current, now) =>
+        canAutoRecoverActiveNeedsYou(current) &&
+        current.workerThreadId === threadId &&
+        current.promptMessageId === messageId &&
+        current.updatedAt === item.updatedAt &&
+        current.attention?.at === attention.at &&
+        current.attention.kind === attention.kind &&
+        !current.submittedAt &&
+        !current.activeReviewId &&
+        !current.releaseThreadId
+          ? {
+              ...current,
+              status: "working",
+              attention: null,
+              workerActivityState: "retrying",
+              promptMessageId: null,
+              promptDispatchedAt: null,
+              promptAttempts: 0,
+              updatedAt: now,
+            }
+          : null,
+      (current) =>
+        Effect.gen(function* () {
+          const shell = Option.getOrNull(yield* getShell(threadId));
+          if (
+            !shell ||
+            shell.archivedAt ||
+            shell.settledOverride === "settled" ||
+            shell.pendingWork ||
+            shell.hasPendingApprovals ||
+            shell.hasPendingUserInput ||
+            vibeThreadHasActiveTurn(shell) ||
+            hasActiveSharedBuilder(threadId) ||
+            isUsageLockedError(shell.session?.lastError ?? null) ||
+            (yield* providerBusy(threadId, true)) ||
+            (yield* threadHasLiveTrackedProcesses(threadId, true))
+          )
+            return false;
+          const latest = Option.getOrNull(yield* store.getPromptTurn({ threadId, messageId }));
+          if (
+            !exhaustedBeforeStart(latest) ||
+            latest?.deliveryUpdatedAt !== receipt.deliveryUpdatedAt
+          )
+            return false;
+          // This query checks for a newer turn, Stop or settlement after this exact request.
+          if (
+            (yield* store.reviewInterruption({ threadId, messageId, beforeStart: true })) !==
+            "recoverable"
+          )
+            return false;
+          const board = Option.getOrNull(yield* store.getBoard(item.projectId));
+          if (!board || board.autoDequeue === false) return false;
+          return yield* boards.canStartBuilderRecovery(current);
+        }).pipe(Effect.orElseSucceed(() => false)),
+    );
+    if (saved) {
+      settleSeen.delete(threadId);
+      yield* note(saved, "Retrying the undelivered builder prompt in the existing chat.");
+    }
+  });
+
   const canReconcileNeedsYou = (item: VibeItemRecord) =>
     item.status === "needs-you" &&
     item.workerActivityState !== "stalled" &&
@@ -8285,6 +8498,13 @@ export const make = Effect.gen(function* () {
       }
       const gate = yield* boards.activationGate(board.projectId);
       if (gate.pendingInterrupts) continue;
+      if (board.status === "running" && board.autoDequeue !== false) {
+        for (const item of items) {
+          if (!reconciledActiveIds.has(item.itemId) && vibeCanActivate(gate, item.itemId)) {
+            yield* retryBuilderStartup(item).pipe(Effect.ignoreCause({ log: true }));
+          }
+        }
+      }
       const waiting = items.filter(
         (item) =>
           !reconciledActiveIds.has(item.itemId) &&
@@ -8499,13 +8719,13 @@ export const make = Effect.gen(function* () {
           board.autoDequeue !== false &&
           item.attention?.kind === "turn-failed" &&
           item.attention.message === missingSharedReply &&
+          nowMs - Date.parse(item.attention.at) >= builderRecoveryDelay(priorNeedsYouRecoveries) &&
           nowMs - Date.parse(item.attention.at) < SHARED_RECOVERY_WINDOW_MS &&
           item.submittedAt === null &&
           !item.activeReviewId &&
           !item.releaseThreadId &&
           item.promptMessageId !== null &&
           item.promptMessageId.startsWith(VIBE_PROMPT_MESSAGE_ID_PREFIX) &&
-          priorNeedsYouRecoveries < VIBE_MAX_SHARED_RECOVERY_ATTEMPTS &&
           canContinueSharedTurn(chat) &&
           chat.latestTurn &&
           (yield* store
@@ -8521,7 +8741,7 @@ export const make = Effect.gen(function* () {
             item,
             failedBuilderTurn: chat.latestTurn.turnId,
             prompt: buildSharedRecoveryPrompt(nextAttempt),
-            reason: `Continuing the existing builder after the shared provider dropped its addressed reply (attempt ${nextAttempt} of ${VIBE_MAX_SHARED_RECOVERY_ATTEMPTS}).`,
+            reason: `Continuing the existing builder after the shared provider dropped its addressed reply (attempt ${nextAttempt}).`,
           });
         }
       }

@@ -283,6 +283,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.vibeOverviewSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeBoardSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeItemImages]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeItemImagesSubscribe]: AuthOrchestrationReadScope,
   // Durable verification jobs launch and control host commands in an item's
   // checkout, so they share the host-operator trust boundary (`terminal:operate`)
   // with `shellRunExecutable`, `serverSignalProcess`, and `terminalOpen`. That

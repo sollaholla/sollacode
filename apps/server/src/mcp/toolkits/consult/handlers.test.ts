@@ -19,6 +19,10 @@ import {
   type OrchestrationCommand,
   type OrchestrationEvent,
 } from "@t3tools/contracts";
+import { McpSchema, McpServer } from "effect/unstable/ai";
+import { directReplyKey } from "./context.ts";
+import { WorkspaceConsultToolkit } from "./tools.ts";
+import { WorkspaceConsultToolkitHandlersLive } from "./handlers.ts";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -107,6 +111,22 @@ const agent: VmAgent = {
 const iso = "2026-08-21T00:00:00.000Z";
 const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" };
 
+const readyProvider: ServerProvider = {
+  instanceId: modelSelection.instanceId,
+  driver: ProviderDriverKind.make("codex"),
+  displayName: "Codex",
+  enabled: true,
+  installed: true,
+  version: "1",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: iso,
+  availability: "available",
+  models: [],
+  slashCommands: [],
+  skills: [],
+};
+
 const projectShell = {
   id: medicalProjectId,
   title: "Example Studio",
@@ -175,6 +195,9 @@ const makeHarness = (options: {
   readonly threads?: ReadonlyArray<unknown>;
   /** What the asked thread looks like while `ask` waits for its reply. */
   readonly shellById?: unknown;
+  readonly receipt?: { failed: boolean; turnId: TurnId | null };
+  readonly unrelated?: boolean;
+  readonly registryDown?: boolean;
   readonly messages?: ReadonlyArray<unknown>;
   readonly activities?: ReadonlyArray<unknown>;
   /** The chats whose messages reached each thread's current work, oldest first. */
@@ -254,7 +277,11 @@ const makeHarness = (options: {
   );
   const detailReads: Array<{ activityLimit?: number; messageLimit?: number } | undefined> = [];
   const threads = options.threads ?? [threadShell(), agentThreadShell];
-  const state = { shellById: options.shellById, messages: options.messages ?? [] };
+  const state = {
+    receipt: options.receipt,
+    shellById: options.shellById,
+    messages: options.messages ?? [],
+  };
   const agents = options.agents ?? [agent];
   const storeLayer = Layer.mock(VmAgentStore)({
     list: () => Effect.succeed(agents),
@@ -262,7 +289,19 @@ const makeHarness = (options: {
       Effect.succeed(Option.fromNullishOr(agents.find((entry) => entry.threadId === threadId))),
   });
   const providerRegistryLayer = Layer.mock(ProviderRegistry)({
-    getProviders: Effect.sync(() => options.providers ?? []),
+    getProviders: options.registryDown
+      ? Effect.die("internal provider diagnostic")
+      : Effect.sync(
+          () =>
+            options.providers ?? [
+              readyProvider,
+              {
+                ...readyProvider,
+                instanceId: ProviderInstanceId.make("claudeAgent"),
+                driver: ProviderDriverKind.make("claudeAgent"),
+              },
+            ],
+        ),
   });
   const projectionLayer = Layer.mock(ProjectionSnapshotQuery)({
     getShellSnapshot: () =>
@@ -299,6 +338,21 @@ const makeHarness = (options: {
         );
         return Option.fromNullishOr(match as never);
       }),
+    getMessageDeliveryReceipt: () => Effect.succeed(state.receipt ?? null),
+    getThreadProviderTurnForMessage: () =>
+      Effect.succeed(
+        Option.fromNullishOr(
+          (options.unrelated || state.receipt
+            ? null
+            : (state.shellById as { latestTurn?: unknown })?.latestTurn) as never,
+        ),
+      ),
+    getThreadProviderTurnById: (_threadId, id) => {
+      const current = (state.shellById as { latestTurn?: { turnId: string } })?.latestTurn;
+      return Effect.succeed(
+        Option.fromNullishOr((current?.turnId === id ? current : null) as never),
+      );
+    },
     getTurnTrigger: (threadId) =>
       Effect.sync(() => {
         const sender = options.senders?.[threadId];
@@ -972,6 +1026,7 @@ it.effect("returns the reply once the consulted thread has answered", () =>
     const result = yield* consult(ask(medicalThreadId, 5_000), layer);
     if (result.action !== "ask") return assert.fail("expected an ask result");
     assert.strictEqual(result.answered, true);
+    assert.strictEqual(result.delivery, "answered");
     assert.strictEqual(result.answer, "Yes — exports check the licence flag before rendering.");
     assert.deepStrictEqual(detailReads, [{ messageLimit: 20, activityLimit: 0 }]);
   }),
@@ -1002,6 +1057,7 @@ it.effect("does not mistake a previous turn's reply for an answer", () =>
     // The thread already carries a settled turn and an assistant message from a
     // question nobody just asked. Waiting must not hand that back as the answer.
     const { layer } = makeHarness({
+      unrelated: true,
       threads: [threadShell({ latestTurn: completedTurn }), agentThreadShell],
       shellById: threadShell({ latestTurn: completedTurn }),
       messages: [assistantMessage("m-2", "An older answer about something else.", "turn-1")],
@@ -1023,6 +1079,7 @@ it.effect("takes the reply from a running turn the question was steered into", (
     const { layer, state } = makeHarness({
       threads: [threadShell({ latestTurn: turn("turn-1", "running") }), agentThreadShell],
       shellById: threadShell({ latestTurn: turn("turn-1", "running") }),
+      receipt: { failed: false, turnId: TurnId.make("turn-1") },
       messages: [
         assistantMessage("m-before", "Working on the person's task.", "turn-1"),
         assistantMessage(
@@ -1539,7 +1596,8 @@ it.effect("a turn that ended with nothing to say is not reported as still workin
     });
     const result = yield* consultAsk(ask(medicalThreadId), layer);
     assert.strictEqual(result.answered, false);
-    assert.include(result.status, "ended without a reply");
+    assert.strictEqual(result.delivery, "failed");
+    assert.include(result.status, "Do not resend");
   }),
 );
 
@@ -2595,4 +2653,232 @@ it.effect(
       );
       assert.strictEqual(credRefused._tag, "WorkspaceConsultRefusedError");
     }),
+);
+
+it.effect("refuses unavailable destinations before dispatch without exposing diagnostics", () =>
+  Effect.gen(function* () {
+    for (const [providers, session, cause] of [
+      [[], null, "missing"],
+      [[{ ...readyProvider, enabled: false }], null, "disabled"],
+      [[{ ...readyProvider, availability: "unavailable" }], null, "unavailable"],
+      [[{ ...readyProvider, installed: false }], null, "not installed"],
+      [[readyProvider], { status: "stopped" }, "stopped"],
+      [
+        [readyProvider],
+        { status: "error", lastError: "selected provider unavailable. hidden diagnostic" },
+        "paused",
+      ],
+    ] as const) {
+      const { layer, commands } = makeHarness({
+        providers,
+        threads: [threadShell({ session }), agentThreadShell],
+      });
+      const error = yield* Effect.flip(consult(ask(medicalThreadId), layer));
+      assert.strictEqual(error._tag, "WorkspaceConsultRefusedError");
+      for (const part of [
+        medicalThreadId,
+        cause,
+        "working model/provider",
+        "another existing chat",
+      ])
+        assert.include(error.message, part);
+      assert.notInclude(error.message, "hidden diagnostic");
+      assert.lengthOf(commands, 0);
+    }
+  }),
+);
+it.effect("ignores a stale pause after switching providers or settling", () =>
+  Effect.gen(function* () {
+    for (const change of [
+      { settledOverride: "settled" },
+      { modelSelection: { ...modelSelection, instanceId: ProviderInstanceId.make("claudeAgent") } },
+    ]) {
+      const { layer } = makeHarness({
+        threads: [
+          threadShell({
+            ...change,
+            session: {
+              providerInstanceId: modelSelection.instanceId,
+              status: "error",
+              lastError: "unavailable",
+            },
+          }),
+          agentThreadShell,
+        ],
+      });
+      const result = yield* consultAsk(ask(medicalThreadId), layer);
+      assert.strictEqual(result.delivery, "queued");
+    }
+  }),
+);
+it.effect("replaying a saved ask leaves a later direct reply waiter untouched", () =>
+  Effect.gen(function* () {
+    const input = { ...ask(medicalThreadId), retryKey: "original" };
+    const { layer, commands, state } = makeHarness({});
+    const sent = yield* consultAsk(input, layer);
+    const message = startedMessage(commands);
+    state.messages = [{ ...message, id: message.messageId, createdAt: iso }];
+
+    const deferred = yield* Deferred.make<string>();
+    const directReplies: ConsultDirectReplyRegistry = new Map([
+      [directReplyKey(agentThreadId, medicalThreadId), [{ deferred }]],
+    ]);
+    for (const delivery of ["queued", "failed"] as const) {
+      if (delivery === "failed") state.receipt = { failed: true, turnId: null };
+      const replay = yield* consultAsk(input, layer, { directReplies });
+      assert.strictEqual(replay.delivery, delivery);
+      assert.strictEqual(replay.messageId, sent.messageId);
+      assert.isFalse(yield* Deferred.isDone(deferred));
+    }
+
+    const fresh = yield* consultAsk(
+      { ...ask(medicalThreadId), question: "Here is the new answer." },
+      layer,
+      { directReplies },
+    );
+    assert.isTrue(fresh.answered);
+    assert.isTrue(yield* Deferred.isDone(deferred));
+    assert.strictEqual(yield* Deferred.await(deferred), "Here is the new answer.");
+    assert.strictEqual(directReplies.size, 0);
+    assert.lengthOf(commands, 1);
+  }),
+);
+
+it.effect("tracks a saved ask across restart and never dispatches a failed retry twice", () =>
+  Effect.gen(function* () {
+    const input = { ...ask(medicalThreadId), retryKey: "attempt-one" };
+    const first = makeHarness({
+      unrelated: true,
+      shellById: threadShell({ latestTurn: turn("unrelated", "running") }),
+    });
+    const queued = yield* consultAsk(input, first.layer);
+    assert.strictEqual(queued.delivery, "queued");
+    assert.notInclude(queued.status, "still working");
+    const message = startedMessage(first.commands);
+    assert.strictEqual(queued.messageId, message.messageId);
+    const restored = makeHarness({
+      messages: [{ ...message, id: message.messageId, createdAt: iso }],
+      receipt: { failed: true, turnId: null },
+    });
+    const read = yield* consult(
+      { action: "read_thread", threadId: medicalThreadId, messageId: message.messageId },
+      restored.layer,
+    );
+    assert.strictEqual(read.delivery, "failed");
+    assert.include(read.status, "Do not resend");
+    const retry = yield* consultAsk(input, restored.layer);
+    assert.strictEqual(retry.delivery, "failed");
+    assert.strictEqual(retry.messageId, message.messageId);
+    assert.lengthOf(restored.commands, 0);
+    restored.state.receipt = { failed: false, turnId: completedTurn.turnId };
+    restored.state.shellById = threadShell({ latestTurn: completedTurn });
+    restored.state.messages = [
+      ...restored.state.messages,
+      assistantMessage("reply", "done", "turn-1"),
+      assistantMessage("other", "unrelated", "turn-2"),
+    ];
+    const answered = yield* consultAsk(input, restored.layer);
+    assert.strictEqual(answered.delivery, "answered");
+    assert.strictEqual(answered.answerMessageId, "reply");
+    assert.lengthOf(restored.commands, 0);
+    restored.state.receipt = { failed: false, turnId: null };
+    const repeat = yield* consultAsk({ ...input, retryKey: "intentional-repeat" }, restored.layer);
+    assert.notStrictEqual(repeat.messageId, message.messageId);
+    assert.strictEqual(repeat.delivery, "accepted");
+    assert.lengthOf(restored.commands, 1);
+  }),
+);
+it.effect("reports a start failure without a turn even on send-only calls", () =>
+  Effect.gen(function* () {
+    const { layer } = makeHarness({ receipt: { failed: true, turnId: null } });
+    const result = yield* consultAsk(ask(medicalThreadId), layer);
+    assert.strictEqual(result.delivery, "failed");
+    assert.include(result.status, result.messageId!);
+  }),
+);
+
+it.effect("returns MCP isError for a refused ask and keeps delivery fields in relay results", () =>
+  Effect.gen(function* () {
+    const client = McpSchema.McpServerClient.of({
+      clientId: 1,
+      initializePayload: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "consult-test", version: "1" },
+      },
+      getClient: Effect.die("unused"),
+    });
+    for (const missing of [true, false]) {
+      const { layer, commands } = makeHarness(missing ? { providers: [] } : {});
+      const registration = McpServer.toolkit(WorkspaceConsultToolkit).pipe(
+        Layer.provide(WorkspaceConsultToolkitHandlersLive),
+        Layer.provideMerge(McpServer.McpServer.layer),
+        Layer.provideMerge(layer),
+      );
+      const response = yield* Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        return yield* server.callTool({
+          name: "workspace_consult",
+          arguments: { ...ask(medicalThreadId) },
+        });
+      }).pipe(
+        Effect.provide(registration),
+        Effect.provideService(
+          McpInvocationContext.McpInvocationContext,
+          invocation(agentThreadId, new Set(["collaboration"])),
+        ),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+      assert.strictEqual(response.isError, missing);
+      if (missing) {
+        assert.lengthOf(commands, 0);
+        assert.include(JSON.stringify(response.content), "provider is missing");
+      } else {
+        const encoded = decodeRemoteResponse({
+          ok: true,
+          result: response.structuredContent,
+        });
+        if (!encoded.ok) return assert.fail("expected success");
+        assert.strictEqual(encoded.result.delivery, "queued");
+        assert.strictEqual(encoded.result.messageId, startedMessage(commands).messageId);
+      }
+    }
+  }),
+);
+
+it.effect("distinguishes a failed registry read from an absent provider", () =>
+  Effect.gen(function* () {
+    const { layer, commands } = makeHarness({ registryDown: true });
+    const refused = yield* Effect.flip(consult(ask(medicalThreadId), layer));
+    assert.strictEqual(refused._tag, "WorkspaceConsultRefusedError");
+    assert.include(refused.message, "readiness could not be checked");
+    assert.notInclude(refused.message, "internal provider diagnostic");
+    assert.lengthOf(commands, 0);
+  }),
+);
+
+it.effect("wakes on delayed start failure even while another turn is active", () =>
+  Effect.gen(function* () {
+    const events = yield* PubSub.unbounded<OrchestrationEvent>();
+    const checked = yield* Deferred.make<void>();
+    const { layer, state } = makeHarness({
+      events,
+      unrelated: true,
+      shellById: threadShell({ latestTurn: turn("other", "running") }),
+      onReplyCheck: Deferred.succeed(checked, undefined).pipe(Effect.asVoid),
+    });
+    const waitingAsk = yield* Effect.forkChild(consultAsk(ask(medicalThreadId, 60_000), layer));
+    yield* Deferred.await(checked);
+    yield* TestClock.adjust(1);
+    state.receipt = { failed: true, turnId: null };
+    yield* PubSub.publish(events, {
+      aggregateKind: "thread",
+      aggregateId: medicalThreadId,
+      type: "thread.activity-appended",
+      payload: {},
+    } as never);
+    const result = yield* Fiber.join(waitingAsk);
+    assert.strictEqual(result.delivery, "failed");
+    assert.include(result.status, "Do not resend");
+  }),
 );

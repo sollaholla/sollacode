@@ -374,6 +374,8 @@ function VibeProjectCard({
   const routing = board?.counts.routing ?? 0;
   // Future and paused schedules are a subset of the server's queued rows.
   const ready = Math.max(0, (board?.counts.queued ?? 0) - scheduled);
+  const needsYou = board?.counts.needsYou ?? 0;
+  const queueLabel = `${ready} queued. ${needsYou} ${needsYou === 1 ? "item needs" : "items need"} your attention.`;
 
   const deploy = board?.activeDeployCount ? board.activeDeploy : null;
   const projectButton = (
@@ -493,10 +495,31 @@ function VibeProjectCard({
       )}
 
       <div className="grid grid-cols-4 gap-1.5 wrap-anywhere text-center text-[11px]">
-        <div data-slot="vibe-overview-queue-tile" className="rounded-lg bg-muted/45 px-1.5 py-1.5">
-          <div className="tabular-nums font-semibold text-foreground">{ready}</div>
-          <div className="text-[10px] text-muted-foreground">Queue</div>
-        </div>
+        <Tooltip>
+          <TooltipTrigger
+            render={<div />}
+            data-slot="vibe-overview-queue-tile"
+            className="relative z-10 rounded-lg bg-muted/45 px-0.5 py-1.5"
+          >
+            <div
+              aria-hidden="true"
+              className="whitespace-nowrap tabular-nums font-semibold text-foreground"
+            >
+              <span className="dark:text-white">{ready}</span>
+              {needsYou > 0 && (
+                <>
+                  {" • "}
+                  <span className="text-yellow-800 dark:text-yellow-300">{needsYou}</span>
+                </>
+              )}
+            </div>
+            <div aria-hidden="true" className="text-[10px] text-muted-foreground">
+              Queue
+            </div>
+            <span className="sr-only">{queueLabel}</span>
+          </TooltipTrigger>
+          <TooltipPopup>{queueLabel}</TooltipPopup>
+        </Tooltip>
         <Tooltip open={workingOpen} onOpenChange={setWorkingOpen} triggerId={workingId}>
           <TooltipTrigger
             id={workingId}
