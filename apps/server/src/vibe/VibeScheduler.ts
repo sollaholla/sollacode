@@ -6438,6 +6438,7 @@ export const make = Effect.gen(function* () {
       ) {
         if (!(yield* stillMerging)) return;
         const landed = yield* landVibeItem(boards.git, {
+          onStash: (message) => note(item, message),
           root: repositoryRoot,
           worktree: worktreePath,
           baseBranch: targetBranch,
@@ -6556,6 +6557,7 @@ export const make = Effect.gen(function* () {
         }
         if (!(yield* stillMerging)) return;
         let landed = yield* fastForwardTargetToWorktree(boards.git, {
+          onStash: (message) => note(item, message),
           root: repositoryRoot,
           worktree: worktreePath,
           targetBranch,
@@ -6652,6 +6654,7 @@ export const make = Effect.gen(function* () {
           }
           if (!(yield* stillMerging)) return;
           landed = yield* fastForwardTargetToWorktree(boards.git, {
+            onStash: (message) => note(item, message),
             root: repositoryRoot,
             worktree: worktreePath,
             targetBranch,
@@ -6757,6 +6760,7 @@ export const make = Effect.gen(function* () {
             if (zeroDrift) {
               if (!(yield* stillMerging)) return;
               const fastLanded = yield* fastForwardTargetToWorktree(boards.git, {
+                onStash: (message) => note(item, message),
                 root: repositoryRoot,
                 worktree: worktreePath,
                 targetBranch,
