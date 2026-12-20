@@ -11523,7 +11523,7 @@ export const make = Effect.gen(function* () {
         const summarySeed =
           firstLine.length > 0 ? firstLine : formatSteerAttachmentsSummary(persistedAttachments);
         const promptSummary = clip(summarySeed, VIBE_BOARD_STEER_PROMPT_SUMMARY_MAX_LENGTH);
-        const title = clip(`Steer: ${summarySeed}`, 80);
+        const title = `Steering chat for ${context.title}`;
         const now = yield* nowIso;
 
         yield* engine.value

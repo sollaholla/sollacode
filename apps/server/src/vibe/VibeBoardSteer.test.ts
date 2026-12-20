@@ -4,7 +4,9 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
+  CommandId,
   IsoDateTime,
+  MessageId,
   NonNegativeInt,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   ProjectId,
@@ -49,6 +51,7 @@ import {
 const encodeUnknownJson = Schema.encodeEffect(Schema.UnknownFromJsonString);
 
 const projectId = ProjectId.make("project-acme");
+const secondProjectId = ProjectId.make("project-beta");
 const model: ModelSelection = {
   instanceId: ProviderInstanceId.make("mock-provider"),
   model: "mock-model",
@@ -95,11 +98,11 @@ const makeTestLayer = (world: TestWorld) => {
   const projections = Layer.mock(ProjectionSnapshotQuery)({
     getProjectShellById: (id) =>
       Effect.succeed(
-        id === projectId
+        id === projectId || id === secondProjectId
           ? Option.some({
-              id: projectId,
-              title: "Acme",
-              workspaceRoot: "/Users/me/acme",
+              id,
+              title: id === projectId ? "Acme" : "North & South",
+              workspaceRoot: id === projectId ? "/Users/me/acme" : "/Users/me/beta",
               defaultModelSelection: world.defaultModel,
               scripts: [],
               createdAt: "2026-01-01T00:00:00.000Z",
@@ -381,6 +384,48 @@ describe("resolveVibeBoardSteeringState", () => {
 });
 
 describe("VibeBoards board-level steering lifecycle", () => {
+  it.effect(
+    "keeps project titles and prompt summaries separate across follow-ups and reloads",
+    () => {
+      const world: TestWorld = { commands: [], shells: new Map(), defaultModel: model };
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const boards = yield* VibeBoards;
+        const engine = yield* OrchestrationEngineService;
+        const sql = yield* SqlClient.SqlClient;
+        for (const [id, prompt, title] of [
+          [projectId, "Check release blockers", "Steering chat for Acme"],
+          [secondProjectId, "Prioritize mobile work", "Steering chat for North & South"],
+        ] as const) {
+          const { threadId, steering } = yield* boards.steerBoard({ projectId: id, prompt });
+          assert.strictEqual(steering.promptSummary, prompt);
+          assert.strictEqual(world.shells.get(threadId)?.title, title);
+          const start = world.commands.find(
+            (cmd): cmd is Extract<OrchestrationCommand, { type: "thread.turn.start" }> =>
+              cmd.type === "thread.turn.start" && cmd.threadId === threadId,
+          );
+          assert.isDefined(start);
+          assert.isUndefined(start.titleSeed);
+          yield* engine.dispatch({
+            ...start,
+            commandId: CommandId.make(`follow-up:${id}`),
+            message: {
+              ...start.message,
+              messageId: MessageId.make(`follow-up:${id}`),
+              text: "Continue",
+            },
+          });
+          yield* boards.reconcileBoardSteering();
+          const [stored] = yield* sql<{ title: string }>`
+          SELECT title FROM projection_threads WHERE thread_id = ${threadId} AND project_id = ${id}
+        `;
+          assert.strictEqual(stored?.title, title);
+          assert.strictEqual((yield* boards.snapshot(id)).steering?.promptSummary, prompt);
+        }
+      }).pipe(Effect.provide(makeTestLayer(world)));
+    },
+  );
+
   it.effect(
     "launches a project-scoped steering chat, persists state across reloads, blocks concurrent runs, resets on completion/error/stop, and reactivates on follow-ups",
     () => {
