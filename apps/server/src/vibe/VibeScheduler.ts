@@ -383,7 +383,7 @@ const SHARED_RECOVERY_WINDOW_MS = 60 * 60_000;
 const LEGACY_SHARED_RECOVERY = "The shared provider ended during startup recovery.";
 const SHARED_RECOVERY =
   "The shared provider ended without an addressed reply. Continue this item in the existing checkout. Check persisted history, tool receipts and live state first. Never repeat a recorded action or hand-in. Finish the remaining work and follow the original submission instructions.";
-const SHARED_RECOVERY_ATTEMPT_RE = /\(Recovery follow-up (\d+) of \d+\.\)\s*$/u;
+const SHARED_RECOVERY_ATTEMPT_RE = /\(Recovery follow-up (\d+)(?: of \d+)?\.\)\s*$/u;
 const sharedRecoveryAttemptCount = (promptText: string | null): number => {
   if (!promptText) return 0;
   if (promptText.startsWith(LEGACY_SHARED_RECOVERY)) return 1;
@@ -393,10 +393,10 @@ const sharedRecoveryAttemptCount = (promptText: string | null): number => {
   const parsed = Number.parseInt(match[1] ?? "1", 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
 };
+const builderRecoveryDelay = (prior: number) =>
+  Math.min(300_000, VIBE_RESTART_RESUME_GRACE_MS * 2 ** Math.min(prior, 5));
 const buildSharedRecoveryPrompt = (attempt: number): string =>
-  attempt <= 1
-    ? SHARED_RECOVERY
-    : `${SHARED_RECOVERY} (Recovery follow-up ${attempt} of ${VIBE_MAX_SHARED_RECOVERY_ATTEMPTS}.)`;
+  attempt <= 1 ? SHARED_RECOVERY : `${SHARED_RECOVERY} (Recovery follow-up ${attempt}.)`;
 const parsePrefixedSharedRecoveryAttempt = (
   messageId: MessageId | null,
   prefix: string,
@@ -4322,13 +4322,13 @@ export const make = Effect.gen(function* () {
               );
               return;
             }
+            const priorSharedRecoveries = sharedRecoveryAttemptCount(item.promptText);
             const errorGraceMs =
               lastError === missingSharedReply
-                ? VIBE_RESTART_RESUME_GRACE_MS
+                ? builderRecoveryDelay(priorSharedRecoveries)
                 : VIBE_TURN_ERROR_GRACE_MS;
             if (observed.settledForMs < errorGraceMs) return;
             const latestTurnId = observed.shell.latestTurn?.turnId ?? null;
-            const priorSharedRecoveries = sharedRecoveryAttemptCount(item.promptText);
             if (
               board.status === "running" &&
               board.autoDequeue !== false &&
@@ -4338,7 +4338,6 @@ export const make = Effect.gen(function* () {
               !item.releaseThreadId &&
               item.promptMessageId !== null &&
               item.promptMessageId.startsWith(VIBE_PROMPT_MESSAGE_ID_PREFIX) &&
-              priorSharedRecoveries < VIBE_MAX_SHARED_RECOVERY_ATTEMPTS &&
               canContinueSharedTurn(observed.shell) &&
               latestTurnId !== null &&
               (yield* store
@@ -4380,7 +4379,7 @@ export const make = Effect.gen(function* () {
                   settleSeen.delete(threadId);
                   yield* note(
                     recovered,
-                    `Continuing the existing builder after the shared provider dropped its addressed reply (attempt ${nextAttempt} of ${VIBE_MAX_SHARED_RECOVERY_ATTEMPTS}).`,
+                    `Continuing the existing builder after the shared provider dropped its addressed reply (attempt ${nextAttempt}).`,
                   );
                   yield* sendWorkerPrompt(recovered, board, context);
                   return;
@@ -8001,6 +8000,95 @@ export const make = Effect.gen(function* () {
     !item.deployRecovery?.manual &&
     !vibeItemHoldVetoed(item);
 
+  // A process sweep can park the card before the provider finishes its own
+  // retries. Only retry a confirmed, undelivered automatic builder prompt.
+  const retryBuilderStartup = Effect.fn("VibeScheduler.retryBuilderStartup")(function* (
+    item: VibeItemRecord,
+  ) {
+    const { workerThreadId: threadId, promptMessageId: messageId, attention } = item;
+    if (
+      !threadId ||
+      !messageId ||
+      !item.promptText ||
+      messageId !== `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${item.itemId}:${item.promptSeq}` ||
+      item.submittedAt ||
+      item.activeReviewId ||
+      item.releaseThreadId ||
+      !canAutoRecoverActiveNeedsYou(item) ||
+      !(
+        attention?.kind === "dispatch-failed" ||
+        (attention?.kind === "turn-failed" && item.workerActivityState === "stalled")
+      )
+    )
+      return;
+    const receipt = Option.getOrNull(yield* store.getPromptTurn({ threadId, messageId }));
+    if (!receipt?.deliveryUpdatedAt || !exhaustedBeforeStart(receipt)) return;
+    const delay = Math.min(300_000, 15_000 * 2 ** Math.min(item.consecutiveInterruptCount ?? 0, 5));
+    if ((yield* Clock.currentTimeMillis) - Date.parse(receipt.deliveryUpdatedAt) < delay) return;
+
+    const saved = yield* patchItem(
+      item,
+      (current, now) =>
+        canAutoRecoverActiveNeedsYou(current) &&
+        current.workerThreadId === threadId &&
+        current.promptMessageId === messageId &&
+        current.updatedAt === item.updatedAt &&
+        current.attention?.at === attention.at &&
+        current.attention.kind === attention.kind &&
+        !current.submittedAt &&
+        !current.activeReviewId &&
+        !current.releaseThreadId
+          ? {
+              ...current,
+              status: "working",
+              attention: null,
+              workerActivityState: "retrying",
+              promptMessageId: null,
+              promptDispatchedAt: null,
+              promptAttempts: 0,
+              updatedAt: now,
+            }
+          : null,
+      (current) =>
+        Effect.gen(function* () {
+          const shell = Option.getOrNull(yield* getShell(threadId));
+          if (
+            !shell ||
+            shell.archivedAt ||
+            shell.settledOverride === "settled" ||
+            shell.pendingWork ||
+            shell.hasPendingApprovals ||
+            shell.hasPendingUserInput ||
+            vibeThreadHasActiveTurn(shell) ||
+            hasActiveSharedBuilder(threadId) ||
+            isUsageLockedError(shell.session?.lastError ?? null) ||
+            (yield* providerBusy(threadId, true)) ||
+            (yield* threadHasLiveTrackedProcesses(threadId, true))
+          )
+            return false;
+          const latest = Option.getOrNull(yield* store.getPromptTurn({ threadId, messageId }));
+          if (
+            !exhaustedBeforeStart(latest) ||
+            latest?.deliveryUpdatedAt !== receipt.deliveryUpdatedAt
+          )
+            return false;
+          // This query checks for a newer turn, Stop or settlement after this exact request.
+          if (
+            (yield* store.reviewInterruption({ threadId, messageId, beforeStart: true })) !==
+            "recoverable"
+          )
+            return false;
+          const board = Option.getOrNull(yield* store.getBoard(item.projectId));
+          if (!board || board.autoDequeue === false) return false;
+          return yield* boards.canStartBuilderRecovery(current);
+        }).pipe(Effect.orElseSucceed(() => false)),
+    );
+    if (saved) {
+      settleSeen.delete(threadId);
+      yield* note(saved, "Retrying the undelivered builder prompt in the existing chat.");
+    }
+  });
+
   const canReconcileNeedsYou = (item: VibeItemRecord) =>
     item.status === "needs-you" &&
     item.workerActivityState !== "stalled" &&
@@ -8285,6 +8373,13 @@ export const make = Effect.gen(function* () {
       }
       const gate = yield* boards.activationGate(board.projectId);
       if (gate.pendingInterrupts) continue;
+      if (board.status === "running" && board.autoDequeue !== false) {
+        for (const item of items) {
+          if (!reconciledActiveIds.has(item.itemId) && vibeCanActivate(gate, item.itemId)) {
+            yield* retryBuilderStartup(item).pipe(Effect.ignoreCause({ log: true }));
+          }
+        }
+      }
       const waiting = items.filter(
         (item) =>
           !reconciledActiveIds.has(item.itemId) &&
@@ -8499,13 +8594,13 @@ export const make = Effect.gen(function* () {
           board.autoDequeue !== false &&
           item.attention?.kind === "turn-failed" &&
           item.attention.message === missingSharedReply &&
+          nowMs - Date.parse(item.attention.at) >= builderRecoveryDelay(priorNeedsYouRecoveries) &&
           nowMs - Date.parse(item.attention.at) < SHARED_RECOVERY_WINDOW_MS &&
           item.submittedAt === null &&
           !item.activeReviewId &&
           !item.releaseThreadId &&
           item.promptMessageId !== null &&
           item.promptMessageId.startsWith(VIBE_PROMPT_MESSAGE_ID_PREFIX) &&
-          priorNeedsYouRecoveries < VIBE_MAX_SHARED_RECOVERY_ATTEMPTS &&
           canContinueSharedTurn(chat) &&
           chat.latestTurn &&
           (yield* store
@@ -8521,7 +8616,7 @@ export const make = Effect.gen(function* () {
             item,
             failedBuilderTurn: chat.latestTurn.turnId,
             prompt: buildSharedRecoveryPrompt(nextAttempt),
-            reason: `Continuing the existing builder after the shared provider dropped its addressed reply (attempt ${nextAttempt} of ${VIBE_MAX_SHARED_RECOVERY_ATTEMPTS}).`,
+            reason: `Continuing the existing builder after the shared provider dropped its addressed reply (attempt ${nextAttempt}).`,
           });
         }
       }

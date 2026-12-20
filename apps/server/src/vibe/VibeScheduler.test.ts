@@ -907,6 +907,71 @@ describe("interrupted reviewer", () => {
     `;
   });
 
+  for (const outcome of ["retry", "stop", "cancel", "usage", "approval", "manual"] as const) {
+    it.effect(
+      `checks an undelivered builder after repeated process interruptions: ${outcome}`,
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const item = yield* startItem(world);
+          const threadId = item.workerThreadId!;
+          const initialStarts = turnStarts(world).length;
+          if (outcome === "manual") yield* boards.updateBoard({ projectId, autoDequeue: false });
+          for (let round = 0; round < (outcome === "retry" ? 5 : 1); round++) {
+            const current = yield* getItem(item.itemId);
+            const messageId = current.promptMessageId!;
+            yield* failStart(
+              threadId,
+              messageId,
+              round + 1,
+              outcome === "usage"
+                ? "Gave up after 8 failed attempts: usage limit"
+                : outcome === "cancel"
+                  ? "thread.turn-interrupt-requested"
+                  : "Gave up after 8 failed attempts: Codex App Server process exited with code 1",
+            );
+            if (outcome === "stop")
+              yield* recordEvent(threadId, 2, undefined, "thread.session-stop-requested");
+            const shell = world.shells.get(threadId)!;
+            world.shells.set(threadId, {
+              ...shell,
+              hasPendingApprovals: outcome === "approval",
+              session: null,
+            });
+            const now = DateTime.formatIso(yield* DateTime.now);
+            yield* store.saveItem({
+              ...current,
+              status: "needs-you",
+              workerActivityState: "stalled",
+              consecutiveInterruptCount: 3 + round,
+              attention: { kind: "turn-failed", message: "Builder interrupted", at: now },
+            });
+            yield* scheduler.drain;
+            assert.equal((yield* getItem(item.itemId)).status, "needs-you");
+            yield* TestClock.adjust(Duration.minutes(6));
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+            const recovered = yield* getItem(item.itemId);
+            if (outcome !== "retry") {
+              assert.equal(recovered.status, "needs-you");
+              assert.lengthOf(turnStarts(world), initialStarts);
+              return;
+            }
+            assert.equal(recovered.status, "working");
+            assert.equal(recovered.workerThreadId, threadId);
+            assert.notEqual(recovered.promptMessageId, messageId);
+            assert.equal(recovered.promptText, current.promptText);
+            assert.lengthOf(turnStarts(world), initialStarts + round + 1);
+          }
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+  }
+
   const interruptReview = Effect.fn("test.interruptReview")(function* (
     world: World,
     threadId: ThreadId,
@@ -10634,7 +10699,7 @@ describe("VibeBoards", () => {
 
   for (const origin of ["startup", "builder"] as const) {
     it.effect(
-      `continues a dropped shared ${origin} reply up to the bounded limit without replaying the builder brief`,
+      `continues a dropped shared ${origin} reply past the previous limit without replaying the builder brief`,
       () => {
         const world = newWorld();
         return Effect.gen(function* () {
@@ -10659,7 +10724,7 @@ describe("VibeBoards", () => {
           yield* scheduler.drain;
           assert.equal((yield* getItem(item.itemId)).status, "needs-you");
           let previousPromptMessageId = item.promptMessageId!;
-          for (let attempt = 1; attempt <= VIBE_MAX_SHARED_RECOVERY_ATTEMPTS; attempt += 1) {
+          for (let attempt = 1; attempt <= VIBE_MAX_SHARED_RECOVERY_ATTEMPTS + 2; attempt += 1) {
             yield* pause(
               origin === "startup"
                 ? `startup-auto-resume-message:builder:${attempt}`
@@ -10672,6 +10737,7 @@ describe("VibeBoards", () => {
               assert.equal((yield* getItem(item.itemId)).status, "needs-you");
               world.shells.set(threadId, shell);
             }
+            yield* TestClock.adjust(Duration.minutes(6));
             yield* scheduler.drain;
             yield* scheduler.drain;
             const recovered = yield* getItem(item.itemId);
@@ -10682,21 +10748,13 @@ describe("VibeBoards", () => {
             assert.lengthOf(turnStarts(world), attempt + 1);
             previousPromptMessageId = recovered.promptMessageId!;
           }
-          yield* pause(
-            origin === "startup"
-              ? "startup-auto-resume-message:builder:exhausted"
-              : previousPromptMessageId,
-          );
-          yield* scheduler.drain;
-          assert.equal((yield* getItem(item.itemId)).status, "needs-you");
-          assert.lengthOf(turnStarts(world), VIBE_MAX_SHARED_RECOVERY_ATTEMPTS + 1);
         }).pipe(Effect.provide(makeLayer(world)));
       },
     );
   }
 
   it.effect(
-    "auto-resumes a live builder missing shared reply (including switched/resumed prompts) after the short grace window, then stops cleanly once retries exhaust",
+    "auto-resumes a live builder missing shared reply (including switched/resumed prompts) after the short grace window, with capped backoff past the former limit",
     () => {
       const world = newWorld();
       return Effect.gen(function* () {
@@ -10717,16 +10775,20 @@ describe("VibeBoards", () => {
         });
 
         let currentMessageId = switchedMessageId;
-        for (let attempt = 1; attempt <= VIBE_MAX_SHARED_RECOVERY_ATTEMPTS; attempt += 1) {
+        for (let attempt = 1; attempt <= VIBE_MAX_SHARED_RECOVERY_ATTEMPTS + 2; attempt += 1) {
           yield* settleTurn(world, {
             threadId,
             messageId: currentMessageId,
             state: "error",
             lastError,
           });
-          yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + 1));
+          yield* TestClock.adjust(
+            Duration.millis(VIBE_RESTART_RESUME_GRACE_MS * 2 ** (attempt - 1) + 1),
+          );
           yield* scheduler.drain;
-          yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + 1));
+          yield* TestClock.adjust(
+            Duration.millis(VIBE_RESTART_RESUME_GRACE_MS * 2 ** (attempt - 1) + 1),
+          );
           yield* scheduler.drain;
 
           const recovered = yield* getItem(item.itemId);
@@ -10741,29 +10803,6 @@ describe("VibeBoards", () => {
           assert.deepEqual(boardWhileRecovered?.attentionItems ?? [], []);
           currentMessageId = recovered.promptMessageId!;
         }
-
-        // Next missing shared reply after bounded recoveries exhaust genuinely enters `needs-you`
-        // and surfaces in `overview.boards[].attentionItems`.
-        yield* settleTurn(world, {
-          threadId,
-          messageId: currentMessageId,
-          state: "error",
-          lastError,
-        });
-        yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + 1));
-        yield* scheduler.drain;
-        yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + 1));
-        yield* scheduler.drain;
-
-        const exhausted = yield* getItem(item.itemId);
-        assert.equal(exhausted.status, "needs-you");
-        assert.equal(exhausted.attention?.kind, "turn-failed");
-        const overviewAfterExhaustion = yield* boards.overview;
-        const boardAfterExhaustion = overviewAfterExhaustion.boards.find(
-          (entry) => entry.projectId === projectId,
-        );
-        assert.lengthOf(boardAfterExhaustion?.attentionItems ?? [], 1);
-        assert.equal(boardAfterExhaustion?.attentionItems?.[0]?.itemId, item.itemId);
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );
