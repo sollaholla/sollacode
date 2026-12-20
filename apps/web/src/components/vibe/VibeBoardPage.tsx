@@ -6465,23 +6465,18 @@ export function VibeBoardPage({
                 data-slot="vibe-board-summary-tools"
                 className="flex shrink-0 flex-wrap items-center gap-1.5"
               >
-                <button
-                  type="button"
-                  data-testid="vibe-board-steer-button"
-                  aria-label={
-                    boardSteeringActive ? "Board steering is running" : "Steer Vibe board"
-                  }
-                  onClick={() => setBoardSteerOpen(true)}
-                  className={cn(
-                    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
-                    boardSteeringActive
-                      ? "border-sky-500/40 bg-sky-500/12 text-sky-800 hover:bg-sky-500/20 dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-200"
-                      : "border-[var(--line-strong)] bg-background/80 text-muted-foreground hover:border-foreground/60 hover:bg-background hover:text-foreground",
-                  )}
-                >
-                  <CompassIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>Steer</span>
-                </button>
+                {!boardSteeringActive ? (
+                  <button
+                    type="button"
+                    data-testid="vibe-board-steer-button"
+                    aria-label="Steer Vibe board"
+                    onClick={() => setBoardSteerOpen(true)}
+                    className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] border border-[var(--line-strong)] bg-background/80 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/60 hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    <CompassIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Steer</span>
+                  </button>
+                ) : null}
                 <VibeBoardSteeringChatLink environmentId={environmentId} steering={boardSteering} />
                 {openQuestionItemCount > 0 ? (
                   <button
