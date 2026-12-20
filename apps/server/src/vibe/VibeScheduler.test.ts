@@ -3262,6 +3262,7 @@ describe("Vibe repository selection", () => {
           [157, "VibeDeployEta"],
           [158, "VibeResourceLeaseOrigin"],
           [159, "VibeResourceModesAndEstimates"],
+          [160, "SharedConversationCheckpoints"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -17782,7 +17783,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           assert.equal((yield* getItem(item.itemId)).status, "working");
           assert.equal(
             (yield* getItem(item.itemId)).lastWorkerActivityAt,
-            new Date(heartbeat).toISOString(),
+            DateTime.formatIso(DateTime.makeUnsafe(heartbeat)),
           );
           assert.deepEqual(
             (yield* leases).map((l) => l.leaseId),

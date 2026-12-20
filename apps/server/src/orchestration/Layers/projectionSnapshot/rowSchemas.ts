@@ -47,6 +47,7 @@ import {
   ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
   STOPPED_BEFORE_SEND_REASON,
 } from "../../../persistence/Services/ThreadWorkObligations.ts";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
@@ -639,7 +640,7 @@ export function mapSessionRow(
           liveSharedTurn: {
             turnId: live.turnId,
             state: live.state,
-            startedAt: IsoDateTime.make(new Date(live.startedAt).toISOString()),
+            startedAt: IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(live.startedAt))),
           },
         }
       : {}),

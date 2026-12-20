@@ -13234,6 +13234,9 @@ describe("VibeBoardPage", () => {
                 await act(async () => tab.click());
                 expect(tab.getAttribute("aria-selected")).toBe("true");
               } else {
+                // Establish keyboard modality even when a previous case used the mouse.
+                const { userEvent } = await import("vite-plus/test/browser");
+                await act(async () => userEvent.keyboard("{Tab}"));
                 await act(async () => badge.focus());
                 expect(document.activeElement).toBe(badge);
                 const popup = () => document.querySelector('[data-slot="tooltip-popup"]');

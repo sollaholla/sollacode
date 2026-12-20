@@ -13,6 +13,7 @@ import {
   type OrchestrationThreadShell,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -218,7 +219,9 @@ describe("Vibe worker telemetry and interrupt rollup projection", () => {
           ] as const) {
             at = Date.parse(liveSessionAt) + offset;
             const snap = yield* boards.snapshot(projectId);
-            const expected = new Date(Date.parse(liveSessionAt) + expectedOffset).toISOString();
+            const expected = DateTime.formatIso(
+              DateTime.makeUnsafe(Date.parse(liveSessionAt) + expectedOffset),
+            );
             assert.equal(
               snap.items.find((entry) => entry.itemId === created.itemId)?.lastWorkerActivityAt,
               expected,

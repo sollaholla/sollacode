@@ -57,6 +57,9 @@ vi.mock("~/state/environments", () => ({
 vi.mock("~/state/query", () => ({
   useEnvironmentQuery: () => ({ data: { snapshot: { _tag: "Some" } } }),
 }));
+vi.mock("~/state/vibeItemChats", () => ({
+  useVibeItemChats: () => ({ groups: new Map(), ready: true }),
+}));
 vi.mock("~/state/shell", () => ({ environmentShell: { stateAtom: () => null } }));
 vi.mock("~/state/server", () => ({ serverEnvironment: { startStorageCleanup: {} } }));
 vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: () => state.start }));

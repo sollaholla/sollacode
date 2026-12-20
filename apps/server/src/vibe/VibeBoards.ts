@@ -1274,7 +1274,7 @@ export const syncSharedWorkerActivity = Effect.fn("vibe.syncSharedWorkerActivity
   const live = getLiveSharedTurn(shell.id, shell.session?.activeTurnId);
   if (!live) return null;
   if (live.workerActivityAt === undefined) return { at: null };
-  const at = IsoDateTime.make(new Date(live.workerActivityAt).toISOString());
+  const at = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(live.workerActivityAt)));
   if (!item.lastWorkerActivityAt || live.workerActivityAt > Date.parse(item.lastWorkerActivityAt)) {
     yield* store
       .recordLiveWorkerProgress({

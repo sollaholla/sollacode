@@ -9646,9 +9646,8 @@ describe("ProviderCommandReactor", () => {
         yield* harness.vibeSql`INSERT INTO vibe_items
           (item_id, project_id, title, description, status, position, worker_thread_id, review_round_limit, created_at, updated_at)
           VALUES ('example','project-1','Example','','working',1,${threadId},4,${now},${now})`;
-        const sourceMessageId = asMessageId(
-          reviewer ? "vibe:review:example" : "user-message-before-durable-startup-resume",
-        );
+        // Start each assigned role with its workflow prompt, just as the board does.
+        const sourceMessageId = asMessageId(reviewer ? "vibe:review:example" : "vibe:example:1");
         if (reviewer) {
           yield* harness.vibeSql`UPDATE vibe_items SET status='reviewing',worker_thread_id=NULL,
             active_review_id='review-example' WHERE item_id='example'`;

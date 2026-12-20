@@ -153,6 +153,7 @@ vi.mock("~/agentCall/ringtone", () => ({
   startRingtone: mocks.startRingtone,
   startRingback: mocks.startRingback,
   playHangUpTone: mocks.playHangUpTone,
+  playMuteTone: vi.fn(),
 }));
 
 vi.mock("~/hooks/useSettings", () => ({
