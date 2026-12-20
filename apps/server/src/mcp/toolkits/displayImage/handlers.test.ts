@@ -30,6 +30,7 @@ import { SqlitePersistenceMemory } from "../../../persistence/Layers/Sqlite.ts";
 import { makeSharedConversation } from "../../../provider/Layers/sharedConversation.ts";
 import type { ProviderAdapterShape } from "../../../provider/Services/ProviderAdapter.ts";
 import {
+  getSharedRequestContext,
   clearSharedHost,
   registerSharedHostChat,
   unregisterSharedHostChat,
@@ -704,8 +705,39 @@ describe("DisplayImageToolkit.displayImage", () => {
             modelSelection: { instanceId: codexInstanceId, model: "gpt-5" },
           });
 
+          const turnB = yield* shared.sendTurn({
+            threadId: chatB,
+            input: "Draw a logo",
+            modelSelection: { instanceId: codexInstanceId, model: "gpt-5" },
+          });
+          const progress = (id: ThreadId) =>
+            getSharedRequestContext(id)?.receipts.find((r) => r.kind === "visual_progress")
+              ?.receiptId;
+          assert.equal(
+            (yield* invokeOnHost(host1, { chatId: chatA, path: imgB }).pipe(Effect.exit))._tag,
+            "Failure",
+          );
+          assert.equal(
+            (yield* invokeOnHost(chatB, { chatId: chatA, path: imgA }).pipe(Effect.exit))._tag,
+            "Failure",
+          );
+          assert.isUndefined(progress(chatA));
+          assert.isUndefined(progress(chatB));
           const resA = yield* invokeOnHost(host1, { chatId: chatA, path: imgA, caption: "A" });
-          const resB = yield* invokeOnHost(host1, { chatId: chatB, path: imgB, caption: "B" });
+          assert.equal(progress(chatA), resA.messageId);
+          assert.isUndefined(progress(chatB));
+          const failed = yield* invokeOnHost(chatB, { path: imgB }).pipe(
+            Effect.provideService(OrchestrationEngineService, {
+              dispatch: () => Effect.fail(new Error("rejected")),
+            } as never),
+            Effect.exit,
+          );
+          assert.equal(failed._tag, "Failure");
+          assert.equal(progress(chatB), "observed");
+          const resB = yield* invokeOnHost(chatB, { path: imgB, caption: "B" });
+          assert.equal(progress(chatB), resB.messageId);
+          assert.equal(getSharedRequestContext(chatB)?.requestId, turnB.turnId);
+          assert.equal(progress(chatA), resA.messageId);
           assert.equal(resA.chatId, chatA);
           assert.equal(resB.chatId, chatB);
           assert.equal(dispatched.length, 2);

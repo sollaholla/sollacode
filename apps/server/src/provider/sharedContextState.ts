@@ -53,6 +53,7 @@ export interface CompactRecoveryRequestEntry {
   readonly constraints?: ReadonlyArray<string> | undefined;
   readonly decisions?: ReadonlyArray<string> | undefined;
   readonly pendingWork?: string | undefined;
+  readonly visualProgress?: string | undefined;
   readonly receipts?:
     | ReadonlyArray<{
         readonly kind: string;
@@ -575,7 +576,13 @@ export class SharedContextState {
           entry.toolName === input.receipt!.toolName,
       );
       if (!exists) {
-        nextReceipts = [...current.receipts, input.receipt].slice(-MAX_RECEIPTS);
+        // Visual bookkeeping must neither evict an action receipt nor disappear
+        // during a long run of unrelated tools.
+        const all = [...current.receipts, input.receipt];
+        nextReceipts = [
+          ...all.filter((r) => r.kind !== "visual_progress").slice(-MAX_RECEIPTS),
+          ...all.filter((r) => r.kind === "visual_progress").slice(-1),
+        ];
       }
     }
 
@@ -697,7 +704,10 @@ export class SharedContextState {
         });
         continue;
       }
+      const actions = record.receipts.filter((r) => r.kind !== "visual_progress");
+      const visual = record.receipts.find((r) => r.kind === "visual_progress");
       entries.push({
+        ...(visual ? { visualProgress: visual.summary } : {}),
         chatId: record.chatId,
         requestId: record.requestId,
         workingDirectory: record.workingDirectory,
@@ -709,9 +719,9 @@ export class SharedContextState {
         ...(record.constraints.length > 0 ? { constraints: record.constraints } : {}),
         ...(record.decisions.length > 0 ? { decisions: record.decisions } : {}),
         ...(record.pendingWork ? { pendingWork: record.pendingWork } : {}),
-        ...(record.receipts.length > 0
+        ...(actions.length > 0
           ? {
-              receipts: record.receipts.map(({ kind, toolName, receiptId, summary }) => ({
+              receipts: actions.map(({ kind, toolName, receiptId, summary }) => ({
                 kind,
                 toolName,
                 receiptId,
