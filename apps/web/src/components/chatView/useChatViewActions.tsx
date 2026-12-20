@@ -186,6 +186,7 @@ export function useChatViewActions(
   const {
     promoteNextQueuedGrokMessage,
     promoteQueuedMessagesNow,
+    vibeComposerLock,
     onSend,
     onSendRef,
     sendAwayVoiceTranscriptRef,
@@ -376,6 +377,7 @@ export function useChatViewActions(
     resumeOthersBehindThisChat,
     resumeUsageLockedChoices,
     applySimilarConfigChoices,
+    vibeComposerLock,
     onSend,
     onSendRef,
     sendAwayVoiceTranscriptRef,

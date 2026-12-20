@@ -43,6 +43,7 @@ import { ComposerPendingUserInputPanel } from "../ComposerPendingUserInputPanel"
 import { ComposerPlanFollowUpBanner } from "../ComposerPlanFollowUpBanner";
 import { ComposerPreviewAnnotationCards } from "../ComposerPreviewAnnotationCards";
 import {
+  LockedComposerSend,
   ComposerPrimaryActions,
   type ComposerSendUnavailableReason,
 } from "../ComposerPrimaryActions";
@@ -201,6 +202,7 @@ export interface ComposerCollapsedMobileViewProps {
   expandMobileComposer: () => void;
   pendingPrimaryAction: PendingPrimaryActionState | null;
   isSendBusy: boolean;
+  lockMessage?: string | null;
   effectiveSendDisabledReason: string | null;
   isConnecting: boolean;
   isEnvironmentUnavailable: boolean;
@@ -354,55 +356,58 @@ export const ComposerCollapsedMobileView = memo(function ComposerCollapsedMobile
                   : "Ask anything...")}
           </button>
 
-          <button
-            type="button"
-            className={cn(
-              "flex size-8 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-30",
-              props.collapsedComposerShowsStop
-                ? "bg-destructive/90"
-                : "bg-primary/90 text-primary-foreground",
-            )}
-            disabled={props.collapsedComposerPrimaryActionDisabled}
-            aria-label={props.collapsedComposerPrimaryActionLabel}
-            onPointerDown={(event) => event.preventDefault()}
-            onClick={(event) => {
-              event.stopPropagation();
-              if (props.collapsedComposerShowsStop) {
-                props.handleInterruptPrimaryAction();
-              } else {
-                props.submitComposer(
-                  undefined,
-                  !props.hasCurrentSendableContent && props.canSendEmptyResume
-                    ? { allowEmptyResume: true }
-                    : undefined,
-                );
-              }
-            }}
-          >
-            {props.isInterrupting ? (
-              <Spinner className="size-3.5" aria-hidden="true" />
-            ) : props.collapsedComposerShowsStop ? (
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 12 12"
-                fill="currentColor"
-                aria-hidden="true"
-              >
-                <rect x="2" y="2" width="8" height="8" rx="1.5" />
-              </svg>
-            ) : (
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M8 3L8 13M8 3L4 7M8 3L12 7"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            )}
-          </button>
+          {props.lockMessage ? <LockedComposerSend message={props.lockMessage} /> : null}
+          {!props.lockMessage || props.collapsedComposerShowsStop ? (
+            <button
+              type="button"
+              className={cn(
+                "flex size-8 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-30",
+                props.collapsedComposerShowsStop
+                  ? "bg-destructive/90"
+                  : "bg-primary/90 text-primary-foreground",
+              )}
+              disabled={props.collapsedComposerPrimaryActionDisabled}
+              aria-label={props.collapsedComposerPrimaryActionLabel}
+              onPointerDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (props.collapsedComposerShowsStop) {
+                  props.handleInterruptPrimaryAction();
+                } else {
+                  props.submitComposer(
+                    undefined,
+                    !props.hasCurrentSendableContent && props.canSendEmptyResume
+                      ? { allowEmptyResume: true }
+                      : undefined,
+                  );
+                }
+              }}
+            >
+              {props.isInterrupting ? (
+                <Spinner className="size-3.5" aria-hidden="true" />
+              ) : props.collapsedComposerShowsStop ? (
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 12 12"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <rect x="2" y="2" width="8" height="8" rx="1.5" />
+                </svg>
+              ) : (
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M8 3L8 13M8 3L4 7M8 3L12 7"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              )}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </>
@@ -672,6 +677,7 @@ export interface ComposerEditorSectionProps {
   showMobilePendingAnswerActions: boolean;
   pendingPrimaryAction: PendingPrimaryActionState | null;
   isSendBusy: boolean;
+  lockMessage?: string | null;
   effectiveSendDisabledReason: string | null;
   isEnvironmentUnavailable: boolean;
   unavailableReason: ComposerSendUnavailableReason | null;
@@ -708,6 +714,7 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
 
   return (
     <div
+      inert={!!props.lockMessage}
       ref={props.onMenuAnchorRef}
       className={cn(
         "relative px-3 pb-2 sm:px-4",
@@ -857,7 +864,10 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
           onPaste={props.onComposerPaste}
           placeholder={placeholder}
           disabled={
-            props.isConnecting || props.isComposerApprovalState || props.projectSelectionRequired
+            !!props.lockMessage ||
+            props.isConnecting ||
+            props.isComposerApprovalState ||
+            props.projectSelectionRequired
           }
         />
         {!props.isComposerApprovalState ? (

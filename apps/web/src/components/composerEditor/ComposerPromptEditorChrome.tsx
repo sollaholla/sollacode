@@ -208,7 +208,8 @@ export function NativeIOSComposerView({
               <span className="truncate">{formatTerminalContextLabel(context)}</span>
               <button
                 type="button"
-                className="relative inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                disabled={disabled}
+                className="relative inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
                 aria-label={`Remove ${formatTerminalContextLabel(context)}`}
                 onClick={() => onRemoveTerminalContext(context.id)}
               >
@@ -326,6 +327,7 @@ export function LexicalComposerView({
   terminalContexts,
   skills,
   providerSlashCommands,
+  disabled,
   placeholder,
   className,
   ariaDescribedBy,
@@ -341,6 +343,7 @@ export function LexicalComposerView({
   readonly terminalContexts: ReadonlyArray<TerminalContextDraft>;
   readonly skills: ReadonlyArray<ServerProviderSkill>;
   readonly providerSlashCommands: ReadonlyArray<ServerProviderSlashCommand>;
+  readonly disabled: boolean;
   readonly placeholder: string;
   readonly className: string | undefined;
   readonly ariaDescribedBy: string | undefined;
@@ -361,11 +364,13 @@ export function LexicalComposerView({
               <ContentEditable
                 className={cn(
                   "col-start-1 row-start-1 block min-h-17.5 w-full min-w-0 self-start whitespace-pre-wrap wrap-break-word bg-transparent text-[16px] leading-relaxed text-foreground focus:outline-none sm:text-[14px]",
+                  disabled && "cursor-not-allowed",
                   className,
                 )}
                 data-testid="composer-editor"
                 {...NO_INLINE_PREDICTIONS}
                 aria-label="Message composer"
+                aria-disabled={disabled || undefined}
                 aria-placeholder={placeholder}
                 aria-describedby={ariaDescribedBy}
                 aria-invalid={ariaInvalid || undefined}

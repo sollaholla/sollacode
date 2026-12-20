@@ -1521,7 +1521,15 @@ export const VibeBoardDeployFailure = Schema.Struct({
 });
 export type VibeBoardDeployFailure = typeof VibeBoardDeployFailure.Type;
 
+/** Stable links for lifecycle chats that can serve more than one item. */
+export const VibeItemChatLink = Schema.Struct({
+  itemId: VibeItemId,
+  threadId: ThreadId,
+});
+export type VibeItemChatLink = typeof VibeItemChatLink.Type;
+
 export const VibeBoardSummary = Schema.Struct({
+  itemChatLinks: Schema.optionalKey(Schema.Array(VibeItemChatLink)),
   projectId: ProjectId,
   status: VibeBoardStatus,
   maxConcurrentAgents: NonNegativeInt,

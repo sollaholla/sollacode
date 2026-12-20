@@ -256,6 +256,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { SidebarTrigger } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
 import { TOOLBAR_CONTROL_OUTLINE_SURFACE } from "../ui/toolbar-control";
+import { vibeWorkingCount } from "./vibeWorkingCount";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
 import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
@@ -3189,6 +3190,13 @@ export function VibeBoardPage({
     () => ({ ...serverColumns, queued: displayedQueued }),
     [displayedQueued, serverColumns],
   );
+  const working = useMemo(() => {
+    let waiting = 0;
+    for (const item of columns.inProgress) {
+      if (item.status === "waiting-resource" || item.status === "waiting-merge") waiting++;
+    }
+    return vibeWorkingCount(columns.inProgress.length - waiting, waiting);
+  }, [columns.inProgress]);
   const queuedItemIdSet = useMemo(
     () => new Set<string>(columns.queued.map((item) => item.itemId)),
     [columns.queued],
@@ -5408,7 +5416,7 @@ export function VibeBoardPage({
           },
         ]
       : []),
-    { key: "in-progress", label: "In progress", count: columns.inProgress.length },
+    { key: "in-progress", label: "In progress", count: working.total },
     { key: "in-review", label: "In review", count: columns.inReview.length },
     { key: "done", label: "Staged", count: columns.done.length },
   ];
@@ -7363,6 +7371,7 @@ export function VibeBoardPage({
             >
               {mobileColumnTabs.map((tab) => {
                 const active = effectiveMobileColumn === tab.key;
+                const split = tab.key === "in-progress" && working.description;
                 return (
                   <button
                     key={tab.key}
@@ -7371,6 +7380,8 @@ export function VibeBoardPage({
                     role="tab"
                     id={`${columnId}-tab-${tab.key}`}
                     aria-selected={active}
+                    aria-label={split ? `${tab.label}, ${split}` : undefined}
+                    title={split || undefined}
                     aria-controls={`${columnId}-panel-${tab.key}`}
                     tabIndex={active ? 0 : -1}
                     onClick={() => setMobileColumn(tab.key)}
@@ -7401,7 +7412,7 @@ export function VibeBoardPage({
                         active ? "opacity-90" : "opacity-70",
                       )}
                     >
-                      {tab.count}
+                      {split ? working.label : tab.count}
                     </span>
                   </button>
                 );
@@ -7932,9 +7943,22 @@ export function VibeBoardPage({
                           <span className="text-xs font-semibold tracking-tight text-foreground">
                             In progress
                           </span>
-                          <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                            {columns.inProgress.length}
-                          </span>
+                          <Tooltip disabled={!working.description}>
+                            <TooltipTrigger
+                              render={<span />}
+                              tabIndex={working.description ? 0 : undefined}
+                              data-slot="vibe-in-progress-count"
+                              className="shrink-0 whitespace-nowrap rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground"
+                            >
+                              <span aria-hidden={working.description ? true : undefined}>
+                                {working.label}
+                              </span>
+                              {working.description && (
+                                <span className="sr-only">{working.description}</span>
+                              )}
+                            </TooltipTrigger>
+                            <TooltipPopup>{working.description}</TooltipPopup>
+                          </Tooltip>
                         </div>
                       </div>
                     }
@@ -9313,9 +9337,10 @@ export function VibeBoardPage({
           environmentSettings={environmentSettings}
           tagStyles={board?.tagStyles}
           onInspectItem={openItem}
-          onOpenThread={(threadId) =>
+          onOpenThread={(threadId, parent) =>
             void navigate({
               to: "/$environmentId/$threadId",
+              ...(parent ? { search: { vibeParent: parent } } : {}),
               params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
             })
           }

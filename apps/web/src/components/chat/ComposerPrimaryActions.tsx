@@ -8,7 +8,13 @@ import {
   type MouseEventHandler,
   type PointerEventHandler,
 } from "react";
-import { ChevronDownIcon, ChevronLeftIcon, MicIcon, RefreshCwIcon } from "lucide-react";
+import {
+  ArrowUpIcon,
+  ChevronDownIcon,
+  ChevronLeftIcon,
+  MicIcon,
+  RefreshCwIcon,
+} from "lucide-react";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
 import { readLocalApi } from "~/localApi";
@@ -27,6 +33,26 @@ interface PendingActionState {
   isResponding: boolean;
   isComplete: boolean;
   submitLabel?: string;
+}
+
+export function LockedComposerSend({ message }: { message: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-label="Send message"
+            aria-disabled="true"
+            className="flex size-8 shrink-0 cursor-not-allowed items-center justify-center rounded-[9px] border border-input bg-muted text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          />
+        }
+      >
+        <ArrowUpIcon aria-hidden="true" className="size-4" />
+      </TooltipTrigger>
+      <TooltipPopup side="top">{message}</TooltipPopup>
+    </Tooltip>
+  );
 }
 
 export type ComposerSendUnavailableReason =
@@ -59,6 +85,7 @@ interface ComposerPrimaryActionsProps {
   planFollowUpRefines?: boolean;
   promptHasText: boolean;
   isSendBusy: boolean;
+  lockMessage?: string | null;
   sendDisabledReason: string | null;
   isConnecting: boolean;
   isEnvironmentUnavailable: boolean;
@@ -171,6 +198,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   planFollowUpRefines = true,
   promptHasText,
   isSendBusy,
+  lockMessage,
   sendDisabledReason,
   isConnecting,
   isEnvironmentUnavailable,
@@ -476,11 +504,12 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     );
   }
 
+  if (lockMessage && !isRunning) return <LockedComposerSend message={lockMessage} />;
   if (isRunning && !sendWhileRunning) {
     return (
       <div className="flex items-center justify-end gap-1.5">
         {settingsUpdateAction}
-        {microphoneAction}
+        {lockMessage ? <LockedComposerSend message={lockMessage} /> : microphoneAction}
         <button
           type="button"
           className="relative flex size-8 cursor-pointer items-center justify-center rounded-full bg-destructive/90 text-white shadow-destructive/24 inset-shadow-[0_1px_--theme(--color-white/16%)] transition-[background-color,transform,box-shadow] duration-150 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-9 hover:bg-destructive hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background active:inset-shadow-[0_1px_--theme(--color-black/8%)] active:shadow-none"

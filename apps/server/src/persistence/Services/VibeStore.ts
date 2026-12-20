@@ -1,3 +1,4 @@
+import type { VibeActiveComposerLock } from "@t3tools/shared/vibe";
 import type { makeProcessRegistry } from "../../vibe/processRegistry.ts";
 import type * as PubSub from "effect/PubSub";
 import {
@@ -16,6 +17,7 @@ import {
   VibeAutoIntakeRunId,
   VibeAutoIntakeStatus,
   VibeBoard,
+  type VibeItemChatLink,
   VibeDeployWorkflowFile,
   VibeItem,
   VibeNote,
@@ -381,6 +383,9 @@ export interface VibeProcessSessionInfo {
 export interface VibeStoreShape {
   readonly runtimeEpoch: string;
   readonly processes?: ReturnType<typeof makeProcessRegistry>;
+  readonly getActiveComposerLockForThread?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<VibeActiveComposerLock | null, ProjectionRepositoryError>;
   readonly listRecentProjectRoots: (
     excludingProjectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<string>, ProjectionRepositoryError>;
@@ -736,6 +741,10 @@ export interface VibeStoreShape {
   >;
   readonly attentionItems: () => Effect.Effect<
     ReadonlyArray<VibeAttentionItemRow>,
+    ProjectionRepositoryError
+  >;
+  readonly itemChatLinks: () => Effect.Effect<
+    ReadonlyArray<VibeItemChatLink & { readonly projectId: ProjectId }>,
     ProjectionRepositoryError
   >;
   readonly activeDeployCounts: (projectId?: ProjectId) => Effect.Effect<

@@ -13180,6 +13180,94 @@ describe("VibeBoardPage", () => {
   });
 
   defineTest(
+    "shows active and waiting counts in both In progress headers",
+    async () => {
+      const page = inBrowser ? (await import("vite-plus/test/browser")).page : null;
+      if (page) await import("../../index.css");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        for (const [active, waiting, label] of [
+          [6, 0, "6"],
+          [5, 1, "5/1"],
+          [0, 2, "0/2"],
+          [12, 10, "12/10"],
+          [1, 0, "1"],
+        ] as const) {
+          fixture.boardResult = AsyncResult.success(
+            makeSnapshot({
+              items: [
+                ...Array.from({ length: active }, (_, i) => makeItem("active-" + i, "working")),
+                ...Array.from({ length: waiting }, (_, i) =>
+                  makeItem("waiting-" + i, i % 2 ? "waiting-merge" : "waiting-resource"),
+                ),
+                makeItem("queued", "queued"),
+              ],
+            }),
+          );
+          await render();
+          const badge = container.querySelector<HTMLElement>(
+            '[data-slot="vibe-in-progress-count"]',
+          )!;
+          const tab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) =>
+            t.textContent?.startsWith("In progress"),
+          )!;
+          expect(badge.firstElementChild?.textContent).toBe(label);
+          expect(tab.lastElementChild?.textContent).toBe(label);
+          if (!waiting) {
+            expect(tab.hasAttribute("aria-label")).toBe(false);
+            continue;
+          }
+          const detail =
+            active + " active, " + waiting + " waiting, " + (active + waiting) + " total";
+          expect(tab.getAttribute("aria-label")).toBe("In progress, " + detail);
+          expect(tab.title).toBe(detail);
+          expect(badge.textContent).toContain(detail);
+          if (page && active === 12) {
+            for (const width of [1280, 320]) {
+              await act(async () => page.viewport(width, 760));
+              await render();
+              const visible = width === 320 ? tab : badge;
+              if (width === 320) {
+                await act(async () => tab.click());
+                expect(tab.getAttribute("aria-selected")).toBe("true");
+              } else {
+                await act(async () => badge.focus());
+                expect(document.activeElement).toBe(badge);
+                const popup = () => document.querySelector('[data-slot="tooltip-popup"]');
+                await vi.waitFor(async () => {
+                  await act(
+                    async () =>
+                      new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+                  );
+                  expect(popup()?.textContent).toContain(detail);
+                });
+                await act(async () => badge.blur());
+                await vi.waitFor(async () => {
+                  await act(
+                    async () =>
+                      new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+                  );
+                  expect(popup()).toBeNull();
+                });
+              }
+              expect(visible.clientWidth).toBeGreaterThan(0);
+              expect(visible.scrollWidth).toBeLessThanOrEqual(visible.clientWidth + 1);
+              expect(visible.getBoundingClientRect().height).toBeLessThan(32);
+            }
+          }
+        }
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+    20000,
+  );
+
+  defineTest(
     "offers direct Retry once per request on Needs you cards with stale activity",
     async () => {
       const at = new Date(Date.now() - 18 * 60000).toISOString();

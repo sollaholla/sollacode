@@ -52,6 +52,7 @@ import { HostVitalsChip } from "../chat/HostVitalsChip";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { SidebarTrigger } from "../ui/sidebar";
+import { vibeWorkingCount } from "./vibeWorkingCount";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { VibeDeployEtaProgress } from "./VibeDeployEtaProgress";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
@@ -283,6 +284,10 @@ function VibeProjectCard({
   } = entry;
   const activeAgents = displayStatus?.activeAgents ?? 0;
   const maxAgents = board?.maxConcurrentAgents ?? 1;
+  const working = vibeWorkingCount(
+    board?.counts.working ?? 0,
+    (board?.counts.waitingResource ?? 0) + (board?.counts.waitingMerge ?? 0),
+  );
   const scheduled = board?.counts.scheduled ?? 0;
   const routing = board?.counts.routing ?? 0;
   // Future and paused schedules are a subset of the server's queued rows.
@@ -408,20 +413,21 @@ function VibeProjectCard({
           <div className="text-[10px] text-muted-foreground">Queue</div>
         </div>
         <div
+          data-slot="vibe-overview-working-tile"
+          title={working.description}
           className={cn(
-            "rounded-lg px-1.5 py-1.5",
-            (board?.counts.working ?? 0) > 0 ? "bg-sky-500/12" : "bg-muted/45",
+            "relative z-10 rounded-lg px-1.5 py-1.5",
+            working.total > 0 ? "bg-sky-500/12" : "bg-muted/45",
           )}
         >
           <div
             className={cn(
-              "tabular-nums font-semibold",
-              (board?.counts.working ?? 0) > 0
-                ? "text-sky-700 dark:text-sky-300"
-                : "text-foreground",
+              "whitespace-nowrap tabular-nums font-semibold",
+              working.total > 0 ? "text-sky-700 dark:text-sky-300" : "text-foreground",
             )}
           >
-            {board?.counts.working ?? 0}
+            <span aria-hidden={working.description ? true : undefined}>{working.label}</span>
+            {working.description && <span className="sr-only">{working.description}</span>}
           </div>
           <div className="text-[10px] text-muted-foreground">Working</div>
         </div>

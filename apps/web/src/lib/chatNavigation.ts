@@ -1,3 +1,5 @@
+import { vibeItemChatsAtom } from "../state/vibeItemChats";
+import { projectVibeChat, isVibeItemChat } from "../vibeItemChats";
 import { useRouter } from "@tanstack/react-router";
 import { resolveChatNavigation } from "@t3tools/client-runtime/state/chat-navigation";
 import { type EnvironmentId, type ScopedThreadRef, type ThreadId } from "@t3tools/contracts";
@@ -58,7 +60,19 @@ export function navigateToChat(input: {
 
   const resolved = resolveChatNavigation({
     targetRef: canonicalTarget,
-    getThread: readThreadShell,
+    getThread: (ref) => {
+      const thread = readThreadShell(ref);
+      if (!thread || !isVibeItemChat(thread.id)) return thread;
+      const preferred =
+        input.currentRouteOwnerRef?.environmentId === ref.environmentId
+          ? input.currentRouteOwnerRef.threadId
+          : null;
+      return projectVibeChat(
+        thread,
+        appAtomRegistry.get(vibeItemChatsAtom(ref.environmentId)).groups,
+        preferred,
+      );
+    },
     wasSideChatPromoted: wasSideChatPromotedHere,
     getOwningAgentId: (owningThreadId) =>
       readCachedOwningAgentId(canonicalTarget.environmentId, owningThreadId),
