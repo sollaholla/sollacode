@@ -20,6 +20,7 @@ import {
   type OrchestrationEvent,
 } from "@t3tools/contracts";
 import { McpSchema, McpServer } from "effect/unstable/ai";
+import { directReplyKey } from "./context.ts";
 import { WorkspaceConsultToolkit } from "./tools.ts";
 import { WorkspaceConsultToolkitHandlersLive } from "./handlers.ts";
 import * as Crypto from "effect/Crypto";
@@ -2710,6 +2711,39 @@ it.effect("ignores a stale pause after switching providers or settling", () =>
     }
   }),
 );
+it.effect("replaying a saved ask leaves a later direct reply waiter untouched", () =>
+  Effect.gen(function* () {
+    const input = { ...ask(medicalThreadId), retryKey: "original" };
+    const { layer, commands, state } = makeHarness({});
+    const sent = yield* consultAsk(input, layer);
+    const message = startedMessage(commands);
+    state.messages = [{ ...message, id: message.messageId, createdAt: iso }];
+
+    const deferred = yield* Deferred.make<string>();
+    const directReplies: ConsultDirectReplyRegistry = new Map([
+      [directReplyKey(agentThreadId, medicalThreadId), [{ deferred }]],
+    ]);
+    for (const delivery of ["queued", "failed"] as const) {
+      if (delivery === "failed") state.receipt = { failed: true, turnId: null };
+      const replay = yield* consultAsk(input, layer, { directReplies });
+      assert.strictEqual(replay.delivery, delivery);
+      assert.strictEqual(replay.messageId, sent.messageId);
+      assert.isFalse(yield* Deferred.isDone(deferred));
+    }
+
+    const fresh = yield* consultAsk(
+      { ...ask(medicalThreadId), question: "Here is the new answer." },
+      layer,
+      { directReplies },
+    );
+    assert.isTrue(fresh.answered);
+    assert.isTrue(yield* Deferred.isDone(deferred));
+    assert.strictEqual(yield* Deferred.await(deferred), "Here is the new answer.");
+    assert.strictEqual(directReplies.size, 0);
+    assert.lengthOf(commands, 1);
+  }),
+);
+
 it.effect("tracks a saved ask across restart and never dispatches a failed retry twice", () =>
   Effect.gen(function* () {
     const input = { ...ask(medicalThreadId), retryKey: "attempt-one" };

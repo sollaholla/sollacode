@@ -216,6 +216,44 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
     destination = { kind: "project", project, modelSelection };
   }
 
+  // Resolve saved asks before handing off a direct reply. A newer waiter
+  // must never receive a replay of an earlier question.
+  const now = yield* DateTime.now;
+  const nowMs = DateTime.toEpochMillis(now);
+  const target = destination.kind === "thread" ? destination.thread : undefined;
+  // The orchestration engine deduplicates command IDs durably, including concurrent
+  // dispatches. Never bind a retry to a different sender, target or question.
+  const scope =
+    input.retryKey !== undefined
+      ? ["key", input.retryKey]
+      : ["turn", callerThread?.latestTurn?.turnId ?? Math.floor(nowMs / ASK_WINDOW_MS)];
+  const sendKey = target
+    ? NodeCrypto.createHash("sha256")
+        .update(JSON.stringify([actor.threadId, senderThreadId, target.id, scope, question]))
+        .digest("hex")
+    : yield* randomId;
+  const messageId = MessageId.make("consult-" + sendKey);
+  const previous =
+    target && projection.getThreadMessageById
+      ? Option.getOrNull(
+          yield* projection
+            .getThreadMessageById(target.id, messageId)
+            .pipe(Effect.mapError(failed("checking a previous ask"))),
+        )
+      : null;
+  if (previous && target) {
+    const outcome = yield* readDelivery(projection, target.id, messageId, previous.createdAt);
+    return consultResult({
+      action: "ask",
+      threadId: target.id,
+      messageId,
+      delivery: outcome.delivery,
+      answered: outcome.delivery === "answered",
+      ...(outcome.delivery === "answered" ? { answerMessageId: outcome.reply.id } : {}),
+      status: "Already saved. " + deliveryStatus(target.id, messageId, outcome.delivery),
+    });
+  }
+
   // Wait for the reply, but never indefinitely: the caller gets the thread
   // id either way and can poll `read_thread`.
   const waitMs = Math.min(MAX_WAIT_MS, Math.max(0, Math.trunc(input.waitMs ?? DEFAULT_WAIT_MS)));
@@ -293,45 +331,10 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
     });
   }
 
-  const now = yield* DateTime.now;
-  const nowMs = DateTime.toEpochMillis(now);
   const targetLabel =
     destination.kind === "thread"
       ? 'thread "' + destination.thread.id + '"'
       : 'project "' + destination.project.id + '"';
-  const target = destination.kind === "thread" ? destination.thread : undefined;
-  // The orchestration engine deduplicates command IDs durably, including concurrent
-  // dispatches. Never bind a retry to a different sender, target or question.
-  const scope =
-    input.retryKey !== undefined
-      ? ["key", input.retryKey]
-      : ["turn", callerThread?.latestTurn?.turnId ?? Math.floor(nowMs / ASK_WINDOW_MS)];
-  const sendKey = target
-    ? NodeCrypto.createHash("sha256")
-        .update(JSON.stringify([actor.threadId, senderThreadId, target.id, scope, question]))
-        .digest("hex")
-    : yield* randomId;
-  const messageId = MessageId.make("consult-" + sendKey);
-  const previous =
-    target && projection.getThreadMessageById
-      ? Option.getOrNull(
-          yield* projection
-            .getThreadMessageById(target.id, messageId)
-            .pipe(Effect.mapError(failed("checking a previous ask"))),
-        )
-      : null;
-  if (previous && target) {
-    const outcome = yield* readDelivery(projection, target.id, messageId, previous.createdAt);
-    return consultResult({
-      action: "ask",
-      threadId: target.id,
-      messageId,
-      delivery: outcome.delivery,
-      answered: outcome.delivery === "answered",
-      ...(outcome.delivery === "answered" ? { answerMessageId: outcome.reply.id } : {}),
-      status: "Already saved. " + deliveryStatus(target.id, messageId, outcome.delivery),
-    });
-  }
   const refuse = (cause: string) =>
     new WorkspaceConsultRefusedError({
       reason: `Cannot send to ${targetLabel}: ${cause}. ${recovery}`,
