@@ -6344,6 +6344,29 @@ describe("VibeScheduler deploy failure recovery", () => {
       ),
   );
 
+  it.effect("keeps a configuration repair separate from a release retry", () =>
+    deployRecoveryFixture(() =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const deploy = yield* launchTestDeploy("v9.0.0");
+        yield* boards.submitDeployResult({
+          threadId: deploy.threadId,
+          status: "failed",
+          failureCategory: "configuration",
+          summary: "Installation succeeded but publication was blocked.",
+        });
+        const repair = (yield* boards.snapshot(projectId)).items.find(
+          (item) => item.deployRecovery?.releaseId === deploy.releaseId,
+        );
+        assert.ok(repair);
+        assert.include(repair.description, "Preserve successful installs");
+        assert.include(repair.description, "Do not publish, redeploy");
+        assert.include(repair.description, "Submit the repair and its verification for review");
+        assert.notInclude(repair.description, "retry the deploy");
+      }),
+    ),
+  );
+
   it.effect(
     "keeps unrelated active board items running on configuration/authentication deploy failures, handles active re-fail/capacity holds, and cleanly upgrades to blocking recovery on code build failures",
     () =>

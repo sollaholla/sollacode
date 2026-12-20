@@ -728,6 +728,10 @@ for (const kind of [
         String(readSharedInput(secondInput.input!).protocol),
         "never spawn subagents, delegate to them or open chats",
       );
+      assert.include(
+        String(readSharedInput(secondInput.input!).protocol),
+        "authorized vibe_board triage, queueing or automatic board processing",
+      );
       assert.equal(secondInput.liveSteerTarget?.activeTurnId, "turn-" + host());
       assert.deepInclude(readSharedInput(secondInput.input!), {
         workingDirectory: "/projects/chat-b",
@@ -774,6 +778,14 @@ it.effect("keeps the independent review role on shared Vibe requests and follow-
       ["request", "followUp", "request"],
     );
     for (const frame of frames) {
+      assert.include(
+        String(frame.protocol),
+        "authorized vibe_board triage, queueing or automatic board processing",
+      );
+      assert.include(
+        String(frame.protocol),
+        "Do not disable schedules or hold ordinary items solely because of shared mode.",
+      );
       assert.include(String(frame.protocol), "Only with explicit authorization");
       assert.include(String(frame.protocol), "workspace_consult with an existing threadId");
       assert.include(String(frame.protocol), "never projectId");

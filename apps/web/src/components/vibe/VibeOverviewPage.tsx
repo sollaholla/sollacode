@@ -375,7 +375,7 @@ function VibeProjectCard({
   // Future and paused schedules are a subset of the server's queued rows.
   const ready = Math.max(0, (board?.counts.queued ?? 0) - scheduled);
   const needsYou = board?.counts.needsYou ?? 0;
-  const queueLabel = `${needsYou} ${needsYou === 1 ? "item needs" : "items need"} your attention. ${ready} queued.`;
+  const queueLabel = `${ready} queued. ${needsYou} ${needsYou === 1 ? "item needs" : "items need"} your attention.`;
 
   const deploy = board?.activeDeployCount ? board.activeDeploy : null;
   const projectButton = (
@@ -505,11 +505,11 @@ function VibeProjectCard({
               aria-hidden="true"
               className="whitespace-nowrap tabular-nums font-semibold text-foreground"
             >
-              {needsYou}
-              {ready > 0 && (
+              <span className="dark:text-white">{ready}</span>
+              {needsYou > 0 && (
                 <>
-                  {" "}
-                  • <span className="text-yellow-800 dark:text-yellow-300">{ready}</span>
+                  {" • "}
+                  <span className="text-yellow-800 dark:text-yellow-300">{needsYou}</span>
                 </>
               )}
             </div>
