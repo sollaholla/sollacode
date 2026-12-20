@@ -1535,6 +1535,15 @@ export const VibeBoardSummary = Schema.Struct({
   attentionItems: Schema.optionalKey(Schema.Array(VibeBoardAttentionItem)),
   /** Queued and running deployments. */
   activeDeployCount: Schema.optionalKey(NonNegativeInt),
+  /** Primary running deployment with an estimate, if available. */
+  activeDeploy: Schema.optionalKey(
+    Schema.Struct({
+      releaseId: VibeReleaseId,
+      deployStatus: Schema.Literal("running"),
+      deployStartedAt: Schema.NullOr(IsoDateTime),
+      deployEstimatedCompletionAt: IsoDateTime,
+    }),
+  ),
   /** Releases whose latest Deploy Agent run failed. */
   deployFailures: Schema.optionalKey(Schema.Array(VibeBoardDeployFailure)),
   /** Active or most recent board-level steering run and its steering chat thread. */

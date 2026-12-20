@@ -5490,7 +5490,7 @@ export const make = Effect.gen(function* () {
       const rows = candidatesByProject.get(board.projectId);
       if (rows) failuresByProject.set(board.projectId, yield* currentDeployFailures(board, rows));
     }
-    const activeDeploysByProject = new Map(activeDeploys.map((row) => [row.projectId, row.count]));
+    const activeDeploysByProject = new Map(activeDeploys.map((row) => [row.projectId, row]));
     const steeringByProject = new Map<ProjectId, VibeBoardSteeringState | null>();
     for (const board of boards) {
       if (board.steeringThreadId != null) {
@@ -5564,6 +5564,7 @@ export const make = Effect.gen(function* () {
         error: row.error,
         at: row.at,
       }));
+      const deploy = activeDeploysByProject.get(board.projectId);
       return {
         projectId: board.projectId,
         status: board.status,
@@ -5596,7 +5597,17 @@ export const make = Effect.gen(function* () {
             message: row.attention.message,
             at: row.attention.at,
           })),
-        activeDeployCount: activeDeploysByProject.get(board.projectId) ?? 0,
+        activeDeployCount: deploy?.count ?? 0,
+        ...(deploy?.deployStatus === "running" && deploy.deployEstimatedCompletionAt
+          ? {
+              activeDeploy: {
+                releaseId: deploy.releaseId,
+                deployStatus: deploy.deployStatus,
+                deployStartedAt: deploy.deployStartedAt,
+                deployEstimatedCompletionAt: deploy.deployEstimatedCompletionAt,
+              },
+            }
+          : {}),
         ...(boardDeployFailures.length > 0 ? { deployFailures: boardDeployFailures } : {}),
         ...(steeringByProject.has(board.projectId)
           ? { steering: steeringByProject.get(board.projectId) ?? null }

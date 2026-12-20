@@ -2063,13 +2063,29 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
 
     const activeDeployCountRows = SqlSchema.findAll({
       Request: Schema.UndefinedOr(ProjectId),
-      Result: Schema.Struct({ projectId: ProjectId, count: NonNegativeInt }),
+      Result: Schema.Struct({
+        projectId: ProjectId,
+        count: NonNegativeInt,
+        releaseId: VibeReleaseId,
+        deployStatus: Schema.Literals(["queued", "running"]),
+        deployStartedAt: Schema.NullOr(IsoDateTime),
+        deployEstimatedCompletionAt: Schema.NullOr(IsoDateTime),
+      }),
       execute: (projectId) => sql`
-      SELECT project_id AS "projectId", COUNT(*) AS count
-      FROM vibe_releases
-      WHERE deploy_status IN ('queued', 'running')
-        ${projectId === undefined ? sql`` : sql`AND project_id = ${projectId}`}
-      GROUP BY project_id
+      SELECT projectId, count, releaseId, deployStatus, deployStartedAt, deployEstimatedCompletionAt
+      FROM (
+        SELECT project_id AS projectId, COUNT(*) OVER (PARTITION BY project_id) AS count,
+          release_id AS releaseId, deploy_status AS deployStatus,
+          deploy_started_at AS deployStartedAt, deploy_estimated_completion_at AS deployEstimatedCompletionAt,
+          ROW_NUMBER() OVER (
+            PARTITION BY project_id
+            ORDER BY (deploy_status = 'running' AND deploy_estimated_completion_at IS NOT NULL) DESC,
+              created_at DESC, release_id DESC
+          ) AS rank
+        FROM vibe_releases
+        WHERE deploy_status IN ('queued', 'running')
+          ${projectId === undefined ? sql`` : sql`AND project_id = ${projectId}`}
+      ) WHERE rank = 1
     `,
     });
 

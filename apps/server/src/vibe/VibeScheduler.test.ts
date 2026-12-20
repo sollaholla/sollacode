@@ -9728,6 +9728,8 @@ describe("VibeBoards", () => {
           ...baseRelease,
           releaseId: VibeReleaseId.make("rel-running"),
           deployStatus: "running",
+          deployStartedAt: "2026-06-01T12:00:00.000Z",
+          deployEstimatedCompletionAt: "2026-06-01T12:10:00.000Z",
         });
         yield* store.insertRelease({
           ...baseRelease,
@@ -9755,6 +9757,12 @@ describe("VibeBoards", () => {
           needsYou: 0,
         });
         assert.strictEqual(summary.activeDeployCount, 2);
+        assert.deepStrictEqual(summary.activeDeploy, {
+          releaseId: VibeReleaseId.make("rel-running"),
+          deployStatus: "running",
+          deployStartedAt: "2026-06-01T12:00:00.000Z",
+          deployEstimatedCompletionAt: "2026-06-01T12:10:00.000Z",
+        });
 
         const snap = yield* boards.snapshot(projectId);
         assert.strictEqual(snap.activeDeployCount, 2);

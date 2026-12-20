@@ -738,10 +738,15 @@ export interface VibeStoreShape {
     ReadonlyArray<VibeAttentionItemRow>,
     ProjectionRepositoryError
   >;
-  readonly activeDeployCounts: (
-    projectId?: ProjectId,
-  ) => Effect.Effect<
-    ReadonlyArray<{ readonly projectId: ProjectId; readonly count: number }>,
+  readonly activeDeployCounts: (projectId?: ProjectId) => Effect.Effect<
+    ReadonlyArray<{
+      readonly projectId: ProjectId;
+      readonly releaseId: VibeReleaseId;
+      readonly deployStatus: "running" | "queued";
+      readonly deployStartedAt: IsoDateTime | null;
+      readonly deployEstimatedCompletionAt: IsoDateTime | null;
+      readonly count: number;
+    }>,
     ProjectionRepositoryError
   >;
   readonly deployAlertCandidates: (
