@@ -1,3 +1,12 @@
+import {
+  type InspectionAction,
+  folderStamp,
+  inspectionFor,
+  inspectionStatus,
+  contentRevision,
+  recordChecks,
+  specific,
+} from "./inspection.ts";
 // @effect-diagnostics nodeBuiltinImport:off - Attachment persistence writes uploaded Vibe item images to the host attachments directory.
 import { streamItemImages } from "./streamItemImages.ts";
 import { getLiveSharedTurn } from "../provider/sharedConversationRegistry.ts";
@@ -340,6 +349,7 @@ import {
   cleanUpOrphanedVibeWorktree,
   cleanUpVibeItemDetailed,
   commitVibeWorktreeLeftovers,
+  checkoutFromFingerprint,
   checkoutFingerprint,
   countOrphanedVibeWorktreeDirs,
   findLandedVibeCommit,
@@ -402,6 +412,7 @@ import {
 import { makeVibeRepositoryBootstrap } from "./vibeRepositoryBootstrap.ts";
 import { makeVibeGitRunner } from "./vibeGitRunner.ts";
 import {
+  ownerSteeringFromNotes,
   appendQueuedSteeringNote,
   extractQueuedSteeringSection,
   QUEUED_STEER_NOTE_PREFIX,
@@ -999,11 +1010,13 @@ export interface VibeBoardsShape {
   readonly reportProgress: (input: {
     readonly threadId: ThreadId;
     readonly text: string;
-  }) => Effect.Effect<void, VibeError>;
+    readonly inspection?: InspectionAction;
+  }) => Effect.Effect<string | void, VibeError>;
   /** MCP: the worker chat hands its item in for review. */
   readonly submitWork: (input: {
     readonly threadId: ThreadId;
     readonly summary: string;
+    readonly inspectionRevision?: string;
   }) => Effect.Effect<void, VibeError>;
   readonly ciReceipts: (threadId: ThreadId, criterion?: string) => Effect.Effect<string, VibeError>;
   /** MCP: the reviewer chat bound to the open review submits its grades, once. */
@@ -12957,45 +12970,239 @@ export const make = Effect.gen(function* () {
   const notVibeChat = () =>
     new VibeNotFoundError({ detail: "This chat is not working an item on a Vibe board." });
 
-  const reportProgress: VibeBoardsShape["reportProgress"] = ({ threadId, text }) =>
+  const inspectRevision = Effect.fn("VibeBoards.inspectRevision")(function* (item: VibeItemRecord) {
+    let root = item.worktreePath;
+    if (!root) {
+      const project = yield* projections
+        .getProjectShellById(item.projectId)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      root = Option.getOrNull(project)?.workspaceRoot ?? null;
+    }
+    if (!root)
+      return yield* new VibeInvalidRequestError({
+        detail: "Cannot locate the inspection checkout.",
+      });
+    const fingerprint = yield* workspaceFingerprint(git, root).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    const tree = checkoutFromFingerprint(fingerprint)?.worktreeTree;
+    if (!tree && item.workspaceKind === "worktree")
+      return yield* new VibeInvalidRequestError({
+        detail: "Cannot verify the current checkout. Restore Git access before inspection.",
+      });
+    const stamp =
+      tree ??
+      (yield* Effect.tryPromise(() => folderStamp(root)).pipe(
+        Effect.mapError(
+          () =>
+            new VibeInvalidRequestError({
+              detail:
+                "Cannot inspect this folder. Check permissions or use a smaller project root.",
+            }),
+        ),
+      ));
+    return contentRevision(inspectionFor(item), stamp);
+  });
+
+  const inspectionProgress = (threadId: ThreadId, text: string, input: InspectionAction) =>
     withLock(
       Effect.gen(function* () {
-        if (isVibeDeployThreadId(threadId)) {
-          const release = yield* store
-            .getReleaseByDeployThread(threadId)
-            .pipe(Effect.mapError(storeFailure("finding this chat's release deploy")));
-          if (Option.isNone(release)) return yield* notVibeChat();
-          if (release.value.deployStatus === "running" || release.value.deployStatus === "queued") {
-            const summary = clip(text, VIBE_DEPLOY_SUMMARY_MAX_LENGTH);
-            if (summary.length > 0) {
-              yield* store
-                .saveRelease({ ...release.value, deploySummary: summary })
-                .pipe(Effect.mapError(storeFailure("saving deploy progress")));
+        const owner = yield* itemForChat(threadId);
+        if (!owner || owner.isRelease) return yield* notVibeChat();
+        const { item, review } = owner;
+        const invalid = (detail: string) => new VibeInvalidRequestError({ detail });
+        let state = item.inspection;
+        let detail: string;
+        let note = text;
+        if (review) {
+          if (
+            !state ||
+            (!isOwnerQuestionReview(item, review) &&
+              (review.status !== "running" ||
+                item.activeReviewId !== review.reviewId ||
+                item.status !== "reviewing")) ||
+            review.grades.length
+          )
+            return yield* invalid("No active inspection for this review.");
+          const revision = reviewRevision(item, review);
+          const prior = state.review;
+          if (prior?.reviewId !== review.reviewId || prior.revision !== revision) {
+            if (
+              input.action !== "review" ||
+              input.revision !== revision ||
+              !specific(input.observation) ||
+              input.artifact.length < 3 ||
+              /^(?:none|n\/a|unknown)$/iu.test(input.artifact)
+            )
+              return yield* invalid(
+                "Inspect independently first. Save a specific observation and artifact for " +
+                  revision +
+                  ".",
+              );
+            state = {
+              ...state,
+              review: {
+                reviewId: review.reviewId,
+                revision,
+                observation: input.observation,
+                artifact: input.artifact,
+                discrepancy: input.discrepancy,
+              },
+            };
+          } else if (input.action === "record")
+            return yield* invalid("Reviewer evidence belongs in submit_review.");
+          detail = JSON.stringify({
+            independent: state.review,
+            untrustedBuilderSummary: item.submittedSummary,
+            records: state.records,
+          });
+          if (prior === state.review) return detail;
+          note = "Reviewer: " + state.review?.observation;
+        } else {
+          if (
+            (item.status !== "working" &&
+              !(item.attention?.kind === "owner-question" && !item.activeReviewId)) ||
+            item.submittedAt
+          )
+            return yield* invalid(
+              "This builder attempt is closed or waiting. Do not repeat a submission.",
+            );
+          if (input.action === "review")
+            return yield* invalid(
+              "Only the assigned reviewer can record an independent inspection.",
+            );
+          state = inspectionFor(item);
+          const revision = yield* inspectRevision(item);
+          const criteria = reviewCriteria(item);
+          if (input.action === "status" && state.started?.revision !== revision) {
+            state = { ...state, started: { revision, at: yield* nowIso } };
+            yield* store
+              .saveItem({ ...item, inspection: state })
+              .pipe(Effect.mapError(storeFailure("starting inspection")));
+          }
+          const steering =
+            input.action === "record" && input.checks.some((c) => c.status === "waived")
+              ? ownerSteeringFromNotes(
+                  yield* store
+                    .listItemNotes(item.itemId, VIBE_MAX_NOTES_PER_ITEM)
+                    .pipe(Effect.mapError(storeFailure("reading owner waivers"))),
+                )
+              : null;
+          const next =
+            input.action === "record"
+              ? recordChecks(
+                  state,
+                  input,
+                  revision,
+                  criteria,
+                  item.description + "\n" + (steering ?? ""),
+                )
+              : state;
+          if (typeof next === "string") return yield* invalid(next);
+          detail = JSON.stringify({
+            ...inspectionStatus(next, revision, criteria),
+            criteria,
+            records: next.records,
+          });
+          if (next === state) return detail;
+          if (input.action === "record") {
+            for (const check of input.checks) {
+              if (!check.motion || check.status === "blocked" || check.status === "waived")
+                continue;
+              const message = yield* (
+                projections
+                  .getThreadMessageById?.(threadId, MessageId.make(check.motion.displayedImage))
+                  .pipe(
+                    Effect.map(Option.getOrNull),
+                    Effect.orElseSucceed(() => null),
+                  ) ?? Effect.succeed(null)
+              );
+              if (
+                !message ||
+                message.role !== "assistant" ||
+                !message.attachments?.some((a) => a.type === "image") ||
+                state.started?.revision !== revision ||
+                message.createdAt < state.started.at
+              )
+                return yield* invalid(
+                  "Read inspection status, then use display_image in this builder chat and provide its current messageId in displayedImage.",
+                );
             }
           }
-          return release.value.projectId;
+          state = next;
+          if (input.action === "record")
+            note = input.checks
+              .map(
+                (check) =>
+                  check.criterion +
+                  " " +
+                  check.status +
+                  " · " +
+                  check.observed +
+                  " (" +
+                  (check.motion?.displayedImage ?? check.artifact) +
+                  ")",
+              )
+              .join("\n");
         }
-        const owner = yield* itemForChat(threadId);
-        if (owner === null) return yield* notVibeChat();
-        yield* addNote({
-          item: owner.item,
-          kind: "progress",
-          text: owner.review ? `Reviewer: ${text}` : owner.isRelease ? `Release: ${text}` : text,
-        });
-        const progressNow = yield* nowIso;
+        const now = yield* nowIso;
         yield* store
-          .saveItem({
-            ...owner.item,
-            workerActivityState: "running",
-            lastWorkerActivityAt: progressNow,
-            consecutiveInterruptCount: 0,
-          })
-          .pipe(Effect.mapError(storeFailure("recording live worker activity")));
-        return owner.item.projectId;
+          .saveItem({ ...item, inspection: state, lastWorkerActivityAt: now })
+          .pipe(Effect.mapError(storeFailure("saving inspection")));
+        yield* addNote({ item, kind: "progress", text: clip(note, VIBE_NOTE_MAX_LENGTH) });
+        yield* changed(item.projectId);
+        return detail;
       }),
-    ).pipe(Effect.flatMap((projectId) => changed(projectId)));
+    );
 
-  const submitWork: VibeBoardsShape["submitWork"] = ({ threadId, summary }) =>
+  const reportProgress: VibeBoardsShape["reportProgress"] = ({ threadId, text, inspection }) =>
+    inspection
+      ? inspectionProgress(threadId, text, inspection)
+      : withLock(
+          Effect.gen(function* () {
+            if (isVibeDeployThreadId(threadId)) {
+              const release = yield* store
+                .getReleaseByDeployThread(threadId)
+                .pipe(Effect.mapError(storeFailure("finding this chat's release deploy")));
+              if (Option.isNone(release)) return yield* notVibeChat();
+              if (
+                release.value.deployStatus === "running" ||
+                release.value.deployStatus === "queued"
+              ) {
+                const summary = clip(text, VIBE_DEPLOY_SUMMARY_MAX_LENGTH);
+                if (summary.length > 0) {
+                  yield* store
+                    .saveRelease({ ...release.value, deploySummary: summary })
+                    .pipe(Effect.mapError(storeFailure("saving deploy progress")));
+                }
+              }
+              return release.value.projectId;
+            }
+            const owner = yield* itemForChat(threadId);
+            if (owner === null) return yield* notVibeChat();
+            yield* addNote({
+              item: owner.item,
+              kind: "progress",
+              text: owner.review
+                ? `Reviewer: ${text}`
+                : owner.isRelease
+                  ? `Release: ${text}`
+                  : text,
+            });
+            const progressNow = yield* nowIso;
+            yield* store
+              .saveItem({
+                ...owner.item,
+                workerActivityState: "running",
+                lastWorkerActivityAt: progressNow,
+                consecutiveInterruptCount: 0,
+              })
+              .pipe(Effect.mapError(storeFailure("recording live worker activity")));
+            return owner.item.projectId;
+          }),
+        ).pipe(Effect.flatMap((projectId) => changed(projectId)));
+
+  const submitWork: VibeBoardsShape["submitWork"] = ({ threadId, summary, inspectionRevision }) =>
     withLock(
       Effect.gen(function* () {
         const item = yield* store
@@ -13064,6 +13271,27 @@ export const make = Effect.gen(function* () {
               .hasHumanReplyAfter({ threadId: askingThreadId, since: latestCreatedAt })
               .pipe(Effect.orElseSucceed(() => false)));
           }));
+        if (item.value.submittedAt !== null) return item.value;
+        const board = yield* ensureBoard(item.value.projectId);
+        if (!resolveVibeFastMode(item.value, board) && !item.value.mergeResolution) {
+          const revision = yield* inspectRevision(item.value);
+          const status = inspectionStatus(
+            inspectionFor(item.value),
+            revision,
+            reviewCriteria(item.value),
+          );
+          if (!status.ready || inspectionRevision !== revision) {
+            return yield* new VibeInvalidRequestError({
+              detail: clip(
+                "Use vibe_report_progress inspection status, then record only missing or stale checks and retest failures. Submit inspectionRevision " +
+                  revision +
+                  ". " +
+                  status.missing.join(", "),
+                1800,
+              ),
+            });
+          }
+        }
         const now = yield* nowIso;
         const next: VibeItemRecord = {
           ...item.value,
@@ -13179,6 +13407,34 @@ export const make = Effect.gen(function* () {
           return yield* new VibeInvalidRequestError({
             detail: "Each discipline may be graded only once.",
           });
+        }
+        if (item.inspection && !review.fastMode) {
+          const first = item.inspection.review;
+          if (
+            first?.reviewId !== review.reviewId ||
+            first.revision !== reviewRevision(item, review)
+          )
+            return yield* new VibeInvalidRequestError({
+              detail:
+                "Save your independent observation and artifact with vibe_report_progress inspection review before comparing claims.",
+            });
+          if (
+            !specific(evidence?.reconciliation ?? "") ||
+            (first.discrepancy &&
+              vibeReviewPasses(grades, review.targetGrade) &&
+              (!evidence?.reconciliation?.includes(first.artifact) ||
+                !evidence.checks.some(
+                  (c) =>
+                    c.status === "passed" &&
+                    c.source !== "builder" &&
+                    c.artifact !== first.artifact &&
+                    evidence.reconciliation?.includes(c.artifact),
+                )))
+          )
+            return yield* new VibeInvalidRequestError({
+              detail:
+                "Explain the comparison in evidence.reconciliation. For a discrepancy, cite the initial artifact and retest evidence or reject unresolved defects.",
+            });
         }
         const ownerCitations = ownerCriterionCitations(item, evidence);
         if (ownerCitations.length) {

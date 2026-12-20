@@ -1,3 +1,11 @@
+import {
+  folderStamp,
+  contentRevision,
+  inspectionFor,
+  inspectionStatus,
+  inspectionGuide,
+  independentGuide,
+} from "./inspection.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeUtil from "node:util";
 
@@ -58,6 +66,7 @@ import {
   reviewBlockers,
   reviewProofBoundToCommit,
   reviewRevision,
+  reviewCriteria,
 } from "./reviewEvidence.ts";
 import { type ProvenReceipt, runnerGateFor } from "./verification/VibeVerification.ts";
 import {
@@ -2921,10 +2930,16 @@ export const make = Effect.gen(function* () {
               ? `${latest.promptText}\n\n${latest.resumeNote.trim()}`
               : latest.promptText
             : defaultWorkerPrompt(latest, board, context, openFindings, isFreshThread);
+        const standard = !resolveVibeFastMode(latest, board) && !latest.mergeResolution;
+        const { inspection: _previous, ...base } = latest;
         return {
-          ...latest,
+          ...base,
           promptSeq: seq,
-          promptText: finalText,
+          ...(standard ? { inspection: inspectionFor(latest) } : {}),
+          promptText:
+            standard && !finalText.includes(inspectionGuide)
+              ? finalText + "\n" + inspectionGuide
+              : finalText,
           promptMessageId: messageId,
           promptDispatchedAt: now,
           promptAttempts: 0,
@@ -3109,6 +3124,39 @@ export const make = Effect.gen(function* () {
     return true;
   });
 
+  const reviewInstructions = (item: VibeItemRecord, review: VibeReviewRecord) =>
+    evidencePrompt(item, review) +
+    (item.inspection && !review.fastMode ? "\n" + independentGuide : "");
+
+  const resumeInspection = Effect.fn("VibeScheduler.resumeInspection")(function* (
+    item: VibeItemRecord,
+    reason: string,
+  ) {
+    const state = inspectionFor(item);
+    if (state.retries >= 2) {
+      yield* needsYou(item, "no-submit", reason, { builderAttempt: true });
+      return;
+    }
+    const saved = yield* patchItem(item, (latest, now) =>
+      sameBuilderAttempt(latest, item)
+        ? {
+            ...latest,
+            inspection: { ...inspectionFor(latest), retries: state.retries + 1 },
+            promptMessageId: null,
+            promptDispatchedAt: null,
+            promptText: null,
+            submittedAt: null,
+            submittedSummary: null,
+            resumeNote:
+              reason +
+              " Check inspection status. Reuse current proof, address only missing checks. If blocked, report why and stop.",
+            updatedAt: now,
+          }
+        : null,
+    );
+    if (saved) yield* boards.wake;
+  });
+
   const startReview = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       const round = item.reviewRound + 1;
@@ -3196,6 +3244,61 @@ export const make = Effect.gen(function* () {
         return;
       }
       const now = yield* nowIso;
+      if (!resolveVibeFastMode(item, board) && !item.mergeResolution) {
+        // A retried reviewer advances the review counter without starting a new builder attempt.
+        const state = inspectionFor({
+          ...item,
+          reviewRound: item.inspection?.round ?? item.reviewRound,
+        });
+        const snapshot = checkoutFromFingerprint(fingerprint);
+        const stamp =
+          snapshot?.worktreeTree ??
+          (yield* Effect.tryPromise(() => folderStamp(checkout)).pipe(
+            Effect.orElseSucceed(() => null),
+          ));
+        if (!stamp) {
+          yield* needsYou(
+            item,
+            "review-not-submitted",
+            "Cannot verify the inspection folder. Check permissions and project size.",
+            { builderAttempt: true },
+          );
+          return;
+        }
+        const revision = contentRevision(state, stamp);
+        const status = inspectionStatus(state, revision, reviewCriteria(item));
+        if (status.blocked.length) {
+          yield* needsYou(
+            item,
+            "no-submit",
+            clip("Inspection blocked. " + status.blocked.join("\n"), 1600),
+            { builderAttempt: true },
+          );
+          return;
+        }
+        const committed =
+          item.workspaceKind !== "worktree" ||
+          (snapshot &&
+            reviewedCommit === snapshot.head &&
+            snapshot.indexTree === snapshot.worktreeTree &&
+            (yield* boards.git.run(checkout, ["rev-parse", "HEAD^{tree}"]).pipe(
+              Effect.map((r) => r.exitCode === 0 && r.stdout.trim() === snapshot.worktreeTree),
+              Effect.orElseSucceed(() => false),
+            )));
+        if (!status.ready || !committed) {
+          yield* resumeInspection(
+            item,
+            clip(
+              "Review held. " +
+                (committed
+                  ? status.missing.join(", ")
+                  : "Commit the inspected files. The checkout differs from the review commit."),
+              1600,
+            ),
+          );
+          return;
+        }
+      }
       const review: VibeReviewRecord = {
         reviewId,
         itemId: item.itemId,
@@ -4408,7 +4511,8 @@ export const make = Effect.gen(function* () {
                 `${VIBE_PROMPT_MESSAGE_ID_PREFIX}resume:${item.itemId}:${randomSuffix()}`,
               );
               const resumeText =
-                "Solla restarted while this Vibe item was in progress. Pick up right where you left off, verify your changes, and call `vibe_submit_work` once complete, then end with AGENT_STOP on its own line.";
+                "Solla restarted while this Vibe item was in progress. Pick up right where you left off, verify your changes, and call `vibe_submit_work` once complete, then end with AGENT_STOP on its own line." +
+                (item.inspection ? "\n" + inspectionGuide : "");
               const saved = yield* patchItem(item, (latest, now) =>
                 sameBuilderAttempt(latest, item)
                   ? {
@@ -5197,7 +5301,7 @@ export const make = Effect.gen(function* () {
       return {
         text: vibeReviewerPrompt({
           item: brief,
-          workerSummary: item.submittedSummary,
+          workerSummary: item.inspection && !review.fastMode ? null : item.submittedSummary,
           reviewWorktreePath,
           reviewedCommit: review.reviewedCommit,
           ownerSteering,
@@ -5233,7 +5337,7 @@ export const make = Effect.gen(function* () {
       return {
         text: vibeReviewerPrompt({
           item: brief,
-          workerSummary: item.submittedSummary,
+          workerSummary: item.inspection && !review.fastMode ? null : item.submittedSummary,
           reviewWorktreePath,
           reviewedCommit: review.reviewedCommit,
           ownerSteering,
@@ -5250,7 +5354,7 @@ export const make = Effect.gen(function* () {
       text: vibeReviewerFollowUpPrompt({
         item: brief,
         round: review.round,
-        workerSummary: item.submittedSummary,
+        workerSummary: item.inspection && !review.fastMode ? null : item.submittedSummary,
         ownerSteering,
         lockedDisciplines: firstGraded ? firstGraded.grades.map((entry) => entry.discipline) : [],
         previousReviewedCommit,
@@ -5635,7 +5739,7 @@ export const make = Effect.gen(function* () {
           reviewerFollowUp: { kind: "initial", review: saved },
           threadId: review.reviewerThreadId,
           messageId: saved.promptMessageId,
-          text: reviewerPromptText + "\n\n" + evidencePrompt(item, review),
+          text: reviewerPromptText + "\n\n" + reviewInstructions(item, review),
           ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
           ...(!isWarmReusedReviewer && item.attachments && item.attachments.length > 0
             ? { attachments: item.attachments }
@@ -5768,7 +5872,7 @@ export const make = Effect.gen(function* () {
             threadId,
             messageId,
             reviewerFollowUp: { kind: "retry", review, observed },
-            text: retryText + "\n\n" + evidencePrompt(item, review),
+            text: retryText + "\n\n" + reviewInstructions(item, review),
             ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
             ...(!warm && !review.nudgedAt && item.attachments?.length
               ? { attachments: item.attachments }
@@ -5824,7 +5928,7 @@ export const make = Effect.gen(function* () {
                   : "") +
                 vibeReviewerNudgePrompt() +
                 "\n\n" +
-                evidencePrompt(item, review),
+                reviewInstructions(item, review),
               ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
             });
           };
@@ -5889,7 +5993,7 @@ export const make = Effect.gen(function* () {
                       "The shared provider ended without an addressed reply. Continue the same review. Check existing evidence and never repeat a recorded submission.\n" +
                       vibeReviewerNudgePrompt() +
                       "\n\n" +
-                      evidencePrompt(item, review),
+                      reviewInstructions(item, review),
                     ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
                   }).pipe(Effect.orElseSucceed(() => false));
                   if (sent) {
@@ -5988,7 +6092,7 @@ export const make = Effect.gen(function* () {
                   ? "Your review was interrupted."
                   : "Solla restarted while your review was in progress.") +
                 ` Pick up right where you left off.\n${reviewSubmissionPrompt}\n` +
-                evidencePrompt(item, review),
+                reviewInstructions(item, review),
               ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
             }).pipe(Effect.orElseSucceed(() => false));
             if (sent) {

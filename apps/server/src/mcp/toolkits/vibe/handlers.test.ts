@@ -233,7 +233,7 @@ it.effect(
         worktreePath: null,
         reviewRound: 1,
         reviewRoundLimit: 6,
-        submittedSummary: null,
+        submittedSummary: "The builder claims success",
         attention: null,
         mergedCommit: null,
         releaseThreadId: null,
@@ -288,11 +288,12 @@ it.effect(
                   allowedTags: null,
                 },
                 items: [sampleItem],
+                notes: [{ itemId, kind: "progress", text: "The builder claims success" }],
               } as never),
             itemDetail: () =>
               Effect.succeed({
                 item: sampleItem,
-                notes: [],
+                notes: [{ itemId, kind: "progress", text: "The builder claims success" }],
                 reviews: [],
               } as never),
             releasePreview: () =>
@@ -322,6 +323,12 @@ it.effect(
           Effect.provide(layer),
         );
         assert.strictEqual(detail.itemDetail?.item.itemId, itemId);
+        const hidden = roleThreadId.startsWith("vibe-review:");
+        for (const result of [board, detail])
+          assert.strictEqual(
+            JSON.stringify(result).includes("The builder claims success"),
+            !hidden,
+          );
 
         const usage = yield* handleVibeBoard({ action: "provider_usage" }).pipe(
           Effect.provide(layer),

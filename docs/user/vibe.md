@@ -30,6 +30,14 @@ A board that has already loaded stays on screen when the connection drops. After
 
 The **Vibe** overview behaves the same way for each computer. A line under the header names the computer and offers **Retry**. Cards show **Reconnecting** instead of **Loading**, and a small amber icon marks statuses that may be out of date.
 
+## What the builder checks before review
+
+For standard items, the builder records what should happen, what might break, how it checked and what it observed. You can follow the findings on the board. For motion work, look in the builder chat for marked frames from the player camera. A passing build alone cannot clear a defect.
+
+After a failure the builder keeps the evidence, changes the work, repeats the failing steps and checks a nearby working case. A repeated failure calls for a different fix. If work stops, the builder can reuse checks that still match the revision. Missing or stale checks hold hand-in. Explicit waivers and human decisions stay separate.
+
+The reviewer records an independent observation before seeing the builder’s account. To approve despite a discrepancy, the reviewer must cite the original evidence and a passing retest. Fast mode keeps its shorter workflow.
+
 ## When all workers are busy
 
 Automatic pickup counts items in progress, in review, and merging. A pending reviewer edit decision or blocked review or release commit also holds a slot. At or above the board or host limit, queued items keep their order and use no provider retries. One free slot admits one eligible item. Switching builder models can also resume a paused item once a slot is available.

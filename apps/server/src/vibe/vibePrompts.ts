@@ -29,6 +29,7 @@ import {
   vibeHostResourceBudgetCap,
   vibeHostResourceEffectiveMode,
 } from "@t3tools/shared/vibe";
+import { inspectionGuide } from "./inspection.ts";
 import { formatVibeDeviceHardwareSummary } from "./hostHardware.ts";
 
 /**
@@ -92,7 +93,7 @@ const FAST_SUBMIT_LINE =
 const toolsForWorker = (item: VibeItemBrief): ReadonlyArray<string> =>
   item.fast
     ? TOOLS_FOR_WORKER.map((line) => (line === STANDARD_SUBMIT_LINE ? FAST_SUBMIT_LINE : line))
-    : TOOLS_FOR_WORKER;
+    : [inspectionGuide, ...TOOLS_FOR_WORKER];
 
 const formatConfiguredResource = (entry: VibeHostResourceConfig): string => {
   const mode = vibeHostResourceEffectiveMode(entry);

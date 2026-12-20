@@ -1,3 +1,4 @@
+import { Inspection } from "../../vibe/inspection.ts";
 import type { VibeActiveComposerLock } from "@t3tools/shared/vibe";
 import type { makeProcessRegistry } from "../../vibe/processRegistry.ts";
 import type * as PubSub from "effect/PubSub";
@@ -81,6 +82,7 @@ export const VibeReleaseAudit = Schema.Struct({
 
 export const VibeItemRecord = Schema.Struct({
   ...VibeItem.fields,
+  inspection: Schema.optionalKey(Inspection),
   acceptedReleaseId: Schema.optionalKey(Schema.NullOr(VibeReleaseId)),
   /**
    * Checkout fingerprint the owner shipped with Accept as Staged. The release
