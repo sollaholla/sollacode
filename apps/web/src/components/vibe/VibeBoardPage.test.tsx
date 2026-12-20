@@ -278,6 +278,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   }) => (
     <a
       {...rest}
+      href={to ? "#" : undefined}
       data-to={typeof to === "string" ? to : undefined}
       data-params={params ? JSON.stringify(params) : undefined}
     >
@@ -9900,9 +9901,9 @@ describe("VibeBoardPage", () => {
       const steerBtn = summaryTools.querySelector<HTMLButtonElement>(
         '[data-testid="vibe-board-steer-button"]',
       )!;
-      const steeringChatLink = summaryTools.querySelector<HTMLAnchorElement>(
-        '[data-testid="vibe-board-steering-chat-link"]',
-      )!;
+      expect(
+        summaryTools.querySelector('[data-testid="vibe-board-steering-chat-link"]'),
+      ).toBeNull();
       expect(summaryTools.querySelector('button[aria-label="Auto-tag untagged items"]')).toBeNull();
       const filterToggle = summaryTools.querySelector<HTMLButtonElement>(
         '[data-testid="vibe-board-filter-toggle"]',
@@ -9921,14 +9922,7 @@ describe("VibeBoardPage", () => {
         (b) => b.textContent?.trim() === "New item",
       )!;
 
-      for (const control of [
-        modelsToggle,
-        agentsSelect,
-        gradeSelect,
-        steerBtn,
-        steeringChatLink,
-        filterToggle,
-      ]) {
+      for (const control of [modelsToggle, agentsSelect, gradeSelect, steerBtn, filterToggle]) {
         expect(control.className).toContain("h-7");
         expect(control.className).toContain("rounded-[10px]");
         expect(control.className).toContain("border-[var(--line-strong)]");
@@ -10054,9 +10048,9 @@ describe("VibeBoardPage", () => {
           const steerBtn = summaryTools.querySelector<HTMLButtonElement>(
             '[data-testid="vibe-board-steer-button"]',
           )!;
-          const steeringChatLink = summaryTools.querySelector<HTMLAnchorElement>(
-            '[data-testid="vibe-board-steering-chat-link"]',
-          )!;
+          expect(
+            summaryTools.querySelector('[data-testid="vibe-board-steering-chat-link"]'),
+          ).toBeNull();
           expect(
             summaryTools.querySelector('button[aria-label="Auto-tag untagged items"]'),
           ).toBeNull();
@@ -10112,7 +10106,6 @@ describe("VibeBoardPage", () => {
             agentsSelect,
             gradeSelect,
             steerBtn,
-            steeringChatLink,
             filterToggle,
           ];
           const allDesktopControls = [...headerDesktopControls, ...summaryBarControls];
@@ -10121,7 +10114,6 @@ describe("VibeBoardPage", () => {
             agentsSelect,
             gradeSelect,
             steerBtn,
-            steeringChatLink,
             filterToggle,
             runScriptBtn,
             scriptActionsBtn,
@@ -10195,7 +10187,6 @@ describe("VibeBoardPage", () => {
             agentsSelect,
             gradeSelect,
             steerBtn,
-            steeringChatLink,
             filterToggle,
             gitInfoChip,
             releaseBtn,
@@ -12256,6 +12247,9 @@ describe("VibeBoardPage", () => {
         '[data-slot="dialog-popup"] textarea',
       )!;
       expect(textarea).not.toBeNull();
+      expect(
+        document.querySelector('[data-testid="vibe-board-steer-dialog-chat-link"]'),
+      ).toBeNull();
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
           textarea,
@@ -12322,7 +12316,7 @@ describe("VibeBoardPage", () => {
         input: { threadId: steerThreadId },
       });
 
-      // Once steering finishes/stops, Steering status clears cleanly while Steering chat link remains reachable for follow-ups
+      // After stopping, only the Steer dialog links to the previous chat.
       fixture.boardResult = AsyncResult.success(
         makeSnapshot({
           items: [{ ...makeItem("tagged", "queued"), tags: ["ui" as VibeTag] }],
@@ -12338,8 +12332,15 @@ describe("VibeBoardPage", () => {
 
       expect(container.querySelector('[data-testid="vibe-board-steering-status"]')).toBeNull();
       expect(container.querySelector('[data-testid="vibe-board-steering-strip"]')).toBeNull();
-      const followUpLink = container.querySelector<HTMLAnchorElement>(
-        '[data-testid="vibe-board-steering-chat-link"]',
+      expect(container.querySelector('[data-testid="vibe-board-steering-chat-link"]')).toBeNull();
+      const restored = container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="vibe-board-steer-button"]',
+      );
+      expect(restored).toHaveLength(1);
+      await act(async () => restored[0]!.click());
+      expect(document.querySelector('[data-slot="dialog-popup"] textarea')).not.toBeNull();
+      const followUpLink = document.querySelector<HTMLAnchorElement>(
+        '[data-testid="vibe-board-steer-dialog-chat-link"]',
       );
       expect(followUpLink).not.toBeNull();
       expect(followUpLink!.getAttribute("data-to")).toBe("/$environmentId/$threadId");
@@ -12347,12 +12348,6 @@ describe("VibeBoardPage", () => {
         environmentId: ENV_ID,
         threadId: steerThreadId,
       });
-      const restored = container.querySelectorAll<HTMLButtonElement>(
-        '[data-testid="vibe-board-steer-button"]',
-      );
-      expect(restored).toHaveLength(1);
-      await act(async () => restored[0]!.click());
-      expect(document.querySelector('[data-slot="dialog-popup"] textarea')).not.toBeNull();
     } finally {
       await unmount();
       container.remove();
@@ -12411,13 +12406,65 @@ describe("VibeBoardPage", () => {
             });
           await act(async () => boardSteer.focus());
           await act(async () => userEvent.keyboard("{Enter}"));
-          const dialog = document.querySelector('[role="dialog"]')!;
+          const dialog = document.querySelector('[data-slot="dialog-popup"]')!;
           expect(dialog.querySelectorAll('svg[data-vibe-action-icon="steer"]')).toHaveLength(2);
           expect(dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(
             true,
           );
           await act(async () => userEvent.keyboard("{Escape}"));
-          await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+          await vi.waitFor(() =>
+            expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull(),
+          );
+          fixture.boardResult = AsyncResult.success(
+            makeSnapshot({
+              items: [makeItem("tagged", "queued")],
+              steering: {
+                active: false,
+                threadId: steerThreadId,
+                startedAt: "2026-12-15T10:00:00.000Z" as IsoDateTime,
+                promptSummary: "Previous request",
+              },
+            }),
+          );
+          await render();
+          for (const mobile of [false, true]) {
+            await act(async () => page.viewport(mobile ? 375 : 1280, 800));
+            await render();
+            if (mobile) {
+              const menu = container.querySelector<HTMLButtonElement>(
+                '[data-testid="vibe-board-mobile-menu-toggle"]',
+              )!;
+              await act(async () => menu.click());
+            }
+            const trigger = document.querySelector<HTMLButtonElement>(
+              mobile
+                ? '[data-testid="vibe-board-mobile-steer-button"]'
+                : '[data-testid="vibe-board-steer-button"]',
+            )!;
+            expect(
+              document.querySelector('[data-testid="vibe-board-steering-chat-link"]'),
+            ).toBeNull();
+            await act(async () => trigger.focus());
+            if (import.meta.env.VITE_CAPTURE_STEER === "idle")
+              await page.screenshot({
+                path: `../../../../../.solla-cache/steer/${theme}-${mobile ? "mobile" : "desktop"}.png`,
+              });
+            await act(async () => userEvent.keyboard("{Enter}"));
+            const link = document.querySelector<HTMLAnchorElement>(
+              '[data-testid="vibe-board-steer-dialog-chat-link"]',
+            )!;
+            expect(JSON.parse(link.getAttribute("data-params")!)).toMatchObject({
+              environmentId: ENV_ID,
+              threadId: steerThreadId,
+            });
+            for (let i = 0; i < 10 && document.activeElement !== link; i++)
+              await act(async () => userEvent.tab());
+            expect(document.activeElement).toBe(link);
+            await act(async () => userEvent.keyboard("{Escape}"));
+            await vi.waitFor(() =>
+              expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull(),
+            );
+          }
           fixture.boardResult = activeSnapshot;
           // Desktop (1280px)
           await act(async () => page.viewport(1280, 800));

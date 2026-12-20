@@ -144,7 +144,6 @@ import {
   LayersIcon,
   LoaderCircleIcon,
   MessageCircleQuestionIcon,
-  MessageSquareIcon,
   PaperclipIcon,
   PauseIcon,
   PlayIcon,
@@ -273,7 +272,6 @@ import { VibeHoldDecisionControls } from "./VibeHoldDecisionControls";
 import {
   resolveEffectiveBoardSteering,
   VibeBoardSteerDialog,
-  VibeBoardSteeringChatLink,
   VibeBoardSteeringStrip,
   type VibeBoardSteerOutcome,
 } from "./VibeBoardSteerControl";
@@ -5998,62 +5996,41 @@ export function VibeBoardPage({
                           </span>
                         </button>
 
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            data-testid="vibe-board-mobile-steer-button"
-                            aria-label={
-                              boardSteeringActive ? "Board steering is running" : "Steer Vibe board"
-                            }
-                            className={cn(MOBILE_MENU_ROW_CLASS, "min-w-0 flex-1")}
-                            onClick={() => {
-                              setMobileMenuOpen(false);
-                              setBoardSteerOpen(true);
-                            }}
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <VibeActionIcon
-                                action="steer"
-                                size="toolbar"
-                                className={
-                                  boardSteeringActive
-                                    ? "text-sky-600 dark:text-sky-400"
-                                    : "text-muted-foreground"
-                                }
-                              />
-                              <span>Steer board</span>
+                        <button
+                          type="button"
+                          data-testid="vibe-board-mobile-steer-button"
+                          aria-label={
+                            boardSteeringActive ? "Board steering is running" : "Steer Vibe board"
+                          }
+                          className={MOBILE_MENU_ROW_CLASS}
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            setBoardSteerOpen(true);
+                          }}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <VibeActionIcon
+                              action="steer"
+                              size="toolbar"
+                              className={
+                                boardSteeringActive
+                                  ? "text-sky-600 dark:text-sky-400"
+                                  : "text-muted-foreground"
+                              }
+                            />
+                            <span>Steer board</span>
+                          </span>
+                          {boardSteeringActive ? (
+                            <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-sky-500/18 px-1.5 text-[10px] font-semibold leading-none text-sky-700 dark:text-sky-300">
+                              Active
                             </span>
-                            {boardSteeringActive ? (
-                              <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-sky-500/18 px-1.5 text-[10px] font-semibold leading-none text-sky-700 dark:text-sky-300">
-                                Active
-                              </span>
-                            ) : !boardSteering ? (
-                              <ChevronRightIcon
-                                className="size-3.5 shrink-0 text-muted-foreground/70"
-                                aria-hidden="true"
-                              />
-                            ) : null}
-                          </button>
-                          {boardSteering && !boardSteering.active ? (
-                            <Link
-                              to="/$environmentId/$threadId"
-                              params={buildThreadRouteParams(
-                                scopeThreadRef(environmentId, boardSteering.threadId),
-                              )}
-                              data-testid="vibe-board-steering-chat-link"
-                              aria-label="Open steering chat for follow-ups"
-                              onClick={() => setMobileMenuOpen(false)}
-                              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-border/75 bg-background/80 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-sky-800 dark:hover:text-sky-200"
-                            >
-                              <MessageSquareIcon className="size-3 shrink-0" aria-hidden="true" />
-                              <span>Chat</span>
-                              <ExternalLinkIcon
-                                className="size-2.5 shrink-0 opacity-70"
-                                aria-hidden="true"
-                              />
-                            </Link>
-                          ) : null}
-                        </div>
+                          ) : (
+                            <ChevronRightIcon
+                              className="size-3.5 shrink-0 text-muted-foreground/70"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </button>
 
                         {openQuestionItemCount > 0 ? (
                           <button
@@ -6537,7 +6514,6 @@ export function VibeBoardPage({
                     <span>Steer</span>
                   </button>
                 ) : null}
-                <VibeBoardSteeringChatLink environmentId={environmentId} steering={boardSteering} />
                 {openQuestionItemCount > 0 ? (
                   <button
                     type="button"

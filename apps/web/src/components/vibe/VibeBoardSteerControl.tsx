@@ -220,45 +220,6 @@ export function VibeBoardSteeringStrip({
 }
 
 /**
- * Compact clickable link to the board's most recent steering chat when steering
- * has finished, so the user can still jump directly back into the steering
- * thread to add follow-up messages.
- */
-export function VibeBoardSteeringChatLink({
-  environmentId,
-  steering,
-  className,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly steering: VibeBoardSteeringState | null;
-  readonly className?: string | undefined;
-}) {
-  if (!steering || steering.active) return null;
-
-  return (
-    <Link
-      to="/$environmentId/$threadId"
-      params={buildThreadRouteParams(scopeThreadRef(environmentId, steering.threadId))}
-      data-testid="vibe-board-steering-chat-link"
-      aria-label="Open steering chat for follow-ups"
-      title={
-        steering.promptSummary
-          ? `Open steering chat: ${steering.promptSummary}`
-          : "Open steering chat for follow-ups"
-      }
-      className={cn(
-        "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] border border-[var(--line-strong)] bg-background/80 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-sky-800 focus-visible:outline-2 focus-visible:outline-ring dark:hover:text-sky-200 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
-        className,
-      )}
-    >
-      <MessageSquareIcon className="size-3 shrink-0" aria-hidden="true" />
-      <span>Steering chat</span>
-      <ExternalLinkIcon className="size-2.5 shrink-0 opacity-65" aria-hidden="true" />
-    </Link>
-  );
-}
-
-/**
  * Modal dialog triggered by the board-level Steer button. Lets the user submit
  * a board-wide steering prompt, jump directly to an active or previous steering
  * chat for follow-ups, or stop an active steering run.
