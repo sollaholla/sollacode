@@ -12225,7 +12225,9 @@ describe("VibeBoardPage", () => {
 
   it("supports board-level Steer action, active Steering status, clickable steering chat link, Stop, and clean reset across desktop and mobile", async () => {
     const steerThreadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:steer-42` as ThreadId;
-    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [{ ...makeItem("tagged", "queued"), tags: ["ui" as VibeTag] }] }),
+    );
     const container = document.createElement("div");
     document.body.appendChild(container);
     const { render, unmount } = renderBoard(container);
@@ -12267,7 +12269,7 @@ describe("VibeBoardPage", () => {
       // Server snapshot pushes active Steering state -> Steering status & clickable chat link appear
       fixture.boardResult = AsyncResult.success(
         makeSnapshot({
-          items: [],
+          items: [{ ...makeItem("tagged", "queued"), tags: ["ui" as VibeTag] }],
           steering: {
             active: true,
             threadId: steerThreadId,
@@ -12283,6 +12285,13 @@ describe("VibeBoardPage", () => {
       );
       expect(statusBadge?.textContent).toBe("Steering");
       expect(statusBadge?.getAttribute("role")).toBe("status");
+      expect(container.querySelector('[data-testid="vibe-board-steer-button"]')).toBeNull();
+      const filter = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-filter-toggle"]',
+      )!;
+      await act(async () => filter.click());
+      expect(filter.getAttribute("aria-expanded")).toBe("true");
+      await act(async () => filter.click());
       const activeChatLink = container.querySelector<HTMLAnchorElement>(
         '[data-testid="vibe-board-steering-chat-link"]',
       );
@@ -12306,7 +12315,7 @@ describe("VibeBoardPage", () => {
       // Once steering finishes/stops, Steering status clears cleanly while Steering chat link remains reachable for follow-ups
       fixture.boardResult = AsyncResult.success(
         makeSnapshot({
-          items: [],
+          items: [{ ...makeItem("tagged", "queued"), tags: ["ui" as VibeTag] }],
           steering: {
             active: false,
             threadId: steerThreadId,
@@ -12328,6 +12337,12 @@ describe("VibeBoardPage", () => {
         environmentId: ENV_ID,
         threadId: steerThreadId,
       });
+      const restored = container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="vibe-board-steer-button"]',
+      );
+      expect(restored).toHaveLength(1);
+      await act(async () => restored[0]!.click());
+      expect(document.querySelector('[data-slot="dialog-popup"] textarea')).not.toBeNull();
     } finally {
       await unmount();
       container.remove();
@@ -12338,10 +12353,11 @@ describe("VibeBoardPage", () => {
     "renders board-level Steer controls and active Steering strip cleanly across desktop and narrow 375px mobile in light and dark themes",
     async () => {
       const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
       const steerThreadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:steer-geo` as ThreadId;
       fixture.boardResult = AsyncResult.success(
         makeSnapshot({
-          items: [],
+          items: [{ ...makeItem("tagged", "queued"), tags: ["ui" as VibeTag] }],
           steering: {
             active: true,
             threadId: steerThreadId,
@@ -12370,7 +12386,15 @@ describe("VibeBoardPage", () => {
           const desktopLink = container.querySelector<HTMLAnchorElement>(
             '[data-testid="vibe-board-steering-chat-link"]',
           )!;
-          expect(desktopSteerBtn.getBoundingClientRect().height).toBeLessThanOrEqual(32);
+          expect(desktopSteerBtn).toBeNull();
+          const tools = container.querySelector<HTMLElement>(
+            '[data-slot="vibe-board-summary-tools"]',
+          )!;
+          const filter = tools.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-filter-toggle"]',
+          )!;
+          expect(filter.getBoundingClientRect().width).toBeGreaterThan(0);
+          expect(tools.clientWidth).toBeLessThanOrEqual(filter.offsetWidth + 1);
           expect(desktopLink.getBoundingClientRect().height).toBeLessThanOrEqual(28);
           expect(desktopStrip.scrollWidth).toBeLessThanOrEqual(desktopStrip.clientWidth + 1);
 
