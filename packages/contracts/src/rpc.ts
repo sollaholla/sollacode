@@ -141,6 +141,8 @@ import {
   WsServerGetProviderAccountSwitchRpc,
   WsServerGetResourceTelemetryHistoryRpc,
   WsServerGetSettingsRpc,
+  WsServerGetSharedUsageRpc,
+  WsServerResetSharedUsageRpc,
   WsServerGetTraceDiagnosticsRpc,
   WsServerOpenProviderAccountSwitchAuthLinkRpc,
   WsServerPreviewChatHistoryCleanupRpc,
@@ -255,6 +257,7 @@ import {
 
 import {
   WsVibeAutoIntakeDismissRpc,
+  WsVibeAutoIntakeSteerRpc,
   WsVibeAutoIntakeRetryRpc,
   WsVibeAutoIntakeRpc,
   WsVibeBoardSteerRpc,
@@ -329,6 +332,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsVoiceTranscriptCorrectRpc,
   WsComposerFollowUpSuggestionRpc,
   WsServerDiscoverSourceControlRpc,
+  WsServerGetSharedUsageRpc,
+  WsServerResetSharedUsageRpc,
   WsServerGetTraceDiagnosticsRpc,
   WsServerGetProcessDiagnosticsRpc,
   WsServerGetProcessResourceHistoryRpc,
@@ -574,6 +579,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsVibeCleanupStorageRpc,
   WsVibeSetWorktreeRetentionRpc,
   WsVibeAutoIntakeRpc,
+  WsVibeAutoIntakeSteerRpc,
   WsVibeAutoIntakeRetryRpc,
   WsVibeAutoIntakeDismissRpc,
   WsVibeTagRenameRpc,

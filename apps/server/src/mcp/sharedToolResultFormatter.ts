@@ -20,6 +20,7 @@ export const NON_DEDUP_SIDE_EFFECT_TOOLS: ReadonlySet<string> = new Set([
   "vibe_submit_review",
   "vibe_submit_release_decision",
   "vibe_submit_deploy_result",
+  "vibe_report_deploy_eta",
   "vibe_report_progress",
   "vibe_verification",
   "ask_user_question",

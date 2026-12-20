@@ -8,6 +8,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/unstable/process/ChildProcess";
 import type { ProviderAdapterRequestError } from "../../Errors.ts";
@@ -210,6 +211,8 @@ export function makeProcessLifecycle(
       taskIdByNativeTaskId: new Map(),
       pendingSubagentSpawns: [],
       pendingSubagentRevivals: new Map(),
+      pendingSubagentCompletions: new Map(),
+      pollLock: Semaphore.makeUnsafe(1),
       thoughtSteps: new Set(),
       usageRecordedTranscriptSteps: new Set(),
       transcript: {

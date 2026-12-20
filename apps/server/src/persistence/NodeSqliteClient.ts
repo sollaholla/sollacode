@@ -322,7 +322,13 @@ const makeWithDatabase = Effect.fn("makeWithDatabase")(function* (
                   ),
           );
           const run = Effect.gen(function* () {
-            yield* control(depth === 0 ? "BEGIN" : `SAVEPOINT ${savepoint}`);
+            yield* control(
+              depth === 0
+                ? options.readonly
+                  ? "BEGIN"
+                  : "BEGIN IMMEDIATE"
+                : `SAVEPOINT ${savepoint}`,
+            );
             return yield* restore(body).pipe(
               Effect.provideService(client.transactionService, [connection, depth]),
               Effect.withParentSpan(span),

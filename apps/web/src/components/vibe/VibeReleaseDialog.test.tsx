@@ -1418,8 +1418,9 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       const fieldTokens = field.className.split(/\s+/);
 
       // >= 16px on mobile (< sm) and coarse pointers; never unprefixed text-xs.
+      // Coarse pointers enforce >= 16px on the inner field via max(1rem, 1em) so
+      // callers with intentionally larger text-lg wrappers are never shrunk.
       expect(wrapperTokens).toContain("text-base");
-      expect(wrapperTokens).toContain("pointer-coarse:text-base");
       expect(wrapperTokens).not.toContain("text-xs");
       expect(fieldTokens).toContain("pointer-coarse:text-[length:max(1rem,1em)]");
 
@@ -5038,6 +5039,116 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(provenanceBlocks[0]?.textContent).toContain("Carries 2 uncertified (v1.0.2 → v1.0.3)");
       expect(provenanceBlocks[0]?.textContent).toContain("Earliest uncertified: v1.0.2");
     } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it("shows live deployment ETA progress in Deploy tab across no-estimate, revision, overdue, and terminal states", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-19T12:05:00.000Z"));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const baseRunning: VibeReleaseHistoryEntry = {
+      releaseId: "rel-deploy-tab-eta" as VibeReleaseId,
+      projectId: PROJECT_ID,
+      baseBranch: "main",
+      releaseVersion: "v3.1.0",
+      status: "shipped",
+      autoApproved: true,
+      itemIds: [],
+      itemTitles: ["Deploy tab ETA"],
+      landedCommits: ["1234abcd"],
+      createdAt: "2026-12-19T12:00:00.000Z",
+      shippedAt: "2026-12-19T12:00:00.000Z",
+      deployStatus: "running",
+      deployThreadId: "vibe-deploy:rel-deploy-tab-eta:1" as ThreadId,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: "2026-12-19T12:00:00.000Z",
+      deployCompletedAt: null,
+      deployFailureAcknowledgedAt: null,
+    };
+
+    const renderWith = async (entry: VibeReleaseHistoryEntry) => {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="deploy"
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme"
+              releaseApproval="auto"
+              deployMode="auto"
+              deployPrompt="Deploy to production."
+              recentReleases={[entry]}
+            />
+          </TooltipProvider>,
+        );
+      });
+    };
+
+    try {
+      // 1. No ETA keeps existing Deploying status with no progress bar.
+      await renderWith(baseRunning);
+      const activeSection = () =>
+        document.body.querySelector('section[aria-label="Active deployments"]');
+      expect(activeSection()?.textContent).toContain("Deploying…");
+      expect(activeSection()?.querySelector('[data-slot="vibe-deploy-eta"]')).toBeNull();
+
+      // 2. Setting ETA renders estimated progress (25% at 5m/20m).
+      await renderWith({
+        ...baseRunning,
+        deployEstimatedCompletionAt: "2026-12-19T12:20:00.000Z",
+        deployEtaUpdatedAt: "2026-12-19T12:02:00.000Z",
+      });
+      expect(
+        activeSection()?.querySelector('[data-slot="vibe-deploy-eta-label"]')?.textContent,
+      ).toContain("Est. finish");
+      expect(
+        activeSection()?.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow"),
+      ).toBe("25");
+
+      // 3. Revising ETA recalculates progress cleanly on refresh/update.
+      await renderWith({
+        ...baseRunning,
+        deployEstimatedCompletionAt: "2026-12-19T12:40:00.000Z",
+        deployEtaUpdatedAt: "2026-12-19T12:05:00.000Z",
+      });
+      expect(
+        activeSection()?.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow"),
+      ).toBe("13");
+
+      // 4. Advancing clock past ETA transitions cleanly to overdue Still running state.
+      await act(async () => {
+        vi.advanceTimersByTime(36 * 60_000);
+      });
+      expect(
+        activeSection()
+          ?.querySelector('[data-slot="vibe-deploy-eta"]')
+          ?.getAttribute("data-deploy-eta-state"),
+      ).toBe("overdue");
+      expect(
+        activeSection()?.querySelector('[data-slot="vibe-deploy-eta-label"]')?.textContent,
+      ).toContain("Still running");
+
+      // 5. Terminal state removes ETA progress completely.
+      await renderWith({
+        ...baseRunning,
+        deployStatus: "succeeded",
+        deployEstimatedCompletionAt: null,
+        deployCompletedAt: "2026-12-19T12:42:00.000Z",
+      });
+      expect(document.body.querySelector('[data-slot="vibe-deploy-eta"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
       await act(async () => {
         root.unmount();
       });

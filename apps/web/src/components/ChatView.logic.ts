@@ -330,6 +330,10 @@ export function formatCapacityQueueStatusLabel(input: {
     wait.queueTotal > 0;
   const positionSuffix = hasPosition ? ` (#${wait.queuePosition} of ${wait.queueTotal})` : "";
   if (wait?.activeCount != null && wait.limit > 0) {
+    if (wait.activeCount < wait.limit) {
+      const chatLabel = wait.activeCount === 1 ? "active chat" : "active chats";
+      return `Queued${positionSuffix} · ${input.providerName} is refreshing its session after ${wait.activeCount} ${chatLabel}`;
+    }
     return `Queued${positionSuffix} · ${input.providerName} is busy (${wait.activeCount}/${wait.limit} slots)`;
   }
   return `Queued${positionSuffix} · ${input.providerName} is busy in another chat`;

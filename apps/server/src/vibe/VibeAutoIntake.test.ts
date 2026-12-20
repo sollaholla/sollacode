@@ -51,6 +51,7 @@ const TINY_PNG_DATA_URL =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2m0AAAAASUVORK5CYII=";
 
 interface TestWorld {
+  readonly steers?: Array<import("@t3tools/contracts").ProviderSendTurnInput>;
   readonly commands: Array<OrchestrationCommand>;
   readonly shells: Map<string, OrchestrationThreadShell>;
   defaultModel: ModelSelection | null;
@@ -179,6 +180,11 @@ const makeTestLayer = (world: TestWorld) => {
   ).pipe(Layer.provide(database));
 
   const providerService = Layer.mock(ProviderService)({
+    sendTurn: (input) =>
+      Effect.sync(() => {
+        world.steers?.push(input);
+        return { threadId: input.threadId, turnId: input.liveSteerTarget!.activeTurnId };
+      }),
     rollbackConversation: () => Effect.void,
     stopSession: () => Effect.void,
   });
@@ -199,6 +205,48 @@ const makeTestLayer = (world: TestWorld) => {
 };
 
 describe("VibeBoards failed Auto intake durability and recovery", () => {
+  it.effect(
+    "steers only the selected live Auto-route turn and never restarts finished routing",
+    () => {
+      const world: TestWorld = { commands: [], shells: new Map(), defaultModel: model, steers: [] };
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const boards = yield* VibeBoards;
+        const first = yield* boards.autoIntake({ projectId: projectA, prompt: "First request" });
+        const second = yield* boards.autoIntake({ projectId: projectA, prompt: "Second request" });
+        assert.notEqual(first.threadId, second.threadId);
+        const threadId = second.threadId;
+        const session = world.shells.get(threadId)!.session!;
+        const activeTurnId = session.activeTurnId!;
+        const input = { projectId: projectA, threadId, activeTurnId, message: "Only mobile" };
+        const before = world.commands.length;
+        yield* Effect.flip(boards.steerAutoIntake({ ...input, projectId: projectB }));
+        yield* Effect.flip(
+          boards.steerAutoIntake({ ...input, activeTurnId: TurnId.make("old-turn") }),
+        );
+        yield* boards.steerAutoIntake(input);
+        assert.equal(world.commands.length, before);
+        yield* boards.createItem(
+          { projectId: projectA, title: "Routed", description: "Second request" },
+          { intakeThreadId: threadId },
+        );
+        const after = world.commands.length;
+        yield* Effect.flip(boards.steerAutoIntake(input));
+        assert.equal(world.commands.length, after);
+        assert.deepEqual(world.steers, [
+          {
+            threadId,
+            input: "Only mobile",
+            liveSteerTarget: {
+              providerInstanceId: session.providerInstanceId ?? model.instanceId,
+              activeTurnId,
+            },
+          },
+        ]);
+      }).pipe(Effect.provide(makeTestLayer(world)));
+    },
+  );
+
   it.effect("persists a failed Auto intake run when turn dispatch fails at startup", () => {
     const world: TestWorld = {
       commands: [],
@@ -566,7 +614,9 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
           description: "Routine documentation edit",
         });
 
-        assert.deepEqual(heavy.requiredResources, ["Unity Editor"]);
+        assert.deepEqual(heavy.requiredResources, [
+          { resource: "Unity Editor", amount: 1, unit: "count", legacyFallback: true },
+        ]);
         assert.deepEqual(routine.requiredResources ?? [], []);
       }).pipe(Effect.provide(makeTestLayer(world)));
     },

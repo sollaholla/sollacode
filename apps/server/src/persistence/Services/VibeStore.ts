@@ -29,9 +29,12 @@ import {
   type VibeReleaseHistoryInput,
   VibeReleaseHistoryEntry,
   type VibeResourceLeaseId,
+  type VibeResourceLeaseOrigin,
   type VibeResourceLeaseState,
   type VibeHostResourceConfig,
   type VibeHostResourceName,
+  type VibeResourceEstimate,
+  type VibeResourceUnit,
   VibeReview,
   type VibeItemId,
   type VibeItemMergeWaitResolution,
@@ -248,6 +251,11 @@ export interface VibeAttentionItemRow {
   readonly itemId: VibeItemId;
   readonly title: string;
   readonly attention: VibeAttention;
+  readonly workerThreadId?: ThreadId | null;
+  readonly advisorThreadId?: ThreadId | null;
+  readonly activeReviewId?: string | null;
+  readonly reviewerThreadId?: ThreadId | null;
+  readonly releaseThreadId?: ThreadId | null;
 }
 
 export interface VibeDeployAlertCandidate {
@@ -334,6 +342,9 @@ export interface VibeResourceLeaseRow {
   readonly itemId: VibeItemId;
   readonly threadId: ThreadId;
   readonly state: VibeResourceLeaseState;
+  readonly origin: VibeResourceLeaseOrigin;
+  readonly amount: number;
+  readonly unit: VibeResourceUnit;
   readonly processToken: string | null;
   readonly holderEpoch: string | null;
   readonly processObserved: boolean;
@@ -731,10 +742,15 @@ export interface VibeStoreShape {
     ReadonlyArray<VibeAttentionItemRow>,
     ProjectionRepositoryError
   >;
-  readonly activeDeployCounts: (
-    projectId?: ProjectId,
-  ) => Effect.Effect<
-    ReadonlyArray<{ readonly projectId: ProjectId; readonly count: number }>,
+  readonly activeDeployCounts: (projectId?: ProjectId) => Effect.Effect<
+    ReadonlyArray<{
+      readonly projectId: ProjectId;
+      readonly releaseId: VibeReleaseId;
+      readonly deployStatus: "running" | "queued";
+      readonly deployStartedAt: IsoDateTime | null;
+      readonly deployEstimatedCompletionAt: IsoDateTime | null;
+      readonly count: number;
+    }>,
     ProjectionRepositoryError
   >;
   readonly deployAlertCandidates: (
@@ -825,6 +841,23 @@ export interface VibeStoreShape {
   }) => Effect.Effect<
     {
       readonly outcome: "applied" | "idempotent-duplicate" | "conflict-or-stale";
+      readonly current: VibeReleaseRecord | null;
+    },
+    ProjectionRepositoryError
+  >;
+  /**
+   * Atomically sets or revises the optional deployment ETA only while the exact
+   * `(projectId, releaseId, deployThreadId)` attempt is actively running.
+   */
+  readonly updateDeployEtaAtomic: (input: {
+    readonly projectId: ProjectId;
+    readonly releaseId: VibeReleaseId;
+    readonly deployThreadId: ThreadId;
+    readonly estimatedCompletionAt: IsoDateTime;
+    readonly updatedAt: IsoDateTime;
+  }) => Effect.Effect<
+    {
+      readonly outcome: "applied" | "stale-or-inactive";
       readonly current: VibeReleaseRecord | null;
     },
     ProjectionRepositoryError
@@ -1074,6 +1107,9 @@ export interface VibeStoreShape {
     readonly itemId: VibeItemId;
     readonly threadId: ThreadId;
     readonly state: VibeResourceLeaseState;
+    readonly origin: VibeResourceLeaseOrigin;
+    readonly amount: number;
+    readonly unit: VibeResourceUnit;
     readonly processToken: string | null;
     readonly holderEpoch: string | null;
     readonly processObserved: boolean;
@@ -1083,6 +1119,9 @@ export interface VibeStoreShape {
   readonly updateResourceLease: (input: {
     readonly leaseId: VibeResourceLeaseId;
     readonly state: VibeResourceLeaseState;
+    readonly origin?: VibeResourceLeaseOrigin;
+    readonly amount?: number;
+    readonly unit?: VibeResourceUnit;
     readonly processToken: string | null;
     readonly holderEpoch: string | null;
     readonly processObserved: boolean;
@@ -1176,7 +1215,7 @@ export interface VibeAutoIntakeRunRecord {
   readonly attachments: ReadonlyArray<ChatImageAttachment>;
   readonly modelSelection: ModelSelection | null;
   readonly keepWorktree: boolean | null;
-  readonly requiredResources: ReadonlyArray<VibeHostResourceName>;
+  readonly requiredResources: ReadonlyArray<VibeResourceEstimate>;
   readonly threadId: ThreadId | null;
   readonly status: VibeAutoIntakeStatus;
   readonly failureKind: VibeAutoIntakeFailureKind | null;

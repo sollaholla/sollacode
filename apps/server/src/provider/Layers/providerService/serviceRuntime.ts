@@ -57,7 +57,10 @@ import { ProjectionSnapshotQuery } from "../../../orchestration/Services/Project
 import { VmAgentCollaborationStore } from "../../../persistence/Services/VmAgentCollaborations.ts";
 import { VibeStore } from "../../../persistence/Services/VibeStore.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
-import { VibeInactiveOwnerError } from "../../../vibe/processRegistry.ts";
+import {
+  isTransientSqliteLockError,
+  VibeInactiveOwnerError,
+} from "../../../vibe/processRegistry.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
 import * as AnalyticsService from "../../../telemetry/AnalyticsService.ts";
 import {
@@ -884,17 +887,35 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
   ).pipe(Effect.forkScoped);
 
   const isVibeInactiveOwnerError = Schema.is(VibeInactiveOwnerError);
-  // A chat the board has no work for gets its reason and remedy. Any other
-  // ownership failure keeps a fixed message; its detail goes to the server log.
+  // A chat the board has no work for gets its reason and remedy. Transient
+  // SQLite lock contention stays retryable instead of permanently trapping the
+  // card in Needs you. Any other ownership failure keeps a fixed message; its
+  // detail goes to the server log.
   const vibeOwnershipFailure =
     (operation: string, issue: string) =>
-    (error: unknown): Effect.Effect<never, ProviderValidationError> =>
+    (error: unknown): Effect.Effect<never, ProviderValidationError | ProviderAdapterRequestError> =>
       isVibeInactiveOwnerError(error)
         ? Effect.fail(toValidationError(operation, error.detail))
-        : Effect.logWarning("Vibe process ownership check failed", {
-            operation,
-            detail: (error instanceof Error ? error.message : String(error)).slice(0, 500),
-          }).pipe(Effect.andThen(Effect.fail(toValidationError(operation, issue))));
+        : isTransientSqliteLockError(error)
+          ? Effect.logWarning("Transient SQLite lock during Vibe process ownership check", {
+              operation,
+              detail: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+            }).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new ProviderAdapterRequestError({
+                    provider: "vibe",
+                    method: operation,
+                    detail: "Temporary SQLite lock while verifying Vibe job state; retrying.",
+                    failureKind: "retryable-upstream",
+                  }),
+                ),
+              ),
+            )
+          : Effect.logWarning("Vibe process ownership check failed", {
+              operation,
+              detail: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+            }).pipe(Effect.andThen(Effect.fail(toValidationError(operation, issue))));
 
   return {
     analytics,

@@ -5,6 +5,7 @@ import type {
   HostVitals,
   ProjectId,
   VibeBoardSummary,
+  VibeReleaseId,
   VibeItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -1670,6 +1671,87 @@ describe("VibeOverviewPage", () => {
       container.remove();
     }
   });
+
+  defineTest(
+    "updates deployment estimates independently and clears finished overview bars",
+    async () => {
+      if (inBrowser) await import("../../index.css");
+      fixture.projects = ["Alpha", "Beta"].map((title) => ({
+        title,
+        environmentId: "env-1" as EnvironmentId,
+        id: title as ProjectId,
+        workspaceRoot: "/tmp/" + title,
+      }));
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      const now = Date.now();
+      const eta = (id: string, minutes: number) => ({
+        releaseId: id as VibeReleaseId,
+        deployStatus: "running" as const,
+        deployStartedAt: new Date(now - 600000).toISOString(),
+        deployEstimatedCompletionAt: new Date(now + minutes * 60000).toISOString(),
+      });
+      const render = async (count: number, minutes?: number) => {
+        fixture.boards = [
+          makeBoardSummary("Alpha", {
+            activeDeployCount: count,
+            ...(minutes ? { activeDeploy: eta("A", minutes) } : {}),
+          }),
+          makeBoardSummary("Beta", {
+            activeDeployCount: 1,
+            activeDeploy: eta("B", 30),
+            deployFailures: [
+              {
+                releaseId: "old" as VibeReleaseId,
+                releaseVersion: null,
+                at: new Date(now).toISOString(),
+                error: "Failed",
+              },
+            ],
+          }),
+        ];
+        fixture.overviewResult = AsyncResult.success({ boards: fixture.boards });
+        if (container.childElementCount) await act(async () => publishFixture());
+        else
+          await act(async () =>
+            root.render(
+              <SidebarProvider>
+                <VibeOverviewPage />
+              </SidebarProvider>,
+            ),
+          );
+      };
+      const card = (name: string) =>
+        [...container.querySelectorAll<HTMLElement>('[data-slot="vibe-project-card"]')].find(
+          (node) => node.textContent?.includes(name),
+        )!;
+      const value = (name: string) =>
+        card(name)
+          .querySelector('[role="progressbar"][aria-label="Estimated deployment progress"]')
+          ?.getAttribute("aria-valuenow");
+      try {
+        await render(2, 10);
+        expect(value("Alpha")).toBe("50");
+        expect(value("Beta")).toBe("25");
+        expect(card("Beta").textContent).toContain("1 deploy failed");
+        expect(card("Beta").textContent).toContain("1 release deployment in progress");
+        expect(card("Alpha").textContent).toContain("2 release deployments in progress");
+        await render(2, 40);
+        expect(value("Alpha")).toBe("20");
+        await render(1);
+        expect(value("Alpha")).toBeUndefined();
+        expect(card("Alpha").textContent).toContain("1 release deployment in progress");
+        await render(0);
+        expect(card("Alpha").textContent).not.toContain("deployment in progress");
+        expect(value("Alpha")).toBeUndefined();
+        expect(value("Beta")).toBe("25");
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    },
+  );
 
   it("shows Deploying badge during active deploys, counts merging under Done and active agents, and handles shipped vs failed-only review footers", async () => {
     fixture.projects = [

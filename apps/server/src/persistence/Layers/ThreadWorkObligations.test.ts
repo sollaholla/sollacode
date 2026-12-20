@@ -1402,6 +1402,218 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
         }),
       );
 
+      // An active-turn-recovery obligation keys source_turn_id as
+      // `turn-start:<sourceMessageId>`, not the provider turn id. A follow-up
+      // steered into that running turn (or into an unbroken reactive / recovery
+      // turn after it) must still count as absorbed so recovery is admitted
+      // instead of cancelled as superseded (2026-12-19).
+      const activeSteerThreadId = ThreadId.make("thread-work-admit-active-steer");
+      const activeSteerSourceMsg = MessageId.make("message-active-steer-source");
+      const activeSteerProviderTurn = TurnId.make("turn-provider-active-steer-1");
+      const activeSteerReactiveTurn = TurnId.make("turn-provider-active-steer-reactive");
+      const activeSteerRecoveryTurn = TurnId.make("turn-provider-active-steer-recovery");
+      yield* insertThread(activeSteerThreadId);
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id, turn_id, pending_message_id, assistant_message_id, state,
+          requested_at, started_at, completed_at, checkpoint_files_json
+        ) VALUES
+          (
+            ${activeSteerThreadId}, ${activeSteerProviderTurn}, ${activeSteerSourceMsg}, 'a-as1',
+            'error', ${now}, ${now}, ${later}, '[]'
+          ),
+          (
+            ${activeSteerThreadId}, ${activeSteerReactiveTurn}, NULL, 'a-as2',
+            'error', ${later}, ${later}, ${later}, '[]'
+          ),
+          (
+            ${activeSteerThreadId}, ${activeSteerRecoveryTurn},
+            ${`active-turn-recovery-delivery:${activeSteerThreadId}:${activeSteerSourceMsg}`},
+            'a-as3', 'error', ${later}, ${later}, ${later}, '[]'
+          )
+      `;
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, command_id, causation_event_id, correlation_id,
+          actor_kind, payload_json, metadata_json
+        ) VALUES
+          (
+            'evt-active-steer-source', 'thread', ${activeSteerThreadId}, 1,
+            'thread.turn-start-requested', ${now}, 'cmd-as-src', NULL, NULL, 'user',
+            ${encodeUnknownJson({ threadId: activeSteerThreadId, messageId: activeSteerSourceMsg })}, '{}'
+          ),
+          (
+            'evt-active-steer-1', 'thread', ${activeSteerThreadId}, 2,
+            'thread.turn-start-requested', ${later}, 'cmd-as-s1', NULL, NULL, 'user',
+            ${encodeUnknownJson({ threadId: activeSteerThreadId, messageId: "steer-into-active-turn" })}, '{}'
+          ),
+          (
+            'evt-active-steer-1-delivered', 'thread', ${activeSteerThreadId}, 3,
+            'thread.activity-appended', ${later}, 'cmd-as-d1', NULL, NULL, 'system',
+            ${encodeUnknownJson({
+              threadId: activeSteerThreadId,
+              activity: {
+                kind: "message.delivered",
+                payload: { messageId: "steer-into-active-turn" },
+                turnId: activeSteerProviderTurn,
+              },
+            })}, '{}'
+          ),
+          (
+            'evt-active-steer-2', 'thread', ${activeSteerThreadId}, 4,
+            'thread.turn-start-requested', ${later}, 'cmd-as-s2', NULL, NULL, 'user',
+            ${encodeUnknownJson({ threadId: activeSteerThreadId, messageId: "steer-into-reactive-turn" })}, '{}'
+          ),
+          (
+            'evt-active-steer-2-delivered', 'thread', ${activeSteerThreadId}, 5,
+            'thread.activity-appended', ${later}, 'cmd-as-d2', NULL, NULL, 'system',
+            ${encodeUnknownJson({
+              threadId: activeSteerThreadId,
+              activity: {
+                kind: "message.delivered",
+                payload: { messageId: "steer-into-reactive-turn" },
+                turnId: activeSteerReactiveTurn,
+              },
+            })}, '{}'
+          ),
+          (
+            'evt-active-steer-3', 'thread', ${activeSteerThreadId}, 6,
+            'thread.turn-start-requested', ${later}, 'cmd-as-s3', NULL, NULL, 'user',
+            ${encodeUnknownJson({ threadId: activeSteerThreadId, messageId: "steer-into-recovery-turn" })}, '{}'
+          ),
+          (
+            'evt-active-steer-3-delivered', 'thread', ${activeSteerThreadId}, 7,
+            'thread.activity-appended', ${later}, 'cmd-as-d3', NULL, NULL, 'system',
+            ${encodeUnknownJson({
+              threadId: activeSteerThreadId,
+              activity: {
+                kind: "message.delivered",
+                payload: { messageId: "steer-into-recovery-turn" },
+                turnId: activeSteerRecoveryTurn,
+              },
+            })}, '{}'
+          )
+      `;
+      yield* repository.insert({
+        obligationId: `thread-work:active-turn-recovery:${activeSteerThreadId}:turn-start:${activeSteerSourceMsg}`,
+        threadId: activeSteerThreadId,
+        sourceTurnId: TurnId.make(`turn-start:${activeSteerSourceMsg}`),
+        kind: "active-turn-recovery",
+        state: "executing",
+        providerInstanceId,
+        attempt: 2,
+        nextAttemptAt: null,
+        claimedAt: now,
+        leaseExpiresAt: later,
+        blockedReason: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      assert.isTrue(
+        yield* repository.tryAdmitSyntheticDispatch({
+          obligationId: `thread-work:active-turn-recovery:${activeSteerThreadId}:turn-start:${activeSteerSourceMsg}`,
+          expectedAttempt: 2,
+          sourceMessageId: activeSteerSourceMsg,
+          updatedAt: later,
+        }),
+      );
+
+      // An unabsorbed real user message sent after the active turn still supersedes recovery.
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, command_id, causation_event_id, correlation_id,
+          actor_kind, payload_json, metadata_json
+        ) VALUES (
+          'evt-active-steer-real-newer', 'thread', ${activeSteerThreadId}, 8,
+          'thread.turn-start-requested', ${later}, 'cmd-as-newer', NULL, NULL, 'user',
+          ${encodeUnknownJson({ threadId: activeSteerThreadId, messageId: "real-newer-unabsorbed" })}, '{}'
+        )
+      `;
+      assert.isFalse(
+        yield* repository.tryAdmitSyntheticDispatch({
+          obligationId: `thread-work:active-turn-recovery:${activeSteerThreadId}:turn-start:${activeSteerSourceMsg}`,
+          expectedAttempt: 2,
+          sourceMessageId: activeSteerSourceMsg,
+          updatedAt: later,
+        }),
+      );
+
+      // A follow-up delivered only to an older attempt of the same source
+      // message does not exempt a newer attempt of that source message.
+      const activeOldAttemptThreadId = ThreadId.make("thread-work-admit-active-old-attempt");
+      const activeOldAttemptSourceMsg = MessageId.make("message-active-old-attempt-source");
+      const activeOldTurn1 = TurnId.make("turn-provider-active-old-1");
+      const activeOldTurn2 = TurnId.make("turn-provider-active-old-2");
+      yield* insertThread(activeOldAttemptThreadId);
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id, turn_id, pending_message_id, assistant_message_id, state,
+          requested_at, started_at, completed_at, checkpoint_files_json
+        ) VALUES
+          (
+            ${activeOldAttemptThreadId}, ${activeOldTurn1}, ${activeOldAttemptSourceMsg}, 'a-ao1',
+            'error', ${now}, ${now}, ${now}, '[]'
+          ),
+          (
+            ${activeOldAttemptThreadId}, ${activeOldTurn2}, ${activeOldAttemptSourceMsg}, 'a-ao2',
+            'error', ${later}, ${later}, ${later}, '[]'
+          )
+      `;
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, command_id, causation_event_id, correlation_id,
+          actor_kind, payload_json, metadata_json
+        ) VALUES
+          (
+            'evt-active-old-source', 'thread', ${activeOldAttemptThreadId}, 1,
+            'thread.turn-start-requested', ${now}, 'cmd-ao-src', NULL, NULL, 'user',
+            ${encodeUnknownJson({ threadId: activeOldAttemptThreadId, messageId: activeOldAttemptSourceMsg })}, '{}'
+          ),
+          (
+            'evt-active-old-steer', 'thread', ${activeOldAttemptThreadId}, 2,
+            'thread.turn-start-requested', ${later}, 'cmd-ao-s1', NULL, NULL, 'user',
+            ${encodeUnknownJson({ threadId: activeOldAttemptThreadId, messageId: "steer-on-older-attempt" })}, '{}'
+          ),
+          (
+            'evt-active-old-steer-delivered', 'thread', ${activeOldAttemptThreadId}, 3,
+            'thread.activity-appended', ${later}, 'cmd-ao-d1', NULL, NULL, 'system',
+            ${encodeUnknownJson({
+              threadId: activeOldAttemptThreadId,
+              activity: {
+                kind: "message.delivered",
+                payload: { messageId: "steer-on-older-attempt" },
+                turnId: activeOldTurn1,
+              },
+            })}, '{}'
+          )
+      `;
+      yield* repository.insert({
+        obligationId: `thread-work:active-turn-recovery:${activeOldAttemptThreadId}:turn-start:${activeOldAttemptSourceMsg}`,
+        threadId: activeOldAttemptThreadId,
+        sourceTurnId: TurnId.make(`turn-start:${activeOldAttemptSourceMsg}`),
+        kind: "active-turn-recovery",
+        state: "executing",
+        providerInstanceId,
+        attempt: 2,
+        nextAttemptAt: null,
+        claimedAt: now,
+        leaseExpiresAt: later,
+        blockedReason: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      assert.isFalse(
+        yield* repository.tryAdmitSyntheticDispatch({
+          obligationId: `thread-work:active-turn-recovery:${activeOldAttemptThreadId}:turn-start:${activeOldAttemptSourceMsg}`,
+          expectedAttempt: 2,
+          sourceMessageId: activeOldAttemptSourceMsg,
+          updatedAt: later,
+        }),
+      );
+
       const missingSource = yield* seed({ suffix: "missing-source", includeSourceEvent: false });
       assert.isFalse(
         yield* repository.tryAdmitSyntheticDispatch({

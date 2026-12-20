@@ -17,7 +17,10 @@ import {
   resolveVibeAllowedTags,
   validateVibeAgentTags,
   vibeCanActivate,
+  vibeHostResourceBudgetCap,
+  vibeHostResourceEffectiveMode,
 } from "@t3tools/shared/vibe";
+import { formatVibeDeviceHardwareSummary } from "../../../vibe/hostHardware.ts";
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -36,6 +39,7 @@ import {
   type VibeBoardToolAction,
   type VibeBoardToolInput,
   type VibeMergeWaitInput,
+  type VibeReportDeployEtaInput,
   type VibeReportProgressInput,
   type VibeResourceLeaseInput,
   type VibeSubmitDeployResultInput,
@@ -187,6 +191,22 @@ export const handleVibeSubmitDeployResult = Effect.fn("VibeToolkit.submitDeployR
   };
 });
 
+export const handleVibeReportDeployEta = Effect.fn("VibeToolkit.reportDeployEta")(function* (
+  input: VibeReportDeployEtaInput,
+) {
+  const { threadId, boards } = yield* invokingVibeChat;
+  const recorded = yield* boards
+    .reportDeployEta({
+      threadId,
+      estimatedCompletionAt: input.estimatedCompletionAt,
+    })
+    .pipe(Effect.mapError(toToolError(threadId)));
+  return {
+    status: "recorded" as const,
+    detail: `Estimated deployment completion updated to ${recorded.estimatedCompletionAt}.`,
+  };
+});
+
 export const handleVibeVerification = Effect.fn("VibeToolkit.verification")(function* (
   input: VibeVerificationInput,
 ) {
@@ -262,10 +282,20 @@ export const handleVibeResourceLease = Effect.fn("VibeToolkit.resourceLease")(fu
   input: VibeResourceLeaseInput,
 ) {
   const { threadId, boards } = yield* invokingVibeChat;
-  if (!isVibeWorkerThreadId(threadId)) {
+  const isWorker = isVibeWorkerThreadId(threadId);
+  const isReviewer = isVibeReviewThreadId(threadId);
+  if (!isWorker && !isReviewer) {
     return yield* new VibeToolError({
       threadId,
-      detail: "Only an active Vibe Builder worker can request or release host resource leases.",
+      detail:
+        "Only an active Vibe Builder or Reviewer can inspect or manage host resource leases and live estimates.",
+    });
+  }
+  if (!isWorker && (input.action === "request" || input.action === "release")) {
+    return yield* new VibeToolError({
+      threadId,
+      detail:
+        "Only an active Vibe Builder can request or release on-demand host resource leases; Reviewers may use action='status' or action='revise'.",
     });
   }
   const mapErr = toToolError(threadId);
@@ -278,13 +308,20 @@ export const handleVibeResourceLease = Effect.fn("VibeToolkit.resourceLease")(fu
         });
       }
       const res = yield* boards
-        .requestResourceLease({ threadId, resource: input.resource })
+        .requestResourceLease({
+          threadId,
+          resource: input.resource,
+          ...(input.amount !== undefined ? { amount: input.amount } : {}),
+          ...(input.unit !== undefined ? { unit: input.unit } : {}),
+        })
         .pipe(Effect.mapError(mapErr));
       return {
         action: "request" as const,
         status: res.status,
         resource: res.resource,
         leaseId: res.leaseId,
+        amount: NonNegativeInt.make(res.amount),
+        unit: res.unit,
         ...(res.position !== undefined ? { position: NonNegativeInt.make(res.position) } : {}),
         detail: res.detail,
       };
@@ -315,6 +352,30 @@ export const handleVibeResourceLease = Effect.fn("VibeToolkit.resourceLease")(fu
         status: "ok" as const,
         detail: res.detail,
         resources: res.resources,
+      };
+    }
+    case "revise": {
+      if (input.requiredResources === undefined) {
+        return yield* new VibeToolError({
+          threadId,
+          detail: "requiredResources is required for action='revise'.",
+        });
+      }
+      const res = yield* boards
+        .reviseItemResourceEstimates({
+          threadId,
+          requiredResources: input.requiredResources,
+        })
+        .pipe(Effect.mapError(mapErr));
+      const status = yield* boards
+        .resourceLeaseStatus({ threadId })
+        .pipe(Effect.orElseSucceed(() => ({ detail: res.detail, resources: [] })));
+      return {
+        action: "revise" as const,
+        status: "updated" as const,
+        detail: res.detail,
+        requiredResources: res.item.requiredResources ?? [],
+        resources: status.resources,
       };
     }
   }
@@ -401,6 +462,7 @@ export const VibeToolkitHandlersLive = VibeToolkit.toLayer({
   vibe_submit_review: handleVibeSubmitReview,
   vibe_submit_release_decision: handleVibeSubmitReleaseDecision,
   vibe_submit_deploy_result: handleVibeSubmitDeployResult,
+  vibe_report_deploy_eta: handleVibeReportDeployEta,
   vibe_verification: handleVibeVerification,
 } satisfies Parameters<typeof VibeToolkit.toLayer>[0]);
 
@@ -478,11 +540,30 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       detail: "This chat does not have access to manage Vibe boards.",
     });
   }
-  if (isVibeWorkerThreadId(threadId) && !VIBE_WORKER_ALLOWED_BOARD_ACTIONS.has(input.action)) {
+  const isResourceEstimateOnlyUpdate =
+    input.action === "update_item" &&
+    input.requiredResources !== undefined &&
+    input.requiredResources !== null &&
+    input.title === undefined &&
+    input.description === undefined &&
+    input.itemType === undefined &&
+    input.priority === undefined &&
+    input.tags === undefined &&
+    input.attachmentIds === undefined &&
+    input.builderModel === undefined &&
+    input.advisorModel === undefined &&
+    input.reviewerModel === undefined &&
+    input.fastMode === undefined &&
+    input.schedule === undefined;
+  if (
+    isVibeWorkerThreadId(threadId) &&
+    !VIBE_WORKER_ALLOWED_BOARD_ACTIONS.has(input.action) &&
+    !isResourceEstimateOnlyUpdate
+  ) {
     return yield* new VibeToolError({
       threadId,
       detail:
-        "Vibe worker chats cannot manage the board workflow, accept items, attest owner criteria, decide on board holds, change board settings, or ship releases. Use vibe_report_progress and vibe_submit_work for your assigned item, or create_item only to file a separate follow-up bug.",
+        "Vibe worker chats cannot manage the board workflow, accept items, attest owner criteria, decide on board holds, change board settings, or ship releases. Use vibe_report_progress, vibe_resource_lease, and vibe_submit_work for your assigned item, or create_item only to file a separate follow-up bug.",
     });
   }
   if (
@@ -490,7 +571,8 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       isVibeAdvisorThreadId(threadId) ||
       isVibeReleaseThreadId(threadId) ||
       isVibeDeployThreadId(threadId)) &&
-    !VIBE_ROLE_READONLY_BOARD_ACTIONS.has(input.action)
+    !VIBE_ROLE_READONLY_BOARD_ACTIONS.has(input.action) &&
+    !(isVibeReviewThreadId(threadId) && isResourceEstimateOnlyUpdate)
   ) {
     return yield* new VibeToolError({
       threadId,
@@ -536,12 +618,20 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
       const board = yield* boards.snapshot(projectId).pipe(Effect.mapError(mapErr));
       const allowedTags = resolveVibeAllowedTags(board.board.allowedTags);
-      const deviceResourceNames = (board.board.hostResources ?? []).map((entry) =>
-        entry.capacity > 1 ? `${entry.name}(${entry.capacity})` : entry.name,
-      );
+      const deviceResourceNames = (board.board.hostResources ?? []).map((entry) => {
+        const mode = vibeHostResourceEffectiveMode(entry);
+        return mode === "percentage"
+          ? `${entry.name}(${vibeHostResourceBudgetCap(entry)}% cap)`
+          : entry.capacity > 1
+            ? `${entry.name}(${entry.capacity} slots)`
+            : `${entry.name}(1 slot)`;
+      });
+      const hardwareText = board.deviceHardware
+        ? `, deviceHardware=${formatVibeDeviceHardwareSummary(board.deviceHardware)}`
+        : "";
       return {
         action: input.action,
-        detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval}, fastMode=${board.board.fastMode ? "on" : "off"}, fastRelease=${board.board.fastRelease ? "on" : "off"}, fastDeploy=${board.board.fastDeploy ? "on" : "off"}, allowedTags=[${allowedTags.join(", ")}]${deviceResourceNames.length > 0 ? `, deviceResources=[${deviceResourceNames.join(", ")}]` : ""}).`,
+        detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval}, fastMode=${board.board.fastMode ? "on" : "off"}, fastRelease=${board.board.fastRelease ? "on" : "off"}, fastDeploy=${board.board.fastDeploy ? "on" : "off"}, allowedTags=[${allowedTags.join(", ")}]${deviceResourceNames.length > 0 ? `, deviceResources=[${deviceResourceNames.join(", ")}]` : ""}${hardwareText}).`,
         board,
       };
     }
@@ -699,6 +789,23 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       };
     }
     case "update_item": {
+      if (
+        (isVibeWorkerThreadId(threadId) || isVibeReviewThreadId(threadId)) &&
+        isResourceEstimateOnlyUpdate
+      ) {
+        const revised = yield* boards
+          .reviseItemResourceEstimates({
+            threadId,
+            ...(input.itemId != null ? { itemId: input.itemId } : {}),
+            requiredResources: input.requiredResources!,
+          })
+          .pipe(Effect.mapError(mapErr));
+        return {
+          action: input.action,
+          detail: revised.detail,
+          item: revised.item,
+        };
+      }
       const itemId = yield* requireItemId(threadId, input.itemId, input.action);
       const title = input.title?.trim();
       let builderModelSelection: ModelSelection | null | undefined;

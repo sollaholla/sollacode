@@ -25,7 +25,7 @@ import { SharedRequestMonitor, normalizeLogChunkForLiveness } from "../sharedReq
 import type { ProviderAdapterShape } from "../Services/ProviderAdapter.ts";
 import type { ProviderAdapterError } from "../Errors.ts";
 import { makeSharedConversation } from "./sharedConversation.ts";
-import { isSharedHost } from "./sharedConversationProtocol.ts";
+import { isSharedHost, sharedReplyReader } from "./sharedConversationProtocol.ts";
 
 type Adapter = ProviderAdapterShape<ProviderAdapterError>;
 
@@ -641,6 +641,170 @@ describe("SharedRequestMonitor & event-driven sharedConversation", () => {
         fx.delta(fx.reply(chatA, turnA.turnId, "final", "Submitted\nAGENT_STOP"));
         const done = yield* fx.nextOfType("turn.completed");
         assert.equal(done.threadId, chatA);
+      }),
+  );
+
+  it("flushes complete JSON frames on content.delta without waiting for a trailing newline or item close", () => {
+    const reader = sharedReplyReader();
+    const chatA = ThreadId.make("chat-eager-a");
+    const chatB = ThreadId.make("chat-eager-b");
+    const reqA = TurnId.make("req-eager-a");
+    const reqB = TurnId.make("req-eager-b");
+    let seq = 0;
+    const makeDelta = (delta: string): ProviderRuntimeEvent =>
+      ({
+        eventId: EventId.make(`evt-eager-${++seq}`),
+        provider: "codex",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        threadId: ThreadId.make("solla-shared:eager-host"),
+        turnId: TurnId.make("native-eager-1"),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        type: "content.delta",
+        payload: { streamKind: "assistant_text", delta },
+      }) as ProviderRuntimeEvent;
+
+    // Split a single-line JSON frame containing braces inside its string value
+    // across chunks, with no trailing newline.
+    assert.deepStrictEqual(
+      reader.read(
+        makeDelta(`{"chatId":"${chatA}","requestId":"${reqA}","type":"update","text":"a}`),
+      ),
+      [],
+    );
+    assert.deepStrictEqual(reader.read(makeDelta(`b {c}"}`)), [
+      { chatId: chatA, requestId: reqA, type: "update", text: "a}b {c}" },
+    ]);
+
+    // Subsequent newline, item.completed, and turn.completed must not duplicate the frame.
+    assert.deepStrictEqual(reader.read(makeDelta("\n")), []);
+    assert.deepStrictEqual(
+      reader.read({
+        ...makeDelta(""),
+        type: "item.completed",
+        payload: { itemType: "assistant_message", status: "completed" },
+      } as ProviderRuntimeEvent),
+      [],
+    );
+
+    // Concatenated JSON frames without a newline emit both immediately.
+    const concatFrames = reader.read(
+      makeDelta(
+        `${JSON.stringify({ chatId: chatA, requestId: reqA, type: "update", text: "first" })}${JSON.stringify({ chatId: chatB, requestId: reqB, type: "final", text: "second" })}`,
+      ),
+    );
+    assert.deepStrictEqual(concatFrames, [
+      { chatId: chatA, requestId: reqA, type: "update", text: "first" },
+      { chatId: chatB, requestId: reqB, type: "final", text: "second" },
+    ]);
+
+    // Pretty-printed multi-line JSON without a trailing newline emits on closing brace.
+    assert.deepStrictEqual(
+      reader.read(
+        makeDelta(
+          `{\n  "chatId": "${chatA}",\n  "requestId": "${reqA}",\n  "type": "final",\n  "text": "multiline"\n`,
+        ),
+      ),
+      [],
+    );
+    assert.deepStrictEqual(reader.read(makeDelta("}")), [
+      { chatId: chatA, requestId: reqA, type: "final", text: "multiline" },
+    ]);
+    assert.deepStrictEqual(
+      reader.read({
+        ...makeDelta(""),
+        type: "turn.completed",
+        payload: { state: "completed" },
+      } as ProviderRuntimeEvent),
+      [],
+    );
+  });
+
+  it.effect(
+    "delivers a newline-free update immediately and resets the shared stall timer while waiting on background work",
+    () =>
+      Effect.gen(function* () {
+        const fx = yield* makeFakeSharedFixture({ wakeCoalesceMs: 100 });
+        const chatA = ThreadId.make("chat-bg-wait-no-nl");
+        yield* fx.adapter.startSession({
+          threadId: chatA,
+          provider: ProviderDriverKind.make("codex"),
+          runtimeMode: "full-access",
+        });
+        const turnA = yield* fx.adapter.sendTurn({ threadId: chatA, input: "Deploy release" });
+        fx.delta(fx.reply(chatA, turnA.turnId, "update", "Applied fixes; running tests."));
+        const firstDelta = yield* fx.nextOfType("content.delta");
+        assert.equal(firstDelta.threadId, chatA);
+        if (firstDelta.type === "content.delta") {
+          assert.equal(firstDelta.payload.delta, "Applied fixes; running tests.");
+        }
+
+        // Advance 7m30s in 30s monitor ticks (firing the statusCheck probes, still
+        // within the 10m hard timeout) and emit a complete JSON update WITHOUT a
+        // trailing newline and WITHOUT closing the assistant item (simulating a
+        // model pausing to wait on a background task).
+        for (let step = 0; step < 15; step += 1) {
+          yield* TestClock.adjust("30 seconds");
+          yield* Effect.yieldNow;
+        }
+        fx.delta(
+          JSON.stringify({
+            chatId: chatA,
+            requestId: turnA.turnId,
+            type: "update",
+            text: "Committed fixes and watching the release workflow now.",
+          }),
+        );
+        const immediate = yield* fx.nextOfType("content.delta");
+        assert.equal(immediate.threadId, chatA);
+        if (immediate.type === "content.delta") {
+          assert.equal(
+            immediate.payload.delta,
+            "Committed fixes and watching the release workflow now.",
+          );
+        }
+
+        // Advance another 5 minutes in 30s monitor ticks (12m30s total, past the
+        // original 10m hard timeout from t=0, but only 5m since the newline-free
+        // update at t=7m30s): the turn must NOT fail with a stall timeout.
+        yield* fx.takeAllEmitted();
+        for (let step = 0; step < 10; step += 1) {
+          yield* TestClock.adjust("30 seconds");
+          yield* Effect.yieldNow;
+        }
+        const afterWait = yield* fx.takeAllEmitted();
+        assert.isFalse(
+          afterWait.some((event) => event.threadId === chatA && event.type === "turn.completed"),
+        );
+
+        // A newline-free final also completes the chat immediately and does not
+        // duplicate when the host later closes the assistant item.
+        fx.delta(
+          JSON.stringify({
+            chatId: chatA,
+            requestId: turnA.turnId,
+            type: "final",
+            text: "Release green.\nAGENT_STOP",
+          }),
+        );
+        const finalDelta = yield* fx.nextOfType("content.delta");
+        assert.equal(finalDelta.threadId, chatA);
+        const done = yield* fx.nextOfType("turn.completed");
+        assert.equal(done.threadId, chatA);
+        if (done.type === "turn.completed") {
+          assert.equal(done.payload.state, "completed");
+        }
+        yield* fx.takeAllEmitted();
+        fx.emitHost({
+          type: "item.completed",
+          turnId: fx.getActiveTurnId(),
+          payload: { itemType: "assistant_message", status: "completed" },
+        } as never);
+        yield* TestClock.adjust("1 seconds");
+        yield* Effect.yieldNow;
+        const trailing = yield* fx.takeAllEmitted();
+        assert.isFalse(
+          trailing.some((event) => event.threadId === chatA && event.type === "content.delta"),
+        );
       }),
   );
 });

@@ -53,6 +53,7 @@ import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { SidebarTrigger } from "../ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { VibeDeployEtaProgress } from "./VibeDeployEtaProgress";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
 import {
   useVibeConnectionRetry,
@@ -287,7 +288,8 @@ function VibeProjectCard({
   // Future and paused schedules are a subset of the server's queued rows.
   const ready = Math.max(0, (board?.counts.queued ?? 0) - scheduled);
 
-  return (
+  const deploy = board?.activeDeployCount ? board.activeDeploy : null;
+  const projectButton = (
     <button
       type="button"
       onClick={() => {
@@ -297,7 +299,7 @@ function VibeProjectCard({
           params: { environmentId, projectId: project.id } as never,
         });
       }}
-      className="group flex min-w-0 flex-col gap-3.5 rounded-2xl border border-border/80 bg-card p-4 text-left shadow-2xs transition-[border-color,box-shadow,background-color] hover:border-primary/45 hover:bg-card/90 hover:shadow-sm focus-visible:outline-2 focus-visible:outline-ring"
+      className="flex min-w-0 flex-1 flex-col gap-3.5 text-left text-foreground after:absolute after:inset-0 after:rounded-2xl focus-visible:outline-none"
     >
       <div className="flex w-full flex-wrap items-start justify-between gap-2">
         <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-2.5">
@@ -484,20 +486,7 @@ function VibeProjectCard({
           Active:{" "}
           <span className="font-medium text-foreground">{board.activeTitles.join(", ")}</span>
         </div>
-      ) : displayStatus?.kind === "deploying" ? (
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <CloudUploadIcon
-            className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400"
-            aria-hidden="true"
-          />
-          <span>
-            {displayStatus.activeDeployCount}{" "}
-            {displayStatus.activeDeployCount === 1 ? "release deployment" : "release deployments"}{" "}
-            in progress
-            {!displayStatus.isSchedulerEnabled ? " · Scheduler paused" : ""}
-          </span>
-        </div>
-      ) : board && board.reviewsPassed > 0 ? (
+      ) : displayStatus?.kind === "deploying" ? null : board && board.reviewsPassed > 0 ? (
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-500" aria-hidden="true" />
           <span>
@@ -515,7 +504,38 @@ function VibeProjectCard({
           Open board to queue work items and configure models.
         </div>
       )}
+      {displayStatus?.kind === "deploying" ? (
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <CloudUploadIcon
+            className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400"
+            aria-hidden="true"
+          />
+          <span>
+            {displayStatus.activeDeployCount}{" "}
+            {displayStatus.activeDeployCount === 1 ? "release deployment" : "release deployments"}{" "}
+            in progress
+            {!displayStatus.isSchedulerEnabled ? " · Scheduler paused" : ""}
+          </span>
+        </div>
+      ) : null}
     </button>
+  );
+  // Keep the progressbar outside the button so its role is exposed to assistive technology.
+  return (
+    <div
+      data-slot="vibe-project-card"
+      className="group relative flex min-w-0 flex-col gap-2 rounded-2xl border border-border/80 bg-card p-4 text-left shadow-2xs transition-[border-color,box-shadow,background-color] hover:border-primary/45 hover:bg-card/90 hover:shadow-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring"
+    >
+      {projectButton}
+      {deploy ? (
+        <VibeDeployEtaProgress
+          key={deploy.releaseId}
+          entry={deploy}
+          variant="banner"
+          className="basis-auto text-sky-800 dark:text-sky-200"
+        />
+      ) : null}
+    </div>
   );
 }
 

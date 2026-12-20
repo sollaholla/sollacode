@@ -71,10 +71,12 @@ import {
   type VibeStorageCleanupResult,
   type VibeNote,
   type VibeReleaseHistoryEntry,
+  type VibeResourceEstimate,
   type VibeReview,
   type VibeReleaseId,
   type VibeTag,
   type VibeTagStylesMap,
+  TurnId,
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { KeepWorktreeSwitch, StorageSummary, WorktreeRow, storageRows } from "./WorktreeStorage";
@@ -90,6 +92,7 @@ import {
   formatVibeMergeWaitLabel,
   formatVibePriorityBlockerRefusal,
   formatVibeReleaseDeployLabel,
+  formatVibeResourceEstimate,
   formatVibeResourceWaitLabel,
   getVibeItemAcceptIneligibilityReason,
   hasUnacknowledgedDeployFailure,
@@ -274,6 +277,7 @@ import {
 } from "./VibeBoardSteerControl";
 import { VibeBoardTerminalDrawer } from "./VibeBoardTerminalDrawer";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import { VibeDeployEtaProgress } from "./VibeDeployEtaProgress";
 import { resolveDeployRecoveryCarriedProvenance } from "./vibeCarriedReleaseProvenance";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
 import { VibeItemQuestionChip } from "./VibeItemQuestions";
@@ -1520,17 +1524,17 @@ function VibeItemCard({
         <div className="flex flex-wrap items-center gap-1">
           <VibeItemQuestionChip item={item} />
           <VibeFastModeBadge fast={fastMode.fast} inherited={fastMode.inherited} />
-          {(item.requiredResources ?? []).map((resourceName) => (
+          {(item.requiredResources ?? []).map((entry) => (
             <span
-              key={resourceName}
-              data-testid={`vibe-item-required-resource-${item.itemId}-${resourceName}`}
-              title={`Reserves device resource: ${resourceName}`}
+              key={entry.resource}
+              data-testid={`vibe-item-required-resource-${item.itemId}-${entry.resource}`}
+              title={`Reserves device resource: ${formatVibeResourceEstimate(entry)}${entry.legacyFallback ? " (legacy default estimate)" : ""}`}
               className={cn(
                 VIBE_CARD_TAG_PILL_CLASS,
                 "border-sky-500/35 bg-sky-500/10 font-medium text-sky-800 dark:text-sky-200",
               )}
             >
-              <span className="min-w-0 truncate">{resourceName}</span>
+              <span className="min-w-0 truncate">{formatVibeResourceEstimate(entry)}</span>
             </span>
           ))}
           {item.priority ? (
@@ -2346,6 +2350,7 @@ export function VibeBoardPage({
   const createItem = useAtomCommand(vibeEnvironment.createItem, { reportFailure: false });
   const updateItem = useAtomCommand(vibeEnvironment.updateItem, { reportFailure: false });
   const autoIntake = useAtomCommand(vibeEnvironment.autoIntake, { reportFailure: false });
+  const steerAutoIntake = useAtomCommand(vibeEnvironment.steerAutoIntake, { reportFailure: false });
   const retryAutoIntake = useAtomCommand(vibeEnvironment.retryAutoIntake, {
     reportFailure: false,
   });
@@ -3005,7 +3010,9 @@ export function VibeBoardPage({
   const [newFastMode, setNewFastMode] = useState<VibeFastModeChoice>("inherit");
   const newFastModeLabelId = useId();
   const [newTags, setNewTags] = useState<ReadonlyArray<VibeTag>>([]);
-  const [newRequiredResources, setNewRequiredResources] = useState<ReadonlyArray<string>>([]);
+  const [newRequiredResources, setNewRequiredResources] = useState<
+    ReadonlyArray<VibeResourceEstimate>
+  >([]);
   const [newScheduleOpen, setNewScheduleOpen] = useState(false);
   const [newScheduleDraft, setNewScheduleDraft] = useState<VibeScheduleDraft>(() =>
     createDefaultVibeScheduleDraft(Date.now()),
@@ -4367,6 +4374,15 @@ export function VibeBoardPage({
     () =>
       snapshot?.activeDeployCount ?? snapshot?.recentReleases.filter(isActiveDeploy).length ?? 0,
     [snapshot?.activeDeployCount, snapshot?.recentReleases],
+  );
+  const primaryActiveDeployRelease = useMemo(
+    () =>
+      snapshot?.recentReleases.find(
+        (entry) => entry.deployStatus === "running" && Boolean(entry.deployEstimatedCompletionAt),
+      ) ??
+      snapshot?.recentReleases.find((entry) => entry.deployStatus === "running") ??
+      null,
+    [snapshot?.recentReleases],
   );
   const manualDeployBanner = useMemo(
     () =>
@@ -6451,23 +6467,18 @@ export function VibeBoardPage({
                 data-slot="vibe-board-summary-tools"
                 className="flex shrink-0 flex-wrap items-center gap-1.5"
               >
-                <button
-                  type="button"
-                  data-testid="vibe-board-steer-button"
-                  aria-label={
-                    boardSteeringActive ? "Board steering is running" : "Steer Vibe board"
-                  }
-                  onClick={() => setBoardSteerOpen(true)}
-                  className={cn(
-                    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
-                    boardSteeringActive
-                      ? "border-sky-500/40 bg-sky-500/12 text-sky-800 hover:bg-sky-500/20 dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-200"
-                      : "border-[var(--line-strong)] bg-background/80 text-muted-foreground hover:border-foreground/60 hover:bg-background hover:text-foreground",
-                  )}
-                >
-                  <CompassIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>Steer</span>
-                </button>
+                {!boardSteeringActive ? (
+                  <button
+                    type="button"
+                    data-testid="vibe-board-steer-button"
+                    aria-label="Steer Vibe board"
+                    onClick={() => setBoardSteerOpen(true)}
+                    className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] border border-[var(--line-strong)] bg-background/80 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/60 hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    <CompassIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Steer</span>
+                  </button>
+                ) : null}
                 <VibeBoardSteeringChatLink environmentId={environmentId} steering={boardSteering} />
                 {openQuestionItemCount > 0 ? (
                   <button
@@ -7297,7 +7308,7 @@ export function VibeBoardPage({
                 document.getElementById(`${columnId}-tab-${next}`)?.focus();
               }}
               className={cn(
-                "flex shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-border/80 bg-background px-3 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:hidden",
+                "flex shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden overscroll-x-contain overscroll-y-none touch-pan-x border-b border-border/80 bg-background px-3 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:hidden",
                 settingsExpanded && "max-md:hidden",
               )}
             >
@@ -7551,7 +7562,19 @@ export function VibeBoardPage({
                       >
                         {activeAutoIntakeThreads.map((thread) => (
                           <VibeAutoIntakeCard
-                            key={thread.id}
+                            key={`${environmentId}:${thread.id}:${thread.session?.activeTurnId ?? ""}`}
+                            onSteer={async (activeTurnId, message) => {
+                              const result = await steerAutoIntake({
+                                environmentId,
+                                input: {
+                                  projectId,
+                                  threadId: thread.id,
+                                  activeTurnId: TurnId.make(activeTurnId),
+                                  message,
+                                },
+                              });
+                              if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+                            }}
                             environmentId={environmentId}
                             thread={thread}
                             cancelling={cancellingIntakeThreadIds.has(thread.id)}
@@ -8190,6 +8213,12 @@ export function VibeBoardPage({
                         >
                           Open deployments
                         </Button>
+                        {primaryActiveDeployRelease?.deployEstimatedCompletionAt ? (
+                          <VibeDeployEtaProgress
+                            entry={primaryActiveDeployRelease}
+                            variant="banner"
+                          />
+                        ) : null}
                       </div>
                     ) : manualDeployBannerStatus === "running" && activeDeployCount > 1 ? (
                       <div
@@ -8374,6 +8403,13 @@ export function VibeBoardPage({
                             </Button>
                           )}
                         </div>
+                        {manualDeployBannerStatus === "running" &&
+                        manualDeployBanner.latestRelease.deployEstimatedCompletionAt ? (
+                          <VibeDeployEtaProgress
+                            entry={manualDeployBanner.latestRelease}
+                            variant="banner"
+                          />
+                        ) : null}
                       </div>
                     ) : null}
                     {columns.done.map((item) => (
@@ -8593,6 +8629,8 @@ export function VibeBoardPage({
           allowedTags={board?.allowedTags}
           roleModelConfig={itemRoleModelConfig}
           hostResources={board?.hostResources}
+          hostResourceStates={snapshot?.hostResources}
+          deviceHardware={snapshot?.deviceHardware}
           deviceLabel={boardEnvironmentLabel ?? undefined}
           mobileLayoutOverride={releaseOpen ? detailMobileLayoutAtReleaseOpen : undefined}
           onOpenRelease={(resolveTarget) => openReleaseDialog("current", resolveTarget)}
@@ -10070,6 +10108,7 @@ export function VibeBoardPage({
                     selected={newRequiredResources}
                     onChange={setNewRequiredResources}
                     disabled={creating}
+                    deviceHardware={snapshot?.deviceHardware}
                     deviceLabel={boardEnvironmentLabel ?? undefined}
                     idPrefix="vibe-create-required-resources"
                   />

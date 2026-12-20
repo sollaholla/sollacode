@@ -188,6 +188,10 @@ export interface ActiveTurn {
   plannerEndObserved: boolean;
   /** Latched once a synthetic reactive turn observes its first triggering `SYSTEM_MESSAGE` in the transcript. */
   sawReactiveTriggerSystemMessage: boolean;
+  /** True when a background task or subagent completed during this turn after its last observed planner step. */
+  completedBackgroundTaskDuringTurn: boolean;
+  /** True when that completion arrived via a parent transcript `SYSTEM_MESSAGE`. */
+  sawWakeupSystemMessageDuringTurn: boolean;
   /** Monotonic transcript step indices captured from the last settled turn boundary. */
   baselineToolActivityStep: number;
   baselineSystemMessageStep: number;
@@ -225,6 +229,15 @@ export interface LiveProcess {
       readonly cursor: AntigravityTranscriptCursor;
     }
   >;
+  readonly pendingSubagentCompletions: Map<
+    string,
+    {
+      readonly summary: string | undefined;
+      readonly fullOutput: string | undefined;
+      readonly stepIndex: number | null;
+    }
+  >;
+  readonly pollLock: Semaphore.Semaphore;
   readonly thoughtSteps: Set<number>;
   readonly usageRecordedTranscriptSteps: Set<number>;
   readonly transcript: {
@@ -670,6 +683,8 @@ export const makeAntigravityAdapterContext = Effect.fn("AntigravityAdapter.makeC
           !input.wakeupPendingTranscript &&
           proc !== undefined &&
           proc.lastTranscriptSystemMessageStep > baselineSystemMessageStep,
+        completedBackgroundTaskDuringTurn: false,
+        sawWakeupSystemMessageDuringTurn: false,
         baselineToolActivityStep,
         baselineSystemMessageStep,
         baselinePlannerEndStep,

@@ -87,6 +87,10 @@ import Migration0153 from "./Migrations/153_EventStoreRetentionIndexesAndCursor.
 import Migration0154 from "./Migrations/154_VibeAttentionResumeStatus.ts";
 import Migration0155 from "./Migrations/155_VibeWorkerTelemetryAndInterruptRollup.ts";
 import Migration0156 from "./Migrations/156_VibeDeviceResources.ts";
+import Migration0157 from "./Migrations/157_VibeDeployEta.ts";
+import Migration0158 from "./Migrations/158_VibeResourceLeaseOrigin.ts";
+import Migration0159 from "./Migrations/159_VibeResourceModesAndEstimates.ts";
+import Migration0160 from "./Migrations/160_SharedConversationCheckpoints.ts";
 import Migration0149 from "./Migrations/149_VibeReleaseVersionSkip.ts";
 import Migration0132 from "./Migrations/132_VibeReviewEvidence.ts";
 import Migration0133 from "./Migrations/133_VibeDeployQueuePolicy.ts";
@@ -339,6 +343,10 @@ export const migrationEntries = [
   [154, "VibeAttentionResumeStatus", Migration0154],
   [155, "VibeWorkerTelemetryAndInterruptRollup", Migration0155],
   [156, "VibeDeviceResources", Migration0156],
+  [157, "VibeDeployEta", Migration0157],
+  [158, "VibeResourceLeaseOrigin", Migration0158],
+  [159, "VibeResourceModesAndEstimates", Migration0159],
+  [160, "SharedConversationCheckpoints", Migration0160],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

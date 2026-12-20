@@ -50,6 +50,7 @@ import { vibeEnvironment } from "../../state/vibe";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import { VibeDeployEtaProgress } from "./VibeDeployEtaProgress";
 import type { VibeCarriedReleaseProvenanceSummary } from "./vibeCarriedReleaseProvenance";
 import { VibeRoleChatButtonContent } from "./VibeWorkflowChatLinks";
 
@@ -688,6 +689,8 @@ type DeployDetailsEntry = Pick<
   VibeReleaseHistoryEntry,
   | "deployedCommit"
   | "deployStartedAt"
+  | "deployEstimatedCompletionAt"
+  | "deployEtaUpdatedAt"
   | "deployCompletedAt"
   | "deployStatus"
   | "deployError"
@@ -753,6 +756,9 @@ function DeployDetails({
             </span>
           ) : null}
         </div>
+      ) : null}
+      {entry.deployStatus === "running" && entry.deployEstimatedCompletionAt ? (
+        <VibeDeployEtaProgress entry={entry} variant="card" />
       ) : null}
       {entry.deployError ? (
         <div

@@ -101,6 +101,43 @@ export class VibeProcessError extends Schema.TaggedErrorClass<VibeProcessError>(
   }
 }
 
+const SQLITE_BUSY_RETRY_DELAYS_MS = [25, 50, 100, 200] as const;
+
+export function isTransientSqliteLockError(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    const message =
+      current instanceof Error
+        ? current.message
+        : typeof (current as { message?: unknown }).message === "string"
+          ? (current as { message: string }).message
+          : "";
+    if (/database is locked|database table is locked|SQLITE_BUSY/i.test(message)) {
+      return true;
+    }
+    const next = (current as { reason?: unknown }).reason ?? (current as { cause?: unknown }).cause;
+    current = next;
+  }
+  return false;
+}
+
+const retryTransientSqliteLock = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  Effect.gen(function* () {
+    for (let attempt = 0; ; attempt += 1) {
+      const outcome = yield* Effect.result(effect);
+      if (outcome._tag === "Success") return outcome.success;
+      const delayMs = SQLITE_BUSY_RETRY_DELAYS_MS[attempt];
+      if (delayMs === undefined || !isTransientSqliteLockError(outcome.failure)) {
+        return yield* Effect.fail(outcome.failure);
+      }
+      yield* Effect.sleep(Duration.millis(delayMs));
+    }
+  });
+
 /**
  * A Vibe chat asked for a turn while the board has no work for it. Retrying
  * cannot help: only a board change (Retry, the next round) makes it active.
@@ -537,7 +574,9 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
                     continue;
                   }
                   const nextInterrupts = (stateRow.consecutive_interrupt_count ?? 0) + 1;
-                  const shouldStall = nextInterrupts >= VIBE_CONSECUTIVE_INTERRUPT_STALL_THRESHOLD;
+                  const shouldStall =
+                    live.length === 0 &&
+                    nextInterrupts >= VIBE_CONSECUTIVE_INTERRUPT_STALL_THRESHOLD;
                   if (shouldStall) {
                     const roleLabel = role(row.thread_id);
                     const stallMessage = `${roleLabel} interrupted ${nextInterrupts} consecutive times with no progress. Inspect the latest logs or click Retry to continue.`;
@@ -899,7 +938,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
       text: [
         ...rows.map((row) => row.notice),
         waiting
-          ? "Do not duplicate live jobs. Wait for survivors to finish before rerunning any interrupted checks."
+          ? "Reconcile with the live process and existing lock before retrying anything. Keep the original worktree, completed results and in-flight check. Do not duplicate live jobs. Wait for survivors to finish before rerunning any interrupted checks."
           : "Rerun interrupted checks that lack a complete result. Verify there is no live copy first.",
         "Preserve partial outputs and use fresh output paths. Verify external deploy state and existing approvals before any retry.",
       ].join("\n"),
@@ -1017,17 +1056,59 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     });
   });
 
+  /**
+   * Checks whether any unsettled, non-stopping tracked job session for this
+   * Vibe thread (or its item, for worker threads across brief reconnects)
+   * currently has live OS processes still making progress.
+   */
+  const hasLiveProcesses = Effect.fn("VibeProcess.hasLiveProcesses")(function* (thread: string) {
+    if (!trackedThread(thread)) return false;
+    const itemId = isVibeDeployThreadId(thread) ? null : (thread.split(":")[1] ?? null);
+    const rows = yield* sql<Session>`
+      SELECT token, thread_id, item_id, release_id, epoch, stopping, retiring, notice,
+        substr(roots,1,1400) AS roots, substr(launcher,1,40) AS launcher,
+        CASE WHEN length(evidence)<=65536 THEN
+          CASE WHEN json_valid(evidence) THEN json_array_length(evidence) END
+        END AS evidence_count,
+        worktree, started, checkout, substr(snapshot,1,65536) AS snapshot,
+        substr(interrupted,1,65536) AS interrupted
+      FROM vibe_process_sessions
+      WHERE settled=0 AND stopping=0 AND retiring=0
+        AND (
+          thread_id=${thread}
+          ${itemId && isVibeWorkerThreadId(thread) ? sql`OR (item_id=${itemId} AND thread_id LIKE 'vibe-item:%')` : sql``}
+        )
+      ORDER BY rowid DESC
+      LIMIT 16
+    `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Session>));
+    const valid = rows.filter((row) => validToken(row.token));
+    if (valid.length === 0) return false;
+    const inspected = yield* Effect.tryPromise(() => host.inspect(valid)).pipe(
+      Effect.timeoutOption(Duration.millis(VIBE_PROCESS_INSPECT_TIMEOUT_MS)),
+      Effect.map(Option.getOrElse(() => new Map<string, readonly JobProcess[]>())),
+      Effect.orElseSucceed(() => new Map<string, readonly JobProcess[]>()),
+    );
+    for (const row of valid) {
+      const { live } = observe(row, inspected.get(row.token) ?? []);
+      if (live.length > 0) return true;
+    }
+    return false;
+  });
+
   return {
     epoch,
-    start,
+    start: (thread: string, cwd: string | undefined, reusesSession?: Effect.Effect<boolean>) =>
+      retryTransientSqliteLock(start(thread, cwd, reusesSession)),
     finishLaunch,
     stop,
     sweep,
-    recovery,
+    recovery: (thread: string, turn?: { cwd: string | undefined }) =>
+      retryTransientSqliteLock(recovery(thread, turn)),
     admit,
     isActiveOwner,
     isTokenPendingLaunch,
     inspectDeployWorkers,
+    hasLiveProcesses,
     activateQueuedForUserResume,
   };
 }

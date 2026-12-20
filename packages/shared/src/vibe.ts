@@ -3,6 +3,7 @@ import {
   VIBE_DEFAULT_TAGS,
   VIBE_DEPLOY_WORKFLOW_FILE_MAX_LENGTH,
   VIBE_GRADES,
+  VIBE_HOST_RESOURCE_MODES,
   VIBE_HOST_RESOURCE_NAME_MAX_LENGTH,
   VIBE_ITEM_PRIORITIES,
   VIBE_ITEM_TYPES,
@@ -12,7 +13,9 @@ import {
   VIBE_MAX_HOST_RESOURCES,
   VIBE_MAX_HOST_RESOURCE_CAPACITY,
   VIBE_MAX_TAGS_PER_ITEM,
+  VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP,
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
+  VIBE_RESOURCE_UNITS,
   VIBE_TAG_MAX_LENGTH,
   VibeItemId,
   isVibeAdvisorThreadId,
@@ -30,6 +33,7 @@ import {
   type VibeDisciplineGrade,
   type VibeGrade,
   type VibeHostResourceConfig,
+  type VibeHostResourceMode,
   type VibeHoldDecision,
   type VibeHostResourceName,
   type VibeItem,
@@ -41,6 +45,9 @@ import {
   type VibeKnownItemStatus,
   type VibeReleaseApprovalMode,
   type VibeReleaseHistoryEntry,
+  type VibeRequiredResourceInput,
+  type VibeResourceEstimate,
+  type VibeResourceUnit,
   type VibeReview,
   type VibeTag,
   type VibeWorkspaceKind,
@@ -870,19 +877,22 @@ export const VIBE_DEVICE_RESOURCE_PRESETS = [
   {
     presetId: "cpu",
     name: "CPU" as VibeHostResourceName,
-    defaultCapacity: 1,
+    defaultMode: "percentage" as VibeHostResourceMode,
+    defaultCapacity: VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP,
     description: "Heavy compiles, test sweeps, or multi-core builds",
   },
   {
     presetId: "gpu",
     name: "GPU" as VibeHostResourceName,
-    defaultCapacity: 1,
+    defaultMode: "percentage" as VibeHostResourceMode,
+    defaultCapacity: VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP,
     description: "GPU training, rendering, or shader/video pipelines",
   },
   {
     presetId: "memory",
     name: "Memory" as VibeHostResourceName,
-    defaultCapacity: 1,
+    defaultMode: "percentage" as VibeHostResourceMode,
+    defaultCapacity: VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP,
     description: "High-RAM builds, indexing, or large datasets",
   },
 ] as const;
@@ -895,6 +905,64 @@ export function inferVibeHostResourcePresetId(name: string): "cpu" | "gpu" | "me
   return null;
 }
 
+/** Resolves a device resource's effective scheduling mode (presets default to percentage; custom defaults to count). */
+export function vibeHostResourceEffectiveMode(
+  resource: Pick<VibeHostResourceConfig, "name" | "mode" | "presetId">,
+): VibeHostResourceMode {
+  if (resource.mode === "percentage" || resource.mode === "count") {
+    return resource.mode;
+  }
+  const presetId = resource.presetId ?? inferVibeHostResourcePresetId(resource.name);
+  return presetId ? "percentage" : "count";
+}
+
+/** Resolves the effective reservation cap for a resource (90% in percentage mode, configured slots in count mode). */
+export function vibeHostResourceBudgetCap(
+  resource: Pick<VibeHostResourceConfig, "name" | "mode" | "presetId" | "capacity">,
+): number {
+  return vibeHostResourceEffectiveMode(resource) === "percentage"
+    ? VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP
+    : Math.max(1, resource.capacity);
+}
+
+/** Canonical reservation unit for a device resource scheduling mode. */
+export function vibeHostResourceUnit(mode: VibeHostResourceMode): VibeResourceUnit {
+  return mode === "percentage" ? "percent" : "count";
+}
+
+/** Priority rank for scheduling: blocker (0) > high (1) > medium / unset (2) > low (3). */
+export function vibeItemPriorityRank(priority: VibeItemPriority | null | undefined): number {
+  switch (priority) {
+    case "blocker":
+      return 0;
+    case "high":
+      return 1;
+    case "low":
+      return 3;
+    case "medium":
+    default:
+      return 2;
+  }
+}
+
+/** Formats a reservation amount and unit for tickets, badges, and queue rows. */
+export function formatVibeResourceAmount(amount: number, unit: VibeResourceUnit): string {
+  return unit === "percent" ? `${amount}%` : `${amount} ${amount === 1 ? "slot" : "slots"}`;
+}
+
+/** Formats a compact resource estimate label (e.g. `GPU 50%` or `Unity Editor · 1 slot`). */
+export function formatVibeResourceEstimate(
+  estimate: Pick<VibeResourceEstimate, "resource" | "amount" | "unit" | "legacyFallback">,
+): string {
+  const suffix =
+    estimate.unit === "percent"
+      ? `${estimate.amount}%`
+      : `${estimate.amount} ${estimate.amount === 1 ? "slot" : "slots"}`;
+  return estimate.legacyFallback
+    ? `${estimate.resource} ${suffix} (legacy)`
+    : `${estimate.resource} ${suffix}`;
+}
+
 /** Canonical case-insensitive lookup key for a device resource name (normalizing whitespace and separators). */
 export function vibeHostResourceKey(name: string): string {
   return name
@@ -903,15 +971,27 @@ export function vibeHostResourceKey(name: string): string {
     .replace(/[\s_-]+/gu, "-");
 }
 
+/** Extracts the canonical resource name from either a structured estimate or legacy string entry. */
+export function vibeRequiredResourceName(entry: VibeRequiredResourceInput): VibeHostResourceName {
+  return typeof entry === "string" ? entry : entry.resource;
+}
+
 /** Human-readable badge label for an item waiting on a host resource lease. */
 export function formatVibeResourceWaitLabel(
-  wait: Pick<VibeItemResourceWait, "resource" | "position" | "state"> | null | undefined,
+  wait:
+    | Pick<VibeItemResourceWait, "resource" | "position" | "state" | "amount" | "unit">
+    | null
+    | undefined,
 ): string {
   if (!wait) return "Waiting on host resource";
+  const amountText =
+    wait.amount !== undefined && wait.unit !== undefined
+      ? ` ${wait.unit === "percent" ? `${wait.amount}%` : `${wait.amount} ${wait.amount === 1 ? "slot" : "slots"}`}`
+      : "";
   if (wait.state === "granted") {
-    return `${wait.resource} granted · next slot`;
+    return `${wait.resource}${amountText} granted · next slot`;
   }
-  return `Waiting on ${wait.resource} (position ${Math.max(1, wait.position)})`;
+  return `Waiting on ${wait.resource}${amountText} (position ${Math.max(1, wait.position)})`;
 }
 
 /** Human-readable badge label for an item waiting on another board item to merge. */
@@ -941,6 +1021,7 @@ export function formatVibeMergeWaitLabel(
 export function normalizeVibeHostResources(
   resources: ReadonlyArray<{
     readonly name: string;
+    readonly mode?: VibeHostResourceMode | undefined;
     readonly capacity?: number | undefined;
     readonly kind?: "preset" | "custom" | undefined;
     readonly presetId?: "cpu" | "gpu" | "memory" | null | undefined;
@@ -978,23 +1059,54 @@ export function normalizeVibeHostResources(
       return { ok: false, detail: `Duplicate device resource "${trimmed}".` };
     }
     seen.add(key);
-    const rawCapacity = entry.capacity ?? 1;
-    if (
-      !Number.isInteger(rawCapacity) ||
-      rawCapacity < 1 ||
-      rawCapacity > VIBE_MAX_HOST_RESOURCE_CAPACITY
-    ) {
-      return {
-        ok: false,
-        detail: `Device resource "${trimmed}" capacity must be an integer between 1 and ${VIBE_MAX_HOST_RESOURCE_CAPACITY}.`,
-      };
-    }
     const presetId =
       entry.presetId !== undefined ? entry.presetId : inferVibeHostResourcePresetId(trimmed);
     const kind = entry.kind ?? (presetId ? "preset" : "custom");
+    if (
+      entry.mode !== undefined &&
+      !(VIBE_HOST_RESOURCE_MODES as ReadonlyArray<string>).includes(entry.mode)
+    ) {
+      return {
+        ok: false,
+        detail: `Device resource "${trimmed}" mode must be "percentage" or "count".`,
+      };
+    }
+    const mode: VibeHostResourceMode = entry.mode ?? (presetId ? "percentage" : "count");
+    let effectiveCapacity: number;
+    if (mode === "percentage") {
+      if (entry.capacity !== undefined) {
+        if (
+          !Number.isFinite(entry.capacity) ||
+          !Number.isInteger(entry.capacity) ||
+          entry.capacity < 1 ||
+          entry.capacity > VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP
+        ) {
+          return {
+            ok: false,
+            detail: `Device resource "${trimmed}" is in percentage mode; budget cap is fixed at ${VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP}% (received ${String(entry.capacity)}).`,
+          };
+        }
+      }
+      effectiveCapacity = VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP;
+    } else {
+      const rawCapacity = entry.capacity ?? 1;
+      if (
+        !Number.isFinite(rawCapacity) ||
+        !Number.isInteger(rawCapacity) ||
+        rawCapacity < 1 ||
+        rawCapacity > VIBE_MAX_HOST_RESOURCE_CAPACITY
+      ) {
+        return {
+          ok: false,
+          detail: `Device resource "${trimmed}" capacity must be an integer between 1 and ${VIBE_MAX_HOST_RESOURCE_CAPACITY}.`,
+        };
+      }
+      effectiveCapacity = rawCapacity;
+    }
     normalized.push({
       name: trimmed as VibeHostResourceName,
-      capacity: NonNegativeInt.make(rawCapacity),
+      mode,
+      capacity: NonNegativeInt.make(effectiveCapacity),
       kind,
       presetId: presetId ?? null,
     });
@@ -1008,19 +1120,28 @@ export function normalizeVibeHostResources(
   return { ok: true, resources: normalized };
 }
 
-/** Validates and resolves an item's requested heavy device resources against the active device pool. */
+/**
+ * Validates and resolves an item's requested heavy device resource estimates against the active
+ * device pool. Accepts structured `{ resource, amount, unit }` estimates and legacy string names
+ * (converting legacy unitless entries into explicit `legacyFallback: true` records).
+ */
 export function resolveVibeRequiredResources(
-  requested: ReadonlyArray<string>,
-  configured: ReadonlyArray<Pick<VibeHostResourceConfig, "name">>,
+  requested: ReadonlyArray<VibeRequiredResourceInput>,
+  configured: ReadonlyArray<
+    Pick<VibeHostResourceConfig, "name" | "mode" | "capacity" | "presetId">
+  >,
 ):
-  | { readonly ok: true; readonly resources: ReadonlyArray<VibeHostResourceName> }
+  | { readonly ok: true; readonly resources: ReadonlyArray<VibeResourceEstimate> }
   | { readonly ok: false; readonly detail: string } {
   if (requested.length === 0) {
     return { ok: true, resources: [] };
   }
-  const byKey = new Map<string, VibeHostResourceName>();
+  const byKey = new Map<
+    string,
+    Pick<VibeHostResourceConfig, "name" | "mode" | "capacity" | "presetId">
+  >();
   for (const entry of configured) {
-    byKey.set(vibeHostResourceKey(entry.name), entry.name);
+    byKey.set(vibeHostResourceKey(entry.name), entry);
   }
   if (byKey.size === 0) {
     return {
@@ -1030,22 +1151,93 @@ export function resolveVibeRequiredResources(
     };
   }
   const seen = new Set<string>();
-  const resolved: Array<VibeHostResourceName> = [];
+  const resolved: Array<VibeResourceEstimate> = [];
   for (const raw of requested) {
-    const trimmed = raw.trim();
-    if (trimmed.length === 0) continue;
+    const isLegacyString = typeof raw === "string";
+    const rawName = isLegacyString ? raw : raw.resource;
+    const trimmed = typeof rawName === "string" ? rawName.trim() : "";
+    if (trimmed.length === 0) {
+      if (isLegacyString) continue;
+      return {
+        ok: false,
+        detail: "Device resource estimate name cannot be empty.",
+      };
+    }
     const key = vibeHostResourceKey(trimmed);
     const canonical = byKey.get(key);
     if (!canonical) {
-      const available = [...byKey.values()].join(", ");
+      const available = [...byKey.values()].map((entry) => entry.name).join(", ");
       return {
         ok: false,
         detail: `Device resource "${trimmed}" is not configured on this device (available: ${available}).`,
       };
     }
-    if (seen.has(key)) continue;
+    if (seen.has(key)) {
+      if (isLegacyString) continue;
+      return {
+        ok: false,
+        detail: `Duplicate device resource estimate for "${canonical.name}".`,
+      };
+    }
     seen.add(key);
-    resolved.push(canonical);
+
+    const mode = vibeHostResourceEffectiveMode(canonical);
+    const expectedUnit = vibeHostResourceUnit(mode);
+    const cap = vibeHostResourceBudgetCap(canonical);
+
+    if (isLegacyString) {
+      resolved.push({
+        resource: canonical.name,
+        amount: NonNegativeInt.make(
+          mode === "percentage" ? VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP : 1,
+        ),
+        unit: expectedUnit,
+        legacyFallback: true,
+      });
+    } else {
+      if (
+        !(VIBE_RESOURCE_UNITS as ReadonlyArray<string>).includes(raw.unit) ||
+        raw.unit !== expectedUnit
+      ) {
+        if (raw.legacyFallback === true) {
+          // Allow explicit legacy records to adapt cleanly if a device resource switched modes.
+          resolved.push({
+            resource: canonical.name,
+            amount: NonNegativeInt.make(
+              mode === "percentage" ? VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP : 1,
+            ),
+            unit: expectedUnit,
+            legacyFallback: true,
+          });
+        } else {
+          return {
+            ok: false,
+            detail:
+              mode === "percentage"
+                ? `Device resource "${canonical.name}" uses percentage mode; specify unit "percent" (1-${cap}%) instead of "${String(raw.unit)}".`
+                : `Device resource "${canonical.name}" uses count mode; specify unit "count" (1-${cap}) instead of "${String(raw.unit)}".`,
+          };
+        }
+      } else {
+        const amount = raw.amount;
+        if (!Number.isFinite(amount) || !Number.isInteger(amount) || amount < 1 || amount > cap) {
+          return {
+            ok: false,
+            detail:
+              mode === "percentage"
+                ? `Estimate for "${canonical.name}" must be a whole percentage between 1 and ${cap}% (received ${String(amount)}).`
+                : `Estimate for "${canonical.name}" must be a whole slot count between 1 and ${cap} (received ${String(amount)}).`,
+          };
+        }
+        resolved.push({
+          resource: canonical.name,
+          amount: NonNegativeInt.make(amount),
+          unit: expectedUnit,
+          ...(raw.legacyFallback === true ? { legacyFallback: true } : {}),
+        });
+      }
+    }
+
     if (resolved.length > VIBE_MAX_HOST_RESOURCES) {
       return {
         ok: false,

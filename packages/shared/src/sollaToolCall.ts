@@ -50,6 +50,7 @@ export const SOLLA_MCP_TOOL_NAMES = [
   "preview_wait_for_download",
   "project_actions",
   "project_chat",
+  "read_shared_evidence",
   "recommend_contact_change",
   "reply_to_message",
   "request_action_approval",
@@ -60,6 +61,7 @@ export const SOLLA_MCP_TOOL_NAMES = [
   "vibe_board",
   "vibe_ci_receipts",
   "vibe_merge_wait",
+  "vibe_report_deploy_eta",
   "vibe_report_progress",
   "vibe_resource_lease",
   "vibe_submit_deploy_result",
@@ -873,6 +875,13 @@ export function describeSollaToolCall(
           ? "Looked back through this chat"
           : `Searched this chat for “${excerpt(text(args, "query"))}”`,
       );
+    case "read_shared_evidence":
+      return described(
+        text(args, "query") === undefined ? "artifact" : "search",
+        text(args, "query") === undefined
+          ? "Read full tool output"
+          : `Searched tool output for “${excerpt(text(args, "query"))}”`,
+      );
     case "thread_terminals":
       return describeTerminals(args, chat);
     case "agent_workspace":
@@ -951,6 +960,8 @@ export function describeSollaToolCall(
     }
     case "vibe_ci_receipts":
       return described("task", "Inspected attested CI receipts");
+    case "vibe_report_deploy_eta":
+      return described("rocket", "Updated deployment ETA", text(args, "estimatedCompletionAt"));
     case "vibe_report_progress":
       return described("task", "Noted progress on the board", text(args, "note"));
     case "vibe_merge_wait": {

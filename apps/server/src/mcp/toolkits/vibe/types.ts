@@ -35,6 +35,7 @@ import {
   VibeDisciplineGrade,
   VibeGrade,
   VibeHostResourceConfig,
+  VibeHostResourceMode,
   VibeHostResourceName,
   VibeItem,
   VibeItemDetailResult,
@@ -52,8 +53,11 @@ import {
   VibeReleaseId,
   VibeReleasePreviewResult,
   VibeReleaseShipResult,
+  VibeRequiredResourceInput,
+  VibeResourceEstimate,
   VibeResourceLeaseId,
   VibeResourceLeaseState,
+  VibeResourceUnit,
   VibeReviewId,
   VibeReviewSubmission,
   VibeStorageCleanupResult,
@@ -202,6 +206,14 @@ export const VibeSubmitDeployResultInput = Schema.Struct({
 });
 export type VibeSubmitDeployResultInput = typeof VibeSubmitDeployResultInput.Type;
 
+export const VibeReportDeployEtaInput = Schema.Struct({
+  estimatedCompletionAt: NonBlank(64).annotate({
+    description:
+      "Estimated completion date and time as an ISO-8601 timestamp with timezone offset or 'Z' (for example '2026-12-19T18:30:00Z' or '2026-12-19T13:30:00-05:00'). Must be in the future and after deployment start.",
+  }),
+});
+export type VibeReportDeployEtaInput = typeof VibeReportDeployEtaInput.Type;
+
 export const VibeVerificationInput = Schema.Struct({
   action: Schema.Literals(["list", "get", "run"]).annotate({
     description:
@@ -265,9 +277,9 @@ export const VibeVerificationResult = Schema.Struct({
 export type VibeVerificationResult = typeof VibeVerificationResult.Type;
 
 export const VibeResourceLeaseInput = Schema.Struct({
-  action: Schema.Literals(["request", "release", "status"]).annotate({
+  action: Schema.Literals(["request", "release", "status", "revise"]).annotate({
     description:
-      "request: acquire a FIFO lease for an owner-configured host resource (or enter waiting-resource and free your concurrency slot if busy). release: release a held lease or cancel a pending wait. status: inspect configured host resources, your lease state, and holder/queue counts.",
+      "request: acquire a lease for an owner-configured host resource (or enter waiting-resource and free your concurrency slot if busy). release: release a held lease or cancel a pending wait. status: inspect configured host resources, live budgets/excess, and your lease state. revise: assigned Builder or Reviewer updates this item's requiredResources estimates live (immediately recalculating admission and queue state).",
   }),
   resource: Schema.optionalKey(
     NonBlank(VIBE_HOST_RESOURCE_NAME_MAX_LENGTH).annotate({
@@ -275,24 +287,54 @@ export const VibeResourceLeaseInput = Schema.Struct({
         "Name of an owner-configured host resource (required for request; optional for release or status).",
     }),
   ),
+  amount: Schema.optionalKey(
+    Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1)).annotate({
+      description:
+        "Optional requested amount for action='request' (1-90 for percentage resources; 1-capacity for count resources). Defaults to 90% for percentage or 1 slot for count.",
+    }),
+  ),
+  unit: Schema.optionalKey(
+    VibeResourceUnit.annotate({
+      description:
+        "Optional unit ('percent' or 'count') matching the resource mode for action='request'.",
+    }),
+  ),
+  requiredResources: Schema.optionalKey(
+    Schema.Array(VibeRequiredResourceInput)
+      .check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES))
+      .annotate({
+        description:
+          "Required for action='revise': replacement list of resource estimates ({ resource, amount, unit }) for this item. Pass [] to release all pre-reserved estimates.",
+      }),
+  ),
 });
 export type VibeResourceLeaseInput = typeof VibeResourceLeaseInput.Type;
 
 export const VibeResourceLeaseResult = Schema.Struct({
-  action: Schema.Literals(["request", "release", "status"]),
-  status: Schema.Literals(["granted", "waiting", "released", "idle", "ok"]),
+  action: Schema.Literals(["request", "release", "status", "revise"]),
+  status: Schema.Literals(["granted", "waiting", "released", "idle", "ok", "updated"]),
   resource: Schema.optionalKey(VibeHostResourceName),
   leaseId: Schema.optionalKey(VibeResourceLeaseId),
+  amount: Schema.optionalKey(NonNegativeInt),
+  unit: Schema.optionalKey(VibeResourceUnit),
   position: Schema.optionalKey(NonNegativeInt),
   detail: Schema.String,
+  requiredResources: Schema.optionalKey(Schema.Array(VibeResourceEstimate)),
   resources: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
         name: VibeHostResourceName,
+        mode: VibeHostResourceMode,
         capacity: NonNegativeInt,
+        budgetCap: NonNegativeInt,
+        used: NonNegativeInt,
+        excess: NonNegativeInt,
+        overBudget: Schema.Boolean,
         heldCount: NonNegativeInt,
         queueLength: NonNegativeInt,
         myState: Schema.NullOr(VibeResourceLeaseState),
+        myAmount: Schema.NullOr(NonNegativeInt),
+        myUnit: Schema.NullOr(VibeResourceUnit),
         myPosition: Schema.NullOr(NonNegativeInt),
       }),
     ),
@@ -515,7 +557,7 @@ export const VibeBoardToolInput = Schema.Struct({
       Schema.Array(VibeHostResourceConfig).check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES)),
     ),
   ).annotate({
-    description: `For update_board: opt-in named heavy host resources for host-wide FIFO leasing (each { name, capacity } with capacity >= 1; up to ${VIBE_MAX_HOST_RESOURCES} resources). Pass [] to disable.`,
+    description: `For update_board: opt-in named heavy host resources for device-wide scheduling (each { name, mode?: 'percentage' | 'count', capacity }; percentage resources cap at 90% device-wide, count resources allow 1-32 slots; CPU/GPU/Memory default to percentage; up to ${VIBE_MAX_HOST_RESOURCES} resources). Pass [] to disable.`,
   }),
   leaseId: Schema.optional(Schema.NullOr(VibeResourceLeaseId)).annotate({
     description: "For revoke_resource_lease: active or waiting host resource lease id to revoke.",
@@ -528,11 +570,11 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   requiredResources: Schema.optional(
     Schema.NullOr(
-      Schema.Array(VibeHostResourceName).check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES)),
+      Schema.Array(VibeRequiredResourceInput).check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES)),
     ),
   ).annotate({
     description:
-      "Optional device-wide resource names for heavy work on create_item or update_item (e.g. ['GPU', 'Unity Editor']). Only select resources the item is likely to need; omit for routine/lightweight work.",
+      "Optional device-wide resource estimates for heavy work on create_item or update_item (e.g. [{ resource: 'GPU', amount: 50, unit: 'percent' }, { resource: 'Unity Editor', amount: 1, unit: 'count' }]). Legacy resource-name strings are also accepted and converted with explicit fallback defaults. Omit for routine/lightweight work.",
   }),
   schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)).annotate({
     description:
