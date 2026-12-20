@@ -1956,9 +1956,18 @@ describe("VibeOverviewPage", () => {
             const counts = queue.firstElementChild!;
             expect(counts.textContent).toBe("12 • 34");
             expect(counts.scrollWidth).toBeLessThanOrEqual(counts.clientWidth + 1);
-            expect(getComputedStyle(counts.firstElementChild!).color).not.toBe(
-              getComputedStyle(counts).color,
-            );
+            const waitingColor = getComputedStyle(beta.querySelector("span span")!).color;
+            const empty = tileFor("Alpha")
+              .closest("button")!
+              .querySelector('[data-slot="vibe-overview-queue-tile"]')!.firstElementChild!;
+            for (const [pair, right] of [
+              [counts, "34"],
+              [empty, "0"],
+            ] as const) {
+              expect(pair.lastChild?.textContent).toBe(right);
+              expect(getComputedStyle(pair.lastElementChild!).color).toBe(waitingColor);
+              expect(getComputedStyle(pair).color).not.toBe(waitingColor);
+            }
             await act(async () => userEvent.hover(queue));
             await settle();
             await vi.waitFor(() =>

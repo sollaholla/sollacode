@@ -505,7 +505,7 @@ function VibeProjectCard({
               aria-hidden="true"
               className="whitespace-nowrap tabular-nums font-semibold text-foreground"
             >
-              <span className="text-amber-800 dark:text-amber-300">{needsYou}</span> • {ready}
+              {needsYou} • <span className="text-yellow-800 dark:text-yellow-300">{ready}</span>
             </div>
             <div aria-hidden="true" className="text-[10px] text-muted-foreground">
               Queue
