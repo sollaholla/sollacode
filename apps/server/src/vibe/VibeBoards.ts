@@ -281,7 +281,12 @@ import { isChatReplySupersedeableUserInputRequestId } from "../agentMode/openUse
 import { agentModeAnswersFrom } from "../agentMode/agentModeSettings.ts";
 import { AGENT_MODE_LIVE_REQUEST_MAX_AGE_MS } from "../agentMode/autoAnswerSchedule.ts";
 import { agentModeAnswersForRequest } from "@t3tools/shared/agentMode";
-import { vibeQuestionDecision, vibeQuestionPrompts, vibeQuestionRole } from "./questionPolicy.ts";
+import {
+  VIBE_PREPARATION_POLICY,
+  vibeQuestionDecision,
+  vibeQuestionPrompts,
+  vibeQuestionRole,
+} from "./questionPolicy.ts";
 import { runnerGateFor } from "./verification/VibeVerification.ts";
 import {
   isOwnerQuestionReview,
@@ -14057,8 +14062,16 @@ export const make = Effect.gen(function* () {
               : ""
         }. Investigate the full uncertified range rather than attributing this failure solely to ${releaseLabel}.`
       : null;
+    const guidePreparation =
+      !overflow &&
+      Option.isSome(retentionSettings) &&
+      (yield* retentionSettings.value.getSettings.pipe(
+        Effect.map((settings) => settings.askFewerQuestionsEnabled === true),
+        Effect.orElseSucceed(() => false),
+      ));
     const description = [
       reason,
+      ...(guidePreparation ? [VIBE_PREPARATION_POLICY] : []),
       ...(carriedBrief ? [carriedBrief] : []),
       overflow
         ? blocksBoard

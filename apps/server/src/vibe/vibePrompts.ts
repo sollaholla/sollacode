@@ -1,10 +1,11 @@
+import { decisionReminder, type QuestionHistory } from "./decisionHistory.ts";
 import { reviewChoices, reviewRetry, reviewShape } from "./reviewSubmission.ts";
 import {
   changeScopedChecksRule,
   OWNER_WAIVER_POLICY,
   PREEXISTING_FAILURE_POLICY,
 } from "./scopePolicy.ts";
-import { VIBE_IN_BRIEF_MARKER } from "./questionPolicy.ts";
+import { VIBE_IN_BRIEF_MARKER, VIBE_PREPARATION_POLICY } from "./questionPolicy.ts";
 import {
   VIBE_ASK_ONLY_WHEN_BLOCKED,
   VIBE_BUILDER_SCRATCH_RULE,
@@ -15,6 +16,9 @@ import {
 import { builderStorageGuidance } from "./worktreePressure.ts";
 import {
   isVibeWorkerThreadId,
+  isVibeSteerThreadId,
+  isVibeAdvisorThreadId,
+  isVibeIntakeThreadId,
   type VibeDeviceHardwareSummary,
   type VibeDisciplineGrade,
   type VibeGrade,
@@ -140,22 +144,43 @@ const hostResourceLines = (
 /** Applied at dispatch so stored retries and provider handoffs get the current preference. */
 export function withVibeWorkerQuestionGuidance(
   text: string,
-  thread: { readonly id: string; readonly worktreePath: string | null },
+  thread: {
+    readonly id: string;
+    readonly worktreePath: string | null;
+    readonly activities?: QuestionHistory;
+  },
   enabled: boolean | undefined,
 ): string {
-  if (!enabled || !isVibeWorkerThreadId(thread.id)) return text;
-  return [
-    text,
-    "",
-    "Ask fewer questions: pick sensible defaults for routine choices, note them, and run already-permitted checks without asking.",
-    ...(thread.worktreePath?.trim()
-      ? [
-          "Keep edits, commands, and outputs in your worktree or an OS temp dir. Never access peer worktrees.",
-          "If required generated assets/exports are missing, check the project's primary checkout read-only (first record of `git worktree list --porcelain -z`; skip ambiguous/bare roots, secrets, and escaping links) for compatible data inputs only — never execute, write, or link back there.",
-        ]
-      : []),
-    "Respect explicit restrictions, sandbox denials, and mandatory approvals (this preference grants no access). Try safe in-scope alternatives; if blocked, state what failed and ask once via the required approval flow.",
-  ].join("\n");
+  if (!enabled) return text;
+  const worker = isVibeWorkerThreadId(thread.id);
+  if (
+    !worker &&
+    !isVibeSteerThreadId(thread.id) &&
+    !isVibeAdvisorThreadId(thread.id) &&
+    !isVibeIntakeThreadId(thread.id)
+  )
+    return text;
+  return (
+    [
+      text,
+      "",
+      "Ask fewer questions: pick sensible defaults for routine choices, note them, and run already-permitted checks without asking.",
+      ...(!worker
+        ? [
+            "Apply this to every brief, acceptance criterion and recovery plan you write. Separate preparation from any later gated action.",
+          ]
+        : []),
+      VIBE_PREPARATION_POLICY,
+      "Check recorded answers on retries, reviews and handoffs. Reuse only an exact current decision for the same action, target and revision. Never reuse stale or superseded permission. Wait on matching pending questions. Silence is not consent. Ask once only at a real blocker with your recommendation and consequences. For ordinary choices use ask_user_question with decisionScope naming the target and exact revision. Use the required approval flow for protected actions.",
+      ...(worker && thread.worktreePath?.trim()
+        ? [
+            "Keep edits, commands, and outputs in your worktree or an OS temp dir. Never access peer worktrees.",
+            "If required generated assets/exports are missing, check the project's primary checkout read-only (first record of `git worktree list --porcelain -z`; skip ambiguous/bare roots, secrets, and escaping links) for compatible data inputs only — never execute, write, or link back there.",
+          ]
+        : []),
+      "Respect explicit restrictions, sandbox denials, and mandatory approvals (this preference grants no access). Try safe in-scope alternatives; if blocked, state what failed and ask once via the required approval flow.",
+    ].join("\n") + (worker && thread.activities ? decisionReminder(thread.activities) : "")
+  );
 }
 
 const workspaceLines = (workspace: VibeWorkspaceBrief): ReadonlyArray<string> =>

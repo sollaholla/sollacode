@@ -409,6 +409,26 @@ export function makeThreadTurnProvenanceQueries(deps: {
     listOpenBackgroundTasksBefore: listOpenBackgroundTasksBeforeQuery,
     getThreadLatestTurnStartContext,
     getMessageDeliveryReceipt,
+    getThreadQuestionHistory: (threadId: ThreadId) =>
+      sql<{ kind: string; payload: string }>`
+        SELECT kind, payload_json AS payload
+        FROM projection_thread_activities
+        WHERE thread_id = ${threadId}
+          AND kind IN ('user-input.requested','user-input.resolved','user-input.auto-answered')
+          AND json_valid(payload_json)
+          AND json_extract(payload_json, '$.requestId') LIKE 'user-question:%'
+        ORDER BY sequence DESC, created_at DESC, rowid DESC LIMIT 64
+      `.pipe(
+        Effect.map((rows) =>
+          rows.toReversed().map((row) => ({
+            kind: row.kind,
+            payload: row.payload.length <= 65536 ? (JSON.parse(row.payload) as unknown) : null,
+          })),
+        ),
+        Effect.mapError(
+          toPersistenceSqlError("ProjectionSnapshotQuery.getThreadQuestionHistory:query"),
+        ),
+      ),
     getThreadDeliveredMessageIds,
     getThreadTurnStartContext,
     getThreadProviderTurnForMessage,

@@ -1,3 +1,5 @@
+import * as Semaphore from "effect/Semaphore";
+import { matchingDecision, type QuestionHistory } from "../../../vibe/decisionHistory.ts";
 import {
   ApprovalRequestId,
   CommandId,
@@ -14,16 +16,19 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
-import type { UserQuestionInput } from "./types.ts";
+import type { UserQuestionInput, UserQuestionOperationFailedError } from "./types.ts";
 
-export interface UserQuestionPromptOutcome {
-  readonly status: "pending";
-  readonly requestId: ApprovalRequestId;
-}
+export type UserQuestionPromptOutcome =
+  | { readonly status: "answered"; readonly requestId: ApprovalRequestId; readonly message: string }
+  | {
+      readonly status: "pending";
+      readonly requestId: ApprovalRequestId;
+    };
 
 export interface UserQuestionPromptScope {
   readonly threadId: ThreadId;
   readonly turnId: TurnId | null;
+  readonly history?: Effect.Effect<QuestionHistory, UserQuestionOperationFailedError>;
 }
 
 export class UserQuestionPrompt extends Context.Service<
@@ -32,7 +37,7 @@ export class UserQuestionPrompt extends Context.Service<
     readonly request: (
       input: UserQuestionInput,
       scope: UserQuestionPromptScope,
-    ) => Effect.Effect<UserQuestionPromptOutcome>;
+    ) => Effect.Effect<UserQuestionPromptOutcome, UserQuestionOperationFailedError>;
   }
 >()("t3/mcp/toolkits/userQuestion/prompt/UserQuestionPrompt") {}
 
@@ -75,13 +80,31 @@ export const makeLayer = () =>
         return `${prefix}:${uuid}`;
       });
 
+      const cardLock = yield* Semaphore.make(1);
       const request: UserQuestionPrompt["Service"]["request"] = Effect.fn(
         "UserQuestionPrompt.request",
       )(function* (input, scope) {
         const requestId = ApprovalRequestId.make(
           yield* nextId(USER_QUESTION_REQUEST_ID_PREFIX.slice(0, -1)),
         );
-        const questions = toUserInputQuestionsFromTool(input);
+        const decisionScope = scope.history ? input.decisionScope : undefined;
+        const questions = toUserInputQuestionsFromTool(input).map((q) =>
+          decisionScope
+            ? {
+                ...q,
+                question:
+                  q.question +
+                  "\nTarget: " +
+                  decisionScope.target +
+                  " · Revision: " +
+                  decisionScope.revision,
+              }
+            : q,
+        );
+        if (scope.history) {
+          const prior = matchingDecision(yield* scope.history, questions, decisionScope);
+          if (prior) return prior;
+        }
         const createdAt = yield* DateTime.now.pipe(Effect.map(DateTime.formatIso));
 
         yield* orchestrationEngine
@@ -97,6 +120,7 @@ export const makeLayer = () =>
               payload: {
                 requestId,
                 questions,
+                ...(decisionScope ? { decisionScope } : {}),
               },
               // The user answers after this MCP call and turn end, so the
               // durable request is not owned by the current turn.
@@ -126,7 +150,10 @@ export const makeLayer = () =>
         return { status: "pending" as const, requestId };
       });
 
-      return UserQuestionPrompt.of({ request });
+      return UserQuestionPrompt.of({
+        request: (input, scope) =>
+          scope.history ? cardLock.withPermits(1)(request(input, scope)) : request(input, scope),
+      });
     }),
   );
 

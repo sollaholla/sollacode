@@ -408,6 +408,14 @@ export interface ProjectionSnapshotQueryShape {
     ProjectionRepositoryError
   >;
 
+  /** Keep decision history independent of the recent tool activity window. */
+  readonly getThreadQuestionHistory?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly kind: string; readonly payload: unknown }>,
+    ProjectionRepositoryError
+  >;
+
   /**
    * Read a single active thread detail snapshot by id.
    */
