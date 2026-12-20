@@ -306,7 +306,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         yield* sql`INSERT INTO projection_thread_activities
           (activity_id,thread_id,turn_id,tone,kind,summary,payload_json,sequence,created_at)
           VALUES (${"card-" + index}, ${thread}, NULL, 'info', ${kind}, 'sample',
-          ${JSON.stringify({ requestId: index === 3 ? "action-approval:example" : "user-question:example" })},
+          ${encodeUnknownJson({ requestId: index === 3 ? "action-approval:example" : "user-question:example" })},
           ${index + 1}, '2026-09-11T00:00:00.000Z')`;
       }
       assert.deepEqual(

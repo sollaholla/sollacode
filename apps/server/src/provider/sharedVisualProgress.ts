@@ -6,7 +6,7 @@ import {
 } from "./sharedConversationRegistry.ts";
 
 export const visualPolicy =
-  "For your own visual work, proactively use display_image inline with a short caption in the owning chat at the first meaningful result, significant revisions or unresolved visible defects, and final appearance before submission or final. Respect opt-outs and select representative views. Skip unchanged duplicates, excessive captures and nonvisual tasks. Paths, promises and tool previews don't deliver. Inspect first. Never post arbitrary files, private captures, secrets or another chat's work. Use the exact chatId on native shared-host calls or that chat's bound client. Verify displayed in that chat. If unavailable or failed, disclose the gap and continue.";
+  "Unless opted out, inspect then display_image your own visual work inline with captions at first meaningful result, major changes, visible defects and before submission/final. Skip duplicates and excess. No paths/previews as proof, secrets, private captures, arbitrary files or others’ work. Use exact chatId on native calls or bound client. Verify displayed in owning chat, disclose failures and continue.";
 
 export const visualReminder =
   "No confirmed inline image for this request. Respect opt-outs. Check for prior delivery before retrying. If safe, use display_image now for a representative view of your own work with a short caption. Check the owning chat and result. If unavailable, failed or unsafe, explain briefly and finish without looping.";

@@ -494,7 +494,7 @@ function VibeProjectCard({
         </div>
       )}
 
-      <div className="grid grid-cols-4 gap-1.5 wrap-anywhere text-center text-[11px]">
+      <div className="grid grid-cols-[repeat(4,minmax(max-content,1fr))] gap-1.5 wrap-anywhere text-center text-[11px]">
         <Tooltip>
           <TooltipTrigger
             render={<div />}

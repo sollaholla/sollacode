@@ -142,6 +142,10 @@ import {
 const decodeBoardUpdate = Schema.decodeUnknownEffect(VibeBoardUpdateInput);
 const isDeployedCommit = Schema.is(VibeDeployedCommit);
 const isBoardUpdate = Schema.is(VibeBoardUpdateInput);
+const decodeInspectionRevision = Schema.decodeSync(
+  Schema.fromJsonString(Schema.Struct({ revision: Schema.String })),
+);
+const decodeInspectionProof = Schema.decodeSync(Schema.UnknownFromJsonString);
 const encodeUnknownJson = Schema.encodeEffect(Schema.UnknownFromJsonString);
 const projectId = ProjectId.make("project-vibe");
 const model: ModelSelection = {
@@ -810,7 +814,7 @@ const inspectBuilder = Effect.fn("test.inspectBuilder")(function* (threadId: Thr
     inspection: { action: "status" },
   });
   assert.ok(raw);
-  const { revision } = JSON.parse(raw) as { revision: string };
+  const { revision } = decodeInspectionRevision(raw);
   const checks = reviewCriteria(item)
     .filter((c) => c.required !== "owner")
     .map((c) => ({
@@ -1818,7 +1822,7 @@ describe("VibeScheduler in a folder project", () => {
         };
         const reply = yield* boards.reportProgress(read);
         assert.ok(reply);
-        const { revision } = JSON.parse(reply) as { revision: string };
+        const { revision } = decodeInspectionRevision(reply);
         const capture = (displayedImage: string) =>
           boards.reportProgress({
             ...read,
@@ -1854,10 +1858,13 @@ describe("VibeScheduler in a folder project", () => {
         assert.ok(proof);
         const notes = yield* boards.store.listItemNotes(item.itemId, 100);
         assert.deepEqual(
-          JSON.parse(String(yield* capture("agent-image:" + threadId))),
-          JSON.parse(proof),
+          decodeInspectionProof(String(yield* capture("agent-image:" + threadId))),
+          decodeInspectionProof(proof),
         );
-        assert.deepEqual(JSON.parse(String(yield* boards.reportProgress(read))), JSON.parse(proof));
+        assert.deepEqual(
+          decodeInspectionProof(String(yield* boards.reportProgress(read))),
+          decodeInspectionProof(proof),
+        );
         assert.deepEqual(yield* boards.store.listItemNotes(item.itemId, 100), notes);
         assert.include(
           (yield* Effect.flip(
@@ -1897,7 +1904,7 @@ describe("VibeScheduler in a folder project", () => {
         inspection: { action: "status" },
       });
       assert.ok(status);
-      const { revision } = JSON.parse(status) as { revision: string };
+      const { revision } = decodeInspectionRevision(status);
       yield* boards.reportProgress({
         threadId,
         text: "Translation service blocked",
@@ -9968,6 +9975,9 @@ describe("VibeScheduler in a git project", () => {
         runGit(repo, ["add", "other.txt"]);
         runGit(repo, ["commit", "--message", "advance main"]);
         NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "local-unsaved\n");
+        // An overlap alone is saved automatically. Unrelated staged work must block it.
+        NodeFS.writeFileSync(NodePath.join(repo, "notes.txt"), "keep staged\n");
+        gitOutput(repo, "add", "notes.txt");
 
         yield* boards.submitReleaseDecision({
           threadId: auditing.releaseThreadId!,
@@ -9982,13 +9992,19 @@ describe("VibeScheduler in a git project", () => {
         assert.strictEqual(blocked.attention?.kind, "merge-blocked");
         assert.notInclude(blocked.attention?.message ?? "", "hint:");
 
-        // User restores the local edit and retries merge -> lands cleanly without reviewer-edited error.
+        assert.equal(
+          NodeFS.readFileSync(NodePath.join(repo, "app.txt"), "utf8"),
+          "local-unsaved\n",
+        );
+        assert.equal(gitOutput(repo, "show", ":notes.txt").trim(), "keep staged");
+        // Restore just the overlapping edit and retry with the unrelated file still staged.
         runGit(repo, ["checkout", "--", "app.txt"]);
         yield* boards.retryItem(item.itemId, "front");
         yield* scheduler.drain;
 
         const landed = yield* getItem(item.itemId);
         assert.strictEqual(landed.status, "done");
+        assert.equal(gitOutput(repo, "show", ":notes.txt").trim(), "keep staged");
         assert.strictEqual(
           NodeFS.readFileSync(NodePath.join(repo, "app.txt"), "utf8"),
           "item-change\n",
@@ -18408,7 +18424,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           assert.equal((yield* getItem(item.itemId)).status, "working");
           assert.equal(
             (yield* getItem(item.itemId)).lastWorkerActivityAt,
-            new Date(heartbeat).toISOString(),
+            DateTime.formatIso(DateTime.makeUnsafe(heartbeat)),
           );
           assert.deepEqual(
             (yield* leases).map((l) => l.leaseId),

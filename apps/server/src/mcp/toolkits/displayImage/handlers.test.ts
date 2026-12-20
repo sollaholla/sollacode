@@ -728,7 +728,7 @@ describe("DisplayImageToolkit.displayImage", () => {
           assert.isUndefined(progress(chatB));
           const failed = yield* invokeOnHost(chatB, { path: imgB }).pipe(
             Effect.provideService(OrchestrationEngineService, {
-              dispatch: () => Effect.fail(new Error("rejected")),
+              dispatch: () => Effect.fail({ _tag: "DispatchRejected" } as const),
             } as never),
             Effect.exit,
           );

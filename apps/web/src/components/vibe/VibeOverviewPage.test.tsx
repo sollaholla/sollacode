@@ -1957,6 +1957,12 @@ describe("VibeOverviewPage", () => {
               .querySelector('[data-slot="vibe-overview-queue-tile"]')!.firstElementChild!;
             expect(large.textContent).toBe("300 • 200");
             expect(large.scrollWidth).toBeLessThanOrEqual(large.clientWidth + 1);
+            // Linux fallback fonts can make the same digits wider than on macOS.
+            const grid = large.parentElement!.parentElement!;
+            (large as HTMLElement).style.letterSpacing = "1px";
+            expect(large.scrollWidth).toBeLessThanOrEqual(large.clientWidth + 1);
+            expect(grid.scrollWidth).toBeLessThanOrEqual(grid.clientWidth + 1);
+            (large as HTMLElement).style.removeProperty("letter-spacing");
             const beta = tileFor("Beta");
             const queue = beta
               .closest("button")!

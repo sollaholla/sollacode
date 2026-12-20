@@ -57,7 +57,14 @@ vi.mock("~/state/environments", () => ({
 vi.mock("~/state/query", () => ({
   useEnvironmentQuery: () => ({ data: { snapshot: { _tag: "Some" } } }),
 }));
-vi.mock("~/state/shell", () => ({ environmentShell: { stateAtom: () => null } }));
+vi.mock("~/state/shell", async () => {
+  const { Atom } = await import("effect/unstable/reactivity");
+  const snapshot = Atom.make(null);
+  return {
+    environmentShell: { stateAtom: () => null },
+    environmentSnapshotAtom: () => snapshot,
+  };
+});
 vi.mock("~/state/server", () => ({ serverEnvironment: { startStorageCleanup: {} } }));
 vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: () => state.start }));
 vi.mock("~/composerDraftStore", () => ({

@@ -434,6 +434,8 @@ import {
   type VibeLandedChanges,
 } from "./vibeReleaseVersion.ts";
 
+const encodeInspectionDetail = Schema.encodeEffect(Schema.UnknownFromJsonString);
+
 const isVibeInvalidRequestError = Schema.is(VibeInvalidRequestError);
 const isVibeOperationError = Schema.is(VibeOperationError);
 
@@ -1307,7 +1309,7 @@ export const syncSharedWorkerActivity = Effect.fn("vibe.syncSharedWorkerActivity
   const live = getLiveSharedTurn(shell.id, shell.session?.activeTurnId);
   if (!live) return null;
   if (live.workerActivityAt === undefined) return { at: null };
-  const at = IsoDateTime.make(new Date(live.workerActivityAt).toISOString());
+  const at = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(live.workerActivityAt)));
   if (!item.lastWorkerActivityAt || live.workerActivityAt > Date.parse(item.lastWorkerActivityAt)) {
     yield* store
       .recordLiveWorkerProgress({
@@ -13017,6 +13019,10 @@ export const make = Effect.gen(function* () {
         if (!owner || owner.isRelease) return yield* notVibeChat();
         const { item, review } = owner;
         const invalid = (detail: string) => new VibeInvalidRequestError({ detail });
+        const encodeDetail = (value: unknown) =>
+          encodeInspectionDetail(value).pipe(
+            Effect.mapError(() => invalid("Could not encode inspection details.")),
+          );
         let state = item.inspection;
         let detail: string;
         let note = text;
@@ -13061,7 +13067,7 @@ export const make = Effect.gen(function* () {
             };
           } else if (input.action === "record")
             return yield* invalid("Reviewer evidence belongs in submit_review.");
-          detail = JSON.stringify({
+          detail = yield* encodeDetail({
             independent: state.review,
             untrustedBuilderSummary: item.submittedSummary,
             records: state.records,
@@ -13109,7 +13115,7 @@ export const make = Effect.gen(function* () {
                 )
               : state;
           if (typeof next === "string") return yield* invalid(next);
-          detail = JSON.stringify({
+          detail = yield* encodeDetail({
             ...inspectionStatus(next, revision, criteria),
             criteria,
             records: next.records,

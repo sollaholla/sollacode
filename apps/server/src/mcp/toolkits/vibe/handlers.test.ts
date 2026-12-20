@@ -33,6 +33,8 @@ import {
 } from "./handlers.ts";
 import { VibeSubmitReleaseDecisionInput } from "./types.ts";
 
+const encodeResult = Schema.encodeEffect(Schema.UnknownFromJsonString);
+
 const threadId = ThreadId.make("vibe-item:item-1:abcd");
 
 interface Calls {
@@ -326,7 +328,7 @@ it.effect(
         const hidden = roleThreadId.startsWith("vibe-review:");
         for (const result of [board, detail])
           assert.strictEqual(
-            JSON.stringify(result).includes("The builder claims success"),
+            (yield* encodeResult(result)).includes("The builder claims success"),
             !hidden,
           );
 

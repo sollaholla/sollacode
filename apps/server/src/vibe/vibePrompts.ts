@@ -80,15 +80,15 @@ const fastBuilderLines = (item: VibeItemBrief): ReadonlyArray<string> =>
   item.fast ? [VIBE_FAST_BUILDER_NOTE, ""] : [];
 
 const STANDARD_SUBMIT_LINE =
-  "When the item is fully done and verified, call `vibe_submit_work` once with a summary of what you changed and how you verified it, then end with AGENT_STOP on its own line. An independent reviewer then grades the work.";
+  "When the item is fully done and verified, call `vibe_submit_work` once with changes and proof. End with AGENT_STOP on its own line for independent review.";
 
 const TOOLS_FOR_WORKER = [
   builderStorageGuidance,
   VIBE_BUILDER_SCRATCH_RULE,
   "Report progress with `vibe_report_progress` (one short note per meaningful step).",
-  'If another active/queued item on this board must merge first, do NOT ask the user: check sibling IDs via `vibe_board` (`action: "get_board"`), call `vibe_merge_wait` (`action: "wait"`, `itemId`, `reason`). On `status: "waiting"`, end immediately with AGENT_STOP so Solla resumes you after it merges; on `already_merged`, merge target branch and continue (`status`/`clear` also supported).',
+  'If another board item must merge first, do NOT ask the user. Check vibe_board get_board then vibe_merge_wait (action: "wait", itemId, reason). On waiting end immediately with AGENT_STOP until resumed. On already_merged merge target and continue. Use status or clear to inspect or cancel a wait.',
   STANDARD_SUBMIT_LINE,
-  `${VIBE_ASK_ONLY_WHEN_BLOCKED} When asking, use your question tool without calling \`vibe_submit_work\` and wait (owner answers resume this chat). Mark your recommended option "(Recommended)". Add "${VIBE_IN_BRIEF_MARKER}" only when the brief settles the choice (Agent mode may pick your recommendation unless it touches a location, data, credential, external action, or owner decision).`,
+  `${VIBE_ASK_ONLY_WHEN_BLOCKED} When asking, use your question tool and wait without submitting. Mark your preferred option "(Recommended)". Add "${VIBE_IN_BRIEF_MARKER}" only when the brief settles the choice. Agent mode may choose these except locations, data, credentials, external actions or owner decisions.`,
 ];
 
 const FAST_SUBMIT_LINE =
@@ -188,7 +188,7 @@ const workspaceLines = (workspace: VibeWorkspaceBrief): ReadonlyArray<string> =>
   workspace.kind === "worktree"
     ? [
         `Worktree: ${workspace.directory} (branch \`${workspace.branch}\`, base \`${workspace.baseBranch}\`).`,
-        "Other agents run concurrently in their own worktrees. Keep all edits, generated output, and commits in your worktree/branch (scratch may also go to an OS temp dir). Never switch branches, rebase, merge into the base/target branch, push, edit the main checkout, or access peer worktrees — Solla Release handles merging.",
+        "Keep all edits, generated output, and commits in your worktree/branch (scratch may also go to an OS temp dir). Never switch branches, rebase, merge to base, push, edit main or access peer worktrees. Solla Release merges.",
       ]
     : [
         `Workspace: ${workspace.directory}.${workspace.folderReason ? ` ${workspace.folderReason}` : ""}`,
@@ -315,21 +315,21 @@ export function vibeWorkerStartPrompt(
     ...workspaceLines(item.workspace),
     "",
     ...advisorGuidanceBlock(advisorGuidance),
-    `Finish the item to the highest standard. An independent expert reviewer grades it and it only counts as done at grade ${item.targetGrade} or better in every discipline the work touches.`,
+    `Pass independent review at ${item.targetGrade} or better in every affected discipline.`,
     ...(item.fast
       ? [VIBE_FAST_BUILDER_NOTE]
       : [
           "Prove the behavior this item changes with tests, and visually verify what the change makes visible.",
         ]),
     ...builderScopeLines(item),
-    "For UI work: keep compact buttons, chips, pills, badges, and inline controls visually proportional on mobile and desktop—never inflate visible surfaces to 44px (`min-h-11`/`h-11`/`min-w-11`/`size-11`) to satisfy touch-target heuristics; use non-bloating hit-area techniques when needed.",
+    "Keep mobile and desktop controls compact. Expand hit areas without inflating visible buttons, chips or badges to 44px.",
     "",
-    "Pre-submit self-audit (complete before calling `vibe_submit_work`):",
-    "- Confirm every acceptance criterion and obvious edge case (empty/null states, error paths, concurrency/locks, and cross-surface parity across contracts/server/web/mobile/docs where applicable).",
+    "Pre-submit self-audit",
+    "- Check all criteria, empty/null, errors, concurrency/locks and parity across affected contracts, clients, server and docs.",
     ...(item.fast ? fastSelfAuditLines(item) : standardSelfAuditLines(item)),
-    `- Stop any dev servers or background watchers you started, and delete stray untracked temporary files, scratch scripts, or screenshots outside \`${VIBE_SCRATCH_DIR}\` before calling \`vibe_submit_work\`.`,
+    `- Stop any dev servers or background watchers you started. Remove your stray temp files, scratch scripts and screenshots outside \`${VIBE_SCRATCH_DIR}\` before calling \`vibe_submit_work\`.`,
     item.workspace.kind === "worktree" && item.workspace.baseBranch
-      ? `- Inspect your own \`git diff ${item.workspace.baseBranch}..HEAD\` critically once for regressions or missed cleanup before handing in.`
+      ? `- Inspect your own \`git diff ${item.workspace.baseBranch}..HEAD\` for regressions and cleanup.`
       : "- Inspect your own diff critically once for regressions or missed cleanup before handing in.",
     "",
     ...toolsForWorker(item),
@@ -341,7 +341,7 @@ export function vibeWorkerStartPrompt(
 
 const standardSelfAuditLines = (item: VibeItemBrief): ReadonlyArray<string> => [
   item.workspace.kind === "worktree" && item.workspace.baseBranch
-    ? `- Run targeted tests, typecheck, and lint on touched files and confirm all pass cleanly; never submit an unverified fix. If every acceptance criterion is already satisfied on \`${item.workspace.baseBranch}\` with no changes needed, verify that with targeted checks and call \`vibe_submit_work\` explaining the existing commits/files instead of inventing churn edits — Solla will review and close it cleanly without triggering a deploy.`
+    ? `- Run targeted tests, typecheck, and lint on touched files. Resolve regressions and never submit an unverified fix. If already satisfied on \`${item.workspace.baseBranch}\`, verify all criteria and cite commits/files in \`vibe_submit_work\` without edits or deploy.`
     : "- Run targeted tests, typecheck, and lint on touched files and confirm all pass cleanly; never submit an unverified fix. If every acceptance criterion is already satisfied with no changes needed, verify that with targeted checks and call `vibe_submit_work` explaining what already satisfies it instead of inventing churn edits.",
   "- For UI changes, check light/dark appearance, narrow mobile and desktop widths, and keyboard/screen-reader semantics.",
 ];

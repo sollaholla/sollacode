@@ -65,6 +65,8 @@ import {
   type WorkspaceConsultResult,
 } from "./types.ts";
 
+const encodeContent = Schema.encodeEffect(Schema.UnknownFromJsonString);
+
 const hereEnvironmentId = EnvironmentId.make("env-consult-test");
 const windowsEnvironmentId = EnvironmentId.make("env-windows");
 const windows: RelayedEnvironmentSource = {
@@ -2716,6 +2718,11 @@ it.effect("replaying a saved ask leaves a later direct reply waiter untouched", 
     const input = { ...ask(medicalThreadId), retryKey: "original" };
     const { layer, commands, state } = makeHarness({});
     const sent = yield* consultAsk(input, layer);
+    // Persisted retries from before the Schema migration must resolve to the same message.
+    assert.strictEqual(
+      sent.messageId,
+      "consult-9d24ec669c5d924db5cef025612b165b186c9b8400e8b0fb04974d58b563bdbe",
+    );
     const message = startedMessage(commands);
     state.messages = [{ ...message, id: message.messageId, createdAt: iso }];
 
@@ -2832,7 +2839,7 @@ it.effect("returns MCP isError for a refused ask and keeps delivery fields in re
       assert.strictEqual(response.isError, missing);
       if (missing) {
         assert.lengthOf(commands, 0);
-        assert.include(JSON.stringify(response.content), "provider is missing");
+        assert.include(yield* encodeContent(response.content), "provider is missing");
       } else {
         const encoded = decodeRemoteResponse({
           ok: true,

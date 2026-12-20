@@ -20,6 +20,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import {
@@ -86,6 +87,8 @@ import {
   WorkspaceConsultRefusedError,
   type WorkspaceConsultInput,
 } from "./types.ts";
+
+const encodeAskIdentity = Schema.encodeEffect(Schema.UnknownFromJsonString);
 
 export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
   actor: ConsultActor,
@@ -229,7 +232,15 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
       : ["turn", callerThread?.latestTurn?.turnId ?? Math.floor(nowMs / ASK_WINDOW_MS)];
   const sendKey = target
     ? NodeCrypto.createHash("sha256")
-        .update(JSON.stringify([actor.threadId, senderThreadId, target.id, scope, question]))
+        .update(
+          yield* encodeAskIdentity([
+            actor.threadId,
+            senderThreadId,
+            target.id,
+            scope,
+            question,
+          ]).pipe(Effect.mapError(failed("encoding an ask identity"))),
+        )
         .digest("hex")
     : yield* randomId;
   const messageId = MessageId.make("consult-" + sendKey);

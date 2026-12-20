@@ -48,6 +48,9 @@ import {
   VibeSchedulerLive,
 } from "./VibeScheduler.ts";
 
+const decodeInspectionRevision = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Struct({ revision: Schema.String })),
+);
 const encodeUnknownJson = Schema.encodeEffect(Schema.UnknownFromJsonString);
 
 const projectId = ProjectId.make("project-efficiency");
@@ -542,7 +545,50 @@ describe("Vibe pipeline efficiency optimizations", () => {
           NodePath.join(item.worktreePath, "fileA.txt"),
           "ROUND_ONE_ONLY_MARKER\n",
         );
-        yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Round 1 changes" });
+        const submitRound = Effect.fn("test.submitRound")(function* (
+          threadId: ThreadId,
+          worktree: string,
+          file: string,
+          marker: string,
+          summary: string,
+        ) {
+          const raw = yield* boards.reportProgress({
+            threadId,
+            text: "Inspect the changed file",
+            inspection: { action: "status" },
+          });
+          assert.ok(raw);
+          const { revision } = yield* decodeInspectionRevision(raw);
+          assert.equal(NodeFS.readFileSync(NodePath.join(worktree, file), "utf8"), marker + "\n");
+          yield* boards.reportProgress({
+            threadId,
+            text: summary,
+            inspection: {
+              action: "record",
+              revision,
+              checks: [
+                {
+                  criterion: "C1",
+                  kind: "static",
+                  status: "passed",
+                  expected: `${file} contains ${marker}`,
+                  risk: "The wrong revision could be sent to the reviewer",
+                  steps: `Read ${file} from the item worktree and compare its marker`,
+                  observed: `${file} contained ${marker}`,
+                  artifact: file,
+                },
+              ],
+            },
+          });
+          yield* boards.submitWork({ threadId, summary, inspectionRevision: revision });
+        });
+        yield* submitRound(
+          item.workerThreadId,
+          item.worktreePath,
+          "fileA.txt",
+          "ROUND_ONE_ONLY_MARKER",
+          "Round 1 changes",
+        );
         yield* settleTurn(world, {
           threadId: item.workerThreadId,
           messageId: item.promptMessageId,
@@ -570,12 +616,28 @@ describe("Vibe pipeline efficiency optimizations", () => {
         const failGrades: ReadonlyArray<VibeDisciplineGrade> = [
           { discipline: "Programming", grade: "B", findings: "[Major] Missing fileB." },
         ];
+        const revision = reviewRevision(reviewing1, review1);
+        yield* boards.reportProgress({
+          threadId: review1.reviewerThreadId,
+          text: "Compare the first patch against the requested files",
+          inspection: {
+            action: "review",
+            revision,
+            criterion: "C1",
+            expected: "The patch includes both fileA.txt and fileB.txt",
+            observation: "The patch includes fileA.txt but omits fileB.txt",
+            artifact: "review.diff",
+            discrepancy: true,
+          },
+        });
         yield* boards.submitReview({
           threadId: review1.reviewerThreadId,
           grades: failGrades,
           summary: "Add fileB",
           evidence: {
-            revision: reviewRevision(reviewing1, review1),
+            revision,
+            reconciliation:
+              "The fileA.txt marker is present as reported, but review.diff lacks fileB.txt.",
             checks: reviewCriteria(reviewing1).map(({ id }) => ({
               criterion: id,
               source: "reviewer" as const,
@@ -604,7 +666,13 @@ describe("Vibe pipeline efficiency optimizations", () => {
           NodePath.join(working2.worktreePath, "fileB.txt"),
           "ROUND_TWO_DELTA_MARKER\n",
         );
-        yield* boards.submitWork({ threadId: working2.workerThreadId, summary: "Added fileB" });
+        yield* submitRound(
+          working2.workerThreadId,
+          working2.worktreePath,
+          "fileB.txt",
+          "ROUND_TWO_DELTA_MARKER",
+          "Added fileB",
+        );
         yield* settleTurn(world, {
           threadId: working2.workerThreadId,
           messageId: working2.promptMessageId,

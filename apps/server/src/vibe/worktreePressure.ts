@@ -19,9 +19,8 @@ const GiB = 1024 ** 3;
 const warningBytes = 20 * GiB;
 
 export const builderStorageGuidance = [
-  "Keep this checkout small. Before large writes check free space. At each milestone and before handing off, stop your own finished watchers and reclaim obsolete generated output.",
-  "You are authorized to remove your own verified, inactive, reproducible outputs without further confirmation within existing permissions. Use exact paths. Examples include duplicate test captures after keeping representative evidence, stale compiler intermediates and temporary packaging stages you created.",
-  "Check ownership, current use and reproducibility first. Being ignored by Git is insufficient. Preserve source, local edits, assets, secrets, databases, final deliverables, failure evidence and anything needed by another process. Never follow links, delete a worktree, purge shared stores or touch a peer checkout. Skip uncertain candidates and continue with safe ones.",
+  "Check free space before large writes. At milestones and handoff, stop your finished watchers. Within existing permissions, remove your own obsolete generated outputs by exact path without asking.",
+  "Verify ownership, inactivity and reproducibility first. An ignored file can still be in use. Skip uncertain candidates. Never follow links. Never delete worktrees, shared stores, source, edits, assets, secrets, databases, deliverables, representative or failure evidence, or active outputs. Never touch peer checkouts.",
 ].join(" ");
 
 export function storageNudge(growth: number, free: number) {
