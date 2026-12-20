@@ -110,50 +110,57 @@ it.effect(
     }),
 );
 
-it.effect(
-  "coalesces a pending card and reuses only a matching recorded selection after restart",
-  () =>
-    Effect.gen(function* () {
-      const harness = makeHarness();
-      const input = {
-        decisionScope: { target: "candidate A", revision: "abc123" },
-        questions: [
-          { question: "Which report format?", options: [{ label: "Text" }, { label: "Table" }] },
-        ],
-      };
-      const activities: Array<{ kind: string; payload: unknown }> = [];
-      const scope = {
-        threadId: ThreadId.make("vibe-item:sample:builder"),
-        turnId,
-        history: Effect.sync(() => activities),
-      };
-      const send = (card: UserQuestionInput) =>
-        Effect.gen(function* () {
-          const prompt = yield* UserQuestionPrompt.UserQuestionPrompt;
-          return yield* prompt.request(card, scope);
-        }).pipe(Effect.provide(harness.layer));
-      const first = yield* send(input);
-      const append = harness.commands[0];
-      if (append?.type !== "thread.activity.append") throw new Error("missing request");
-      activities.push(append.activity);
-      expect(yield* send(input)).toEqual(first);
-      expect(harness.commands).toHaveLength(2);
-      activities.push({
-        kind: "user-input.resolved",
-        payload: { requestId: first.requestId, answers: { q1: "Table" } },
-      });
-      expect(yield* send(input)).toMatchObject({
-        status: "answered",
-        message: expect.stringContaining("Table"),
-      });
-      expect(harness.commands).toHaveLength(2);
-      for (const change of [{ target: "candidate B" }, { revision: "abc124" }]) {
-        expect(
-          (yield* send({ ...input, decisionScope: { ...input.decisionScope, ...change } })).status,
-        ).toBe("pending");
-      }
-      expect((yield* send({ ...input, questions: [{ question: "Which color?" }] })).status).toBe(
-        "pending",
-      );
-    }),
-);
+for (const answer of ["Table", "Cancel"]) {
+  it.effect(
+    `coalesces a pending card and preserves the scoped ${answer} decision after restart`,
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness();
+        const input = {
+          decisionScope: { target: "candidate A", revision: "abc123" },
+          questions: [
+            {
+              question: "Which report format?",
+              options: [{ label: "Table" }, { label: "Cancel" }],
+            },
+          ],
+        };
+        const activities: Array<{ kind: string; payload: unknown }> = [];
+        const scope = {
+          threadId: ThreadId.make("vibe-item:sample:builder"),
+          turnId,
+          history: Effect.sync(() => activities),
+        };
+        const send = (card: UserQuestionInput) =>
+          Effect.gen(function* () {
+            const prompt = yield* UserQuestionPrompt.UserQuestionPrompt;
+            return yield* prompt.request(card, scope);
+          }).pipe(Effect.provide(harness.layer));
+        const first = yield* send(input);
+        const append = harness.commands[0];
+        if (append?.type !== "thread.activity.append") throw new Error("missing request");
+        activities.push(append.activity);
+        expect(yield* send(input)).toEqual(first);
+        expect(harness.commands).toHaveLength(2);
+        activities.push({
+          kind: "user-input.resolved",
+          payload: { requestId: first.requestId, answers: { q1: answer } },
+        });
+        expect(yield* send(input)).toMatchObject({
+          status: "answered",
+          requestId: first.requestId,
+          message: expect.stringContaining(answer === "Cancel" ? "Do not proceed" : "Table"),
+        });
+        expect(harness.commands).toHaveLength(2);
+        for (const change of [{ target: "candidate B" }, { revision: "abc124" }]) {
+          expect(
+            (yield* send({ ...input, decisionScope: { ...input.decisionScope, ...change } }))
+              .status,
+          ).toBe("pending");
+        }
+        expect((yield* send({ ...input, questions: [{ question: "Which color?" }] })).status).toBe(
+          "pending",
+        );
+      }),
+  );
+}

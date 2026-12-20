@@ -79,8 +79,17 @@ export function matchingDecision(
         return null;
     }
     if (
-      /\b(?:migrat\w*|pin|sign[ -]?off|attest\w*|send|stop|cancel|pause|revoke|deny|refuse)\b/i.test(
+      /\b(?:migrat\w*|pin|sign[ -]?off|attest\w*|send|revoke|deny|refuse)\b/i.test(
         JSON.stringify([questions, scope]),
+      ) ||
+      // Offering a way out is not a stop. Check the question and chosen
+      // answers for stops, retaining the full card for action boundaries.
+      /\b(?:stop|cancel|pause)\b/i.test(
+        JSON.stringify([
+          questions.map(({ header, question }) => [header, question]),
+          scope,
+          selections,
+        ]),
       )
     )
       return null;
