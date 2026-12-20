@@ -60,6 +60,8 @@ This guides the agent’s decisions. It grants no access and leaves approval pro
 
 ## What agents do without asking
 
+Send follow-ups in the chat assigned to the item. You can still read the other role chats. When the assignment changes, the new chat accepts messages and your drafts stay in their original chats.
+
 Vibe runs Builder, Reviewer and Advisor chats in Full access, so routine work inside the item never shows an approval card: editing files, writing scratch, and running the project's own test, lint, typecheck and build commands. Their prompts tell them to pick sensible defaults for minor choices and mention them, and to ask you only when they are truly blocked on something only you can decide: accepting or pausing the item, a credential or sign-in, an external send, publish, push or purchase, live user data, or a scope choice the brief leaves open.
 
 Scratch and temp files never need your permission:

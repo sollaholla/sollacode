@@ -3782,6 +3782,16 @@ describe("VibeBoardPage", () => {
         const autoSubmitBtn = Array.from(popup!.querySelectorAll<HTMLButtonElement>("button")).find(
           (button) => button.textContent?.includes("Auto-route"),
         )!;
+        // A keyboard can open before the mobile sheet finishes sliding in.
+        // Check the first frame as well as the settled position.
+        const opening = popup!.getAnimations();
+        for (const animation of opening) {
+          animation.pause();
+          animation.currentTime = 0;
+        }
+        const initialBottom = autoSubmitBtn.getBoundingClientRect().bottom;
+        for (const animation of opening) animation.finish();
+        expect(initialBottom).toBeLessThanOrEqual(keyboardViewportHeight);
         const autoSubmitRect = autoSubmitBtn.getBoundingClientRect();
         const addImagesBtn = Array.from(popup!.querySelectorAll<HTMLButtonElement>("button")).find(
           (button) => button.textContent?.includes("Add images"),

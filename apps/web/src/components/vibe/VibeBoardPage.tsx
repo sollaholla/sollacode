@@ -9628,7 +9628,7 @@ export function VibeBoardPage({
               ? (createAutoPromptRef.current ?? createDialogPopupRef.current)
               : (createManualTitleRef.current ?? createDialogPopupRef.current);
           }}
-          className="max-w-lg"
+          className="max-w-lg max-sm:[[data-keyboard-open=true]_&]:translate-y-0 max-sm:[[data-keyboard-open=true]_&]:transition-opacity"
           onPaste={handleCreateDialogPaste}
           onDragEnter={(event) => {
             if (!Array.from(event.dataTransfer.types).includes("Files")) return;

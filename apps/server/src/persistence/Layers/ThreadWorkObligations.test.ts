@@ -1614,6 +1614,38 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
         }),
       );
 
+      // A provider-confirmed automatic recovery continues the original work.
+      // Its next retry must not mistake the original turn's steer for a new send.
+      yield* sql`
+        INSERT INTO projection_thread_activities (
+          activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at
+        ) VALUES (
+          'active-recovered-delivery', ${activeOldAttemptThreadId}, ${activeOldTurn2}, 'info',
+          'message.delivered', 'Recovery delivered',
+          ${encodeUnknownJson({
+            messageId: `active-turn-recovery-delivery:${activeOldAttemptThreadId}:${activeOldAttemptSourceMsg}`,
+          })}, ${later}
+        )
+      `;
+      const retryAfterRecovery = repository.tryAdmitSyntheticDispatch({
+        obligationId: `thread-work:active-turn-recovery:${activeOldAttemptThreadId}:turn-start:${activeOldAttemptSourceMsg}`,
+        expectedAttempt: 2,
+        sourceMessageId: activeOldAttemptSourceMsg,
+        updatedAt: later,
+      });
+      assert.isTrue(yield* retryAfterRecovery);
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, command_id, actor_kind, payload_json, metadata_json
+        ) VALUES (
+          'evt-new-after-recovery', 'thread', ${activeOldAttemptThreadId}, 4,
+          'thread.turn-start-requested', ${later}, 'cmd-new-after-recovery', 'user',
+          ${encodeUnknownJson({ threadId: activeOldAttemptThreadId, messageId: "new-follow-up" })}, '{}'
+        )
+      `;
+      assert.isFalse(yield* retryAfterRecovery);
+
       const missingSource = yield* seed({ suffix: "missing-source", includeSourceEvent: false });
       assert.isFalse(
         yield* repository.tryAdmitSyntheticDispatch({

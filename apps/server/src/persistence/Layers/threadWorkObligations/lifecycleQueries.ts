@@ -2,6 +2,7 @@ import { PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX } from "@t3tools/shared/autom
 import type * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 
+import { confirmedRecoveryChain } from "../../confirmedRecoveryChain.ts";
 import {
   ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
   CancelThreadWorkByThreadInput,
@@ -312,6 +313,7 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
                         earlier_turn.pending_message_id IS NULL
                         OR earlier_turn.pending_message_id <>
                           json_extract(source_event.payload_json, '$.messageId')
+                        OR ${confirmedRecoveryChain(sql, sql`CASE WHEN work.kind <> 'active-turn-recovery' THEN work.source_turn_id END`)}
                       )
                       AND (
                         (

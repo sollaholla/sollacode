@@ -2826,7 +2826,7 @@ export function isVibeRoleComposerLockCandidateThreadId(threadId: ThreadId): boo
   return vibeItemIdForThread(threadId) !== null;
 }
 
-/** Resolve only the current assignee. Previous workers may keep their chat histories. */
+/** Only the assigned chat accepts follow-ups while a role owns the item. */
 export function resolveVibeActiveComposerLockForThread(input: {
   readonly threadId: ThreadId;
   readonly items: ReadonlyArray<
@@ -2846,16 +2846,12 @@ export function resolveVibeActiveComposerLockForThread(input: {
   const assigned = reviewing
     ? review?.reviewerThreadId
     : (item.advisorThreadId ?? item.workerThreadId);
-  if (threadId !== assigned) return null;
+  if (!assigned || threadId === assigned) return null;
   const role = reviewing ? "reviewer" : item.advisorThreadId ? "advisor" : "builder";
-  const reason = waiting
-    ? "waiting for a host resource"
-    : reviewing
-      ? "reviewing this change"
-      : role === "advisor"
-        ? "advising on this item"
-        : "building this item";
-  return { role, itemId, message: `Vibe is ${reason}. Sending is disabled.` };
+  const message = waiting
+    ? `The ${role} is waiting for a host resource. Send follow-ups in the ${role} chat.`
+    : `Send follow-ups in the active ${role} chat.`;
+  return { role, itemId, message };
 }
 
 const VIBE_AUTOMATED_PROMPT_MESSAGE_PREFIXES = [

@@ -1459,34 +1459,34 @@ describe("interrupted reviewer", () => {
 });
 
 describe("VibeScheduler in a folder project", () => {
-  it.effect(
-    "locks only the assigned Vibe composer through a resource wait and releases it on handoff",
-    () => {
-      const world = newWorld();
-      return Effect.gen(function* () {
-        yield* setUp;
-        const item = yield* startItem(world);
-        const store = yield* VibeStore;
-        const lock = store.getActiveComposerLockForThread!;
-        const worker = item.workerThreadId!;
-        assert.strictEqual((yield* lock(worker))?.role, "builder");
-        assert.isNull(yield* lock(ThreadId.make("normal")));
-        yield* store.saveItem({ ...item, status: "waiting-resource" });
-        assert.include((yield* lock(worker))!.message, "host resource");
-        const advisor = ThreadId.make("vibe-advisor:" + item.itemId);
-        yield* store.saveItem({ ...item, advisorThreadId: advisor });
-        assert.isNull(yield* lock(worker));
-        assert.strictEqual((yield* lock(advisor))?.role, "advisor");
-        yield* store.saveItem({ ...item, status: "needs-you" });
-        assert.isNull(yield* lock(advisor));
-        assert.isNull(yield* lock(worker));
-        yield* store.saveItem(item);
-        const review = yield* handInAndOpenReview(world, item.itemId);
-        assert.strictEqual((yield* lock(review.reviewerThreadId))?.role, "reviewer");
-        assert.isNull(yield* lock(worker));
-      }).pipe(Effect.provide(makeLayer(world)));
-    },
-  );
+  it.effect("keeps only the assigned Vibe composer writable through waits and handoffs", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const item = yield* startItem(world);
+      const store = yield* VibeStore;
+      const lock = store.getActiveComposerLockForThread!;
+      const worker = item.workerThreadId!;
+      const advisor = ThreadId.make("vibe-advisor:" + item.itemId);
+      assert.isNull(yield* lock(worker));
+      assert.strictEqual((yield* lock(advisor))?.role, "builder");
+      assert.isNull(yield* lock(ThreadId.make("normal")));
+      yield* store.saveItem({ ...item, status: "waiting-resource" });
+      assert.isNull(yield* lock(worker));
+      assert.include((yield* lock(advisor))!.message, "host resource");
+      yield* store.saveItem({ ...item, advisorThreadId: advisor });
+      assert.strictEqual((yield* lock(worker))?.role, "advisor");
+      assert.isNull(yield* lock(advisor));
+      yield* store.saveItem({ ...item, status: "needs-you" });
+      assert.isNull(yield* lock(advisor));
+      assert.isNull(yield* lock(worker));
+      yield* store.saveItem(item);
+      const review = yield* handInAndOpenReview(world, item.itemId);
+      assert.isNull(yield* lock(review.reviewerThreadId));
+      assert.strictEqual((yield* lock(worker))?.role, "reviewer");
+      assert.strictEqual((yield* lock(advisor))?.role, "reviewer");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
 
   for (const signal of ["bound", "receipt", "pending", "refused", "quota"] as const) {
     it.effect(`rechecks a queued builder retry at pickup when delivery is ${signal}`, () => {
