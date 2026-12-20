@@ -641,6 +641,9 @@ export class SharedContextState {
 
   /** Removes a completed or cancelled request's active context from all future model inputs. */
   recordCompletedRequest(chatId: ThreadId, requestId?: TurnId): boolean {
+    const disconnected = this.disconnectedCheckpoints.get(chatId);
+    if (disconnected && requestId !== undefined && disconnected.requestId !== requestId)
+      return false;
     this.disconnectedCheckpoints.delete(chatId);
     const existing = this.activeRecords.get(chatId);
     if (!existing) {

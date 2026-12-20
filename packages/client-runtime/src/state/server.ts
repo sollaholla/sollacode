@@ -419,6 +419,19 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:trace-diagnostics",
       tag: WS_METHODS.serverGetTraceDiagnostics,
     }),
+    sharedUsage: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:shared-usage",
+      tag: WS_METHODS.serverGetSharedUsage,
+      staleTimeMs: 5_000,
+    }),
+    resetSharedUsage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:reset-shared-usage",
+      tag: WS_METHODS.serverResetSharedUsage,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => `${environmentId}:${input.instanceId ?? "*"}`,
+      },
+    }),
     processDiagnostics: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:process-diagnostics",
       tag: WS_METHODS.serverGetProcessDiagnostics,

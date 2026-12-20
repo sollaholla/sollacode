@@ -178,8 +178,9 @@ export function makeSharedConversationCheckpointStore(
           unknown_outcome_reason = excluded.unknown_outcome_reason,
           updated_at = excluded.updated_at
         WHERE
-          (excluded.request_id = shared_conversation_checkpoints.request_id AND excluded.seq >= shared_conversation_checkpoints.seq)
-          OR (excluded.request_id != shared_conversation_checkpoints.request_id AND excluded.updated_at >= shared_conversation_checkpoints.updated_at AND excluded.seq >= shared_conversation_checkpoints.seq)
+          excluded.seq > shared_conversation_checkpoints.seq
+          AND (excluded.request_id = shared_conversation_checkpoints.request_id
+            OR excluded.updated_at >= shared_conversation_checkpoints.updated_at)
         RETURNING chat_id AS "chatId"
       `.pipe(
         Effect.tap(
@@ -229,7 +230,7 @@ export function makeSharedConversationCheckpointStore(
         LIMIT 1
       `.pipe(
         Effect.map((rows) => rows.length > 0),
-        Effect.orElseSucceed(() => false),
+        Effect.orElseSucceed(() => true),
       ),
   };
 }

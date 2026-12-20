@@ -565,7 +565,12 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   // through this layer. Built-in drivers come from `BUILT_IN_DRIVERS`;
   // `providerInstances` hydration merges `settings.providers.<kind>`
   // with explicit `providerInstances` entries on boot.
-  Layer.provideMerge(Layer.merge(ProviderInstanceRegistryHydrationLive, PtyAdapterLive)),
+  Layer.provideMerge(
+    Layer.merge(
+      ProviderInstanceRegistryHydrationLive.pipe(Layer.provide(PersistenceLayerLive)),
+      PtyAdapterLive,
+    ),
+  ),
   // Shared native/canonical NDJSON writers used by both the per-instance
   // drivers (native stream, written from inside each `<X>Adapter`) and
   // `ProviderService` (canonical stream, written after event normalization).

@@ -566,7 +566,9 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
           description: "Routine documentation edit",
         });
 
-        assert.deepEqual(heavy.requiredResources, ["Unity Editor"]);
+        assert.deepEqual(heavy.requiredResources, [
+          { resource: "Unity Editor", amount: 1, unit: "count", legacyFallback: true },
+        ]);
         assert.deepEqual(routine.requiredResources ?? [], []);
       }).pipe(Effect.provide(makeTestLayer(world)));
     },

@@ -12,6 +12,11 @@ import {
 } from "@t3tools/contracts";
 import { assert, describe, it, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -19,7 +24,10 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { makeSharedConversationCheckpointStore } from "../../persistence/Layers/SharedConversationCheckpoints.ts";
-import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
+import {
+  makeSqlitePersistenceLive,
+  SqlitePersistenceMemory,
+} from "../../persistence/Layers/Sqlite.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
 import type { ProviderAdapterError } from "../Errors.ts";
 import type { ProviderAdapterShape } from "../Services/ProviderAdapter.ts";
@@ -165,6 +173,53 @@ function makeRestartableHarness(
 }
 
 describe("SharedConversation SQLite restart checkpoint recovery", () => {
+  it.effect("restores a parked request after closing and reopening the database", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const db = path.join(dir, "restart.sqlite");
+      const instance = ProviderInstanceId.make("disk-restart");
+      const threadId = ThreadId.make("disk-chat");
+      const boot = (resume: boolean) =>
+        Effect.gen(function* () {
+          const checkpointStore = makeSharedConversationCheckpointStore(yield* SqlClient.SqlClient);
+          const host = yield* makeRestartableHarness(instance, {
+            checkpointStore,
+            parkWaitingAfterMs: 0,
+            wakeCoalesceMs: 0,
+          });
+          yield* host.adapter.startSession({ threadId, cwd: dir, runtimeMode: "full-access" });
+          const turn = yield* host.adapter.sendTurn({
+            threadId,
+            input: resume ? "Continue" : "Check the build",
+            interactionMode: "default",
+          });
+          if (!resume) {
+            yield* host.emitReply(threadId, turn.turnId, "working");
+            yield* host.emitReply(threadId, turn.turnId, "update", "Build is still running");
+            yield* host.emitReply(threadId, turn.turnId, "waiting");
+            yield* TestClock.adjust("30 seconds");
+            yield* Effect.yieldNow;
+          } else {
+            assert.include(host.sendTurnCalls[0]?.input ?? "", "Build is still running");
+            const envelope = JSON.parse(host.sendTurnCalls[0]?.input ?? "{}") as {
+              activeContext?: { waitSummary?: string };
+            };
+            assert.include(envelope.activeContext?.waitSummary ?? "", "Build is still running");
+          }
+          yield* host.adapter.stopAll();
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            makeSqlitePersistenceLive(db).pipe(Layer.provideMerge(NodeServices.layer)),
+          ),
+        );
+      yield* boot(false);
+      yield* boot(true);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect(
     "persists compact checkpoints across full server restart, reconciles live commands and recorded submissions, and preserves independent resource leases",
     () =>
@@ -267,7 +322,7 @@ describe("SharedConversation SQLite restart checkpoint recovery", () => {
 
           // Simulate full server shutdown & restart.
           yield* boot1.adapter.stopAll();
-          yield* Scope.close(scope1, Effect.void as never);
+          yield* Scope.close(scope1, Exit.void);
         }
 
         // Verify checkpoints survived in SQLite and resource leases were untouched.
@@ -384,7 +439,7 @@ describe("SharedConversation SQLite restart checkpoint recovery", () => {
         // Completing chatSubmitted deletes ONLY its checkpoint from SQLite, keeping chatLive and leases intact.
         yield* boot2.emitReply(chatSubmitted, resumedSubTurn.turnId, "final", "Already submitted.");
         yield* boot2.adapter.stopAll();
-        yield* Scope.close(scope2, Effect.void as never);
+        yield* Scope.close(scope2, Exit.void);
 
         const storedAfterCompletion = yield* checkpointStore.listByInstance(instanceId);
         assert.deepStrictEqual(
@@ -457,7 +512,7 @@ describe("SharedConversation SQLite restart checkpoint recovery", () => {
           assert.strictEqual(getSharedRequestContext(chatId)?.pendingWork, "Step 1 complete");
 
           // Abrupt scope shutdown (no stopAll) flushes pending checkpoint writes cleanly.
-          yield* Scope.close(scope1, Effect.void as never);
+          yield* Scope.close(scope1, Exit.void);
         }
 
         // Direct stale SQLite upsert with older seq must be rejected without overwriting newer record.
@@ -475,6 +530,13 @@ describe("SharedConversation SQLite restart checkpoint recovery", () => {
         });
         assert.isFalse(wroteStale);
 
+        assert.isFalse(
+          yield* checkpointStore.upsert(instanceId, {
+            ...currentRow,
+            pendingWork: "Duplicate sequence",
+            updatedAt: currentRow.updatedAt - 1,
+          }),
+        );
         const afterStaleAttempt = yield* checkpointStore.listByInstance(instanceId);
         assert.strictEqual(afterStaleAttempt[0]?.pendingWork, "Step 1 complete");
         assert.include(
@@ -510,7 +572,7 @@ describe("SharedConversation SQLite restart checkpoint recovery", () => {
 
         yield* boot2.adapter.interruptTurn(chatId, resumed.turnId);
         yield* boot2.adapter.stopAll();
-        yield* Scope.close(scope2, Effect.void as never);
+        yield* Scope.close(scope2, Exit.void);
 
         const remaining = yield* checkpointStore.listByInstance(instanceId);
         assert.strictEqual(remaining.length, 0);

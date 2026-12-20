@@ -113,60 +113,62 @@ export const reclaimDatabaseSpace = Effect.fn("DatabaseReclaim.reclaim")(functio
 ) {
   const beforeBytes = yield* onDiskBytes(input.dbPath);
   const connection = yield* input.sqlite.open(input.dbPath);
-  yield* connection.exec(`PRAGMA busy_timeout = ${RECLAIM_BUSY_TIMEOUT_MS}`);
-  // As the server's own connection: WAL commits are durable at checkpoints,
-  // and a crash still leaves the last committed batch.
-  yield* connection.exec("PRAGMA synchronous = NORMAL");
-  const autoVacuum = yield* readAutoVacuum(connection);
-  const pageSize = Math.max(1, yield* pragmaNumber(connection, "page_size"));
-  const startFree = yield* pragmaNumber(connection, "freelist_count");
-  let free = startFree;
-  let stoppedByLock = false;
+  return yield* Effect.gen(function* () {
+    yield* connection.exec(`PRAGMA busy_timeout = ${RECLAIM_BUSY_TIMEOUT_MS}`);
+    // As the server's own connection: WAL commits are durable at checkpoints,
+    // and a crash still leaves the last committed batch.
+    yield* connection.exec("PRAGMA synchronous = NORMAL");
+    const autoVacuum = yield* readAutoVacuum(connection);
+    const pageSize = Math.max(1, yield* pragmaNumber(connection, "page_size"));
+    const startFree = yield* pragmaNumber(connection, "freelist_count");
+    let free = startFree;
+    let stoppedByLock = false;
 
-  if (autoVacuum === "incremental" && free > 0) {
-    const budgetMs = Duration.toMillis(Duration.fromInputUnsafe(input.budget));
-    const pause = Duration.fromInputUnsafe(input.pause ?? Duration.millis(20));
-    const maxPages = input.maxPages ?? Number.POSITIVE_INFINITY;
-    const startedAt = yield* Clock.currentTimeMillis;
-    let batch = FIRST_BATCH_PAGES;
-    while (free > 0 && startFree - free < maxPages) {
-      if ((yield* Clock.currentTimeMillis) - startedAt >= budgetMs) break;
-      const pages = Math.min(batch, maxPages - (startFree - free));
-      const batchStartedAt = yield* Clock.currentTimeMillis;
-      const ran = yield* connection.exec(`PRAGMA incremental_vacuum(${pages})`).pipe(
-        Effect.as(true),
-        Effect.catchIf(isLockContention, () => Effect.succeed(false)),
-      );
-      if (!ran) {
-        stoppedByLock = true;
-        break;
+    if (autoVacuum === "incremental" && free > 0) {
+      const budgetMs = Duration.toMillis(Duration.fromInputUnsafe(input.budget));
+      const pause = Duration.fromInputUnsafe(input.pause ?? Duration.millis(20));
+      const maxPages = input.maxPages ?? Number.POSITIVE_INFINITY;
+      const startedAt = yield* Clock.currentTimeMillis;
+      let batch = FIRST_BATCH_PAGES;
+      while (free > 0 && startFree - free < maxPages) {
+        if ((yield* Clock.currentTimeMillis) - startedAt >= budgetMs) break;
+        const pages = Math.min(batch, maxPages - (startFree - free));
+        const batchStartedAt = yield* Clock.currentTimeMillis;
+        const ran = yield* connection.exec(`PRAGMA incremental_vacuum(${pages})`).pipe(
+          Effect.as(true),
+          Effect.catchIf(isLockContention, () => Effect.succeed(false)),
+        );
+        if (!ran) {
+          stoppedByLock = true;
+          break;
+        }
+        batch = nextBatchPages(batch, (yield* Clock.currentTimeMillis) - batchStartedAt);
+        free = yield* pragmaNumber(connection, "freelist_count");
+        yield* Effect.sleep(pause);
       }
-      batch = nextBatchPages(batch, (yield* Clock.currentTimeMillis) - batchStartedAt);
-      free = yield* pragmaNumber(connection, "freelist_count");
-      yield* Effect.sleep(pause);
     }
-  }
 
-  // A reader on an old snapshot (or the server's own write in progress) keeps
-  // TRUNCATE from finishing; that is reported, not retried. The short wait
-  // matters: while it waits on readers it holds the write lock, and the
-  // server's next commit waits on the main thread behind it.
-  yield* connection.exec(`PRAGMA busy_timeout = ${CHECKPOINT_BUSY_TIMEOUT_MS}`);
-  const checkpoint = yield* connection.all("PRAGMA wal_checkpoint(TRUNCATE)").pipe(
-    Effect.map((rows) => numberField(rows[0], "busy") === 0),
-    Effect.catchIf(isLockContention, () => Effect.succeed(false)),
-  );
-  yield* connection.close;
+    // A reader on an old snapshot (or the server's own write in progress) keeps
+    // TRUNCATE from finishing; that is reported, not retried. The short wait
+    // matters: while it waits on readers it holds the write lock, and the
+    // server's next commit waits on the main thread behind it.
+    yield* connection.exec(`PRAGMA busy_timeout = ${CHECKPOINT_BUSY_TIMEOUT_MS}`);
+    const checkpoint = yield* connection.all("PRAGMA wal_checkpoint(TRUNCATE)").pipe(
+      Effect.map((rows) => numberField(rows[0], "busy") === 0),
+      Effect.catchIf(isLockContention, () => Effect.succeed(false)),
+    );
+    yield* connection.close;
 
-  const remainingFreePages = free;
-  return {
-    autoVacuum,
-    pageSize,
-    beforeBytes,
-    afterBytes: yield* onDiskBytes(input.dbPath),
-    reclaimedPages: Math.max(0, startFree - free),
-    remainingFreePages,
-    complete: autoVacuum !== "incremental" || (remainingFreePages === 0 && !stoppedByLock),
-    walTruncated: checkpoint,
-  } satisfies ReclaimDatabaseOutcome;
+    const remainingFreePages = free;
+    return {
+      autoVacuum,
+      pageSize,
+      beforeBytes,
+      afterBytes: yield* onDiskBytes(input.dbPath),
+      reclaimedPages: Math.max(0, startFree - free),
+      remainingFreePages,
+      complete: autoVacuum !== "incremental" || (remainingFreePages === 0 && !stoppedByLock),
+      walTruncated: checkpoint,
+    } satisfies ReclaimDatabaseOutcome;
+  }).pipe(Effect.ensuring(connection.close.pipe(Effect.ignore)));
 });

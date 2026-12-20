@@ -15,6 +15,8 @@ import {
   buildWindowsArtifactArgs,
   buildWindowsInstallCommand,
   buildWindowsScpArgs,
+  buildWindowsTarArchiveArgs,
+  buildWindowsTarExtractCommand,
   createWindowsReleaseScratchDirectory,
   parseConfiguredWindowsSshTargets,
   parseTailscaleWindowsHosts,
@@ -110,7 +112,7 @@ describe("windows SSH desktop release", () => {
         version: "0.1.1015",
       }),
     ).toBe(
-      "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command " +
+      "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command " +
         "\"& (Join-Path $env:USERPROFILE 't3code-release-0123456789ab/windows-release-install.ps1') " +
         "-InstallerPath (Join-Path $env:USERPROFILE 't3code-release-0123456789ab/Solla-Code-0.1.1015-x64.exe') " +
         "-ExpectedVersion '0.1.1015' " +
@@ -292,6 +294,25 @@ describe("windows SSH desktop release", () => {
       "/tmp/manifest.json",
       "dev@win-host:t3code-release-abc/",
     ]);
+
+    expect(
+      buildWindowsTarArchiveArgs(["/tmp/a.exe", "/repo/scripts/install.ps1", "/tmp/manifest.json"]),
+    ).toEqual([
+      "-cf",
+      "-",
+      "-C",
+      "/tmp",
+      "a.exe",
+      "-C",
+      "/repo/scripts",
+      "install.ps1",
+      "-C",
+      "/tmp",
+      "manifest.json",
+    ]);
+    expect(buildWindowsTarExtractCommand("t3code-release-abc")).toBe(
+      "%SystemRoot%\\System32\\tar.exe -xzf - -C %USERPROFILE%\\t3code-release-abc",
+    );
 
     const installerUrl = new URL("./windows-release-install.ps1", import.meta.url);
     const installer = NodeFS.readFileSync(installerUrl, "utf8");

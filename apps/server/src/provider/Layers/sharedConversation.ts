@@ -53,6 +53,7 @@ import {
   type SharedProtocolInvalidationReason,
 } from "../sharedContextState.ts";
 import type { SharedConversationCheckpointStoreShape } from "../../persistence/Services/SharedConversationCheckpoints.ts";
+import { getSharedUsageLedger, type SharedUsageLedger } from "../sharedUsageLedger.ts";
 import {
   completionHint,
   encodeSharedMessage,
@@ -71,8 +72,10 @@ import {
 const TOOL_LIFECYCLE_ITEM_TYPE_SET: ReadonlySet<string> = new Set(TOOL_LIFECYCLE_ITEM_TYPES);
 
 export const DEFAULT_SHARED_MAX_ACTIVE_REQUESTS = 6;
-export const DEFAULT_SHARED_MAX_REQUESTS_PER_CONTEXT = 36;
-export const DEFAULT_SHARED_MAX_CONTEXT_BYTES = 512 * 1024;
+export const DEFAULT_SHARED_MAX_REQUESTS_PER_CONTEXT = 128;
+export const DEFAULT_SHARED_MAX_CONTEXT_BYTES = 4 * 1024 * 1024;
+export const DEFAULT_SHARED_IDLE_ROTATE_REQUESTS = 18;
+export const DEFAULT_SHARED_IDLE_ROTATE_BYTES = 256 * 1024;
 export const DEFAULT_SHARED_PARK_WAITING_AFTER_MS = 15_000;
 
 export interface SharedConversationOptions {
@@ -97,6 +100,8 @@ export interface SharedConversationOptions {
   readonly summarizer?: (text: string) => string;
   /** Optional SQLite-backed checkpoint store to survive full server restarts. */
   readonly checkpointStore?: SharedConversationCheckpointStoreShape | undefined;
+  /** Optional usage ledger instance; defaults to the server's shared usage ledger. */
+  readonly usageLedger?: SharedUsageLedger | undefined;
 }
 
 export type SharedConversationMonitorOptions = SharedConversationOptions;
@@ -136,6 +141,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       statusOnly?: boolean;
       lastUpdate?: string;
       continuations?: number;
+      toolContinuations?: number;
       repair?: "batch" | "queued" | "deferred" | "focused" | "answered";
       progressed?: boolean;
       resumed?: boolean;
@@ -223,6 +229,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       contextState.hydrateRestartCheckpoints(persistedCheckpoints, { liveCommandChats });
     }
   }
+  const usageLedger = options?.usageLedger ?? getSharedUsageLedger();
+  const compactedItemIds = new Set<string>();
   const inFlightHostTools = new Set<string>();
   let completedToolsInTurn = 0;
   const lock = yield* Semaphore.make(1);
@@ -257,15 +265,15 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   let contextBytes = 0;
   const exhausted = (nextBytes: number, urgent = false) => {
     if (admitted <= 0) return false;
-    const effectiveRequests = urgent && usingDefaultContextBudget ? contextLimit + 6 : contextLimit;
-    const effectiveBytes = urgent && usingDefaultContextBudget ? byteLimit + 256 * 1024 : byteLimit;
-    return admitted >= effectiveRequests || contextBytes + nextBytes >= effectiveBytes;
+    if (urgent && usingDefaultContextBudget) return false;
+    return admitted >= contextLimit || contextBytes + nextBytes >= byteLimit;
   };
   const shouldRotateWhenIdle = (nextBytes: number) =>
     exhausted(nextBytes) ||
     (usingDefaultContextBudget &&
       admitted > 0 &&
-      (admitted >= Math.ceil(contextLimit / 2) || contextBytes >= Math.ceil(byteLimit / 2)));
+      (admitted >= DEFAULT_SHARED_IDLE_ROTATE_REQUESTS ||
+        contextBytes >= DEFAULT_SHARED_IDLE_ROTATE_BYTES));
 
   interface WaitingTicket {
     readonly key: symbol;
@@ -297,6 +305,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         Deferred.doneUnsafe(ticket.ready, Effect.void);
       }
     }
+  };
+  const resetContextBudgetAfterCompaction = () => {
+    admitted = pending.size;
+    contextBytes = 0;
+    notifyWaiters();
   };
   const invalidateWaiters = (threadId?: ThreadId) => {
     for (let i = waiting.length - 1; i >= 0; i -= 1) {
@@ -393,16 +406,26 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     notifyWaiters();
     reports.delete(threadId);
     monitor.unregisterRequest(threadId, turnId);
+    const finishNowMs = yield* Clock.currentTimeMillis;
     if (state === "failed") {
       contextState.recordDisconnectedCheckpoint(
         threadId,
         turnId,
         errorMessage ?? "Shared provider turn failed; reconcile current state before retrying.",
-        yield* Clock.currentTimeMillis,
+        finishNowMs,
       );
     } else {
       contextState.recordCompletedRequest(threadId, turnId);
     }
+    usageLedger.recordTaskTerminal({
+      instanceId,
+      chatId: threadId,
+      requestId: turnId,
+      status:
+        state === "completed" ? "completed" : state === "interrupted" ? "interrupted" : "failed",
+      atMs: finishNowMs,
+    });
+    usageLedger.saveToDisk();
     const ts = yield* now;
     sessions.set(threadId, { ...session, status: "ready", activeTurnId: undefined, updatedAt: ts });
     yield* emit({
@@ -429,6 +452,12 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     contextState.invalidateProtocol("restart");
     clearTurn();
     if (previous) {
+      usageLedger.recordHostSessionClosed({
+        instanceId,
+        provider,
+        atMs: yield* Clock.currentTimeMillis,
+      });
+      usageLedger.saveToDisk();
       clearSharedHost(previous.id);
       yield* native.stopSession(previous.id).pipe(Effect.ignore);
     }
@@ -470,7 +499,17 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     host = { id, selection: input.modelSelection };
     hasOpenedHost = true;
     contextState.beginHostSession(id, sessionReason);
+    usageLedger.recordHostSessionOpened({
+      instanceId,
+      provider,
+      hostSessionId: id,
+      model: input.modelSelection?.model,
+      atMs: yield* Clock.currentTimeMillis,
+    });
     registerSharedHostContext(id, contextState);
+    for (const sessionThreadId of sessions.keys()) {
+      registerSharedHostChat(id, sessionThreadId);
+    }
     unsubscribeObservations?.();
     unsubscribeObservations = subscribeSharedHostObservations(id, (chatId, observation) => {
       if (legacyPollingOnly) return;
@@ -488,19 +527,31 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       clearTurn();
       yield* native.interruptTurn(host.id, turn).pipe(Effect.catch(() => retire()));
     } else if (canSteer()) {
-      yield* native
+      const cancelInput = encodeSharedMessage({
+        type: "cancel",
+        chatId: threadId,
+        requestId,
+        message: "Stop only this request. Continue all others.",
+      });
+      const cancelResult = yield* native
         .sendTurn({
           threadId: host.id,
           modelSelection: host.selection,
-          input: encodeSharedMessage({
-            type: "cancel",
-            chatId: threadId,
-            requestId,
-            message: "Stop only this request. Continue all others.",
-          }),
+          input: cancelInput,
           liveSteerTarget: { providerInstanceId: instanceId, activeTurnId: nativeTurn },
         })
-        .pipe(Effect.ignore);
+        .pipe(Effect.result);
+      if (cancelResult._tag === "Success") {
+        usageLedger.recordModelCall({
+          instanceId,
+          provider,
+          nativeTurnId: cancelResult.success.turnId,
+          callKind: "cancel",
+          promptBytes: Buffer.byteLength(cancelInput),
+          model: host.selection?.model,
+          atMs: yield* Clock.currentTimeMillis,
+        });
+      }
     }
   });
   const detach = Effect.fnUntraced(function* (id: ThreadId) {
@@ -595,6 +646,15 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       if (!nativeTurn) {
         nativeTurn = result.success.turnId;
       }
+      usageLedger.recordModelCall({
+        instanceId,
+        provider,
+        nativeTurnId: result.success.turnId,
+        callKind: allPureStallProbes ? "status_prompt" : "event_wake",
+        promptBytes: Buffer.byteLength(inputPayload),
+        model: host.selection?.model,
+        atMs: time,
+      });
       for (const entry of entries) {
         if (entry.events.some((event) => event.kind === "stall_probe")) {
           const info = reports.get(entry.chatId);
@@ -734,6 +794,34 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         event.payload.itemType === "context_compaction")
     ) {
       contextState.invalidateProtocol("compaction");
+      resetContextBudgetAfterCompaction();
+      const compactionKey =
+        event.type === "thread.state.changed"
+          ? `state:${event.eventId}`
+          : event.itemId
+            ? `item:${event.itemId}`
+            : `evt:${event.eventId}`;
+      if (!compactedItemIds.has(compactionKey)) {
+        compactedItemIds.add(compactionKey);
+        if (compactedItemIds.size > 256) {
+          const oldest = compactedItemIds.values().next().value;
+          if (oldest !== undefined) compactedItemIds.delete(oldest);
+        }
+        usageLedger.recordCompaction({
+          instanceId,
+          provider,
+          atMs: yield* Clock.currentTimeMillis,
+        });
+      }
+    }
+    if (event.type === "thread.token-usage.updated") {
+      usageLedger.recordProviderEvent({
+        instanceId,
+        provider,
+        event,
+        activeTurnId: nativeTurn,
+        atMs: yield* Clock.currentTimeMillis,
+      });
     }
     if (
       event.type === "session.exited" ||
@@ -794,13 +882,26 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       const threadId = frame.chatId;
       const turnId = pending.get(threadId);
       if (!turnId || frame.requestId !== turnId) continue;
-      if (frame.text) contextBytes += Buffer.byteLength(frame.text);
+      if (frame.text) {
+        const replyBytes = Buffer.byteLength(frame.text);
+        contextBytes += replyBytes;
+        if (nativeTurn) {
+          usageLedger.recordReplyBytes({
+            instanceId,
+            nativeTurnId: nativeTurn,
+            bytes: replyBytes,
+          });
+        }
+      }
       contextState.confirmHostSessionReply(host.id);
       // Repeated progress must not hide a missing final or keep extending the silence timer.
       // A follow-up replaces this report, and a final with the same text always gets through.
       const info = reports.get(threadId);
       if (info?.repair === "batch") info.repair = "answered";
-      if (info && frame.type === "working") info.resumed = true;
+      if (info && frame.type === "working") {
+        info.resumed = true;
+        info.toolContinuations = 0;
+      }
       const frameNowMs = yield* Clock.currentTimeMillis;
       if (frame.type === "working" || (frame.type === "update" && frame.text)) {
         unparkChat(threadId, frameNowMs);
@@ -809,6 +910,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         if (info.lastUpdate === frame.text) continue;
         info.lastUpdate = frame.text;
         info.progressed = true;
+        info.toolContinuations = 0;
         contextState.applyCompactUpdate({
           chatId: threadId,
           requestId: turnId,
@@ -848,6 +950,15 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       }
     }
     if (event.type !== "turn.completed" && event.type !== "turn.aborted") return;
+    if (event.type === "turn.completed") {
+      usageLedger.recordProviderEvent({
+        instanceId,
+        provider,
+        event,
+        activeTurnId: nativeTurn,
+        atMs: yield* Clock.currentTimeMillis,
+      });
+    }
     const hadSiblingFinal = turnCompletedChat;
     turnCompletedChat = false;
     const completed = event.type === "turn.completed" && event.payload.state === "completed";
@@ -885,10 +996,15 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           continue;
         }
         activeUnparked.set(id, turnId);
-        if (hadToolWork && info.progressed) {
+        if (
+          hadToolWork &&
+          (info.progressed || info.resumed || info.answeredCheck || hadSiblingFinal)
+        ) {
           info.continuations = 0;
+          info.toolContinuations = 0;
         }
         const count = info.continuations ?? 0;
+        const toolCount = info.toolContinuations ?? 0;
         if (info.repair === "queued") {
           first ??= [id, turnId];
           continue;
@@ -898,8 +1014,13 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           count === 1 &&
           info.resumed &&
           (info.state === "waiting" || (info.state === "working" && info.lastUpdate !== undefined));
-        const stalled = count > 0 && !info.progressed && !resumedAtBoundary && !info.answeredCheck;
-        if (count >= 4 || (stalled && info.repair !== "batch")) {
+        const stalled =
+          !hadToolWork &&
+          count > 0 &&
+          !info.progressed &&
+          !resumedAtBoundary &&
+          !info.answeredCheck;
+        if (count >= 4 || toolCount >= 12 || (stalled && info.repair !== "batch")) {
           yield* finish(id, "failed", missingSharedReply);
           activeUnparked.delete(id);
           continue;
@@ -914,7 +1035,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       for (const id of requested.keys()) {
         const info = reports.get(id)!;
         info.repair = requested.size > 1 ? "batch" : "focused";
-        if (!hadSiblingFinal || stalledIds.has(id)) {
+        if (hadToolWork && !stalledIds.has(id)) {
+          if (!hadSiblingFinal && !info.progressed && !info.resumed && !info.answeredCheck) {
+            info.toolContinuations = (info.toolContinuations ?? 0) + 1;
+          }
+        } else if (!hadSiblingFinal || stalledIds.has(id)) {
           info.continuations = (info.continuations ?? 0) + 1;
         }
         info.progressed = false;
@@ -954,25 +1079,26 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           ) ??
             false));
       const activeRecords = needsCompactRecords ? candidateRecords : undefined;
+      const recoveryInput = requestMissingReplies(
+        requested,
+        options?.legacyFullProtocol
+          ? localEventsByChat.size > 0
+            ? { localEventsByChat }
+            : undefined
+          : {
+              policyVersion: recoveryProtocol.policyVersion,
+              installBase: recoveryProtocol.installBase,
+              installReview: recoveryProtocol.installReview,
+              installReason: recoveryProtocol.reason,
+              activeRecords,
+              ...(localEventsByChat.size > 0 ? { localEventsByChat } : {}),
+            },
+      );
       const recovery = yield* native
         .sendTurn({
           threadId: host.id,
           modelSelection: host.selection,
-          input: requestMissingReplies(
-            requested,
-            options?.legacyFullProtocol
-              ? localEventsByChat.size > 0
-                ? { localEventsByChat }
-                : undefined
-              : {
-                  policyVersion: recoveryProtocol.policyVersion,
-                  installBase: recoveryProtocol.installBase,
-                  installReview: recoveryProtocol.installReview,
-                  installReason: recoveryProtocol.reason,
-                  activeRecords,
-                  ...(localEventsByChat.size > 0 ? { localEventsByChat } : {}),
-                },
-          ),
+          input: recoveryInput,
         })
         .pipe(Effect.result);
       if (recovery._tag === "Success") {
@@ -983,6 +1109,15 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             includedReview: recoveryProtocol.installReview,
           });
         }
+        usageLedger.recordModelCall({
+          instanceId,
+          provider,
+          nativeTurnId: recovery.success.turnId,
+          callKind: "retry",
+          promptBytes: Buffer.byteLength(recoveryInput),
+          model: host.selection?.model,
+          atMs: turnNowMs,
+        });
         nativeTurn = recovery.success.turnId;
         return;
       }
@@ -1064,7 +1199,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           const index = waiting.indexOf(ticket);
           if (index === -1) break;
           if (index === 0 && fits()) break;
-          const ready = ticket.ready;
+          const ready = Deferred.makeUnsafe<void>();
+          ticket.ready = ready;
           const position = index + 1;
           const total = waiting.length;
           const activeCount = activeSlotCount();
@@ -1085,9 +1221,10 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               providerInstanceId: instanceId,
             };
             yield* wait?.(status) ?? Effect.void;
+            const nextIndex = waiting.indexOf(ticket);
+            if (nextIndex === -1 || (nextIndex === 0 && fits())) break;
           }
           yield* Deferred.await(ready);
-          ticket.ready = Deferred.makeUnsafe<void>();
         }
         if (announced) {
           yield* wait?.(null) ?? Effect.void;
@@ -1169,6 +1306,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               updatedAt: ts,
             };
             sessions.set(threadId, session);
+            if (host) registerSharedHostChat(host.id, threadId);
 
             return session;
           }),
@@ -1357,7 +1495,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               });
             }
             if (!previous) admitted++;
-            contextBytes += Buffer.byteLength(request);
+            const requestBytes = Buffer.byteLength(request);
+            contextBytes += requestBytes;
             nativeTurn = result.turnId;
             const ts = yield* now;
             const startedAt = yield* Clock.currentTimeMillis;
@@ -1365,6 +1504,20 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             parked.delete(threadId);
             parkedSince.delete(threadId);
             notifyWaiters();
+            usageLedger.recordModelCall({
+              instanceId,
+              provider,
+              nativeTurnId: result.turnId,
+              callKind: previous ? "follow_up" : "request",
+              promptBytes: requestBytes,
+              model: host.selection?.model ?? session.model,
+              task: { chatId: threadId, requestId: turnId },
+              activeTasks: Array.from(pending.entries(), ([chatId, requestId]) => ({
+                chatId,
+                requestId,
+              })),
+              atMs: startedAt,
+            });
             reports.set(threadId, { last: startedAt, hints: 0 });
             monitor.registerRequest(threadId, turnId, startedAt);
             Deferred.doneUnsafe(wake, Effect.void);
@@ -1448,6 +1601,12 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                   const compacted = yield* native.compactSessionHistory!(host.id);
                   if (compacted) {
                     contextState.invalidateProtocol("compaction");
+                    resetContextBudgetAfterCompaction();
+                    usageLedger.recordCompaction({
+                      instanceId,
+                      provider,
+                      atMs: yield* Clock.currentTimeMillis,
+                    });
                   }
                   return compacted;
                 }),
@@ -1466,6 +1625,12 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                   const compacted = yield* native.compactIdleSession!(host.id);
                   if (compacted) {
                     contextState.invalidateProtocol("compaction");
+                    resetContextBudgetAfterCompaction();
+                    usageLedger.recordCompaction({
+                      instanceId,
+                      provider,
+                      atMs: yield* Clock.currentTimeMillis,
+                    });
                   }
                   return compacted;
                 }),

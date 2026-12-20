@@ -50,6 +50,7 @@ export const SOLLA_MCP_TOOL_NAMES = [
   "preview_wait_for_download",
   "project_actions",
   "project_chat",
+  "read_shared_evidence",
   "recommend_contact_change",
   "reply_to_message",
   "request_action_approval",
@@ -873,6 +874,13 @@ export function describeSollaToolCall(
         text(args, "query") === undefined
           ? "Looked back through this chat"
           : `Searched this chat for “${excerpt(text(args, "query"))}”`,
+      );
+    case "read_shared_evidence":
+      return described(
+        text(args, "query") === undefined ? "artifact" : "search",
+        text(args, "query") === undefined
+          ? "Read full tool output"
+          : `Searched tool output for “${excerpt(text(args, "query"))}”`,
       );
     case "thread_terminals":
       return describeTerminals(args, chat);

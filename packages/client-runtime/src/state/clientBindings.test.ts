@@ -63,7 +63,11 @@ describe("clientBindings shared state helpers", () => {
       const result = await runAtomQueryTarget(registry, family, "alpha", {
         reportFailure: false,
       });
-      expect(result).toEqual(AsyncResult.success("value:alpha"));
+      expect(result).toMatchObject({
+        _tag: "Success",
+        value: "value:alpha",
+        waiting: false,
+      });
     } finally {
       registry.dispose();
     }

@@ -212,6 +212,8 @@ export const WS_METHODS = {
   composerFollowUpSuggestion: "composer.followUpSuggestion",
   serverDiscoverSourceControl: "server.discoverSourceControl",
   serverGetTraceDiagnostics: "server.getTraceDiagnostics",
+  serverGetSharedUsage: "server.getSharedUsage",
+  serverResetSharedUsage: "server.resetSharedUsage",
   serverGetProcessDiagnostics: "server.getProcessDiagnostics",
   serverGetProcessResourceHistory: "server.getProcessResourceHistory",
   serverGetResourceTelemetryHistory: "server.getResourceTelemetryHistory",

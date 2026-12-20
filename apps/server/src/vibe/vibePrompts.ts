@@ -15,13 +15,21 @@ import {
 import { builderStorageGuidance } from "./worktreePressure.ts";
 import {
   isVibeWorkerThreadId,
+  type VibeDeviceHardwareSummary,
   type VibeDisciplineGrade,
   type VibeGrade,
   type VibeHostResourceConfig,
   type VibeMergeResolutionSource,
+  type VibeResourceEstimate,
 } from "@t3tools/contracts";
 import { PERFECT_REVIEW_DISCIPLINES_GUIDANCE } from "@t3tools/shared/perfect";
-import { resolveVibeAllowedTags } from "@t3tools/shared/vibe";
+import {
+  formatVibeResourceEstimate,
+  resolveVibeAllowedTags,
+  vibeHostResourceBudgetCap,
+  vibeHostResourceEffectiveMode,
+} from "@t3tools/shared/vibe";
+import { formatVibeDeviceHardwareSummary } from "./hostHardware.ts";
 
 /**
  * Calibrated Vibe reviewer persona: demanding staff-level specialist who hunts
@@ -53,7 +61,8 @@ export interface VibeItemBrief {
   readonly targetGrade: VibeGrade;
   readonly workspace: VibeWorkspaceBrief;
   readonly hostResources?: ReadonlyArray<VibeHostResourceConfig>;
-  readonly requiredResources?: ReadonlyArray<string>;
+  readonly requiredResources?: ReadonlyArray<VibeResourceEstimate>;
+  readonly deviceHardware?: VibeDeviceHardwareSummary | null;
   /** Fast (expedited) build and review: no test runs or visual checks, static review. */
   readonly fast?: boolean;
 }
@@ -85,24 +94,46 @@ const toolsForWorker = (item: VibeItemBrief): ReadonlyArray<string> =>
     ? TOOLS_FOR_WORKER.map((line) => (line === STANDARD_SUBMIT_LINE ? FAST_SUBMIT_LINE : line))
     : TOOLS_FOR_WORKER;
 
+const formatConfiguredResource = (entry: VibeHostResourceConfig): string => {
+  const mode = vibeHostResourceEffectiveMode(entry);
+  if (mode === "percentage") {
+    return `\`${entry.name}\` (%, cap ${vibeHostResourceBudgetCap(entry)}%)`;
+  }
+  return entry.capacity > 1
+    ? `\`${entry.name}\` (${entry.capacity} slots)`
+    : `\`${entry.name}\` (1 slot)`;
+};
+
 const hostResourceLines = (
   resources: ReadonlyArray<VibeHostResourceConfig> | undefined,
-  requiredResources?: ReadonlyArray<string>,
+  requiredResources?: ReadonlyArray<VibeResourceEstimate>,
+  deviceHardware?: VibeDeviceHardwareSummary | null,
+  role: "builder" | "reviewer" = "builder",
 ): ReadonlyArray<string> => {
   if (!resources || resources.length === 0) return [];
-  const names = resources
-    .map((entry) =>
-      entry.capacity > 1 ? `\`${entry.name}\` (capacity ${entry.capacity})` : `\`${entry.name}\``,
-    )
-    .join(", ");
-  const reserved = (requiredResources ?? []).filter((name) => name.trim().length > 0);
+  const names = resources.map(formatConfiguredResource).join(", ");
+  const reserved = (requiredResources ?? []).filter((entry) => entry.resource.trim().length > 0);
+  const hwLine = deviceHardware
+    ? `Target device hardware: ${formatVibeDeviceHardwareSummary(deviceHardware)}.`
+    : null;
+  if (role === "reviewer") {
+    const reservedText =
+      reserved.length > 0
+        ? `Current ticket resource estimates: ${reserved.map((entry) => `\`${formatVibeResourceEstimate(entry)}\``).join(", ")}.`
+        : "Current ticket resource estimates: none.";
+    return [
+      ...(hwLine ? [hwLine] : []),
+      `${reservedText} Configured device resources: ${names}. If peak usage changes during review, revise live with \`vibe_resource_lease\` (\`action: "revise"\`, \`requiredResources\`).`,
+    ];
+  }
   const preReservedLine =
     reserved.length > 0
-      ? `Pre-reserved device resources already held for this item: ${reserved.map((name) => `\`${name}\``).join(", ")}. They release automatically on completion, failure, or cancellation; if you finish with one early, release it via \`vibe_resource_lease\` (\`action: "release"\`).`
+      ? `Pre-reserved device resources held for this item: ${reserved.map((entry) => `\`${formatVibeResourceEstimate(entry)}\``).join(", ")}. Revise live with \`vibe_resource_lease\` (\`action: "revise"\`, \`requiredResources\`) if peak need changes, or release early with \`action: "release"\`.`
       : null;
   return [
+    ...(hwLine ? [hwLine] : []),
     ...(preReservedLine ? [preReservedLine] : []),
-    `Shared device resources configured on this execution device (shared across all projects here): ${names}. Before using any unreserved resource, call \`vibe_resource_lease\` with \`action: "request"\` and \`resource: "<name>"\`, and release it with \`action: "release"\` when finished. If \`request\` returns \`status: "waiting"\`, end your turn immediately with AGENT_STOP on its own line so Solla frees your worker slot while waiting and resumes automatically when granted.`,
+    `Shared device resources (${names}; percentage resources cap at 90% device-wide). Before using unreserved resources, call \`vibe_resource_lease\` (\`action: "request"\`, \`resource\`, optional \`amount\`/\`unit\`), or \`action: "revise"\` to adjust live estimates; release with \`action: "release"\`. On \`status: "waiting"\`, end immediately with AGENT_STOP.`,
   ];
 };
 
@@ -276,7 +307,7 @@ export function vibeWorkerStartPrompt(
       : "- Inspect your own diff critically once for regressions or missed cleanup before handing in.",
     "",
     ...toolsForWorker(item),
-    ...hostResourceLines(item.hostResources, item.requiredResources),
+    ...hostResourceLines(item.hostResources, item.requiredResources, item.deviceHardware),
     "",
     "Work autonomously until the item is complete.",
   ].join("\n");
@@ -337,7 +368,11 @@ export function vibeWorkerRevisionPrompt(input: {
       : "Where you believe a finding is wrong, prove it with a screenshot or a test rather than arguing it.",
     "",
     ...toolsForWorker(input.item),
-    ...hostResourceLines(input.item.hostResources, input.item.requiredResources),
+    ...hostResourceLines(
+      input.item.hostResources,
+      input.item.requiredResources,
+      input.item.deviceHardware,
+    ),
   ].join("\n");
 }
 
@@ -451,7 +486,7 @@ export function vibeWorkerMergeResolutionPrompt(input: {
     ...(item.fast ? [VIBE_FAST_BUILDER_NOTE, ""] : []),
     ...steeringNotesBlock(input.note),
     ...MERGE_RESOLUTION_TOOLS,
-    ...hostResourceLines(item.hostResources, item.requiredResources),
+    ...hostResourceLines(item.hostResources, item.requiredResources, item.deviceHardware),
   ].join("\n");
 }
 
@@ -481,7 +516,11 @@ export function vibeWorkerResumePrompt(input: {
     ...fastBuilderLines(input.item),
     ...builderScopeLines(input.item),
     ...toolsForWorker(input.item),
-    ...hostResourceLines(input.item.hostResources, input.item.requiredResources),
+    ...hostResourceLines(
+      input.item.hostResources,
+      input.item.requiredResources,
+      input.item.deviceHardware,
+    ),
   ].join("\n");
 }
 
@@ -603,6 +642,12 @@ export function vibeReviewerPrompt(input: {
           "Read only. Do not edit, create, delete or commit any file in the project. A review that changes the project's files is thrown away.",
           VIBE_TEMP_SCRATCH_RULE,
         ]),
+    ...hostResourceLines(
+      input.item.hostResources,
+      input.item.requiredResources,
+      input.item.deviceHardware,
+      "reviewer",
+    ),
     "",
     reviewSubmissionPrompt,
   ].join("\n");
@@ -903,7 +948,7 @@ export function vibeDeployAgentPrompt(input: {
         ]
       : []),
     "- Pre-authorized deployment: This deployment was explicitly authorized by the Vibe release workflow. Proceed directly with executing the configured deploy steps without calling `present_ship_it` or asking for another ship-it confirmation, unless a workflow step explicitly requires user credentials, 2FA, or interactive verification.",
-    "- Optional deployment ETA: When you can make a useful estimate of how long the remaining deploy steps will take, call `vibe_report_deploy_eta` with an ISO-8601 `estimatedCompletionAt` timestamp (including timezone offset or `Z`), and revise it if the expected finish shifts materially. Only set an ETA when it is genuinely useful — deployment works normally without one.",
+    "- Optional ETA: When useful, call `vibe_report_deploy_eta` with an ISO-8601 `estimatedCompletionAt` (offset or `Z`), revising on material shifts; deployment works normally without one.",
     "- Storage hygiene: Check available disk space before large builds or packaging steps, put temporary staging/scratch outputs in `$SOLLA_SCRATCH_DIR` (when set) or a folder you create in the OS temp dir, stop any temporary background processes you started, and remove temporary staging files you created outside expected release outputs.",
     ...(input.fast
       ? [
@@ -998,19 +1043,15 @@ export function vibeAutoIntakePrompt(input: {
   readonly attachments: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   readonly allowedTags?: ReadonlyArray<string> | null;
   readonly deviceResources?: ReadonlyArray<VibeHostResourceConfig> | null;
+  readonly deviceHardware?: VibeDeviceHardwareSummary | null;
   readonly openItems?: ReadonlyArray<VibeAutoIntakeOpenItemSummary>;
   readonly openItemsTruncatedCount?: number;
 }): string {
   const trimmed = input.prompt.trim();
   const allowedTagsFormatted = formatAllowedTagsList(input.allowedTags);
   const enabledResources = (input.deviceResources ?? []).filter((entry) => entry.capacity > 0);
-  const formattedDeviceResources = enabledResources
-    .map((entry) =>
-      entry.capacity > 1
-        ? `\`${entry.name}\` (${entry.capacity} slots)`
-        : `\`${entry.name}\` (1 slot)`,
-    )
-    .join(", ");
+  const formattedDeviceResources = enabledResources.map(formatConfiguredResource).join(", ");
+  const hardwareSummary = formatVibeDeviceHardwareSummary(input.deviceHardware);
   const hasPreloadedBoard = input.openItems !== undefined;
   const openItemsBlock = hasPreloadedBoard
     ? [
@@ -1063,7 +1104,7 @@ export function vibeAutoIntakePrompt(input: {
     "   - `attachmentIds` for any attached media above.",
     ...(enabledResources.length > 0
       ? [
-          `   - **Heavy-work device resources** (shared across all projects on this device: ${formattedDeviceResources}): identify whether this ticket is **heavy** work (e.g. full native/game-engine builds, Unity/Unreal editor work, GPU training/rendering, heavy browser/simulator suites, high-memory compilation) and pass ONLY the resource names it is likely to need in \`requiredResources\` (exact names from the list above). Leave routine or lightweight tasks (small code edits, docs, copy/layout tweaks, triage) unreserved by omitting \`requiredResources\` without asking the user.`,
+          `   - **Heavy-work device resources** (shared across all projects; ${formattedDeviceResources}; target device hardware: ${hardwareSummary}): for heavy work (native/game builds, Unity/Unreal, GPU rendering/training, heavy browsers/simulators, high-memory compiles), estimate peak usage per applicable resource in \`requiredResources\` as \`{ "resource": "<name>", "amount": <int>, "unit": "percent" | "count" }\` (percent 1–90 for percentage resources, slots 1–capacity for count resources). Omit \`requiredResources\` for routine/lightweight tasks.`,
         ]
       : []),
     "   - For urgent blockers, optionally move it to the front of the queue with `move_item`.",
@@ -1079,12 +1120,17 @@ export function vibeBoardSteerPrompt(input: {
   readonly attachments?: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   readonly boardStatus: string;
   readonly allowedTags?: ReadonlyArray<string> | null;
+  readonly deviceResources?: ReadonlyArray<VibeHostResourceConfig> | null;
+  readonly deviceHardware?: VibeDeviceHardwareSummary | null;
   readonly openItems?: ReadonlyArray<VibeAutoIntakeOpenItemSummary>;
   readonly openItemsTruncatedCount?: number;
 }): string {
   const trimmed = input.prompt.trim();
   const attachments = input.attachments ?? [];
   const allowedTagsFormatted = formatAllowedTagsList(input.allowedTags);
+  const enabledResources = (input.deviceResources ?? []).filter((entry) => entry.capacity > 0);
+  const formattedDeviceResources = enabledResources.map(formatConfiguredResource).join(", ");
+  const hardwareSummary = formatVibeDeviceHardwareSummary(input.deviceHardware);
   const hasPreloadedBoard = input.openItems !== undefined;
   const openItemsBlock = hasPreloadedBoard
     ? [
@@ -1127,6 +1173,11 @@ export function vibeBoardSteerPrompt(input: {
     "- Inspect full item details (`get_item_detail`) or repository/git history before deleting or heavily modifying tickets so you do not remove valid work by mistake.",
     '- When writing or editing briefs, scope acceptance criteria to what each item actually changes and its real dependencies: include a conditional project instruction ("when touching X, do Y") only when the item actually touches X, and never paste project-wide checklists or unrelated suite requirements into criteria.',
     `- When creating or updating tags, choose 1–3 tags STRICTLY from this board's allowed tag list: ${allowedTagsFormatted}.`,
+    ...(enabledResources.length > 0
+      ? [
+          `- When creating/updating heavy tickets, estimate peak device resource usage in \`requiredResources\` as \`{ "resource", "amount", "unit": "percent" | "count" }\` using target device hardware (${hardwareSummary}) and configured resources (${formattedDeviceResources}).`,
+        ]
+      : []),
     "- Focus on managing tickets, priorities, queue order, and board state — do NOT implement code changes directly unless the user explicitly asked for code edits.",
     "- Once finished, reply with a concise summary of every board change you made (and any items you kept as-is and why) so the user can review or send follow-ups here, then end with AGENT_STOP on its own line.",
   ].join("\n");

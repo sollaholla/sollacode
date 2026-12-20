@@ -188,16 +188,18 @@ export function makeTurnPromptRecovery(
     }
 
     yield* settleTurn(context, turn, { kind: "completed", usage: turn.accumulatedUsage });
+    const completedBackgroundTask =
+      pollOutcome.completedBackgroundTaskDuringSettle || turn.completedBackgroundTaskDuringTurn;
+    const sawWakeupSystemMessage =
+      pollOutcome.sawWakeupSystemMessageDuringSettle || turn.sawWakeupSystemMessageDuringTurn;
     if (
       turn.assistantUsageError === null &&
-      pollOutcome.completedBackgroundTaskDuringSettle &&
+      completedBackgroundTask &&
       !proc.closed &&
       !hasLiveActiveTurn(context, proc)
     ) {
       const wakeupTurn = yield* openReactiveTurn(context, proc, {
-        source: pollOutcome.sawWakeupSystemMessageDuringSettle
-          ? "wakeup_transcript"
-          : "wakeup_pending_transcript",
+        source: sawWakeupSystemMessage ? "wakeup_transcript" : "wakeup_pending_transcript",
       });
       yield* scheduleReactiveTurnSettle(context, proc, wakeupTurn, "wakeup");
     }

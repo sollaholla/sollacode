@@ -204,6 +204,61 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
                       AND (
                         json_extract(absorbed.payload_json, '$.activity.turnId') =
                           work.source_turn_id
+                        -- active-turn-recovery keys source_turn_id as
+                        -- turn-start:<messageId>, not the provider turn id, so
+                        -- resolve the latest bound turn for the source message
+                        -- (plus any unbroken reactive or recovery turns after
+                        -- it) just as the earlier-turn check below does.
+                        -- Without this, any follow-up steered into the running
+                        -- turn falsely cancelled its recovery (2026-12-19).
+                        OR (
+                          work.kind = 'active-turn-recovery'
+                          AND EXISTS (
+                            SELECT 1
+                            FROM projection_turns AS source_turn
+                            WHERE source_turn.row_id = (
+                              SELECT candidate.row_id
+                              FROM projection_turns AS candidate
+                              WHERE candidate.thread_id = later.stream_id
+                                AND candidate.turn_id IS NOT NULL
+                                AND candidate.pending_message_id =
+                                  json_extract(source_event.payload_json, '$.messageId')
+                              ORDER BY COALESCE(candidate.started_at, candidate.requested_at) DESC,
+                                candidate.row_id DESC
+                              LIMIT 1
+                            )
+                            AND (
+                              json_extract(absorbed.payload_json, '$.activity.turnId') =
+                                source_turn.turn_id
+                              OR EXISTS (
+                                SELECT 1
+                                FROM projection_turns AS lineage_turn
+                                WHERE lineage_turn.thread_id = source_turn.thread_id
+                                  AND lineage_turn.turn_id =
+                                    json_extract(absorbed.payload_json, '$.activity.turnId')
+                                  AND lineage_turn.row_id > source_turn.row_id
+                                  AND (
+                                    lineage_turn.pending_message_id IS NULL
+                                    OR lineage_turn.pending_message_id =
+                                      'active-turn-recovery-delivery:' || work.thread_id || ':' ||
+                                      json_extract(source_event.payload_json, '$.messageId')
+                                  )
+                                  AND NOT EXISTS (
+                                    SELECT 1
+                                    FROM projection_turns AS intervening
+                                    WHERE intervening.thread_id = source_turn.thread_id
+                                      AND intervening.turn_id IS NOT NULL
+                                      AND intervening.pending_message_id IS NOT NULL
+                                      AND intervening.pending_message_id <>
+                                        'active-turn-recovery-delivery:' || work.thread_id || ':' ||
+                                        json_extract(source_event.payload_json, '$.messageId')
+                                      AND intervening.row_id > source_turn.row_id
+                                      AND intervening.row_id <= lineage_turn.row_id
+                                  )
+                              )
+                            )
+                          )
+                        )
                         OR EXISTS (
                           SELECT 1
                           FROM projection_turns AS target_turn

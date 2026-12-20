@@ -136,6 +136,7 @@ import {
 import { manageSparse, journalPath, pathKey } from "./vibeSparse.ts";
 import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { getCachedVibeDeviceHardware } from "./hostHardware.ts";
 import { acquireItemRequiredResourcesTx, pendingResourceWaitThreadId } from "./hostResources.ts";
 import { buildMergeWaitResumeNote, buildMergeWaitResumeSystemNote } from "./mergeWaits.ts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
@@ -370,6 +371,8 @@ export const VIBE_MAX_FAST_FORWARD_ATTEMPTS = 3;
 export const VIBE_NO_SUBMIT_GRACE_MS = 60_000;
 /** An errored turn is given this long for the provider's own retries before the item needs the person. */
 export const VIBE_TURN_ERROR_GRACE_MS = 120_000;
+/** Bounded consecutive automatic resume follow-ups after a shared provider drops an addressed reply. */
+export const VIBE_MAX_SHARED_RECOVERY_ATTEMPTS = 3;
 // Leave older failures for the owner. A new installation should not bring
 // back a long-abandoned queue.
 const SHARED_RECOVERY_WINDOW_MS = 60 * 60_000;
@@ -377,6 +380,32 @@ const SHARED_RECOVERY_WINDOW_MS = 60 * 60_000;
 const LEGACY_SHARED_RECOVERY = "The shared provider ended during startup recovery.";
 const SHARED_RECOVERY =
   "The shared provider ended without an addressed reply. Continue this item in the existing checkout. Check persisted history, tool receipts and live state first. Never repeat a recorded action or hand-in. Finish the remaining work and follow the original submission instructions.";
+const SHARED_RECOVERY_ATTEMPT_RE = /\(Recovery follow-up (\d+) of \d+\.\)\s*$/u;
+const sharedRecoveryAttemptCount = (promptText: string | null): number => {
+  if (!promptText) return 0;
+  if (promptText.startsWith(LEGACY_SHARED_RECOVERY)) return 1;
+  if (!promptText.startsWith(SHARED_RECOVERY)) return 0;
+  const match = SHARED_RECOVERY_ATTEMPT_RE.exec(promptText);
+  if (!match) return 1;
+  const parsed = Number.parseInt(match[1] ?? "1", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+};
+const buildSharedRecoveryPrompt = (attempt: number): string =>
+  attempt <= 1
+    ? SHARED_RECOVERY
+    : `${SHARED_RECOVERY} (Recovery follow-up ${attempt} of ${VIBE_MAX_SHARED_RECOVERY_ATTEMPTS}.)`;
+const parsePrefixedSharedRecoveryAttempt = (
+  messageId: MessageId | null,
+  prefix: string,
+): number => {
+  if (!messageId || !messageId.startsWith(prefix)) return 0;
+  const tail = messageId.slice(prefix.length);
+  const match = /:attempt-(\d+):/u.exec(tail);
+  if (!match) return 1;
+  const parsed = Number.parseInt(match[1] ?? "1", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+};
+const VIBE_REVIEW_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}review-shared-recovery:`;
 const VIBE_DEPLOY_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-shared-recovery:`;
 const VIBE_DEPLOY_SHARED_RECOVERY =
   "The shared provider ended without an addressed reply. Continue the release deployment in this thread. Check persisted history, live state, and your deploy workflow's resume/idempotency check first. Never repeat an already-triggered install or `vibe_submit_deploy_result`. Finish any remaining work, then call `vibe_submit_deploy_result` once and end with AGENT_STOP.";
@@ -1304,6 +1333,24 @@ export const make = Effect.gen(function* () {
     },
   ) =>
     Effect.gen(function* () {
+      // Never move an actively auto-recovering or live-process builder back into
+      // `needs-you` on a transient interruption or late failure from an old turn.
+      if (
+        (kind === "stopped" || kind === "turn-failed") &&
+        options?.builderAttempt &&
+        item.workerThreadId !== null
+      ) {
+        const shellOpt = yield* getShell(item.workerThreadId);
+        if (
+          Option.isSome(shellOpt) &&
+          !shellOpt.value.hasPendingApprovals &&
+          !shellOpt.value.hasPendingUserInput &&
+          (vibeThreadHasActiveTurn(shellOpt.value) ||
+            (yield* threadHasLiveTrackedProcesses(item.workerThreadId)))
+        ) {
+          return;
+        }
+      }
       const saved = yield* patchItem(item, (current, now) =>
         vibeItemHoldsAgentSlot(current.status) &&
         (!options?.builderAttempt || sameBuilderAttempt(current, item)) &&
@@ -1632,6 +1679,15 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const threadHasLiveTrackedProcesses = Effect.fn("VibeScheduler.threadHasLiveTrackedProcesses")(
+    function* (threadId: ThreadId) {
+      if (!store.processes) return false;
+      return yield* store.processes
+        .hasLiveProcesses(threadId)
+        .pipe(Effect.orElseSucceed(() => false));
+    },
+  );
+
   // An interrupt cancels the delivery transactionally, but its asynchronous
   // teardown can leave a starting session behind. Never stop a provider here.
   const reconcileCancelledStart = Effect.fn("VibeScheduler.reconcileCancelledStart")(function* (
@@ -1771,6 +1827,7 @@ export const make = Effect.gen(function* () {
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
     readonly dispatchedAt: string | null;
+    readonly ignoreTrackedProcesses?: boolean;
   }) =>
     Effect.gen(function* (): Effect.fn.Return<ChatObservation> {
       const now = yield* Clock.currentTimeMillis;
@@ -1846,17 +1903,21 @@ export const make = Effect.gen(function* () {
         shellHasLiveBackgroundTasks(chat, now) ||
         (chat.hasPendingUserInput && !answeredInChat) ||
         chat.hasPendingApprovals ||
-        (yield* providerHasLiveBackgroundTasks(input.threadId));
+        (yield* providerHasLiveBackgroundTasks(input.threadId)) ||
+        (input.ignoreTrackedProcesses
+          ? false
+          : yield* threadHasLiveTrackedProcesses(input.threadId));
       if (waiting) {
         settleSeen.delete(input.threadId);
         return { kind: "busy" };
       }
-      // Agent continuations belong to the original prompt. Later independent
-      // messages in the same chat must not supply its outcome or hand-in.
+      // Agent continuations and auto-recovery deliveries belong to the original
+      // prompt. Later independent messages in the same chat must not supply its
+      // outcome or hand-in, and an earlier interrupted/failed turn must not
+      // override a recovered continuation turn.
       let builderTurn: { readonly turnId: TurnId; readonly state: string } | undefined;
       if (
         input.threadId.startsWith(VIBE_WORKER_THREAD_ID_PREFIX) &&
-        turn.state === "completed" &&
         turn.turnId !== null &&
         turn.turnId !== latest.turnId
       ) {
@@ -1963,6 +2024,7 @@ export const make = Effect.gen(function* () {
     ...((item.requiredResources?.length ?? 0) > 0
       ? { requiredResources: item.requiredResources! }
       : {}),
+    deviceHardware: getCachedVibeDeviceHardware(),
   });
 
   /**
@@ -2174,8 +2236,15 @@ export const make = Effect.gen(function* () {
             });
             settleSeen.delete(input.threadId);
           } else if (followUp.kind === "nudge" || followUp.kind === "shared-reply") {
-            if (current.nudgedAt !== null) return;
-            if (followUp.kind === "shared-reply") {
+            const isSharedReplyRecovery =
+              followUp.kind === "shared-reply" &&
+              input.messageId.startsWith(VIBE_REVIEW_SHARED_RECOVERY_PREFIX);
+            if (isSharedReplyRecovery) {
+              const priorAttempts = parsePrefixedSharedRecoveryAttempt(
+                current.promptMessageId,
+                VIBE_REVIEW_SHARED_RECOVERY_PREFIX,
+              );
+              if (priorAttempts >= VIBE_MAX_SHARED_RECOVERY_ATTEMPTS) return;
               const shell = Option.getOrNull(yield* getShell(input.threadId));
               if (
                 interruption !== "recoverable" ||
@@ -2184,14 +2253,33 @@ export const make = Effect.gen(function* () {
                 !canContinueSharedTurn(shell)
               )
                 return;
+              yield* store.saveReview({
+                ...current,
+                promptMessageId: input.messageId,
+                promptDispatchedAt: createdAt,
+                promptAttempts: 0,
+              });
+              settleSeen.delete(input.threadId);
+            } else {
+              if (current.nudgedAt !== null) return;
+              if (followUp.kind === "shared-reply") {
+                const shell = Option.getOrNull(yield* getShell(input.threadId));
+                if (
+                  interruption !== "recoverable" ||
+                  !shell ||
+                  shell.latestTurn?.turnId !== followUp.turnId ||
+                  !canContinueSharedTurn(shell)
+                )
+                  return;
+              }
+              yield* store.saveReview({
+                ...current,
+                promptMessageId: input.messageId,
+                promptDispatchedAt: createdAt,
+                promptAttempts: 0,
+                nudgedAt: createdAt,
+              });
             }
-            yield* store.saveReview({
-              ...current,
-              promptMessageId: input.messageId,
-              promptDispatchedAt: createdAt,
-              promptAttempts: 0,
-              nudgedAt: createdAt,
-            });
           }
         }
         yield* engine.dispatch({
@@ -4217,8 +4305,13 @@ export const make = Effect.gen(function* () {
               );
               return;
             }
-            if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
+            const errorGraceMs =
+              lastError === missingSharedReply
+                ? VIBE_RESTART_RESUME_GRACE_MS
+                : VIBE_TURN_ERROR_GRACE_MS;
+            if (observed.settledForMs < errorGraceMs) return;
             const latestTurnId = observed.shell.latestTurn?.turnId ?? null;
+            const priorSharedRecoveries = sharedRecoveryAttemptCount(item.promptText);
             if (
               board.status === "running" &&
               board.autoDequeue !== false &&
@@ -4226,12 +4319,9 @@ export const make = Effect.gen(function* () {
               item.submittedAt === null &&
               !item.activeReviewId &&
               !item.releaseThreadId &&
-              !item.deployRecovery &&
-              !item.mergePriority &&
-              item.promptMessageId ===
-                `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${item.itemId}:${item.promptSeq}` &&
-              !item.promptText?.startsWith(LEGACY_SHARED_RECOVERY) &&
-              !item.promptText?.startsWith(SHARED_RECOVERY) &&
+              item.promptMessageId !== null &&
+              item.promptMessageId.startsWith(VIBE_PROMPT_MESSAGE_ID_PREFIX) &&
+              priorSharedRecoveries < VIBE_MAX_SHARED_RECOVERY_ATTEMPTS &&
               canContinueSharedTurn(observed.shell) &&
               latestTurnId !== null &&
               (yield* store
@@ -4242,6 +4332,7 @@ export const make = Effect.gen(function* () {
               if (busy._tag === "Success" && busy.success) return;
               if (busy._tag === "Success") {
                 const threadId = item.workerThreadId;
+                const nextAttempt = priorSharedRecoveries + 1;
                 const recovered = yield* patchItem(
                   item,
                   (latest, now) =>
@@ -4250,7 +4341,7 @@ export const make = Effect.gen(function* () {
                           ...latest,
                           attention: null,
                           promptMessageId: null,
-                          promptText: SHARED_RECOVERY,
+                          promptText: buildSharedRecoveryPrompt(nextAttempt),
                           promptDispatchedAt: null,
                           promptAttempts: 0,
                           updatedAt: now,
@@ -4272,7 +4363,7 @@ export const make = Effect.gen(function* () {
                   settleSeen.delete(threadId);
                   yield* note(
                     recovered,
-                    "Continuing the existing builder once after the shared provider dropped its addressed reply.",
+                    `Continuing the existing builder after the shared provider dropped its addressed reply (attempt ${nextAttempt} of ${VIBE_MAX_SHARED_RECOVERY_ATTEMPTS}).`,
                   );
                   yield* sendWorkerPrompt(recovered, board, context);
                   return;
@@ -5744,10 +5835,54 @@ export const make = Effect.gen(function* () {
               });
               return;
             }
-            if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
-            // Spend the existing one-time reminder only on this review's own failed prompt.
+            const errorGraceMs =
+              lastError === missingSharedReply
+                ? VIBE_RESTART_RESUME_GRACE_MS
+                : VIBE_TURN_ERROR_GRACE_MS;
+            if (observed.settledForMs < errorGraceMs) return;
+            // Spend bounded shared-reply recovery follow-ups first, or fall back to the one-time reminder.
             const turnId = observed.shell.latestTurn?.turnId;
             if (
+              lastError === missingSharedReply &&
+              turnId &&
+              observed.prompt.turnId === turnId &&
+              observed.prompt.state === "error" &&
+              canContinueSharedTurn(observed.shell)
+            ) {
+              const priorAttempts = parsePrefixedSharedRecoveryAttempt(
+                review.promptMessageId,
+                VIBE_REVIEW_SHARED_RECOVERY_PREFIX,
+              );
+              if (priorAttempts < VIBE_MAX_SHARED_RECOVERY_ATTEMPTS) {
+                const busy = yield* providerBusy(review.reviewerThreadId).pipe(Effect.result);
+                if (busy._tag === "Success" && busy.success) return;
+                if (busy._tag === "Success") {
+                  const nextAttempt = priorAttempts + 1;
+                  const recoveryMsgId = MessageId.make(
+                    `${VIBE_REVIEW_SHARED_RECOVERY_PREFIX}${review.reviewId}:attempt-${nextAttempt}:${randomSuffix()}`,
+                  );
+                  const sent = yield* dispatchTurn({
+                    commandId: `vibe-review-shared-recovery:${review.reviewId}:attempt-${nextAttempt}:${randomSuffix()}`,
+                    threadId: review.reviewerThreadId,
+                    messageId: recoveryMsgId,
+                    reviewerFollowUp: { kind: "shared-reply", review, turnId },
+                    text:
+                      "The shared provider ended without an addressed reply. Continue the same review. Check existing evidence and never repeat a recorded submission.\n" +
+                      vibeReviewerNudgePrompt() +
+                      "\n\n" +
+                      evidencePrompt(item, review),
+                    ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
+                  }).pipe(Effect.orElseSucceed(() => false));
+                  if (sent) {
+                    yield* note(
+                      item,
+                      `Continuing Reviewer after the shared provider dropped its addressed reply (attempt ${nextAttempt} of ${VIBE_MAX_SHARED_RECOVERY_ATTEMPTS}).`,
+                    );
+                    return;
+                  }
+                }
+              }
+            } else if (
               review.nudgedAt === null &&
               turnId &&
               observed.prompt.turnId === turnId &&
@@ -7240,13 +7375,21 @@ export const make = Effect.gen(function* () {
         return;
       }
       if (observed.state === "error" || isPausedFailedSession(observed.shell)) {
-        if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
+        const errorGraceMs =
+          lastError === missingSharedReply
+            ? VIBE_RESTART_RESUME_GRACE_MS
+            : VIBE_TURN_ERROR_GRACE_MS;
+        if (observed.settledForMs < errorGraceMs) return;
         if (yield* checkReleaseEditsBeforePause()) return;
+        const priorReleaseRecoveries = parsePrefixedSharedRecoveryAttempt(
+          item.releasePromptMessageId,
+          VIBE_RELEASE_SHARED_RECOVERY_PREFIX,
+        );
         if (
           board.status === "running" &&
           lastError === missingSharedReply &&
           canContinueSharedTurn(observed.shell) &&
-          !(item.releasePromptMessageId?.startsWith(VIBE_RELEASE_SHARED_RECOVERY_PREFIX) ?? false)
+          priorReleaseRecoveries < VIBE_MAX_SHARED_RECOVERY_ATTEMPTS
         ) {
           const busy = yield* providerBusy(releaseThreadId).pipe(Effect.result);
           if (busy._tag === "Success" && busy.success) return;
@@ -7255,11 +7398,12 @@ export const make = Effect.gen(function* () {
             const releaseModel =
               board.releaseModelSelection ?? board.reviewerModelSelection ?? baseModel;
             if (releaseModel) {
+              const nextAttempt = priorReleaseRecoveries + 1;
               const recoveryMsgId = MessageId.make(
-                `${VIBE_RELEASE_SHARED_RECOVERY_PREFIX}${item.itemId}:${randomSuffix()}`,
+                `${VIBE_RELEASE_SHARED_RECOVERY_PREFIX}${item.itemId}:attempt-${nextAttempt}:${randomSuffix()}`,
               );
               const sent = yield* dispatchTurn({
-                commandId: `vibe-release-shared-recovery:${releaseThreadId}:${randomSuffix()}`,
+                commandId: `vibe-release-shared-recovery:${releaseThreadId}:attempt-${nextAttempt}:${randomSuffix()}`,
                 threadId: releaseThreadId,
                 messageId: recoveryMsgId,
                 text: VIBE_RELEASE_SHARED_RECOVERY,
@@ -7280,7 +7424,7 @@ export const make = Effect.gen(function* () {
                 );
                 yield* note(
                   item,
-                  "Continuing Release Agent once after the shared provider dropped its addressed reply.",
+                  `Continuing Release Agent after the shared provider dropped its addressed reply (attempt ${nextAttempt} of ${VIBE_MAX_SHARED_RECOVERY_ATTEMPTS}).`,
                 );
                 return;
               }
@@ -7632,7 +7776,13 @@ export const make = Effect.gen(function* () {
                 continue;
               }
               const now = yield* nowIso;
-              const resourceLabels = itemLeases.map((entry) => entry.resourceName).join(", ");
+              const resourceLabels = itemLeases
+                .map((entry) =>
+                  entry.unit === "percent"
+                    ? `${entry.resourceName} (${entry.amount}%)`
+                    : `${entry.resourceName} (${entry.amount} ${entry.amount === 1 ? "slot" : "slots"})`,
+                )
+                .join(", ");
               const isPreStartWait = waiting.workerThreadId === null;
               const resumed: VibeItemRecord = {
                 ...waiting,
@@ -7786,7 +7936,13 @@ export const make = Effect.gen(function* () {
                 item: resourceOutcome.item,
                 noteText:
                   resourceOutcome.outcome.status === "acquired"
-                    ? `Picked up from the queue with device resource(s): ${resourceOutcome.outcome.resources.join(", ")}.`
+                    ? `Picked up from the queue with device resource(s): ${resourceOutcome.outcome.resources
+                        .map((entry) =>
+                          entry.unit === "percent"
+                            ? `${entry.resource} (${entry.amount}%)`
+                            : `${entry.resource} (${entry.amount} ${entry.amount === 1 ? "slot" : "slots"})`,
+                        )
+                        .join(", ")}.`
                     : "Picked up from the queue.",
               });
               if (needsFreshWorktree) claimedNewWorktrees += 1;
@@ -7817,6 +7973,15 @@ export const make = Effect.gen(function* () {
       }
     }
   });
+
+  const canAutoRecoverActiveNeedsYou = (item: VibeItemRecord) =>
+    item.status === "needs-you" &&
+    !vibeItemAwaitsReviewerEditDecision(item) &&
+    item.attention?.kind !== "reviewer-edit-cancelled" &&
+    item.attention?.kind !== "owner-attestation" &&
+    !vibeItemHasBlockedCheckoutCommit(item) &&
+    !item.deployRecovery?.manual &&
+    !vibeItemHoldVetoed(item);
 
   const canReconcileNeedsYou = (item: VibeItemRecord) =>
     item.status === "needs-you" &&
@@ -7939,10 +8104,169 @@ export const make = Effect.gen(function* () {
       for (const item of items) {
         if (item.attention?.kind === "owner-question") yield* returnOwnerQuestionToLane(item);
       }
+      // Active auto-recovery reconciliation: if a paused/interrupted/stalled
+      // item's Builder, Advisor, Reviewer, or Release chat is already actively
+      // processing a turn (or has a live surviving process), immediately clear
+      // stale `Needs you` status back to its active lane and reset telemetry,
+      // even when the board gate holds new activations. Never clear when an
+      // unanswered owner question or approval is pending.
+      const nowMsForActiveCheck = yield* Clock.currentTimeMillis;
+      const isThreadActivelyWorking = (threadId: ThreadId) =>
+        Effect.gen(function* () {
+          const shellOpt = yield* getShell(threadId);
+          if (Option.isSome(shellOpt)) {
+            const shell = shellOpt.value;
+            if (shell.hasPendingApprovals || shell.hasPendingUserInput) return false;
+            if (
+              vibeThreadHasActiveTurn(shell) ||
+              (shell.session?.status !== "error" &&
+                shell.session?.status !== "interrupted" &&
+                liveBackgroundTasks(shell, nowMsForActiveCheck) !== null) ||
+              (yield* providerHasLiveBackgroundTasks(threadId))
+            ) {
+              return true;
+            }
+          }
+          return yield* threadHasLiveTrackedProcesses(threadId);
+        });
+      const reconciledActiveIds = new Set<VibeItemId>();
+      for (const item of items) {
+        if (item.attention?.kind === "owner-question" || !canAutoRecoverActiveNeedsYou(item)) {
+          continue;
+        }
+        if (item.activeReviewId !== null) {
+          const reviewOpt = yield* store
+            .getReview(VibeReviewId.make(item.activeReviewId))
+            .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>()));
+          if (
+            Option.isSome(reviewOpt) &&
+            reviewOpt.value.grades.length === 0 &&
+            (yield* isThreadActivelyWorking(reviewOpt.value.reviewerThreadId))
+          ) {
+            const review = reviewOpt.value;
+            const restored = yield* boards.withLock(
+              store.withTransaction(
+                Effect.gen(function* () {
+                  const current = Option.getOrNull(yield* store.getItem(item.itemId));
+                  if (
+                    !current ||
+                    !canAutoRecoverActiveNeedsYou(current) ||
+                    current.activeReviewId !== item.activeReviewId ||
+                    current.attention?.at !== item.attention?.at
+                  ) {
+                    return null;
+                  }
+                  const now = yield* nowIso;
+                  if (review.status !== "running") {
+                    yield* store.saveReview({
+                      ...review,
+                      status: "running",
+                      completedAt: null,
+                    });
+                  }
+                  const next: VibeItemRecord = {
+                    ...current,
+                    status: "reviewing",
+                    attention: null,
+                    workerActivityState: "running",
+                    lastWorkerActivityAt: now,
+                    consecutiveInterruptCount: NonNegativeInt.make(0),
+                    updatedAt: now,
+                  };
+                  yield* store.saveItem(next);
+                  return next;
+                }),
+              ),
+            );
+            if (restored !== null) {
+              reconciledActiveIds.add(item.itemId);
+              settleSeen.delete(review.reviewerThreadId);
+              yield* boards.changed(item.projectId);
+              yield* note(restored, "Resumed automatically. The reviewer is working again.");
+            }
+            continue;
+          }
+        }
+        if (
+          item.releaseThreadId !== null &&
+          (yield* isThreadActivelyWorking(item.releaseThreadId))
+        ) {
+          const saved = yield* patchItem(item, (latest, now) =>
+            canAutoRecoverActiveNeedsYou(latest) &&
+            latest.releaseThreadId === item.releaseThreadId &&
+            latest.attention?.at === item.attention?.at
+              ? {
+                  ...latest,
+                  status: "merging",
+                  attention: null,
+                  workerActivityState: "running",
+                  lastWorkerActivityAt: now,
+                  consecutiveInterruptCount: NonNegativeInt.make(0),
+                  updatedAt: now,
+                }
+              : null,
+          );
+          if (saved !== null) {
+            reconciledActiveIds.add(item.itemId);
+            settleSeen.delete(item.releaseThreadId);
+            yield* note(saved, "Resumed automatically. The release agent is working again.");
+          }
+          continue;
+        }
+        const workerDeliveryCancelled =
+          item.attention?.kind === "dispatch-failed" &&
+          item.workerThreadId !== null &&
+          item.promptMessageId !== null &&
+          Option.match(
+            yield* store
+              .getPromptTurn({
+                threadId: item.workerThreadId,
+                messageId: item.promptMessageId,
+              })
+              .pipe(Effect.orElseSucceed(() => Option.none())),
+            {
+              onNone: () => false,
+              onSome: (turn) => turn.state === "cancelled",
+            },
+          );
+        const workerOrAdvisorActive =
+          (!workerDeliveryCancelled &&
+            item.workerThreadId !== null &&
+            (yield* isThreadActivelyWorking(item.workerThreadId))) ||
+          (item.advisorThreadId !== null && (yield* isThreadActivelyWorking(item.advisorThreadId)));
+        if (workerOrAdvisorActive) {
+          const builderDispatch = item.attention?.kind === "dispatch-failed";
+          const saved = yield* patchItem(item, (latest, now) =>
+            canAutoRecoverActiveNeedsYou(latest) &&
+            latest.workerThreadId === item.workerThreadId &&
+            latest.advisorThreadId === item.advisorThreadId &&
+            latest.promptMessageId === item.promptMessageId &&
+            latest.attention?.at === item.attention?.at
+              ? {
+                  ...latest,
+                  status: "working",
+                  attention: null,
+                  workerActivityState: "running",
+                  lastWorkerActivityAt: now,
+                  consecutiveInterruptCount: NonNegativeInt.make(0),
+                  promptDispatchedAt: builderDispatch ? latest.promptDispatchedAt : now,
+                  updatedAt: now,
+                }
+              : null,
+          );
+          if (saved !== null) {
+            reconciledActiveIds.add(item.itemId);
+            if (item.workerThreadId) settleSeen.delete(item.workerThreadId);
+            if (item.advisorThreadId) settleSeen.delete(item.advisorThreadId);
+            yield* note(saved, "Resumed automatically. The agent is working again.");
+          }
+        }
+      }
       const gate = yield* boards.activationGate(board.projectId);
       if (gate.pendingInterrupts) continue;
       const waiting = items.filter(
         (item) =>
+          !reconciledActiveIds.has(item.itemId) &&
           canReconcileNeedsYou(item) &&
           item.attention?.kind !== "owner-question" &&
           !item.deployRecovery?.manual &&
@@ -8060,11 +8384,13 @@ export const make = Effect.gen(function* () {
 
         const nowMs = yield* Clock.currentTimeMillis;
         const active =
-          vibeThreadHasActiveTurn(shell.value) ||
-          (shell.value.session?.status !== "error" &&
-            shell.value.session?.status !== "interrupted" &&
-            liveBackgroundTasks(shell.value, nowMs) !== null) ||
-          (yield* providerHasLiveBackgroundTasks(item.workerThreadId));
+          !shell.value.hasPendingApprovals &&
+          !shell.value.hasPendingUserInput &&
+          (vibeThreadHasActiveTurn(shell.value) ||
+            (shell.value.session?.status !== "error" &&
+              shell.value.session?.status !== "interrupted" &&
+              liveBackgroundTasks(shell.value, nowMs) !== null) ||
+            (yield* providerHasLiveBackgroundTasks(item.workerThreadId)));
         const resumed = builderDispatch
           ? yield* hasBuilderDelivery(store, item).pipe(Effect.orElseSucceed(() => false))
           : active;
@@ -8078,6 +8404,9 @@ export const make = Effect.gen(function* () {
                   ...latest,
                   status: "working",
                   attention: null,
+                  workerActivityState: "running",
+                  lastWorkerActivityAt: now,
+                  consecutiveInterruptCount: NonNegativeInt.make(0),
                   promptDispatchedAt: builderDispatch ? latest.promptDispatchedAt : now,
                   updatedAt: now,
                 }
@@ -8143,6 +8472,7 @@ export const make = Effect.gen(function* () {
         // An automatic builder turn can lose its final during startup or regular work.
         // The stored recovery prompt survives another scheduler pass or restart.
         const chat = shell.value;
+        const priorNeedsYouRecoveries = sharedRecoveryAttemptCount(item.promptText);
         if (
           board.status === "running" &&
           board.autoDequeue !== false &&
@@ -8152,13 +8482,9 @@ export const make = Effect.gen(function* () {
           item.submittedAt === null &&
           !item.activeReviewId &&
           !item.releaseThreadId &&
-          !item.deployRecovery &&
-          !item.mergePriority &&
-          item.promptMessageId &&
-          item.promptMessageId ===
-            `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${item.itemId}:${item.promptSeq}` &&
-          !item.promptText?.startsWith(LEGACY_SHARED_RECOVERY) &&
-          !item.promptText?.startsWith(SHARED_RECOVERY) &&
+          item.promptMessageId !== null &&
+          item.promptMessageId.startsWith(VIBE_PROMPT_MESSAGE_ID_PREFIX) &&
+          priorNeedsYouRecoveries < VIBE_MAX_SHARED_RECOVERY_ATTEMPTS &&
           canContinueSharedTurn(chat) &&
           chat.latestTurn &&
           (yield* store
@@ -8169,12 +8495,12 @@ export const make = Effect.gen(function* () {
             )
             .pipe(Effect.orElseSucceed(() => false)))
         ) {
+          const nextAttempt = priorNeedsYouRecoveries + 1;
           recoveries.push({
             item,
             failedBuilderTurn: chat.latestTurn.turnId,
-            prompt: SHARED_RECOVERY,
-            reason:
-              "Continuing the existing builder once after the shared provider dropped its addressed reply.",
+            prompt: buildSharedRecoveryPrompt(nextAttempt),
+            reason: `Continuing the existing builder after the shared provider dropped its addressed reply (attempt ${nextAttempt} of ${VIBE_MAX_SHARED_RECOVERY_ATTEMPTS}).`,
           });
         }
       }
@@ -9107,6 +9433,7 @@ export const make = Effect.gen(function* () {
         threadId: deployThreadId,
         messageId: release.deployPromptMessageId,
         dispatchedAt: release.deployPromptDispatchedAt,
+        ignoreTrackedProcesses: true,
       });
       if (observed.kind === "missing-thread") {
         const deployState = yield* getThreadState(deployThreadId);
@@ -9193,20 +9520,27 @@ export const make = Effect.gen(function* () {
         return;
       }
       if (observed.state === "error" || isPausedFailedSession(observed.shell)) {
-        if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
+        const errorGraceMs =
+          lastError === missingSharedReply
+            ? VIBE_RESTART_RESUME_GRACE_MS
+            : VIBE_TURN_ERROR_GRACE_MS;
+        if (observed.settledForMs < errorGraceMs) return;
+        const priorDeployRecoveries = parsePrefixedSharedRecoveryAttempt(
+          release.deployPromptMessageId,
+          VIBE_DEPLOY_SHARED_RECOVERY_PREFIX,
+        );
         if (
           lastError === missingSharedReply &&
           release.deployNudgedAt === null &&
-          !(
-            release.deployPromptMessageId?.startsWith(VIBE_DEPLOY_SHARED_RECOVERY_PREFIX) ?? false
-          ) &&
+          priorDeployRecoveries < VIBE_MAX_SHARED_RECOVERY_ATTEMPTS &&
           (yield* validateExecution(release))
         ) {
+          const nextAttempt = priorDeployRecoveries + 1;
           const recoveryMsgId = MessageId.make(
-            `${VIBE_DEPLOY_SHARED_RECOVERY_PREFIX}${release.releaseId}:${randomSuffix()}`,
+            `${VIBE_DEPLOY_SHARED_RECOVERY_PREFIX}${release.releaseId}:attempt-${nextAttempt}:${randomSuffix()}`,
           );
           const sent = yield* dispatchTurn({
-            commandId: `vibe-deploy-shared-recovery:${deployThreadId}:${randomSuffix()}`,
+            commandId: `vibe-deploy-shared-recovery:${deployThreadId}:attempt-${nextAttempt}:${randomSuffix()}`,
             threadId: deployThreadId,
             messageId: recoveryMsgId,
             text: VIBE_DEPLOY_SHARED_RECOVERY,
@@ -9888,10 +10222,36 @@ export const make = Effect.gen(function* () {
       yield* Effect.forkScoped(
         Stream.fromPubSub(store.interruptChanges).pipe(Stream.runForEach(() => boards.wake)),
       );
+      const wakeIfNeedsYouRecovering = (event: OrchestrationEvent) =>
+        Effect.gen(function* () {
+          if (event.type !== "thread.session-set" && event.type !== "thread.turn-start-requested") {
+            return;
+          }
+          const threadId = event.payload.threadId;
+          if (!isVibeThreadId(threadId)) return;
+          if (
+            event.type === "thread.session-set" &&
+            event.payload.session.status !== "running" &&
+            event.payload.session.status !== "starting" &&
+            event.payload.session.activeTurnId === null
+          ) {
+            return;
+          }
+          const rawItemId = itemIdOfVibeThread(threadId);
+          if (!rawItemId) return;
+          const itemOpt = yield* store
+            .getItem(VibeItemId.make(rawItemId))
+            .pipe(Effect.orElseSucceed(() => Option.none<VibeItemRecord>()));
+          if (Option.isSome(itemOpt) && itemOpt.value.status === "needs-you") {
+            yield* boards.changed(itemOpt.value.projectId);
+            yield* boards.wake;
+          }
+        });
       yield* Effect.forkScoped(
         Stream.suspend(() => rawEngine.streamDomainEvents).pipe(
           Stream.runForEach((event) =>
             onRoleQuestionEvent(event).pipe(
+              Effect.andThen(wakeIfNeedsYouRecovering(event)),
               Effect.andThen(
                 event.type === "thread.deleted" && isVibeIntakeThreadId(event.payload.threadId)
                   ? boards.reconcileAutoIntakeRuns(undefined, {

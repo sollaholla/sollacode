@@ -289,12 +289,14 @@ const FENCE_LINE_RE = /^```[a-zA-Z0-9_-]*$/;
 function scanJsonObjects(text: string): {
   readonly objects: ReadonlyArray<string>;
   readonly incomplete: string | null;
+  readonly lastEnd: number;
 } {
   const objects: string[] = [];
   let start = -1;
   let depth = 0;
   let inString = false;
   let escaped = false;
+  let lastEnd = 0;
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]!;
     if (start === -1) {
@@ -324,6 +326,7 @@ function scanJsonObjects(text: string): {
       depth -= 1;
       if (depth === 0) {
         objects.push(text.slice(start, i + 1));
+        lastEnd = i + 1;
         start = -1;
       }
     }
@@ -331,6 +334,7 @@ function scanJsonObjects(text: string): {
   return {
     objects,
     incomplete: start !== -1 && depth > 0 ? text.slice(start) : null,
+    lastEnd,
   };
 }
 
@@ -390,6 +394,30 @@ export function sharedReplyReader() {
         multiline = scanned.incomplete ?? "";
       }
     };
+    // Emit complete balanced JSON objects as soon as their closing brace streams
+    // in rather than waiting for a trailing newline or assistant-item close.
+    // Otherwise a single-line update or final emitted right before waiting on a
+    // background task sits unread in `remainder` until the stall timer fires.
+    const flushCompleteObjects = () => {
+      if (dropping) return;
+      if (multiline) {
+        const trimmedRemainder = remainder.trim();
+        if (!trimmedRemainder || FENCE_LINE_RE.test(trimmedRemainder)) return;
+        const combined = `${multiline}\n${remainder}`;
+        if (combined.length > MAX_FRAME_CHARS) return;
+        const scanned = scanJsonObjects(combined);
+        if (scanned.objects.length === 0) return;
+        for (const obj of scanned.objects) emitDecoded(obj);
+        multiline = "";
+        remainder = combined.slice(scanned.lastEnd);
+        return;
+      }
+      if (!remainder.trimStart().startsWith("{")) return;
+      const scanned = scanJsonObjects(remainder);
+      if (scanned.objects.length === 0) return;
+      for (const obj of scanned.objects) emitDecoded(obj);
+      remainder = remainder.slice(scanned.lastEnd);
+    };
     const flushAll = () => {
       consume(remainder);
       if (multiline) {
@@ -411,11 +439,17 @@ export function sharedReplyReader() {
         remainder = "";
         start = newline + 1;
       }
-      if (remainder.length + chunk.length - start > MAX_FRAME_CHARS) {
+      const tail = chunk.slice(start);
+      if (remainder.length + tail.length > MAX_FRAME_CHARS) {
         dropping = true;
         remainder = "";
         multiline = "";
-      } else if (!dropping) remainder += chunk.slice(start);
+      } else if (!dropping) {
+        remainder += tail;
+        if (tail.includes("}")) {
+          flushCompleteObjects();
+        }
+      }
     } else if (event.type === "item.completed" && event.payload.itemType === "assistant_message") {
       if (!streamed && event.payload.detail && event.payload.detail.length <= MAX_FRAME_CHARS) {
         for (const line of event.payload.detail.split("\n")) consume(line);
