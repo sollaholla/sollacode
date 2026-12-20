@@ -1470,6 +1470,9 @@ describe("VibeScheduler in a folder project", () => {
       const advisor = ThreadId.make("vibe-advisor:" + item.itemId);
       assert.isNull(yield* lock(worker));
       assert.strictEqual((yield* lock(advisor))?.role, "builder");
+      const release = ThreadId.make("vibe-release:" + item.itemId + ":deadbeef");
+      assert.strictEqual((yield* lock(release))?.role, "builder");
+      assert.isNull(yield* lock(ThreadId.make("vibe-release:" + item.projectId + ":e1")));
       assert.isNull(yield* lock(ThreadId.make("normal")));
       yield* store.saveItem({ ...item, status: "waiting-resource" });
       assert.isNull(yield* lock(worker));
