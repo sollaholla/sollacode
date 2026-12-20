@@ -1,3 +1,4 @@
+import { resolveVibeActiveComposerLockForThread } from "@t3tools/shared/vibe";
 import { EnvironmentId, ThreadId, VibeItemId } from "@t3tools/contracts";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -10,41 +11,12 @@ import { buildProps, buildUserTimelineEntry } from "./MessagesTimeline.fixtures"
 import { useComposerDraftStore } from "../../composerDraftStore";
 import "../../index.css";
 
-it("keeps history and draft on a resource wait, blocks keyboard sends and recovers without sending", async () => {
-  const environmentId = EnvironmentId.make("test");
-  const threadId = ThreadId.make("vibe-item:example:one");
+const environmentId = EnvironmentId.make("test");
+
+function makeComposer(threadId: ThreadId) {
   const target = scopeThreadRef(environmentId, threadId);
-  const host = document.createElement("div");
-  host.style.cssText = "display:flex;flex-direction:column;height:100vh";
-  document.body.append(host);
-  const root = createRoot(host);
-  const draft = useComposerDraftStore.getState();
-  draft.setPrompt(target, "Keep this draft");
-  const file = new File(
-    [
-      Uint8Array.from(
-        atob(
-          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2m0AAAAASUVORK5CYII=",
-        ),
-        (c) => c.charCodeAt(0),
-      ),
-    ],
-    "kept.png",
-    { type: "image/png" },
-  );
-  const previewUrl = URL.createObjectURL(file);
-  draft.addImage(target, {
-    type: "image",
-    id: "kept",
-    name: file.name,
-    mimeType: file.type,
-    sizeBytes: file.size,
-    previewUrl,
-    file,
-  });
   const composerRef: { current: ChatComposerHandle | null } = { current: null };
-  const onSend = vi.fn();
-  const message = "Vibe is waiting for a host resource. Sending is disabled.";
+  const onSend = vi.fn((event?: { preventDefault(): void }) => event?.preventDefault());
   const props = {
     environmentId,
     composerDraftTarget: target,
@@ -99,6 +71,43 @@ it("keeps history and draft on a resource wait, blocks keyboard sends and recove
     scheduleComposerFocus: vi.fn(),
     setThreadError: vi.fn(),
   } as unknown as ChatComposerProps;
+  return { props, composerRef, onSend, threadId, target };
+}
+
+it("keeps history and draft on a resource wait, blocks keyboard sends and recovers without sending", async () => {
+  const threadId = ThreadId.make("vibe-item:example:one");
+  const target = scopeThreadRef(environmentId, threadId);
+  const host = document.createElement("div");
+  host.style.cssText = "display:flex;flex-direction:column;height:100vh";
+  document.body.append(host);
+  const root = createRoot(host);
+  const draft = useComposerDraftStore.getState();
+  draft.setPrompt(target, "Keep this draft");
+  const file = new File(
+    [
+      Uint8Array.from(
+        atob(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2m0AAAAASUVORK5CYII=",
+        ),
+        (c) => c.charCodeAt(0),
+      ),
+    ],
+    "kept.png",
+    { type: "image/png" },
+  );
+  const previewUrl = URL.createObjectURL(file);
+  draft.addImage(target, {
+    type: "image",
+    id: "kept",
+    name: file.name,
+    mimeType: file.type,
+    sizeBytes: file.size,
+    previewUrl,
+    file,
+  });
+  const { composerRef, onSend, props } = makeComposer(threadId);
+  const message =
+    "The reviewer is waiting for a host resource. Send follow-ups in the reviewer chat.";
   const render = (locked: boolean) =>
     root.render(
       <>
@@ -109,7 +118,7 @@ it("keeps history and draft on a resource wait, blocks keyboard sends and recove
         <ChatComposer
           {...props}
           vibeComposerLock={
-            locked ? { message, role: "builder", itemId: VibeItemId.make("example") } : null
+            locked ? { message, role: "reviewer", itemId: VibeItemId.make("example") } : null
           }
         />
       </>,
@@ -186,5 +195,84 @@ it("keeps history and draft on a resource wait, blocks keyboard sends and recove
     draft.setPrompt(target, "");
     draft.removeImage(target, "kept");
     URL.revokeObjectURL(previewUrl);
+  }
+});
+
+it("follows the assignment across panes without moving drafts or sending on handoff", async () => {
+  const itemId = VibeItemId.make("split");
+  const builder = makeComposer(ThreadId.make("vibe-item:split:1"));
+  const reviewer = makeComposer(ThreadId.make("vibe-review:split:1"));
+  const draft = useComposerDraftStore.getState();
+  draft.setPrompt(builder.target, "Builder draft");
+  draft.setPrompt(reviewer.target, "Reviewer draft");
+  const host = document.createElement("div");
+  host.style.cssText = "display:grid;grid-template-columns:2fr 1fr;gap:12px";
+  document.body.append(host);
+  const root = createRoot(host);
+  const render = (status: "working" | "reviewing") => {
+    const item = { itemId, status, workerThreadId: builder.threadId, advisorThreadId: null };
+    const review = { itemId, status: "running" as const, reviewerThreadId: reviewer.threadId };
+    root.render(
+      [builder, reviewer].map(({ props, threadId }) => (
+        <section key={threadId} style={{ minWidth: 0 }}>
+          <ChatComposer
+            {...props}
+            vibeComposerLock={resolveVibeActiveComposerLockForThread({
+              threadId,
+              items: [item],
+              reviews: status === "reviewing" ? [review] : [],
+            })}
+          />
+        </section>
+      )),
+    );
+  };
+  const editor = (index: number) =>
+    host.children[index]?.querySelector<HTMLElement>('[contenteditable="true"]');
+  const send = (index: number) =>
+    host.children[index]?.querySelector<HTMLButtonElement>('button[aria-label="Send message"]');
+  try {
+    await page.viewport(1440, 450);
+    render("working");
+    await vi.waitFor(() => {
+      expect(editor(0)).toBeTruthy();
+      expect(send(1)?.getAttribute("aria-disabled")).toBe("true");
+    });
+    expect(editor(1)).toBeNull();
+    send(1)!.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(reviewer.onSend).not.toHaveBeenCalled();
+    expect(editor(0)).toBeTruthy();
+    if (import.meta.env.VITE_CAPTURE_VIBE_LOCK === "1") {
+      await page.screenshot({ path: "../../../../../.solla-cache/lock/desktop.png" });
+    }
+    editor(0)!.focus();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(builder.onSend).toHaveBeenCalledTimes(1));
+    render("reviewing");
+    await vi.waitFor(() => {
+      expect(editor(1)).toBeTruthy();
+      expect(send(0)?.getAttribute("aria-disabled")).toBe("true");
+    });
+    expect(editor(0)).toBeNull();
+    expect(builder.composerRef.current?.readSnapshot().value).toBe("Builder draft");
+    expect(reviewer.composerRef.current?.readSnapshot().value).toBe("Reviewer draft");
+    expect(reviewer.onSend).not.toHaveBeenCalled();
+    host.style.gridTemplateColumns = "1fr";
+    document.documentElement.classList.add("dark");
+    await page.viewport(390, 650);
+    if (import.meta.env.VITE_CAPTURE_VIBE_LOCK === "1") {
+      await page.screenshot({ path: "../../../../../.solla-cache/lock/mobile.png" });
+    }
+    send(0)!.click();
+    send(1)!.click();
+    expect(builder.onSend).toHaveBeenCalledTimes(1);
+    expect(reviewer.onSend).toHaveBeenCalledTimes(1);
+  } finally {
+    root.unmount();
+    host.remove();
+    document.documentElement.classList.remove("dark");
+    draft.setPrompt(builder.target, "");
+    draft.setPrompt(reviewer.target, "");
   }
 });
