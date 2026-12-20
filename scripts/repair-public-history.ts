@@ -4,7 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { outgoingRules, redactMessage } from "./check-public-safety.ts";
+import { outgoingRules, redactMessageBody } from "./check-public-safety.ts";
 
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 
@@ -56,6 +56,18 @@ function repair(args: string[]) {
       .split("\n");
   const graph = outgoing(pin);
   if (graph.length > 20000) throw new Error("Outgoing history exceeds the recovery limit.");
+  // Ask Git for the whole block, including custom keys and folded values. The
+  // scanner's email exceptions cover only a subset of valid contributor credits.
+  const trailers = (id: string) =>
+    git([
+      "log",
+      "-1",
+      "--no-notes",
+      "--no-show-signature",
+      "--pretty=format:%(trailers)",
+      id,
+      "--",
+    ]);
   const rules = outgoingRules();
   const mapped = new Map<string, string>();
   const objects = git(["rev-parse", "--path-format=absolute", "--git-path", "objects"]).trimEnd();
@@ -85,7 +97,13 @@ function repair(args: string[]) {
       )
         throw new Error("Refusing signed, grafted or unsupported commit " + id);
       const message = raw.slice(split + 2);
-      const next = edit ? redactMessage(message, rules) : message;
+      const block = edit ? trailers(id) : "";
+      const start = block ? message.lastIndexOf(block) : message.length;
+      if (start < 0 || (start > 0 && block && message[start - 1] !== "\n"))
+        throw new Error("Cannot locate original trailer block in " + id);
+      const next = edit
+        ? redactMessageBody(message.slice(0, start), rules) + message.slice(start)
+        : message;
       if (edit && next === message) throw new Error("No flagged message lines in " + id);
       const rewritten =
         headers
@@ -99,6 +117,8 @@ function repair(args: string[]) {
         next;
       const replacement = git(["hash-object", "-t", "commit", "-w", "--stdin"], rewritten).trim();
       if (!oid.test(replacement)) throw new Error("Invalid replacement ID.");
+      if (edit && trailers(replacement) !== block)
+        throw new Error("Repair would change commit trailers in " + id);
       mapped.set(id, replacement);
     }
     const candidate = mapped.get(pin);

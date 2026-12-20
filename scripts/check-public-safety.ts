@@ -243,11 +243,11 @@ export function outgoingRules(): SafetyRules {
   };
 }
 
-export function redactMessage(message: string, rules: SafetyRules): string {
+export function redactMessageBody(message: string, rules: SafetyRules): string {
   return message
     .split("\n")
     .map((line) => {
-      // Never remove attribution. The final scan must refuse unsafe identities and trailers.
+      // Also protect recognizable credit lines outside the parsed trailer block.
       if (ATTRIBUTION_TRAILER.test(line) || !findProblem(line, rules)) return line;
       return "[Private commit text removed]";
     })

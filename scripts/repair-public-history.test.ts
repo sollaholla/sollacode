@@ -39,7 +39,24 @@ it("repairs only approved message lines, preserving the DAG and refusing histori
     git("commit", "--allow-empty", "-qm", "Base");
     const base = head();
     git("update-ref", "refs/remotes/origin/main", base);
-    git("commit", "--allow-empty", "-qm", "Safe subject", "-m", secret, "-m", "Safe footer");
+    const credits = [
+      "Acked-by: Example <reviewer@example.com>",
+      "Tested-by: Example <tester@example.com>",
+      "  on two platforms",
+      "Signed-off-by: Example <dev@example.com>",
+    ].join("\n");
+    git(
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "Safe subject",
+      "-m",
+      secret,
+      "-m",
+      "Safe footer",
+      "-m",
+      credits,
+    );
     const body = head();
     git("checkout", "-qb", "topic", base);
     git("commit", "--allow-empty", "-qm", "Side branch");
@@ -82,6 +99,19 @@ it("repairs only approved message lines, preserving the DAG and refusing histori
     expect(repair(signed, signed).stderr).toContain("Refusing signed");
     const unsafeTrailer = synthetic(raw + "\n\nSigned-off-by: " + secret);
     expect(repair(unsafeTrailer, unsafeTrailer).stderr).toContain("Outgoing safety check failed");
+    for (const unsafe of [
+      credits
+        .replaceAll("reviewer@example.com", ["reviewer", "studio.invalid"].join("@"))
+        .replaceAll("tester@example.com", ["tester", "studio.invalid"].join("@")),
+      credits.replace("on two platforms", secret),
+      credits.replace("Tested-by: Example <tester@example.com>", "Custom-credit: " + secret),
+    ]) {
+      const id = synthetic(raw.replace(credits, unsafe));
+      const result = repair("--keep", id, id);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Outgoing safety check failed");
+      expect(result.stderr + result.stdout).not.toContain(secret);
+    }
     const sibling = synthetic(raw.replace(secret, "Another " + secret));
     const fork = git("commit-tree", "HEAD^{tree}", "-p", body, "-p", sibling, "-m", "Join");
     expect(repair(fork, body, sibling).stderr).toContain("change the outgoing graph");
@@ -126,8 +156,9 @@ it("repairs only approved message lines, preserving the DAG and refusing histori
       );
     }
     expect(show(commits[body], "%B")).toBe(
-      "Safe subject\n\n[Private commit text removed]\n\nSafe footer",
+      "Safe subject\n\n[Private commit text removed]\n\nSafe footer\n\n" + credits,
     );
+    expect(show(commits[body], "%(trailers:only)")).toBe(credits);
     expect(show(commits[merge], "%B")).toBe("[Private commit text removed]");
     expect(show(candidate, "%B")).toBe("Clean descendant");
     NodeFS.writeFileSync(NodePath.join(cwd, "file"), secret);
