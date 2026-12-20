@@ -35,6 +35,16 @@ This document covers the checked-in workflow for Solla Code stable and nightly d
 
 ## Before you tag
 
+Run `node scripts/check-public-safety.ts --public-pin <full-sha>` against the verified
+public origin/main before selecting a release commit. Use a trusted checkout. The local
+commit-msg hook checks identities and message text. Git’s prepared reference transaction
+checks new ancestry on main and public release tags, including fast-forwards. Vite
+generates no shim for that hook, so its executable lives directly in `.vite-hooks/_`.
+Ensure the configured hooks path contains both entry points before landing. A rejected
+Git transaction can leave working files changed, so inspect status and preserve edits.
+The early metadata check stops at 4,096 commits, 8 MiB of history output or 256 KiB per
+message. Review oversized ranges separately. Never skip the full pre-push check.
+
 - **Run the gate first when `main` has not passed recently.** `vp check`, `vp run typecheck` and `vp run test` run beside the builds, and a failure anywhere stops the release from publishing.
 - **Inside a Solla Claude thread, strip the provider environment.** The shell inherits `ANTHROPIC_BASE_URL` and the `T3CODE_CLAUDE_PROXY_*` variables, and `ClaudeAdapter.test.ts` then fails on a value that CI never sees.
 - **Name the repository in `gh` commands.** With both `origin` and `upstream` configured, `gh` can resolve to upstream `pingdotgg/t3code`. Pass `-R sollaholla/sollacode`.

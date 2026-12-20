@@ -24,6 +24,15 @@ Installing Solla Code locally restarts the running `/Applications/Solla Code.app
 
 ## 1. Preflight Checks
 
+When GitHub distribution is requested, before accepting a public pin or starting either install,
+verify the public destination and current origin/main through the approved workflow. Use the
+exact full deployment SHA with `node scripts/check-public-safety.ts --public-pin <sha>`.
+If no pin was supplied, resolve the intended target once and use pinned mode. Append
+`--public-distribution` to the installer command in that invocation. Stop on a failed check,
+report the publication blocker and preserve any verified installs. Never retry an unchanged
+blocked pin to diagnose publication. Local-only installs do not set this flag.
+The metadata check does not replace pre-push, CI or owner approval.
+
 Run from the repository root (`workspaceRoot`):
 
 1. **Choose pinned-commit mode vs. branch-tip mode:**

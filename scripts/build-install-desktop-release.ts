@@ -20,6 +20,7 @@ import { compareParsedStrictSemver, parseStrictSemver } from "@t3tools/shared/se
 
 export { LOW_DISK_KEEP_RELEASES_TIERS };
 
+import { assertPublicPin } from "./check-public-safety.ts";
 import {
   installWindowsReleaseOverSshIfAvailable,
   runWindowsThenMacRelease,
@@ -1461,7 +1462,7 @@ export function readRestartImpactReport(stateDir: string): string {
   }
 }
 
-export async function buildAndInstallDesktopRelease(): Promise<void> {
+export async function buildAndInstallDesktopRelease(publicDistribution = false): Promise<void> {
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone release entry point has no Effect runtime.
   if (process.platform !== "darwin") {
     throw new Error("Build & Relaunch Release currently supports Solla Code Desktop on macOS.");
@@ -1475,6 +1476,10 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
   const pinnedCommit = pinnedCommitInput
     ? resolveCommitObjectId({ repoRoot, commit: pinnedCommitInput })
     : undefined;
+  if (publicDistribution) {
+    if (!pinnedCommit) throw new Error("Public distribution requires an exact pinned commit.");
+    assertPublicPin(pinnedCommit);
+  }
   if (requiredAncestors.length > 0) {
     assertCommitContainsAncestors({
       repoRoot,
@@ -1726,8 +1731,17 @@ const isMain =
   NodePath.resolve(process.argv[1]) === NodePath.resolve(NodeURL.fileURLToPath(import.meta.url));
 
 if (isMain) {
-  void buildAndInstallDesktopRelease().catch((error: unknown) => {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    process.exitCode = 1;
-  });
+  const args = process.argv.slice(2);
+  if (args.length === 1 && args[0] === "--help") {
+    process.stdout.write(
+      "Usage: node scripts/build-install-desktop-release.ts [--public-distribution]\nPublic distribution requires T3CODE_DEPLOY_COMMIT and checks outgoing history before installation.\n",
+    );
+  } else if (args.length && (args.length !== 1 || args[0] !== "--public-distribution")) {
+    process.stderr.write("Unknown release options. Use --help for usage.\n");
+    process.exitCode = 2;
+  } else
+    void buildAndInstallDesktopRelease(args.length === 1).catch((error: unknown) => {
+      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+      process.exitCode = 1;
+    });
 }

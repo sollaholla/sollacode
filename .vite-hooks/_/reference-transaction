@@ -1,0 +1,13 @@
+#!/bin/sh
+# Vite generates the other shims here but has no reference-transaction shim.
+# Skip bookkeeping refs without starting Node, including the commit/abort callbacks.
+[ "$1" = prepared ] || exit 0
+while read -r old new ref; do
+  case "$ref" in
+    refs/heads/main|refs/tags/v*.*.*)
+      case "$new" in *[!0]*) ;; *) continue ;; esac
+      node --no-warnings "$(dirname "$0")/../../scripts/check-public-safety.ts" \
+        --public-ref "$new" "$old" "$ref" </dev/null || exit 1
+      ;;
+  esac
+done

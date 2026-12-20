@@ -3,6 +3,8 @@
  * This repository is public, and agents working in it read real project names,
  * machine names and paths all day. This keeps those from landing here.
  *
+ *   --commit-msg <file>   proposed message and Git identities
+ *   --public-pin <oid>    outgoing metadata before distribution
  *   --staged    what is about to be committed (pre-commit hook)
  *   --pre-push  every outgoing commit: added lines, paths, message and author
  *   --tree      every tracked file (CI and the release gate)
@@ -254,19 +256,156 @@ export function redactMessageBody(message: string, rules: SafetyRules): string {
     .join("\n");
 }
 
+const maxMessageBytes = 256 * 1024;
+const maxHistoryCommits = 4096;
+const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+
+// Keep attribution addresses, but never exempt an entire line from secret checks.
+function metadataProblem(identities: readonly string[], message: string, rules: SafetyRules) {
+  const inspect = (line: string, credit: boolean) => {
+    if (line.length > 8192) return "an oversized metadata line";
+    if (credit) {
+      const problem = findProblem(line, { ...rules, checkNewTextPatterns: false });
+      if (problem) return problem;
+      for (const [name, pattern] of CREDENTIALS) if (pattern.test(line)) return name;
+      line = line.replace(/<[^<>\s@]+@[^<>\s@]+>\s*$/u, "");
+    }
+    return findProblem(line, rules);
+  };
+  for (const identity of identities) {
+    const problem = inspect(identity, true);
+    if (problem) return problem;
+  }
+  for (const line of message.split(/\r?\n/u)) {
+    const problem = inspect(line, ATTRIBUTION_TRAILER.test(line));
+    if (problem) return problem;
+  }
+  return null;
+}
+
+function boundedGit(args: string[]): string {
+  const output = NodeChildProcess.execFileSync("git", ["--no-replace-objects", ...args], {
+    timeout: 10000,
+    maxBuffer: 8 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "ignore"],
+    env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" },
+  });
+  return new TextDecoder("utf-8", { fatal: true }).decode(output);
+}
+
+function checkMessage(path: string, rules: SafetyRules) {
+  const stat = NodeFS.lstatSync(path);
+  if (!stat.isFile() || stat.size > maxMessageBytes) throw new Error();
+  const fd = NodeFS.openSync(path, NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW);
+  try {
+    const data = Buffer.alloc(maxMessageBytes + 1);
+    const size = NodeFS.readSync(fd, data, 0, data.length, 0);
+    if (size !== stat.size || size > maxMessageBytes) throw new Error();
+    const message = new TextDecoder("utf-8", { fatal: true }).decode(data.subarray(0, size));
+    if (message.includes("\0")) throw new Error();
+    const identities = ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"].map((key) =>
+      boundedGit(["var", key])
+        .trimEnd()
+        .replace(/ \d+ [+-]\d{4}$/u, ""),
+    );
+    return metadataProblem(identities, message, rules);
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+}
+
+// Inspect metadata in one bounded walk, including every side of merges. The full
+// diff and image scan remains mandatory at push. A private ref is never a baseline.
+function checkHistory(tip: string, base: string, rules: SafetyRules) {
+  if (
+    !objectId.test(tip) ||
+    !objectId.test(base) ||
+    boundedGit(["rev-parse", "--is-shallow-repository"]).trim() !== "false"
+  )
+    throw new Error();
+  const grafts = boundedGit(["rev-parse", "--git-path", "info/grafts"]).trimEnd();
+  if (NodeFS.existsSync(grafts)) throw new Error();
+  const output = boundedGit([
+    "log",
+    "--no-notes",
+    "--no-show-signature",
+    "-z",
+    "--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%B",
+    "--max-count=" + (maxHistoryCommits + 1),
+    tip + "^{commit}",
+    "^" + base + "^{commit}",
+    "--",
+  ]);
+  if (!output) return;
+  const fields = output.split("\0");
+  if (fields.pop() !== "" || fields.length % 4 || fields.length > 4 * maxHistoryCommits)
+    throw new Error();
+  for (let i = 0; i < fields.length; i += 4) {
+    const [id, author, committer, message] = fields.slice(i, i + 4);
+    if (
+      !id ||
+      !objectId.test(id) ||
+      !author ||
+      !committer ||
+      message === undefined ||
+      Buffer.byteLength(message) > maxMessageBytes
+    )
+      throw new Error();
+    const problem = metadataProblem([author, committer], message, rules);
+    if (problem) throw new UnsafeMetadata(id, problem);
+  }
+}
+
+class UnsafeMetadata extends Error {
+  constructor(id: string, problem: string) {
+    super(
+      `Public history blocked at ${id.slice(0, 10)} (message or identity contains ${problem}).`,
+    );
+  }
+}
+
+function publicOrigin() {
+  if (!boundedGit(["remote"]).split("\n").includes("origin")) return false;
+  const canonical =
+    /^(?:https:\/\/(?:[^/]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)sollaholla\/sollacode(?:\.git)?\/?$/iu;
+  const fetch = boundedGit(["remote", "get-url", "origin"]).trim();
+  const pushes = boundedGit(["remote", "get-url", "--push", "--all", "origin"]).trim().split("\n");
+  if (!canonical.test(fetch) && !pushes.some((url) => canonical.test(url))) return false;
+  if (!canonical.test(fetch) || pushes.length !== 1 || !canonical.test(pushes[0] ?? ""))
+    throw new Error();
+  return true;
+}
+
+function publicBase() {
+  if (!publicOrigin()) throw new Error();
+  return boundedGit(["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"]).trim();
+}
+
+export function assertPublicPin(tip: string) {
+  try {
+    checkHistory(tip, publicBase(), outgoingRules());
+  } catch (error) {
+    if (error instanceof UnsafeMetadata) throw error;
+    // Never attach Git errors here. They may contain the rejected data.
+    // oxlint-disable-next-line preserve-caught-error
+    throw new Error(
+      "Public history check failed. Inspect outgoing commit metadata and the public baseline before building. Do not retry installation.",
+    );
+  }
+}
+
 function scanCommit(commit: string, rules: SafetyRules, problems: Array<string>): void {
   const short = commit.slice(0, 10);
-  // A contributor's address is theirs to publish, so names and hashes are all
-  // that apply to authors and trailers: an address only stands out in prose.
-  const details = git("log", "-1", "--format=%an <%ae>%n%cn <%ce>%n%B", commit);
-  details.split("\n").forEach((line, index) => {
-    const attribution = index < 2 || ATTRIBUTION_TRAILER.test(line);
-    const problem = findProblem(
-      line,
-      attribution ? { ...rules, checkNewTextPatterns: false } : rules,
-    );
-    if (problem !== null) problems.push(`${short} message or author: ${problem}`);
-  });
+  const [author, committer, ...lines] = git(
+    "log",
+    "-1",
+    "--no-notes",
+    "--no-show-signature",
+    "--format=%an <%ae>%n%cn <%ce>%n%B",
+    commit,
+  ).split("\n");
+  const problem = metadataProblem([author ?? "", committer ?? ""], lines.join("\n"), rules);
+  if (problem) problems.push(`${short} message or author: ${problem}`);
   const diff = git(
     "log",
     "-1",
@@ -420,9 +559,24 @@ function main(): void {
     console.log(`  "${hashTerm(argument)}",`);
     return;
   }
+  if (mode === "--public-pin") {
+    assertPublicPin(argument ?? "");
+    return;
+  }
   const baseRules = outgoingRules();
   const problems: Array<string> = [];
-  if (mode === "--staged") {
+  if (mode === "--public-ref") {
+    if (!publicOrigin()) return;
+    const old = process.argv[4] ?? "";
+    const ref = process.argv[5];
+    const base = ref === "refs/heads/main" && !/^0+$/u.test(old) ? old : publicBase();
+    checkHistory(argument ?? "", base, baseRules);
+    return;
+  }
+  if (mode === "--commit-msg") {
+    const problem = checkMessage(argument ?? "", baseRules);
+    if (problem) problems.push("commit message or identity: " + problem);
+  } else if (mode === "--staged") {
     const ids = new Set<string>();
     collectImages(ids);
     scanImages(ids, { ...baseRules, checkNewTextPatterns: true }, problems);
@@ -448,7 +602,9 @@ function main(): void {
   } else if (mode === "--tree") {
     scanTree({ ...baseRules, checkNewTextPatterns: false }, problems);
   } else {
-    console.error("Usage: check-public-safety.ts --staged | --pre-push | --tree | --hash <word>");
+    console.error(
+      "Usage: check-public-safety.ts --commit-msg <path> | --public-pin <oid> | --staged | --pre-push | --tree | --hash <word>",
+    );
     process.exitCode = 2;
     return;
   }
@@ -462,4 +618,15 @@ function main(): void {
   process.exitCode = 1;
 }
 
-if (process.argv[1] && NodePath.resolve(process.argv[1]) === import.meta.filename) main();
+if (process.argv[1] && NodePath.resolve(process.argv[1]) === import.meta.filename) {
+  try {
+    main();
+  } catch (error) {
+    console.error(
+      error instanceof UnsafeMetadata
+        ? error.message
+        : "Public safety check could not verify the input. Inspect the commit metadata, history limits and public baseline locally.",
+    );
+    process.exitCode = 1;
+  }
+}
