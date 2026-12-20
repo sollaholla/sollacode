@@ -3,7 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import * as Schema from "effect/Schema";
-import { VIBE_MAX_REVIEW_CHECKS } from "@t3tools/contracts";
+import { VIBE_MAX_REVIEW_CHECKS, type VibeReviewEvidence } from "@t3tools/contracts";
 
 const field = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(600));
 const id = Schema.String.check(Schema.isPattern(/^C[1-9][0-9]{0,2}$/u));
@@ -34,11 +34,14 @@ const entry = Schema.Struct({ ...Observation.fields, revision: field, token: fie
 export const Inspection = Schema.Struct({
   round: Schema.Number,
   scope: field,
+  motionTask: Schema.optionalKey(Schema.Boolean),
   records: Schema.Array(entry).check(Schema.isMaxLength(VIBE_MAX_REVIEW_CHECKS * 3)),
   review: Schema.optionalKey(
     Schema.Struct({
       reviewId: field,
       revision: field,
+      criterion: Schema.optionalKey(id),
+      expected: Schema.optionalKey(field),
       observation: field,
       artifact: field,
       discrepancy: Schema.Boolean,
@@ -57,6 +60,8 @@ export const InspectionAction = Schema.Union([
   }),
   Schema.Struct({
     action: Schema.Literal("review"),
+    criterion: id,
+    expected: field,
     revision: field,
     observation: field,
     artifact: field,
@@ -76,11 +81,13 @@ type Criteria = ReadonlyArray<{ id: string; text: string; required: string }>;
 const digest = (value: unknown) =>
   NodeCrypto.createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 24);
 export function inspectionFor(item: Brief): Inspection {
-  const scope = digest([item.title, item.description, item.scheduleRunCount ?? 0]);
+  const scope = digest([2, item.title, item.description, item.scheduleRunCount ?? 0]);
   const prior = item.inspection;
-  return prior?.scope === scope && prior.round === item.reviewRound
-    ? prior
-    : { scope, round: item.reviewRound, records: [], retries: 0 };
+  if (prior?.scope === scope && prior.round === item.reviewRound) return prior;
+  const intro =
+    item.description.split(/^\s*(?:#+\s*)?acceptance(?: criteria)?\s*:?\s*$/imu, 1)[0] ?? "";
+  const motionTask = [item.title, ...intro.split(/\r?\n/u)].some(isMotionWork);
+  return { scope, round: item.reviewRound, motionTask, records: [], retries: 0 };
 }
 export const contentRevision = (inspection: Inspection, tree: string) =>
   digest([inspection.scope, inspection.round, tree]);
@@ -122,7 +129,9 @@ const verdictWords = new Set(
     "a across all and are as at average build builds built cases check checks clean compilation compile compiled complete completed " +
     "defects detected done errors everything expected failed failures fine found fps good green has in is it issues look looks " +
     "metric metrics ms no ok passed passing problems ran result results run runs s seconds succeeded successful successfully " +
-    "suite suites test tests the verified was were with without work working works"
+    "suite suites test tests the verified was were with without work working works " +
+    "unit integration release debug regression smoke ci end to score percent reached coverage percentiles " +
+    "total of on this that now still an for by from after before during when then through every been have perfectly correct correctly normal normally great"
   ).split(" "),
 );
 const generic = (value: string) => {
@@ -139,37 +148,147 @@ export const specific = (value: string) =>
   !generic(value) &&
   !metricOnly.test(value) &&
   new Set(value.toLowerCase().split(/\s+/u)).size >= 3;
-const last = (state: Inspection, criterion: string) =>
-  state.records.findLast((r) => r.criterion === criterion);
-const motionTask =
-  /\b(?:animations?|animated|player camera|first.person (?:rig|hands)|weapon motion|moving (?:rig|prop)|wrist clipping)\b/iu;
-const unconditionalMotion = (text: string, brief: string) =>
-  motionTask.test(text) &&
-  !/\b(?:design (?:work )?only|documentation only)\b/iu.test(brief) &&
-  !/\b(?:if|for|when) (?:there is )?(?:visible motion|the change affects|visual changes)\b/iu.test(
-    text,
+// Require a shared subject and an observed detail. Judge the behavior separately
+// from any test summary or performance reading included alongside it.
+function outcomeWords(value: string) {
+  return (value.toLowerCase().match(/\p{L}+/gu) ?? []).filter(
+    (word) => word.length > 1 && !verdictWords.has(word),
   );
+}
+// A feature name in a suite title or benchmark does not turn its verdict into evidence.
+const summaryOnly =
+  /\b(?:(?:tests?|suites?|checks?|builds?|compilation) (?:all )?(?:have |has |were |was )?(?:pass(?:ed|ing)?|succeed(?:ed)?|green|successful|clean|failed)|(?:works?|looks?|behaves?) (?:as expected|perfectly|fine|correctly|normally|great)|(?:score|coverage|latency|frame time|fps|memory)\s*(?:reached|is|was|of|:|=|hit|at)?\s*[\d.,]+\s*(?:percent|ms|fps|%|mib|mb|seconds?)?)\s*$/iu;
+function concreteOutcome(value: string, ...context: string[]) {
+  if (!specific(value)) return false;
+  const subjects = new Set(outcomeWords(context.join(" ")));
+  return value.split(/[!?;\n]+|\.(?:\s+|$)/u).some((part) => {
+    if (summaryOnly.test(part)) return false;
+    const words = new Set(outcomeWords(part));
+    return words.size >= 2 && [...words].some((word) => subjects.has(word));
+  });
+}
+export function validObservation(
+  input: Extract<InspectionAction, { action: "review" }>,
+  criteria: Criteria,
+) {
+  const target = criteria.find((c) => c.id === input.criterion);
+  return (
+    target &&
+    specific(input.expected) &&
+    input.expected.toLowerCase() !== input.observation.toLowerCase() &&
+    concreteOutcome(input.observation, target.text, input.expected) &&
+    input.artifact.length >= 3 &&
+    !generic(input.artifact)
+  );
+}
 
-function waiverApplies(quote: string, brief: string, criterion: Criteria[number]) {
+const unresolvedClaim =
+  /\b(?:unresolved|unfixed|not (?:yet )?(?:resolved|fixed|cleared)|still (?:fails?|missing|disagree\w*|broken|present)|remains? (?:open|broken|missing)|discrepancy persists)\b/iu;
+export function reconciled(
+  first: NonNullable<Inspection["review"]>,
+  evidence: VibeReviewEvidence | undefined,
+  passing: boolean,
+) {
+  if (!evidence || !specific(evidence.reconciliation ?? "")) return false;
+  if (!passing) return true;
+  const { resolution, reconciliation = "" } = evidence;
+  if (unresolvedClaim.test(reconciliation) || resolution?.outcome === "unresolved") return false;
+  if (!first.discrepancy && !resolution) return true;
   if (
-    !brief
-      .split(/\r?\n/u)
-      .some(
-        (line) =>
-          line.replace(/^\s*(?:[-*+] |\d+[.)] )?/u, "").trim() === quote || line.trim() === quote,
-      ) ||
-    !/\b(?:waiv(?:e|ed)|skip|out of scope|do not (?:run|test)|not required)\b/iu.test(quote) ||
-    /\b(?:never|cannot|don’t|don't|do not) (?:skip|waive)\b/iu.test(quote)
+    !first.criterion ||
+    !first.expected ||
+    resolution?.outcome !== "resolved" ||
+    resolution.criterion !== first.criterion ||
+    resolution.initialArtifact !== first.artifact ||
+    resolution.retestArtifact === first.artifact ||
+    evidence.revision !== first.revision
   )
     return false;
-  const ids = quote.match(/\bC\d+\b/gu);
-  if (ids) return ids.includes(criterion.id);
-  if (criterion.text.includes(quote)) return true;
-  const words = new Set(criterion.text.toLowerCase().match(/\p{L}{3,}/gu));
-  return (quote.toLowerCase().match(/\p{L}{3,}/gu) ?? []).some(
-    (w) =>
-      words.has(w) &&
-      !/^(?:the|and|for|skip|test|run|check|this|not|with|owner|required|waived)$/u.test(w),
+  const retest = evidence.checks.find((c) => c.criterion === first.criterion);
+  return (
+    retest?.status === "passed" &&
+    retest.source !== "builder" &&
+    retest.artifact === resolution.retestArtifact &&
+    !generic(retest.artifact) &&
+    !unresolvedClaim.test(retest.result) &&
+    concreteOutcome(retest.result, first.expected, first.observation) &&
+    concreteOutcome(reconciliation, first.expected, first.observation)
+  );
+}
+
+const last = (state: Inspection, criterion: string) =>
+  state.records.findLast((r) => r.criterion === criterion);
+const nonvisual =
+  /\b(?:design (?:work )?only|documentation only|nonvisual|non-visual|server.only|metadata only)\b/iu;
+const conditionalMotion =
+  /\b(?:if|for|when) (?:there is )?(?:visible motion|the change affects|visual changes)\b/iu;
+function isMotionWork(text: string) {
+  return (
+    !conditionalMotion.test(text) &&
+    !nonvisual.test(text) &&
+    /\b(?:animations?|animated|player camera|first.person (?:rig|hands)|weapon motion|moving (?:rig|prop)|wrist clipping)\b/iu.test(
+      text,
+    )
+  );
+}
+function requiresMotion(state: Inspection, text: string, brief: string) {
+  if (
+    /\b(?:design (?:work )?only|documentation only)\b/iu.test(brief) ||
+    conditionalMotion.test(text) ||
+    nonvisual.test(text)
+  )
+    return false;
+  return (
+    isMotionWork(text) ||
+    (state.motionTask &&
+      !/^(?:\[inspection\]\s*)?(?:document|write docs|update (?:the )?(?:docs|readme)|add (?:unit )?tests? for)\b/iu.test(
+        text,
+      ) &&
+      !/\b(?:database|persistence|serialization|telemetry|logging|server-side)\b/iu.test(text))
+  );
+}
+
+function waiverApplies(quote: string, brief: string, criterion: Criteria[number]) {
+  const clean = (line: string) => line.replace(/^\s*(?:[-*+] |\d+[.)] )?/u, "").trim();
+  const directive = clean(quote);
+  if (
+    !brief.split(/\r?\n/u).some((line) => clean(line) === directive) ||
+    /\b(?:unless|if|when|never|except|but|cannot|don’t|don't|must not|should not|not waived)\b|\?/iu.test(
+      directive,
+    )
+  )
+    return false;
+
+  // Only direct verification instructions can exempt a check. Feature verbs
+  // such as “skip the intro” and incidental mentions of an ID are not grants.
+  const body = directive.replace(/^(?:owner(?: waiver)?|waiver)\s*:\s*/iu, "");
+  const target =
+    /^(?:please )?(?:waive|skip|do not run|do not test)\s+(.+?)\.?$/iu.exec(body)?.[1] ??
+    /^(.+?) (?:is |are )?(?:waived|out of scope|not required)\.?$/iu.exec(body)?.[1];
+  if (!target) return false;
+  const ids = target.match(/\bC\d+\b/gu);
+  if (ids) {
+    const scoped =
+      /^(?:(?:the )?(?:checks?|verification|tests?) (?:for )?)?(C\d+(?:(?:,\s*(?:and )?| and )C\d+)*)(.*)$/iu.exec(
+        target,
+      );
+    if (!scoped || !scoped[1]!.split(/,\s*(?:and )?| and /iu).includes(criterion.id)) return false;
+    // Accept an ID alone, a test label or a scope qualifier. A second directive
+    // or a feature name following an ID is not a blanket exemption.
+    return /^(?:\s+for (?:this|the) [\w -]+|\s+(?:[\w-]+ )*(?:checks?|verification|tests?|testing|profiling))?$/iu.test(
+      scoped[2]!,
+    );
+  }
+
+  // A named exemption must identify the whole check, not just one word
+  // shared with a feature. Do not match a directive against itself.
+  const name = /^(?:the )?(.+?) (?:checks?|verification|testing|tests?|profiling)$/iu.exec(
+    target,
+  )?.[1];
+  if (!name || name.length < 3) return false;
+  const subject = criterion.text.replace(directive, "").toLowerCase();
+  return (" " + subject.replace(/[^\p{L}\p{N}]+/gu, " ") + " ").includes(
+    " " + name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ") + " ",
   );
 }
 export function recordChecks(
@@ -197,6 +316,8 @@ export function recordChecks(
     const issue = (reason: string) => check.criterion + " · " + reason;
     if (
       ![check.expected, check.risk, check.observed, check.steps].every(specific) ||
+      ((check.status === "passed" || check.status === "failed") &&
+        !concreteOutcome(check.observed, criterion.text, check.expected, check.risk)) ||
       new Set(
         [check.expected, check.risk, check.steps, check.observed].map((v) =>
           v.toLowerCase().trim(),
@@ -206,7 +327,7 @@ export function recordChecks(
       generic(check.artifact)
     )
       return issue(
-        "Describe expected behavior, a plausible failure, reproduction steps and a distinct observed result with a source reference. A build or clean claim is insufficient.",
+        "Describe expected behavior, a plausible failure, reproduction steps and a distinct observed result naming the affected subject and what happened, with a source reference. A build or clean claim is insufficient.",
       );
     if (check.status === "waived") {
       if (!check.waiver || !waiverApplies(check.waiver, brief, criterion))
@@ -219,7 +340,7 @@ export function recordChecks(
       if (
         (check.kind === "motion" ||
           related.some((r) => r.kind === "motion") ||
-          unconditionalMotion(criterion.text, brief)) &&
+          requiresMotion(state, criterion.text, brief)) &&
         (check.kind !== "motion" ||
           !check.motion ||
           !check.motion.displayedImage.startsWith("agent-image:") ||
@@ -291,6 +412,6 @@ export function inspectionStatus(state: Inspection, revision: string, criteria: 
   return { revision, missing, blocked, ready: missing.length === 0 };
 }
 export const inspectionGuide =
-  "Before standard hand-in use vibe_report_progress with inspection {action: 'status'} for the current revision and remaining criteria. Identify the expected result and plausible failure for each affected path. Inspect it, then record {action: 'record', revision, checks:[{criterion,kind,status,expected,risk,steps,observed,artifact}]}. Use static or behavior proof for nonvisual work. A green build, metric or blanket claim proves nothing. For visible motion use kind motion. Watch normal speed in the actual player camera, inspect critical frames individually, zoom contacts, clearance and transitions across affected rigs, poses and lighting. Mark defects. Immediately show representative before and after via display_image in this chat. Use its returned messageId for displayedImage and include numbered frames in motion {playerCameraClip,criticalFrames,zoomedContacts,rigsPosesLighting,displayedImage}. Preserve failure evidence. Record failed before fixing. Repeat the identical risk and steps with retestOf, fix and a nearby working control. Change approach if it persists. Continue automatically until clear or honestly blocked. Use static proof to explain an inapplicable condition. Quote the full line of an explicit owner waiver in waiver with status waived. Mark blockers blocked and leave owner checks to the owner. On resume reuse current records and do only missing work. Submit once with inspectionRevision from status.";
+  "Before standard hand-in use vibe_report_progress with inspection {action: 'status'} for the current revision and remaining criteria. Identify the expected result and plausible failure for each affected path. Inspect it, then record {action: 'record', revision, checks:[{criterion,kind,status,expected,risk,steps,observed,artifact}]}. Name the same affected subject in the expectation and observation. Use static or behavior proof for nonvisual work. A green build, metric or blanket claim proves nothing. For visible motion use kind motion. Watch normal speed in the actual player camera, inspect critical frames individually, zoom contacts, clearance and transitions across affected rigs, poses and lighting. Mark defects. Immediately show representative before and after via display_image in this chat. Use its returned messageId for displayedImage and include numbered frames in motion {playerCameraClip,criticalFrames,zoomedContacts,rigsPosesLighting,displayedImage}. Preserve failure evidence. Record failed before fixing. Repeat the identical risk and steps with retestOf, fix and a nearby working control. Change approach if it persists. Continue automatically until clear or honestly blocked. Use static proof to explain an inapplicable condition. Quote the full directive of an explicit owner waiver targeting the check by ID or name in waiver with status waived. Mark blockers blocked and leave owner checks to the owner. On resume reuse current records and do only missing work. Submit once with inspectionRevision from status.";
 export const independentGuide =
-  "Inspect the revision independently before reading builder claims. Save your own initial observation via vibe_report_progress with inspection {action:'review',revision,observation,artifact,discrepancy} using the review revision. Then compare the returned claims with direct evidence. Include evidence.reconciliation with your specific comparison. To clear a discrepancy cite both the original artifact and the new passing check artifact there. Reject remaining defects. On resume use status to recover your observation. Never substitute builder evidence.";
+  "Inspect the revision independently before reading builder claims. Save your own initial observation via vibe_report_progress with inspection {action:'review',revision,criterion,expected,observation,artifact,discrepancy} using the review revision and criterion ID. Name the affected subject and describe what actually happened. Then compare the returned claims with direct evidence. Include evidence.reconciliation with your specific comparison. For a discrepancy, explain what changed on retest and include evidence.resolution {criterion,initialArtifact,retestArtifact,outcome:'resolved'|'unresolved'}. Approval requires a concrete passing retest of that criterion with a distinct artifact matching retestArtifact. Reject remaining defects. On resume use status to recover your observation. Never substitute builder evidence.";

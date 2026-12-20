@@ -879,6 +879,8 @@ const passingEvidence = (threadId: ThreadId) =>
         inspection: {
           action: "review",
           revision: reviewRevision(item, review),
+          criterion: reviewCriteria(item)[0]!.id,
+          expected: "The title remains visible on a second visit",
           observation: "The title persists on a second visit",
           artifact: "review.diff:2",
           discrepancy: false,
@@ -1982,16 +1984,34 @@ describe("VibeScheduler in a folder project", () => {
           inspection: { action: "status" as const },
         };
         assert.include((yield* Effect.flip(boards.reportProgress(read))).message, "independently");
-        const claims = yield* boards.reportProgress({
-          ...read,
-          inspection: {
-            action: "review",
-            revision,
-            observation: "The heading was missing on first load",
-            artifact: "before.diff",
-            discrepancy: true,
-          },
-        });
+        const initial = {
+          action: "review" as const,
+          revision,
+          criterion: "C1",
+          expected: "The heading appears on first load",
+          observation: "The heading was missing on first load",
+          artifact: "before.diff",
+          discrepancy: true,
+        };
+        for (const observation of [
+          "All unit tests passed.",
+          "The release build succeeded.",
+          "The score reached 100 percent.",
+          "The unrelated toggle stayed enabled.",
+        ]) {
+          const denied = yield* Effect.flip(
+            boards.reportProgress({
+              ...read,
+              inspection: { ...initial, observation },
+            }),
+          );
+          assert.include(denied.message, "specific observation");
+          assert.include(
+            (yield* Effect.flip(boards.reportProgress(read))).message,
+            "independently",
+          );
+        }
+        const claims = yield* boards.reportProgress({ ...read, inspection: initial });
         assert.ok(claims);
         assert.include(claims, "Built and verified.");
         assert.strictEqual(yield* boards.reportProgress(read), claims);
@@ -2000,14 +2020,44 @@ describe("VibeScheduler in a folder project", () => {
           (yield* Effect.flip(boards.submitReview({ ...grade, evidence }))).message,
           "reconciliation",
         );
-        yield* boards.submitReview({
-          ...grade,
-          evidence: {
-            ...evidence,
+        const resolution = {
+          criterion: "C1",
+          initialArtifact: initial.artifact,
+          retestArtifact: "review.diff",
+          outcome: "resolved" as const,
+        };
+        const resolved = {
+          ...evidence,
+          resolution,
+          checks: evidence.checks.map((check) => ({
+            ...check,
+            steps: "Open the settings page with an empty cache",
+            result: "The saved heading appears on first load",
+          })),
+          reconciliation:
+            "before.diff lacked a heading but the fresh reload in review.diff shows the saved heading.",
+        };
+        for (const invalid of [
+          {
             reconciliation:
-              "before.diff lacked a heading but the fresh reload in review.diff shows the saved heading.",
+              "before.diff and review.diff still disagree. The missing heading remains unresolved.",
           },
-        });
+          { resolution: { ...resolution, outcome: "unresolved" as const } },
+          { resolution: { ...resolution, criterion: "C2" } },
+          { resolution: { ...resolution, initialArtifact: "other.diff" } },
+          { resolution: { ...resolution, retestArtifact: "other.diff" } },
+          { checks: resolved.checks.map((c) => ({ ...c, criterion: "C2" })) },
+          { checks: resolved.checks.map((c) => ({ ...c, result: "All unit tests passed." })) },
+          {
+            checks: resolved.checks.map((c) => ({ ...c, result: "The heading is still missing." })),
+          },
+        ]) {
+          const denied = yield* Effect.flip(
+            boards.submitReview({ ...grade, evidence: { ...resolved, ...invalid } }),
+          );
+          assert.include(denied.message, "reconciliation");
+        }
+        yield* boards.submitReview({ ...grade, evidence: resolved });
         assert.ok(
           Option.getOrThrow(yield* (yield* VibeStore).getReview(review.reviewId)).grades.length,
         );

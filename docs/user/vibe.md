@@ -32,11 +32,11 @@ The **Vibe** overview behaves the same way for each computer. A line under the h
 
 ## What the builder checks before review
 
-For standard items, the builder records what should happen, what might break, how it checked and what it observed. You can follow the findings on the board. For motion work, look in the builder chat for marked frames from the player camera. A passing build alone cannot clear a defect.
+For standard items, the builder records what should happen, what might break, how it checked and what it observed. You can follow the findings on the board. For motion work, look in the builder chat for marked frames from the player camera. The observation must name the affected behavior and describe what happened. A passing build or score alone cannot clear a defect.
 
-After a failure the builder keeps the evidence, changes the work, repeats the failing steps and checks a nearby working case. A repeated failure calls for a different fix. If work stops, the builder can reuse checks that still match the revision. Missing or stale checks hold hand-in. Explicit waivers and human decisions stay separate.
+After a failure the builder keeps the evidence, changes the work, repeats the failing steps and checks a nearby working case. A repeated failure calls for a different fix. If work stops, the builder can reuse checks that still match the revision. Missing or stale checks hold hand-in. To waive a check, name its ID or the specific test in your instructions. A feature that skips a step does not waive verification. Human decisions stay separate.
 
-The reviewer records an independent observation before seeing the builder’s account. To approve despite a discrepancy, the reviewer must cite the original evidence and a passing retest. Fast mode keeps its shorter workflow.
+The reviewer records an independent observation before seeing the builder’s account. To resolve a discrepancy, the reviewer must identify the affected criterion, link the original evidence to a fresh passing retest of that criterion and explain the outcome. Fast mode keeps its shorter workflow.
 
 ## When all workers are busy
 

@@ -1123,6 +1123,14 @@ const ReportedCheck = Schema.Struct({
 
 export const VibeReviewSubmission = Schema.Struct({
   reconciliation: Schema.optionalKey(EvidenceText),
+  resolution: Schema.optionalKey(
+    Schema.Struct({
+      criterion: EvidenceLabel,
+      initialArtifact: EvidenceText,
+      retestArtifact: EvidenceText,
+      outcome: Schema.Literals(["resolved", "unresolved"]),
+    }),
+  ),
   revision: EvidenceLabel,
   checks: Schema.Array(
     Schema.Struct({

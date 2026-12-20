@@ -5,7 +5,8 @@ import {
   inspectionStatus,
   contentRevision,
   recordChecks,
-  specific,
+  validObservation,
+  reconciled,
 } from "./inspection.ts";
 // @effect-diagnostics nodeBuiltinImport:off - Attachment persistence writes uploaded Vibe item images to the host attachments directory.
 import { streamItemImages } from "./streamItemImages.ts";
@@ -13026,16 +13027,18 @@ export const make = Effect.gen(function* () {
             return yield* invalid("No active inspection for this review.");
           const revision = reviewRevision(item, review);
           const prior = state.review;
-          if (prior?.reviewId !== review.reviewId || prior.revision !== revision) {
+          if (
+            prior?.reviewId !== review.reviewId ||
+            prior.revision !== revision ||
+            !prior.criterion
+          ) {
             if (
               input.action !== "review" ||
               input.revision !== revision ||
-              !specific(input.observation) ||
-              input.artifact.length < 3 ||
-              /^(?:none|n\/a|unknown)$/iu.test(input.artifact)
+              !validObservation(input, reviewCriteria(item))
             )
               return yield* invalid(
-                "Inspect independently first. Save a specific observation and artifact for " +
+                "Inspect independently first. Provide a criterion ID, expected behavior, specific observation naming that subject and artifact for " +
                   revision +
                   ".",
               );
@@ -13044,6 +13047,8 @@ export const make = Effect.gen(function* () {
               review: {
                 reviewId: review.reviewId,
                 revision,
+                criterion: input.criterion,
+                expected: input.expected,
                 observation: input.observation,
                 artifact: input.artifact,
                 discrepancy: input.discrepancy,
@@ -13412,28 +13417,17 @@ export const make = Effect.gen(function* () {
           const first = item.inspection.review;
           if (
             first?.reviewId !== review.reviewId ||
+            !first.criterion ||
             first.revision !== reviewRevision(item, review)
           )
             return yield* new VibeInvalidRequestError({
               detail:
                 "Save your independent observation and artifact with vibe_report_progress inspection review before comparing claims.",
             });
-          if (
-            !specific(evidence?.reconciliation ?? "") ||
-            (first.discrepancy &&
-              vibeReviewPasses(grades, review.targetGrade) &&
-              (!evidence?.reconciliation?.includes(first.artifact) ||
-                !evidence.checks.some(
-                  (c) =>
-                    c.status === "passed" &&
-                    c.source !== "builder" &&
-                    c.artifact !== first.artifact &&
-                    evidence.reconciliation?.includes(c.artifact),
-                )))
-          )
+          if (!reconciled(first, evidence, vibeReviewPasses(grades, review.targetGrade)))
             return yield* new VibeInvalidRequestError({
               detail:
-                "Explain the comparison in evidence.reconciliation. For a discrepancy, cite the initial artifact and retest evidence or reject unresolved defects.",
+                "Explain the comparison in evidence.reconciliation. Resolve a discrepancy with evidence.resolution naming the original criterion, initialArtifact, distinct passing retestArtifact and resolved outcome. Describe the retest result or reject unresolved defects.",
             });
         }
         const ownerCitations = ownerCriterionCitations(item, evidence);
