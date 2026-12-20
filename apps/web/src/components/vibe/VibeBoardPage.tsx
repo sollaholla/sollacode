@@ -398,6 +398,8 @@ const VIBE_TOPBAR_OUTLINE_BUTTON_CLASS = cn(
   TOOLBAR_CONTROL_OUTLINE_SURFACE,
   "[&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
 );
+const CARD_ALERT_TYPE = "text-[11px] leading-relaxed";
+const CARD_WARNING_COLOR = "text-amber-800 dark:text-amber-300";
 const VIBE_LANE_MODE_PILL_BASE_CLASS =
   "inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[10px] font-medium transition-colors";
 const VIBE_LANE_MODE_PILL_AUTO_CLASS =
@@ -1603,7 +1605,11 @@ function VibeItemCard({
       {carriedProvenance ? (
         <div
           data-slot="vibe-card-carried-provenance"
-          className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border border-amber-500/25 bg-amber-500/8 px-2 py-1 text-[10px] leading-snug text-amber-900 dark:text-amber-200"
+          className={cn(
+            "flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border border-amber-500/25 bg-amber-500/8 px-2 py-1 wrap-anywhere",
+            CARD_ALERT_TYPE,
+            CARD_WARNING_COLOR,
+          )}
         >
           {carriedProvenance.targetLabel ? (
             <span className="font-mono font-semibold">
@@ -1613,7 +1619,7 @@ function VibeItemCard({
           <span className="min-w-0 wrap-anywhere">
             <RedactedInlineText text={carriedProvenance.compactSummary} />
           </span>
-          <span className="text-amber-900/80 dark:text-amber-200/80">
+          <span>
             · Earliest:{" "}
             <span className="font-mono font-medium">
               <RedactedInlineText text={carriedProvenance.earliestUncertifiedLabel} />
@@ -1621,7 +1627,7 @@ function VibeItemCard({
           </span>
           {carriedProvenance.earliestFailedLabel &&
           carriedProvenance.earliestFailedLabel !== carriedProvenance.earliestUncertifiedLabel ? (
-            <span className="text-amber-900/80 dark:text-amber-200/80">
+            <span>
               · Earliest failed:{" "}
               <span className="font-mono font-medium">
                 <RedactedInlineText text={carriedProvenance.earliestFailedLabel} />
@@ -1635,12 +1641,13 @@ function VibeItemCard({
         <div
           data-stalled-alert={stalledEscalation ? "true" : undefined}
           className={cn(
-            "flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed",
+            "flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5",
+            CARD_ALERT_TYPE,
             cancelled
               ? "border-border bg-muted/40 text-muted-foreground"
               : stalledEscalation
                 ? "border-rose-500/35 bg-rose-500/10 text-rose-800 dark:text-rose-200"
-                : "border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+                : ["border-amber-500/25 bg-amber-500/10", CARD_WARNING_COLOR],
           )}
         >
           {cancelled ? null : <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />}
