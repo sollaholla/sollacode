@@ -48,8 +48,11 @@ import {
 import { SharedRequestMonitor, type SharedMonitorPolicy } from "../sharedRequestMonitor.ts";
 import {
   SharedContextState,
+  type ActiveSharedRequestRecord,
+  type SharedContextCheckpointEvent,
   type SharedProtocolInvalidationReason,
 } from "../sharedContextState.ts";
+import type { SharedConversationCheckpointStoreShape } from "../../persistence/Services/SharedConversationCheckpoints.ts";
 import { getSharedUsageLedger, type SharedUsageLedger } from "../sharedUsageLedger.ts";
 import {
   completionHint,
@@ -95,6 +98,8 @@ export interface SharedConversationOptions {
   readonly legacyFullProtocol?: boolean;
   /** Optional summarizer for compacting active-request intent/steering; failures fall back safely. */
   readonly summarizer?: (text: string) => string;
+  /** Optional SQLite-backed checkpoint store to survive full server restarts. */
+  readonly checkpointStore?: SharedConversationCheckpointStoreShape | undefined;
   /** Optional usage ledger instance; defaults to the server's shared usage ledger. */
   readonly usageLedger?: SharedUsageLedger | undefined;
 }
@@ -149,7 +154,81 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   let wakeFlushScheduled = false;
   let unsubscribeObservations: (() => void) | undefined;
   const reader = sharedReplyReader();
-  const contextState = new SharedContextState();
+  const checkpointStore = options?.checkpointStore;
+  const pendingCheckpointWrites = checkpointStore
+    ? yield* Queue.unbounded<
+        | SharedContextCheckpointEvent
+        | { readonly kind: "flush"; readonly done: Deferred.Deferred<void> }
+      >()
+    : undefined;
+  let checkpointWriterAlive = false;
+  let checkpointQueueClosed = false;
+  if (checkpointStore && pendingCheckpointWrites) {
+    checkpointWriterAlive = true;
+    yield* Effect.gen(function* () {
+      while (true) {
+        const item = yield* Queue.take(pendingCheckpointWrites);
+        if (item.kind === "flush") {
+          Deferred.doneUnsafe(item.done, Effect.void);
+          continue;
+        }
+        if (item.kind === "upsert") {
+          yield* checkpointStore.upsert(instanceId, item.record).pipe(Effect.ignore);
+        } else {
+          yield* checkpointStore
+            .deleteByChat({
+              instanceId,
+              chatId: item.chatId,
+              expectedRequestId: item.requestId,
+            })
+            .pipe(Effect.ignore);
+        }
+      }
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          checkpointWriterAlive = false;
+        }),
+      ),
+      Effect.forkScoped,
+    );
+  }
+  const flushCheckpointWrites = Effect.suspend(() => {
+    if (!pendingCheckpointWrites || checkpointQueueClosed || !checkpointWriterAlive) {
+      return Effect.void;
+    }
+    const done = Deferred.makeUnsafe<void>();
+    Queue.offerUnsafe(pendingCheckpointWrites, { kind: "flush", done });
+    return Deferred.await(done);
+  });
+  const contextState = new SharedContextState(
+    pendingCheckpointWrites
+      ? {
+          onCheckpointChange: (event) => {
+            if (!checkpointQueueClosed) {
+              Queue.offerUnsafe(pendingCheckpointWrites, event);
+            }
+          },
+        }
+      : undefined,
+  );
+  if (checkpointStore) {
+    const persistedCheckpoints = yield* checkpointStore
+      .listByInstance(instanceId)
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ActiveSharedRequestRecord>));
+    if (persistedCheckpoints.length > 0) {
+      const liveCommandChats = new Set<ThreadId>();
+      for (const record of persistedCheckpoints) {
+        const hasLive = yield* checkpointStore
+          .hasLiveTrackedCommand(record.chatId)
+          .pipe(Effect.orElseSucceed(() => false));
+        if (hasLive) {
+          liveCommandChats.add(record.chatId);
+        }
+      }
+      contextState.hydrateRestartCheckpoints(persistedCheckpoints, { liveCommandChats });
+    }
+  }
   const usageLedger = options?.usageLedger ?? getSharedUsageLedger();
   const compactedItemIds = new Set<string>();
   const inFlightHostTools = new Set<string>();
@@ -1067,15 +1146,19 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     ),
   );
   yield* Effect.addFinalizer(() =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
+      yield* flushCheckpointWrites;
+      checkpointQueueClosed = true;
       if (host) clearSharedHost(host.id);
       unsubscribeObservations?.();
       unsubscribeObservations = undefined;
       monitor.disposeAll();
-    }).pipe(
-      Effect.andThen(Queue.shutdown(localObservations)),
-      Effect.andThen(Queue.shutdown(events)),
-    ),
+      if (pendingCheckpointWrites) {
+        yield* Queue.shutdown(pendingCheckpointWrites);
+      }
+      yield* Queue.shutdown(localObservations);
+      yield* Queue.shutdown(events);
+    }),
   );
 
   // Keep an ordered list of small wake handles. Only its head can enter send.
@@ -1304,6 +1387,12 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             }
             const hadDisconnectedCheckpoint =
               !previous && contextState.getDisconnectedCheckpoint(threadId) !== undefined;
+            const liveTrackedCommandAtReconnect =
+              hadDisconnectedCheckpoint && checkpointStore
+                ? yield* checkpointStore
+                    .hasLiveTrackedCommand(threadId)
+                    .pipe(Effect.orElseSucceed(() => false))
+                : false;
             contextState.upsertRequest({
               chatId: threadId,
               requestId: turnId,
@@ -1322,6 +1411,14 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               timestamp: nowMs,
               summarizer: options?.summarizer,
             });
+            if (liveTrackedCommandAtReconnect) {
+              contextState.markUnknownOutcome(
+                threadId,
+                turnId,
+                "Server restarted while a live command is still running; reconcile with the live process before retrying. Never repeat external actions, grant approvals, or mark parked work complete.",
+                nowMs,
+              );
+            }
             const requiresReviewRules = isVibeReviewThreadId(threadId);
             const decision = resolveProtocolInstall(requiresReviewRules);
             const includeActiveContext =
@@ -1382,6 +1479,15 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                         threadId,
                         turnId,
                         "Follow-up delivery failed before host confirmation; reconcile current state before retrying.",
+                        nowMs,
+                      );
+                    } else if (hadDisconnectedCheckpoint) {
+                      // This was an attempt to resume existing work. Keep the
+                      // receipts and wait state for the next reconnect.
+                      contextState.recordDisconnectedCheckpoint(
+                        threadId,
+                        turnId,
+                        "Reconnect failed before confirmation. Reconcile pending work and receipts before retrying. Never repeat an external action, grant approval, or mark parked work complete.",
                         nowMs,
                       );
                     } else {
@@ -1468,11 +1574,18 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           ]),
         ),
     stopAll: () =>
-      Effect.suspend(() => {
+      Effect.gen(function* () {
         unsubscribeObservations?.();
         unsubscribeObservations = undefined;
         monitor.disposeAll();
         if (host) clearSharedHost(host.id);
+        if (checkpointStore) {
+          const stopNowMs = yield* Clock.currentTimeMillis;
+          contextState.preserveAllActiveForRestart(
+            "Server restarted before completion; reconcile receipts, live commands, and parked waits before retrying. Never repeat external actions, grant approvals, or mark parked work complete.",
+            stopNowMs,
+          );
+        }
         sessions.clear();
         invalidateWaiters();
         pending.clear();
@@ -1483,7 +1596,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         contextState.invalidateProtocol("restart");
         host = undefined;
         clearTurn();
-        return native.stopAll();
+        yield* flushCheckpointWrites;
+        return yield* native.stopAll();
       }),
     ...(native.compactSessionHistory
       ? {
