@@ -203,6 +203,13 @@ export const WsVibeItemImagesRpc = Rpc.make(WS_METHODS.vibeItemImages, {
   error: VibeRpcError,
 });
 
+export const WsVibeItemImagesSubscribeRpc = Rpc.make(WS_METHODS.vibeItemImagesSubscribe, {
+  payload: VibeItemImagesInput,
+  success: VibeItemImagesResult,
+  error: VibeRpcError,
+  stream: true,
+});
+
 export const WsVibeDurableJobsRpc = Rpc.make(WS_METHODS.vibeDurableJobs, {
   payload: DurableJobInput,
   success: DurableJobSnapshot,

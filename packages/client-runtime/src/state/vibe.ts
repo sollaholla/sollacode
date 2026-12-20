@@ -12,7 +12,6 @@ import {
 import { resubscribeVmStreamOnApplicationActive } from "./vmAgents.ts";
 
 const VIBE_STREAM_IDLE_TTL_MS = 60_000;
-const VIBE_IMAGES_STALE_TIME_MS = 5_000;
 
 export function createVibeEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
@@ -33,11 +32,11 @@ export function createVibeEnvironmentAtoms<R, E>(
       transform: (stream) =>
         resubscribeVmStreamOnApplicationActive(stream).pipe(Stream.map((item) => item.snapshot)),
     }),
-    itemImages: createEnvironmentRpcQueryAtomFamily(runtime, {
+    itemImages: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:vibe:item-images",
-      tag: WS_METHODS.vibeItemImages,
-      staleTimeMs: VIBE_IMAGES_STALE_TIME_MS,
-      idleTtlMs: VIBE_STREAM_IDLE_TTL_MS,
+      tag: WS_METHODS.vibeItemImagesSubscribe,
+      idleTtlMs: 0,
+      transform: (stream) => resubscribeVmStreamOnApplicationActive(stream),
     }),
     itemDetail: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:vibe:item-detail",

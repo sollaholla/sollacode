@@ -146,6 +146,14 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeItemSteer, thenWake(boards.steerItem(input)), {
           "rpc.aggregate": "vibe-item",
         }),
+      [WS_METHODS.vibeItemImagesSubscribe]: (input) =>
+        observeRpcStream(
+          WS_METHODS.vibeItemImagesSubscribe,
+          latestOnly(boards.itemImagesStream(input.itemId)),
+          {
+            "rpc.aggregate": "vibe-item",
+          },
+        ),
       [WS_METHODS.vibeItemImages]: (input) =>
         observeRpcEffect(WS_METHODS.vibeItemImages, boards.itemImages(input.itemId), {
           "rpc.aggregate": "vibe-item",

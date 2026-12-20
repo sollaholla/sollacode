@@ -14,6 +14,8 @@ The **Working** count on the dashboard and **In progress** on the board show act
 
 Tap a column tab to see its items, or tap a card to open the full item. Long branch names wrap in the **Ready to release** banner inside item details, and wide Markdown tables and unwrapped code scroll inside the item.
 
+For visual work, keep the item open to watch **Attachments** update as the builder or reviewer posts progress images in chat. Tap a thumbnail to open the gallery. These previews stay in chat and leave all your upload slots available. You can still use **Add image** to send your own references.
+
 ## When the board's computer is hard to reach
 
 A board loads from the computer that runs the project. If that computer is unreachable, the page shows **Reconnecting to _computer_…** instead of **Loading Vibe board…**. It appears when the connection has been down for 3 seconds, or when the link dropped and the board still has not arrived 10 seconds after you opened it. A computer that has stopped retrying shows **Couldn't connect** at once. If the computer stays connected but has not sent the board after 10 seconds, the page says **Still waiting for _computer_** instead. **Retry** asks for the board again and reconnects only if the link is down, so it never cuts a working connection. **Connections** opens the connection settings. The message stays until the board arrives, so it does not flicker while the link comes and goes.

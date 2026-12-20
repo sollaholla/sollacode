@@ -1,3 +1,7 @@
+import {
+  parseThreadSegmentFromAttachmentId,
+  toSafeThreadAttachmentSegment,
+} from "../../attachmentStore.ts";
 import { missingSharedReply } from "../../provider/Errors.ts";
 import { makeProcessRegistry } from "../../vibe/processRegistry.ts";
 import { processHost as defaultProcessHost } from "../../vibe/processHost.ts";
@@ -2379,7 +2383,43 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
     const listThreadImages: VibeStoreShape["listThreadImages"] = ({ threadIds, limit }) =>
       Effect.gen(function* () {
         const images: Array<VibeImageRow & { readonly rowOrder: number }> = [];
-        for (const threadId of threadIds) {
+        for (const threadId of new Set(threadIds)) {
+          // display_image posts one durable assistant attachment outside a turn.
+          // Never include user uploads or use an ID belonging to another chat.
+          const posted = yield* sql<{
+            readonly attachments: string;
+            readonly createdAt: string;
+            readonly rowId: number;
+          }>`
+            SELECT attachments_json AS attachments, created_at AS createdAt, rowid AS rowId
+            FROM projection_thread_messages
+            WHERE thread_id = ${threadId} AND role = 'assistant'
+              AND message_id GLOB 'agent-image:*' AND turn_id IS NULL AND is_streaming = 0
+              AND length(attachments_json) BETWEEN 2 AND 4096
+            ORDER BY created_at DESC, rowid DESC
+            LIMIT ${IMAGE_SCAN_ROWS_PER_THREAD}
+          `;
+          const segment = toSafeThreadAttachmentSegment(threadId);
+          for (const row of posted) {
+            const attachments = Option.getOrNull(decodeAttachmentsJson(row.attachments));
+            const image = attachments?.[0];
+            if (
+              !image ||
+              attachments?.length !== 1 ||
+              !segment ||
+              parseThreadSegmentFromAttachmentId(image.id) !== segment
+            ) {
+              continue;
+            }
+            images.push({
+              threadId,
+              source: "display_image",
+              attachmentId: image.id,
+              title: image.name,
+              createdAt: row.createdAt,
+              rowOrder: row.rowId * 1_000,
+            });
+          }
           const rows = yield* sql<{
             readonly payloadJson: string;
             readonly createdAt: string;
@@ -2410,6 +2450,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             }
           }
         }
+        // A replay or a tool echo must not take another gallery slot.
+        const seen = new Set<string>();
+        const postedIds = new Set(
+          images.filter((image) => image.source).map((image) => image.attachmentId),
+        );
         return images
           .toSorted((a, b) => {
             const bMs = Date.parse(b.createdAt);
@@ -2421,6 +2466,12 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               return a.createdAt < b.createdAt ? 1 : -1;
             }
             return b.rowOrder - a.rowOrder;
+          })
+          .filter((image) => {
+            if (!image.source && postedIds.has(image.attachmentId)) return false;
+            if (seen.has(image.attachmentId)) return false;
+            seen.add(image.attachmentId);
+            return true;
           })
           .slice(0, limit)
           .map(({ rowOrder: _rowOrder, ...rest }) => rest);

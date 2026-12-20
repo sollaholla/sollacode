@@ -507,7 +507,12 @@ function VibeScreenshotTile({
         loading="lazy"
         decoding="async"
         onLoad={() => markDisplayedImage(thumbUrl)}
-        className="aspect-video w-full object-cover transition-transform group-hover:scale-[1.02]"
+        className={cn(
+          "aspect-video w-full",
+          image.source === "display_image"
+            ? "object-contain"
+            : "object-cover transition-transform group-hover:scale-[1.02]",
+        )}
       />
       {image.title ? (
         <div className="truncate border-t border-border/70 bg-card/95 px-2.5 py-1.5 text-[11px] text-muted-foreground">
@@ -1165,9 +1170,9 @@ export function VibeItemDetailPanel({
     hydratedDetail.reviews.length > 0
       ? hydratedDetail.reviews
       : snapshotReviews;
-  const images = useMemo(() => {
+  const { images, progressImages } = useMemo(() => {
     const raw = Option.getOrNull(AsyncResult.value(imagesResult))?.images ?? [];
-    return raw.toSorted((left, right) => {
+    const ordered = raw.toSorted((left, right) => {
       const rightMs = Date.parse(right.createdAt);
       const leftMs = Date.parse(left.createdAt);
       if (!Number.isNaN(rightMs) && !Number.isNaN(leftMs) && rightMs !== leftMs) {
@@ -1175,7 +1180,14 @@ export function VibeItemDetailPanel({
       }
       return right.createdAt.localeCompare(left.createdAt);
     });
-  }, [imagesResult]);
+    const manualIds = new Set(item.attachments?.map((attachment) => attachment.id));
+    return {
+      images: ordered.filter((image) => image.source !== "display_image"),
+      progressImages: ordered.filter(
+        (image) => image.source === "display_image" && !manualIds.has(image.attachmentId),
+      ),
+    };
+  }, [imagesResult, item.attachments]);
 
   const canEditBrief = item.status === "queued";
   // A vetoed hold is parked: Escalate or Reinstate in Deploy recovery resumes it.
@@ -2118,12 +2130,14 @@ export function VibeItemDetailPanel({
   const orderedReviews = useMemo(() => [...reviews].sort((a, b) => b.round - a.round), [reviews]);
 
   const attachmentGalleryEntries = useMemo(
-    () =>
-      itemAttachments.map((entry) => ({
-        attachmentId: entry.id,
-        name: entry.name,
+    () => [
+      ...itemAttachments.map((entry) => ({ attachmentId: entry.id, name: entry.name })),
+      ...progressImages.map((entry) => ({
+        attachmentId: entry.attachmentId,
+        name: entry.title ?? "Progress image",
       })),
-    [itemAttachments],
+    ],
+    [itemAttachments, progressImages],
   );
   const screenshotGalleryEntries = useMemo(
     () =>
@@ -3618,8 +3632,12 @@ export function VibeItemDetailPanel({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <PaperclipIcon className="size-3 text-muted-foreground" />
-                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Attachments ({itemAttachments.length})
+                <h3
+                  aria-live="polite"
+                  aria-atomic="true"
+                  className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"
+                >
+                  Attachments ({attachmentGalleryEntries.length})
                 </h3>
               </div>
               {canEditAttachments ? (
@@ -3657,8 +3675,13 @@ export function VibeItemDetailPanel({
                 paste or drop images here.
               </p>
             ) : null}
-            {itemAttachments.length > 0 ? (
-              <div className="grid grid-cols-2 gap-2.5">
+            {attachmentGalleryEntries.length > 0 ? (
+              <div
+                className={cn(
+                  "grid grid-cols-2 gap-2.5",
+                  progressImages.length > 0 && "max-h-[16.5rem] overflow-y-auto p-0.5",
+                )}
+              >
                 {itemAttachments.map((attachment, index) => (
                   <VibeAttachmentTile
                     key={attachment.id}
@@ -3668,6 +3691,16 @@ export function VibeItemDetailPanel({
                     removing={uploadingAttachments}
                     onOpen={() => openGalleryAt(attachmentGalleryEntries, index)}
                     onRemove={() => void handleRemoveAttachment(attachment.id)}
+                  />
+                ))}
+                {progressImages.map((image, index) => (
+                  <VibeScreenshotTile
+                    key={image.attachmentId}
+                    environmentId={environmentId}
+                    image={image}
+                    onOpen={() =>
+                      openGalleryAt(attachmentGalleryEntries, itemAttachments.length + index)
+                    }
                   />
                 ))}
               </div>
