@@ -8,7 +8,9 @@ The logos beside the agent count show the providers in use. When a project is id
 
 Select a project to open its board. On phones, the board header stays on a single row with navigation, project name, a tappable status indicator light (tap to open a compact status details popover), and a top-right three-dots (**Board menu**) button containing primary actions, board settings, project tools, and host status. Scroll the board vertically to reach its notices, column tabs, and items.
 
-The **Working** count on the dashboard and **In progress** on the board show active items first and waiting items second. For example, **5/1** means five active and one waiting for a resource or a merge, six in total. When nothing is waiting, you see a single count.
+On the dashboard, **Queue** shows items that need your attention first and items ready to start second. For example, **2 • 5** means two need you and five are queued. Scheduled and routing items appear separately.
+
+The **Working** count on the dashboard and **In progress** on the board show active items first and waiting items second. For example, **5 • 1** on the dashboard or **5/1** on the board means five active and one waiting for a resource or a merge, six in total. When nothing is waiting, you see a single count.
 
 Tap a column tab to see its items, or tap a card to open the full item. Long branch names wrap in the **Ready to release** banner inside item details, and wide Markdown tables and unwrapped code scroll inside the item.
 
