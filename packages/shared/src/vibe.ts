@@ -2822,8 +2822,17 @@ export interface VibeActiveComposerLock {
   readonly message: string;
 }
 
+// A dedicated Release chat survives a handoff back to the Builder. The scheduler
+// gives it a four-byte hex suffix. Shared project releases use no suffix or :eN.
+export function vibeComposerItemId(threadId: ThreadId): VibeItemId | null {
+  if (!isVibeReleaseThreadId(threadId)) return vibeItemIdForThread(threadId);
+  const [, id, suffix, extra] = threadId.split(":");
+  if (extra !== undefined || !suffix || !/^[a-f0-9]{8}$/u.test(suffix)) return null;
+  return Option.getOrNull(decodeVibeItemId(id));
+}
+
 export function isVibeRoleComposerLockCandidateThreadId(threadId: ThreadId): boolean {
-  return vibeItemIdForThread(threadId) !== null;
+  return vibeComposerItemId(threadId) !== null;
 }
 
 /** Only the assigned chat accepts follow-ups while a role owns the item. */
@@ -2835,7 +2844,7 @@ export function resolveVibeActiveComposerLockForThread(input: {
   readonly reviews: ReadonlyArray<Pick<VibeReview, "itemId" | "reviewerThreadId" | "status">>;
 }): VibeActiveComposerLock | null {
   const { threadId, items, reviews } = input;
-  const itemId = vibeItemIdForThread(threadId);
+  const itemId = vibeComposerItemId(threadId);
   if (!itemId) return null;
   const item = items.find((row) => row.itemId === itemId);
   if (!item) return null;

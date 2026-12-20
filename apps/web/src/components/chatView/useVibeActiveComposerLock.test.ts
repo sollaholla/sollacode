@@ -35,5 +35,24 @@ it("recomputes assignment from the latest board after reconnect and chat switche
   for (const status of ["working", "reviewing", "waiting-resource"])
     expect(resolve({ ...state, boardResult: snapshot(status, false) })).toBeNull();
   expect(resolve({ ...state, boardResult: snapshot("working") })?.role).toBe("builder");
-  expect(resolve({ ...worker, boardResult: snapshot("working") })).toBeNull();
+  const working = { ...worker, boardResult: snapshot("working") };
+  expect(resolve(working)).toBeNull();
+  for (const id of [
+    "vibe-item:test:1",
+    "vibe-advisor:test",
+    "vibe-review:test:1",
+    "vibe-release:test:deadbeef",
+    "vibe-release:test:e1234567",
+  ]) {
+    expect(resolve({ ...working, threadId: ThreadId.make(id) })?.role).toBe("builder");
+  }
+  for (const id of [
+    "vibe-release:p",
+    "vibe-release:p:e1",
+    "vibe-release:other:deadbeef",
+    "vibe-deploy:test:1",
+    "ordinary",
+  ]) {
+    expect(resolve({ ...working, threadId: ThreadId.make(id) })).toBeNull();
+  }
 });

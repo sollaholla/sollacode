@@ -1,5 +1,11 @@
 import { resolveVibeActiveComposerLockForThread } from "@t3tools/shared/vibe";
-import { EnvironmentId, ThreadId, VibeItemId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  VibeItemId,
+} from "@t3tools/contracts";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { createRoot } from "react-dom/client";
@@ -10,6 +16,14 @@ import { MessagesTimeline } from "./MessagesTimeline";
 import { buildProps, buildUserTimelineEntry } from "./MessagesTimeline.fixtures";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import "../../index.css";
+
+const requestSuggestion = vi.hoisted(() =>
+  vi.fn(async () => ({
+    _tag: "Success",
+    value: { messageId: "message-1", suggestion: "Continue with that plan" },
+  })),
+);
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => requestSuggestion }));
 
 const environmentId = EnvironmentId.make("test");
 
@@ -274,5 +288,109 @@ it("follows the assignment across panes without moving drafts or sending on hand
     document.documentElement.classList.remove("dark");
     draft.setPrompt(builder.target, "");
     draft.setPrompt(reviewer.target, "");
+  }
+});
+
+it("allows a live Builder steer and removes the stopped Advisor suggestion on handoff", async () => {
+  const builder = makeComposer(ThreadId.make("vibe-item:pair:1"));
+  const advisor = makeComposer(ThreadId.make("vibe-advisor:pair"));
+  const itemId = VibeItemId.make("pair");
+  const host = document.createElement("div");
+  host.style.cssText = "display:grid;grid-template-columns:2fr 1fr;gap:12px";
+  document.body.append(host);
+  const root = createRoot(host);
+  const draft = useComposerDraftStore.getState();
+  const message = buildUserTimelineEntry("Plan ready").message;
+  const advisorThread: ChatComposerProps["activeThread"] = {
+    id: advisor.threadId,
+    environmentId,
+    projectId: ProjectId.make("project"),
+    title: "Advisor",
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "example" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    latestTurn: null,
+    createdAt: message.createdAt,
+    updatedAt: message.updatedAt,
+    archivedAt: null,
+    deletedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    messages: [{ ...message, role: "assistant" }],
+    proposedPlans: [],
+    activities: [],
+    checkpoints: [],
+    session: null,
+  };
+  const render = (advising: boolean) => {
+    const item = {
+      itemId,
+      status: "working" as const,
+      workerThreadId: builder.threadId,
+      advisorThreadId: advising ? advisor.threadId : null,
+    };
+    root.render(
+      [builder, advisor].map(({ threadId, props }) => {
+        const running = !advising && threadId === builder.threadId;
+        return (
+          <section key={threadId} style={{ minWidth: 0 }}>
+            <ChatComposer
+              {...props}
+              phase={running ? "running" : "ready"}
+              isInterruptible={running}
+              settings={{ ...props.settings, followUpSuggestionsEnabled: true }}
+              activeThread={threadId === advisor.threadId ? advisorThread : undefined}
+              vibeComposerLock={resolveVibeActiveComposerLockForThread({
+                threadId,
+                items: [item],
+                reviews: [],
+              })}
+            />
+          </section>
+        );
+      }),
+    );
+  };
+  const suggestion = () => host.querySelector('button[aria-label="Use this suggestion"]');
+  try {
+    await page.viewport(1440, 450);
+    render(true);
+    await vi.waitFor(() => expect(suggestion()).toBeTruthy(), { timeout: 4000 });
+    host.children[1]!.querySelector<HTMLElement>('[contenteditable="true"]')!.focus();
+    await userEvent.keyboard("Continue");
+    expect(suggestion()).toBeTruthy();
+    expect(host.children[0]?.querySelector('[contenteditable="true"]')).toBeNull();
+    render(false);
+    const editor = () => host.children[0]?.querySelector<HTMLElement>('[contenteditable="true"]');
+    await vi.waitFor(() => expect(editor()).toBeTruthy());
+    expect(suggestion()).toBeNull();
+    const sibling = host.children[1]!;
+    expect(sibling.querySelector('[contenteditable="true"]')).toBeNull();
+    const locked = sibling.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!;
+    expect(locked.getAttribute("aria-disabled")).toBe("true");
+    locked.focus();
+    await userEvent.keyboard("{Enter}");
+    locked.click();
+    sibling.querySelector("form")!.requestSubmit();
+    expect(advisor.onSend).not.toHaveBeenCalled();
+    expect(advisor.composerRef.current?.readSnapshot().value).toBe("Continue");
+    editor()!.focus();
+    await userEvent.keyboard("Check the new logs");
+    await vi.waitFor(() =>
+      expect(builder.composerRef.current?.readSnapshot().value).toBe("Check the new logs"),
+    );
+    if (import.meta.env.VITE_CAPTURE_VIBE_LOCK === "1") {
+      await page.screenshot({ path: "../../../../../.solla-cache/lock/builder-advisor.png" });
+    }
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(builder.onSend).toHaveBeenCalledTimes(1));
+    expect(advisor.onSend).not.toHaveBeenCalled();
+  } finally {
+    root.unmount();
+    host.remove();
+    draft.setPrompt(builder.target, "");
+    draft.setPrompt(advisor.target, "");
   }
 });

@@ -6,7 +6,7 @@ import * as NodeCrypto from "node:crypto";
 import * as PubSub from "effect/PubSub";
 import {
   resolveVibeActiveComposerLockForThread,
-  vibeItemIdForThread,
+  vibeComposerItemId,
   type VibeActiveComposerLock,
 } from "@t3tools/shared/vibe";
 import {
@@ -3408,7 +3408,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.mapError(mapStoreError("VibeStore.deployAlertCandidates")),
         ),
       getActiveComposerLockForThread: (threadId: ThreadId) => {
-        const itemId = vibeItemIdForThread(threadId);
+        const itemId = vibeComposerItemId(threadId);
         if (!itemId) return Effect.succeed(null);
         return sql<{
           readonly itemId: VibeItemId;
