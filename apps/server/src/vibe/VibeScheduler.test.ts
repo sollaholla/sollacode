@@ -5,6 +5,12 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 
+import { SharedContextState } from "../provider/sharedContextState.ts";
+import {
+  clearSharedHost,
+  registerSharedHostChat,
+  registerSharedHostContext,
+} from "../provider/sharedConversationRegistry.ts";
 import {
   CommandId,
   DEFAULT_SERVER_SETTINGS,
@@ -17603,6 +17609,131 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
         ),
       );
+    },
+  );
+
+  it.effect(
+    "protects a shared builder reservation across transient errors, resume and confirmed failure",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({
+          projectId,
+          hostResources: [
+            {
+              name: "GPU",
+              capacity: NonNegativeInt.make(90),
+              mode: "percentage",
+              kind: "preset",
+              presetId: "gpu",
+            },
+          ],
+        });
+        const item = yield* startItem(world, "Shared benchmark");
+        const threadId = item.workerThreadId!;
+        yield* boards.reviseItemResourceEstimates({
+          threadId,
+          requiredResources: [
+            { resource: "GPU", amount: NonNegativeInt.make(90), unit: "percent" },
+          ],
+        });
+        const leases = store.listItemResourceLeases(item.itemId);
+        const original = (yield* leases)[0]!;
+        assert.equal(original.origin, "reserved");
+        assert.equal(original.amount, 90);
+        // A previous command exited while the same worker continues its matrix.
+        yield* store.updateResourceLease({
+          leaseId: original.leaseId,
+          state: "held",
+          processToken: "exited",
+          holderEpoch: store.runtimeEpoch,
+          processObserved: true,
+          grantedAt: original.grantedAt,
+        });
+        const tick = Effect.gen(function* () {
+          yield* scheduler.drain;
+          yield* TestClock.adjust(Duration.millis(VIBE_TURN_ERROR_GRACE_MS + 1000));
+          yield* scheduler.drain;
+        });
+        yield* settleTurn(world, {
+          threadId,
+          messageId: item.promptMessageId!,
+          state: "error",
+          lastError: null,
+        });
+        const failedShell = world.shells.get(threadId)!;
+        const host = ThreadId.make("solla-shared:builder-test");
+        const context = new SharedContextState();
+        context.beginHostSession(host);
+        registerSharedHostChat(host, threadId);
+        registerSharedHostContext(host, context);
+        try {
+          context.upsertRequest({
+            chatId: threadId,
+            requestId: failedShell.latestTurn!.turnId,
+            workingDirectory: "/tmp/test",
+            mode: "default",
+            message: "test",
+            followUp: false,
+            timestamp: 0,
+          });
+          yield* tick;
+          assert.equal((yield* getItem(item.itemId)).status, "working");
+          assert.deepEqual(
+            (yield* leases).map((l) => l.leaseId),
+            [original.leaseId],
+          );
+          context.recordCompletedRequest(threadId);
+          const at = DateTime.formatIso(yield* DateTime.now);
+          world.shells.set(threadId, {
+            ...failedShell,
+            backgroundTasks: { count: 1, startedAt: at, lastActivityAt: at },
+          });
+          yield* tick;
+          assert.equal((yield* getItem(item.itemId)).status, "working");
+          assert.equal((yield* leases)[0]?.leaseId, original.leaseId);
+          world.shells.set(threadId, failedShell);
+          world.liveBuilder = threadId;
+          yield* tick;
+          assert.equal((yield* getItem(item.itemId)).status, "working");
+          assert.deepEqual(
+            (yield* leases).map((l) => l.leaseId),
+            [original.leaseId],
+          );
+          delete world.liveBuilder;
+          yield* store.saveItem({
+            ...(yield* getItem(item.itemId)),
+            workerActivityState: "retrying",
+          });
+          yield* tick;
+          const failed = yield* getItem(item.itemId);
+          assert.equal(failed.status, "needs-you");
+          assert.equal(failed.attention?.kind, "turn-failed");
+          assert.isNull(failed.workerActivityState);
+          assert.lengthOf(yield* leases, 0);
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`UPDATE vibe_items SET worker_activity_state='retrying' WHERE item_id=${item.itemId}`;
+          assert.isNull((yield* getItem(item.itemId)).workerActivityState);
+          world.liveBuilder = threadId;
+          yield* tick;
+          const resumed = yield* getItem(item.itemId);
+          assert.equal(resumed.status, "working");
+          assert.equal(resumed.workerActivityState, "running");
+          assert.isNull(resumed.attention);
+          assert.deepEqual(
+            (yield* leases).map((l) => [l.resourceKey, l.state, l.threadId, l.amount]),
+            [[original.resourceKey, "held", threadId, 90]],
+          );
+          delete world.liveBuilder;
+          yield* tick;
+          assert.lengthOf(yield* leases, 0);
+        } finally {
+          clearSharedHost(host);
+        }
+      }).pipe(Effect.provide(makeLayer(world)));
     },
   );
 

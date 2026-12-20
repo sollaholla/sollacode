@@ -1201,6 +1201,8 @@ function VibeItemCard({
   stopTooltip,
   onClearMergeWait,
   clearMergeWaitDisabled,
+  onRetry,
+  retryPending,
   onSteer,
   roleModelConfig,
   dragHandleProps,
@@ -1231,6 +1233,8 @@ function VibeItemCard({
   readonly stopTooltip?: string | undefined;
   readonly onClearMergeWait?: (() => void) | undefined;
   readonly clearMergeWaitDisabled?: boolean | undefined;
+  readonly onRetry?: (() => void) | undefined;
+  readonly retryPending?: boolean | undefined;
   readonly onSteer?: VibeItemSteerHandler | undefined;
   readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
   readonly dragHandleProps?: Record<string, unknown> | undefined;
@@ -1284,7 +1288,8 @@ function VibeItemCard({
   const hasMobileActions = !isOverlay && (mobileActions?.length ?? 0) > 0;
   const hasSwapMenu = !isOverlay && Boolean(onSwapStart && (swapOptions?.length ?? 0) > 0);
   const hasQuickAction =
-    !isOverlay && Boolean(hasSwapMenu || onStart || onClearMergeWait || onStop || steer.eligible);
+    !isOverlay &&
+    Boolean(hasSwapMenu || onRetry || onStart || onClearMergeWait || onStop || steer.eligible);
   const hasWorkflowChats =
     !isOverlay && Boolean(environmentId && workflowChats && workflowChats.chats.length > 0);
   const hasModelChip = !isOverlay && Boolean(roleModelConfig);
@@ -1819,6 +1824,22 @@ function VibeItemCard({
               data-slot="vibe-card-footer-actions"
               className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1"
             >
+              {onRetry ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  aria-label={`Retry ${item.title}`}
+                  disabled={retryPending}
+                  className={cn(VIBE_CARD_INTERACTIVE_CONTROL_CLASS, "shrink-0")}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onRetry();
+                  }}
+                >
+                  Retry
+                </Button>
+              ) : null}
               <VibeItemSteerTrigger item={item} steer={steer} variant="card" />
               {onClearMergeWait ? (
                 <Button
@@ -2053,6 +2074,8 @@ function DraggableActiveCard({
   stopTooltip,
   onClearMergeWait,
   clearMergeWaitDisabled,
+  onRetry,
+  retryPending,
   onSteer,
   roleModelConfig,
   mobileActions,
@@ -2074,6 +2097,8 @@ function DraggableActiveCard({
   readonly stopTooltip?: string | undefined;
   readonly onClearMergeWait?: (() => void) | undefined;
   readonly clearMergeWaitDisabled?: boolean | undefined;
+  readonly onRetry?: (() => void) | undefined;
+  readonly retryPending?: boolean | undefined;
   readonly onSteer?: VibeItemSteerHandler | undefined;
   readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
@@ -2118,6 +2143,8 @@ function DraggableActiveCard({
         stopTooltip={stopTooltip}
         onClearMergeWait={onClearMergeWait}
         clearMergeWaitDisabled={clearMergeWaitDisabled}
+        onRetry={onRetry}
+        retryPending={retryPending}
         onSteer={onSteer}
         roleModelConfig={roleModelConfig}
         dragHandleProps={canDrag ? { ...attributes, ...listeners } : undefined}
@@ -2365,6 +2392,7 @@ export function VibeBoardPage({
   const acceptItem = useAtomCommand(vibeEnvironment.acceptItem, { reportFailure: false });
   const startItem = useAtomCommand(vibeEnvironment.startItem, { reportFailure: false });
   const clearMergeWait = useAtomCommand(vibeEnvironment.clearMergeWait, { reportFailure: false });
+  const retryItem = useAtomCommand(vibeEnvironment.retryItem, { reportFailure: false });
   const steerItem = useAtomCommand(vibeEnvironment.steerItem, { reportFailure: false });
   const clearInterruptHold = useAtomCommand(vibeEnvironment.clearInterruptHold, {
     reportFailure: false,
@@ -4693,6 +4721,27 @@ export function VibeBoardPage({
         settledItem: { itemId: updatedItem.itemId, updatedAt: updatedItem.updatedAt },
       };
     });
+  }
+
+  async function handleRetryItem(item: VibeItem) {
+    if (pendingItemIds.has(item.itemId) || pendingItemIdsRef.current.has(item.itemId)) return;
+    markItemPending(item.itemId, true);
+    try {
+      const result = await retryItem({
+        environmentId,
+        input: { itemId: item.itemId },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: `Could not retry "${item.title}"`,
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      }
+    } finally {
+      markItemPending(item.itemId, false);
+    }
   }
 
   async function handleClearMergeWait(item: VibeItem) {
@@ -7814,6 +7863,8 @@ export function VibeBoardPage({
                               selected={selectedItemId === item.itemId}
                               canAcceptToDone={acceptEligible}
                               onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                              onRetry={() => void handleRetryItem(item)}
+                              retryPending={pendingItemIds.has(item.itemId)}
                               onSteer={(message, attachments) =>
                                 handleSteerItem(item, message, attachments)
                               }
@@ -7857,6 +7908,8 @@ export function VibeBoardPage({
                                 tagStyles={board?.tagStyles}
                                 selected={selectedItemId === item.itemId}
                                 roleModelConfig={itemRoleModelConfig}
+                                onRetry={() => void handleRetryItem(item)}
+                                retryPending={pendingItemIds.has(item.itemId)}
                                 onSelect={(event) => openItem(item.itemId, event.currentTarget)}
                               />
                             ))}
