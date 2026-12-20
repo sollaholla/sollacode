@@ -3295,6 +3295,28 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         statusCountRows(undefined).pipe(Effect.mapError(mapStoreError("VibeStore.statusCounts"))),
       reviewCounts: () =>
         reviewCountRows(undefined).pipe(Effect.mapError(mapStoreError("VibeStore.reviewCounts"))),
+      // Only the role currently assigned to an item owns it. A completed
+      // advisor, review or deployment can still appear in the chat history.
+      activeRoleThreads: () =>
+        sql<{
+          projectId: ProjectId;
+          itemId: VibeItemId | null;
+          threadId: ThreadId | null;
+        }>`
+          SELECT i.project_id AS projectId, i.item_id AS itemId,
+            CASE i.status
+              WHEN 'working' THEN COALESCE(i.advisor_thread_id, i.worker_thread_id)
+              WHEN 'reviewing' THEN r.reviewer_thread_id
+              WHEN 'merging' THEN i.release_thread_id
+            END AS threadId
+          FROM vibe_items i
+          LEFT JOIN vibe_reviews r ON r.review_id = i.active_review_id
+            AND r.item_id = i.item_id AND r.status = 'running'
+          WHERE i.status IN ('working','reviewing','merging')
+          UNION ALL
+          SELECT project_id, NULL, deploy_thread_id FROM vibe_releases WHERE deploy_status = 'running'
+          ORDER BY projectId, itemId, threadId
+        `.pipe(Effect.mapError(mapStoreError("VibeStore.activeRoleThreads"))),
       activeTitles: () =>
         activeTitleRows(undefined).pipe(Effect.mapError(mapStoreError("VibeStore.activeTitles"))),
       attentionItems: () =>

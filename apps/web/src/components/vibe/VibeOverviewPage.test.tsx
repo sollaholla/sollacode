@@ -4,6 +4,8 @@ import type {
   EnvironmentId,
   HostVitals,
   ProjectId,
+  ProviderInstanceId,
+  ThreadId,
   VibeBoardSummary,
   VibeReleaseId,
   VibeItemId,
@@ -48,15 +50,26 @@ const fixture = vi.hoisted(() => ({
   askChatsToCleanStorage: vi.fn(async () =>
     AsyncResult.success({ requested: 1, skipped: 0, failed: 0 }),
   ),
+  threads: [] as Array<{
+    id: string;
+    archivedAt: null;
+    modelSelection: { instanceId: string };
+    session?: { status: string; providerInstanceId: string };
+  }>,
   configs: new Map<
     string,
-    { readonly vibeBoards?: boolean; readonly environment: { readonly label: string } }
+    {
+      providers?: { instanceId: string; driver: string }[];
+      readonly vibeBoards?: boolean;
+      readonly environment: { readonly label: string };
+    }
   >(),
   projects: [] as Array<{
     readonly environmentId: EnvironmentId;
     readonly id: ProjectId;
     readonly title: string;
     readonly workspaceRoot: string;
+    defaultModelSelection?: { instanceId: string };
   }>,
   boards: [] as Array<VibeBoardSummary>,
   projectOverviews: [] as Array<{
@@ -110,6 +123,10 @@ vi.mock("../../state/entities", () => ({
   useActiveEnvironmentId: () => fixture.activeEnvironmentId,
   useProject: () => null,
   useProjects: () => fixture.projects,
+  useThreadShellsForProjectRefs: () => {
+    useFixtureVersion();
+    return fixture.threads;
+  },
   useThreadShell: () => null,
   useThreadShells: () => [],
 }));
@@ -261,6 +278,7 @@ describe("VibeOverviewPage", () => {
     fixture.configs = new Map([
       ["env-1", { vibeBoards: true, environment: { label: "Studio Mac" } }],
     ]);
+    fixture.threads = [];
     fixture.projects = [];
     fixture.boards = [];
     fixture.overviewResult = AsyncResult.success({ boards: fixture.boards });
@@ -1671,6 +1689,118 @@ describe("VibeOverviewPage", () => {
       container.remove();
     }
   });
+
+  defineTest(
+    "shows dashboard providers for the current assignment and falls back only when idle",
+    async () => {
+      const page = inBrowser ? (await import("vite-plus/test/browser")).page : null;
+      if (page) await import("../../index.css");
+      fixture.configs.get("env-1")!.providers = [
+        { instanceId: "one", driver: "codex" },
+        { instanceId: "two", driver: "codex" },
+        { instanceId: "three", driver: "claudeAgent" },
+        { instanceId: "custom", driver: "local" },
+        { instanceId: "four", driver: "cursor" },
+      ];
+      const projectId = "alpha" as ProjectId;
+      fixture.projects = [
+        {
+          id: projectId,
+          title: "Alpha",
+          environmentId: "env-1" as EnvironmentId,
+          workspaceRoot: "/tmp/alpha",
+          defaultModelSelection: { instanceId: "three" },
+        },
+      ];
+      function setUsage(providerUsage: NonNullable<VibeBoardSummary["providerUsage"]>) {
+        fixture.boards = [makeBoardSummary(projectId, { providerUsage })];
+        fixture.overviewResult = AsyncResult.success({ boards: fixture.boards });
+      }
+      setUsage({
+        source: "selected",
+        instanceIds: ["one", "two", "custom", "four"] as ProviderInstanceId[],
+        useProjectDefault: true,
+      });
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      const logos = () =>
+        container.querySelector<HTMLElement>('[data-slot="vibe-project-providers"]');
+      const label = () => logos()?.querySelector(".sr-only")?.textContent;
+      const dark = document.documentElement.classList.contains("dark");
+      try {
+        await act(async () =>
+          root.render(
+            <TooltipProvider delay={0}>
+              <SidebarProvider>
+                <VibeOverviewPage />
+              </SidebarProvider>
+            </TooltipProvider>,
+          ),
+        );
+        expect(label()).toBe("Selected providers: Codex, Claude, Local, Cursor");
+        expect(logos()?.textContent).toContain("LO+1");
+        const button = logos()!.closest("button")!;
+        expect(button.querySelector("button")).toBeNull();
+        button.focus();
+        expect(document.activeElement).toBe(button);
+        if (page) {
+          for (const width of [1280, 320])
+            for (const isDark of [false, true]) {
+              document.documentElement.classList.toggle("dark", isDark);
+              await act(async () => page.viewport(width, 760));
+              expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth + 1);
+              expect(logos()!.getBoundingClientRect().height).toBeLessThanOrEqual(18);
+            }
+          const { userEvent } = await import("vite-plus/test/browser");
+          await act(async () => userEvent.hover(logos()!));
+          await vi.waitFor(() =>
+            expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toBe(
+              label(),
+            ),
+          );
+          await act(async () => userEvent.unhover(logos()!));
+        }
+        fixture.threads = [
+          { id: "prior", archivedAt: null, modelSelection: { instanceId: "custom" } },
+          {
+            id: "current",
+            archivedAt: null,
+            modelSelection: { instanceId: "three" },
+            session: { status: "running", providerInstanceId: "one" },
+          },
+        ];
+        setUsage({ source: "active", threadIds: ["current"] as ThreadId[] });
+        await act(async () => publishFixture());
+        expect(label()).toBe("Active providers: Codex");
+        fixture.threads = [
+          {
+            ...fixture.threads.at(-1)!,
+            session: { status: "running", providerInstanceId: "three" },
+          },
+        ];
+        await act(async () => publishFixture());
+        expect(label()).toBe("Active providers: Claude");
+        await act(async () => logos()!.click());
+        expect(fixture.navigate).toHaveBeenCalledOnce();
+        fixture.threads = [
+          {
+            ...fixture.threads.at(-1)!,
+            session: { status: "running", providerInstanceId: "missing" },
+          },
+        ];
+        await act(async () => publishFixture());
+        expect(logos()).toBeNull();
+        fixture.threads = [];
+        await act(async () => publishFixture());
+        expect(logos()).toBeNull();
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        document.documentElement.classList.toggle("dark", dark);
+      }
+    },
+  );
 
   defineTest("shows active and waiting counts separately on dashboard Working tiles", async () => {
     const page = inBrowser ? (await import("vite-plus/test/browser")).page : null;

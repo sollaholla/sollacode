@@ -11,7 +11,12 @@ import {
   vibeOverviewPriorityRank,
   type VibeBoardDisplayStatus,
 } from "@t3tools/client-runtime/state/vibe-board-status";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { formatAssignmentProviderName } from "@t3tools/client-runtime/state/thread-provider-assignments";
+import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import type {
+  ServerProvider,
+  ProviderInstanceId,
   EnvironmentId,
   OrchestrationProjectDailyTokens,
   ProjectId,
@@ -42,7 +47,11 @@ import { DEFAULT_TIMESTAMP_FORMAT } from "@t3tools/contracts/settings";
 import { vibeHeaderLayout } from "./vibeHeaderLayout";
 import { useProjectOverviews } from "../../lib/projectStatisticsState";
 import { cn } from "../../lib/utils";
-import { useActiveEnvironmentId, useProjects } from "../../state/entities";
+import {
+  useActiveEnvironmentId,
+  useProjects,
+  useThreadShellsForProjectRefs,
+} from "../../state/entities";
 import { useEnvironment, usePrimaryEnvironmentId } from "../../state/environments";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { vibeEnvironment } from "../../state/vibe";
@@ -231,6 +240,7 @@ interface OverviewCardEntry {
     readonly id: ProjectId;
     readonly name: string;
     readonly cwd: string;
+    readonly defaultInstanceId: ProviderInstanceId | null;
   };
   readonly board: VibeBoardSummary | null;
   readonly series: ReadonlyArray<OrchestrationProjectDailyTokens>;
@@ -263,11 +273,76 @@ function compareOverviewEntries(left: OverviewCardEntry, right: OverviewCardEntr
   return left.project.name.localeCompare(right.project.name);
 }
 
+function ProjectProviders({
+  entry,
+  providers,
+}: {
+  readonly entry: OverviewCardEntry;
+  readonly providers: readonly ServerProvider[];
+}) {
+  const usage = entry.board?.providerUsage;
+  const active = usage?.source === "active";
+  const refs = useMemo(
+    () => (active ? [scopeProjectRef(entry.environmentId, entry.project.id)] : []),
+    [active, entry.environmentId, entry.project.id],
+  );
+  const threads = useThreadShellsForProjectRefs(refs);
+  if (!usage) return null;
+  const ids = new Set<ProviderInstanceId>();
+  if (usage.source === "active") {
+    // An assigned chat can switch providers without a board change. Never guess
+    // from the defaults while its shell or provider configuration is loading.
+    const assigned = new Set(usage.threadIds);
+    for (const thread of threads) {
+      if (thread.archivedAt !== null || !assigned.has(thread.id)) continue;
+      const session = thread.session;
+      ids.add(
+        (session?.status === "running" ? session.providerInstanceId : null) ??
+          thread.modelSelection.instanceId,
+      );
+    }
+  } else {
+    for (const id of usage.instanceIds) ids.add(id);
+    if (usage.useProjectDefault && entry.project.defaultInstanceId)
+      ids.add(entry.project.defaultInstanceId);
+  }
+  const drivers = [...new Set(providers.filter((p) => ids.has(p.instanceId)).map((p) => p.driver))];
+  if (!drivers.length) return null;
+  const names = drivers.map(formatAssignmentProviderName);
+  const label = (active ? "Active providers" : "Selected providers") + ": " + names.join(", ");
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={<span />}
+        data-slot="vibe-project-providers"
+        className="relative z-10 inline-flex shrink-0 items-center text-foreground"
+      >
+        <span className="sr-only">{label}</span>
+        <span aria-hidden="true" className="inline-flex items-center gap-1">
+          {drivers.slice(0, 3).map((driver, index) => (
+            <ProviderInstanceIcon
+              key={driver}
+              driverKind={driver}
+              displayName={names[index]!}
+              iconClassName="size-3.5"
+              className="size-3.5"
+            />
+          ))}
+          {drivers.length > 3 ? <span className="text-[11px]">+{drivers.length - 3}</span> : null}
+        </span>
+      </TooltipTrigger>
+      <TooltipPopup>{label}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
 function VibeProjectCard({
+  providers,
   entry,
   showEnvironmentLabel,
 }: {
   readonly entry: OverviewCardEntry;
+  readonly providers: readonly ServerProvider[];
   readonly showEnvironmentLabel: boolean;
 }) {
   const navigate = useNavigate();
@@ -367,6 +442,7 @@ function VibeProjectCard({
           <BotIcon className="size-3.5" />
           <span className="tabular-nums font-semibold text-foreground">{activeAgents}</span>
           <span>/ {maxAgents} agents</span>
+          <ProjectProviders entry={entry} providers={providers} />
         </span>
         {(scheduled > 0 || routing > 0) && (
           <span
@@ -650,14 +726,16 @@ export function VibeOverviewPage() {
   const overflowStorageEnvironments = orderedStorageEnvironments.slice(layout.storageSlots);
 
   const projectsByEnv = useMemo(() => {
-    const map = new Map<
-      EnvironmentId,
-      Array<{ readonly id: ProjectId; readonly name: string; readonly cwd: string }>
-    >();
+    const map = new Map<EnvironmentId, Array<OverviewCardEntry["project"]>>();
     for (const project of allProjects) {
       if (isBuiltInProject(project)) continue;
       const list = map.get(project.environmentId) ?? [];
-      list.push({ id: project.id, name: project.title, cwd: project.workspaceRoot });
+      list.push({
+        id: project.id,
+        name: project.title,
+        cwd: project.workspaceRoot,
+        defaultInstanceId: project.defaultModelSelection?.instanceId ?? null,
+      });
       map.set(project.environmentId, list);
     }
     for (const list of map.values()) {
@@ -1002,6 +1080,7 @@ export function VibeOverviewPage() {
                 <VibeProjectCard
                   key={`${entry.environmentId}:${entry.project.id}`}
                   entry={entry}
+                  providers={configs.get(entry.environmentId)?.providers ?? []}
                   showEnvironmentLabel={vibeEnvironments.length > 1}
                 />
               ))}

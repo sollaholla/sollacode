@@ -9701,6 +9701,39 @@ describe("VibeBoards", () => {
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
+  it.effect(
+    "reports selected dashboard providers when idle and only current role threads during work",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const reviewer = { ...model, instanceId: ProviderInstanceId.make("second") };
+        yield* boards.updateBoard({
+          projectId,
+          modelSelection: model,
+          reviewerModelSelection: reviewer,
+          releaseModelSelection: reviewer,
+        });
+        const usage = Effect.map(boards.overview, (overview) => overview.boards[0]?.providerUsage);
+        assert.deepStrictEqual(yield* usage, {
+          source: "selected",
+          instanceIds: [model.instanceId, reviewer.instanceId],
+          useProjectDefault: false,
+        });
+        const item = yield* startItem(world);
+        assert.deepStrictEqual(yield* usage, {
+          source: "active",
+          threadIds: [item.workerThreadId!],
+        });
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        assert.deepStrictEqual(yield* usage, {
+          source: "active",
+          threadIds: [review.reviewerThreadId],
+        });
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
   it.effect("summarizes every board for the overview", () => {
     const world = newWorld();
     return Effect.gen(function* () {

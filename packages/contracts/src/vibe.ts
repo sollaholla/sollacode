@@ -11,6 +11,7 @@ import {
   TrimmedNonEmptyString,
   TrimmedString,
 } from "./baseSchemas.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
 import { ModelSelection } from "./orchestration/model.ts";
 import { ChatImageAttachment, UploadChatImageAttachment } from "./orchestration/shared.ts";
 
@@ -1529,6 +1530,17 @@ export const VibeItemChatLink = Schema.Struct({
 export type VibeItemChatLink = typeof VibeItemChatLink.Type;
 
 export const VibeBoardSummary = Schema.Struct({
+  /** Active assignments use live thread models. An empty list means assignment is pending. */
+  providerUsage: Schema.optionalKey(
+    Schema.Union([
+      Schema.Struct({ source: Schema.Literal("active"), threadIds: Schema.Array(ThreadId) }),
+      Schema.Struct({
+        source: Schema.Literal("selected"),
+        instanceIds: Schema.Array(ProviderInstanceId),
+        useProjectDefault: Schema.Boolean,
+      }),
+    ]),
+  ),
   itemChatLinks: Schema.optionalKey(Schema.Array(VibeItemChatLink)),
   projectId: ProjectId,
   status: VibeBoardStatus,
