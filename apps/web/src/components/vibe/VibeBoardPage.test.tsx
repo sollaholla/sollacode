@@ -130,6 +130,7 @@ const fixture = vi.hoisted(() => ({
       >
     >(),
   renameTag: vi.fn(async () => ({ _tag: "Success" })),
+  steerAutoIntake: vi.fn(async (_input: unknown) => ({ _tag: "Success" })),
   autoIntake: vi.fn(async (_args?: unknown) => ({
     _tag: "Success" as const,
     value: { threadId: "thread-intake-1" as ThreadId },
@@ -145,6 +146,11 @@ const fixture = vi.hoisted(() => ({
   createItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   clearMergeWait: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  retryItem: vi.fn(
+    async (
+      _input: unknown,
+    ): Promise<{ _tag: "Success" } | { _tag: "Failure"; cause: unknown }> => ({ _tag: "Success" }),
+  ),
   steerItem: vi.fn(
     async (
       _args?: unknown,
@@ -507,6 +513,7 @@ vi.mock("../../state/vibe", () => ({
     steerBoard: { _tag: "steerBoard" },
     setWorktreeRetention: { _tag: "setWorktreeRetention" },
     createItem: { _tag: "createItem" },
+    steerAutoIntake: { _tag: "steerAutoIntake" },
     autoIntake: { _tag: "autoIntake" },
     renameTag: { _tag: "renameTag" },
     shipRelease: { _tag: "shipRelease" },
@@ -514,6 +521,7 @@ vi.mock("../../state/vibe", () => ({
     acceptItem: { _tag: "acceptItem" },
     startItem: { _tag: "startItem" },
     clearMergeWait: { _tag: "clearMergeWait" },
+    retryItem: { _tag: "retryItem" },
     steerItem: { _tag: "steerItem" },
     moveItem: { _tag: "moveItem" },
     clearInterruptHold: { _tag: "clearInterruptHold" },
@@ -530,12 +538,14 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "updateBoard") return fixture.updateBoard;
     if (cmd?._tag === "steerBoard") return fixture.steerBoard;
     if (cmd?._tag === "renameTag") return fixture.renameTag;
+    if (cmd?._tag === "steerAutoIntake") return fixture.steerAutoIntake;
     if (cmd?._tag === "autoIntake") return fixture.autoIntake;
     if (cmd?._tag === "interruptTurn") return fixture.interruptTurn;
     if (cmd?._tag === "setWorktreeRetention") return fixture.setWorktreeRetention;
     if (cmd?._tag === "createItem") return fixture.createItem;
     if (cmd?._tag === "startItem") return fixture.startItem;
     if (cmd?._tag === "clearMergeWait") return fixture.clearMergeWait;
+    if (cmd?._tag === "retryItem") return fixture.retryItem;
     if (cmd?._tag === "steerItem") return fixture.steerItem;
     if (cmd?._tag === "moveItem") return fixture.moveItem;
     if (cmd?._tag === "startProviderAccountSwitch") return fixture.startProviderAccountSwitch;
@@ -9448,6 +9458,91 @@ describe("VibeBoardPage", () => {
     },
   );
 
+  defineTest(
+    "steers the selected Auto-route once and discards cancelled or stale input",
+    async () => {
+      if (inBrowser) await import("../../index.css");
+      fixture.steerAutoIntake.mockClear();
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
+      const requests = ["First", "Second"].map((title) => ({
+        id: `${VIBE_INTAKE_THREAD_ID_PREFIX}${PROJECT_ID}:${title}` as ThreadId,
+        title,
+        createdAt: new Date().toISOString(),
+        archivedAt: null,
+        session: { status: "running", activeTurnId: "turn-" + title },
+        latestTurn: {
+          state: "running" as const,
+          startedAt: new Date().toISOString(),
+          completedAt: null,
+        },
+        pendingWork: null,
+        backgroundTasks: null,
+        latestToolSummary: null,
+      }));
+      fixture.projectThreads = requests;
+      const container = document.createElement("div");
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const trigger = (title: string) =>
+        container.querySelector<HTMLButtonElement>(
+          `button[aria-label="Steer Auto-route: ${title}"]`,
+        )!;
+      const open = async (title: string) => {
+        await act(async () => trigger(title).click());
+        const editor = container.querySelector<HTMLTextAreaElement>(
+          `textarea[aria-label="Steering instruction for ${title}"]`,
+        )!;
+        expect(document.activeElement).toBe(editor);
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+            editor,
+            "  Only mobile  ",
+          );
+          editor.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        return editor;
+      };
+      try {
+        await render();
+        await open("First");
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('button[aria-label="Cancel steering"]')!
+            .click(),
+        );
+        expect(document.activeElement).toBe(trigger("First"));
+        expect(fixture.steerAutoIntake).not.toHaveBeenCalled();
+        const editor = await open("Second");
+        await act(async () => {
+          for (let i = 0; i < 2; i++)
+            editor.dispatchEvent(
+              new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+            );
+        });
+        expect(fixture.steerAutoIntake).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: {
+            projectId: PROJECT_ID,
+            threadId: requests[1]!.id,
+            activeTurnId: "turn-Second",
+            message: "Only mobile",
+          },
+        });
+        await open("First");
+        fixture.projectThreads = [requests[1]!];
+        await render();
+        expect(trigger("First")).toBeNull();
+        expect(
+          container.querySelector('textarea[aria-label="Steering instruction for First"]'),
+        ).toBeNull();
+        expect(fixture.steerAutoIntake).toHaveBeenCalledTimes(1);
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
   it("renders active Auto-route intake chats in Queue with open-chat link, cancel action, and automatic clearing", async () => {
     const intakeThreadId = `${VIBE_INTAKE_THREAD_ID_PREFIX}${PROJECT_ID}:abc123` as ThreadId;
     const finishedIntakeId = `${VIBE_INTAKE_THREAD_ID_PREFIX}${PROJECT_ID}:done99` as ThreadId;
@@ -9526,7 +9621,9 @@ describe("VibeBoardPage", () => {
             resolveInterrupt = resolve;
           }),
       );
-      const cancelBtn = card.querySelector<HTMLButtonElement>("button");
+      const cancelBtn = card.querySelector<HTMLButtonElement>(
+        'button[aria-label^="Cancel Auto-route:"]',
+      );
       expect(cancelBtn?.textContent).toContain("Cancel");
 
       await act(async () => {
@@ -9666,7 +9763,9 @@ describe("VibeBoardPage", () => {
         _tag: "Failure",
         cause: Cause.fail(new Error("Remote unreachable")),
       });
-      const cancelBtn = card.querySelector<HTMLButtonElement>("button")!;
+      const cancelBtn = card.querySelector<HTMLButtonElement>(
+        'button[aria-label^="Cancel Auto-route:"]',
+      )!;
       await act(async () => {
         cancelBtn.click();
       });
@@ -12133,7 +12232,9 @@ describe("VibeBoardPage", () => {
 
   it("supports board-level Steer action, active Steering status, clickable steering chat link, Stop, and clean reset across desktop and mobile", async () => {
     const steerThreadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:steer-42` as ThreadId;
-    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [{ ...makeItem("tagged", "queued"), tags: ["ui" as VibeTag] }] }),
+    );
     const container = document.createElement("div");
     document.body.appendChild(container);
     const { render, unmount } = renderBoard(container);
@@ -12175,7 +12276,7 @@ describe("VibeBoardPage", () => {
       // Server snapshot pushes active Steering state -> Steering status & clickable chat link appear
       fixture.boardResult = AsyncResult.success(
         makeSnapshot({
-          items: [],
+          items: [{ ...makeItem("tagged", "queued"), tags: ["ui" as VibeTag] }],
           steering: {
             active: true,
             threadId: steerThreadId,
@@ -12191,6 +12292,13 @@ describe("VibeBoardPage", () => {
       );
       expect(statusBadge?.textContent).toBe("Steering");
       expect(statusBadge?.getAttribute("role")).toBe("status");
+      expect(container.querySelector('[data-testid="vibe-board-steer-button"]')).toBeNull();
+      const filter = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-filter-toggle"]',
+      )!;
+      await act(async () => filter.click());
+      expect(filter.getAttribute("aria-expanded")).toBe("true");
+      await act(async () => filter.click());
       const activeChatLink = container.querySelector<HTMLAnchorElement>(
         '[data-testid="vibe-board-steering-chat-link"]',
       );
@@ -12214,7 +12322,7 @@ describe("VibeBoardPage", () => {
       // Once steering finishes/stops, Steering status clears cleanly while Steering chat link remains reachable for follow-ups
       fixture.boardResult = AsyncResult.success(
         makeSnapshot({
-          items: [],
+          items: [{ ...makeItem("tagged", "queued"), tags: ["ui" as VibeTag] }],
           steering: {
             active: false,
             threadId: steerThreadId,
@@ -12236,6 +12344,12 @@ describe("VibeBoardPage", () => {
         environmentId: ENV_ID,
         threadId: steerThreadId,
       });
+      const restored = container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="vibe-board-steer-button"]',
+      );
+      expect(restored).toHaveLength(1);
+      await act(async () => restored[0]!.click());
+      expect(document.querySelector('[data-slot="dialog-popup"] textarea')).not.toBeNull();
     } finally {
       await unmount();
       container.remove();
@@ -12246,10 +12360,11 @@ describe("VibeBoardPage", () => {
     "renders board-level Steer controls and active Steering strip cleanly across desktop and narrow 375px mobile in light and dark themes",
     async () => {
       const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
       const steerThreadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:steer-geo` as ThreadId;
       fixture.boardResult = AsyncResult.success(
         makeSnapshot({
-          items: [],
+          items: [{ ...makeItem("tagged", "queued"), tags: ["ui" as VibeTag] }],
           steering: {
             active: true,
             threadId: steerThreadId,
@@ -12278,7 +12393,15 @@ describe("VibeBoardPage", () => {
           const desktopLink = container.querySelector<HTMLAnchorElement>(
             '[data-testid="vibe-board-steering-chat-link"]',
           )!;
-          expect(desktopSteerBtn.getBoundingClientRect().height).toBeLessThanOrEqual(32);
+          expect(desktopSteerBtn).toBeNull();
+          const tools = container.querySelector<HTMLElement>(
+            '[data-slot="vibe-board-summary-tools"]',
+          )!;
+          const filter = tools.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-filter-toggle"]',
+          )!;
+          expect(filter.getBoundingClientRect().width).toBeGreaterThan(0);
+          expect(tools.clientWidth).toBeLessThanOrEqual(filter.offsetWidth + 1);
           expect(desktopLink.getBoundingClientRect().height).toBeLessThanOrEqual(28);
           expect(desktopStrip.scrollWidth).toBeLessThanOrEqual(desktopStrip.clientWidth + 1);
 
@@ -13055,6 +13178,167 @@ describe("VibeBoardPage", () => {
       container.remove();
     }
   });
+
+  defineTest(
+    "shows active and waiting counts in both In progress headers",
+    async () => {
+      const page = inBrowser ? (await import("vite-plus/test/browser")).page : null;
+      if (page) await import("../../index.css");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        for (const [active, waiting, label] of [
+          [6, 0, "6"],
+          [5, 1, "5/1"],
+          [0, 2, "0/2"],
+          [12, 10, "12/10"],
+          [1, 0, "1"],
+        ] as const) {
+          fixture.boardResult = AsyncResult.success(
+            makeSnapshot({
+              items: [
+                ...Array.from({ length: active }, (_, i) => makeItem("active-" + i, "working")),
+                ...Array.from({ length: waiting }, (_, i) =>
+                  makeItem("waiting-" + i, i % 2 ? "waiting-merge" : "waiting-resource"),
+                ),
+                makeItem("queued", "queued"),
+              ],
+            }),
+          );
+          await render();
+          const badge = container.querySelector<HTMLElement>(
+            '[data-slot="vibe-in-progress-count"]',
+          )!;
+          const tab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) =>
+            t.textContent?.startsWith("In progress"),
+          )!;
+          expect(badge.firstElementChild?.textContent).toBe(label);
+          expect(tab.lastElementChild?.textContent).toBe(label);
+          if (!waiting) {
+            expect(tab.hasAttribute("aria-label")).toBe(false);
+            continue;
+          }
+          const detail =
+            active + " active, " + waiting + " waiting, " + (active + waiting) + " total";
+          expect(tab.getAttribute("aria-label")).toBe("In progress, " + detail);
+          expect(tab.title).toBe(detail);
+          expect(badge.textContent).toContain(detail);
+          if (page && active === 12) {
+            for (const width of [1280, 320]) {
+              await act(async () => page.viewport(width, 760));
+              await render();
+              const visible = width === 320 ? tab : badge;
+              if (width === 320) {
+                await act(async () => tab.click());
+                expect(tab.getAttribute("aria-selected")).toBe("true");
+              } else {
+                await act(async () => badge.focus());
+                expect(document.activeElement).toBe(badge);
+                const popup = () => document.querySelector('[data-slot="tooltip-popup"]');
+                await vi.waitFor(async () => {
+                  await act(
+                    async () =>
+                      new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+                  );
+                  expect(popup()?.textContent).toContain(detail);
+                });
+                await act(async () => badge.blur());
+                await vi.waitFor(async () => {
+                  await act(
+                    async () =>
+                      new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+                  );
+                  expect(popup()).toBeNull();
+                });
+              }
+              expect(visible.clientWidth).toBeGreaterThan(0);
+              expect(visible.scrollWidth).toBeLessThanOrEqual(visible.clientWidth + 1);
+              expect(visible.getBoundingClientRect().height).toBeLessThan(32);
+            }
+          }
+        }
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+    20000,
+  );
+
+  defineTest(
+    "offers direct Retry once per request on Needs you cards with stale activity",
+    async () => {
+      const at = new Date(Date.now() - 18 * 60000).toISOString();
+      const item: VibeItem = {
+        ...makeItem("blocked", "needs-you"),
+        title: "Check GPU results",
+        workerActivityState: "retrying",
+        lastWorkerActivityAt: at,
+        attention: { kind: "turn-failed", message: "The agent's turn failed.", at },
+      };
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [item] }));
+      fixture.retryItem.mockClear().mockResolvedValueOnce({
+        _tag: "Failure",
+        cause: Cause.fail(new Error("Worker unavailable")),
+      });
+      const toast = vi.spyOn(toastManager, "add");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        const page = inBrowser ? (await import("vite-plus/test/browser")).page : null;
+        if (page) {
+          await import("../../index.css");
+          await page.viewport(1280, 820);
+        }
+        await render();
+        const retry = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Retry Check GPU results"]',
+        )!;
+        expect(retry.textContent).toBe("Retry");
+        expect(container.textContent).not.toContain("Retrying");
+        expect(container.textContent).toContain("The agent's turn failed.");
+        if (page) {
+          for (const width of [1280, 375]) {
+            await act(async () => page.viewport(width, 820));
+            await render();
+            if (width === 375)
+              await act(async () => page.getByRole("tab", { name: /^Needs you/ }).click());
+            document.documentElement.classList.toggle("dark", width === 375);
+            await act(async () => {
+              await new Promise((r) => setTimeout(r, 80));
+            });
+            retry.scrollIntoView({ block: "center" });
+            expect(retry.getBoundingClientRect().height).toBeGreaterThan(0);
+            expect(retry.getBoundingClientRect().height).toBeLessThan(40);
+          }
+        }
+        await act(async () => {
+          retry.click();
+          retry.click();
+        });
+        expect(fixture.retryItem).toHaveBeenCalledTimes(1);
+        expect(fixture.retryItem).toHaveBeenCalledWith({
+          environmentId: expect.any(String),
+          input: { itemId: item.itemId },
+        });
+        expect(toast).toHaveBeenCalledWith(
+          expect.objectContaining({ type: "error", description: "Worker unavailable" }),
+        );
+        expect(retry.disabled).toBe(false);
+        await act(async () => retry.click());
+        expect(fixture.retryItem).toHaveBeenCalledTimes(2);
+      } finally {
+        toast.mockRestore();
+        document.documentElement.classList.remove("dark");
+        await unmount();
+        container.remove();
+      }
+    },
+  );
 
   defineTest(
     "browser geometry displays live worker activity freshness pills, rolled-up interrupt previews, and stalled card highlights cleanly without inflating compact controls",

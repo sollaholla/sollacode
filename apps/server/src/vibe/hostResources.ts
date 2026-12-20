@@ -500,6 +500,11 @@ function isProcessSessionDeadForLease(input: {
   return false;
 }
 
+export type ReadLeaseTurn = (
+  threadId: ThreadId,
+  requestedAt: IsoDateTime,
+) => Effect.Effect<"active" | "ended" | "unknown">;
+
 export interface HostResourceReconcileOutcome {
   readonly changedProjects: ReadonlySet<ProjectId>;
   readonly promotedAny: boolean;
@@ -518,17 +523,13 @@ export const reconcileHostResourceLeasesTx = (input: {
     text: string,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
   /**
-   * Optional live-turn check returning `true` when the worker thread's turn has
-   * already finished after `leaseRequestedAt` with no active turn or live process.
-   * Releases orphaned on-demand holds left behind by completed/idle turns.
+   * Only a confirmed end releases an idle on-demand hold. A live Builder
+   * can still own a reservation after an individual subprocess exits.
    */
-  readonly isThreadTurnEnded?: (
-    threadId: ThreadId,
-    leaseRequestedAt: IsoDateTime,
-  ) => Effect.Effect<boolean>;
+  readonly readLeaseTurn?: ReadLeaseTurn;
 }): Effect.Effect<HostResourceReconcileOutcome, ProjectionRepositoryError> =>
   Effect.gen(function* () {
-    const { store, now, addSystemNote, isThreadTurnEnded } = input;
+    const { store, now, addSystemNote, readLeaseTurn } = input;
     const [boards, initialLeases] = yield* Effect.all([
       store.listBoards(),
       store.listResourceLeases(),
@@ -614,6 +615,17 @@ export const reconcileHostResourceLeasesTx = (input: {
     for (const lease of initialLeases) {
       if (pausedItemIds.has(lease.itemId)) continue;
       const item = yield* loadItem(lease.itemId);
+      const builderStillActive = () =>
+        item &&
+        lease.state === "held" &&
+        item.workerThreadId === lease.threadId &&
+        (item.status === "working" ||
+          (item.status === "needs-you" && item.attention?.kind === "turn-failed")) &&
+        readLeaseTurn
+          ? readLeaseTurn(lease.threadId, lease.requestedAt).pipe(
+              Effect.map((state) => state !== "ended"),
+            )
+          : Effect.succeed(false);
       const itemStillValid =
         item !== null &&
         ((lease.state === "held" &&
@@ -624,6 +636,10 @@ export const reconcileHostResourceLeasesTx = (input: {
             (item.status === "waiting-resource" || item.status === "working")));
 
       if (!itemStillValid) {
+        if (yield* builderStillActive()) {
+          surviving.push(lease);
+          continue;
+        }
         if (
           lease.state === "held" &&
           lease.processToken !== null &&
@@ -738,6 +754,9 @@ export const reconcileHostResourceLeasesTx = (input: {
               processObserved: false,
               grantedAt: lease.grantedAt,
             });
+          } else if (lease.origin === "reserved" && (yield* builderStillActive())) {
+            surviving.push(lease);
+            continue;
           } else {
             yield* store.deleteResourceLease(lease.leaseId);
             yield* addSystemNote(
@@ -765,8 +784,8 @@ export const reconcileHostResourceLeasesTx = (input: {
             });
           } else if (
             lease.origin === "on-demand" &&
-            isThreadTurnEnded !== undefined &&
-            (yield* isThreadTurnEnded(lease.threadId, lease.requestedAt))
+            readLeaseTurn !== undefined &&
+            (yield* readLeaseTurn(lease.threadId, lease.requestedAt)) === "ended"
           ) {
             yield* store.deleteResourceLease(lease.leaseId);
             yield* addSystemNote(
@@ -808,6 +827,11 @@ export const reconcileHostResourceLeasesTx = (input: {
               processObserved: false,
               grantedAt: lease.grantedAt,
             });
+          } else if (dead && lease.origin === "reserved" && (yield* builderStillActive())) {
+            // Keep the old token until a replacement is known, so a later
+            // confirmed end can still release it without an idle timer.
+            surviving.push(lease);
+            continue;
           } else if (dead) {
             yield* store.deleteResourceLease(lease.leaseId);
             yield* addSystemNote(
@@ -983,13 +1007,10 @@ export const acquireItemRequiredResourcesTx = (input: {
     item: VibeItemRecord,
     text: string,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
-  readonly isThreadTurnEnded?: (
-    threadId: ThreadId,
-    leaseRequestedAt: IsoDateTime,
-  ) => Effect.Effect<boolean>;
+  readonly readLeaseTurn?: ReadLeaseTurn;
 }): Effect.Effect<AcquireItemResourcesOutcome, ProjectionRepositoryError> =>
   Effect.gen(function* () {
-    const { store, item, threadId, now, addSystemNote, isThreadTurnEnded } = input;
+    const { store, item, threadId, now, addSystemNote, readLeaseTurn } = input;
     const requested = item.requiredResources ?? [];
     if (requested.length === 0) {
       return { status: "not-needed", changedProjects: new Set() };
@@ -1007,7 +1028,7 @@ export const acquireItemRequiredResourcesTx = (input: {
       store,
       now,
       addSystemNote,
-      ...(isThreadTurnEnded ? { isThreadTurnEnded } : {}),
+      ...(readLeaseTurn ? { readLeaseTurn } : {}),
     });
     const changedProjects = new Set<ProjectId>(reconciled.changedProjects);
     const markAll = () => {
@@ -1162,13 +1183,10 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
     item: VibeItemRecord,
     text: string,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
-  readonly isThreadTurnEnded?: (
-    threadId: ThreadId,
-    leaseRequestedAt: IsoDateTime,
-  ) => Effect.Effect<boolean>;
+  readonly readLeaseTurn?: ReadLeaseTurn;
 }): Effect.Effect<ReconcileRequiredResourcesChangeOutcome, ProjectionRepositoryError> =>
   Effect.gen(function* () {
-    const { store, item, nextRequiredResources, now, addSystemNote, isThreadTurnEnded } = input;
+    const { store, item, nextRequiredResources, now, addSystemNote, readLeaseTurn } = input;
     const itemLeases = yield* store.listItemResourceLeases(item.itemId);
     const isActiveExecution = item.status === "working" || item.status === "reviewing";
     if (
@@ -1395,7 +1413,7 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
         store,
         now,
         addSystemNote,
-        ...(isThreadTurnEnded ? { isThreadTurnEnded } : {}),
+        ...(readLeaseTurn ? { readLeaseTurn } : {}),
       });
       for (const projectId of reconciled.changedProjects) changedProjects.add(projectId);
       if (reconciled.promotedAny) wake = true;
@@ -1451,10 +1469,7 @@ export const requestHostResourceLeaseTx = (input: {
     item: VibeItemRecord,
     text: string,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
-  readonly isThreadTurnEnded?: (
-    threadId: ThreadId,
-    leaseRequestedAt: IsoDateTime,
-  ) => Effect.Effect<boolean>;
+  readonly readLeaseTurn?: ReadLeaseTurn;
 }): Effect.Effect<
   {
     readonly result: RequestResourceLeaseResult;
@@ -1464,7 +1479,7 @@ export const requestHostResourceLeaseTx = (input: {
   VibeError | ProjectionRepositoryError
 > =>
   Effect.gen(function* () {
-    const { store, threadId, now, addSystemNote, isThreadTurnEnded } = input;
+    const { store, threadId, now, addSystemNote, readLeaseTurn } = input;
     const itemOption = yield* store.getItemByWorkerThread(threadId);
     if (Option.isNone(itemOption)) {
       return yield* new VibeInvalidRequestError({
@@ -1547,7 +1562,7 @@ export const requestHostResourceLeaseTx = (input: {
       store,
       now,
       addSystemNote,
-      ...(isThreadTurnEnded ? { isThreadTurnEnded } : {}),
+      ...(readLeaseTurn ? { readLeaseTurn } : {}),
     });
     const changedProjects = new Set<ProjectId>(reconciled.changedProjects);
     let wake = reconciled.promotedAny;
@@ -1580,7 +1595,7 @@ export const requestHostResourceLeaseTx = (input: {
             store,
             now,
             addSystemNote,
-            ...(isThreadTurnEnded ? { isThreadTurnEnded } : {}),
+            ...(readLeaseTurn ? { readLeaseTurn } : {}),
           });
           for (const pid of after.changedProjects) changedProjects.add(pid);
           if (after.promotedAny) wake = true;
@@ -1774,10 +1789,7 @@ export const releaseHostResourceLeaseTx = (input: {
     item: VibeItemRecord,
     text: string,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
-  readonly isThreadTurnEnded?: (
-    threadId: ThreadId,
-    leaseRequestedAt: IsoDateTime,
-  ) => Effect.Effect<boolean>;
+  readonly readLeaseTurn?: ReadLeaseTurn;
 }): Effect.Effect<
   {
     readonly result: ReleaseResourceLeaseResult;
@@ -1787,7 +1799,7 @@ export const releaseHostResourceLeaseTx = (input: {
   VibeError | ProjectionRepositoryError
 > =>
   Effect.gen(function* () {
-    const { store, threadId, now, addSystemNote, isThreadTurnEnded } = input;
+    const { store, threadId, now, addSystemNote, readLeaseTurn } = input;
     const itemOption = yield* store.getItemByWorkerThread(threadId);
     if (Option.isNone(itemOption)) {
       return yield* new VibeInvalidRequestError({
@@ -1841,7 +1853,7 @@ export const releaseHostResourceLeaseTx = (input: {
       store,
       now,
       addSystemNote,
-      ...(isThreadTurnEnded ? { isThreadTurnEnded } : {}),
+      ...(readLeaseTurn ? { readLeaseTurn } : {}),
     });
     for (const projectId of reconciled.changedProjects) changedProjects.add(projectId);
     if (removed.length > 0) {
@@ -1871,10 +1883,7 @@ export const revokeHostResourceLeaseTx = (input: {
     item: VibeItemRecord,
     text: string,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
-  readonly isThreadTurnEnded?: (
-    threadId: ThreadId,
-    leaseRequestedAt: IsoDateTime,
-  ) => Effect.Effect<boolean>;
+  readonly readLeaseTurn?: ReadLeaseTurn;
 }): Effect.Effect<
   {
     readonly changedProjects: ReadonlySet<ProjectId>;
@@ -1886,7 +1895,7 @@ export const revokeHostResourceLeaseTx = (input: {
   VibeError | ProjectionRepositoryError
 > =>
   Effect.gen(function* () {
-    const { store, projectId, leaseId, now, addSystemNote, isThreadTurnEnded } = input;
+    const { store, projectId, leaseId, now, addSystemNote, readLeaseTurn } = input;
     const leaseOption = yield* store.getResourceLease(leaseId);
     if (Option.isNone(leaseOption)) {
       return yield* new VibeNotFoundError({
@@ -2017,7 +2026,7 @@ export const revokeHostResourceLeaseTx = (input: {
         store,
         now,
         addSystemNote,
-        ...(isThreadTurnEnded ? { isThreadTurnEnded } : {}),
+        ...(readLeaseTurn ? { readLeaseTurn } : {}),
       });
       for (const affectedProject of reconciled.changedProjects) {
         changedProjects.add(affectedProject);

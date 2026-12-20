@@ -170,6 +170,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     expandMobileComposerRef,
   });
 
+  const lockMessage = hasPendingComposerCard ? null : (props.vibeComposerLock?.message ?? null);
   /**
    * Swipe down on an unfocused composer to put it away.
    *
@@ -237,7 +238,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       <ComposerDialogs
         validationMessageId={validationMessageId}
         selectedModelBlockedReason={model.selectedModelBlockedReason}
-        effectiveSendDisabledReason={model.effectiveSendDisabledReason}
+        effectiveSendDisabledReason={lockMessage ? null : model.effectiveSendDisabledReason}
         currentEditorPromptTooLong={draft.currentEditorPromptTooLong}
         environmentId={environmentId}
         activeThreadId={activeThreadId}
@@ -245,6 +246,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onModelRestrictionsOpenChange={setModelRestrictionsOpen}
       />
       <ComposerSurfaceShell
+        isManualComposerLocked={!!lockMessage}
         composerSurfaceRef={composerSurfaceRef}
         composerFrameClassName={model.composerProviderState.composerFrameClassName}
         composerSurfaceClassName={model.composerProviderState.composerSurfaceClassName}
@@ -307,6 +309,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           expandMobileComposer={expandMobileComposer}
           pendingPrimaryAction={submit.pendingPrimaryAction}
           isSendBusy={isSendBusy}
+          lockMessage={lockMessage}
           effectiveSendDisabledReason={model.effectiveSendDisabledReason}
           isConnecting={isConnecting}
           isEnvironmentUnavailable={submit.isEnvironmentUnavailable}
@@ -398,6 +401,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           showMobilePendingAnswerActions={submit.showMobilePendingAnswerActions}
           pendingPrimaryAction={submit.pendingPrimaryAction}
           isSendBusy={isSendBusy}
+          lockMessage={lockMessage}
           effectiveSendDisabledReason={model.effectiveSendDisabledReason}
           isEnvironmentUnavailable={submit.isEnvironmentUnavailable}
           unavailableReason={submit.unavailableReason}
@@ -476,6 +480,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           sendWhileRunning={submit.sendWhileRunning}
           showPlanFollowUpPrompt={showPlanFollowUpPrompt}
           currentEditorHasText={draft.currentEditorHasText}
+          lockMessage={lockMessage}
           effectiveSendDisabledReason={model.effectiveSendDisabledReason}
           isEnvironmentUnavailable={submit.isEnvironmentUnavailable}
           unavailableReason={submit.unavailableReason}

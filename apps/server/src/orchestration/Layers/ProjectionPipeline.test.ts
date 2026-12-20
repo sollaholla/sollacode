@@ -15,6 +15,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -38,6 +39,13 @@ import {
 import { OrchestrationProjectionSnapshotQueryLive } from "./ProjectionSnapshotQuery.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import { OrchestrationProjectionPipeline } from "../Services/ProjectionPipeline.ts";
+import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
+import { SharedContextState } from "../../provider/sharedContextState.ts";
+import {
+  registerSharedHostChat,
+  registerSharedHostContext,
+  clearSharedHost,
+} from "../../provider/sharedConversationRegistry.ts";
 import { ServerConfig } from "../../config.ts";
 
 const makeProjectionPipelinePrefixedTestLayer = (prefix: string) =>
@@ -4993,7 +5001,7 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-actionable-proposed-plan-su
 
 const engineLayer = it.layer(
   OrchestrationEngineLive.pipe(
-    Layer.provide(OrchestrationProjectionSnapshotQueryLive),
+    Layer.provideMerge(OrchestrationProjectionSnapshotQueryLive),
     Layer.provide(OrchestrationProjectionPipelineLive),
     Layer.provide(OrchestrationEventStoreLive),
     Layer.provide(OrchestrationCommandReceiptRepositoryLive),
@@ -5558,6 +5566,25 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
         turnId: resumedTurnId,
         createdAt: "2026-01-01T00:00:04.000Z",
       });
+
+      // A live host supersedes the recovery banner without retiring the
+      // scheduler's exact owner until its turn ends.
+      const query = yield* ProjectionSnapshotQuery;
+      const hostId = ThreadId.make("solla-shared:startup");
+      registerSharedHostChat(hostId, threadId);
+      registerSharedHostContext(hostId, new SharedContextState(), () => ({
+        turnId: resumedTurnId,
+        state: "working",
+        startedAt: Date.parse("2026-01-01T00:00:02.000Z"),
+        workerActivityAt: undefined,
+      }));
+      try {
+        const shell = Option.getOrThrow(yield* query.getThreadShellById(threadId));
+        assert.equal(shell.session?.liveSharedTurn?.state, "working");
+        assert.equal(shell.pendingWork?.kind, "startup-resume");
+      } finally {
+        clearSharedHost(hostId);
+      }
 
       const beforeTurnEnd = yield* sql<{ readonly state: string }>`
         SELECT state

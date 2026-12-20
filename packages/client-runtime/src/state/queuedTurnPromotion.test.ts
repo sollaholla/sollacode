@@ -30,6 +30,7 @@ import {
   activeThreadCapacityWait,
   providerMessageCapacityWait,
   providerMessageProgress,
+  sharedTimelineStatus,
   sharedTurnState,
   sharedAgentStatus,
   isSharedTurnActive,
@@ -49,6 +50,55 @@ function activity(kind: string, payload: unknown): OrchestrationThreadActivity {
     createdAt: "2026-08-27T00:00:00.000Z",
   } as OrchestrationThreadActivity;
 }
+
+it("uses only live shared ownership to suppress a stale startup banner without a turn receipt", () => {
+  const turnId = TurnId.make("current");
+  const startedAt = "2026-12-20T00:00:00.000Z";
+  const base = {
+    activities: [],
+    authenticationPaused: false,
+    isWorking: false,
+    startupPending: true,
+  };
+  for (const state of ["active", "working", "waiting", "checking"] as const) {
+    const session = {
+      status: "error" as const,
+      activeTurnId: null,
+      liveSharedTurn: { turnId, state, startedAt },
+    };
+    expect(sharedTimelineStatus({ ...base, session })).toMatchObject({
+      handoff: state,
+      working: true,
+      visibleStartupAutoResumePending: false,
+      startedAt,
+    });
+    expect(
+      sharedTimelineStatus({ ...base, session: { ...session, status: "stopped" } }).working,
+    ).toBe(false);
+    expect(sharedTimelineStatus({ ...base, session, authenticationPaused: true })).toMatchObject({
+      handoff: undefined,
+      working: false,
+      visibleStartupAutoResumePending: false,
+    });
+    expect(
+      sharedTimelineStatus({ ...base, session: { ...session, activeTurnId: TurnId.make("new") } })
+        .visibleStartupAutoResumePending,
+    ).toBe(true);
+  }
+  const activities = [{ ...activity(PROVIDER_SHARED_TURN_KIND, { state: "working" }), turnId }];
+  expect(
+    sharedTimelineStatus({
+      ...base,
+      activities,
+      session: { status: "running", activeTurnId: turnId },
+    }),
+  ).toMatchObject({ handoff: "working", working: true, visibleStartupAutoResumePending: false });
+  expect(sharedTimelineStatus({ ...base, activities, session: null })).toMatchObject({
+    handoff: undefined,
+    working: false,
+    visibleStartupAutoResumePending: true,
+  });
+});
 
 it("keeps a deferred switch visible only for its original turn and requires confirmation", () => {
   const old = TurnId.make("old");
@@ -150,6 +200,22 @@ it("keeps thread-level capacity wait active when a queued follow-up is sent behi
 
   // Follow-up m2 is now newestUserMessageId, so per-message lookup is null,
   // but thread-level lookup preserves m1's active queue position and slot data.
+  const pending = {
+    activities: [waitingFirst],
+    authenticationPaused: false,
+    isWorking: false,
+    session: null,
+    newestUserMessageId: "m2",
+    startupPending: true,
+  };
+  expect(sharedTimelineStatus(pending)).toMatchObject({
+    waitingForSlot: true,
+    capacityWait: { queuePosition: 2 },
+    visibleStartupAutoResumePending: false,
+  });
+  expect(
+    sharedTimelineStatus({ ...pending, activities: [waitingFirst, clearedFirst] }),
+  ).toMatchObject({ waitingForSlot: false, visibleStartupAutoResumePending: true });
   expect(providerMessageCapacityWait([waitingFirst], "m2", null)).toBeNull();
   expect(activeThreadCapacityWait([waitingFirst], null)).toEqual({
     limit: 6,

@@ -7,9 +7,11 @@ import {
   NonNegativeInt,
   ProjectId,
   ThreadId,
+  TurnId,
   TrimmedNonEmptyString,
   TrimmedString,
 } from "./baseSchemas.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
 import { ModelSelection } from "./orchestration/model.ts";
 import { ChatImageAttachment, UploadChatImageAttachment } from "./orchestration/shared.ts";
 
@@ -1520,7 +1522,26 @@ export const VibeBoardDeployFailure = Schema.Struct({
 });
 export type VibeBoardDeployFailure = typeof VibeBoardDeployFailure.Type;
 
+/** Stable links for lifecycle chats that can serve more than one item. */
+export const VibeItemChatLink = Schema.Struct({
+  itemId: VibeItemId,
+  threadId: ThreadId,
+});
+export type VibeItemChatLink = typeof VibeItemChatLink.Type;
+
 export const VibeBoardSummary = Schema.Struct({
+  /** Active assignments use live thread models. An empty list means assignment is pending. */
+  providerUsage: Schema.optionalKey(
+    Schema.Union([
+      Schema.Struct({ source: Schema.Literal("active"), threadIds: Schema.Array(ThreadId) }),
+      Schema.Struct({
+        source: Schema.Literal("selected"),
+        instanceIds: Schema.Array(ProviderInstanceId),
+        useProjectDefault: Schema.Boolean,
+      }),
+    ]),
+  ),
+  itemChatLinks: Schema.optionalKey(Schema.Array(VibeItemChatLink)),
   projectId: ProjectId,
   status: VibeBoardStatus,
   maxConcurrentAgents: NonNegativeInt,
@@ -1535,6 +1556,15 @@ export const VibeBoardSummary = Schema.Struct({
   attentionItems: Schema.optionalKey(Schema.Array(VibeBoardAttentionItem)),
   /** Queued and running deployments. */
   activeDeployCount: Schema.optionalKey(NonNegativeInt),
+  /** Primary running deployment with an estimate, if available. */
+  activeDeploy: Schema.optionalKey(
+    Schema.Struct({
+      releaseId: VibeReleaseId,
+      deployStatus: Schema.Literal("running"),
+      deployStartedAt: Schema.NullOr(IsoDateTime),
+      deployEstimatedCompletionAt: IsoDateTime,
+    }),
+  ),
   /** Releases whose latest Deploy Agent run failed. */
   deployFailures: Schema.optionalKey(Schema.Array(VibeBoardDeployFailure)),
   /** Active or most recent board-level steering run and its steering chat thread. */
@@ -1828,6 +1858,14 @@ export const VibeAutoIntakeResult = Schema.Struct({
   intakeId: Schema.optionalKey(VibeAutoIntakeRunId),
 });
 export type VibeAutoIntakeResult = typeof VibeAutoIntakeResult.Type;
+
+export const VibeAutoIntakeSteerInput = Schema.Struct({
+  projectId: ProjectId,
+  threadId: ThreadId,
+  activeTurnId: TurnId,
+  message: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_STEER_MESSAGE_MAX_LENGTH)),
+});
+export type VibeAutoIntakeSteerInput = typeof VibeAutoIntakeSteerInput.Type;
 
 export const VibeAutoIntakeRetryInput = Schema.Struct({
   projectId: ProjectId,

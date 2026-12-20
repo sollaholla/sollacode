@@ -1,3 +1,5 @@
+import { useVibeItemChats } from "../../state/vibeItemChats";
+import { projectVibeChat } from "../../vibeItemChats";
 import {
   type EnvironmentId,
   type PreviewSessionSnapshot,
@@ -101,11 +103,15 @@ export function useChatViewRightPanelAndPreviewState(
     activeEnvironmentShell.data?.snapshot._tag === "Some"
       ? activeEnvironmentShell.data.snapshot.value
       : null;
+  const { groups: vibeGroups, ready: vibeLinksReady } = useVibeItemChats(
+    activeThreadRef?.environmentId,
+  );
   const sideChatShellThreads = sideChatShellSnapshot?.threads;
   const sideChatChildShells = useMemo(
     () =>
       activeThreadRef && sideChatShellThreads
         ? sideChatShellThreads
+            .map((thread) => projectVibeChat(thread, vibeGroups, activeThreadRef.threadId))
             .filter(
               (thread) =>
                 thread.isSideChat === true &&
@@ -114,7 +120,7 @@ export function useChatViewRightPanelAndPreviewState(
             )
             .map((thread) => scopeThreadShell(activeThreadRef.environmentId, thread))
         : [],
-    [activeThreadRef, sideChatShellThreads],
+    [activeThreadRef, sideChatShellThreads, vibeGroups],
   );
   const allSideChatChildren = useMemo(
     () =>
@@ -387,7 +393,7 @@ export function useChatViewRightPanelAndPreviewState(
     !embeddedSideChat && isServerThread && readEnvironmentSupportsSideChats(environmentId);
 
   const liveSideChatShellSequence =
-    activeEnvironmentShell.data?.status === "live" && sideChatShellSnapshot
+    vibeLinksReady && activeEnvironmentShell.data?.status === "live" && sideChatShellSnapshot
       ? sideChatShellSnapshot.snapshotSequence
       : null;
   useEffect(() => {

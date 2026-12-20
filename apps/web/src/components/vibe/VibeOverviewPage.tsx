@@ -11,7 +11,12 @@ import {
   vibeOverviewPriorityRank,
   type VibeBoardDisplayStatus,
 } from "@t3tools/client-runtime/state/vibe-board-status";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { formatAssignmentProviderName } from "@t3tools/client-runtime/state/thread-provider-assignments";
+import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import type {
+  ServerProvider,
+  ProviderInstanceId,
   EnvironmentId,
   OrchestrationProjectDailyTokens,
   ProjectId,
@@ -42,7 +47,11 @@ import { DEFAULT_TIMESTAMP_FORMAT } from "@t3tools/contracts/settings";
 import { vibeHeaderLayout } from "./vibeHeaderLayout";
 import { useProjectOverviews } from "../../lib/projectStatisticsState";
 import { cn } from "../../lib/utils";
-import { useActiveEnvironmentId, useProjects } from "../../state/entities";
+import {
+  useActiveEnvironmentId,
+  useProjects,
+  useThreadShellsForProjectRefs,
+} from "../../state/entities";
 import { useEnvironment, usePrimaryEnvironmentId } from "../../state/environments";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { vibeEnvironment } from "../../state/vibe";
@@ -52,7 +61,9 @@ import { HostVitalsChip } from "../chat/HostVitalsChip";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { SidebarTrigger } from "../ui/sidebar";
+import { vibeWorkingCount } from "./vibeWorkingCount";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { VibeDeployEtaProgress } from "./VibeDeployEtaProgress";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
 import {
   useVibeConnectionRetry,
@@ -229,6 +240,7 @@ interface OverviewCardEntry {
     readonly id: ProjectId;
     readonly name: string;
     readonly cwd: string;
+    readonly defaultInstanceId: ProviderInstanceId | null;
   };
   readonly board: VibeBoardSummary | null;
   readonly series: ReadonlyArray<OrchestrationProjectDailyTokens>;
@@ -261,11 +273,76 @@ function compareOverviewEntries(left: OverviewCardEntry, right: OverviewCardEntr
   return left.project.name.localeCompare(right.project.name);
 }
 
+function ProjectProviders({
+  entry,
+  providers,
+}: {
+  readonly entry: OverviewCardEntry;
+  readonly providers: readonly ServerProvider[];
+}) {
+  const usage = entry.board?.providerUsage;
+  const active = usage?.source === "active";
+  const refs = useMemo(
+    () => (active ? [scopeProjectRef(entry.environmentId, entry.project.id)] : []),
+    [active, entry.environmentId, entry.project.id],
+  );
+  const threads = useThreadShellsForProjectRefs(refs);
+  if (!usage) return null;
+  const ids = new Set<ProviderInstanceId>();
+  if (usage.source === "active") {
+    // An assigned chat can switch providers without a board change. Never guess
+    // from the defaults while its shell or provider configuration is loading.
+    const assigned = new Set(usage.threadIds);
+    for (const thread of threads) {
+      if (thread.archivedAt !== null || !assigned.has(thread.id)) continue;
+      const session = thread.session;
+      ids.add(
+        (session?.status === "running" ? session.providerInstanceId : null) ??
+          thread.modelSelection.instanceId,
+      );
+    }
+  } else {
+    for (const id of usage.instanceIds) ids.add(id);
+    if (usage.useProjectDefault && entry.project.defaultInstanceId)
+      ids.add(entry.project.defaultInstanceId);
+  }
+  const drivers = [...new Set(providers.filter((p) => ids.has(p.instanceId)).map((p) => p.driver))];
+  if (!drivers.length) return null;
+  const names = drivers.map(formatAssignmentProviderName);
+  const label = (active ? "Active providers" : "Selected providers") + ": " + names.join(", ");
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={<span />}
+        data-slot="vibe-project-providers"
+        className="relative z-10 inline-flex shrink-0 items-center text-foreground"
+      >
+        <span className="sr-only">{label}</span>
+        <span aria-hidden="true" className="inline-flex items-center gap-1">
+          {drivers.slice(0, 3).map((driver, index) => (
+            <ProviderInstanceIcon
+              key={driver}
+              driverKind={driver}
+              displayName={names[index]!}
+              iconClassName="size-3.5"
+              className="size-3.5"
+            />
+          ))}
+          {drivers.length > 3 ? <span className="text-[11px]">+{drivers.length - 3}</span> : null}
+        </span>
+      </TooltipTrigger>
+      <TooltipPopup>{label}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
 function VibeProjectCard({
+  providers,
   entry,
   showEnvironmentLabel,
 }: {
   readonly entry: OverviewCardEntry;
+  readonly providers: readonly ServerProvider[];
   readonly showEnvironmentLabel: boolean;
 }) {
   const navigate = useNavigate();
@@ -282,12 +359,17 @@ function VibeProjectCard({
   } = entry;
   const activeAgents = displayStatus?.activeAgents ?? 0;
   const maxAgents = board?.maxConcurrentAgents ?? 1;
+  const working = vibeWorkingCount(
+    board?.counts.working ?? 0,
+    (board?.counts.waitingResource ?? 0) + (board?.counts.waitingMerge ?? 0),
+  );
   const scheduled = board?.counts.scheduled ?? 0;
   const routing = board?.counts.routing ?? 0;
   // Future and paused schedules are a subset of the server's queued rows.
   const ready = Math.max(0, (board?.counts.queued ?? 0) - scheduled);
 
-  return (
+  const deploy = board?.activeDeployCount ? board.activeDeploy : null;
+  const projectButton = (
     <button
       type="button"
       onClick={() => {
@@ -297,7 +379,7 @@ function VibeProjectCard({
           params: { environmentId, projectId: project.id } as never,
         });
       }}
-      className="group flex min-w-0 flex-col gap-3.5 rounded-2xl border border-border/80 bg-card p-4 text-left shadow-2xs transition-[border-color,box-shadow,background-color] hover:border-primary/45 hover:bg-card/90 hover:shadow-sm focus-visible:outline-2 focus-visible:outline-ring"
+      className="flex min-w-0 flex-1 flex-col gap-3.5 text-left text-foreground after:absolute after:inset-0 after:rounded-2xl focus-visible:outline-none"
     >
       <div className="flex w-full flex-wrap items-start justify-between gap-2">
         <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-2.5">
@@ -360,6 +442,7 @@ function VibeProjectCard({
           <BotIcon className="size-3.5" />
           <span className="tabular-nums font-semibold text-foreground">{activeAgents}</span>
           <span>/ {maxAgents} agents</span>
+          <ProjectProviders entry={entry} providers={providers} />
         </span>
         {(scheduled > 0 || routing > 0) && (
           <span
@@ -406,20 +489,21 @@ function VibeProjectCard({
           <div className="text-[10px] text-muted-foreground">Queue</div>
         </div>
         <div
+          data-slot="vibe-overview-working-tile"
+          title={working.description}
           className={cn(
-            "rounded-lg px-1.5 py-1.5",
-            (board?.counts.working ?? 0) > 0 ? "bg-sky-500/12" : "bg-muted/45",
+            "relative z-10 rounded-lg px-1.5 py-1.5",
+            working.total > 0 ? "bg-sky-500/12" : "bg-muted/45",
           )}
         >
           <div
             className={cn(
-              "tabular-nums font-semibold",
-              (board?.counts.working ?? 0) > 0
-                ? "text-sky-700 dark:text-sky-300"
-                : "text-foreground",
+              "whitespace-nowrap tabular-nums font-semibold",
+              working.total > 0 ? "text-sky-700 dark:text-sky-300" : "text-foreground",
             )}
           >
-            {board?.counts.working ?? 0}
+            <span aria-hidden={working.description ? true : undefined}>{working.label}</span>
+            {working.description && <span className="sr-only">{working.description}</span>}
           </div>
           <div className="text-[10px] text-muted-foreground">Working</div>
         </div>
@@ -484,20 +568,7 @@ function VibeProjectCard({
           Active:{" "}
           <span className="font-medium text-foreground">{board.activeTitles.join(", ")}</span>
         </div>
-      ) : displayStatus?.kind === "deploying" ? (
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <CloudUploadIcon
-            className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400"
-            aria-hidden="true"
-          />
-          <span>
-            {displayStatus.activeDeployCount}{" "}
-            {displayStatus.activeDeployCount === 1 ? "release deployment" : "release deployments"}{" "}
-            in progress
-            {!displayStatus.isSchedulerEnabled ? " · Scheduler paused" : ""}
-          </span>
-        </div>
-      ) : board && board.reviewsPassed > 0 ? (
+      ) : displayStatus?.kind === "deploying" ? null : board && board.reviewsPassed > 0 ? (
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-500" aria-hidden="true" />
           <span>
@@ -515,7 +586,38 @@ function VibeProjectCard({
           Open board to queue work items and configure models.
         </div>
       )}
+      {displayStatus?.kind === "deploying" ? (
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <CloudUploadIcon
+            className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400"
+            aria-hidden="true"
+          />
+          <span>
+            {displayStatus.activeDeployCount}{" "}
+            {displayStatus.activeDeployCount === 1 ? "release deployment" : "release deployments"}{" "}
+            in progress
+            {!displayStatus.isSchedulerEnabled ? " · Scheduler paused" : ""}
+          </span>
+        </div>
+      ) : null}
     </button>
+  );
+  // Keep the progressbar outside the button so its role is exposed to assistive technology.
+  return (
+    <div
+      data-slot="vibe-project-card"
+      className="group relative flex min-w-0 flex-col gap-2 rounded-2xl border border-border/80 bg-card p-4 text-left shadow-2xs transition-[border-color,box-shadow,background-color] hover:border-primary/45 hover:bg-card/90 hover:shadow-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring"
+    >
+      {projectButton}
+      {deploy ? (
+        <VibeDeployEtaProgress
+          key={deploy.releaseId}
+          entry={deploy}
+          variant="banner"
+          className="basis-auto text-sky-800 dark:text-sky-200"
+        />
+      ) : null}
+    </div>
   );
 }
 
@@ -624,14 +726,16 @@ export function VibeOverviewPage() {
   const overflowStorageEnvironments = orderedStorageEnvironments.slice(layout.storageSlots);
 
   const projectsByEnv = useMemo(() => {
-    const map = new Map<
-      EnvironmentId,
-      Array<{ readonly id: ProjectId; readonly name: string; readonly cwd: string }>
-    >();
+    const map = new Map<EnvironmentId, Array<OverviewCardEntry["project"]>>();
     for (const project of allProjects) {
       if (isBuiltInProject(project)) continue;
       const list = map.get(project.environmentId) ?? [];
-      list.push({ id: project.id, name: project.title, cwd: project.workspaceRoot });
+      list.push({
+        id: project.id,
+        name: project.title,
+        cwd: project.workspaceRoot,
+        defaultInstanceId: project.defaultModelSelection?.instanceId ?? null,
+      });
       map.set(project.environmentId, list);
     }
     for (const list of map.values()) {
@@ -976,6 +1080,7 @@ export function VibeOverviewPage() {
                 <VibeProjectCard
                   key={`${entry.environmentId}:${entry.project.id}`}
                   entry={entry}
+                  providers={configs.get(entry.environmentId)?.providers ?? []}
                   showEnvironmentLabel={vibeEnvironments.length > 1}
                 />
               ))}

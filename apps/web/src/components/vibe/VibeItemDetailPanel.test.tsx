@@ -628,6 +628,43 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
     }
   });
 
+  it("keeps manual Retry separate from Start after a queued snapshot and refresh", async () => {
+    fixture.retryItem.mockClear();
+    fixture.startItem.mockClear();
+    const item = makeItem({
+      status: "needs-you",
+      attention: {
+        kind: "dispatch-failed",
+        at: "2026-12-10T10:06:00.000Z",
+        message: "Startup stalled.",
+      },
+    });
+    const queued = { ...item, status: "queued" as const, attention: null };
+    const panel = await renderPanel({ item, autoDequeue: false, mobileLayoutOverride: false });
+    const target = { environmentId: ENV_ID, input: { itemId: item.itemId } };
+    try {
+      await act(async () => button(panel.container, "Retry now").click());
+      expect(fixture.retryItem).toHaveBeenCalledExactlyOnceWith(target);
+      await panel.rerender({ item: queued });
+      expect(button(panel.container, "Start now").disabled).toBe(false);
+      expect(panel.container.textContent).not.toContain("Retry now");
+    } finally {
+      await panel.unmount();
+    }
+    const refreshed = await renderPanel({
+      item: queued,
+      autoDequeue: false,
+      mobileLayoutOverride: false,
+    });
+    try {
+      expect(fixture.startItem).not.toHaveBeenCalled();
+      await act(async () => button(refreshed.container, "Start now").click());
+      expect(fixture.startItem).toHaveBeenCalledExactlyOnceWith(target);
+    } finally {
+      await refreshed.unmount();
+    }
+  });
+
   it("surfaces server capacity error details when Retry fails", async () => {
     fixture.retryItem.mockResolvedValueOnce({
       _tag: "Failure",

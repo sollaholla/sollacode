@@ -85,6 +85,7 @@ interface MessagesTimelineProps {
   /** Auto-resume gap: latest turn settled but the server will start a continuation turn. */
   pendingContinuation?: boolean;
   sharedModeActive?: boolean;
+  compactWorkingStatusLabel?: string | null;
   workingStatusLabel?: string | null;
   receivedBy?: string | null;
   canPromoteCapacityQueue?: boolean;
@@ -186,6 +187,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   isWorking: showActivity,
   pendingContinuation = false,
   sharedModeActive = false,
+  compactWorkingStatusLabel = null,
   workingStatusLabel = null,
   receivedBy = null,
   canPromoteCapacityQueue = false,
@@ -330,13 +332,13 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     return parsed !== null && isOrchestratorThreadId(parsed.threadId);
   }, [routeThreadKey]);
 
-  // A queued pickup is interruptible while Codex starts. That alone doesn't
-  // mean a turn is working. Keep the row for an independently running turn, or
-  // while waiting in the shared-mode slot queue so live queue position and
-  // "Move to front" stay visible on Vibe Builder chats too.
+  // A queued pickup alone does not mean work has started. A live shared turn
+  // can outlast its delivery receipt in the activity window. Keep that row
+  // independent of the newest message, which may still be queued.
   const waitingForBuilder =
     newestUserMessageId !== null &&
     isVibeBuilderPickup(newestUserMessageId) &&
+    !sharedModeActive &&
     !runningTurnId &&
     latestTurn?.state !== "running" &&
     (unsentMessage?.messageId === newestUserMessageId ||
@@ -737,6 +739,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     () => ({
       isWorking,
       sharedModeActive,
+      compactWorkingStatusLabel,
       workingStatusLabel,
       receivedBy,
       canPromoteCapacityQueue,
@@ -754,6 +757,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       isWorking,
       latestTurn?.turnId,
       sharedModeActive,
+      compactWorkingStatusLabel,
       workingStatusLabel,
       receivedBy,
       canPromoteCapacityQueue,

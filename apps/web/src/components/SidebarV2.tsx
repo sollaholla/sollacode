@@ -30,7 +30,8 @@ import {
   type SidebarProjectSnapshot,
 } from "../sidebarProjectGrouping";
 import { useStartupResumeStore } from "../startupResumeStore";
-import { useListedProjects, useProjects, useThreadShells } from "../state/entities";
+import { sidebarThreadsAtom } from "../state/vibeItemChats";
+import { useListedProjects, useProjects } from "../state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import {
   environmentSidebarServerMetaAtom,
@@ -69,7 +70,7 @@ export default function SidebarV2() {
   // the thread list but its workspace is never a listed project.
   const allProjects = useProjects();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
-  const threads = useThreadShells();
+  const threads = useAtomValue(sidebarThreadsAtom);
   const startupResumePendingByThreadKey = useStartupResumeStore(
     (state) => state.pendingStartedAtByThreadKey,
   );

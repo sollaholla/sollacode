@@ -4,6 +4,7 @@ import {
   AGENT_CONTINUE_PROMPT_WITH_RULES,
   isTerminalProviderRefusal,
 } from "@t3tools/shared/agentMode";
+import { getLiveSharedTurn } from "../sharedConversationRegistry.ts";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import { parseVibeChatInactiveDetail } from "@t3tools/shared/vibe";
 import * as NodeFS from "node:fs";
@@ -877,12 +878,17 @@ it.effect("keeps a missing final visible when the same submission update repeats
     yield* start(b);
     const first = yield* send(a);
     const second = yield* send(b);
+    assert.equal(getLiveSharedTurn(a)?.state, "active");
+    assert.isUndefined(getLiveSharedTurn(a, second.turnId));
     const update = reply(a, first.turnId, "update", "Recorded");
     delta(update);
     assert.equal((yield* next("content.delta")).threadId, a);
+    const firstAt = getLiveSharedTurn(a)!.workerActivityAt!;
+    assert.isUndefined(getLiveSharedTurn(b)?.workerActivityAt);
     yield* TestClock.adjust("60 seconds");
     delta(update + reply(b, second.turnId, "update", "Recorded"));
     assert.equal((yield* next("content.delta")).threadId, b);
+    assert.equal(getLiveSharedTurn(a)?.workerActivityAt, firstAt + 60000);
     yield* TestClock.adjust("30 seconds");
     const reminder = fake.sendTurn.mock.calls.at(-1)![0].input!;
     assert.deepEqual(
@@ -893,6 +899,7 @@ it.effect("keeps a missing final visible when the same submission update repeats
     assert.include(reminder, "AGENT_STOP");
     delta(reply(a, first.turnId, "final", "Recorded"));
     assert.equal((yield* next("turn.completed")).threadId, a);
+    assert.isUndefined(getLiveSharedTurn(a));
     assert.equal(
       (yield* adapter.listSessions()).find((s) => s.threadId === b)?.activeTurnId,
       second.turnId,
@@ -914,6 +921,7 @@ it.effect("refreshes only the answering turn and spaces probes five minutes apar
     yield* next("content.delta");
     yield* next("content.delta");
     const initial = fake.sendTurn.mock.calls.length;
+    const previousActivity = getLiveSharedTurn(a)!.workerActivityAt!;
     yield* TestClock.adjust("90 seconds");
     assert.equal(fake.sendTurn.mock.calls.length, initial + 1);
     delta(
@@ -928,6 +936,13 @@ it.effect("refreshes only the answering turn and spaces probes five minutes apar
     const waiting = yield* next("session.state.changed");
     assert.equal(waiting.threadId, b);
     assert.deepInclude(waiting.payload, { sharedState: "waiting" });
+    assert.equal(getLiveSharedTurn(a)?.workerActivityAt, previousActivity + 90000);
+    assert.equal(getLiveSharedTurn(b)?.workerActivityAt, previousActivity);
+    delta(reply(b, second.turnId, "update", "Testing"));
+    const resumed = yield* next("session.state.changed");
+    assert.equal(resumed.threadId, b);
+    assert.deepInclude(resumed.payload, { sharedState: "working" });
+    assert.equal(getLiveSharedTurn(b)?.workerActivityAt, previousActivity + 90000);
     yield* TestClock.adjust("270 seconds");
     assert.equal(fake.sendTurn.mock.calls.length, initial + 1);
     yield* TestClock.adjust("30 seconds");

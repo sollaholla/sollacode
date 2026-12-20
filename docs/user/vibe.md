@@ -4,7 +4,11 @@ For licensed suites, see [optional attested CI evidence](vibe-attested-ci.md).
 
 Open **Vibe** in the sidebar. When space is tight, the project count, token total and computer storage controls move below the title. Refresh stays in the header.
 
+The logos beside the agent count show the providers in use. When a project is idle, they show the selected providers. Hover over the logos for the full list.
+
 Select a project to open its board. On phones, the board header stays on a single row with navigation, project name, a tappable status indicator light (tap to open a compact status details popover), and a top-right three-dots (**Board menu**) button containing primary actions, board settings, project tools, and host status. Scroll the board vertically to reach its notices, column tabs, and items.
+
+The **Working** count on the dashboard and **In progress** on the board show active items first and waiting items second. For example, **5/1** means five active and one waiting for a resource or a merge, six in total. When nothing is waiting, you see a single count.
 
 Tap a column tab to see its items, or tap a card to open the full item. Long branch names wrap in the **Ready to release** banner inside item details, and wide Markdown tables and unwrapped code scroll inside the item.
 
@@ -21,6 +25,8 @@ The **Vibe** overview behaves the same way for each computer. A line under the h
 Automatic pickup counts items in progress, in review, and merging. A pending reviewer edit decision or blocked review or release commit also holds a slot. At or above the board or host limit, queued items keep their order and use no provider retries. One free slot admits one eligible item. Switching builder models can also resume a paused item once a slot is available.
 
 **The builder exhausted its provider retries** means the provider never confirmed a turn for that prompt. Open the builder chat to check the delivery error. The warning alone does not identify the cause.
+
+On a **Needs you** card, choose **Retry** to retry the item directly. If the item needs a decision or approval, open the card to resolve it. A builder that resumes after a temporary interruption returns to **In progress** with its resource reservations.
 
 If the builder folder disappears, retry the item from Vibe. Vibe keeps the chat, restores the missing worktree from the surviving branch or recorded base, and asks the builder to reconstruct lost edits from thread history. Uncommitted edits may be unrecoverable. If the checkout is locked or ownership is uncertain, the item pauses for inspection.
 

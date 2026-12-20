@@ -77,6 +77,8 @@ export interface UseComposerModelAndContextParams {
   pendingUserInputsCount: number;
   currentEditorPromptTooLong: boolean;
   sendDisabledReason: string | null;
+  isManualComposerLocked: boolean;
+  vibeComposerLockMessage: string | null;
   setComposerDraftModelSelection: (
     threadRef: ScopedThreadRef | DraftId,
     modelSelection: ModelSelection | null | undefined,
@@ -155,6 +157,8 @@ export function useComposerModelAndContext(
     pendingUserInputsCount,
     currentEditorPromptTooLong,
     sendDisabledReason,
+    isManualComposerLocked,
+    vibeComposerLockMessage,
     setComposerDraftModelSelection,
     setComposerDraftRuntimeMode,
     setComposerDraftInteractionMode,
@@ -422,6 +426,7 @@ export function useComposerModelAndContext(
   // length, so a disabled send button always says why it is disabled instead
   // of the turn failing later inside the provider.
   const effectiveSendDisabledReason =
+    (isManualComposerLocked ? (sendDisabledReason ?? vibeComposerLockMessage) : null) ??
     selectedModelBlockedReason ??
     (hasPendingImageDrops && pendingUserInputsCount === 0 ? "Images are still attaching" : null) ??
     (currentEditorPromptTooLong
@@ -431,7 +436,7 @@ export function useComposerModelAndContext(
   const isSendDisabled = effectiveSendDisabledReason !== null;
 
   const settingsUpdateLabel = useMemo(() => {
-    if (!activeThread || !isServerThread) return null;
+    if (isManualComposerLocked || !activeThread || !isServerThread) return null;
     return describeComposerSettingsUpdate({
       thread: activeThread,
       modelSelection: composerDraft.modelSelectionByProvider[selectedInstanceId],
@@ -439,6 +444,7 @@ export function useComposerModelAndContext(
       interactionMode,
     });
   }, [
+    isManualComposerLocked,
     isServerThread,
     activeThread,
     composerDraft.modelSelectionByProvider,

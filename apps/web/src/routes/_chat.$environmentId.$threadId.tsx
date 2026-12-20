@@ -1,3 +1,5 @@
+import { useVibeItemChats } from "../state/vibeItemChats";
+import { projectVibeChat } from "../vibeItemChats";
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import { createFileRoute, useLocation, useNavigate } from "@tanstack/react-router";
 import { resolveChatNavigation } from "@t3tools/client-runtime/state/chat-navigation";
@@ -103,7 +105,18 @@ function ChatThreadRouteView() {
   // A side chat lives in its main chat's panel. Links from search,
   // notifications or anywhere else name the side chat itself, so walk up to
   // its root live owner and open that side chat's tab instead of orphaning it.
-  const routeThread = serverThreadShell ?? serverThreadDetail;
+  const rawThread = serverThreadShell ?? serverThreadDetail;
+  const { groups } = useVibeItemChats(threadRef?.environmentId);
+  const preferred = useLocation({
+    select: (location) => (location.search as Record<string, unknown>).vibeParent,
+  });
+  const routeThread = useMemo(
+    () =>
+      rawThread
+        ? projectVibeChat(rawThread, groups, typeof preferred === "string" ? preferred : null)
+        : null,
+    [rawThread, groups, preferred],
+  );
   const sideChatNavigation = useMemo(
     () =>
       threadRef !== null && routeThread !== null

@@ -3099,6 +3099,7 @@ export function VibeItemDetailPanel({
                     render={
                       <Link
                         to="/$environmentId/$threadId"
+                        search={{ vibeParent: item.workerThreadId ?? undefined }}
                         params={buildThreadRouteParams(
                           scopeThreadRef(environmentId, item.deployRecovery.deployThreadId),
                         )}
@@ -3784,6 +3785,7 @@ export function VibeItemDetailPanel({
                 {item.releaseThreadId ? (
                   <Link
                     to="/$environmentId/$threadId"
+                    search={{ vibeParent: item.workerThreadId ?? undefined }}
                     params={buildThreadRouteParams(
                       scopeThreadRef(environmentId, item.releaseThreadId),
                     )}

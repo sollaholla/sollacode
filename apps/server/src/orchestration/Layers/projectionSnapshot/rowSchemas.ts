@@ -1,3 +1,4 @@
+import { getLiveSharedTurn } from "../../../provider/sharedConversationRegistry.ts";
 import {
   ChatAttachment,
   CheckpointRef,
@@ -631,7 +632,17 @@ export function mapBackgroundTasks(row: {
 export function mapSessionRow(
   row: Schema.Schema.Type<typeof ProjectionThreadSessionDbRowSchema>,
 ): OrchestrationSession {
+  const live = getLiveSharedTurn(row.threadId, row.activeTurnId);
   return {
+    ...(live
+      ? {
+          liveSharedTurn: {
+            turnId: live.turnId,
+            state: live.state,
+            startedAt: IsoDateTime.make(new Date(live.startedAt).toISOString()),
+          },
+        }
+      : {}),
     threadId: row.threadId,
     status: row.status,
     providerName: row.providerName,

@@ -29,6 +29,7 @@ export interface UseComposerPromptEditingParams {
   readonly expandMobileComposerRef: RefObject<() => void>;
   readonly isComposerCollapsedMobile: boolean;
   readonly isComposerApprovalState: boolean;
+  readonly isManualComposerLocked: boolean;
   readonly isConnecting: boolean;
   readonly projectSelectionRequired: boolean;
   readonly composerCursor: number;
@@ -62,6 +63,7 @@ export function useComposerPromptEditing(params: UseComposerPromptEditingParams)
     expandMobileComposerRef,
     isComposerCollapsedMobile,
     isComposerApprovalState,
+    isManualComposerLocked,
     isConnecting,
     projectSelectionRequired,
     composerCursor,
@@ -79,13 +81,15 @@ export function useComposerPromptEditing(params: UseComposerPromptEditingParams)
 
   const setPrompt = useCallback(
     (nextPrompt: string) => {
+      if (isManualComposerLocked) return;
       setComposerDraftPrompt(composerDraftTarget, nextPrompt);
     },
-    [composerDraftTarget, setComposerDraftPrompt],
+    [composerDraftTarget, isManualComposerLocked, setComposerDraftPrompt],
   );
 
   const setPromptFromTraits = useCallback(
     (nextPrompt: string) => {
+      if (isManualComposerLocked) return;
       if (nextPrompt === promptRef.current) {
         scheduleComposerFocus();
         return;
@@ -99,6 +103,7 @@ export function useComposerPromptEditing(params: UseComposerPromptEditingParams)
     },
     [
       composerDraftTarget,
+      isManualComposerLocked,
       promptRef,
       scheduleComposerFocus,
       setComposerCursor,
@@ -109,6 +114,7 @@ export function useComposerPromptEditing(params: UseComposerPromptEditingParams)
 
   const removeComposerTerminalContextFromDraft = useCallback(
     (contextId: string) => {
+      if (isManualComposerLocked) return;
       const contextIndex = composerTerminalContexts.findIndex(
         (context) => context.id === contextId,
       );
@@ -124,6 +130,7 @@ export function useComposerPromptEditing(params: UseComposerPromptEditingParams)
     [
       composerDraftTarget,
       composerTerminalContexts,
+      isManualComposerLocked,
       promptRef,
       removeComposerDraftTerminalContext,
       setComposerCursor,
@@ -154,6 +161,7 @@ export function useComposerPromptEditing(params: UseComposerPromptEditingParams)
         );
         return;
       }
+      if (isManualComposerLocked) return;
       promptRef.current = nextPrompt;
       setPrompt(nextPrompt);
       if (!terminalContextIdListsEqual(composerTerminalContexts, terminalContextIds)) {
@@ -171,6 +179,7 @@ export function useComposerPromptEditing(params: UseComposerPromptEditingParams)
       activePendingProgress?.activeQuestion,
       pendingUserInputsCount,
       onChangeActivePendingUserInputCustomAnswer,
+      isManualComposerLocked,
       promptRef,
       setPrompt,
       composerDraftTarget,
@@ -210,6 +219,9 @@ export function useComposerPromptEditing(params: UseComposerPromptEditingParams)
     ): boolean => {
       const target = resolveTextTarget();
       if (target.kind === "blocked") {
+        return false;
+      }
+      if (target.kind === "draft" && isManualComposerLocked) {
         return false;
       }
       const currentText = target.currentText;
@@ -253,6 +265,7 @@ export function useComposerPromptEditing(params: UseComposerPromptEditingParams)
       composerEditorRef,
       expandMobileComposerRef,
       isComposerCollapsedMobile,
+      isManualComposerLocked,
       onChangeActivePendingUserInputCustomAnswer,
       promptRef,
       resolveTextTarget,
@@ -289,19 +302,20 @@ export function useComposerPromptEditing(params: UseComposerPromptEditingParams)
 
   const insertComposerEmoji = useCallback(
     (emoji: string) => {
+      if (isManualComposerLocked) return;
       const snapshot = readComposerSnapshot();
       applyPromptReplacement(snapshot.expandedCursor, snapshot.expandedCursor, emoji, {
         focusEditorAfterReplace: false,
       });
     },
-    [applyPromptReplacement, readComposerSnapshot],
+    [applyPromptReplacement, isManualComposerLocked, readComposerSnapshot],
   );
 
   const insertComposerTextAtEnd = (
     text: string,
     options?: { ensureLeadingBoundary?: boolean },
   ): boolean => {
-    if (text.length === 0 || isConnecting || projectSelectionRequired) {
+    if (text.length === 0 || isConnecting || projectSelectionRequired || isManualComposerLocked) {
       return false;
     }
     const target = resolveTextTarget();

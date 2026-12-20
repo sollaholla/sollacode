@@ -137,6 +137,7 @@ import { manageSparse, journalPath, pathKey } from "./vibeSparse.ts";
 import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { getCachedVibeDeviceHardware } from "./hostHardware.ts";
+import { hasActiveSharedBuilder } from "./processRegistry.ts";
 import { acquireItemRequiredResourcesTx, pendingResourceWaitThreadId } from "./hostResources.ts";
 import { buildMergeWaitResumeNote, buildMergeWaitResumeSystemNote } from "./mergeWaits.ts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
@@ -174,6 +175,8 @@ import {
   displayDeployRef,
   vibeItemTargetBranch,
   vibeThreadHasActiveTurn,
+  providerHasThreadWork,
+  syncSharedWorkerActivity,
   type VibeProjectContext,
   type VibeSchedulerStep,
 } from "./VibeBoards.ts";
@@ -1297,6 +1300,15 @@ export const make = Effect.gen(function* () {
             }
           }
           if (admit && !(yield* admit(current.value))) return null;
+          if (
+            current.value.status === "needs-you" &&
+            next.status === "working" &&
+            next.workerThreadId &&
+            (next.requiredResources?.length ?? 0) > 0
+          ) {
+            yield* boards.saveResumedBuilder(next);
+            return next;
+          }
           yield* (
             next.status === "done"
               ? store.withTransaction(
@@ -1340,16 +1352,20 @@ export const make = Effect.gen(function* () {
         options?.builderAttempt &&
         item.workerThreadId !== null
       ) {
-        const shellOpt = yield* getShell(item.workerThreadId);
+        const threadId = item.workerThreadId;
+        const shell = Option.getOrNull(yield* getShell(threadId));
         if (
-          Option.isSome(shellOpt) &&
-          !shellOpt.value.hasPendingApprovals &&
-          !shellOpt.value.hasPendingUserInput &&
-          (vibeThreadHasActiveTurn(shellOpt.value) ||
-            (yield* threadHasLiveTrackedProcesses(item.workerThreadId)))
-        ) {
+          !shell ||
+          shell.hasPendingApprovals ||
+          shell.hasPendingUserInput ||
+          vibeThreadHasActiveTurn(shell) ||
+          hasActiveSharedBuilder(threadId) ||
+          (kind === "turn-failed" &&
+            liveBackgroundTasks(shell, yield* Clock.currentTimeMillis) !== null) ||
+          (yield* providerBusy(threadId, true)) ||
+          (yield* threadHasLiveTrackedProcesses(threadId, true))
+        )
           return;
-        }
       }
       const saved = yield* patchItem(item, (current, now) =>
         vibeItemHoldsAgentSlot(current.status) &&
@@ -1650,20 +1666,15 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  const providerBusy = Effect.fn("VibeScheduler.providerBusy")(function* (threadId: ThreadId) {
+  const providerBusy = Effect.fn("VibeScheduler.providerBusy")(function* (
+    threadId: ThreadId,
+    onUnknown = false,
+  ) {
     if (Option.isNone(providers)) return false;
-    const sessions = yield* providers.value.listSessions({ includeStale: true }).pipe(
-      Effect.timeoutOption(Duration.millis(VIBE_PROVIDER_BUSY_TIMEOUT_MS)),
-      Effect.map((opt) => Option.getOrElse(opt, () => [])),
-    );
-    return sessions.some(
-      (s) =>
-        s.threadId === threadId &&
-        (s.status === "running" ||
-          s.status === "connecting" ||
-          s.activeTurnId ||
-          (s.activeBackgroundTaskCount ?? 0) > 0),
-    );
+    const sessions = yield* providers.value
+      .listSessions({ includeStale: true })
+      .pipe(Effect.timeoutOption(Duration.millis(VIBE_PROVIDER_BUSY_TIMEOUT_MS)));
+    return Option.isNone(sessions) ? onUnknown : providerHasThreadWork(sessions.value, threadId);
   });
 
   const providerHasLiveBackgroundTasks = Effect.fn("VibeScheduler.providerHasLiveBackgroundTasks")(
@@ -1680,11 +1691,11 @@ export const make = Effect.gen(function* () {
   );
 
   const threadHasLiveTrackedProcesses = Effect.fn("VibeScheduler.threadHasLiveTrackedProcesses")(
-    function* (threadId: ThreadId) {
+    function* (threadId: ThreadId, onUnknown = false) {
       if (!store.processes) return false;
       return yield* store.processes
         .hasLiveProcesses(threadId)
-        .pipe(Effect.orElseSucceed(() => false));
+        .pipe(Effect.orElseSucceed(() => onUnknown));
     },
   );
 
@@ -1891,8 +1902,8 @@ export const make = Effect.gen(function* () {
         };
       }
       const shellHasLiveBackgroundTasks = (shellChat: OrchestrationThreadShell, nowMs: number) =>
-        shellChat.session?.status !== "error" &&
-        shellChat.session?.status !== "interrupted" &&
+        (isVibeWorkerThreadId(input.threadId) ||
+          (shellChat.session?.status !== "error" && shellChat.session?.status !== "interrupted")) &&
         liveBackgroundTasks(shellChat, nowMs) !== null;
       const waiting =
         latest === null ||
@@ -1901,12 +1912,17 @@ export const make = Effect.gen(function* () {
         (turn.turnId !== null && latest.requestedAt < turn.requestedAt) ||
         (chat.pendingWork ?? null) !== null ||
         shellHasLiveBackgroundTasks(chat, now) ||
+        ((latest.state === "error" || latest.state === "interrupted") &&
+          hasActiveSharedBuilder(input.threadId)) ||
         (chat.hasPendingUserInput && !answeredInChat) ||
         chat.hasPendingApprovals ||
         (yield* providerHasLiveBackgroundTasks(input.threadId)) ||
         (input.ignoreTrackedProcesses
           ? false
-          : yield* threadHasLiveTrackedProcesses(input.threadId));
+          : yield* threadHasLiveTrackedProcesses(
+              input.threadId,
+              isVibeWorkerThreadId(input.threadId),
+            ));
       if (waiting) {
         settleSeen.delete(input.threadId);
         return { kind: "busy" };
@@ -3948,6 +3964,7 @@ export const make = Effect.gen(function* () {
 
   const syncLiveWorkerProgress = (item: VibeItemRecord, shell: OrchestrationThreadShell) =>
     Effect.gen(function* () {
+      yield* syncSharedWorkerActivity(store, item, shell);
       const baselineMs = isoMs(item.lastWorkerActivityAt ?? null) ?? -Infinity;
       const latestTurn = shell.latestTurn;
       let confirmedAt: typeof shell.updatedAt | null = null;
@@ -7904,6 +7921,7 @@ export const make = Effect.gen(function* () {
                   const outcome = yield* acquireItemRequiredResourcesTx({
                     store,
                     item: next.value,
+                    readLeaseTurn: boards.readLeaseTurn,
                     threadId:
                       next.value.workerThreadId ?? pendingResourceWaitThreadId(next.value.itemId),
                     now,
@@ -8119,10 +8137,13 @@ export const make = Effect.gen(function* () {
             if (shell.hasPendingApprovals || shell.hasPendingUserInput) return false;
             if (
               vibeThreadHasActiveTurn(shell) ||
-              (shell.session?.status !== "error" &&
-                shell.session?.status !== "interrupted" &&
+              hasActiveSharedBuilder(threadId) ||
+              ((isVibeWorkerThreadId(threadId) ||
+                (shell.session?.status !== "error" && shell.session?.status !== "interrupted")) &&
                 liveBackgroundTasks(shell, nowMsForActiveCheck) !== null) ||
-              (yield* providerHasLiveBackgroundTasks(threadId))
+              (yield* isVibeWorkerThreadId(threadId)
+                ? providerBusy(threadId)
+                : providerHasLiveBackgroundTasks(threadId))
             ) {
               return true;
             }

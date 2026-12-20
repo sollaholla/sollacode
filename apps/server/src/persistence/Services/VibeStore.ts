@@ -1,3 +1,4 @@
+import type { VibeActiveComposerLock } from "@t3tools/shared/vibe";
 import type { makeProcessRegistry } from "../../vibe/processRegistry.ts";
 import type * as PubSub from "effect/PubSub";
 import {
@@ -16,6 +17,7 @@ import {
   VibeAutoIntakeRunId,
   VibeAutoIntakeStatus,
   VibeBoard,
+  type VibeItemChatLink,
   VibeDeployWorkflowFile,
   VibeItem,
   VibeNote,
@@ -381,6 +383,9 @@ export interface VibeProcessSessionInfo {
 export interface VibeStoreShape {
   readonly runtimeEpoch: string;
   readonly processes?: ReturnType<typeof makeProcessRegistry>;
+  readonly getActiveComposerLockForThread?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<VibeActiveComposerLock | null, ProjectionRepositoryError>;
   readonly listRecentProjectRoots: (
     excludingProjectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<string>, ProjectionRepositoryError>;
@@ -656,6 +661,8 @@ export interface VibeStoreShape {
    * without touching `updated_at` or clobbering concurrent lane/review edits.
    */
   readonly recordLiveWorkerProgress: (input: {
+    /** A status-only signal keeps its assigned worker live without resetting the interrupt budget. */
+    readonly heartbeatThreadId?: ThreadId;
     readonly itemId: VibeItemId;
     readonly lastWorkerActivityAt: IsoDateTime;
   }) => Effect.Effect<void, ProjectionRepositoryError>;
@@ -730,6 +737,14 @@ export interface VibeStoreShape {
     ReadonlyArray<VibeReviewCount>,
     ProjectionRepositoryError
   >;
+  readonly activeRoleThreads: () => Effect.Effect<
+    ReadonlyArray<{
+      readonly projectId: ProjectId;
+      readonly itemId: VibeItemId | null;
+      readonly threadId: ThreadId | null;
+    }>,
+    ProjectionRepositoryError
+  >;
   readonly activeTitles: () => Effect.Effect<
     ReadonlyArray<VibeActiveTitle>,
     ProjectionRepositoryError
@@ -738,10 +753,19 @@ export interface VibeStoreShape {
     ReadonlyArray<VibeAttentionItemRow>,
     ProjectionRepositoryError
   >;
-  readonly activeDeployCounts: (
-    projectId?: ProjectId,
-  ) => Effect.Effect<
-    ReadonlyArray<{ readonly projectId: ProjectId; readonly count: number }>,
+  readonly itemChatLinks: () => Effect.Effect<
+    ReadonlyArray<VibeItemChatLink & { readonly projectId: ProjectId }>,
+    ProjectionRepositoryError
+  >;
+  readonly activeDeployCounts: (projectId?: ProjectId) => Effect.Effect<
+    ReadonlyArray<{
+      readonly projectId: ProjectId;
+      readonly releaseId: VibeReleaseId;
+      readonly deployStatus: "running" | "queued";
+      readonly deployStartedAt: IsoDateTime | null;
+      readonly deployEstimatedCompletionAt: IsoDateTime | null;
+      readonly count: number;
+    }>,
     ProjectionRepositoryError
   >;
   readonly deployAlertCandidates: (

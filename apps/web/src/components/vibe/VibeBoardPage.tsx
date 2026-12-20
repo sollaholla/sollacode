@@ -76,6 +76,7 @@ import {
   type VibeReleaseId,
   type VibeTag,
   type VibeTagStylesMap,
+  TurnId,
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { KeepWorktreeSwitch, StorageSummary, WorktreeRow, storageRows } from "./WorktreeStorage";
@@ -255,6 +256,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { SidebarTrigger } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
 import { TOOLBAR_CONTROL_OUTLINE_SURFACE } from "../ui/toolbar-control";
+import { vibeWorkingCount } from "./vibeWorkingCount";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
 import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
@@ -1200,6 +1202,8 @@ function VibeItemCard({
   stopTooltip,
   onClearMergeWait,
   clearMergeWaitDisabled,
+  onRetry,
+  retryPending,
   onSteer,
   roleModelConfig,
   dragHandleProps,
@@ -1230,6 +1234,8 @@ function VibeItemCard({
   readonly stopTooltip?: string | undefined;
   readonly onClearMergeWait?: (() => void) | undefined;
   readonly clearMergeWaitDisabled?: boolean | undefined;
+  readonly onRetry?: (() => void) | undefined;
+  readonly retryPending?: boolean | undefined;
   readonly onSteer?: VibeItemSteerHandler | undefined;
   readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
   readonly dragHandleProps?: Record<string, unknown> | undefined;
@@ -1283,7 +1289,8 @@ function VibeItemCard({
   const hasMobileActions = !isOverlay && (mobileActions?.length ?? 0) > 0;
   const hasSwapMenu = !isOverlay && Boolean(onSwapStart && (swapOptions?.length ?? 0) > 0);
   const hasQuickAction =
-    !isOverlay && Boolean(hasSwapMenu || onStart || onClearMergeWait || onStop || steer.eligible);
+    !isOverlay &&
+    Boolean(hasSwapMenu || onRetry || onStart || onClearMergeWait || onStop || steer.eligible);
   const hasWorkflowChats =
     !isOverlay && Boolean(environmentId && workflowChats && workflowChats.chats.length > 0);
   const hasModelChip = !isOverlay && Boolean(roleModelConfig);
@@ -1818,6 +1825,22 @@ function VibeItemCard({
               data-slot="vibe-card-footer-actions"
               className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1"
             >
+              {onRetry ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  aria-label={`Retry ${item.title}`}
+                  disabled={retryPending}
+                  className={cn(VIBE_CARD_INTERACTIVE_CONTROL_CLASS, "shrink-0")}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onRetry();
+                  }}
+                >
+                  Retry
+                </Button>
+              ) : null}
               <VibeItemSteerTrigger item={item} steer={steer} variant="card" />
               {onClearMergeWait ? (
                 <Button
@@ -2052,6 +2075,8 @@ function DraggableActiveCard({
   stopTooltip,
   onClearMergeWait,
   clearMergeWaitDisabled,
+  onRetry,
+  retryPending,
   onSteer,
   roleModelConfig,
   mobileActions,
@@ -2073,6 +2098,8 @@ function DraggableActiveCard({
   readonly stopTooltip?: string | undefined;
   readonly onClearMergeWait?: (() => void) | undefined;
   readonly clearMergeWaitDisabled?: boolean | undefined;
+  readonly onRetry?: (() => void) | undefined;
+  readonly retryPending?: boolean | undefined;
   readonly onSteer?: VibeItemSteerHandler | undefined;
   readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
@@ -2117,6 +2144,8 @@ function DraggableActiveCard({
         stopTooltip={stopTooltip}
         onClearMergeWait={onClearMergeWait}
         clearMergeWaitDisabled={clearMergeWaitDisabled}
+        onRetry={onRetry}
+        retryPending={retryPending}
         onSteer={onSteer}
         roleModelConfig={roleModelConfig}
         dragHandleProps={canDrag ? { ...attributes, ...listeners } : undefined}
@@ -2349,6 +2378,7 @@ export function VibeBoardPage({
   const createItem = useAtomCommand(vibeEnvironment.createItem, { reportFailure: false });
   const updateItem = useAtomCommand(vibeEnvironment.updateItem, { reportFailure: false });
   const autoIntake = useAtomCommand(vibeEnvironment.autoIntake, { reportFailure: false });
+  const steerAutoIntake = useAtomCommand(vibeEnvironment.steerAutoIntake, { reportFailure: false });
   const retryAutoIntake = useAtomCommand(vibeEnvironment.retryAutoIntake, {
     reportFailure: false,
   });
@@ -2363,6 +2393,7 @@ export function VibeBoardPage({
   const acceptItem = useAtomCommand(vibeEnvironment.acceptItem, { reportFailure: false });
   const startItem = useAtomCommand(vibeEnvironment.startItem, { reportFailure: false });
   const clearMergeWait = useAtomCommand(vibeEnvironment.clearMergeWait, { reportFailure: false });
+  const retryItem = useAtomCommand(vibeEnvironment.retryItem, { reportFailure: false });
   const steerItem = useAtomCommand(vibeEnvironment.steerItem, { reportFailure: false });
   const clearInterruptHold = useAtomCommand(vibeEnvironment.clearInterruptHold, {
     reportFailure: false,
@@ -3159,6 +3190,13 @@ export function VibeBoardPage({
     () => ({ ...serverColumns, queued: displayedQueued }),
     [displayedQueued, serverColumns],
   );
+  const working = useMemo(() => {
+    let waiting = 0;
+    for (const item of columns.inProgress) {
+      if (item.status === "waiting-resource" || item.status === "waiting-merge") waiting++;
+    }
+    return vibeWorkingCount(columns.inProgress.length - waiting, waiting);
+  }, [columns.inProgress]);
   const queuedItemIdSet = useMemo(
     () => new Set<string>(columns.queued.map((item) => item.itemId)),
     [columns.queued],
@@ -4693,6 +4731,27 @@ export function VibeBoardPage({
     });
   }
 
+  async function handleRetryItem(item: VibeItem) {
+    if (pendingItemIds.has(item.itemId) || pendingItemIdsRef.current.has(item.itemId)) return;
+    markItemPending(item.itemId, true);
+    try {
+      const result = await retryItem({
+        environmentId,
+        input: { itemId: item.itemId },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: `Could not retry "${item.title}"`,
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      }
+    } finally {
+      markItemPending(item.itemId, false);
+    }
+  }
+
   async function handleClearMergeWait(item: VibeItem) {
     if (pendingItemIds.has(item.itemId) || pendingItemIdsRef.current.has(item.itemId)) return;
     markItemPending(item.itemId, true);
@@ -5357,7 +5416,7 @@ export function VibeBoardPage({
           },
         ]
       : []),
-    { key: "in-progress", label: "In progress", count: columns.inProgress.length },
+    { key: "in-progress", label: "In progress", count: working.total },
     { key: "in-review", label: "In review", count: columns.inReview.length },
     { key: "done", label: "Staged", count: columns.done.length },
   ];
@@ -6465,23 +6524,18 @@ export function VibeBoardPage({
                 data-slot="vibe-board-summary-tools"
                 className="flex shrink-0 flex-wrap items-center gap-1.5"
               >
-                <button
-                  type="button"
-                  data-testid="vibe-board-steer-button"
-                  aria-label={
-                    boardSteeringActive ? "Board steering is running" : "Steer Vibe board"
-                  }
-                  onClick={() => setBoardSteerOpen(true)}
-                  className={cn(
-                    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
-                    boardSteeringActive
-                      ? "border-sky-500/40 bg-sky-500/12 text-sky-800 hover:bg-sky-500/20 dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-200"
-                      : "border-[var(--line-strong)] bg-background/80 text-muted-foreground hover:border-foreground/60 hover:bg-background hover:text-foreground",
-                  )}
-                >
-                  <CompassIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>Steer</span>
-                </button>
+                {!boardSteeringActive ? (
+                  <button
+                    type="button"
+                    data-testid="vibe-board-steer-button"
+                    aria-label="Steer Vibe board"
+                    onClick={() => setBoardSteerOpen(true)}
+                    className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] border border-[var(--line-strong)] bg-background/80 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/60 hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    <CompassIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Steer</span>
+                  </button>
+                ) : null}
                 <VibeBoardSteeringChatLink environmentId={environmentId} steering={boardSteering} />
                 {openQuestionItemCount > 0 ? (
                   <button
@@ -7317,6 +7371,7 @@ export function VibeBoardPage({
             >
               {mobileColumnTabs.map((tab) => {
                 const active = effectiveMobileColumn === tab.key;
+                const split = tab.key === "in-progress" && working.description;
                 return (
                   <button
                     key={tab.key}
@@ -7325,6 +7380,8 @@ export function VibeBoardPage({
                     role="tab"
                     id={`${columnId}-tab-${tab.key}`}
                     aria-selected={active}
+                    aria-label={split ? `${tab.label}, ${split}` : undefined}
+                    title={split || undefined}
                     aria-controls={`${columnId}-panel-${tab.key}`}
                     tabIndex={active ? 0 : -1}
                     onClick={() => setMobileColumn(tab.key)}
@@ -7355,7 +7412,7 @@ export function VibeBoardPage({
                         active ? "opacity-90" : "opacity-70",
                       )}
                     >
-                      {tab.count}
+                      {split ? working.label : tab.count}
                     </span>
                   </button>
                 );
@@ -7565,7 +7622,19 @@ export function VibeBoardPage({
                       >
                         {activeAutoIntakeThreads.map((thread) => (
                           <VibeAutoIntakeCard
-                            key={thread.id}
+                            key={`${environmentId}:${thread.id}:${thread.session?.activeTurnId ?? ""}`}
+                            onSteer={async (activeTurnId, message) => {
+                              const result = await steerAutoIntake({
+                                environmentId,
+                                input: {
+                                  projectId,
+                                  threadId: thread.id,
+                                  activeTurnId: TurnId.make(activeTurnId),
+                                  message,
+                                },
+                              });
+                              if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+                            }}
                             environmentId={environmentId}
                             thread={thread}
                             cancelling={cancellingIntakeThreadIds.has(thread.id)}
@@ -7805,6 +7874,8 @@ export function VibeBoardPage({
                               selected={selectedItemId === item.itemId}
                               canAcceptToDone={acceptEligible}
                               onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                              onRetry={() => void handleRetryItem(item)}
+                              retryPending={pendingItemIds.has(item.itemId)}
                               onSteer={(message, attachments) =>
                                 handleSteerItem(item, message, attachments)
                               }
@@ -7848,6 +7919,8 @@ export function VibeBoardPage({
                                 tagStyles={board?.tagStyles}
                                 selected={selectedItemId === item.itemId}
                                 roleModelConfig={itemRoleModelConfig}
+                                onRetry={() => void handleRetryItem(item)}
+                                retryPending={pendingItemIds.has(item.itemId)}
                                 onSelect={(event) => openItem(item.itemId, event.currentTarget)}
                               />
                             ))}
@@ -7870,9 +7943,22 @@ export function VibeBoardPage({
                           <span className="text-xs font-semibold tracking-tight text-foreground">
                             In progress
                           </span>
-                          <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                            {columns.inProgress.length}
-                          </span>
+                          <Tooltip disabled={!working.description}>
+                            <TooltipTrigger
+                              render={<span />}
+                              tabIndex={working.description ? 0 : undefined}
+                              data-slot="vibe-in-progress-count"
+                              className="shrink-0 whitespace-nowrap rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground"
+                            >
+                              <span aria-hidden={working.description ? true : undefined}>
+                                {working.label}
+                              </span>
+                              {working.description && (
+                                <span className="sr-only">{working.description}</span>
+                              )}
+                            </TooltipTrigger>
+                            <TooltipPopup>{working.description}</TooltipPopup>
+                          </Tooltip>
                         </div>
                       </div>
                     }
@@ -9251,9 +9337,10 @@ export function VibeBoardPage({
           environmentSettings={environmentSettings}
           tagStyles={board?.tagStyles}
           onInspectItem={openItem}
-          onOpenThread={(threadId) =>
+          onOpenThread={(threadId, parent) =>
             void navigate({
               to: "/$environmentId/$threadId",
+              ...(parent ? { search: { vibeParent: parent } } : {}),
               params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
             })
           }

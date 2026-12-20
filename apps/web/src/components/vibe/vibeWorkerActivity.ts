@@ -187,7 +187,7 @@ export function formatWorkerActivityPresentation(
 
   const rawState = item.workerActivityState ?? null;
 
-  if (rawState === "retrying") {
+  if (rawState === "retrying" && item.status !== "needs-you") {
     return {
       state: "retrying",
       tone: "retrying",

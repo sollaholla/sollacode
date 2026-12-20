@@ -61,6 +61,18 @@ describe("vibeWorkerActivity", () => {
       expect(running?.tooltip).toContain("last worker activity: 2m ago");
       expect(running?.tooltip).toContain("Last lane change: 1h ago");
 
+      const blocked = formatWorkerActivityPresentation(
+        {
+          status: "needs-you",
+          attention: null,
+          workerActivityState: "retrying",
+          lastWorkerActivityAt: IsoDateTime.make("2026-12-18T12:09:00.000Z"),
+          consecutiveInterruptCount: NonNegativeInt.make(2),
+          updatedAt: IsoDateTime.make("2026-12-18T11:30:00.000Z"),
+        },
+        NOW_MS,
+      );
+      expect(blocked).toBeNull();
       const retrying = formatWorkerActivityPresentation(
         {
           status: "working",

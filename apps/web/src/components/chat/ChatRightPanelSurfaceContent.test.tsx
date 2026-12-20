@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { useRightPanelStore, selectThreadRightPanelState } from "../../rightPanelStore";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -93,6 +94,40 @@ describe("ChatRightPanelSurfaceContent lazy boundaries", () => {
     vi.restoreAllMocks();
   });
 
+  it("returns to the main chat without losing a shared deployment tab", async () => {
+    const id = "vibe-deploy:shared:run";
+    const props = baseProps({
+      id: `side-chat:${id}`,
+      kind: "side-chat",
+      resourceId: id,
+      title: "Shared deployment",
+    });
+    const ref = props.activeThreadRef!;
+    const store = useRightPanelStore.getState();
+    store.openSideChat(ref, id, "Shared deployment");
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <ChatRightPanelSurfaceContent
+            {...props}
+            renderEmbeddedSideChat={(surface) => <span>{surface.resourceId}</span>}
+          />,
+        ),
+      );
+      expect(container.textContent).toContain(id);
+      const back = container.querySelector("button")!;
+      expect(back.textContent).toBe("Back to main chat");
+      await act(async () => back.click());
+      const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
+      expect(panel.isOpen).toBe(false);
+      expect(panel.surfaces.map((surface) => surface.id)).toContain(`side-chat:${id}`);
+    } finally {
+      await act(async () => root.unmount());
+      store.closeSurface(ref, `side-chat:${id}`);
+    }
+  });
   it("renders accessible status fallbacks while Diff and Preview panels suspend", async () => {
     diffBehavior = "suspend";
     previewBehavior = "suspend";

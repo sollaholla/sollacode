@@ -1,4 +1,5 @@
 import {
+  PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY,
   PROVIDER_CAPACITY_ACTIVITY_KIND,
   ProviderCapacityActivity,
   PROVIDER_SHARED_TURN_KIND,
@@ -10,6 +11,8 @@ import type {
   EnvironmentId,
   MessageId,
   OrchestrationThreadActivity,
+  OrchestrationSession,
+  OrchestrationThreadPendingWork,
   ThreadId,
 } from "@t3tools/contracts";
 
@@ -149,6 +152,75 @@ export function sharedTurnState(
     return isSharedTurnState(state) ? state : undefined;
   }
   return received ? "active" : undefined;
+}
+
+const compactSharedLabels: Partial<Record<ProviderSharedTurnState, string>> = {
+  working: "Working",
+  waiting: "Waiting",
+  checking: "Checking",
+  active: "Received",
+};
+
+/** A live host can still own the request after the persisted session lost its
+ * active ID. Never borrow the most recent activity from an unrelated turn. */
+export function sharedTimelineStatus(input: {
+  readonly session:
+    | Pick<OrchestrationSession, "activeTurnId" | "status" | "liveSharedTurn">
+    | null
+    | undefined;
+  readonly activities: Parameters<typeof sharedTurnState>[0];
+  readonly authenticationPaused: boolean;
+  readonly isWorking: boolean;
+  readonly startupPending: boolean;
+  readonly pendingWork?: OrchestrationThreadPendingWork | null | undefined;
+  readonly newestUserMessageId?: string | null | undefined;
+}) {
+  const { session, authenticationPaused } = input;
+  const live = session?.liveSharedTurn;
+  const current =
+    !authenticationPaused &&
+    session?.status !== "stopped" &&
+    live &&
+    (!session?.activeTurnId || session.activeTurnId === live.turnId)
+      ? live
+      : undefined;
+  const turnId = current?.turnId ?? (session?.status === "running" ? session.activeTurnId : null);
+  const receipt = authenticationPaused ? undefined : sharedTurnState(input.activities, turnId);
+  const handoff =
+    current?.state === "active" && isSharedTurnActive(receipt)
+      ? receipt
+      : (current?.state ?? receipt);
+  const working = input.isWorking || isSharedTurnActive(handoff);
+  const { activities, newestUserMessageId, pendingWork } = input;
+  const starting = !!pendingWork || input.startupPending;
+  const progress =
+    turnId || starting ? providerMessageProgress(activities, newestUserMessageId, turnId) : null;
+  const capacityWait =
+    starting && !turnId && !authenticationPaused
+      ? (providerMessageCapacityWait(activities, newestUserMessageId, turnId) ??
+        activeThreadCapacityWait(activities, turnId))
+      : null;
+  const waitingForSlot =
+    !authenticationPaused &&
+    (progress === "waiting" ||
+      capacityWait !== null ||
+      (!working && pendingWork?.waitingFor === PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY));
+  const compactLabel = handoff
+    ? (compactSharedLabels[handoff] ?? null)
+    : waitingForSlot
+      ? "Queued"
+      : null;
+  return {
+    compactLabel,
+    progress,
+    capacityWait,
+    waitingForSlot,
+    handoff,
+    working,
+    startedAt: current?.startedAt,
+    visibleStartupAutoResumePending:
+      input.startupPending && !authenticationPaused && !working && !waitingForSlot,
+  };
 }
 
 export const SHARED_MODE_HELP =

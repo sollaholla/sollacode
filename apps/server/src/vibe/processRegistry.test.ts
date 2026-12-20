@@ -18,6 +18,12 @@ import {
   forgetProcessSession,
 } from "./processHost.ts";
 
+import { ThreadId } from "@t3tools/contracts";
+import {
+  clearSharedHost,
+  registerSharedHostChat,
+  subscribeSharedHostObservations,
+} from "../provider/sharedConversationRegistry.ts";
 import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as LaunchGate from "./launchGate.ts";
@@ -1009,6 +1015,77 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         assert.equal(row?.settled, 0);
         assert.deepEqual(stopped, []);
       }),
+  );
+
+  it.effect("keeps a failed job inspection distinct from a confirmed exit", () =>
+    Effect.gen(function* () {
+      const { sql, start, first, live } = yield* fixture;
+      const token = yield* start("vibe-item:a", 410);
+      const unavailable = makeProcessRegistry(sql, "first", {
+        inspect: async () => {
+          throw new Error("inspection unavailable");
+        },
+        stop: async () => {},
+      });
+      assert.isTrue(yield* first.hasLiveProcesses("vibe-item:a"));
+      yield* Effect.flip(unavailable.hasLiveProcesses("vibe-item:a"));
+      live.delete(token);
+      assert.isFalse(yield* first.hasLiveProcesses("vibe-item:a"));
+    }),
+  );
+
+  it.effect("signals verified live jobs to the owning shared chat during normal sweeps", () =>
+    Effect.gen(function* () {
+      const { first, start } = yield* fixture;
+      const worker = ThreadId.make("vibe-item:a");
+      const host = ThreadId.make("solla-shared:live-test");
+      registerSharedHostChat(host, worker);
+      const seen = vi.fn();
+      const unsubscribe = subscribeSharedHostObservations(host, seen);
+      try {
+        const token = yield* start(worker, 412);
+        yield* first.sweep;
+        assert.isTrue(
+          seen.mock.calls.some(
+            ([id, event]) =>
+              id === worker &&
+              event.kind === "process.alive" &&
+              event.processId === token &&
+              event.pid === 412,
+          ),
+        );
+      } finally {
+        unsubscribe();
+        clearSharedHost(host);
+      }
+    }),
+  );
+
+  it.effect("records one Builder interrupt across two cleanup tokens and a Needs you note", () =>
+    Effect.gen(function* () {
+      const { sql, registry, start, live } = yield* fixture;
+      const first = yield* start("vibe-item:a", 401);
+      live.delete(first);
+      yield* registry("r1").sweep;
+      const second = yield* start("vibe-item:a", 402);
+      live.delete(second);
+      yield* sql`UPDATE vibe_items SET status='needs-you',attention_kind='turn-failed',
+      attention_at=last_worker_activity_at,worker_activity_state=NULL WHERE item_id='a'`;
+      yield* sql`INSERT INTO vibe_item_notes(note_id,item_id,kind,text,created_at,detail_only)
+      SELECT 'failure','a','system','Needs you: Turn failed',attention_at,0 FROM vibe_items WHERE item_id='a'`;
+      yield* registry("r2").sweep;
+      const counts = yield* sql<{
+        repeat_count: number;
+      }>`SELECT repeat_count FROM vibe_item_notes WHERE item_id='a' AND interrupt_key IS NOT NULL`;
+      assert.deepEqual(
+        counts.map((n) => n.repeat_count),
+        [1],
+      );
+      const [cleanup] = yield* sql<{
+        settled: number;
+      }>`SELECT settled FROM vibe_process_sessions WHERE token=${second}`;
+      assert.equal(cleanup?.settled, 1);
+    }),
   );
 
   it.effect(

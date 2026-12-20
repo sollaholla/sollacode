@@ -150,6 +150,21 @@ describe("buildThreadFeed", () => {
       },
     });
     expect(present(running).at(-1)).toMatchObject({ label: "Received by Codex · Working" });
+    const restored = {
+      ...running,
+      activities: [],
+      session: {
+        ...running.session!,
+        status: "error" as const,
+        activeTurnId: null,
+        liveSharedTurn: { turnId, state: "working" as const, startedAt: createdAt },
+      },
+      pendingWork: { kind: "startup-resume", state: "executing", since: createdAt },
+    };
+    expect(present(restored).at(-1)).toMatchObject({
+      sharedState: "working",
+      label: "Codex · Working",
+    });
     const changing = makeActivity({
       id: EventId.make("switching"),
       createdAt,

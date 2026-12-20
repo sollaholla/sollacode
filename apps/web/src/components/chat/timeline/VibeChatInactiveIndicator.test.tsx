@@ -94,18 +94,27 @@ describe("VibeChatInactiveIndicator", () => {
     }
   });
 
-  it("states the reason inline and offers no action when only the board can continue", async () => {
-    for (const remedy of ["wait", "ended"] as const) {
-      const message = "This Vibe chat's work has ended. The item is finished.";
-      const view = await render({ remedy, message, threadRef });
-      try {
-        expect(view.host.querySelector("button")).toBeNull();
-        expect(view.host.querySelector('[role="status"]')?.textContent).toBe(
-          `Not sent. ${message}`,
-        );
-      } finally {
-        await view.unmount();
-      }
+  it("keeps past waits compact with a focusable explanation", async () => {
+    const view = await render({ remedy: "wait", message: reason, threadRef });
+    try {
+      expect(view.host.textContent).toBe("Not sent");
+      const status = view.host.querySelector<HTMLElement>('[role="status"]')!;
+      expect(status.tabIndex).toBe(0);
+      expect(status.getAttribute("aria-label")).toContain(reason);
+      expect(view.retry()).toBeUndefined();
+    } finally {
+      await view.unmount();
+    }
+  });
+  it("states the reason inline for a finished chat", async () => {
+    const remedy = "ended";
+    const message = "This Vibe chat's work has ended. The item is finished.";
+    const view = await render({ remedy, message, threadRef });
+    try {
+      expect(view.host.querySelector("button")).toBeNull();
+      expect(view.host.querySelector('[role="status"]')?.textContent).toBe(`Not sent. ${message}`);
+    } finally {
+      await view.unmount();
     }
   });
 
