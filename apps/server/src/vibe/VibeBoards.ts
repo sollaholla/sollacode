@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Attachment persistence writes uploaded Vibe item images to the host attachments directory.
+import { streamItemImages } from "./streamItemImages.ts";
 import { getLiveSharedTurn } from "../provider/sharedConversationRegistry.ts";
 import {
   claimLaunch,
@@ -871,6 +872,7 @@ export interface VibeBoardsShape {
   ) => Effect.Effect<VibeBoardSteerResult, VibeError>;
   /** Reconciles persisted board steering flags against live steering thread shells and notifies subscribers on transitions. */
   readonly reconcileBoardSteering: () => Effect.Effect<void>;
+  readonly itemImagesStream: (itemId: VibeItemId) => Stream.Stream<VibeItemImagesResult, VibeError>;
   readonly itemImages: (itemId: VibeItemId) => Effect.Effect<VibeItemImagesResult, VibeError>;
   readonly durableJobs: (input: DurableJobInput) => Effect.Effect<DurableJobSnapshot, VibeError>;
   readonly workerDurableJobs: (
@@ -10232,6 +10234,7 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.mapError(storeFailure("reading the item's images")));
       return {
         images: images.map((image) => ({
+          ...(image.source ? { source: image.source } : {}),
           threadId: image.threadId,
           attachmentId: image.attachmentId,
           title: image.title,
@@ -15133,6 +15136,10 @@ export const make = Effect.gen(function* () {
     attestCriterion,
     decideHold,
     itemImages,
+    itemImagesStream: (itemId) =>
+      Option.isSome(engine)
+        ? streamItemImages(itemId, engine.value.streamDomainEvents, itemImages(itemId))
+        : Stream.fromEffect(itemImages(itemId)),
     durableJobs,
     workerDurableJobs,
     itemDetail,

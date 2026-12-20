@@ -1875,6 +1875,64 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
     document.body.innerHTML = "";
   });
 
+  it("adds progress to the open attachment gallery while keeping uploads and tool screenshots distinct", async () => {
+    mockViewport({ width: 1280, height: 800, coarsePointer: false });
+    createFakeImageLoader();
+    const item = makeItem({
+      attachments: [
+        { type: "image", id: "manual", name: "Brief.png", mimeType: "image/png", sizeBytes: 64 },
+      ],
+    });
+    const progress: VibeItemImage = {
+      source: "display_image",
+      threadId: item.workerThreadId!,
+      attachmentId: "draft",
+      title: "Draft.png",
+      createdAt: item.updatedAt,
+    };
+    for (const id of ["manual", "draft", "tool"])
+      fixture.assetUrls.set(id, `https://example.test/${id}.png`);
+    const panel = await renderInAppRoot({ item });
+    const count = () => document.querySelector('h3[aria-live="polite"]')?.textContent;
+    const tile = () =>
+      document.querySelector<HTMLButtonElement>('button[aria-label="Preview Draft.png"]');
+    try {
+      expect(count()).toBe("Attachments (1)");
+      fixture.itemImages = [
+        progress,
+        { ...progress, attachmentId: "manual" },
+        {
+          threadId: progress.threadId,
+          attachmentId: "tool",
+          title: "Check",
+          createdAt: item.updatedAt,
+        },
+      ];
+      await panel.rerender({});
+      expect(count()).toBe("Attachments (2)");
+      expect(document.body.textContent).toContain("Verification screenshots (1)");
+      expect(tile()?.closest("section")?.textContent).toContain("Attachments (2)");
+      expect(document.querySelectorAll('button[aria-label="Preview Draft.png"]')).toHaveLength(1);
+      expect(document.querySelector('button[aria-label="Preview Brief.png"]')).not.toBeNull();
+      expect(document.querySelector('button[aria-label*="Remove Draft"]')).toBeNull();
+      await act(async () => {
+        tile()!.click();
+      });
+      expect(
+        document.querySelector('[role="dialog"][aria-label="Expanded image preview"]')?.textContent,
+      ).toContain("Draft.png (2/2)");
+    } finally {
+      await panel.unmount();
+    }
+    const reopened = await renderInAppRoot({ item });
+    try {
+      expect(count()).toBe("Attachments (2)");
+      expect(tile()).not.toBeNull();
+    } finally {
+      await reopened.unmount();
+    }
+  });
+
   it("opens Attachments in a centered zoomable lightbox with progressive loading, controls/keyboard/wheel zoom, clamped pan, inert isolation, and clean dismissal on desktop", async () => {
     mockViewport({ width: 1280, height: 800, coarsePointer: false });
     const fakeImages = createFakeImageLoader();

@@ -2021,6 +2021,8 @@ export const VibeItemImagesInput = Schema.Struct({
 export type VibeItemImagesInput = typeof VibeItemImagesInput.Type;
 
 export const VibeItemImage = Schema.Struct({
+  /** Omitted for ordinary tool-result screenshots. */
+  source: Schema.optional(Schema.Literal("display_image")),
   /** Thread the image was produced in: the worker chat or a reviewer chat. */
   threadId: ThreadId,
   attachmentId: TrimmedNonEmptyString,
