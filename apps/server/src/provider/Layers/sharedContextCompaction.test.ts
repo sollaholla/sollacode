@@ -232,6 +232,33 @@ function makeHarness(
 }
 
 describe("sharedContextCompaction", () => {
+  it.effect("closes chart metadata work without a visual continuation", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      const threadId = ThreadId.make("chart-api");
+      yield* h.adapter.startSession({ threadId, cwd: "/workspace", runtimeMode: "full-access" });
+      const { turnId } = yield* h.adapter.sendTurn({
+        threadId,
+        input: "Fix the chart metadata API. Server code only.",
+      });
+      assert.isTrue(
+        visualEvidence(getSharedRequestContext(threadId)!, "Rendered the updated chart."),
+      );
+      const final = "Fixed the chart metadata API. The endpoint now rejects empty IDs.";
+      yield* h.emitReply(threadId, turnId, "final", final);
+      yield* h.emitHostEvent("turn.completed", { state: "completed" });
+      assert.isUndefined(getSharedRequestContext(threadId));
+      assert.equal(h.sendTurnCalls.length, 1);
+      assert.isTrue(
+        h.emitted.some(
+          (event) =>
+            event.threadId === threadId &&
+            event.type === "content.delta" &&
+            event.payload.delta === final,
+        ),
+      );
+    }).pipe(Effect.scoped),
+  );
   it.effect(
     "uses visual intent for previews and does not trap unavailable tools or re-arm a delivered request",
     () =>

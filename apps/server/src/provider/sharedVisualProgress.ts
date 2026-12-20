@@ -28,7 +28,12 @@ export function visualEvidence(record: ActiveSharedRequestRecord, result?: strin
   );
   if (result !== undefined)
     return (
-      visualResult.test(result) ||
+      // "Fixed the chart API" and "updated the dashboard database" are
+      // not evidence of pixels. Only explicit capture/render statements stand alone.
+      (visualTask && visualResult.test(result)) ||
+      /\b(?:rendered|captured|exported|drew)\s+(?:(?:an?|the|new|updated|final|first|revised)\s+){0,4}(?:screenshots?|mockups?|charts?|layouts?|dashboard|posters?|logos?|illustrations?|sprites?|ui)\b(?!\s+(?:api|metadata|database|backend|schema|query)\b)/i.test(
+        result,
+      ) ||
       (/\b(?:screenshot|render|mockup|preview)\b/i.test(result) &&
         /\.(?:png|jpe?g|webp|gif)\b/i.test(result) &&
         visualTask)
