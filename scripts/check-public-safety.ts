@@ -235,6 +235,25 @@ function readLocalTerms(): ReadonlySet<string> {
   return terms;
 }
 
+export function outgoingRules(): SafetyRules {
+  return {
+    termHashes: new Set(PUBLIC_SAFETY_TERM_HASHES),
+    localTerms: readLocalTerms(),
+    checkNewTextPatterns: true,
+  };
+}
+
+export function redactMessage(message: string, rules: SafetyRules): string {
+  return message
+    .split("\n")
+    .map((line) => {
+      // Never remove attribution. The final scan must refuse unsafe identities and trailers.
+      if (ATTRIBUTION_TRAILER.test(line) || !findProblem(line, rules)) return line;
+      return "[Private commit text removed]";
+    })
+    .join("\n");
+}
+
 function scanCommit(commit: string, rules: SafetyRules, problems: Array<string>): void {
   const short = commit.slice(0, 10);
   // A contributor's address is theirs to publish, so names and hashes are all
@@ -401,10 +420,7 @@ function main(): void {
     console.log(`  "${hashTerm(argument)}",`);
     return;
   }
-  const baseRules = {
-    termHashes: new Set(PUBLIC_SAFETY_TERM_HASHES),
-    localTerms: readLocalTerms(),
-  };
+  const baseRules = outgoingRules();
   const problems: Array<string> = [];
   if (mode === "--staged") {
     const ids = new Set<string>();

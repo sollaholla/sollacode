@@ -1348,6 +1348,9 @@ export type VibeLeftoverCommitResult =
       readonly untrackedArchives?: undefined;
     };
 
+// Both commit paths can reach public history. Keep private board titles out of Git.
+const pendingItemMessage = "vibe: Commit pending item changes";
+
 /** Commits whatever the agent left uncommitted, so nothing stays behind when the item stages or lands. */
 export const commitVibeWorktreeLeftovers = (
   git: VibeGitRunner,
@@ -1443,7 +1446,7 @@ export const commitVibeWorktreeLeftovers = (
           const commit = yield* git.run(input.worktree, [
             "commit",
             "--message",
-            `vibe: ${input.title.replace(/\s+/gu, " ").slice(0, 120)}`,
+            pendingItemMessage,
           ]);
           if (commit.exitCode !== 0) return { ok: false as const, detail: brief(commit) };
           committed = true;
@@ -1468,11 +1471,7 @@ export const commitVibeWorktreeLeftovers = (
         return { ok: true as const, committed: false };
       }
     }
-    const commit = yield* git.run(input.worktree, [
-      "commit",
-      "--message",
-      `vibe: ${input.title.replace(/\s+/gu, " ").slice(0, 120)}`,
-    ]);
+    const commit = yield* git.run(input.worktree, ["commit", "--message", pendingItemMessage]);
     if (commit.exitCode !== 0) return { ok: false as const, detail: brief(commit) };
     return { ok: true as const, committed: true };
   });
@@ -1818,7 +1817,15 @@ export const prepareVibeMergeInWorktree = (
     if (targetCommit === null) {
       return { kind: "blocked", detail: `Could not read the branch ${input.targetBranch}.` };
     }
-    const merge = yield* git.run(input.worktree, ["merge", "--no-edit", targetCommit]);
+    // Git's default subject includes the item branch, which can contain private title text.
+    const merge = yield* git.run(input.worktree, [
+      "merge",
+      "--no-edit",
+      "--no-log",
+      "--message",
+      "vibe: Merge target changes into item",
+      targetCommit,
+    ]);
     if (merge.exitCode !== 0) {
       const unmerged = yield* git.run(input.worktree, ["diff", "--name-only", "--diff-filter=U"]);
       yield* git.run(input.worktree, ["merge", "--abort"]);

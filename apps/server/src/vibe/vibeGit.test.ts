@@ -599,7 +599,9 @@ describe("landVibeItem", () => {
 
       expect(result.kind).toBe("landed");
       expect(read(repo, "notes.txt")).toBe("uncommitted\n");
-      expect(git(repo, "log", "-1", "--format=%s", "main")).toBe("vibe: Write notes");
+      expect(git(repo, "log", "-1", "--format=%s", "main")).toBe(
+        "vibe: Commit pending item changes",
+      );
     }),
   );
 
@@ -610,6 +612,7 @@ describe("landVibeItem", () => {
       write(worktree, "feature.txt", "feature\n");
       git(worktree, "add", "--all");
       git(worktree, "commit", "--message", "feature");
+      git(worktree, "config", "merge.log", "true");
       write(repo, "other.txt", "someone else\n");
       git(repo, "add", "--all");
       git(repo, "commit", "--message", "other work");
@@ -624,6 +627,7 @@ describe("landVibeItem", () => {
       expect(result.kind).toBe("landed");
       expect(read(repo, "feature.txt")).toBe("feature\n");
       expect(read(repo, "other.txt")).toBe("someone else\n");
+      expect(git(repo, "log", "-1", "--format=%B")).toBe("vibe: Merge target changes into item");
     }),
   );
 
@@ -1074,6 +1078,7 @@ describe("workspaceFingerprint", () => {
         expect(outcome.kind).toBe("committed");
         expect(committedPaths(worktree)).not.toContain(".solla-cache");
         expect(git(worktree, "show", "HEAD:feature.txt")).toBe("accepted work");
+        expect(git(worktree, "log", "-1", "--format=%B")).toBe("vibe: Commit pending item changes");
       }),
     );
 
