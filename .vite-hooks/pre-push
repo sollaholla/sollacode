@@ -1,1 +1,1 @@
-node --no-warnings scripts/check-public-safety.ts --pre-push
+node --no-warnings scripts/check-public-safety.ts --pre-push "$1"
