@@ -6,6 +6,7 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 
+import { confirmedRecoveryChain } from "../../../persistence/confirmedRecoveryChain.ts";
 import {
   ProjectionThreadDbRowSchema,
   ProjectionThreadSearchRequest,
@@ -510,10 +511,8 @@ export function makeSnapshotLookupPreparedQueries(sql: SqlClient.SqlClient) {
               -- Out-of-order deliveries already consumed by a distinct earlier
               -- turn before this turn's anchor started (for example, a steer
               -- absorbed into an earlier turn or a promoted Move-to-front turn)
-              -- do not supersede this turn. Distinct pending_message_id keeps
-              -- older retries of this same source message from masking a newer
-              -- follow-up on recovery, and unbroken lineage preserves reactive
-              -- turn boundaries.
+              -- do not supersede this turn. Only confirmed automatic recoveries
+              -- inherit steers from previous attempts of the same message.
               AND NOT EXISTS (
                 SELECT 1
                 FROM projection_turns AS earlier_turn
@@ -523,6 +522,7 @@ export function makeSnapshotLookupPreparedQueries(sql: SqlClient.SqlClient) {
                     earlier_turn.pending_message_id IS NULL
                     OR earlier_turn.pending_message_id <>
                       json_extract(events.payload_json, '$.messageId')
+                    OR ${confirmedRecoveryChain(sql, sql`${targetTurnId ?? null}`)}
                   )
                   AND (
                     (

@@ -486,6 +486,12 @@ function ComposerPromptEditorInner({
 
   useEffect(() => {
     editor.setEditable(!disabled);
+    if (disabled) {
+      const rootElement = editor.getRootElement();
+      if (rootElement && document.activeElement === rootElement) {
+        rootElement.blur();
+      }
+    }
   }, [disabled, editor]);
 
   useLayoutEffect(() => {
@@ -579,6 +585,7 @@ function ComposerPromptEditorInner({
 
   const focusAt = useCallback(
     (nextCursor: number) => {
+      if (disabled) return;
       const rootElement = editor.getRootElement();
       if (!rootElement) return;
       const boundedCursor = clampCollapsedComposerCursor(snapshotRef.current.value, nextCursor);
@@ -605,7 +612,7 @@ function ComposerPromptEditorInner({
         snapshotRef.current.terminalContextIds,
       );
     },
-    [editor],
+    [disabled, editor],
   );
 
   const readSnapshot = useCallback((): {
@@ -701,6 +708,7 @@ function ComposerPromptEditorInner({
       terminalContexts={terminalContexts}
       skills={skills}
       providerSlashCommands={providerSlashCommands}
+      disabled={disabled}
       placeholder={placeholder}
       className={className}
       ariaDescribedBy={ariaDescribedBy}

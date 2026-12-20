@@ -138,7 +138,9 @@ export function useComposerOrchestration(params: UseComposerOrchestrationParams)
   const isComposerApprovalState = activePendingApproval !== null;
   const hasPendingComposerCard = activePendingApproval !== null || pendingUserInputs.length > 0;
 
+  const isManualComposerLocked = Boolean(props.vibeComposerLock) && !hasPendingComposerCard;
   const editing = useComposerPromptEditing({
+    isManualComposerLocked,
     composerDraftTarget,
     promptRef,
     composerEditorRef,
@@ -161,6 +163,7 @@ export function useComposerOrchestration(params: UseComposerOrchestrationParams)
   });
 
   const attachments = useComposerAttachmentsAndTransfer({
+    isManualComposerLocked,
     composerDraftTarget,
     environmentId,
     draftKey: draft.draftKey,
@@ -192,6 +195,8 @@ export function useComposerOrchestration(params: UseComposerOrchestrationParams)
   });
 
   const model = useComposerModelAndContext({
+    isManualComposerLocked,
+    vibeComposerLockMessage: props.vibeComposerLock?.message ?? null,
     composerDraftTarget,
     composerDraft: draft.composerDraft,
     prompt: draft.prompt,
@@ -242,6 +247,7 @@ export function useComposerOrchestration(params: UseComposerOrchestrationParams)
   });
 
   const submit = useComposerSubmitAndHandle({
+    isManualComposerLocked,
     composerDraftTarget,
     environmentId,
     draftId,

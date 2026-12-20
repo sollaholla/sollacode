@@ -19,6 +19,7 @@ import {
 } from "@t3tools/shared/responseApprovalPrompt";
 import { SETTINGS_UPDATE_MESSAGE_PREFIX } from "@t3tools/shared/settingsPrompt";
 
+import { confirmedRecoveryChain } from "../../../persistence/confirmedRecoveryChain.ts";
 import {
   agentLoopSignedOffSinceUserIntent,
   KILLED_BACKGROUND_TASK_RESUME_MAX_AGE_MS,
@@ -112,9 +113,8 @@ export function makeBootRecoveryBackfill(ctx: ProjectionPipelineContext) {
             -- Out-of-order deliveries (e.g. a later message steered into an
             -- earlier turn or promoted ahead via Move to front) were already
             -- consumed before this turn started, so they must not suppress
-            -- startup recovery or continuation for this turn. Restrict to
-            -- distinct earlier turns (different pending_message_id) so an
-            -- older retry of this same source message keeps its own boundary.
+            -- startup recovery or continuation for this turn. For the same
+            -- message, only a confirmed automatic recovery carries steers forward.
             AND NOT EXISTS (
               SELECT 1
               FROM projection_turns AS target_turn
@@ -126,6 +126,7 @@ export function makeBootRecoveryBackfill(ctx: ProjectionPipelineContext) {
                   ${input.pendingMessageId} IS NULL
                   OR earlier_turn.pending_message_id IS NULL
                   OR earlier_turn.pending_message_id <> ${input.pendingMessageId}
+                  OR ${confirmedRecoveryChain(sql, sql`target_turn.turn_id`)}
                 )
               WHERE target_turn.thread_id = later.stream_id
                 AND target_turn.turn_id = ${input.turnId}

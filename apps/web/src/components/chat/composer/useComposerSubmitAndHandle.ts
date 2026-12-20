@@ -120,6 +120,7 @@ export interface UseComposerSubmitAndHandleParams {
   handleClipboardPaste: (event: ClipboardEvent) => boolean;
   resetDragState: () => void;
   noProviderAvailable: boolean;
+  isManualComposerLocked: boolean;
   isSendDisabled: boolean;
   settingsUpdateLabel: string | null;
   selectedPromptEffort: string | null;
@@ -262,6 +263,7 @@ export function useComposerSubmitAndHandle(
     handleClipboardPaste,
     resetDragState,
     noProviderAvailable,
+    isManualComposerLocked,
     isSendDisabled,
     settingsUpdateLabel,
     selectedPromptEffort,
@@ -353,6 +355,7 @@ export function useComposerSubmitAndHandle(
   // ------------------------------------------------------------------
   const latestThreadMessage = activeThread?.messages.at(-1);
   const followUpReplyId =
+    !isManualComposerLocked &&
     isServerThread &&
     latestThreadMessage !== undefined &&
     latestThreadMessage.role === "assistant" &&
@@ -420,6 +423,7 @@ export function useComposerSubmitAndHandle(
     isEnvironmentUnavailable,
     unavailableReason,
   } = deriveComposerSubmitPresentationState({
+    isManualComposerLocked,
     noProviderAvailable,
     isComposerApprovalState,
     activePendingProgress,
@@ -722,6 +726,7 @@ export function useComposerSubmitAndHandle(
   // Imperative handle
   // ------------------------------------------------------------------
   useComposerImperativeHandle({
+    isManualComposerLocked,
     composerRef,
     composerEditorRef,
     composerDraftTarget,

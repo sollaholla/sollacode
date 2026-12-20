@@ -4,7 +4,10 @@ import type {
   EnvironmentId,
   HostVitals,
   ProjectId,
+  ProviderInstanceId,
+  ThreadId,
   VibeBoardSummary,
+  VibeReleaseId,
   VibeItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -47,15 +50,26 @@ const fixture = vi.hoisted(() => ({
   askChatsToCleanStorage: vi.fn(async () =>
     AsyncResult.success({ requested: 1, skipped: 0, failed: 0 }),
   ),
+  threads: [] as Array<{
+    id: string;
+    archivedAt: null;
+    modelSelection: { instanceId: string };
+    session?: { status: string; providerInstanceId: string };
+  }>,
   configs: new Map<
     string,
-    { readonly vibeBoards?: boolean; readonly environment: { readonly label: string } }
+    {
+      providers?: { instanceId: string; driver: string }[];
+      readonly vibeBoards?: boolean;
+      readonly environment: { readonly label: string };
+    }
   >(),
   projects: [] as Array<{
     readonly environmentId: EnvironmentId;
     readonly id: ProjectId;
     readonly title: string;
     readonly workspaceRoot: string;
+    defaultModelSelection?: { instanceId: string };
   }>,
   boards: [] as Array<VibeBoardSummary>,
   projectOverviews: [] as Array<{
@@ -109,6 +123,10 @@ vi.mock("../../state/entities", () => ({
   useActiveEnvironmentId: () => fixture.activeEnvironmentId,
   useProject: () => null,
   useProjects: () => fixture.projects,
+  useThreadShellsForProjectRefs: () => {
+    useFixtureVersion();
+    return fixture.threads;
+  },
   useThreadShell: () => null,
   useThreadShells: () => [],
 }));
@@ -260,6 +278,7 @@ describe("VibeOverviewPage", () => {
     fixture.configs = new Map([
       ["env-1", { vibeBoards: true, environment: { label: "Studio Mac" } }],
     ]);
+    fixture.threads = [];
     fixture.projects = [];
     fixture.boards = [];
     fixture.overviewResult = AsyncResult.success({ boards: fixture.boards });
@@ -1670,6 +1689,309 @@ describe("VibeOverviewPage", () => {
       container.remove();
     }
   });
+
+  defineTest(
+    "shows dashboard providers for the current assignment and falls back only when idle",
+    async () => {
+      const page = inBrowser ? (await import("vite-plus/test/browser")).page : null;
+      if (page) await import("../../index.css");
+      fixture.configs.get("env-1")!.providers = [
+        { instanceId: "one", driver: "codex" },
+        { instanceId: "two", driver: "codex" },
+        { instanceId: "three", driver: "claudeAgent" },
+        { instanceId: "custom", driver: "local" },
+        { instanceId: "four", driver: "cursor" },
+      ];
+      const projectId = "alpha" as ProjectId;
+      fixture.projects = [
+        {
+          id: projectId,
+          title: "Alpha",
+          environmentId: "env-1" as EnvironmentId,
+          workspaceRoot: "/tmp/alpha",
+          defaultModelSelection: { instanceId: "three" },
+        },
+      ];
+      function setUsage(providerUsage: NonNullable<VibeBoardSummary["providerUsage"]>) {
+        fixture.boards = [makeBoardSummary(projectId, { providerUsage })];
+        fixture.overviewResult = AsyncResult.success({ boards: fixture.boards });
+      }
+      setUsage({
+        source: "selected",
+        instanceIds: ["one", "two", "custom", "four"] as ProviderInstanceId[],
+        useProjectDefault: true,
+      });
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      const logos = () =>
+        container.querySelector<HTMLElement>('[data-slot="vibe-project-providers"]');
+      const label = () => logos()?.querySelector(".sr-only")?.textContent;
+      const dark = document.documentElement.classList.contains("dark");
+      try {
+        await act(async () =>
+          root.render(
+            <TooltipProvider delay={0}>
+              <SidebarProvider>
+                <VibeOverviewPage />
+              </SidebarProvider>
+            </TooltipProvider>,
+          ),
+        );
+        expect(label()).toBe("Selected providers: Codex, Claude, Local, Cursor");
+        expect(logos()?.textContent).toContain("LO+1");
+        const button = logos()!.closest("button")!;
+        expect(button.querySelector("button")).toBeNull();
+        button.focus();
+        expect(document.activeElement).toBe(button);
+        if (page) {
+          for (const width of [1280, 320])
+            for (const isDark of [false, true]) {
+              document.documentElement.classList.toggle("dark", isDark);
+              await act(async () => page.viewport(width, 760));
+              expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth + 1);
+              expect(logos()!.getBoundingClientRect().height).toBeLessThanOrEqual(18);
+            }
+          const { userEvent } = await import("vite-plus/test/browser");
+          await act(async () => userEvent.hover(logos()!));
+          await vi.waitFor(() =>
+            expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toBe(
+              label(),
+            ),
+          );
+          await act(async () => userEvent.unhover(logos()!));
+        }
+        fixture.threads = [
+          { id: "prior", archivedAt: null, modelSelection: { instanceId: "custom" } },
+          {
+            id: "current",
+            archivedAt: null,
+            modelSelection: { instanceId: "three" },
+            session: { status: "running", providerInstanceId: "one" },
+          },
+        ];
+        setUsage({ source: "active", threadIds: ["current"] as ThreadId[] });
+        await act(async () => publishFixture());
+        expect(label()).toBe("Active providers: Codex");
+        fixture.threads = [
+          {
+            ...fixture.threads.at(-1)!,
+            session: { status: "running", providerInstanceId: "three" },
+          },
+        ];
+        await act(async () => publishFixture());
+        expect(label()).toBe("Active providers: Claude");
+        await act(async () => logos()!.click());
+        expect(fixture.navigate).toHaveBeenCalledOnce();
+        fixture.threads = [
+          {
+            ...fixture.threads.at(-1)!,
+            session: { status: "running", providerInstanceId: "missing" },
+          },
+        ];
+        await act(async () => publishFixture());
+        expect(logos()).toBeNull();
+        fixture.threads = [];
+        await act(async () => publishFixture());
+        expect(logos()).toBeNull();
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        document.documentElement.classList.toggle("dark", dark);
+      }
+    },
+  );
+
+  defineTest("shows active and waiting counts separately on dashboard Working tiles", async () => {
+    const page = inBrowser ? (await import("vite-plus/test/browser")).page : null;
+    if (page) await import("../../index.css");
+    const cases = [
+      ["Alpha", { working: 6 }, "6"],
+      ["Beta", { working: 5, waitingResource: 1 }, "5 • 1"],
+      ["Gamma", { working: 0, waitingResource: 1, waitingMerge: 1 }, "0 • 2"],
+      ["Delta", { working: 1, waitingMerge: 2 }, "1 • 2"],
+    ] as const;
+    fixture.projects = cases.map(([title]) => ({
+      title,
+      environmentId: "env-1" as EnvironmentId,
+      id: title as ProjectId,
+      workspaceRoot: "/tmp/" + title,
+    }));
+    fixture.boards = cases.map(([id, counts]) =>
+      makeBoardSummary(id, { counts: { ...makeBoardSummary(id).counts, ...counts } }),
+    );
+    fixture.overviewResult = AsyncResult.success({ boards: fixture.boards });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const dark = document.documentElement.classList.contains("dark");
+    const html = document.documentElement;
+    const hadNoTransitions = html.classList.contains("no-transitions");
+    html.classList.add("no-transitions");
+    try {
+      await act(async () =>
+        root.render(
+          <TooltipProvider delay={0}>
+            <SidebarProvider>
+              <VibeOverviewPage />
+            </SidebarProvider>
+          </TooltipProvider>,
+        ),
+      );
+      const tileFor = (name: string) =>
+        [...container.querySelectorAll('[data-slot="vibe-project-card"]')]
+          .find((node) => node.textContent?.includes(name))!
+          .querySelector<HTMLElement>('[data-slot="vibe-overview-working-tile"]')!;
+      for (const [name, , label] of cases) {
+        const tile = tileFor(name);
+        expect(tile.querySelector("span")?.textContent).toBe(label);
+        expect(tile.querySelector("button")).toBeNull();
+        expect(tile.tabIndex).toBe(-1);
+      }
+      expect(tileFor("Gamma").querySelector(".sr-only")?.textContent).toBe(
+        "No items are working. 2 are waiting to begin.",
+      );
+      expect(tileFor("Alpha").querySelector(".sr-only")?.textContent).toBe(
+        "6 are working. None are waiting to begin.",
+      );
+      if (page) {
+        const { userEvent } = await import("vite-plus/test/browser");
+        const tooltip = () => document.querySelector('[data-slot="tooltip-popup"]');
+        const settle = async () => {
+          await act(
+            async () =>
+              new Promise<void>((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+              ),
+          );
+        };
+        for (const width of [1280, 320]) {
+          await act(async () => page.viewport(width, 760));
+          for (const theme of ["light", "dark"]) {
+            document.documentElement.classList.toggle("dark", theme === "dark");
+            for (const [name] of cases) {
+              const value = tileFor(name).firstElementChild!;
+              expect(value.scrollWidth).toBeLessThanOrEqual(value.clientWidth + 1);
+            }
+            const beta = tileFor("Beta");
+            expect(getComputedStyle(beta.querySelector("span span")!).color).not.toBe(
+              getComputedStyle(beta.querySelector("span")!).color,
+            );
+            await act(async () => userEvent.hover(beta));
+            await settle();
+            await vi.waitFor(() =>
+              expect(tooltip()?.textContent).toBe("5 are working while 1 is waiting to begin."),
+            );
+            if (import.meta.env.VITE_CAPTURE_WORKING === "1") {
+              await page.screenshot({
+                path: `../../../../../.solla-cache/counts/${theme}-${width}.png`,
+              });
+            }
+            await act(async () => userEvent.unhover(beta));
+            await settle();
+            await vi.waitFor(() => expect(tooltip()).toBeNull());
+          }
+        }
+        await act(async () => userEvent.keyboard("{Tab}"));
+        const button = tileFor("Delta").closest("button")!;
+        await act(async () => button.focus());
+        await vi.waitFor(() =>
+          expect(tooltip()?.textContent).toBe("1 is working while 2 are waiting to begin."),
+        );
+        await act(async () => userEvent.keyboard("{Escape}"));
+        await vi.waitFor(() => expect(tooltip()).toBeNull());
+        expect(document.activeElement).toBe(button);
+        await act(async () => userEvent.keyboard("{Enter}"));
+        expect(fixture.navigate).toHaveBeenCalledOnce();
+      }
+    } finally {
+      html.classList.toggle("no-transitions", hadNoTransitions);
+      html.classList.toggle("dark", dark);
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  defineTest(
+    "updates deployment estimates independently and clears finished overview bars",
+    async () => {
+      if (inBrowser) await import("../../index.css");
+      fixture.projects = ["Alpha", "Beta"].map((title) => ({
+        title,
+        environmentId: "env-1" as EnvironmentId,
+        id: title as ProjectId,
+        workspaceRoot: "/tmp/" + title,
+      }));
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      const now = Date.now();
+      const eta = (id: string, minutes: number) => ({
+        releaseId: id as VibeReleaseId,
+        deployStatus: "running" as const,
+        deployStartedAt: new Date(now - 600000).toISOString(),
+        deployEstimatedCompletionAt: new Date(now + minutes * 60000).toISOString(),
+      });
+      const render = async (count: number, minutes?: number) => {
+        fixture.boards = [
+          makeBoardSummary("Alpha", {
+            activeDeployCount: count,
+            ...(minutes ? { activeDeploy: eta("A", minutes) } : {}),
+          }),
+          makeBoardSummary("Beta", {
+            activeDeployCount: 1,
+            activeDeploy: eta("B", 30),
+            deployFailures: [
+              {
+                releaseId: "old" as VibeReleaseId,
+                releaseVersion: null,
+                at: new Date(now).toISOString(),
+                error: "Failed",
+              },
+            ],
+          }),
+        ];
+        fixture.overviewResult = AsyncResult.success({ boards: fixture.boards });
+        if (container.childElementCount) await act(async () => publishFixture());
+        else
+          await act(async () =>
+            root.render(
+              <SidebarProvider>
+                <VibeOverviewPage />
+              </SidebarProvider>,
+            ),
+          );
+      };
+      const card = (name: string) =>
+        [...container.querySelectorAll<HTMLElement>('[data-slot="vibe-project-card"]')].find(
+          (node) => node.textContent?.includes(name),
+        )!;
+      const value = (name: string) =>
+        card(name)
+          .querySelector('[role="progressbar"][aria-label="Estimated deployment progress"]')
+          ?.getAttribute("aria-valuenow");
+      try {
+        await render(2, 10);
+        expect(value("Alpha")).toBe("50");
+        expect(value("Beta")).toBe("25");
+        expect(card("Beta").textContent).toContain("1 deploy failed");
+        expect(card("Beta").textContent).toContain("1 release deployment in progress");
+        expect(card("Alpha").textContent).toContain("2 release deployments in progress");
+        await render(2, 40);
+        expect(value("Alpha")).toBe("20");
+        await render(1);
+        expect(value("Alpha")).toBeUndefined();
+        expect(card("Alpha").textContent).toContain("1 release deployment in progress");
+        await render(0);
+        expect(card("Alpha").textContent).not.toContain("deployment in progress");
+        expect(value("Alpha")).toBeUndefined();
+        expect(value("Beta")).toBe("25");
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    },
+  );
 
   it("shows Deploying badge during active deploys, counts merging under Done and active agents, and handles shipped vs failed-only review footers", async () => {
     fixture.projects = [

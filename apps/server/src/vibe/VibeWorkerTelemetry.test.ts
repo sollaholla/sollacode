@@ -22,6 +22,13 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { SharedContextState } from "../provider/sharedContextState.ts";
+import {
+  registerSharedHostChat,
+  registerSharedHostContext,
+  clearSharedHost,
+} from "../provider/sharedConversationRegistry.ts";
+import { mapSessionRow } from "../orchestration/Layers/projectionSnapshot/rowSchemas.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
 import { VibeStoreLive } from "../persistence/Layers/VibeStore.ts";
 import { VibeStore } from "../persistence/Services/VibeStore.ts";
@@ -171,6 +178,60 @@ describe("Vibe worker telemetry and interrupt rollup projection", () => {
         assert.strictEqual(projected.lastWorkerActivityAt, liveSessionAt);
         assert.strictEqual(projected.consecutiveInterruptCount, 2);
         assert.strictEqual(projected.updatedAt, initialUpdatedAt);
+
+        const hostId = ThreadId.make("solla-shared:telemetry");
+        const turnId = TurnId.make("turn-live-1");
+        let at = Date.parse(liveSessionAt) + 60000;
+        registerSharedHostChat(hostId, workerThreadId);
+        registerSharedHostContext(hostId, new SharedContextState(), () => ({
+          turnId,
+          state: "working",
+          startedAt: Date.parse(liveSessionAt),
+          workerActivityAt: at,
+        }));
+        const row = {
+          threadId: workerThreadId,
+          status: "error",
+          providerName: "codex",
+          providerInstanceId: null,
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: liveSessionAt,
+        } as const;
+        try {
+          assert.deepStrictEqual(mapSessionRow(row).liveSharedTurn, {
+            turnId,
+            state: "working",
+            startedAt: liveSessionAt,
+          });
+          assert.isUndefined(
+            mapSessionRow({ ...row, activeTurnId: TurnId.make("another") }).liveSharedTurn,
+          );
+          assert.isUndefined(
+            mapSessionRow({ ...row, threadId: ThreadId.make("other") }).liveSharedTurn,
+          );
+          for (const [offset, expectedOffset] of [
+            [60000, 60000],
+            [120000, 120000],
+            [90000, 120000],
+          ] as const) {
+            at = Date.parse(liveSessionAt) + offset;
+            const snap = yield* boards.snapshot(projectId);
+            const expected = new Date(Date.parse(liveSessionAt) + expectedOffset).toISOString();
+            assert.equal(
+              snap.items.find((entry) => entry.itemId === created.itemId)?.lastWorkerActivityAt,
+              expected,
+            );
+            const recorded = Option.getOrThrow(yield* store.getItem(created.itemId));
+            assert.equal(recorded.lastWorkerActivityAt, expected);
+            assert.equal(recorded.consecutiveInterruptCount, 2);
+            assert.equal(recorded.updatedAt, initialUpdatedAt);
+          }
+        } finally {
+          clearSharedHost(hostId);
+        }
+        assert.isUndefined(mapSessionRow(row).liveSharedTurn);
 
         // Real progress updates lastWorkerActivityAt and resets consecutiveInterruptCount to 0 without overwriting updatedAt.
         yield* boards.reportProgress({

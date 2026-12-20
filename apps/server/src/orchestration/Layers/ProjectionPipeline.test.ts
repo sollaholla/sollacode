@@ -15,6 +15,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -38,6 +39,13 @@ import {
 import { OrchestrationProjectionSnapshotQueryLive } from "./ProjectionSnapshotQuery.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import { OrchestrationProjectionPipeline } from "../Services/ProjectionPipeline.ts";
+import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
+import { SharedContextState } from "../../provider/sharedContextState.ts";
+import {
+  registerSharedHostChat,
+  registerSharedHostContext,
+  clearSharedHost,
+} from "../../provider/sharedConversationRegistry.ts";
 import { ServerConfig } from "../../config.ts";
 
 const makeProjectionPipelinePrefixedTestLayer = (prefix: string) =>
@@ -4993,7 +5001,7 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-actionable-proposed-plan-su
 
 const engineLayer = it.layer(
   OrchestrationEngineLive.pipe(
-    Layer.provide(OrchestrationProjectionSnapshotQueryLive),
+    Layer.provideMerge(OrchestrationProjectionSnapshotQueryLive),
     Layer.provide(OrchestrationProjectionPipelineLive),
     Layer.provide(OrchestrationEventStoreLive),
     Layer.provide(OrchestrationCommandReceiptRepositoryLive),
@@ -5558,6 +5566,25 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
         turnId: resumedTurnId,
         createdAt: "2026-01-01T00:00:04.000Z",
       });
+
+      // A live host supersedes the recovery banner without retiring the
+      // scheduler's exact owner until its turn ends.
+      const query = yield* ProjectionSnapshotQuery;
+      const hostId = ThreadId.make("solla-shared:startup");
+      registerSharedHostChat(hostId, threadId);
+      registerSharedHostContext(hostId, new SharedContextState(), () => ({
+        turnId: resumedTurnId,
+        state: "working",
+        startedAt: Date.parse("2026-01-01T00:00:02.000Z"),
+        workerActivityAt: undefined,
+      }));
+      try {
+        const shell = Option.getOrThrow(yield* query.getThreadShellById(threadId));
+        assert.equal(shell.session?.liveSharedTurn?.state, "working");
+        assert.equal(shell.pendingWork?.kind, "startup-resume");
+      } finally {
+        clearSharedHost(hostId);
+      }
 
       const beforeTurnEnd = yield* sql<{ readonly state: string }>`
         SELECT state
@@ -10886,6 +10913,7 @@ it.effect(
       const sourceMsg = MessageId.make("msg-boot-ooo-source");
       const steeredLaterMsg = MessageId.make("msg-boot-ooo-steered-earlier");
       const promotedLaterMsg = MessageId.make("msg-boot-ooo-promoted");
+      const recoveredSteer = MessageId.make("msg-boot-ooo-recovered-steer");
 
       yield* eventStore.append({
         type: "project.created",
@@ -10981,6 +11009,7 @@ it.effect(
       yield* appendUserTurnStart(sourceMsg, "Queued first", "2026-12-19T14:49:16.000Z");
       yield* appendUserTurnStart(steeredLaterMsg, "Steered earlier", "2026-12-19T14:49:42.000Z");
       yield* appendUserTurnStart(promotedLaterMsg, "Promoted first", "2026-12-19T14:50:10.000Z");
+      yield* appendUserTurnStart(recoveredSteer, "Steered during work", "2026-12-19T14:53:20.000Z");
 
       // Catch up projections before simulating the out-of-order turns and hard kill.
       yield* projectionPipeline.bootstrap;
@@ -10995,6 +11024,8 @@ it.effect(
            '2026-12-19T14:47:38.000Z', '2026-12-19T14:49:17.000Z', '2026-12-19T14:51:00.000Z', '[]'),
           (${threadId}, ${promotedTurnId}, ${promotedLaterMsg}, NULL, 'completed',
            '2026-12-19T14:50:10.000Z', '2026-12-19T14:51:05.000Z', '2026-12-19T14:53:00.000Z', '[]'),
+          (${threadId}, 'boot-first-attempt', ${sourceMsg}, NULL, 'error',
+           '2026-12-19T14:49:16.000Z', '2026-12-19T14:53:01.000Z', '2026-12-19T14:53:42.000Z', '[]'),
           (${threadId}, ${targetTurnId}, ${sourceMsg}, NULL, 'running',
            '2026-12-19T14:49:16.000Z', '2026-12-19T14:53:59.000Z', NULL, '[]')
       `;
@@ -11024,6 +11055,15 @@ it.effect(
           'message.delivered', 'Delivered to earlier turn',
           ${`{"messageId":"${steeredLaterMsg}"}`},
           '2026-12-19T14:49:43.000Z'
+        ), (
+          'boot-first-steer', ${threadId}, 'boot-first-attempt', 'info',
+          'message.delivered', 'Delivered to original attempt',
+          ${`{"messageId":"${recoveredSteer}"}`}, '2026-12-19T14:53:21.000Z'
+        ), (
+          'boot-confirmed-recovery', ${threadId}, ${targetTurnId}, 'info',
+          'message.delivered', 'Automatic recovery delivered',
+          ${`{"messageId":"active-turn-recovery-delivery:${threadId}:${sourceMsg}"}`},
+          '2026-12-19T14:53:59.000Z'
         )
       `;
       // Mark earlier active-turn-recovery obligations completed as they would be before restart.

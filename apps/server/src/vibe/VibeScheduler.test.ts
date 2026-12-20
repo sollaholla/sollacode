@@ -5,6 +5,12 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 
+import { SharedContextState } from "../provider/sharedContextState.ts";
+import {
+  clearSharedHost,
+  registerSharedHostChat,
+  registerSharedHostContext,
+} from "../provider/sharedConversationRegistry.ts";
 import {
   CommandId,
   DEFAULT_SERVER_SETTINGS,
@@ -1453,6 +1459,38 @@ describe("interrupted reviewer", () => {
 });
 
 describe("VibeScheduler in a folder project", () => {
+  it.effect("keeps only the assigned Vibe composer writable through waits and handoffs", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const item = yield* startItem(world);
+      const store = yield* VibeStore;
+      const lock = store.getActiveComposerLockForThread!;
+      const worker = item.workerThreadId!;
+      const advisor = ThreadId.make("vibe-advisor:" + item.itemId);
+      assert.isNull(yield* lock(worker));
+      assert.strictEqual((yield* lock(advisor))?.role, "builder");
+      const release = ThreadId.make("vibe-release:" + item.itemId + ":deadbeef");
+      assert.strictEqual((yield* lock(release))?.role, "builder");
+      assert.isNull(yield* lock(ThreadId.make("vibe-release:" + item.projectId + ":e1")));
+      assert.isNull(yield* lock(ThreadId.make("normal")));
+      yield* store.saveItem({ ...item, status: "waiting-resource" });
+      assert.isNull(yield* lock(worker));
+      assert.include((yield* lock(advisor))!.message, "host resource");
+      yield* store.saveItem({ ...item, advisorThreadId: advisor });
+      assert.strictEqual((yield* lock(worker))?.role, "advisor");
+      assert.isNull(yield* lock(advisor));
+      yield* store.saveItem({ ...item, status: "needs-you" });
+      assert.isNull(yield* lock(advisor));
+      assert.isNull(yield* lock(worker));
+      yield* store.saveItem(item);
+      const review = yield* handInAndOpenReview(world, item.itemId);
+      assert.isNull(yield* lock(review.reviewerThreadId));
+      assert.strictEqual((yield* lock(worker))?.role, "reviewer");
+      assert.strictEqual((yield* lock(advisor))?.role, "reviewer");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
   for (const signal of ["bound", "receipt", "pending", "refused", "quota"] as const) {
     it.effect(`rechecks a queued builder retry at pickup when delivery is ${signal}`, () => {
       const world = newWorld();
@@ -2117,6 +2155,63 @@ describe("VibeScheduler in a folder project", () => {
       assert.lengthOf(turnStarts(world), 1);
     }).pipe(Effect.provide(makeLayer(world)));
   });
+
+  for (const delivery of ["sleeping", "bound", "absent"] as const) {
+    it.effect(
+      `manual front Retry queues once before Start with ${delivery} builder delivery`,
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const item = yield* startItem(world);
+          const { workerThreadId: threadId, promptMessageId: messageId } = item;
+          assert.ok(threadId && messageId);
+          const at = DateTime.formatIso(yield* DateTime.now);
+          yield* boards.store.saveItem({
+            ...item,
+            status: "needs-you",
+            attention: { kind: "dispatch-failed", at, message: "Startup stalled." },
+          });
+          if (delivery === "sleeping") {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`INSERT INTO thread_work_obligations
+            (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
+             next_attempt_at, created_at, updated_at)
+            VALUES ('delivery', ${threadId}, ${`turn-start:${messageId}`}, 'active-turn-recovery',
+              'sleeping', 'codex', ${at}, ${at}, ${at})`;
+          } else if (delivery === "bound") {
+            yield* settleTurn(world, { threadId, messageId, state: "completed" });
+          }
+          yield* boards.updateBoard({ projectId, autoDequeue: false });
+          const neighbor = yield* boards.createItem({
+            projectId,
+            title: "Other item",
+            description: "Wait here.",
+          });
+          const queued = yield* boards.retryItem(item.itemId, "front");
+          assert.strictEqual(queued.status, "queued");
+          yield* Effect.flip(boards.retryItem(item.itemId, "front"));
+          yield* drainSettled;
+          const snapshot = yield* boards.snapshot(projectId);
+          assert.strictEqual(snapshot.board.autoDequeue, false);
+          assert.deepEqual(
+            snapshot.items.filter((row) => row.status === "queued").map((row) => row.itemId),
+            [item.itemId, neighbor.itemId],
+          );
+          const saved = yield* getItem(item.itemId);
+          assert.isNull(saved.attention);
+          assert.strictEqual(saved.promptMessageId, messageId);
+          assert.strictEqual(saved.promptDispatchedAt, item.promptDispatchedAt);
+          assert.lengthOf(turnStarts(world), 1);
+          yield* boards.startItem(item.itemId);
+          yield* drainSettled;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+          assert.strictEqual((yield* getItem(neighbor.itemId)).status, "queued");
+          assert.lengthOf(turnStarts(world), delivery === "absent" ? 2 : 1);
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+  }
 
   for (const delivery of ["sleeping", "bound"] as const) {
     it.effect(`manual Retry keeps the original ${delivery} builder delivery`, () => {
@@ -9609,6 +9704,39 @@ describe("VibeBoards", () => {
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
+  it.effect(
+    "reports selected dashboard providers when idle and only current role threads during work",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const reviewer = { ...model, instanceId: ProviderInstanceId.make("second") };
+        yield* boards.updateBoard({
+          projectId,
+          modelSelection: model,
+          reviewerModelSelection: reviewer,
+          releaseModelSelection: reviewer,
+        });
+        const usage = Effect.map(boards.overview, (overview) => overview.boards[0]?.providerUsage);
+        assert.deepStrictEqual(yield* usage, {
+          source: "selected",
+          instanceIds: [model.instanceId, reviewer.instanceId],
+          useProjectDefault: false,
+        });
+        const item = yield* startItem(world);
+        assert.deepStrictEqual(yield* usage, {
+          source: "active",
+          threadIds: [item.workerThreadId!],
+        });
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        assert.deepStrictEqual(yield* usage, {
+          source: "active",
+          threadIds: [review.reviewerThreadId],
+        });
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
   it.effect("summarizes every board for the overview", () => {
     const world = newWorld();
     return Effect.gen(function* () {
@@ -9728,9 +9856,28 @@ describe("VibeBoards", () => {
           ...baseRelease,
           releaseId: VibeReleaseId.make("rel-running"),
           deployStatus: "running",
+          deployStartedAt: "2026-06-01T12:00:00.000Z",
+          deployEstimatedCompletionAt: "2026-06-01T12:10:00.000Z",
         });
+        const sql = yield* SqlClient.SqlClient;
+        const audit = ThreadId.make("vibe-release:" + projectId + ":e1");
+        const deployment = ThreadId.make("vibe-deploy:rel-succeeded:run");
+        const sharedItems = [shippedWorktreeItem.itemId, doneFolderItem.itemId];
+        for (const threadId of [audit, deployment]) {
+          yield* sql`INSERT INTO projection_threads
+           (thread_id,project_id,title,created_at,updated_at,runtime_mode,interaction_mode)
+           VALUES (${threadId},${projectId},'Shared',${baseRelease.createdAt},${baseRelease.createdAt},'full-access','default')`;
+        }
+        for (const itemId of sharedItems) {
+          yield* sql`INSERT INTO projection_thread_messages
+           (message_id,thread_id,role,text,is_streaming,created_at,updated_at)
+           VALUES (${"vibe:release-shared-recovery:" + itemId + ":run"},${audit},'user','Audit',0,${baseRelease.createdAt},${baseRelease.createdAt})`;
+        }
         yield* store.insertRelease({
           ...baseRelease,
+          itemIds: sharedItems,
+          itemTitles: ["Shipped worktree", "Folder"],
+          deployThreadId: deployment,
           releaseId: VibeReleaseId.make("rel-succeeded"),
           deployStatus: "succeeded",
         });
@@ -9755,6 +9902,20 @@ describe("VibeBoards", () => {
           needsYou: 0,
         });
         assert.strictEqual(summary.activeDeployCount, 2);
+        for (const itemId of sharedItems) {
+          assert.deepStrictEqual(
+            summary.itemChatLinks
+              ?.filter((link) => link.itemId === itemId)
+              .map((link) => link.threadId),
+            [deployment, audit],
+          );
+        }
+        assert.deepStrictEqual(summary.activeDeploy, {
+          releaseId: VibeReleaseId.make("rel-running"),
+          deployStatus: "running",
+          deployStartedAt: "2026-06-01T12:00:00.000Z",
+          deployEstimatedCompletionAt: "2026-06-01T12:10:00.000Z",
+        });
 
         const snap = yield* boards.snapshot(projectId);
         assert.strictEqual(snap.activeDeployCount, 2);
@@ -17538,6 +17699,146 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
         ),
       );
+    },
+  );
+
+  it.effect(
+    "protects a shared builder reservation across transient errors, resume and confirmed failure",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({
+          projectId,
+          hostResources: [
+            {
+              name: "GPU",
+              capacity: NonNegativeInt.make(90),
+              mode: "percentage",
+              kind: "preset",
+              presetId: "gpu",
+            },
+          ],
+        });
+        const item = yield* startItem(world, "Shared benchmark");
+        const threadId = item.workerThreadId!;
+        yield* boards.reviseItemResourceEstimates({
+          threadId,
+          requiredResources: [
+            { resource: "GPU", amount: NonNegativeInt.make(90), unit: "percent" },
+          ],
+        });
+        const leases = store.listItemResourceLeases(item.itemId);
+        const original = (yield* leases)[0]!;
+        assert.equal(original.origin, "reserved");
+        assert.equal(original.amount, 90);
+        // A previous command exited while the same worker continues its matrix.
+        yield* store.updateResourceLease({
+          leaseId: original.leaseId,
+          state: "held",
+          processToken: "exited",
+          holderEpoch: store.runtimeEpoch,
+          processObserved: true,
+          grantedAt: original.grantedAt,
+        });
+        const tick = Effect.gen(function* () {
+          yield* scheduler.drain;
+          yield* TestClock.adjust(Duration.millis(VIBE_TURN_ERROR_GRACE_MS + 1000));
+          yield* scheduler.drain;
+        });
+        yield* settleTurn(world, {
+          threadId,
+          messageId: item.promptMessageId!,
+          state: "error",
+          lastError: null,
+        });
+        const failedShell = world.shells.get(threadId)!;
+        const host = ThreadId.make("solla-shared:builder-test");
+        const context = new SharedContextState();
+        context.beginHostSession(host);
+        registerSharedHostChat(host, threadId);
+        const heartbeat = Date.parse(item.lastWorkerActivityAt ?? item.updatedAt) + 60000;
+        registerSharedHostContext(host, context, (id) => {
+          const active = context.getActiveRecord(id);
+          return active
+            ? {
+                turnId: active.requestId,
+                state: "working",
+                startedAt: 0,
+                workerActivityAt: heartbeat,
+              }
+            : undefined;
+        });
+        try {
+          context.upsertRequest({
+            chatId: threadId,
+            requestId: failedShell.latestTurn!.turnId,
+            workingDirectory: "/tmp/test",
+            mode: "default",
+            message: "test",
+            followUp: false,
+            timestamp: 0,
+          });
+          yield* tick;
+          assert.equal((yield* getItem(item.itemId)).status, "working");
+          assert.equal(
+            (yield* getItem(item.itemId)).lastWorkerActivityAt,
+            new Date(heartbeat).toISOString(),
+          );
+          assert.deepEqual(
+            (yield* leases).map((l) => l.leaseId),
+            [original.leaseId],
+          );
+          context.recordCompletedRequest(threadId);
+          const at = DateTime.formatIso(yield* DateTime.now);
+          world.shells.set(threadId, {
+            ...failedShell,
+            backgroundTasks: { count: 1, startedAt: at, lastActivityAt: at },
+          });
+          yield* tick;
+          assert.equal((yield* getItem(item.itemId)).status, "working");
+          assert.equal((yield* leases)[0]?.leaseId, original.leaseId);
+          world.shells.set(threadId, failedShell);
+          world.liveBuilder = threadId;
+          yield* tick;
+          assert.equal((yield* getItem(item.itemId)).status, "working");
+          assert.deepEqual(
+            (yield* leases).map((l) => l.leaseId),
+            [original.leaseId],
+          );
+          delete world.liveBuilder;
+          yield* store.saveItem({
+            ...(yield* getItem(item.itemId)),
+            workerActivityState: "retrying",
+          });
+          yield* tick;
+          const failed = yield* getItem(item.itemId);
+          assert.equal(failed.status, "needs-you");
+          assert.equal(failed.attention?.kind, "turn-failed");
+          assert.isNull(failed.workerActivityState);
+          assert.lengthOf(yield* leases, 0);
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`UPDATE vibe_items SET worker_activity_state='retrying' WHERE item_id=${item.itemId}`;
+          assert.isNull((yield* getItem(item.itemId)).workerActivityState);
+          world.liveBuilder = threadId;
+          yield* tick;
+          const resumed = yield* getItem(item.itemId);
+          assert.equal(resumed.status, "working");
+          assert.equal(resumed.workerActivityState, "running");
+          assert.isNull(resumed.attention);
+          assert.deepEqual(
+            (yield* leases).map((l) => [l.resourceKey, l.state, l.threadId, l.amount]),
+            [[original.resourceKey, "held", threadId, 90]],
+          );
+          delete world.liveBuilder;
+          yield* tick;
+          assert.lengthOf(yield* leases, 0);
+        } finally {
+          clearSharedHost(host);
+        }
+      }).pipe(Effect.provide(makeLayer(world)));
     },
   );
 

@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
 }));
 
+vi.mock("../state/vibeItemChats", () => ({ vibeItemChatsAtom: () => "vibe-links" }));
 vi.mock("../state/entities", () => ({
   readThreadShell: (ref: { readonly threadId: ThreadId }) => mocks.threads[ref.threadId] ?? null,
 }));
@@ -41,6 +42,8 @@ vi.mock("../state/vmAgents", () => ({
 vi.mock("../rpc/atomRegistry", () => ({
   appAtomRegistry: {
     get: (atom: unknown) => {
+      if (atom === "vibe-links")
+        return { groups: new Map([["vibe-release:shared", new Set([mainId, otherId])]]) };
       if (atom === "primaryEnvironmentIdAtom") return EnvironmentId.make("env-1");
       if (typeof atom === "string" && atom.startsWith("agents:")) {
         const envId = atom.slice("agents:".length);
@@ -104,6 +107,20 @@ beforeEach(() => {
 });
 
 describe("navigateToChat", () => {
+  it("opens the same shared Vibe history in either current owner", () => {
+    const id = ThreadId.make("vibe-release:shared");
+    mocks.threads[id] = { id, projectId: projId, title: "Release", archivedAt: null };
+    for (const threadId of [mainId, otherId]) {
+      const currentRouteOwnerRef = { threadId, environmentId: envId };
+      navigateToChat({
+        targetRef: { threadId: id, environmentId: envId },
+        currentRouteOwnerRef,
+        router: { navigate: mocks.navigate },
+      });
+      expect(mocks.openSideChat).toHaveBeenLastCalledWith(currentRouteOwnerRef, id, "Release");
+    }
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
   it("opens a side chat in place when already on its owning main thread", () => {
     navigateToChat({
       targetRef: { environmentId: envId, threadId: sideId },

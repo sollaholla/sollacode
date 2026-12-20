@@ -136,6 +136,11 @@ export function VibeCardWorkflowChatActions({
     >
       <Link
         to="/$environmentId/$threadId"
+        search={
+          primaryChat.role === "builder"
+            ? {}
+            : { vibeParent: chats.find((c) => c.role === "builder")?.threadId }
+        }
         params={buildThreadRouteParams(scopeThreadRef(environmentId, primaryChat.threadId))}
         aria-label={`Open ${primaryChat.label} for ${itemTitle}`}
         onClick={(event) => event.stopPropagation()}
@@ -176,6 +181,11 @@ export function VibeCardWorkflowChatActions({
                 render={
                   <Link
                     to="/$environmentId/$threadId"
+                    search={
+                      chat.role === "builder"
+                        ? {}
+                        : { vibeParent: chats.find((c) => c.role === "builder")?.threadId }
+                    }
                     params={buildThreadRouteParams(scopeThreadRef(environmentId, chat.threadId))}
                     onClick={(event) => event.stopPropagation()}
                   />
@@ -225,7 +235,7 @@ export function VibeWorkflowChatStrip({
 }: {
   readonly environmentId: EnvironmentId;
   readonly chats: ReadonlyArray<VibeWorkflowChatEntry>;
-  readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
+  readonly onOpenThread?: ((threadId: ThreadId, parent?: ThreadId) => void) | undefined;
   readonly ariaLabel?: string;
   readonly buttonClassName?: string;
   readonly className?: string;
@@ -246,7 +256,11 @@ export function VibeWorkflowChatStrip({
             size="xs"
             variant="secondary"
             className={cn(DETAIL_CHAT_BUTTON_CLASS, buttonClassName)}
-            onClick={() => onOpenThread(chat.threadId)}
+            onClick={() => {
+              const parent = chats.find((c) => c.role === "builder")?.threadId;
+              if (parent && parent !== chat.threadId) onOpenThread(chat.threadId, parent);
+              else onOpenThread(chat.threadId);
+            }}
           >
             <VibeWorkflowRoleIcon role={chat.role} />
             <span>{chat.label}</span>
@@ -272,6 +286,11 @@ export function VibeWorkflowChatStrip({
             render={
               <Link
                 to="/$environmentId/$threadId"
+                search={
+                  chat.role === "builder"
+                    ? {}
+                    : { vibeParent: chats.find((c) => c.role === "builder")?.threadId }
+                }
                 params={buildThreadRouteParams(scopeThreadRef(environmentId, chat.threadId))}
               />
             }

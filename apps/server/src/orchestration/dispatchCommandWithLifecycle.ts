@@ -8,6 +8,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { OrchestrationCommandReceiptRepository } from "../persistence/Services/OrchestrationCommandReceipts.ts";
+import type { VibeStore } from "../persistence/Services/VibeStore.ts";
 import type * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import type * as TerminalManager from "../terminal/Manager.ts";
 import { nowIso } from "../ws/helpers.ts";
@@ -32,6 +33,7 @@ export interface OrchestrationDispatchLifecycleDeps {
   readonly startup?: ServerRuntimeStartup.ServerRuntimeStartup["Service"];
   readonly terminalManager?: TerminalManager.TerminalManager["Service"];
   readonly commandReceipts?: OrchestrationCommandReceiptRepository["Service"];
+  readonly vibeStore?: VibeStore["Service"];
   readonly dispatchBootstrapTurnStart?: (
     command: Extract<OrchestrationCommand, { type: "thread.turn.start" }>,
   ) => Effect.Effect<{ readonly sequence: number }, OrchestrationDispatchCommandError>;
@@ -57,9 +59,32 @@ export function makeOrchestrationCommandLifecycleDispatcher(
     startup,
     terminalManager,
     commandReceipts,
+    vibeStore,
     dispatchBootstrapTurnStart,
     toDispatchCommandError = defaultToDispatchCommandError,
   } = deps;
+
+  const assertNotLockedByActiveVibeRole = (
+    normalizedCommand: OrchestrationCommand,
+  ): Effect.Effect<void, OrchestrationDispatchCommandError> => {
+    const getActiveComposerLock = vibeStore?.getActiveComposerLockForThread;
+    if (!getActiveComposerLock) return Effect.void;
+    if (
+      normalizedCommand.type !== "thread.turn.start" &&
+      normalizedCommand.type !== "thread.queued-message.send-now"
+    )
+      return Effect.void;
+    // Owner responses and approvals have their own commands. A pending card
+    // must not let an unrelated manual message through.
+    return Effect.gen(function* () {
+      const lock = yield* getActiveComposerLock(normalizedCommand.threadId).pipe(
+        Effect.mapError((cause) =>
+          toDispatchCommandError(cause, "Could not verify the Vibe chat assignment"),
+        ),
+      );
+      if (lock) return yield* new OrchestrationDispatchCommandError({ message: lock.message });
+    });
+  };
 
   const dispatchNormalizedCommand = (
     normalizedCommand: OrchestrationCommand,
@@ -87,15 +112,19 @@ export function makeOrchestrationCommandLifecycleDispatcher(
               ),
             );
 
+    // Startup can hold a command while a role takes over the chat.
+    const guarded = Effect.suspend(() => assertNotLockedByActiveVibeRole(normalizedCommand)).pipe(
+      Effect.andThen(dispatchEffect),
+    );
     return startup !== undefined
       ? startup
-          .enqueueCommand(dispatchEffect)
+          .enqueueCommand(guarded)
           .pipe(
             Effect.mapError((cause) =>
               toDispatchCommandError(cause, "Failed to dispatch orchestration command"),
             ),
           )
-      : dispatchEffect;
+      : guarded;
   };
 
   const dispatchNormalizedCommandWithLifecycle = (normalizedCommand: OrchestrationCommand) =>

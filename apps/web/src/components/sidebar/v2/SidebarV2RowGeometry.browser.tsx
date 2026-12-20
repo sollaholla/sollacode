@@ -1,3 +1,6 @@
+import { VibeItemId } from "@t3tools/contracts";
+import { groupVibeItemChats, projectVibeChat } from "../../../vibeItemChats";
+import { isSidebarListedThread } from "../../Sidebar.logic";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   EnvironmentId,
@@ -246,6 +249,58 @@ describe("SidebarV2Row Shared Mode browser geometry", () => {
     document.documentElement.classList.remove("dark");
     container.remove();
     vi.restoreAllMocks();
+  });
+
+  it("renders only the two main Vibe rows and an unrelated chat with shared deployment history", async () => {
+    const root = createRoot(container);
+    const threads = [
+      ["vibe-item:first:run", "Search filters"],
+      ["vibe-item:second:run", "Improve navigation"],
+      ["vibe-advisor:first", "Advisor"],
+      ["vibe-review:first", "Review"],
+      ["vibe-deploy:release:run", "Deploy"],
+      ["ordinary", "Team notes"],
+    ].map(([id, title]) => makeThread({ id: ThreadId.make(id!), title: title! }));
+    const groups = groupVibeItemChats(threads, [
+      {
+        projectId: threads[0]!.projectId,
+        itemChatLinks: ["first", "second"].map((item) => ({
+          itemId: VibeItemId.make(item),
+          threadId: threads[4]!.id,
+        })),
+      },
+    ]);
+    const visible = threads.map((t) => projectVibeChat(t, groups)).filter(isSidebarListedThread);
+    try {
+      for (const width of [1280, 375]) {
+        await page.viewport(width, 360);
+        document.documentElement.classList.toggle("dark", width === 375);
+        await act(async () =>
+          root.render(
+            <TooltipProvider>
+              <div
+                className="bg-background p-2 text-foreground"
+                style={{ width: width === 375 ? 300 : 340 }}
+              >
+                <ul className="space-y-1">
+                  {visible.map((thread) => (
+                    <SidebarV2Row key={thread.id} {...makeProps({ thread })} />
+                  ))}
+                </ul>
+              </div>
+            </TooltipProvider>,
+          ),
+        );
+        const cards = Array.from(container.querySelectorAll('[data-testid="sidebar-v2-row-card"]'));
+        expect(cards).toHaveLength(3);
+        expectSeparateTargets(cards);
+        for (const title of ["Search filters", "Improve navigation", "Team notes"])
+          expect(container.textContent).toContain(title);
+      }
+    } finally {
+      await act(async () => root.unmount());
+      document.documentElement.classList.remove("dark");
+    }
   });
 
   it("collapses Shared Mode row height, prevents clipping/overlap at narrow and wide widths in light and dark modes, and toggles cleanly on mode switch", async () => {

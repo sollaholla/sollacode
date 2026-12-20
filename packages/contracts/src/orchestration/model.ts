@@ -334,6 +334,14 @@ export const OrchestrationSessionFailureKind = Schema.Literals([
 export type OrchestrationSessionFailureKind = typeof OrchestrationSessionFailureKind.Type;
 
 export const OrchestrationSession = Schema.Struct({
+  /** Live shared host observation, never restored from a disconnected checkpoint. */
+  liveSharedTurn: Schema.optional(
+    Schema.Struct({
+      turnId: TurnId,
+      state: Schema.Literals(["active", "working", "waiting", "checking"]),
+      startedAt: IsoDateTime,
+    }),
+  ),
   threadId: ThreadId,
   status: OrchestrationSessionStatus,
   providerName: Schema.NullOr(TrimmedNonEmptyString),

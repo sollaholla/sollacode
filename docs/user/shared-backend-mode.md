@@ -2,6 +2,10 @@
 
 Turn on **Settings → General → Shared Backend** to apply one set of choices per provider to all new and existing chats. In the native mobile app, open **Shared Backend** in Settings and choose the environment. The settings apply to all devices connected to that environment.
 
+When a shared chat is waiting or working, its timeline shows the current status and elapsed time, even after reconnecting. Progress updates also refresh the activity time on the Vibe board.
+
+If a chat needs to resume more than once, follow-ups already delivered to the original turn won’t block recovery. A new message still takes priority.
+
 ## Choose an account, model and effort
 
 Each provider starts with its main available account, its default model and **High** effort where supported. If there’s no main account or default model, Solla uses the first available one. You can change **Account**, **Model** and **Effort** directly in the provider’s section. Models without effort controls show **Not supported**.

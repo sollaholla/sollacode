@@ -1,3 +1,9 @@
+import { MessageId, TurnId } from "@t3tools/contracts";
+import {
+  sharedTimelineStatus,
+  sharedAgentStatus,
+  isSharedTurnActive,
+} from "@t3tools/client-runtime/state/queued-turn-promotion";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -32,10 +38,10 @@ describe("WorkingTimelineRow browser geometry", () => {
       dark: boolean,
       props: Partial<MessagesTimelineProps>,
     ) => {
-      await page.viewport(viewportWidth, 360);
-      document.documentElement.classList.toggle("dark", dark);
-      container.className = "w-full bg-background p-3 text-foreground";
       await act(async () => {
+        await page.viewport(viewportWidth, 360);
+        document.documentElement.classList.toggle("dark", dark);
+        container.className = "w-full bg-background p-3 text-foreground";
         root.render(
           <div
             data-working-card
@@ -130,6 +136,51 @@ describe("WorkingTimelineRow browser geometry", () => {
           }
         }
       }
+
+      // A reconnect can restore shared ownership without a pickup receipt.
+      const pickupId = MessageId.make("vibe:resume:example:abc");
+      for (const width of [320, 1280])
+        for (const dark of [false, true]) {
+          const startedAt = new Date(Date.now() - 277000).toISOString();
+          const shared = sharedTimelineStatus({
+            session: {
+              status: "error",
+              activeTurnId: null,
+              liveSharedTurn: { turnId: TurnId.make("shared"), startedAt, state: "working" },
+            },
+            activities: [],
+            isWorking: false,
+            authenticationPaused: false,
+            startupPending: true,
+            pendingWork: { kind: "startup-resume", state: "executing", since: startedAt },
+            newestUserMessageId: pickupId,
+          });
+          await mount(width, dark, {
+            newestUserMessageId: pickupId,
+            deliveryReceiptsExpected: true,
+            deliveryProviderName: "Antigravity",
+            isWorking: shared.working,
+            activeTurnStartedAt: shared.startedAt ?? null,
+            pendingContinuation: shared.visibleStartupAutoResumePending,
+            sharedModeActive: isSharedTurnActive(shared.handoff),
+            compactWorkingStatusLabel: shared.compactLabel,
+            workingStatusLabel:
+              sharedAgentStatus(shared.handoff, "Antigravity") ?? "Auto-resuming thread",
+          });
+          await expect.poll(() => container.textContent).toContain("Antigravity · Working");
+          expect(container.textContent).not.toContain("Auto-resuming");
+          const badge = Array.from(container.querySelectorAll("button")).find((b) =>
+            b.textContent?.includes("Shared Mode"),
+          )!;
+          expect(badge.getAttribute("aria-description")).toContain("Shared mode");
+          const short = container.querySelector<HTMLElement>("[data-compact-working-status]")!;
+          expect(short.getBoundingClientRect().width > 0).toBe(width === 320);
+          const status = container.querySelector<HTMLElement>("[data-working-status-label]")!;
+          expect(status.scrollWidth).toBeLessThanOrEqual(status.clientWidth + 1);
+          await act(async () => badge.focus());
+          expect(document.activeElement).toBe(badge);
+          await act(async () => badge.blur());
+        }
 
       // Verify non-shared "Received by ... · Working for ..." stays single-line without orphan middot.
       await mount(320, true, {

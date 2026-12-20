@@ -5,6 +5,11 @@ import { collectRestartImpact } from "../../vibe/restartImpact.ts";
 import * as NodeCrypto from "node:crypto";
 import * as PubSub from "effect/PubSub";
 import {
+  resolveVibeActiveComposerLockForThread,
+  vibeComposerItemId,
+  type VibeActiveComposerLock,
+} from "@t3tools/shared/vibe";
+import {
   ChatImageAttachment,
   IsoDateTime,
   MessageId,
@@ -619,7 +624,10 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     nextRunAt: row.nextRunAt,
     lastTriggeredAt: row.lastTriggeredAt,
     scheduleRunCount: row.scheduleRunCount,
-    workerActivityState: row.workerActivityState,
+    workerActivityState:
+      row.status === "needs-you" && row.workerActivityState === "retrying"
+        ? null
+        : row.workerActivityState,
     lastWorkerActivityAt: row.lastWorkerActivityAt,
     consecutiveInterruptCount: row.consecutiveInterruptCount,
     createdAt: row.createdAt,
@@ -1611,7 +1619,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         nextRunAt: item.nextRunAt ?? null,
         lastTriggeredAt: item.lastTriggeredAt ?? null,
         scheduleRunCount: item.scheduleRunCount ?? 0,
-        workerActivityState: item.workerActivityState ?? null,
+        workerActivityState:
+          item.status === "needs-you" && item.workerActivityState === "retrying"
+            ? null
+            : (item.workerActivityState ?? null),
         lastWorkerActivityAt: item.lastWorkerActivityAt ?? null,
         consecutiveInterruptCount: item.consecutiveInterruptCount ?? 0,
         updatedAt: item.updatedAt,
@@ -2063,13 +2074,29 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
 
     const activeDeployCountRows = SqlSchema.findAll({
       Request: Schema.UndefinedOr(ProjectId),
-      Result: Schema.Struct({ projectId: ProjectId, count: NonNegativeInt }),
+      Result: Schema.Struct({
+        projectId: ProjectId,
+        count: NonNegativeInt,
+        releaseId: VibeReleaseId,
+        deployStatus: Schema.Literals(["queued", "running"]),
+        deployStartedAt: Schema.NullOr(IsoDateTime),
+        deployEstimatedCompletionAt: Schema.NullOr(IsoDateTime),
+      }),
       execute: (projectId) => sql`
-      SELECT project_id AS "projectId", COUNT(*) AS count
-      FROM vibe_releases
-      WHERE deploy_status IN ('queued', 'running')
-        ${projectId === undefined ? sql`` : sql`AND project_id = ${projectId}`}
-      GROUP BY project_id
+      SELECT projectId, count, releaseId, deployStatus, deployStartedAt, deployEstimatedCompletionAt
+      FROM (
+        SELECT project_id AS projectId, COUNT(*) OVER (PARTITION BY project_id) AS count,
+          release_id AS releaseId, deploy_status AS deployStatus,
+          deploy_started_at AS deployStartedAt, deploy_estimated_completion_at AS deployEstimatedCompletionAt,
+          ROW_NUMBER() OVER (
+            PARTITION BY project_id
+            ORDER BY (deploy_status = 'running' AND deploy_estimated_completion_at IS NOT NULL) DESC,
+              created_at DESC, release_id DESC
+          ) AS rank
+        FROM vibe_releases
+        WHERE deploy_status IN ('queued', 'running')
+          ${projectId === undefined ? sql`` : sql`AND project_id = ${projectId}`}
+      ) WHERE rank = 1
     `,
     });
 
@@ -3155,9 +3182,16 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                 THEN ${input.lastWorkerActivityAt}
               ELSE last_worker_activity_at
             END,
-            consecutive_interrupt_count = 0
+            consecutive_interrupt_count = CASE WHEN ${input.heartbeatThreadId ?? null} IS NULL
+              THEN 0 ELSE consecutive_interrupt_count END
         WHERE item_id = ${input.itemId}
           AND status IN ('working', 'reviewing')
+          AND (${input.heartbeatThreadId ?? null} IS NULL OR
+            (status = 'working' AND COALESCE(advisor_thread_id, worker_thread_id) = ${input.heartbeatThreadId ?? null}) OR
+            (status = 'reviewing' AND EXISTS (
+              SELECT 1 FROM vibe_reviews WHERE review_id = vibe_items.active_review_id
+                AND reviewer_thread_id = ${input.heartbeatThreadId ?? null} AND status = 'running'
+            )))
       `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.recordLiveWorkerProgress"))),
       deleteItem: (itemId) =>
         sql`DELETE FROM vibe_items WHERE item_id = ${itemId}`.pipe(
@@ -3261,6 +3295,28 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         statusCountRows(undefined).pipe(Effect.mapError(mapStoreError("VibeStore.statusCounts"))),
       reviewCounts: () =>
         reviewCountRows(undefined).pipe(Effect.mapError(mapStoreError("VibeStore.reviewCounts"))),
+      // Only the role currently assigned to an item owns it. A completed
+      // advisor, review or deployment can still appear in the chat history.
+      activeRoleThreads: () =>
+        sql<{
+          projectId: ProjectId;
+          itemId: VibeItemId | null;
+          threadId: ThreadId | null;
+        }>`
+          SELECT i.project_id AS projectId, i.item_id AS itemId,
+            CASE i.status
+              WHEN 'working' THEN COALESCE(i.advisor_thread_id, i.worker_thread_id)
+              WHEN 'reviewing' THEN r.reviewer_thread_id
+              WHEN 'merging' THEN i.release_thread_id
+            END AS threadId
+          FROM vibe_items i
+          LEFT JOIN vibe_reviews r ON r.review_id = i.active_review_id
+            AND r.item_id = i.item_id AND r.status = 'running'
+          WHERE i.status IN ('working','reviewing','merging')
+          UNION ALL
+          SELECT project_id, NULL, deploy_thread_id FROM vibe_releases WHERE deploy_status = 'running'
+          ORDER BY projectId, itemId, threadId
+        `.pipe(Effect.mapError(mapStoreError("VibeStore.activeRoleThreads"))),
       activeTitles: () =>
         activeTitleRows(undefined).pipe(Effect.mapError(mapStoreError("VibeStore.activeTitles"))),
       attentionItems: () =>
@@ -3291,6 +3347,40 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ),
           Effect.mapError(mapStoreError("VibeStore.attentionItems")),
         ),
+      // Landing clears release_thread_id. The original prompt ID still links
+      // each audit to its item even when the release chat was reused.
+      itemChatLinks: () =>
+        sql<{
+          readonly projectId: ProjectId;
+          readonly itemId: VibeItemId;
+          readonly threadId: ThreadId;
+        }>`
+      WITH deploys(release_id, thread_id) AS (
+        SELECT release_id, deploy_thread_id FROM vibe_releases WHERE deploy_thread_id IS NOT NULL
+        UNION ALL SELECT release_id, deploy_thread_id FROM vibe_deploy_attempts WHERE deploy_thread_id IS NOT NULL
+      ), audits(project_id,payload,thread_id) AS (
+        SELECT t.project_id,substr(m.message_id,instr(substr(m.message_id,6),':')+6),t.thread_id
+        FROM projection_thread_messages m JOIN projection_threads t ON t.thread_id=m.thread_id
+        WHERE m.message_id GLOB 'vibe:release*:*:*' AND t.thread_id GLOB 'vibe-release:*' AND m.role='user'
+      ), links(project_id,item_id,thread_id) AS (
+        SELECT project_id,item_id,worker_thread_id FROM vibe_items WHERE worker_thread_id IS NOT NULL
+        UNION ALL
+        SELECT project_id,item_id,release_thread_id FROM vibe_items WHERE release_thread_id IS NOT NULL
+        UNION ALL
+        SELECT project_id,item_id,json_extract(deploy_recovery_json, '$.deployThreadId')
+        FROM vibe_items WHERE json_valid(deploy_recovery_json)
+        UNION ALL
+        SELECT r.project_id,j.value,d.thread_id FROM deploys d
+        JOIN vibe_releases r ON r.release_id=d.release_id
+        JOIN json_each(CASE WHEN json_valid(r.item_ids_json) THEN r.item_ids_json ELSE '[]' END) j
+        UNION ALL
+        SELECT project_id,substr(payload,1,instr(payload,':')-1),thread_id FROM audits WHERE instr(payload,':')>1
+      )
+      SELECT DISTINCT l.project_id AS projectId,l.item_id AS itemId,l.thread_id AS threadId
+      FROM links l JOIN projection_threads t ON t.thread_id=l.thread_id AND t.project_id=l.project_id
+      WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+      ORDER BY projectId,itemId,threadId
+      `.pipe(Effect.mapError(mapStoreError("VibeStore.itemChatLinks"))),
       activeDeployCounts: (projectId) =>
         activeDeployCountRows(projectId).pipe(
           Effect.mapError(mapStoreError("VibeStore.activeDeployCounts")),
@@ -3317,6 +3407,51 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ),
           Effect.mapError(mapStoreError("VibeStore.deployAlertCandidates")),
         ),
+      getActiveComposerLockForThread: (threadId: ThreadId) => {
+        const itemId = vibeComposerItemId(threadId);
+        if (!itemId) return Effect.succeed(null);
+        return sql<{
+          readonly itemId: VibeItemId;
+          readonly status: VibeItemStatus;
+          readonly workerThreadId: ThreadId | null;
+          readonly advisorThreadId: ThreadId | null;
+          readonly reviewerThreadId: ThreadId | null;
+          readonly reviewStatus: VibeReviewStatus | null;
+        }>`
+          SELECT
+            i.item_id AS "itemId",
+            i.status AS "status",
+            i.worker_thread_id AS "workerThreadId",
+            i.advisor_thread_id AS "advisorThreadId",
+            r.reviewer_thread_id AS "reviewerThreadId",
+            r.status AS "reviewStatus"
+          FROM vibe_items AS i
+          LEFT JOIN vibe_reviews AS r
+            ON r.review_id = i.active_review_id AND r.item_id = i.item_id
+          WHERE i.item_id = ${itemId}
+          LIMIT 1
+        `.pipe(
+          Effect.map(([row]): VibeActiveComposerLock | null =>
+            row
+              ? resolveVibeActiveComposerLockForThread({
+                  threadId,
+                  items: [row],
+                  reviews:
+                    row.reviewStatus && row.reviewerThreadId
+                      ? [
+                          {
+                            itemId,
+                            status: row.reviewStatus,
+                            reviewerThreadId: row.reviewerThreadId,
+                          },
+                        ]
+                      : [],
+                })
+              : null,
+          ),
+          Effect.mapError(mapStoreError("VibeStore.getActiveComposerLockForThread")),
+        );
+      },
       getThreadState,
       getPromptTurn: (input) =>
         promptTurnRow(input).pipe(Effect.mapError(mapStoreError("VibeStore.getPromptTurn"))),

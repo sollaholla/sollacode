@@ -1,3 +1,5 @@
+import { isVibeItemChat } from "../../vibeItemChats";
+import { useRightPanelStore } from "../../rightPanelStore";
 import type {
   EditorId,
   EnvironmentId,
@@ -189,6 +191,7 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
   }
 
   if (surface.kind === "side-chat") {
+    const workflow = isVibeItemChat(surface.resourceId);
     const sideChatBoundaryKey = `${pane}:${activeThreadKey}:${surface.id}:${surface.resourceId}`;
     return (
       <RenderErrorBoundary
@@ -203,20 +206,31 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
         <div className="flex min-h-0 flex-1 flex-col" data-side-chat-surface>
           <div className="flex h-9 shrink-0 items-center justify-between gap-3 border-b border-border px-3">
             <span className="truncate text-xs text-muted-foreground">
-              Interactive sub-agent · isolated from the main chat
+              {workflow ? "Vibe item chat" : "Interactive sub-agent · isolated from the main chat"}
             </span>
-            {activeProject && !isAgentsProjectId(activeProject.id) && (
+            {workflow ? (
               <button
                 type="button"
-                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:cursor-wait disabled:opacity-50"
-                disabled={promotingSideChatThreadId === surface.resourceId}
-                onClick={() => onPromoteSideChat(surface)}
+                className="h-7 shrink-0 rounded-md px-2 text-xs font-medium hover:bg-accent"
+                onClick={() => useRightPanelStore.getState().setOpen(activeThreadRef, false)}
               >
-                <ArrowUpRightIcon className="size-3.5" aria-hidden />
-                {promotingSideChatThreadId === surface.resourceId
-                  ? "Promoting…"
-                  : "Promote to thread"}
+                Back to main chat
               </button>
+            ) : (
+              activeProject &&
+              !isAgentsProjectId(activeProject.id) && (
+                <button
+                  type="button"
+                  className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:cursor-wait disabled:opacity-50"
+                  disabled={promotingSideChatThreadId === surface.resourceId}
+                  onClick={() => onPromoteSideChat(surface)}
+                >
+                  <ArrowUpRightIcon className="size-3.5" aria-hidden />
+                  {promotingSideChatThreadId === surface.resourceId
+                    ? "Promoting…"
+                    : "Promote to thread"}
+                </button>
+              )
             )}
           </div>
           <RightPanelOwnerContext.Provider value={activeThreadRef}>

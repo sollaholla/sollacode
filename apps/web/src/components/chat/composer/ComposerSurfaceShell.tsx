@@ -13,6 +13,7 @@ export interface ComposerSurfaceShellProps {
   readonly composerFrameClassName: string | undefined;
   readonly composerSurfaceClassName: string | undefined;
   readonly isDragOverComposer: boolean;
+  readonly isManualComposerLocked?: boolean;
   readonly projectSelectionRequired: boolean;
   readonly hasPendingComposerCard: boolean;
   readonly showMobilePendingAnswerActions: boolean;
@@ -38,6 +39,7 @@ export function ComposerSurfaceShell(props: ComposerSurfaceShellProps) {
     composerFrameClassName,
     composerSurfaceClassName,
     isDragOverComposer,
+    isManualComposerLocked = false,
     projectSelectionRequired,
     hasPendingComposerCard,
     showMobilePendingAnswerActions,
@@ -81,26 +83,37 @@ export function ComposerSurfaceShell(props: ComposerSurfaceShellProps) {
       <div
         ref={composerSurfaceRef}
         onPasteCapture={
-          hasPendingComposerCard
+          isManualComposerLocked
             ? (event) => {
-                const data = event.clipboardData;
-                if (
-                  !data.files.length &&
-                  !Array.from(data.items).some((item) => item.kind === "file")
-                )
-                  return;
-                toastManager.add({ type: "warning", title: TEXT_ONLY_REQUEST_NOTICE });
-                if (!data.getData("text/plain")) event.preventDefault();
+                event.preventDefault();
+                event.stopPropagation();
               }
-            : undefined
+            : hasPendingComposerCard
+              ? (event) => {
+                  const data = event.clipboardData;
+                  if (
+                    !data.files.length &&
+                    !Array.from(data.items).some((item) => item.kind === "file")
+                  )
+                    return;
+                  toastManager.add({ type: "warning", title: TEXT_ONLY_REQUEST_NOTICE });
+                  if (!data.getData("text/plain")) event.preventDefault();
+                }
+              : undefined
         }
         data-chat-composer-surface="true"
         data-chat-composer-pending-surface={hasPendingComposerCard ? "true" : undefined}
         data-chat-composer-mobile-pending-answer={showMobilePendingAnswerActions || undefined}
         data-chat-composer-mobile-collapsed={isComposerCollapsedMobile ? "true" : "false"}
+        data-vibe-composer-locked={isManualComposerLocked ? "true" : undefined}
         className={cn(
-          "rounded-[21px] transition-[background-color,box-shadow] duration-200 focus-within:ring-2 focus-within:ring-ring",
-          isDragOverComposer ? "bg-accent/45 ring-1 ring-primary/70" : null,
+          "rounded-[21px] transition-[background-color,box-shadow] duration-200",
+          isManualComposerLocked
+            ? "bg-muted/35 [&_[data-composer-prompt-editor]]:opacity-65"
+            : "focus-within:ring-2 focus-within:ring-ring",
+          isDragOverComposer && !isManualComposerLocked
+            ? "bg-accent/45 ring-1 ring-primary/70"
+            : null,
           projectSelectionRequired ? "opacity-75" : null,
           composerSurfaceClassName,
         )}

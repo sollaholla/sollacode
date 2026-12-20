@@ -1,3 +1,4 @@
+import { confirmedRecoveryChain } from "../../../persistence/confirmedRecoveryChain.ts";
 import { openUserInputActivityIds } from "../../../persistence/OpenUserInputActivities.ts";
 import {
   ApprovalRequestId,
@@ -400,6 +401,7 @@ export const makeProjectionPipelineContext = Effect.fn("makeProjectionPipelineCo
                     AND (
                       earlier_turn.pending_message_id IS NULL
                       OR earlier_turn.pending_message_id <> ${input.messageId}
+                      OR ${confirmedRecoveryChain(sql, sql`${input.turnId}`)}
                     )
                     AND (
                       earlier_turn.pending_message_id =

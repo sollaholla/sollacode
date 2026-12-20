@@ -1,11 +1,13 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-activity";
 import {
+  VIBE_STEER_MESSAGE_MAX_LENGTH,
   isVibeIntakeThreadId,
   type EnvironmentId,
   type ThreadId,
   type VibeAutoIntakeRun,
 } from "@t3tools/contracts";
+import { useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   AlertCircleIcon,
@@ -17,6 +19,7 @@ import {
   XIcon,
 } from "lucide-react";
 
+import { VibeActionIcon } from "./VibeActionIcon";
 import { cn } from "../../lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
@@ -122,13 +125,44 @@ export function VibeAutoIntakeCard({
   thread,
   cancelling,
   onCancel,
+  onSteer,
 }: {
   readonly environmentId: EnvironmentId;
   readonly thread: VibeAutoIntakeThread;
   readonly cancelling: boolean;
+  readonly onSteer: (turnId: string, message: string) => Promise<void>;
   readonly onCancel: () => void;
 }) {
   const displayTitle = formatAutoIntakeTitle(thread.title);
+  const turnId = thread.session?.activeTurnId;
+  const trigger = useRef<HTMLButtonElement>(null);
+  const sending = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [sent, setSent] = useState(false);
+  const close = () => {
+    setDraft(null);
+    setError(null);
+    trigger.current?.focus();
+  };
+  const submit = async () => {
+    const message = draft?.trim();
+    if (!turnId || cancelling || sending.current || !message) return;
+    sending.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      await onSteer(turnId, message);
+      close();
+      setSent(true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not send steering.");
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  };
   const { statusLabel, summaryText } = describeAutoIntakeStatus(thread, cancelling);
 
   return (
@@ -167,7 +201,7 @@ export function VibeAutoIntakeCard({
         </p>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-sky-500/20 pt-2">
+      <div className="flex flex-wrap items-center gap-1.5 border-t border-sky-500/20 pt-2">
         <Link
           to="/$environmentId/$threadId"
           params={buildThreadRouteParams(scopeThreadRef(environmentId, thread.id))}
@@ -180,6 +214,27 @@ export function VibeAutoIntakeCard({
           <ExternalLinkIcon className="size-2.5 shrink-0" aria-hidden="true" />
           <span>Open chat</span>
         </Link>
+        <Button
+          ref={trigger}
+          type="button"
+          size="xs"
+          variant="outline"
+          className={cn(VIBE_CARD_INTERACTIVE_CONTROL_CLASS, "relative z-10 shrink-0")}
+          aria-expanded={draft !== null}
+          aria-label={`Steer Auto-route: ${displayTitle}`}
+          disabled={!turnId || cancelling}
+          onClick={() => {
+            if (sending.current) return;
+            if (draft !== null) close();
+            else {
+              setSent(false);
+              setDraft("");
+            }
+          }}
+        >
+          <VibeActionIcon action="steer" size="card" />
+          Steer
+        </Button>
         <span className="relative z-10 ml-auto inline-flex shrink-0">
           <Button
             type="button"
@@ -201,6 +256,64 @@ export function VibeAutoIntakeCard({
           </Button>
         </span>
       </div>
+      {draft !== null && !cancelling && turnId ? (
+        <form
+          className="relative z-10 flex flex-col gap-1.5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            void submit();
+          }}
+        >
+          <textarea
+            autoFocus
+            aria-label={`Steering instruction for ${displayTitle}`}
+            className="min-h-16 w-full rounded-md border bg-background p-2 text-sm focus-visible:outline-2 focus-visible:outline-ring"
+            placeholder="Clarify this request…"
+            maxLength={VIBE_STEER_MESSAGE_MAX_LENGTH}
+            value={draft}
+            disabled={busy}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              event.stopPropagation();
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Escape") {
+                event.preventDefault();
+                close();
+              }
+              if (event.key === "Enter" && (!event.shiftKey || event.ctrlKey || event.metaKey)) {
+                event.preventDefault();
+                void submit();
+              }
+            }}
+          />
+          {error ? (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          ) : null}
+          <div className="flex justify-end gap-1.5">
+            <Button
+              size="xs"
+              variant="ghost"
+              type="button"
+              aria-label="Cancel steering"
+              disabled={busy}
+              onClick={close}
+            >
+              Cancel
+            </Button>
+            <Button size="xs" type="submit" disabled={busy || !draft.trim()}>
+              {busy ? "Sending…" : "Send"}
+            </Button>
+          </div>
+        </form>
+      ) : null}
+      {sent ? (
+        <span role="status" className="text-xs text-muted-foreground">
+          Steering sent
+        </span>
+      ) : null}
     </div>
   );
 }

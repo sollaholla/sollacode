@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Attachment persistence writes uploaded Vibe item images to the host attachments directory.
+import { getLiveSharedTurn } from "../provider/sharedConversationRegistry.ts";
 import {
   claimLaunch,
   durableJobs as durableJobLedger,
@@ -22,6 +23,7 @@ import {
   MessageId,
   NonNegativeInt,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  type ProviderSession,
   ThreadId,
   VIBE_BOARD_STEER_PROMPT_SUMMARY_MAX_LENGTH,
   VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
@@ -62,6 +64,7 @@ import {
   type VibeAutoIntakeFailureKind,
   type VibeAutoIntakeInput,
   type VibeAutoIntakeResult,
+  type VibeAutoIntakeSteerInput,
   type VibeAutoIntakeRetryInput,
   type VibeAutoIntakeRetryResult,
   type VibeAutoIntakeRoutedOutcome,
@@ -145,6 +148,7 @@ import {
   VIBE_MERGE_RESOLUTION_DETAIL_MAX_LENGTH,
   VIBE_MERGE_RESOLUTION_MAX_FILES,
 } from "@t3tools/contracts";
+import { hasActiveSharedBuilder } from "./processRegistry.ts";
 import { getCachedVibeDeviceHardware } from "./hostHardware.ts";
 import {
   buildHostResourceView,
@@ -155,6 +159,7 @@ import {
   releaseHostResourceLeaseTx,
   requestHostResourceLeaseTx,
   revokeHostResourceLeaseTx,
+  type ReadLeaseTurn,
   type ReleaseResourceLeaseResult,
   type RequestResourceLeaseResult,
   type ResourceLeaseStatusResult,
@@ -373,6 +378,7 @@ import {
 } from "./vibeRepository.ts";
 import { isThreadWorking } from "@t3tools/shared/threadWorking";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { storagePolicy, minWorktreeFreeDiskBytes } from "./vibeStoragePolicy.ts";
 import { manageSparse, journalPath, readJournal, pendingSparseItems } from "./vibeSparse.ts";
@@ -900,6 +906,7 @@ export interface VibeBoardsShape {
   readonly autoIntake: (
     input: VibeAutoIntakeInput,
   ) => Effect.Effect<VibeAutoIntakeResult, VibeError>;
+  readonly steerAutoIntake: (input: VibeAutoIntakeSteerInput) => Effect.Effect<void, VibeError>;
   readonly retryAutoIntake: (
     input: VibeAutoIntakeRetryInput,
   ) => Effect.Effect<VibeAutoIntakeRetryResult, VibeError>;
@@ -1030,6 +1037,9 @@ export interface VibeBoardsShape {
     },
     VibeError
   >;
+  readonly readLeaseTurn: ReadLeaseTurn;
+  /** Called under the board lock when a transient failure clears. */
+  readonly saveResumedBuilder: (item: VibeItemRecord) => Effect.Effect<void, VibeError>;
   /** Reconciles host-wide FIFO resource leases against item states and the process registry. */
   readonly reconcileResourceLeases: () => Effect.Effect<void>;
   /** MCP: active worker requests a configured host resource lease. */
@@ -1235,6 +1245,47 @@ export function toVibeReview(
 const TRANSIENT_INTERRUPTION_ATTENTION_KINDS: ReadonlySet<
   NonNullable<VibeItem["attention"]>["kind"]
 > = new Set(["stopped", "turn-failed", "dispatch-failed", "scheduler-timeout", "no-submit"]);
+
+export const providerHasThreadWork = (
+  sessions: ReadonlyArray<ProviderSession>,
+  threadId: ThreadId,
+) =>
+  sessions.some(
+    (s) =>
+      s.threadId === threadId &&
+      (s.status === "running" ||
+        s.status === "connecting" ||
+        s.activeTurnId ||
+        (s.activeBackgroundTaskCount ?? 0) > 0),
+  );
+
+/** The scheduler and on-demand snapshots can race. The conditional update
+ * checks assignment again and never moves the worker clock backwards. */
+export const syncSharedWorkerActivity = Effect.fn("vibe.syncSharedWorkerActivity")(function* (
+  store: VibeStoreShape,
+  item: VibeItemRecord,
+  shell: OrchestrationThreadShell,
+) {
+  if (
+    shell.archivedAt !== null ||
+    (item.status !== "reviewing" && shell.id !== (item.advisorThreadId ?? item.workerThreadId))
+  )
+    return null;
+  const live = getLiveSharedTurn(shell.id, shell.session?.activeTurnId);
+  if (!live) return null;
+  if (live.workerActivityAt === undefined) return { at: null };
+  const at = IsoDateTime.make(new Date(live.workerActivityAt).toISOString());
+  if (!item.lastWorkerActivityAt || live.workerActivityAt > Date.parse(item.lastWorkerActivityAt)) {
+    yield* store
+      .recordLiveWorkerProgress({
+        itemId: item.itemId,
+        heartbeatThreadId: shell.id,
+        lastWorkerActivityAt: at,
+      })
+      .pipe(Effect.ignoreCause({ log: true }));
+  }
+  return { at };
+});
 
 export const vibeThreadHasActiveTurn = (shell: OrchestrationThreadShell): boolean =>
   shell.archivedAt === null &&
@@ -1881,6 +1932,7 @@ export const make = Effect.gen(function* () {
   const engine = yield* Effect.serviceOption(OrchestrationEngine.OrchestrationEngineService);
   const serverConfig = yield* Effect.serviceOption(ServerConfig);
   const databaseStorage = yield* Effect.serviceOption(DatabaseStorage);
+  const providerService = yield* Effect.serviceOption(ProviderService);
   const retentionSettings = yield* Effect.serviceOption(ServerSettingsService);
   const hostPlatformOption = yield* Effect.serviceOption(HostProcessPlatform);
   const hostPlatform = Option.getOrUndefined(hostPlatformOption);
@@ -3693,29 +3745,59 @@ export const make = Effect.gen(function* () {
     }
   });
 
-  const isLeaseThreadTurnEnded = (threadId: ThreadId, leaseRequestedAt: IsoDateTime) =>
+  const readLeaseTurn: ReadLeaseTurn = (threadId, leaseRequestedAt) =>
     Effect.gen(function* () {
+      if (hasActiveSharedBuilder(threadId)) return "active" as const;
       const shellOpt = yield* projections
         .getThreadShellById(threadId)
         .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
-      if (Option.isNone(shellOpt)) return false;
+      if (Option.isNone(shellOpt)) return "unknown" as const;
       const shell = shellOpt.value;
-      const nowMs = yield* Clock.currentTimeMillis;
-      if (isThreadWorking(shell, nowMs)) return false;
-      if (shell.archivedAt !== null) return true;
+      if (shell.archivedAt !== null) return "ended" as const;
+      if (isThreadWorking(shell, yield* Clock.currentTimeMillis) || vibeThreadHasActiveTurn(shell))
+        return "active" as const;
+      if (isVibeWorkerThreadId(threadId) && Option.isSome(providerService)) {
+        // includeStale reads live adapters without consulting persisted bindings.
+        // Bound this last check because lease reconciliation holds a transaction.
+        const sessions = yield* providerService.value
+          .listSessions({ includeStale: true })
+          .pipe(Effect.timeoutOption(Duration.millis(250)));
+        if (Option.isNone(sessions)) return "unknown" as const;
+        if (providerHasThreadWork(sessions.value, threadId)) return "active" as const;
+      }
       const completedAt = shell.latestTurn?.completedAt ?? null;
       if (
-        completedAt !== null &&
-        shell.latestTurn?.state !== "running" &&
-        completedAt >= leaseRequestedAt
-      ) {
-        return true;
-      }
-      return (
+        (completedAt !== null &&
+          shell.latestTurn?.state !== "running" &&
+          completedAt >= leaseRequestedAt) ||
         shell.session?.status === "error" ||
         shell.session?.status === "stopped" ||
         shell.session?.status === "interrupted"
-      );
+      )
+        return "ended" as const;
+      return "unknown" as const;
+    });
+
+  const saveResumedBuilder: VibeBoardsShape["saveResumedBuilder"] = (item) =>
+    Effect.gen(function* () {
+      const outcome = yield* store
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* store.saveItem(item);
+            // This worker already resumed. Account for its current estimates in
+            // place, including a reservation released by an earlier server.
+            return yield* reconcileItemRequiredResourcesChangeTx({
+              store,
+              item,
+              nextRequiredResources: item.requiredResources ?? [],
+              now: item.updatedAt,
+              addSystemNote: addLeaseSystemNote,
+              readLeaseTurn,
+            });
+          }),
+        )
+        .pipe(Effect.mapError(storeFailure("restoring the builder reservation")));
+      yield* notifyLeaseChanges(outcome.changedProjects, outcome.wake);
     });
 
   const reconcileResourceLeases: VibeBoardsShape["reconcileResourceLeases"] = () =>
@@ -3733,7 +3815,7 @@ export const make = Effect.gen(function* () {
               store,
               now,
               addSystemNote: addLeaseSystemNote,
-              isThreadTurnEnded: isLeaseThreadTurnEnded,
+              readLeaseTurn,
             }),
           );
         }),
@@ -3848,7 +3930,7 @@ export const make = Effect.gen(function* () {
                 ...(unit !== undefined ? { unit } : {}),
                 now,
                 addSystemNote: addLeaseSystemNote,
-                isThreadTurnEnded: isLeaseThreadTurnEnded,
+                readLeaseTurn,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("requesting a host resource lease")));
@@ -3871,7 +3953,7 @@ export const make = Effect.gen(function* () {
                 ...(resource !== undefined ? { resource } : {}),
                 now,
                 addSystemNote: addLeaseSystemNote,
-                isThreadTurnEnded: isLeaseThreadTurnEnded,
+                readLeaseTurn,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("releasing a host resource lease")));
@@ -3934,7 +4016,7 @@ export const make = Effect.gen(function* () {
                   nextRequiredResources: resolved,
                   now,
                   addSystemNote: addLeaseSystemNote,
-                  isThreadTurnEnded: isLeaseThreadTurnEnded,
+                  readLeaseTurn,
                 });
               }),
             )
@@ -4058,7 +4140,7 @@ export const make = Effect.gen(function* () {
                 leaseId,
                 now,
                 addSystemNote: addLeaseSystemNote,
-                isThreadTurnEnded: isLeaseThreadTurnEnded,
+                readLeaseTurn,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("revoking a host resource lease")));
@@ -4892,6 +4974,11 @@ export const make = Effect.gen(function* () {
           .getThreadShellById(threadId)
           .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
         if (Option.isNone(shell)) continue;
+        const shared = yield* syncSharedWorkerActivity(store, item, shell.value);
+        if (shared) {
+          anyRunning = true;
+          freshestAt = newerIso(freshestAt, shared.at);
+        }
         freshestAt = newerIso(freshestAt, shell.value.session?.updatedAt);
         freshestAt = newerIso(freshestAt, shell.value.updatedAt);
         const latestTurn = shell.value.latestTurn;
@@ -5020,8 +5107,9 @@ export const make = Effect.gen(function* () {
             if (shell.hasPendingApprovals || shell.hasPendingUserInput) return false;
             if (
               vibeThreadHasActiveTurn(shell) ||
-              (shell.session?.status !== "error" &&
-                shell.session?.status !== "interrupted" &&
+              hasActiveSharedBuilder(threadId) ||
+              ((isVibeWorkerThreadId(threadId) ||
+                (shell.session?.status !== "error" && shell.session?.status !== "interrupted")) &&
                 liveBackgroundTasks(shell, nowMs) !== null)
             ) {
               return true;
@@ -5440,9 +5528,11 @@ export const make = Effect.gen(function* () {
       runningAutoIntakeRuns,
       reviewCounts,
       activeTitles,
+      activeRoleThreads,
       attentionItems,
       candidates,
       activeDeploys,
+      chatLinks,
     ] = yield* Effect.all([
       store.listBoards(),
       store.statusCounts(),
@@ -5450,14 +5540,27 @@ export const make = Effect.gen(function* () {
       store.listAutoIntakeRuns({ statuses: ["running"] }),
       store.reviewCounts(),
       store.activeTitles(),
+      store.activeRoleThreads(),
       store.attentionItems(),
       store.deployAlertCandidates(),
       store.activeDeployCounts(),
+      store.itemChatLinks(),
     ]).pipe(Effect.mapError(storeFailure("reading the boards")));
     // `merging` counts only merges holding a slot, like pickup, so a blocker
     // running beside merges parked behind it never reads as over capacity.
     const slotMergesByProject = new Map<ProjectId, number>();
-    for (const item of yield* slotHolders()) {
+    const holders = yield* slotHolders();
+    const activeIds = new Set(holders.map((item) => item.itemId));
+    const roleThreads = new Map<ProjectId, Set<ThreadId>>();
+    const addRole = (projectId: ProjectId, threadId: ThreadId | null | undefined) => {
+      const threads = roleThreads.get(projectId) ?? new Set<ThreadId>();
+      if (threadId) threads.add(threadId);
+      roleThreads.set(projectId, threads);
+    };
+    for (const row of activeRoleThreads) {
+      if (row.itemId === null || activeIds.has(row.itemId)) addRole(row.projectId, row.threadId);
+    }
+    for (const item of holders) {
       if (item.status !== "merging") continue;
       slotMergesByProject.set(item.projectId, (slotMergesByProject.get(item.projectId) ?? 0) + 1);
     }
@@ -5480,6 +5583,7 @@ export const make = Effect.gen(function* () {
             : ageMs < 15_000;
         }
         if (active) {
+          addRole(run.projectId, run.threadId);
           routingByProject.set(run.projectId, (routingByProject.get(run.projectId) ?? 0) + 1);
         }
       }
@@ -5490,11 +5594,12 @@ export const make = Effect.gen(function* () {
       const rows = candidatesByProject.get(board.projectId);
       if (rows) failuresByProject.set(board.projectId, yield* currentDeployFailures(board, rows));
     }
-    const activeDeploysByProject = new Map(activeDeploys.map((row) => [row.projectId, row.count]));
+    const activeDeploysByProject = new Map(activeDeploys.map((row) => [row.projectId, row]));
     const steeringByProject = new Map<ProjectId, VibeBoardSteeringState | null>();
     for (const board of boards) {
       if (board.steeringThreadId != null) {
         const resolved = yield* resolveBoardSteering(board);
+        if (resolved.state?.active) addRole(board.projectId, resolved.state.threadId);
         steeringByProject.set(board.projectId, resolved.state);
       }
     }
@@ -5523,6 +5628,14 @@ export const make = Effect.gen(function* () {
         };
         delta.needsYou += 1;
         delta[recovered] += 1;
+        addRole(
+          row.projectId,
+          recovered === "reviewing"
+            ? row.reviewerThreadId
+            : recovered === "merging"
+              ? row.releaseThreadId
+              : (row.advisorThreadId ?? row.workerThreadId),
+        );
         recoveredCountDeltaByProject.set(row.projectId, delta);
         continue;
       }
@@ -5531,7 +5644,14 @@ export const make = Effect.gen(function* () {
     if (recoveredCountDeltaByProject.size > 0) {
       yield* wake;
     }
+    const linksByProject = new Map<ProjectId, Array<{ itemId: VibeItemId; threadId: ThreadId }>>();
+    for (const { projectId, itemId, threadId } of chatLinks) {
+      const links = linksByProject.get(projectId) ?? [];
+      links.push({ itemId, threadId });
+      linksByProject.set(projectId, links);
+    }
     const summaries = boards.map((board): VibeBoardSummary => {
+      const itemChatLinks = linksByProject.get(board.projectId);
       const recoveredDelta = recoveredCountDeltaByProject.get(board.projectId);
       const itemCounts = statusCounts.filter((row) => row.projectId === board.projectId);
       const count = (status: VibeItem["status"]) =>
@@ -5564,7 +5684,26 @@ export const make = Effect.gen(function* () {
         error: row.error,
         at: row.at,
       }));
+      const deploy = activeDeploysByProject.get(board.projectId);
+      const threads = roleThreads.get(board.projectId);
       return {
+        providerUsage: threads
+          ? { source: "active", threadIds: [...threads] }
+          : {
+              source: "selected",
+              useProjectDefault: !board.modelSelection,
+              instanceIds: [
+                ...new Set(
+                  [
+                    board.modelSelection,
+                    board.advisorModelSelection,
+                    board.reviewerModelSelection,
+                    board.releaseModelSelection,
+                    board.deployModelSelection,
+                  ].flatMap((selection) => (selection ? [selection.instanceId] : [])),
+                ),
+              ],
+            },
         projectId: board.projectId,
         status: board.status,
         maxConcurrentAgents: board.maxConcurrentAgents,
@@ -5596,7 +5735,18 @@ export const make = Effect.gen(function* () {
             message: row.attention.message,
             at: row.attention.at,
           })),
-        activeDeployCount: activeDeploysByProject.get(board.projectId) ?? 0,
+        ...(itemChatLinks ? { itemChatLinks } : {}),
+        activeDeployCount: deploy?.count ?? 0,
+        ...(deploy?.deployStatus === "running" && deploy.deployEstimatedCompletionAt
+          ? {
+              activeDeploy: {
+                releaseId: deploy.releaseId,
+                deployStatus: deploy.deployStatus,
+                deployStartedAt: deploy.deployStartedAt,
+                deployEstimatedCompletionAt: deploy.deployEstimatedCompletionAt,
+              },
+            }
+          : {}),
         ...(boardDeployFailures.length > 0 ? { deployFailures: boardDeployFailures } : {}),
         ...(steeringByProject.has(board.projectId)
           ? { steering: steeringByProject.get(board.projectId) ?? null }
@@ -7035,7 +7185,7 @@ export const make = Effect.gen(function* () {
                 nextRequiredResources: resolvedRequiredResources,
                 now,
                 addSystemNote: addLeaseSystemNote,
-                isThreadTurnEnded: isLeaseThreadTurnEnded,
+                readLeaseTurn,
               }),
             )
             .pipe(Effect.mapError(storeFailure("reconciling item device resource leases")));
@@ -8908,12 +9058,13 @@ export const make = Effect.gen(function* () {
           });
           return next;
         }
-        // Retry and scheduler reconciliation both run under the board lock.
-        // Dropping a live message ID here would let pickup send a second prompt.
+        // Manual Retry stays queued. Start reconciles the retained prompt
+        // under the board lock before it can send another one.
         if (
-          yield* hasBuilderDelivery(store, item).pipe(
+          (board.autoDequeue !== false || placement !== "front" || options?.allowVetoed === true) &&
+          (yield* hasBuilderDelivery(store, item).pipe(
             Effect.mapError(storeFailure("checking builder delivery")),
-          )
+          ))
         ) {
           yield* requireActivation(item.projectId, itemId);
           yield* requirePickupCapacity(item, board, item.workspaceKind === "worktree");
@@ -11938,6 +12089,72 @@ export const make = Effect.gen(function* () {
       }
     }).pipe(Effect.ignoreCause({ log: true }));
 
+  // An ordinary turn.start can queue a fresh turn if the steer misses.
+  // Pin this follow-up to the exact provider turn and never fall back to pickup.
+  const steerAutoIntake: VibeBoardsShape["steerAutoIntake"] = ({
+    projectId,
+    threadId,
+    activeTurnId,
+    message,
+  }) =>
+    Effect.gen(function* () {
+      const providerInstanceId = yield* withLock(
+        Effect.gen(function* () {
+          const run = Option.getOrNull(
+            yield* store
+              .getAutoIntakeRunByThreadId(threadId)
+              .pipe(Effect.mapError(storeFailure("reading Auto-route status"))),
+          );
+          const stale = new VibeInvalidRequestError({
+            detail: "This Auto-route request is no longer active.",
+          });
+          if (
+            !run ||
+            run.projectId !== projectId ||
+            run.status !== "running" ||
+            run.routedOutcome !== null ||
+            run.threadId !== threadId
+          )
+            return yield* stale;
+          const shell = Option.getOrNull(
+            yield* projections
+              .getThreadShellById(threadId)
+              .pipe(Effect.mapError(storeFailure("checking the Auto-route chat"))),
+          );
+          if (
+            !shell ||
+            shell.projectId !== projectId ||
+            shell.archivedAt !== null ||
+            shell.session?.activeTurnId !== activeTurnId ||
+            shell.session.status !== "running" ||
+            !vibeThreadHasActiveTurn(shell)
+          )
+            return yield* stale;
+          return shell.session.providerInstanceId ?? shell.modelSelection.instanceId;
+        }),
+      );
+      if (Option.isNone(providerService) || !message.trim())
+        return yield* new VibeInvalidRequestError({
+          detail: "This request cannot accept a steering message.",
+        });
+      // Do not hold the board lock while waiting for provider I/O.
+      yield* providerService.value
+        .sendTurn({
+          threadId,
+          input: message.trim(),
+          liveSteerTarget: { providerInstanceId, activeTurnId },
+        })
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new VibeOperationError({
+                operation: "steering an Auto-route request",
+                detail: error.message,
+              }),
+          ),
+        );
+    });
+
   const retryAutoIntake: VibeBoardsShape["retryAutoIntake"] = (input) =>
     withLock(
       Effect.gen(function* () {
@@ -14920,6 +15137,7 @@ export const make = Effect.gen(function* () {
     archiveOrphanedItemThreads,
     withInFlightWorktree,
     autoIntake,
+    steerAutoIntake,
     retryAutoIntake,
     dismissAutoIntake,
     recordAutoIntakeRouting,
@@ -14946,6 +15164,8 @@ export const make = Effect.gen(function* () {
     reportDeployEta,
     failDeploy,
     clearInterruptHold,
+    readLeaseTurn,
+    saveResumedBuilder,
     reconcileResourceLeases,
     requestResourceLease,
     releaseResourceLease,

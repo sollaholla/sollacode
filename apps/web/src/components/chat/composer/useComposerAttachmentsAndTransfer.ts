@@ -62,6 +62,7 @@ export interface UseComposerAttachmentsAndTransferParams {
   expandMobileComposerRef: React.RefObject<() => void>;
   isComposerCollapsedMobile: boolean;
   hasPendingComposerCard: boolean;
+  isManualComposerLocked: boolean;
   canReferenceLocalFiles: boolean;
   setComposerDraftPrompt: (threadRef: ScopedThreadRef | DraftId, prompt: string) => void;
   addComposerDraftImage: (
@@ -136,6 +137,7 @@ export function useComposerAttachmentsAndTransfer(
     expandMobileComposerRef,
     isComposerCollapsedMobile,
     hasPendingComposerCard,
+    isManualComposerLocked,
     canReferenceLocalFiles,
     setComposerDraftPrompt,
     addComposerDraftImage,
@@ -182,6 +184,12 @@ export function useComposerAttachmentsAndTransfer(
     dragDepthRef.current = 0;
     setIsDragOverComposer(false);
   }, []);
+
+  useEffect(() => {
+    if (isManualComposerLocked) {
+      resetDragState();
+    }
+  }, [isManualComposerLocked, resetDragState]);
 
   const hasPendingImageDropsForDraft = useCallback(
     () => [...pendingImageDropsRef.current.values()].some((drop) => drop.draftKey === draftKey),
@@ -289,6 +297,7 @@ export function useComposerAttachmentsAndTransfer(
 
   const restoreStashEntry = useCallback(
     (entry: PromptStashEntry) => {
+      if (isManualComposerLocked) return;
       const target = resolveTextTarget();
       if (target.kind !== "draft") return;
 
@@ -406,6 +415,7 @@ export function useComposerAttachmentsAndTransfer(
       composerImagesRef,
       expandMobileComposerRef,
       isComposerCollapsedMobile,
+      isManualComposerLocked,
       promptRef,
       resolveTextTarget,
       setComposerCursor,
@@ -417,6 +427,7 @@ export function useComposerAttachmentsAndTransfer(
 
   const deleteStashEntry = useCallback(
     (entry: PromptStashEntry) => {
+      if (isManualComposerLocked) return;
       const { durable } = takeStashEntry(entry.id);
       if (!durable) {
         toastManager.add({
@@ -428,7 +439,7 @@ export function useComposerAttachmentsAndTransfer(
         });
       }
     },
-    [takeStashEntry],
+    [isManualComposerLocked, takeStashEntry],
   );
 
   // ------------------------------------------------------------------
@@ -439,7 +450,7 @@ export function useComposerAttachmentsAndTransfer(
     [...pendingImageDropsRef.current.values()].filter((drop) => drop.draftKey === draftKey).length;
 
   const addComposerFiles = (files: readonly File[], droppedImageId?: string) => {
-    if (files.length === 0) return;
+    if (files.length === 0 || isManualComposerLocked) return;
     if (hasPendingComposerCard) {
       toastManager.add({
         type: "warning",
@@ -579,11 +590,12 @@ export function useComposerAttachmentsAndTransfer(
   };
 
   const removeComposerImage = (imageId: string) => {
+    if (isManualComposerLocked) return;
     removeComposerImageFromDraft(imageId);
   };
 
   const cutComposerContents = async () => {
-    if (isCuttingComposerContentsRef.current) return;
+    if (isManualComposerLocked || isCuttingComposerContentsRef.current) return;
     const cutDraftKey = draftKey;
     const cutTarget = composerDraftTarget;
     const cutPrompt = composerEditorRef.current?.readSnapshot().value ?? promptRef.current;
@@ -710,6 +722,10 @@ export function useComposerAttachmentsAndTransfer(
     event: ComposerPromptPasteEvent,
     options?: { readonly fallbackToPlainTextAtEnd?: boolean },
   ): boolean => {
+    if (isManualComposerLocked) {
+      event.preventDefault();
+      return false;
+    }
     if (hasPendingComposerCard) return false;
     const clipboardData = event.clipboardData;
     if (!clipboardData) return false;
@@ -799,6 +815,7 @@ export function useComposerAttachmentsAndTransfer(
   };
 
   const onComposerDragEnter = (event: React.DragEvent<HTMLDivElement>) => {
+    if (isManualComposerLocked) return;
     if (!canDropComposerFiles(event.dataTransfer)) return;
     event.preventDefault();
     dragDepthRef.current += 1;
@@ -806,6 +823,13 @@ export function useComposerAttachmentsAndTransfer(
   };
 
   const onComposerDragOver = (event: React.DragEvent<HTMLDivElement>) => {
+    if (isManualComposerLocked) {
+      if (canDropComposerFiles(event.dataTransfer)) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "none";
+      }
+      return;
+    }
     if (!canDropComposerFiles(event.dataTransfer)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
@@ -813,6 +837,7 @@ export function useComposerAttachmentsAndTransfer(
   };
 
   const onComposerDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
+    if (isManualComposerLocked) return;
     if (!canDropComposerFiles(event.dataTransfer)) return;
     event.preventDefault();
     const nextTarget = event.relatedTarget;
@@ -824,6 +849,14 @@ export function useComposerAttachmentsAndTransfer(
   };
 
   const onComposerDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    if (isManualComposerLocked) {
+      if (canDropComposerFiles(event.dataTransfer)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      resetDragState();
+      return;
+    }
     if (!canDropComposerFiles(event.dataTransfer)) return;
     dragDepthRef.current = 0;
     setIsDragOverComposer(false);
@@ -896,17 +929,36 @@ export function useComposerAttachmentsAndTransfer(
   // File-tree drags land as mentions. Handled in the capture phase so the
   // editor never sees the drop; the load-bearing rules (native stop, "move"
   // effect, no eager focus) live in makeComposerMentionDragHandlers.
-  const composerMentionDragHandlers = makeComposerMentionDragHandlers({
-    insertMentionAtEnd: (text) => insertComposerTextAtEnd(text, { ensureLeadingBoundary: true }),
-    setDragActive: setIsDragOverComposer,
-    onInsertRejected: () => {
-      toastManager.add({
-        type: "error",
-        title: "Unable to add to chat",
-        description: "The composer is busy; try again once it is ready.",
+  const composerMentionDragHandlers = isManualComposerLocked
+    ? {
+        onDragEnter: (event: React.DragEvent<HTMLDivElement>) => {
+          if (!dataTransferHasComposerMention(event.dataTransfer.types)) return;
+          event.preventDefault();
+        },
+        onDragOver: (event: React.DragEvent<HTMLDivElement>) => {
+          if (!dataTransferHasComposerMention(event.dataTransfer.types)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "none";
+        },
+        onDrop: (event: React.DragEvent<HTMLDivElement>) => {
+          if (!dataTransferHasComposerMention(event.dataTransfer.types)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          resetDragState();
+        },
+      }
+    : makeComposerMentionDragHandlers({
+        insertMentionAtEnd: (text) =>
+          insertComposerTextAtEnd(text, { ensureLeadingBoundary: true }),
+        setDragActive: setIsDragOverComposer,
+        onInsertRejected: () => {
+          toastManager.add({
+            type: "error",
+            title: "Unable to add to chat",
+            description: "The composer is busy; try again once it is ready.",
+          });
+        },
       });
-    },
-  });
 
   const onComposerMentionDragLeaveCapture = (event: React.DragEvent<HTMLDivElement>) => {
     if (!dataTransferHasComposerMention(event.dataTransfer.types)) return;

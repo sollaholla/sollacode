@@ -66,6 +66,7 @@ Additional contributor references:
 - [Mobile store screenshots](./operations/mobile-app-store-screenshots.md)
 - [Codex prerequisites](./getting-started/codex-prerequisites.md)
 - [Orchestrator troubleshooting](./user/orchestrator-bugs.md)
+- [Vibe action icons and compact controls](./project/vibe-actions.md)
 - [Design notes](./project/redesign-gold-black.md) and [historical upstream backlog](./project/todo.md)
 
 - [September 2026 codebase audit and validation boundaries](./project/codebase-audit-2026-09-04.md)

@@ -549,6 +549,40 @@ describe("MessagesTimeline", () => {
     },
   );
 
+  it.each(["vibe:example:2", "vibe:resume:example:abc"])(
+    "keeps live shared work visible independently of the pickup receipt for %s",
+    (messageId) => {
+      const entry = buildUserTimelineEntry("Resume");
+      const id = MessageId.make(messageId);
+      const render = (received: boolean) =>
+        renderToStaticMarkup(
+          <MessagesTimeline
+            {...buildProps()}
+            isWorking
+            sharedModeActive
+            workingStatusLabel="Antigravity · Working"
+            latestTurn={{
+              turnId: TurnId.make("interrupted"),
+              state: "interrupted",
+              startedAt: MESSAGE_CREATED_AT,
+              completedAt: MESSAGE_CREATED_AT,
+            }}
+            timelineEntries={[{ ...entry, message: { ...entry.message, id } }]}
+            newestUserMessageId={id}
+            deliveryReceiptsExpected
+            deliveredMessageIds={new Set(received ? [id] : ["older"])}
+            deliveryProviderName="Antigravity"
+          />,
+        );
+      const queued = render(false);
+      expect(queued).toContain("Antigravity · Working");
+      expect(queued).toContain("Queued for Antigravity");
+      const delivered = render(true);
+      expect(delivered).toContain("Antigravity · Working");
+      expect(delivered).not.toContain("Queued for Antigravity");
+    },
+  );
+
   it("keeps the capacity queue status row and Move to front button visible on queued Vibe builder pickups", () => {
     const entry = buildUserTimelineEntry("build item");
     const id = MessageId.make("vibe:example:3");

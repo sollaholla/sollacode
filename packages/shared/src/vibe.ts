@@ -2813,3 +2813,68 @@ export function resolveVibeFastMode(
 ): boolean {
   return item.fastMode ?? board?.fastMode ?? false;
 }
+
+export type VibeActiveComposerLockRole = "builder" | "reviewer" | "advisor";
+
+export interface VibeActiveComposerLock {
+  readonly role: VibeActiveComposerLockRole;
+  readonly itemId: VibeItemId;
+  readonly message: string;
+}
+
+// A dedicated Release chat survives a handoff back to the Builder. The scheduler
+// gives it a four-byte hex suffix. Shared project releases use no suffix or :eN.
+export function vibeComposerItemId(threadId: ThreadId): VibeItemId | null {
+  if (!isVibeReleaseThreadId(threadId)) return vibeItemIdForThread(threadId);
+  const [, id, suffix, extra] = threadId.split(":");
+  if (extra !== undefined || !suffix || !/^[a-f0-9]{8}$/u.test(suffix)) return null;
+  return Option.getOrNull(decodeVibeItemId(id));
+}
+
+export function isVibeRoleComposerLockCandidateThreadId(threadId: ThreadId): boolean {
+  return vibeComposerItemId(threadId) !== null;
+}
+
+/** Only the assigned chat accepts follow-ups while a role owns the item. */
+export function resolveVibeActiveComposerLockForThread(input: {
+  readonly threadId: ThreadId;
+  readonly items: ReadonlyArray<
+    Pick<VibeItem, "itemId" | "status" | "workerThreadId" | "advisorThreadId">
+  >;
+  readonly reviews: ReadonlyArray<Pick<VibeReview, "itemId" | "reviewerThreadId" | "status">>;
+}): VibeActiveComposerLock | null {
+  const { threadId, items, reviews } = input;
+  const itemId = vibeComposerItemId(threadId);
+  if (!itemId) return null;
+  const item = items.find((row) => row.itemId === itemId);
+  if (!item) return null;
+  const waiting = item.status === "waiting-resource";
+  if (!waiting && item.status !== "working" && item.status !== "reviewing") return null;
+  const review = reviews.find((row) => row.itemId === itemId && row.status === "running");
+  const reviewing = item.status === "reviewing" || (waiting && review !== undefined);
+  const assigned = reviewing
+    ? review?.reviewerThreadId
+    : (item.advisorThreadId ?? item.workerThreadId);
+  if (!assigned || threadId === assigned) return null;
+  const role = reviewing ? "reviewer" : item.advisorThreadId ? "advisor" : "builder";
+  const message = waiting
+    ? `The ${role} is waiting for a host resource. Send follow-ups in the ${role} chat.`
+    : `Send follow-ups in the active ${role} chat.`;
+  return { role, itemId, message };
+}
+
+const VIBE_AUTOMATED_PROMPT_MESSAGE_PREFIXES = [
+  VIBE_PROMPT_MESSAGE_ID_PREFIX,
+  "vibe-steer:",
+  "agent-auto-resume-message:",
+  "startup-auto-resume-message:",
+  "active-turn-recovery-delivery:",
+  "user-question-response:",
+  "user-input-response:",
+  "response-approval-response:",
+  "response-request-nudge:",
+] as const;
+
+export function isVibeAutomatedPromptMessageId(messageId: string): boolean {
+  return VIBE_AUTOMATED_PROMPT_MESSAGE_PREFIXES.some((prefix) => messageId.startsWith(prefix));
+}

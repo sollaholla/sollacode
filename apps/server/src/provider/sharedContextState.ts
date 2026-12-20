@@ -164,6 +164,17 @@ export function computeSharedPolicyVersion(parts: ReadonlyArray<string>): string
   return hash.digest("hex").slice(0, 12);
 }
 
+export type SharedContextCheckpointEvent =
+  | {
+      readonly kind: "upsert";
+      readonly record: ActiveSharedRequestRecord;
+    }
+  | {
+      readonly kind: "delete";
+      readonly chatId: ThreadId;
+      readonly requestId?: TurnId | undefined;
+    };
+
 /**
  * Tracks confirmed protocol-rule installation per host session generation and
  * maintains a compact, strictly isolated active-request record per `(chatId, requestId)`
@@ -171,6 +182,13 @@ export function computeSharedPolicyVersion(parts: ReadonlyArray<string>): string
  * completed sibling history.
  */
 export class SharedContextState {
+  private readonly onCheckpointChange?: ((event: SharedContextCheckpointEvent) => void) | undefined;
+
+  constructor(options?: {
+    readonly onCheckpointChange?: ((event: SharedContextCheckpointEvent) => void) | undefined;
+  }) {
+    this.onCheckpointChange = options?.onCheckpointChange;
+  }
   private hostSessionId: ThreadId | null = null;
   private generation = 0;
   private installedPolicyVersion: string | null = null;
@@ -319,7 +337,11 @@ export class SharedContextState {
     readonly summarizer?: ((text: string) => string) | undefined;
   }): ActiveSharedRequestRecord {
     const existing = this.activeRecords.get(input.chatId);
-    const nextSeq = (this.chatSeq.get(input.chatId) ?? 0) + 1;
+    const priorCheckpoint =
+      input.followUp && existing && existing.requestId === input.requestId
+        ? undefined
+        : this.disconnectedCheckpoints.get(input.chatId);
+    const nextSeq = Math.max(this.chatSeq.get(input.chatId) ?? 0, priorCheckpoint?.seq ?? 0) + 1;
     this.chatSeq.set(input.chatId, nextSeq);
 
     const extractedConstraints = extractConstraintsFromText(input.message);
@@ -355,10 +377,10 @@ export class SharedContextState {
         updatedAt: input.timestamp,
       };
       this.activeRecords.set(input.chatId, updated);
+      this.onCheckpointChange?.({ kind: "upsert", record: updated });
       return updated;
     }
 
-    const priorCheckpoint = this.disconnectedCheckpoints.get(input.chatId);
     if (priorCheckpoint) {
       this.disconnectedCheckpoints.delete(input.chatId);
     }
@@ -374,7 +396,7 @@ export class SharedContextState {
       mode: input.mode,
       isReview: isVibeReviewThreadId(input.chatId),
       seq: nextSeq,
-      originalIntent: intent.summary,
+      originalIntent: intent.summary || priorCheckpoint?.originalIntent || "",
       latestSteering: priorCheckpoint ? priorCheckpoint.latestSteering : [],
       constraints: appendBoundedUnique(
         priorCheckpoint?.constraints ?? [],
@@ -393,6 +415,7 @@ export class SharedContextState {
       updatedAt: input.timestamp,
     };
     this.activeRecords.set(input.chatId, created);
+    this.onCheckpointChange?.({ kind: "upsert", record: created });
     return created;
   }
 
@@ -408,14 +431,69 @@ export class SharedContextState {
     if (!current || current.requestId !== requestId) return false;
     const nextSeq = current.seq + 1;
     this.chatSeq.set(chatId, nextSeq);
-    this.activeRecords.set(chatId, {
+    const updated: ActiveSharedRequestRecord = {
       ...current,
       seq: nextSeq,
       parked,
       waitSummary: waitSummary === null ? null : clipCompact(waitSummary, MAX_ITEM_CHARS),
       updatedAt: timestamp,
-    });
+    };
+    this.activeRecords.set(chatId, updated);
+    this.onCheckpointChange?.({ kind: "upsert", record: updated });
     return true;
+  }
+
+  /**
+   * Hydrates compact per-chat checkpoints loaded from SQLite after a full
+   * server restart so reconnecting chats restore prior pendingWork, receipts,
+   * steering, and parked wait summaries with pre-retry reconciliation guidance.
+   *
+   * Never marks parked work complete, never clears recorded submissions, and
+   * rejects stale persisted rows whose seq predates an already-newer chat seq.
+   */
+  hydrateRestartCheckpoints(
+    records: ReadonlyArray<ActiveSharedRequestRecord>,
+    options?: {
+      readonly liveCommandChats?: ReadonlySet<ThreadId> | undefined;
+    },
+  ): number {
+    let hydrated = 0;
+    for (const record of records) {
+      if (this.activeRecords.has(record.chatId)) continue;
+      const existingSeq = this.chatSeq.get(record.chatId) ?? 0;
+      const existingCheckpoint = this.disconnectedCheckpoints.get(record.chatId);
+      if (
+        existingSeq > record.seq ||
+        (existingCheckpoint && existingCheckpoint.seq >= record.seq)
+      ) {
+        continue;
+      }
+      const hasRecordedSubmission = record.receipts.some(
+        (receipt) => receipt.kind === "recorded_submission",
+      );
+      const hasLiveCommand = options?.liveCommandChats?.has(record.chatId) === true;
+      const reconcileReason = hasRecordedSubmission
+        ? record.unknownOutcomeReason
+        : hasLiveCommand
+          ? "Server restarted while a live command is still running; reconcile with the live process before retrying. Never repeat external actions, grant approvals, or mark parked work complete."
+          : (record.unknownOutcomeReason ??
+            "Server restarted before completion; reconcile receipts, live commands, and parked waits before retrying. Never repeat external actions, grant approvals, or mark parked work complete.");
+      const checkpoint: ActiveSharedRequestRecord = {
+        ...record,
+        parked: false,
+        unknownOutcome: !hasRecordedSubmission,
+        unknownOutcomeReason: hasRecordedSubmission
+          ? record.unknownOutcomeReason
+          : clipCompact(
+              reconcileReason ?? "Server restarted before completion; reconcile before retrying.",
+              MAX_ITEM_CHARS,
+            ),
+      };
+      this.chatSeq.set(record.chatId, Math.max(existingSeq, checkpoint.seq));
+      this.disconnectedCheckpoints.set(record.chatId, checkpoint);
+      hydrated += 1;
+    }
+    return hydrated;
   }
 
   /**
@@ -434,8 +512,11 @@ export class SharedContextState {
     const hasRecordedSubmission = current.receipts.some(
       (receipt) => receipt.kind === "recorded_submission",
     );
+    const nextSeq = Math.max(this.chatSeq.get(chatId) ?? 0, current.seq) + 1;
+    this.chatSeq.set(chatId, nextSeq);
     const checkpoint: ActiveSharedRequestRecord = {
       ...current,
+      seq: nextSeq,
       parked: false,
       unknownOutcome: hasRecordedSubmission ? current.unknownOutcome : true,
       unknownOutcomeReason: hasRecordedSubmission
@@ -452,6 +533,7 @@ export class SharedContextState {
         this.disconnectedCheckpoints.delete(oldestKey);
       }
     }
+    this.onCheckpointChange?.({ kind: "upsert", record: checkpoint });
     return true;
   }
 
@@ -526,6 +608,7 @@ export class SharedContextState {
       updatedAt: input.timestamp,
     };
     this.activeRecords.set(input.chatId, updated);
+    this.onCheckpointChange?.({ kind: "upsert", record: updated });
     return true;
   }
 
@@ -558,12 +641,37 @@ export class SharedContextState {
 
   /** Removes a completed or cancelled request's active context from all future model inputs. */
   recordCompletedRequest(chatId: ThreadId, requestId?: TurnId): boolean {
+    const disconnected = this.disconnectedCheckpoints.get(chatId);
+    if (disconnected && requestId !== undefined && disconnected.requestId !== requestId)
+      return false;
     this.disconnectedCheckpoints.delete(chatId);
     const existing = this.activeRecords.get(chatId);
-    if (!existing) return false;
+    if (!existing) {
+      this.onCheckpointChange?.({ kind: "delete", chatId, requestId });
+      return false;
+    }
     if (requestId !== undefined && existing.requestId !== requestId) return false;
     this.activeRecords.delete(chatId);
+    this.onCheckpointChange?.({ kind: "delete", chatId, requestId: existing.requestId });
     return true;
+  }
+
+  /**
+   * Preserves all active in-flight records as disconnected checkpoints on
+   * graceful host shutdown/restart without deleting durable checkpoints.
+   */
+  preserveAllActiveForRestart(
+    reason: string,
+    timestamp: number,
+  ): ReadonlyArray<ActiveSharedRequestRecord> {
+    const preserved: ActiveSharedRequestRecord[] = [];
+    for (const [chatId, record] of Array.from(this.activeRecords.entries())) {
+      if (this.recordDisconnectedCheckpoint(chatId, record.requestId, reason, timestamp)) {
+        const saved = this.disconnectedCheckpoints.get(chatId);
+        if (saved) preserved.push(saved);
+      }
+    }
+    return preserved;
   }
 
   clearAllActive(): void {

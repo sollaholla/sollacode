@@ -48,8 +48,11 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { makeSharedConversationCheckpointStore } from "../../persistence/Layers/SharedConversationCheckpoints.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { BUILT_IN_DRIVERS, type BuiltInDriversEnv } from "../builtInDrivers.ts";
 import { ProviderInstanceRegistry } from "../Services/ProviderInstanceRegistry.ts";
@@ -128,6 +131,10 @@ export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
     const serverConfig = yield* ServerConfig;
     const attachmentsDir = serverConfig.attachmentsDir;
     const fileSystem = yield* FileSystem.FileSystem;
+    const sqlClientOption = yield* Effect.serviceOption(SqlClient.SqlClient);
+    const checkpointStore = Option.isSome(sqlClientOption)
+      ? makeSharedConversationCheckpointStore(sqlClientOption.value)
+      : undefined;
     const root = path.parse(path.resolve(".")).root;
     let currentUsageBudget: SharedUsageBudgetConfig =
       settings?.sharedBackend.usageBudget ?? DEFAULT_SHARED_USAGE_BUDGET_CONFIG;
@@ -150,7 +157,7 @@ export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
             root,
             enabled,
             { attachmentsDir, fileSystem, path },
-            { usageLedger },
+            { usageLedger, checkpointStore },
           );
           return { ...instance, adapter };
         }),

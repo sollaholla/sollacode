@@ -8,14 +8,7 @@ import {
   type VibeBoardSteeringState,
 } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
-import {
-  CompassIcon,
-  ExternalLinkIcon,
-  MessageSquareIcon,
-  PaperclipIcon,
-  SendHorizontalIcon,
-  SquareIcon,
-} from "lucide-react";
+import { ExternalLinkIcon, MessageSquareIcon, PaperclipIcon, SquareIcon } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -28,6 +21,7 @@ import {
 import { flushSync } from "react-dom";
 
 import { useLatestRef } from "../../hooks/useLatestRef";
+import { VibeActionIcon } from "./VibeActionIcon";
 import { cn, isMacPlatform } from "../../lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
@@ -429,7 +423,11 @@ export function VibeBoardSteerDialog({
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <CompassIcon className="size-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+            <VibeActionIcon
+              action="steer"
+              size="heading"
+              className="text-sky-600 dark:text-sky-400"
+            />
             <span>Steer {projectTitle} board</span>
           </DialogTitle>
           <DialogDescription>
@@ -667,7 +665,7 @@ export function VibeBoardSteerDialog({
                 disabled={submitting || !canSubmit}
                 className="gap-1.5"
               >
-                <SendHorizontalIcon className="size-3.5" aria-hidden="true" />
+                <VibeActionIcon action="steer" size="toolbar" />
                 <span>{submitting ? "Starting…" : "Start steering"}</span>
               </Button>
             </DialogFooter>
