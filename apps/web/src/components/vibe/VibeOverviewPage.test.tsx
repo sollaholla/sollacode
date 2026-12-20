@@ -1807,8 +1807,9 @@ describe("VibeOverviewPage", () => {
     if (page) await import("../../index.css");
     const cases = [
       ["Alpha", { working: 6 }, "6"],
-      ["Beta", { working: 5, waitingResource: 1 }, "5/1"],
-      ["Gamma", { working: 0, waitingResource: 1, waitingMerge: 1 }, "0/2"],
+      ["Beta", { working: 5, waitingResource: 1 }, "5 • 1"],
+      ["Gamma", { working: 0, waitingResource: 1, waitingMerge: 1 }, "0 • 2"],
+      ["Delta", { working: 1, waitingMerge: 2 }, "1 • 2"],
     ] as const;
     fixture.projects = cases.map(([title]) => ({
       title,
@@ -1823,32 +1824,89 @@ describe("VibeOverviewPage", () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
+    const dark = document.documentElement.classList.contains("dark");
+    const html = document.documentElement;
+    const hadNoTransitions = html.classList.contains("no-transitions");
+    html.classList.add("no-transitions");
     try {
       await act(async () =>
         root.render(
-          <SidebarProvider>
-            <VibeOverviewPage />
-          </SidebarProvider>,
+          <TooltipProvider delay={0}>
+            <SidebarProvider>
+              <VibeOverviewPage />
+            </SidebarProvider>
+          </TooltipProvider>,
         ),
       );
+      const tileFor = (name: string) =>
+        [...container.querySelectorAll('[data-slot="vibe-project-card"]')]
+          .find((node) => node.textContent?.includes(name))!
+          .querySelector<HTMLElement>('[data-slot="vibe-overview-working-tile"]')!;
       for (const [name, , label] of cases) {
-        const card = [...container.querySelectorAll('[data-slot="vibe-project-card"]')].find(
-          (node) => node.textContent?.includes(name),
-        )!;
-        const tile = card.querySelector<HTMLElement>('[data-slot="vibe-overview-working-tile"]')!;
+        const tile = tileFor(name);
         expect(tile.querySelector("span")?.textContent).toBe(label);
-        if (name === "Gamma") expect(tile.title).toBe("0 active, 2 waiting, 2 total");
+        expect(tile.querySelector("button")).toBeNull();
+        expect(tile.tabIndex).toBe(-1);
       }
-      if (page)
+      expect(tileFor("Gamma").querySelector(".sr-only")?.textContent).toBe(
+        "No items are working. 2 are waiting to begin.",
+      );
+      expect(tileFor("Alpha").querySelector(".sr-only")?.textContent).toBe(
+        "6 are working. None are waiting to begin.",
+      );
+      if (page) {
+        const { userEvent } = await import("vite-plus/test/browser");
+        const tooltip = () => document.querySelector('[data-slot="tooltip-popup"]');
+        const settle = async () => {
+          await act(
+            async () =>
+              new Promise<void>((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+              ),
+          );
+        };
         for (const width of [1280, 320]) {
           await act(async () => page.viewport(width, 760));
-          for (const value of container.querySelectorAll<HTMLElement>(
-            '[data-slot="vibe-overview-working-tile"] > div:first-child',
-          )) {
-            expect(value.scrollWidth).toBeLessThanOrEqual(value.clientWidth + 1);
+          for (const theme of ["light", "dark"]) {
+            document.documentElement.classList.toggle("dark", theme === "dark");
+            for (const [name] of cases) {
+              const value = tileFor(name).firstElementChild!;
+              expect(value.scrollWidth).toBeLessThanOrEqual(value.clientWidth + 1);
+            }
+            const beta = tileFor("Beta");
+            expect(getComputedStyle(beta.querySelector("span span")!).color).not.toBe(
+              getComputedStyle(beta.querySelector("span")!).color,
+            );
+            await act(async () => userEvent.hover(beta));
+            await settle();
+            await vi.waitFor(() =>
+              expect(tooltip()?.textContent).toBe("5 are working while 1 is waiting to begin."),
+            );
+            if (import.meta.env.VITE_CAPTURE_WORKING === "1") {
+              await page.screenshot({
+                path: `../../../../../.solla-cache/counts/${theme}-${width}.png`,
+              });
+            }
+            await act(async () => userEvent.unhover(beta));
+            await settle();
+            await vi.waitFor(() => expect(tooltip()).toBeNull());
           }
         }
+        await act(async () => userEvent.keyboard("{Tab}"));
+        const button = tileFor("Delta").closest("button")!;
+        await act(async () => button.focus());
+        await vi.waitFor(() =>
+          expect(tooltip()?.textContent).toBe("1 is working while 2 are waiting to begin."),
+        );
+        await act(async () => userEvent.keyboard("{Escape}"));
+        await vi.waitFor(() => expect(tooltip()).toBeNull());
+        expect(document.activeElement).toBe(button);
+        await act(async () => userEvent.keyboard("{Enter}"));
+        expect(fixture.navigate).toHaveBeenCalledOnce();
+      }
     } finally {
+      html.classList.toggle("no-transitions", hadNoTransitions);
+      html.classList.toggle("dark", dark);
       await act(async () => root.unmount());
       container.remove();
     }

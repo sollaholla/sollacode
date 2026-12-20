@@ -355,6 +355,7 @@ export function useComposerSubmitAndHandle(
   // ------------------------------------------------------------------
   const latestThreadMessage = activeThread?.messages.at(-1);
   const followUpReplyId =
+    !isManualComposerLocked &&
     isServerThread &&
     latestThreadMessage !== undefined &&
     latestThreadMessage.role === "assistant" &&

@@ -39,7 +39,7 @@ import {
   SparklesIcon,
   WifiOffIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { isElectron } from "../../env";
 import { VibeSchedulerStallBanner } from "./VibeSchedulerStallBanner";
@@ -61,7 +61,6 @@ import { HostVitalsChip } from "../chat/HostVitalsChip";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { SidebarTrigger } from "../ui/sidebar";
-import { vibeWorkingCount } from "./vibeWorkingCount";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { VibeDeployEtaProgress } from "./VibeDeployEtaProgress";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
@@ -359,10 +358,18 @@ function VibeProjectCard({
   } = entry;
   const activeAgents = displayStatus?.activeAgents ?? 0;
   const maxAgents = board?.maxConcurrentAgents ?? 1;
-  const working = vibeWorkingCount(
-    board?.counts.working ?? 0,
-    (board?.counts.waitingResource ?? 0) + (board?.counts.waitingMerge ?? 0),
-  );
+  const active = board?.counts.working ?? 0;
+  const waiting = (board?.counts.waitingResource ?? 0) + (board?.counts.waitingMerge ?? 0);
+  const hasWork = active + waiting > 0;
+  const workingId = useId();
+  const [workingOpen, setWorkingOpen] = useState(false);
+  const workingText =
+    active === 0 ? "No items are working" : `${active} ${active === 1 ? "is" : "are"} working`;
+  const waitingText =
+    waiting === 0
+      ? "None are waiting to begin"
+      : `${waiting} ${waiting === 1 ? "is" : "are"} waiting to begin`;
+  const workingLabel = `${workingText}${active && waiting ? " while " : ". "}${waitingText}.`;
   const scheduled = board?.counts.scheduled ?? 0;
   const routing = board?.counts.routing ?? 0;
   // Future and paused schedules are a subset of the server's queued rows.
@@ -372,6 +379,8 @@ function VibeProjectCard({
   const projectButton = (
     <button
       type="button"
+      onFocus={(event) => setWorkingOpen(event.currentTarget.matches(":focus-visible"))}
+      onBlur={() => setWorkingOpen(false)}
       onClick={() => {
         setLastBoard({ environmentId, projectId: project.id });
         void navigate({
@@ -488,25 +497,39 @@ function VibeProjectCard({
           <div className="tabular-nums font-semibold text-foreground">{ready}</div>
           <div className="text-[10px] text-muted-foreground">Queue</div>
         </div>
-        <div
-          data-slot="vibe-overview-working-tile"
-          title={working.description}
-          className={cn(
-            "relative z-10 rounded-lg px-1.5 py-1.5",
-            working.total > 0 ? "bg-sky-500/12" : "bg-muted/45",
-          )}
-        >
-          <div
+        <Tooltip open={workingOpen} onOpenChange={setWorkingOpen} triggerId={workingId}>
+          <TooltipTrigger
+            id={workingId}
+            render={<div />}
+            data-slot="vibe-overview-working-tile"
             className={cn(
-              "whitespace-nowrap tabular-nums font-semibold",
-              working.total > 0 ? "text-sky-700 dark:text-sky-300" : "text-foreground",
+              "relative z-10 rounded-lg px-1 py-1.5",
+              hasWork ? "bg-sky-500/12" : "bg-muted/45",
             )}
           >
-            <span aria-hidden={working.description ? true : undefined}>{working.label}</span>
-            {working.description && <span className="sr-only">{working.description}</span>}
-          </div>
-          <div className="text-[10px] text-muted-foreground">Working</div>
-        </div>
+            <div
+              className={cn(
+                "whitespace-nowrap tabular-nums font-semibold",
+                hasWork ? "text-sky-700 dark:text-sky-300" : "text-foreground",
+              )}
+            >
+              <span aria-hidden="true">
+                {active}
+                {waiting > 0 && (
+                  <>
+                    {" "}
+                    • <span className="text-yellow-800 dark:text-yellow-300">{waiting}</span>
+                  </>
+                )}
+              </span>
+              <span className="sr-only">{workingLabel}</span>
+            </div>
+            <div aria-hidden="true" className="text-[10px] text-muted-foreground">
+              Working
+            </div>
+          </TooltipTrigger>
+          <TooltipPopup>{workingLabel}</TooltipPopup>
+        </Tooltip>
         <div
           className={cn(
             "rounded-lg px-1.5 py-1.5",
