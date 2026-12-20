@@ -205,6 +205,23 @@ describe("PNG metadata", () => {
       expect(result.stderr).toContain("local path in PNG metadata");
       expect(result.stderr).not.toContain(path.toString());
       expect(push(git("rev-parse", "HEAD^")).status).toBe(0);
+      const tagPush = (object: string, old = "0".repeat(40)) =>
+        run("--pre-push", `refs/tags/art ${object} refs/tags/art ${old}\n`);
+      for (const [name, target] of [
+        ["blob", "HEAD~2:image.bin"],
+        ["tree", "HEAD~2^{tree}"],
+      ] as const) {
+        git("tag", "-a", name, "-m", "Artwork", target);
+        for (const ref of [target, name]) {
+          const rejected = tagPush(git("rev-parse", ref));
+          expect(rejected.status).toBe(1);
+          expect(rejected.stderr).toContain("non-commit push target");
+          expect(rejected.stderr).not.toContain(path.toString());
+        }
+      }
+      git("tag", "-a", "release", "-m", "Release", "HEAD");
+      expect(tagPush(git("rev-parse", "release"), git("rev-parse", "HEAD^")).status).toBe(0);
+      expect(tagPush("0".repeat(40), oid).status).toBe(0);
     } finally {
       NodeFS.rmSync(cwd, { recursive: true, force: true });
     }

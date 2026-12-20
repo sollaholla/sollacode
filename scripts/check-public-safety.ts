@@ -334,13 +334,19 @@ function collectImages(ids: Set<string>, commit?: string): void {
   }
 }
 
-function readPushedCommits(remote?: string): ReadonlyArray<string> {
+function readPushedCommits(problems: string[], remote?: string): ReadonlyArray<string> {
   const commits = new Set<string>();
   for (const line of NodeFS.readFileSync(0, "utf8").split("\n")) {
     const [, local, , old] = line.trim().split(/\s+/u);
     if (!local || /^0+$/u.test(local)) continue;
     // Private remotes must never exempt an outgoing commit from review.
     if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(local)) throw new Error("Invalid push object");
+    // rev-list silently returns no commits for blob and tree tags. Peel
+    // annotated tags, then refuse targets outside the commit scanner.
+    if (git("cat-file", "-t", local + "^{}").trim() !== "commit") {
+      problems.push(local.slice(0, 10) + ": non-commit push target cannot be inspected");
+      continue;
+    }
     const exclude =
       old && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(old) && !/^0+$/u.test(old)
         ? ["^" + old]
@@ -418,7 +424,7 @@ function main(): void {
     }
   } else if (mode === "--pre-push") {
     const ids = new Set<string>();
-    for (const commit of readPushedCommits(argument)) {
+    for (const commit of readPushedCommits(problems, argument)) {
       collectImages(ids, commit);
       scanCommit(commit, { ...baseRules, checkNewTextPatterns: true }, problems);
     }
