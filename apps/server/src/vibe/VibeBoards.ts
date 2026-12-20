@@ -8908,12 +8908,13 @@ export const make = Effect.gen(function* () {
           });
           return next;
         }
-        // Retry and scheduler reconciliation both run under the board lock.
-        // Dropping a live message ID here would let pickup send a second prompt.
+        // Manual Retry stays queued. Start reconciles the retained prompt
+        // under the board lock before it can send another one.
         if (
-          yield* hasBuilderDelivery(store, item).pipe(
+          (board.autoDequeue !== false || placement !== "front" || options?.allowVetoed === true) &&
+          (yield* hasBuilderDelivery(store, item).pipe(
             Effect.mapError(storeFailure("checking builder delivery")),
-          )
+          ))
         ) {
           yield* requireActivation(item.projectId, itemId);
           yield* requirePickupCapacity(item, board, item.workspaceKind === "worktree");
