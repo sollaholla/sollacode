@@ -26,6 +26,7 @@ import {
 import { flushSync } from "react-dom";
 
 import { useLatestRef } from "../../hooks/useLatestRef";
+import { VibeActionIcon } from "./VibeActionIcon";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import {
@@ -388,12 +389,10 @@ export function VibeItemSteerTrigger({
         steer.toggle();
       }}
     >
-      <SendHorizontalIcon
-        className={cn(
-          isCard ? "size-2.5" : "size-3 text-sky-600 dark:text-sky-400",
-          steer.open && "text-current",
-        )}
-        aria-hidden="true"
+      <VibeActionIcon
+        action="steer"
+        size={isCard ? "card" : "detail"}
+        className={!isCard && !steer.open ? "text-sky-600 dark:text-sky-400" : undefined}
       />
       Steer
     </Button>

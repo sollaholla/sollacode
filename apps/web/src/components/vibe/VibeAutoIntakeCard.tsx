@@ -10,7 +10,6 @@ import {
 import { useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
-  CompassIcon,
   AlertCircleIcon,
   ExternalLinkIcon,
   PaperclipIcon,
@@ -20,6 +19,7 @@ import {
   XIcon,
 } from "lucide-react";
 
+import { VibeActionIcon } from "./VibeActionIcon";
 import { cn } from "../../lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
@@ -232,7 +232,7 @@ export function VibeAutoIntakeCard({
             }
           }}
         >
-          <CompassIcon className="size-2.5" aria-hidden="true" />
+          <VibeActionIcon action="steer" size="card" />
           Steer
         </Button>
         <span className="relative z-10 ml-auto inline-flex shrink-0">

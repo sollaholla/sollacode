@@ -350,6 +350,7 @@ describe("VibeBoardSteerDialog", () => {
       (btn) => btn.type === "submit",
     )!;
     expect(submitBtn.disabled).toBe(true);
+    expect(submitBtn.querySelectorAll('svg[data-vibe-action-icon="steer"]')).toHaveLength(1);
 
     // Clicking a suggestion chip fills the textarea
     const chip = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((btn) =>

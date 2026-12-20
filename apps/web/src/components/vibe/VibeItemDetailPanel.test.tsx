@@ -4032,6 +4032,7 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
         activePanel.container.querySelectorAll<HTMLButtonElement>("button"),
       ).find((btn) => btn.textContent?.trim() === "Steer");
       expect(steerTrigger).toBeDefined();
+      expect(steerTrigger!.querySelectorAll('svg[data-vibe-action-icon="steer"]')).toHaveLength(1);
 
       await act(async () => steerTrigger!.click());
       const textarea = activePanel.container.querySelector<HTMLTextAreaElement>("textarea")!;

@@ -9488,6 +9488,9 @@ describe("VibeBoardPage", () => {
           `button[aria-label="Steer Auto-route: ${title}"]`,
         )!;
       const open = async (title: string) => {
+        expect(trigger(title).querySelectorAll('svg[data-vibe-action-icon="steer"]')).toHaveLength(
+          1,
+        );
         await act(async () => trigger(title).click());
         const editor = container.querySelector<HTMLTextAreaElement>(
           `textarea[aria-label="Steering instruction for ${title}"]`,
@@ -12359,7 +12362,7 @@ describe("VibeBoardPage", () => {
   defineTest.runIf(inBrowser)(
     "renders board-level Steer controls and active Steering strip cleanly across desktop and narrow 375px mobile in light and dark themes",
     async () => {
-      const { page } = await import("vite-plus/test/browser");
+      const { page, userEvent } = await import("vite-plus/test/browser");
       await import("../../index.css");
       const steerThreadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:steer-geo` as ThreadId;
       fixture.boardResult = AsyncResult.success(
@@ -12377,10 +12380,45 @@ describe("VibeBoardPage", () => {
       document.body.appendChild(container);
       const { render, unmount } = renderBoard(container);
       const hadDarkClass = document.documentElement.classList.contains("dark");
+      const html = document.documentElement;
+      const noTransitions = html.classList.contains("no-transitions");
+      html.classList.add("no-transitions");
       try {
         for (const theme of ["light", "dark"] as const) {
           document.documentElement.classList.toggle("dark", theme === "dark");
 
+          const activeSnapshot = fixture.boardResult;
+          fixture.boardResult = AsyncResult.success(
+            makeSnapshot({ items: [makeItem("tagged", "queued")] }),
+          );
+          await act(async () => page.viewport(1280, 800));
+          await render();
+          const boardSteer = container.querySelector<HTMLButtonElement>(
+            'button[aria-label="Steer Vibe board"]',
+          )!;
+          const cardSteer = container.querySelector<HTMLButtonElement>(
+            'button[aria-label="Steer Item tagged"]',
+          )!;
+          for (const button of [boardSteer, cardSteer]) {
+            expect(
+              button.querySelectorAll('svg[data-vibe-action-icon="steer"][aria-hidden="true"]'),
+            ).toHaveLength(1);
+            expect(button.getBoundingClientRect().height).toBeLessThanOrEqual(28);
+          }
+          if (import.meta.env.VITE_CAPTURE_STEER === "after")
+            await page.screenshot({
+              path: `../../../../../.solla-cache/icons/after-desktop-${theme}.png`,
+            });
+          await act(async () => boardSteer.focus());
+          await act(async () => userEvent.keyboard("{Enter}"));
+          const dialog = document.querySelector('[role="dialog"]')!;
+          expect(dialog.querySelectorAll('svg[data-vibe-action-icon="steer"]')).toHaveLength(2);
+          expect(dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(
+            true,
+          );
+          await act(async () => userEvent.keyboard("{Escape}"));
+          await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+          fixture.boardResult = activeSnapshot;
           // Desktop (1280px)
           await act(async () => page.viewport(1280, 800));
           await render();
@@ -12435,10 +12473,18 @@ describe("VibeBoardPage", () => {
           )!;
           expect(mobileSteerBtn).not.toBeNull();
           expect(mobileSteerBtn.getBoundingClientRect().height).toBeLessThanOrEqual(34);
+          expect(
+            mobileSteerBtn.querySelectorAll('svg[data-vibe-action-icon="steer"]'),
+          ).toHaveLength(1);
+          if (import.meta.env.VITE_CAPTURE_STEER === "after")
+            await page.screenshot({
+              path: `../../../../../.solla-cache/icons/after-mobile-${theme}.png`,
+            });
           await act(async () => menuBtn.click());
         }
       } finally {
-        document.documentElement.classList.toggle("dark", hadDarkClass);
+        html.classList.toggle("no-transitions", noTransitions);
+        html.classList.toggle("dark", hadDarkClass);
         await unmount();
         container.remove();
       }

@@ -184,6 +184,7 @@ import { useIsMobile, useMediaQuery } from "../../hooks/useMediaQuery";
 import { useNowMinuteValue } from "../../hooks/useNowMinute";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { useTerminalSessionReconciliation } from "../../hooks/useTerminalSessionReconciliation";
+import { VibeActionIcon } from "./VibeActionIcon";
 import { cn, isMacPlatform } from "../../lib/utils";
 import { resolveProjectScriptTerminalTarget } from "../../projectScripts";
 import {
@@ -6011,14 +6012,14 @@ export function VibeBoardPage({
                             }}
                           >
                             <span className="flex min-w-0 items-center gap-2">
-                              <CompassIcon
-                                className={cn(
-                                  "size-3.5 shrink-0",
+                              <VibeActionIcon
+                                action="steer"
+                                size="toolbar"
+                                className={
                                   boardSteeringActive
                                     ? "text-sky-600 dark:text-sky-400"
-                                    : "text-muted-foreground",
-                                )}
-                                aria-hidden="true"
+                                    : "text-muted-foreground"
+                                }
                               />
                               <span>Steer board</span>
                             </span>
@@ -6532,7 +6533,7 @@ export function VibeBoardPage({
                     onClick={() => setBoardSteerOpen(true)}
                     className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] border border-[var(--line-strong)] bg-background/80 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/60 hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                   >
-                    <CompassIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    <VibeActionIcon action="steer" size="toolbar" />
                     <span>Steer</span>
                   </button>
                 ) : null}
