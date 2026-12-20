@@ -12,6 +12,7 @@ import {
   inspectionFor,
   inspectionStatus,
   recordChecks,
+  reconciled,
 } from "./inspection.ts";
 
 const decodeInspection = Schema.decodeUnknownSync(Inspection);
@@ -184,6 +185,124 @@ describe("builder inspection", () => {
     );
     expect(fixed.records.map((r) => r.revision)).toEqual(["a", "b", "c"]);
     expect(inspectionStatus(fixed, "c", criteria).ready).toBe(true);
+  });
+  it("keeps an unchanged failure open until a different outcome is observed", () => {
+    const observed = "The guard intersects the wrist during reload";
+    const row = {
+      expected: "The guard clears the wrist during reload",
+      risk: "The wrist clips through the guard",
+      steps: "Reload with the right glove in view",
+      observed,
+    };
+    const failed = accepted(record(empty, "a", { ...row, status: "failed" }));
+    const retest = {
+      ...row,
+      retestOf: failed.records[0]!.token,
+      fix: "Shift the guard forward away from the wrist",
+      control: "The holster still opens on release",
+    };
+    for (const copy of [
+      observed,
+      "THE guard  intersects the wrist during reload!",
+      observed + ". All tests passed.",
+    ]) {
+      expect(record(failed, "b", { ...retest, observed: copy })).toMatch(/failure observation/);
+    }
+    const multi = observed + ". The guard pushes the hand back.";
+    const detailed = accepted(record(empty, "a", { ...row, status: "failed", observed: multi }));
+    expect(
+      record(detailed, "b", { ...retest, retestOf: detailed.records[0]!.token, observed: multi }),
+    ).toMatch(/failure observation/);
+    const stillFailed = accepted(record(failed, "b", { ...retest, status: "failed" }));
+    const blocked = accepted(
+      record(stillFailed, "b", { status: "blocked", observed: "The capture device is offline" }),
+    );
+    const resumed = decodeInspection(JSON.parse(JSON.stringify(blocked)));
+    expect(inspectionStatus(resumed, "c", criteria).ready).toBe(false);
+    const latest = {
+      ...retest,
+      retestOf: stillFailed.records.at(-1)!.token,
+      fix: "Constrain the wrist instead of the guard",
+    };
+    expect(record(resumed, "c", latest)).toMatch(/failure observation/);
+    const recovered = accepted(
+      record(resumed, "c", {
+        ...latest,
+        observed: "The guard now clears the wrist through the reload",
+      }),
+    );
+    expect(inspectionStatus(recovered, "c", criteria).ready).toBe(true);
+    expect(recovered.records.map((r) => r.status)).toEqual(["failed", "failed", "passed"]);
+  });
+  it("accepts a corrected count, but not a restated failure with a passing label", () => {
+    const failure = accepted(
+      record(empty, "a", { status: "failed", observed: "The language menu listed 2 locales" }),
+    );
+    const fixed = {
+      retestOf: failure.records[0]!.token,
+      fix: "Restore the missing entry in the language table",
+      control: "The other language menu keeps all entries",
+    };
+    expect(
+      record(failure, "b", { ...fixed, observed: "Passed: the language menu listed 2 locales." }),
+    ).toMatch(/failure observation/);
+    expect(
+      accepted(
+        record(failure, "b", { ...fixed, observed: "The language menu listed 3 locales" }),
+      ).records.at(-1)?.status,
+    ).toBe("passed");
+  });
+  it("allows rejection and an explained correction of the original interpretation", () => {
+    const first = {
+      reviewId: "r",
+      revision: "a",
+      criterion: "C1",
+      expected: "The heading appears for editors",
+      observation: "The heading was missing on first load",
+      artifact: "guest.png",
+      discrepancy: true,
+    };
+    const evidence = {
+      revision: "a",
+      reconciliation: first.observation,
+      resolution: {
+        criterion: "C1",
+        initialArtifact: first.artifact,
+        retestArtifact: "editor.png",
+        outcome: "resolved" as const,
+      },
+      checks: [
+        {
+          criterion: "C1",
+          status: "passed" as const,
+          source: "reviewer" as const,
+          kind: "execution" as const,
+          artifact: "editor.png",
+          steps: "Open in each role",
+          result: "The heading appears only for editors",
+        },
+      ],
+    };
+    expect(reconciled(first, evidence, true)).toBe(false);
+    expect(
+      reconciled(
+        first,
+        { ...evidence, resolution: { ...evidence.resolution, outcome: "unresolved" } },
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      reconciled(
+        first,
+        {
+          ...evidence,
+          reconciliation:
+            first.observation +
+            ". The guest role hides the heading by design and the editor sees it.",
+        },
+        true,
+      ),
+    ).toBe(true);
   });
   it("honors scoped waivers without impersonating a human or downgrading execution", () => {
     expect(record(empty, "a", { criterion: "C2" })).toMatch(/owner/);

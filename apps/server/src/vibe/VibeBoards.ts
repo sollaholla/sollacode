@@ -13427,7 +13427,7 @@ export const make = Effect.gen(function* () {
           if (!reconciled(first, evidence, vibeReviewPasses(grades, review.targetGrade)))
             return yield* new VibeInvalidRequestError({
               detail:
-                "Explain the comparison in evidence.reconciliation. Resolve a discrepancy with evidence.resolution naming the original criterion, initialArtifact, distinct passing retestArtifact and resolved outcome. Describe the retest result or reject unresolved defects.",
+                "Explain the comparison in evidence.reconciliation. Resolve a discrepancy with evidence.resolution naming the original criterion, initialArtifact, distinct passing retestArtifact and resolved outcome. Give a distinct retest result and explain what changed or why the original observation was valid. Reject unresolved defects.",
             });
         }
         const ownerCitations = ownerCriterionCitations(item, evidence);

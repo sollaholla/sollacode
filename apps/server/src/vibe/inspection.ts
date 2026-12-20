@@ -81,7 +81,7 @@ type Criteria = ReadonlyArray<{ id: string; text: string; required: string }>;
 const digest = (value: unknown) =>
   NodeCrypto.createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 24);
 export function inspectionFor(item: Brief): Inspection {
-  const scope = digest([2, item.title, item.description, item.scheduleRunCount ?? 0]);
+  const scope = digest([3, item.title, item.description, item.scheduleRunCount ?? 0]);
   const prior = item.inspection;
   if (prior?.scope === scope && prior.round === item.reviewRound) return prior;
   const intro =
@@ -158,10 +158,11 @@ function outcomeWords(value: string) {
 // A feature name in a suite title or benchmark does not turn its verdict into evidence.
 const summaryOnly =
   /\b(?:(?:tests?|suites?|checks?|builds?|compilation) (?:all )?(?:have |has |were |was )?(?:pass(?:ed|ing)?|succeed(?:ed)?|green|successful|clean|failed)|(?:works?|looks?|behaves?) (?:as expected|perfectly|fine|correctly|normally|great)|(?:score|coverage|latency|frame time|fps|memory)\s*(?:reached|is|was|of|:|=|hit|at)?\s*[\d.,]+\s*(?:percent|ms|fps|%|mib|mb|seconds?)?)\s*$/iu;
+const statements = (value: string) => value.split(/[!?;\n]+|\.(?:\s+|$)/u);
 function concreteOutcome(value: string, ...context: string[]) {
   if (!specific(value)) return false;
   const subjects = new Set(outcomeWords(context.join(" ")));
-  return value.split(/[!?;\n]+|\.(?:\s+|$)/u).some((part) => {
+  return statements(value).some((part) => {
     if (summaryOnly.test(part)) return false;
     const words = new Set(outcomeWords(part));
     return words.size >= 2 && [...words].some((word) => subjects.has(word));
@@ -180,6 +181,35 @@ export function validObservation(
     input.artifact.length >= 3 &&
     !generic(input.artifact)
   );
+}
+
+// A fresh token, file or label cannot turn the same observation into a fix.
+// Remove quoted failures before looking for a new outcome. This still permits
+// a comparison that quotes the earlier evidence and explains what changed.
+function normalizedObservation(text: string) {
+  return text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+function newOutcome(value: string, previous: readonly string[], ...subjects: string[]) {
+  // Keep negation, order and quantities. Removing “not” or restoring a count
+  // can be the entire change in a valid observation.
+  const facts = (text: string) =>
+    normalizedObservation(text)
+      .split(" ")
+      .filter((word) => word === "no" || !verdictWords.has(word))
+      .join(" ");
+  const priorStatements = previous.flatMap((text) => [text, ...statements(text)]);
+  const oldFacts = new Set(priorStatements.map(facts));
+  if (oldFacts.has(facts(value))) return false;
+  const normalized = new Set(priorStatements.map(normalizedObservation).filter(Boolean));
+  return statements(value).some((part) => {
+    let remainder = " " + normalizedObservation(part) + " ";
+    for (const prior of normalized) remainder = remainder.replaceAll(" " + prior + " ", " ");
+    return concreteOutcome(remainder.trim(), ...subjects) && !oldFacts.has(facts(remainder));
+  });
 }
 
 const unresolvedClaim =
@@ -211,8 +241,8 @@ export function reconciled(
     retest.artifact === resolution.retestArtifact &&
     !generic(retest.artifact) &&
     !unresolvedClaim.test(retest.result) &&
-    concreteOutcome(retest.result, first.expected, first.observation) &&
-    concreteOutcome(reconciliation, first.expected, first.observation)
+    newOutcome(retest.result, [first.observation], first.expected, first.observation) &&
+    newOutcome(reconciliation, [first.observation], first.expected, first.observation)
   );
 }
 
@@ -364,6 +394,15 @@ export function recordChecks(
       )
         return issue("Show fresh evidence for this revision. Do not reuse a previous image.");
       if (unresolved) {
+        const failures = related.filter((r) => r.status === "failed").map((r) => r.observed);
+        if (
+          check.status === "passed" &&
+          (unresolvedClaim.test(check.observed) ||
+            !newOutcome(check.observed, failures, failure.expected, failure.risk, criterion.text))
+        )
+          return issue(
+            "The failure observation is unchanged. Record failed if it persists, or describe the changed behavior on retest.",
+          );
         if (
           check.retestOf !== failure.token ||
           !check.fix ||
@@ -412,6 +451,6 @@ export function inspectionStatus(state: Inspection, revision: string, criteria: 
   return { revision, missing, blocked, ready: missing.length === 0 };
 }
 export const inspectionGuide =
-  "Before standard hand-in use vibe_report_progress with inspection {action: 'status'} for the current revision and remaining criteria. Identify the expected result and plausible failure for each affected path. Inspect it, then record {action: 'record', revision, checks:[{criterion,kind,status,expected,risk,steps,observed,artifact}]}. Name the same affected subject in the expectation and observation. Use static or behavior proof for nonvisual work. A green build, metric or blanket claim proves nothing. For visible motion use kind motion. Watch normal speed in the actual player camera, inspect critical frames individually, zoom contacts, clearance and transitions across affected rigs, poses and lighting. Mark defects. Immediately show representative before and after via display_image in this chat. Use its returned messageId for displayedImage and include numbered frames in motion {playerCameraClip,criticalFrames,zoomedContacts,rigsPosesLighting,displayedImage}. Preserve failure evidence. Record failed before fixing. Repeat the identical risk and steps with retestOf, fix and a nearby working control. Change approach if it persists. Continue automatically until clear or honestly blocked. Use static proof to explain an inapplicable condition. Quote the full directive of an explicit owner waiver targeting the check by ID or name in waiver with status waived. Mark blockers blocked and leave owner checks to the owner. On resume reuse current records and do only missing work. Submit once with inspectionRevision from status.";
+  "Before standard hand-in use vibe_report_progress with inspection {action: 'status'} for the current revision and remaining criteria. Identify the expected result and plausible failure for each affected path. Inspect it, then record {action: 'record', revision, checks:[{criterion,kind,status,expected,risk,steps,observed,artifact}]}. Name the same affected subject in the expectation and observation. Use static or behavior proof for nonvisual work. A green build, metric or blanket claim proves nothing. For visible motion use kind motion. Watch normal speed in the actual player camera, inspect critical frames individually, zoom contacts, clearance and transitions across affected rigs, poses and lighting. Mark defects. Immediately show representative before and after via display_image in this chat. Use its returned messageId for displayedImage and include numbered frames in motion {playerCameraClip,criticalFrames,zoomedContacts,rigsPosesLighting,displayedImage}. Preserve failure evidence. Record failed before fixing. Repeat the identical risk and steps with retestOf, fix and a nearby working control. Describe the changed outcome. Record failed again and change approach if it persists. Continue automatically until clear or honestly blocked. Use static proof to explain an inapplicable condition. Quote the full directive of an explicit owner waiver targeting the check by ID or name in waiver with status waived. Mark blockers blocked and leave owner checks to the owner. On resume reuse current records and do only missing work. Submit once with inspectionRevision from status.";
 export const independentGuide =
-  "Inspect the revision independently before reading builder claims. Save your own initial observation via vibe_report_progress with inspection {action:'review',revision,criterion,expected,observation,artifact,discrepancy} using the review revision and criterion ID. Name the affected subject and describe what actually happened. Then compare the returned claims with direct evidence. Include evidence.reconciliation with your specific comparison. For a discrepancy, explain what changed on retest and include evidence.resolution {criterion,initialArtifact,retestArtifact,outcome:'resolved'|'unresolved'}. Approval requires a concrete passing retest of that criterion with a distinct artifact matching retestArtifact. Reject remaining defects. On resume use status to recover your observation. Never substitute builder evidence.";
+  "Inspect the revision independently before reading builder claims. Save your own initial observation via vibe_report_progress with inspection {action:'review',revision,criterion,expected,observation,artifact,discrepancy} using the review revision and criterion ID. Name the affected subject and describe what actually happened. Then compare the returned claims with direct evidence. Include evidence.reconciliation with your specific comparison. For a discrepancy, explain what changed on retest and include evidence.resolution {criterion,initialArtifact,retestArtifact,outcome:'resolved'|'unresolved'}. Approval requires a concrete passing retest of that criterion with a distinct artifact matching retestArtifact. Describe the new behavior or explain with fresh evidence why the original observation met the expectation. Reject remaining defects. On resume use status to recover your observation. Never substitute builder evidence.";

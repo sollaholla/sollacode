@@ -2039,6 +2039,12 @@ describe("VibeScheduler in a folder project", () => {
         };
         for (const invalid of [
           {
+            reconciliation: initial.observation,
+            checks: resolved.checks.map((c) => ({ ...c, result: initial.observation })),
+          },
+          { reconciliation: initial.observation.toUpperCase() + "!" },
+          { checks: resolved.checks.map((c) => ({ ...c, result: initial.observation + "." })) },
+          {
             reconciliation:
               "before.diff and review.diff still disagree. The missing heading remains unresolved.",
           },
