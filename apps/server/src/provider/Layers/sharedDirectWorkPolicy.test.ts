@@ -16,6 +16,7 @@ import * as Stream from "effect/Stream";
 
 import {
   SOLLA_MCP_SERVER_INSTRUCTIONS,
+  SOLLA_TERMINAL_MCP_SERVER_INSTRUCTIONS,
   buildSollaProviderInitializationPrompt,
 } from "../../mcp/McpServerInstructions.ts";
 import { buildProviderHandoffTurnInput } from "../../orchestration/ProviderHandoff.ts";
@@ -138,6 +139,14 @@ function makeFakeNativeAdapter() {
 function assertDirectWorkAndBoundaryPolicy(text: string) {
   // Retains strict shared-mode bans and authorized workspace_consult boundaries.
   assert.include(text, "never spawn subagents, delegate to them or open chats");
+  assert.include(
+    text,
+    "This ban does not apply to authorized vibe_board triage, queueing or automatic board processing.",
+  );
+  assert.include(
+    text,
+    "Do not disable schedules or hold ordinary items solely because of shared mode.",
+  );
   assert.include(text, "workspace_consult with an existing threadId (never projectId)");
   assert.include(text, "handoffs or independent reviews");
 
@@ -165,6 +174,7 @@ describe("Shared mode direct subagent-work policy", () => {
   it("encodes direct execution, fresh self-review, and approval/isolation boundaries in SHARED_CHAT_POLICY and MCP instructions without altering non-shared flows", () => {
     assertDirectWorkAndBoundaryPolicy(SHARED_CHAT_POLICY);
     assertDirectWorkAndBoundaryPolicy(SOLLA_MCP_SERVER_INSTRUCTIONS);
+    assertDirectWorkAndBoundaryPolicy(SOLLA_TERMINAL_MCP_SERVER_INSTRUCTIONS);
 
     // Non-shared workflow guidance remains intact and separate from shared mode.
     assert.include(
