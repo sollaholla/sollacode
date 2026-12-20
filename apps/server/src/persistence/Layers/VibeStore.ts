@@ -5,6 +5,11 @@ import { collectRestartImpact } from "../../vibe/restartImpact.ts";
 import * as NodeCrypto from "node:crypto";
 import * as PubSub from "effect/PubSub";
 import {
+  resolveVibeActiveComposerLockForThread,
+  vibeItemIdForThread,
+  type VibeActiveComposerLock,
+} from "@t3tools/shared/vibe";
+import {
   ChatImageAttachment,
   IsoDateTime,
   MessageId,
@@ -3265,6 +3270,51 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ),
           Effect.mapError(mapStoreError("VibeStore.deployAlertCandidates")),
         ),
+      getActiveComposerLockForThread: (threadId: ThreadId) => {
+        const itemId = vibeItemIdForThread(threadId);
+        if (!itemId) return Effect.succeed(null);
+        return sql<{
+          readonly itemId: VibeItemId;
+          readonly status: VibeItemStatus;
+          readonly workerThreadId: ThreadId | null;
+          readonly advisorThreadId: ThreadId | null;
+          readonly reviewerThreadId: ThreadId | null;
+          readonly reviewStatus: VibeReviewStatus | null;
+        }>`
+          SELECT
+            i.item_id AS "itemId",
+            i.status AS "status",
+            i.worker_thread_id AS "workerThreadId",
+            i.advisor_thread_id AS "advisorThreadId",
+            r.reviewer_thread_id AS "reviewerThreadId",
+            r.status AS "reviewStatus"
+          FROM vibe_items AS i
+          LEFT JOIN vibe_reviews AS r
+            ON r.review_id = i.active_review_id AND r.item_id = i.item_id
+          WHERE i.item_id = ${itemId}
+          LIMIT 1
+        `.pipe(
+          Effect.map(([row]): VibeActiveComposerLock | null =>
+            row
+              ? resolveVibeActiveComposerLockForThread({
+                  threadId,
+                  items: [row],
+                  reviews:
+                    row.reviewStatus && row.reviewerThreadId
+                      ? [
+                          {
+                            itemId,
+                            status: row.reviewStatus,
+                            reviewerThreadId: row.reviewerThreadId,
+                          },
+                        ]
+                      : [],
+                })
+              : null,
+          ),
+          Effect.mapError(mapStoreError("VibeStore.getActiveComposerLockForThread")),
+        );
+      },
       getThreadState,
       getPromptTurn: (input) =>
         promptTurnRow(input).pipe(Effect.mapError(mapStoreError("VibeStore.getPromptTurn"))),

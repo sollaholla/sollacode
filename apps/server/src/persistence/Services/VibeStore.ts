@@ -1,3 +1,4 @@
+import type { VibeActiveComposerLock } from "@t3tools/shared/vibe";
 import type { makeProcessRegistry } from "../../vibe/processRegistry.ts";
 import type * as PubSub from "effect/PubSub";
 import {
@@ -370,6 +371,9 @@ export interface VibeProcessSessionInfo {
 export interface VibeStoreShape {
   readonly runtimeEpoch: string;
   readonly processes?: ReturnType<typeof makeProcessRegistry>;
+  readonly getActiveComposerLockForThread?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<VibeActiveComposerLock | null, ProjectionRepositoryError>;
   readonly listRecentProjectRoots: (
     excludingProjectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<string>, ProjectionRepositoryError>;

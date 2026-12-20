@@ -65,6 +65,7 @@ describe("useComposerAttachmentsAndTransfer HEIC intake", () => {
   function mountHook() {
     function Harness() {
       latest = useComposerAttachmentsAndTransfer({
+        isManualComposerLocked: false,
         composerDraftTarget: DRAFT_ID,
         environmentId: ENV_ID,
         draftKey: DRAFT_ID,

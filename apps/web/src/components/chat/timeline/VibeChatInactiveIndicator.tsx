@@ -15,8 +15,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
  * The Not sent row for a Vibe workflow chat the board has no work for.
  *
  * Sending the message again would be refused the same way, so the row offers
- * the board's own Retry when the item needs the person. Otherwise it states
- * the reason inline and offers no action.
+ * the board's own Retry when the item needs the person. A past wait stays compact so its old reason does not read as current.
  */
 export function VibeChatInactiveIndicator({
   remedy,
@@ -59,7 +58,7 @@ export function VibeChatInactiveIndicator({
 
   // Without an action the reason is the whole point: show it inline, since a
   // tooltip never opens on touch screens.
-  if (itemId === null) {
+  if (itemId === null && remedy !== "wait") {
     return (
       <span
         role="status"
@@ -83,6 +82,7 @@ export function VibeChatInactiveIndicator({
               className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground"
               aria-label={`Not sent: ${message}`}
               role="status"
+              tabIndex={remedy === "wait" ? 0 : undefined}
             />
           }
         >
@@ -91,7 +91,7 @@ export function VibeChatInactiveIndicator({
         </TooltipTrigger>
         <TooltipPopup className="max-w-80">{message}</TooltipPopup>
       </Tooltip>
-      {phase === "retried" ? (
+      {itemId === null ? null : phase === "retried" ? (
         <span role="status" className="text-[11px] text-muted-foreground">
           Item retried
         </span>

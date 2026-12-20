@@ -119,6 +119,7 @@ export const makeOrchestrationRpcHandlers = (ctx: WsRpcSessionContext) =>
         startup,
         terminalManager,
         commandReceipts,
+        ...(Option.isSome(vibeStore) ? { vibeStore: vibeStore.value } : {}),
         dispatchBootstrapTurnStart,
         toDispatchCommandError,
       });

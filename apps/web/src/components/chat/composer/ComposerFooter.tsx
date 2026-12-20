@@ -294,6 +294,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   planFollowUpRefines: boolean;
   promptHasText: boolean;
   isSendBusy: boolean;
+  lockMessage?: string | null;
   sendDisabledReason: string | null;
   isConnecting: boolean;
   isEnvironmentUnavailable: boolean;
@@ -373,6 +374,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
         planFollowUpRefines={props.planFollowUpRefines}
         promptHasText={props.promptHasText}
         isSendBusy={props.isSendBusy}
+        lockMessage={props.lockMessage ?? null}
         sendDisabledReason={props.sendDisabledReason}
         isConnecting={props.isConnecting}
         isEnvironmentUnavailable={props.isEnvironmentUnavailable}
@@ -469,6 +471,7 @@ export interface ComposerFooterProps {
   sendWhileRunning: boolean;
   showPlanFollowUpPrompt: boolean;
   currentEditorHasText: boolean;
+  lockMessage?: string | null;
   effectiveSendDisabledReason: string | null;
   isEnvironmentUnavailable: boolean;
   unavailableReason: ComposerSendUnavailableReason | null;
@@ -534,7 +537,10 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
         props.showMobilePendingAnswerActions && "hidden sm:flex",
       )}
     >
-      <div className="-m-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto p-1 max-md:mx-0 max-md:-my-1 max-md:min-h-8 max-md:gap-1 max-md:px-0 max-md:py-1 pointer-coarse:mx-0 pointer-coarse:-my-1 pointer-coarse:min-h-8 pointer-coarse:gap-1 pointer-coarse:px-0 pointer-coarse:py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div
+        inert={!!props.lockMessage}
+        className="-m-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto p-1 max-md:mx-0 max-md:-my-1 max-md:min-h-8 max-md:gap-1 max-md:px-0 max-md:py-1 pointer-coarse:mx-0 pointer-coarse:-my-1 pointer-coarse:min-h-8 pointer-coarse:gap-1 pointer-coarse:px-0 pointer-coarse:py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
         {!props.canOpenProviderModelPicker ? (
           <Button
             type="button"
@@ -726,6 +732,7 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
           planFollowUpRefines={props.interactionMode === "plan"}
           promptHasText={props.currentEditorHasText}
           isSendBusy={props.isSendBusy}
+          lockMessage={props.lockMessage ?? null}
           sendDisabledReason={props.effectiveSendDisabledReason}
           isConnecting={props.isConnecting}
           isEnvironmentUnavailable={props.isEnvironmentUnavailable}

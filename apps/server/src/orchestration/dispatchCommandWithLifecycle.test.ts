@@ -24,6 +24,10 @@ import * as ServerConfig from "../config.ts";
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import {
+  makeOrchestrationCommandLifecycleDispatcher,
+  type OrchestrationDispatchLifecycleDeps,
+} from "./dispatchCommandWithLifecycle.ts";
 import { orchestrationHttpApiLayer } from "./http.ts";
 import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "./Services/ProjectionSnapshotQuery.ts";
@@ -140,3 +144,56 @@ describe("HTTP orchestration dispatch lifecycle parity", () => {
       }),
   );
 });
+
+it.effect("rechecks Vibe assignment after startup before manual and queued sends", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("vibe-item:one:run");
+    const calls: string[] = [];
+    let active = false;
+    const dispatcher = makeOrchestrationCommandLifecycleDispatcher({
+      orchestrationEngine: {
+        dispatch: (command: OrchestrationCommand) =>
+          Effect.sync(() => {
+            calls.push(command.type);
+            return { sequence: 1 };
+          }),
+      },
+      startup: {
+        enqueueCommand: (effect: Effect.Effect<unknown>) =>
+          Effect.suspend(() => {
+            active = true;
+            return effect;
+          }),
+      },
+      projectionSnapshotQuery: { getThreadShellById: () => Effect.succeed(Option.none()) },
+      vibeStore: {
+        getActiveComposerLockForThread: () =>
+          Effect.succeed(active ? { message: "Sending is disabled." } : null),
+      },
+    } as unknown as OrchestrationDispatchLifecycleDeps);
+    const send = (type: string) =>
+      dispatcher.dispatchNormalizedCommandWithLifecycle({
+        type,
+        threadId,
+        message: { messageId: "manual" },
+      } as OrchestrationCommand);
+    for (const type of ["thread.turn.start", "thread.queued-message.send-now"]) {
+      active = false;
+      yield* Effect.flip(send(type));
+    }
+    const allowed = [
+      "thread.turn.interrupt",
+      "thread.user-input.respond",
+      "thread.approval.respond",
+    ];
+    for (const type of allowed) yield* send(type);
+    expect(calls).toEqual(allowed);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-vibe-lock-" }),
+        WorkspacePaths.layer,
+      ).pipe(Layer.provideMerge(NodeServices.layer)),
+    ),
+  ),
+);

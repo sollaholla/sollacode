@@ -2,6 +2,7 @@ import { ApprovalRequestId, CommandId, EventId, MessageId, type TurnId } from "@
 import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
 import { isHeldMessageId } from "@t3tools/shared/heldMessages";
 import { isResumePrompt } from "@t3tools/shared/resumePrompt";
+import { formatVibeChatInactiveDetail, isVibeAutomatedPromptMessageId } from "@t3tools/shared/vibe";
 import {
   isResponseApprovalResponseMessageId,
   isResponseRequestNudgeMessageId,
@@ -137,6 +138,42 @@ export function makeTurnStartHandlers(
       return;
     }
 
+    // A real human chat reply (or inline Vibe steer) supersedes any open
+    // question card on this thread so replying directly clears both the card
+    // and any pending Vibe "Needs you" / push state.
+    const isDirectHumanChatReply =
+      isPersonIntentMessage(message) &&
+      message.inputOrigin !== "agent-loop" &&
+      !isUserInputContinuationMessageId(String(message.id));
+    const openChatReplyQuestions = isDirectHumanChatReply
+      ? findOpenChatReplyUserInputRequests(thread.activities)
+      : [];
+
+    // Assignment can change after dispatch. A wait refusal also prevents
+    // recovery supervision from replaying this message after the lock lifts.
+    if (
+      isDirectHumanChatReply &&
+      !isVibeAutomatedPromptMessageId(String(message.id)) &&
+      vibeStore.getActiveComposerLockForThread
+    ) {
+      const activeLock = yield* vibeStore
+        .getActiveComposerLockForThread(event.payload.threadId)
+        .pipe(
+          Effect.orElseSucceed(() => ({ message: "Could not verify the Vibe chat assignment." })),
+        );
+      if (activeLock) {
+        const detail = formatVibeChatInactiveDetail("wait", activeLock.message);
+        yield* appendProviderFailureActivity({
+          threadId: event.payload.threadId,
+          kind: "provider.turn.start.failed",
+          summary: activeLock.message,
+          detail,
+          turnId: null,
+          createdAt: event.payload.createdAt,
+        });
+        return;
+      }
+    }
     const isExplicitUserResume =
       message.role === "user" &&
       isResumePrompt(message.text) &&
@@ -155,16 +192,6 @@ export function makeTurnStartHandlers(
         .pipe(Effect.ignoreCause({ log: true }));
     }
 
-    // A real human chat reply (or inline Vibe steer) supersedes any open
-    // question card on this thread so replying directly clears both the card
-    // and any pending Vibe "Needs you" / push state.
-    const isDirectHumanChatReply =
-      isPersonIntentMessage(message) &&
-      message.inputOrigin !== "agent-loop" &&
-      !isUserInputContinuationMessageId(String(message.id));
-    const openChatReplyQuestions = isDirectHumanChatReply
-      ? findOpenChatReplyUserInputRequests(thread.activities)
-      : [];
     const resolveQuestionCardInChat = (request: (typeof openChatReplyQuestions)[number]) => {
       const idPrefix =
         request.kind === "response-approval"

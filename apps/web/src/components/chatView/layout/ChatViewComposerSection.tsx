@@ -195,6 +195,7 @@ export function ChatViewComposerSection({
   const {
     composerBannerItems,
     promoteQueuedMessagesNow,
+    vibeComposerLock,
     onSend,
     onApplyComposerSettings,
     threadPause,
@@ -555,6 +556,7 @@ export function ChatViewComposerSection({
                     composerImagesRef={composerImagesRef}
                     composerTerminalContextsRef={composerTerminalContextsRef}
                     composerElementContextsRef={composerElementContextsRef}
+                    vibeComposerLock={vibeComposerLock}
                     onSend={onSend}
                     onPushToTalkToggle={() => pushToTalkToggleRef.current()}
                     activeProviderAccountSwitch={providerAccountSwitch}
