@@ -9246,9 +9246,10 @@ export function VibeBoardPage({
           environmentSettings={environmentSettings}
           tagStyles={board?.tagStyles}
           onInspectItem={openItem}
-          onOpenThread={(threadId) =>
+          onOpenThread={(threadId, parent) =>
             void navigate({
               to: "/$environmentId/$threadId",
+              ...(parent ? { search: { vibeParent: parent } } : {}),
               params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
             })
           }

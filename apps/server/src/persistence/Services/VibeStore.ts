@@ -16,6 +16,7 @@ import {
   VibeAutoIntakeRunId,
   VibeAutoIntakeStatus,
   VibeBoard,
+  type VibeItemChatLink,
   VibeDeployWorkflowFile,
   VibeItem,
   VibeNote,
@@ -736,6 +737,10 @@ export interface VibeStoreShape {
   >;
   readonly attentionItems: () => Effect.Effect<
     ReadonlyArray<VibeAttentionItemRow>,
+    ProjectionRepositoryError
+  >;
+  readonly itemChatLinks: () => Effect.Effect<
+    ReadonlyArray<VibeItemChatLink & { readonly projectId: ProjectId }>,
     ProjectionRepositoryError
   >;
   readonly activeDeployCounts: (

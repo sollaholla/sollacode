@@ -5443,6 +5443,7 @@ export const make = Effect.gen(function* () {
       attentionItems,
       candidates,
       activeDeploys,
+      chatLinks,
     ] = yield* Effect.all([
       store.listBoards(),
       store.statusCounts(),
@@ -5453,6 +5454,7 @@ export const make = Effect.gen(function* () {
       store.attentionItems(),
       store.deployAlertCandidates(),
       store.activeDeployCounts(),
+      store.itemChatLinks(),
     ]).pipe(Effect.mapError(storeFailure("reading the boards")));
     // `merging` counts only merges holding a slot, like pickup, so a blocker
     // running beside merges parked behind it never reads as over capacity.
@@ -5531,7 +5533,14 @@ export const make = Effect.gen(function* () {
     if (recoveredCountDeltaByProject.size > 0) {
       yield* wake;
     }
+    const linksByProject = new Map<ProjectId, Array<{ itemId: VibeItemId; threadId: ThreadId }>>();
+    for (const { projectId, itemId, threadId } of chatLinks) {
+      const links = linksByProject.get(projectId) ?? [];
+      links.push({ itemId, threadId });
+      linksByProject.set(projectId, links);
+    }
     const summaries = boards.map((board): VibeBoardSummary => {
+      const itemChatLinks = linksByProject.get(board.projectId);
       const recoveredDelta = recoveredCountDeltaByProject.get(board.projectId);
       const itemCounts = statusCounts.filter((row) => row.projectId === board.projectId);
       const count = (status: VibeItem["status"]) =>
@@ -5596,6 +5605,7 @@ export const make = Effect.gen(function* () {
             message: row.attention.message,
             at: row.attention.at,
           })),
+        ...(itemChatLinks ? { itemChatLinks } : {}),
         activeDeployCount: activeDeploysByProject.get(board.projectId) ?? 0,
         ...(boardDeployFailures.length > 0 ? { deployFailures: boardDeployFailures } : {}),
         ...(steeringByProject.has(board.projectId)

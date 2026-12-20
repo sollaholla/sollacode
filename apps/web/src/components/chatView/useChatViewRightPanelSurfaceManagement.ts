@@ -1,3 +1,4 @@
+import { isVibeItemChat } from "../../vibeItemChats";
 import { ThreadId } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -65,8 +66,15 @@ export function useChatViewRightPanelSurfaceManagement(
    * go as each one succeeds, and one toast sums up the result.
    */
   const archiveSideChatSurfaces = useCallback(
-    (surfaces: readonly SideChatSurface[]) => {
-      if (!activeThreadRef || surfaces.length === 0) return;
+    (targets: readonly SideChatSurface[]) => {
+      if (!activeThreadRef) return;
+      // Shared Vibe histories belong to every associated item. Closing a tab
+      // must never archive the underlying workflow.
+      const surfaces = targets.filter((surface) => !isVibeItemChat(surface.resourceId));
+      for (const surface of targets)
+        if (isVibeItemChat(surface.resourceId))
+          useRightPanelStore.getState().closeSurface(activeThreadRef, surface.id);
+      if (!surfaces.length) return;
       const parentThreadRef = activeThreadRef;
       setClosingSideChatThreadIds((current) => {
         const next = new Set(current);
@@ -275,7 +283,11 @@ export function useChatViewRightPanelSurfaceManagement(
       surfaces: readonly RightPanelSurface[],
     ): Promise<readonly RightPanelSurface[] | null> => {
       if (!activeThreadRef) return null;
-      const confirmation = describeRightPanelCloseConfirmation(surfaces);
+      const confirmation = describeRightPanelCloseConfirmation(
+        surfaces.filter(
+          (surface) => surface.kind !== "side-chat" || !isVibeItemChat(surface.resourceId),
+        ),
+      );
       if (
         confirmation !== null &&
         !(await confirmInApp(confirmation.message, { confirmLabel: confirmation.confirmLabel }))

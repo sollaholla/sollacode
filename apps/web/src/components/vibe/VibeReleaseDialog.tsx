@@ -240,7 +240,7 @@ function ReleaseItemCard({
   readonly busy: boolean;
   readonly onShipSingle?: (() => void) | undefined;
   readonly onReject?: ((feedback: string) => Promise<void>) | undefined;
-  readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
+  readonly onOpenThread?: ((threadId: ThreadId, parent?: ThreadId) => void) | undefined;
 }) {
   const [expanded, setExpanded] = useState(selectable);
   const [showDiff, setShowDiff] = useState(false);
@@ -901,7 +901,7 @@ export function VibeReleaseDialog({
   readonly environmentSettings?: UnifiedSettings | undefined;
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly onInspectItem?: ((itemId: VibeItemId) => void) | undefined;
-  readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
+  readonly onOpenThread?: ((threadId: ThreadId, parent?: ThreadId) => void) | undefined;
   readonly activeAccountSwitch?: ProviderAccountSwitchState | null | undefined;
   readonly addingAccount?: boolean | undefined;
   readonly environmentLabel?: string | null | undefined;
@@ -2040,9 +2040,10 @@ export function VibeReleaseDialog({
     return map;
   }, [repositorySnapshot?.reviews]);
   const openThreadFromRelease = onOpenThread
-    ? (threadId: ThreadId) => {
+    ? (threadId: ThreadId, parent?: ThreadId) => {
         onOpenChange(false);
-        onOpenThread(threadId);
+        if (parent) onOpenThread(threadId, parent);
+        else onOpenThread(threadId);
       }
     : undefined;
   const resolveItemChats = (itemId: VibeItemId) => {

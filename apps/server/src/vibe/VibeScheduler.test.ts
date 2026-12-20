@@ -9786,8 +9786,25 @@ describe("VibeBoards", () => {
           releaseId: VibeReleaseId.make("rel-running"),
           deployStatus: "running",
         });
+        const sql = yield* SqlClient.SqlClient;
+        const audit = ThreadId.make("vibe-release:" + projectId + ":e1");
+        const deployment = ThreadId.make("vibe-deploy:rel-succeeded:run");
+        const sharedItems = [shippedWorktreeItem.itemId, doneFolderItem.itemId];
+        for (const threadId of [audit, deployment]) {
+          yield* sql`INSERT INTO projection_threads
+           (thread_id,project_id,title,created_at,updated_at,runtime_mode,interaction_mode)
+           VALUES (${threadId},${projectId},'Shared',${baseRelease.createdAt},${baseRelease.createdAt},'full-access','default')`;
+        }
+        for (const itemId of sharedItems) {
+          yield* sql`INSERT INTO projection_thread_messages
+           (message_id,thread_id,role,text,is_streaming,created_at,updated_at)
+           VALUES (${"vibe:release-shared-recovery:" + itemId + ":run"},${audit},'user','Audit',0,${baseRelease.createdAt},${baseRelease.createdAt})`;
+        }
         yield* store.insertRelease({
           ...baseRelease,
+          itemIds: sharedItems,
+          itemTitles: ["Shipped worktree", "Folder"],
+          deployThreadId: deployment,
           releaseId: VibeReleaseId.make("rel-succeeded"),
           deployStatus: "succeeded",
         });
@@ -9812,6 +9829,14 @@ describe("VibeBoards", () => {
           needsYou: 0,
         });
         assert.strictEqual(summary.activeDeployCount, 2);
+        for (const itemId of sharedItems) {
+          assert.deepStrictEqual(
+            summary.itemChatLinks
+              ?.filter((link) => link.itemId === itemId)
+              .map((link) => link.threadId),
+            [deployment, audit],
+          );
+        }
 
         const snap = yield* boards.snapshot(projectId);
         assert.strictEqual(snap.activeDeployCount, 2);

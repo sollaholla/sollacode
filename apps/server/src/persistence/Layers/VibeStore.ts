@@ -3291,6 +3291,40 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ),
           Effect.mapError(mapStoreError("VibeStore.attentionItems")),
         ),
+      // Landing clears release_thread_id. The original prompt ID still links
+      // each audit to its item even when the release chat was reused.
+      itemChatLinks: () =>
+        sql<{
+          readonly projectId: ProjectId;
+          readonly itemId: VibeItemId;
+          readonly threadId: ThreadId;
+        }>`
+      WITH deploys(release_id, thread_id) AS (
+        SELECT release_id, deploy_thread_id FROM vibe_releases WHERE deploy_thread_id IS NOT NULL
+        UNION ALL SELECT release_id, deploy_thread_id FROM vibe_deploy_attempts WHERE deploy_thread_id IS NOT NULL
+      ), audits(project_id,payload,thread_id) AS (
+        SELECT t.project_id,substr(m.message_id,instr(substr(m.message_id,6),':')+6),t.thread_id
+        FROM projection_thread_messages m JOIN projection_threads t ON t.thread_id=m.thread_id
+        WHERE m.message_id GLOB 'vibe:release*:*:*' AND t.thread_id GLOB 'vibe-release:*' AND m.role='user'
+      ), links(project_id,item_id,thread_id) AS (
+        SELECT project_id,item_id,worker_thread_id FROM vibe_items WHERE worker_thread_id IS NOT NULL
+        UNION ALL
+        SELECT project_id,item_id,release_thread_id FROM vibe_items WHERE release_thread_id IS NOT NULL
+        UNION ALL
+        SELECT project_id,item_id,json_extract(deploy_recovery_json, '$.deployThreadId')
+        FROM vibe_items WHERE json_valid(deploy_recovery_json)
+        UNION ALL
+        SELECT r.project_id,j.value,d.thread_id FROM deploys d
+        JOIN vibe_releases r ON r.release_id=d.release_id
+        JOIN json_each(CASE WHEN json_valid(r.item_ids_json) THEN r.item_ids_json ELSE '[]' END) j
+        UNION ALL
+        SELECT project_id,substr(payload,1,instr(payload,':')-1),thread_id FROM audits WHERE instr(payload,':')>1
+      )
+      SELECT DISTINCT l.project_id AS projectId,l.item_id AS itemId,l.thread_id AS threadId
+      FROM links l JOIN projection_threads t ON t.thread_id=l.thread_id AND t.project_id=l.project_id
+      WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+      ORDER BY projectId,itemId,threadId
+      `.pipe(Effect.mapError(mapStoreError("VibeStore.itemChatLinks"))),
       activeDeployCounts: (projectId) =>
         activeDeployCountRows(projectId).pipe(
           Effect.mapError(mapStoreError("VibeStore.activeDeployCounts")),
