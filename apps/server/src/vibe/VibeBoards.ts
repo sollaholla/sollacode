@@ -5444,6 +5444,7 @@ export const make = Effect.gen(function* () {
       runningAutoIntakeRuns,
       reviewCounts,
       activeTitles,
+      activeRoleThreads,
       attentionItems,
       candidates,
       activeDeploys,
@@ -5455,6 +5456,7 @@ export const make = Effect.gen(function* () {
       store.listAutoIntakeRuns({ statuses: ["running"] }),
       store.reviewCounts(),
       store.activeTitles(),
+      store.activeRoleThreads(),
       store.attentionItems(),
       store.deployAlertCandidates(),
       store.activeDeployCounts(),
@@ -5463,7 +5465,18 @@ export const make = Effect.gen(function* () {
     // `merging` counts only merges holding a slot, like pickup, so a blocker
     // running beside merges parked behind it never reads as over capacity.
     const slotMergesByProject = new Map<ProjectId, number>();
-    for (const item of yield* slotHolders()) {
+    const holders = yield* slotHolders();
+    const activeIds = new Set(holders.map((item) => item.itemId));
+    const roleThreads = new Map<ProjectId, Set<ThreadId>>();
+    const addRole = (projectId: ProjectId, threadId: ThreadId | null | undefined) => {
+      const threads = roleThreads.get(projectId) ?? new Set<ThreadId>();
+      if (threadId) threads.add(threadId);
+      roleThreads.set(projectId, threads);
+    };
+    for (const row of activeRoleThreads) {
+      if (row.itemId === null || activeIds.has(row.itemId)) addRole(row.projectId, row.threadId);
+    }
+    for (const item of holders) {
       if (item.status !== "merging") continue;
       slotMergesByProject.set(item.projectId, (slotMergesByProject.get(item.projectId) ?? 0) + 1);
     }
@@ -5486,6 +5499,7 @@ export const make = Effect.gen(function* () {
             : ageMs < 15_000;
         }
         if (active) {
+          addRole(run.projectId, run.threadId);
           routingByProject.set(run.projectId, (routingByProject.get(run.projectId) ?? 0) + 1);
         }
       }
@@ -5501,6 +5515,7 @@ export const make = Effect.gen(function* () {
     for (const board of boards) {
       if (board.steeringThreadId != null) {
         const resolved = yield* resolveBoardSteering(board);
+        if (resolved.state?.active) addRole(board.projectId, resolved.state.threadId);
         steeringByProject.set(board.projectId, resolved.state);
       }
     }
@@ -5529,6 +5544,14 @@ export const make = Effect.gen(function* () {
         };
         delta.needsYou += 1;
         delta[recovered] += 1;
+        addRole(
+          row.projectId,
+          recovered === "reviewing"
+            ? row.reviewerThreadId
+            : recovered === "merging"
+              ? row.releaseThreadId
+              : (row.advisorThreadId ?? row.workerThreadId),
+        );
         recoveredCountDeltaByProject.set(row.projectId, delta);
         continue;
       }
@@ -5578,7 +5601,25 @@ export const make = Effect.gen(function* () {
         at: row.at,
       }));
       const deploy = activeDeploysByProject.get(board.projectId);
+      const threads = roleThreads.get(board.projectId);
       return {
+        providerUsage: threads
+          ? { source: "active", threadIds: [...threads] }
+          : {
+              source: "selected",
+              useProjectDefault: !board.modelSelection,
+              instanceIds: [
+                ...new Set(
+                  [
+                    board.modelSelection,
+                    board.advisorModelSelection,
+                    board.reviewerModelSelection,
+                    board.releaseModelSelection,
+                    board.deployModelSelection,
+                  ].flatMap((selection) => (selection ? [selection.instanceId] : [])),
+                ),
+              ],
+            },
         projectId: board.projectId,
         status: board.status,
         maxConcurrentAgents: board.maxConcurrentAgents,

@@ -735,6 +735,14 @@ export interface VibeStoreShape {
     ReadonlyArray<VibeReviewCount>,
     ProjectionRepositoryError
   >;
+  readonly activeRoleThreads: () => Effect.Effect<
+    ReadonlyArray<{
+      readonly projectId: ProjectId;
+      readonly itemId: VibeItemId | null;
+      readonly threadId: ThreadId | null;
+    }>,
+    ProjectionRepositoryError
+  >;
   readonly activeTitles: () => Effect.Effect<
     ReadonlyArray<VibeActiveTitle>,
     ProjectionRepositoryError
