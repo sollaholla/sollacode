@@ -10913,6 +10913,7 @@ it.effect(
       const sourceMsg = MessageId.make("msg-boot-ooo-source");
       const steeredLaterMsg = MessageId.make("msg-boot-ooo-steered-earlier");
       const promotedLaterMsg = MessageId.make("msg-boot-ooo-promoted");
+      const recoveredSteer = MessageId.make("msg-boot-ooo-recovered-steer");
 
       yield* eventStore.append({
         type: "project.created",
@@ -11008,6 +11009,7 @@ it.effect(
       yield* appendUserTurnStart(sourceMsg, "Queued first", "2026-12-19T14:49:16.000Z");
       yield* appendUserTurnStart(steeredLaterMsg, "Steered earlier", "2026-12-19T14:49:42.000Z");
       yield* appendUserTurnStart(promotedLaterMsg, "Promoted first", "2026-12-19T14:50:10.000Z");
+      yield* appendUserTurnStart(recoveredSteer, "Steered during work", "2026-12-19T14:53:20.000Z");
 
       // Catch up projections before simulating the out-of-order turns and hard kill.
       yield* projectionPipeline.bootstrap;
@@ -11022,6 +11024,8 @@ it.effect(
            '2026-12-19T14:47:38.000Z', '2026-12-19T14:49:17.000Z', '2026-12-19T14:51:00.000Z', '[]'),
           (${threadId}, ${promotedTurnId}, ${promotedLaterMsg}, NULL, 'completed',
            '2026-12-19T14:50:10.000Z', '2026-12-19T14:51:05.000Z', '2026-12-19T14:53:00.000Z', '[]'),
+          (${threadId}, 'boot-first-attempt', ${sourceMsg}, NULL, 'error',
+           '2026-12-19T14:49:16.000Z', '2026-12-19T14:53:01.000Z', '2026-12-19T14:53:42.000Z', '[]'),
           (${threadId}, ${targetTurnId}, ${sourceMsg}, NULL, 'running',
            '2026-12-19T14:49:16.000Z', '2026-12-19T14:53:59.000Z', NULL, '[]')
       `;
@@ -11051,6 +11055,15 @@ it.effect(
           'message.delivered', 'Delivered to earlier turn',
           ${`{"messageId":"${steeredLaterMsg}"}`},
           '2026-12-19T14:49:43.000Z'
+        ), (
+          'boot-first-steer', ${threadId}, 'boot-first-attempt', 'info',
+          'message.delivered', 'Delivered to original attempt',
+          ${`{"messageId":"${recoveredSteer}"}`}, '2026-12-19T14:53:21.000Z'
+        ), (
+          'boot-confirmed-recovery', ${threadId}, ${targetTurnId}, 'info',
+          'message.delivered', 'Automatic recovery delivered',
+          ${`{"messageId":"active-turn-recovery-delivery:${threadId}:${sourceMsg}"}`},
+          '2026-12-19T14:53:59.000Z'
         )
       `;
       // Mark earlier active-turn-recovery obligations completed as they would be before restart.

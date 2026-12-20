@@ -3958,6 +3958,24 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
       assert.equal(deliveredOnlyToOldTurn.providerTurnId, recoveredTurnId);
       assert.isTrue(deliveredOnlyToOldTurn.hasLaterRealUserTurn);
 
+      // Reusing the same message id alone is insufficient. A matching recovery
+      // receipt on the second turn proves the first attempt's steer was handled.
+      yield* sql`
+        INSERT INTO projection_thread_activities (
+          activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at
+        ) VALUES (
+          'confirmed-recovery', ${threadId}, ${recoveredTurnId}, 'info',
+          'message.delivered', 'Recovery delivered',
+          ${encodeUnknownJson({ messageId: `active-turn-recovery-delivery:${threadId}:${sourceMessageId}` })},
+          '2026-08-25T23:35:00.000Z'
+        )
+      `;
+      assert.isFalse(
+        Option.getOrThrow(yield* getThreadTurnStartContext(threadId, sourceMessageId))
+          .hasLaterRealUserTurn,
+      );
+      yield* sql`DELETE FROM projection_thread_activities WHERE activity_id = 'confirmed-recovery'`;
+
       yield* sql`
         UPDATE projection_thread_activities SET turn_id = ${recoveredTurnId}
         WHERE activity_id = 'activity-delivered-later-user-intent'
