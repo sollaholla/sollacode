@@ -134,6 +134,7 @@ export interface TimelineRowSharedState {
 export interface TimelineRowActivityState {
   isWorking: boolean;
   sharedModeActive?: boolean;
+  compactWorkingStatusLabel?: string | null;
   workingStatusLabel: string | null;
   receivedBy?: string | null;
   canPromoteCapacityQueue?: boolean;

@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Attachment persistence writes uploaded Vibe item images to the host attachments directory.
+import { getLiveSharedTurn } from "../provider/sharedConversationRegistry.ts";
 import {
   claimLaunch,
   durableJobs as durableJobLedger,
@@ -1257,6 +1258,34 @@ export const providerHasThreadWork = (
         s.activeTurnId ||
         (s.activeBackgroundTaskCount ?? 0) > 0),
   );
+
+/** The scheduler and on-demand snapshots can race. The conditional update
+ * checks assignment again and never moves the worker clock backwards. */
+export const syncSharedWorkerActivity = Effect.fn("vibe.syncSharedWorkerActivity")(function* (
+  store: VibeStoreShape,
+  item: VibeItemRecord,
+  shell: OrchestrationThreadShell,
+) {
+  if (
+    shell.archivedAt !== null ||
+    (item.status !== "reviewing" && shell.id !== (item.advisorThreadId ?? item.workerThreadId))
+  )
+    return null;
+  const live = getLiveSharedTurn(shell.id, shell.session?.activeTurnId);
+  if (!live) return null;
+  if (live.workerActivityAt === undefined) return { at: null };
+  const at = IsoDateTime.make(new Date(live.workerActivityAt).toISOString());
+  if (!item.lastWorkerActivityAt || live.workerActivityAt > Date.parse(item.lastWorkerActivityAt)) {
+    yield* store
+      .recordLiveWorkerProgress({
+        itemId: item.itemId,
+        heartbeatThreadId: shell.id,
+        lastWorkerActivityAt: at,
+      })
+      .pipe(Effect.ignoreCause({ log: true }));
+  }
+  return { at };
+});
 
 export const vibeThreadHasActiveTurn = (shell: OrchestrationThreadShell): boolean =>
   shell.archivedAt === null &&
@@ -4945,6 +4974,11 @@ export const make = Effect.gen(function* () {
           .getThreadShellById(threadId)
           .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
         if (Option.isNone(shell)) continue;
+        const shared = yield* syncSharedWorkerActivity(store, item, shell.value);
+        if (shared) {
+          anyRunning = true;
+          freshestAt = newerIso(freshestAt, shared.at);
+        }
         freshestAt = newerIso(freshestAt, shell.value.session?.updatedAt);
         freshestAt = newerIso(freshestAt, shell.value.updatedAt);
         const latestTurn = shell.value.latestTurn;

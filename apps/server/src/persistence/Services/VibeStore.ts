@@ -661,6 +661,8 @@ export interface VibeStoreShape {
    * without touching `updated_at` or clobbering concurrent lane/review edits.
    */
   readonly recordLiveWorkerProgress: (input: {
+    /** A status-only signal keeps its assigned worker live without resetting the interrupt budget. */
+    readonly heartbeatThreadId?: ThreadId;
     readonly itemId: VibeItemId;
     readonly lastWorkerActivityAt: IsoDateTime;
   }) => Effect.Effect<void, ProjectionRepositoryError>;

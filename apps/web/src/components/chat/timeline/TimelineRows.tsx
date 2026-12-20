@@ -609,6 +609,7 @@ function ProposedPlanTimelineRow({
 function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
   const {
     sharedModeActive,
+    compactWorkingStatusLabel,
     workingStatusLabel,
     receivedBy,
     canPromoteCapacityQueue,
@@ -620,7 +621,7 @@ function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "workin
   return (
     <div className="py-0.5 pl-1">
       <div
-        className="flex min-w-0 items-center gap-2 pt-1 text-[12px] text-muted-foreground tabular-nums"
+        className="@container/work-row flex min-w-0 items-center gap-2 pt-1 text-[12px] text-muted-foreground tabular-nums"
         data-working-timeline-row
       >
         <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-[var(--gold-tint)] text-gold-600 dark:text-gold-400">
@@ -634,7 +635,20 @@ function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "workin
                 data-working-status-label
                 title={`${workingStatusLabel}…`}
               >
-                {workingStatusLabel}…
+                {compactWorkingStatusLabel ? (
+                  <>
+                    <span className="@max-[340px]/work-row:sr-only">{workingStatusLabel}…</span>
+                    <span
+                      aria-hidden="true"
+                      className="@[340px]/work-row:hidden"
+                      data-compact-working-status
+                    >
+                      {compactWorkingStatusLabel}…
+                    </span>
+                  </>
+                ) : (
+                  <>{workingStatusLabel}…</>
+                )}
               </span>
               {sharedModeActive && row.createdAt && (
                 <span
@@ -702,7 +716,7 @@ function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "workin
               className="ml-auto inline-flex shrink-0 cursor-help items-center gap-1 whitespace-nowrap rounded-sm text-[11px] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
               <InfoIcon className="size-3.5" aria-hidden />
-              Shared Mode
+              <span className="@max-[255px]/work-row:sr-only">Shared Mode</span>
             </PopoverTrigger>
             <PopoverPopup tooltipStyle side="top" align="end" className="w-64">
               {SHARED_MODE_HELP}

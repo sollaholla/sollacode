@@ -10,6 +10,7 @@ import { proposedPlanStatus } from "@t3tools/shared/proposedPlans";
 import { isSettingsUpdatePrompt } from "@t3tools/shared/settingsPrompt";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { sharedTimelineStatus } from "@t3tools/client-runtime/state/queued-turn-promotion";
 import { isAutoResumePendingWork, shouldAnnounceAgentAutoResume } from "../../agentMode";
 import { useTurnDiffSummaries } from "../../hooks/useTurnDiffSummaries";
 import { deriveDeliveredMessageIds } from "../../messageDelivery";
@@ -485,8 +486,28 @@ export function useChatViewTimelineState(
   // duration — claiming "Auto-resuming thread" over it describes work that is
   // waiting, not the work on screen, and backdates the elapsed clock to when
   // the resume was queued rather than when this turn began.
-  const visibleStartupAutoResumePending =
-    startupAutoResumePending && !activeProviderAuthenticationPaused && !isWorking;
+  const shared = useMemo(
+    () =>
+      sharedTimelineStatus({
+        session: activeThread?.session,
+        activities: threadActivities,
+        authenticationPaused: activeProviderAuthenticationPaused,
+        isWorking,
+        startupPending: startupAutoResumePending,
+        pendingWork: serverPendingWork,
+        newestUserMessageId,
+      }),
+    [
+      activeThread?.session,
+      threadActivities,
+      activeProviderAuthenticationPaused,
+      isWorking,
+      startupAutoResumePending,
+      serverPendingWork,
+      newestUserMessageId,
+    ],
+  );
+  const { visibleStartupAutoResumePending } = shared;
   // A backgrounded task keeps running after the turn that launched it ends —
   // that is the point of backgrounding one — and the harness re-invokes the
   // agent when it exits. The server knows this and parks the continuation
@@ -550,15 +571,16 @@ export function useChatViewTimelineState(
 
   const visibleAgentAutoResumePending = shouldAnnounceAgentAutoResume({
     pending: agentAutoResumePending,
-    isWorking,
+    isWorking: shared.working,
     hasRunningBackgroundTask,
   });
-  const timelineIsWorking = isWorking || agentAutoResumePending || visibleStartupAutoResumePending;
+  const timelineIsWorking =
+    shared.working || agentAutoResumePending || visibleStartupAutoResumePending;
   // The turn settled but the tasks it started are still running: the
   // transcript keeps a working row naming them rather than reading as done.
-  const showsBackgroundWork = hasRunningBackgroundTask && !isWorking;
-  const timelineWorkStartedAt = isWorking
-    ? activeWorkStartedAt
+  const showsBackgroundWork = hasRunningBackgroundTask && !shared.working;
+  const timelineWorkStartedAt = shared.working
+    ? (shared.startedAt ?? activeWorkStartedAt)
     : visibleStartupAutoResumePending
       ? (startupAutoResumeStartedAt ??
         (serverStartupAutoResumePending ? (serverPendingWork?.since ?? null) : null))
@@ -762,6 +784,7 @@ export function useChatViewTimelineState(
     startupAutoResumeStalled,
     serverStartupAutoResumePending,
     startupAutoResumePending,
+    shared,
     visibleStartupAutoResumePending,
     runningBackgroundTasks,
     hasRunningBackgroundTask,

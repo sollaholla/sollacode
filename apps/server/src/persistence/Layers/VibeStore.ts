@@ -3182,9 +3182,16 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                 THEN ${input.lastWorkerActivityAt}
               ELSE last_worker_activity_at
             END,
-            consecutive_interrupt_count = 0
+            consecutive_interrupt_count = CASE WHEN ${input.heartbeatThreadId ?? null} IS NULL
+              THEN 0 ELSE consecutive_interrupt_count END
         WHERE item_id = ${input.itemId}
           AND status IN ('working', 'reviewing')
+          AND (${input.heartbeatThreadId ?? null} IS NULL OR
+            (status = 'working' AND COALESCE(advisor_thread_id, worker_thread_id) = ${input.heartbeatThreadId ?? null}) OR
+            (status = 'reviewing' AND EXISTS (
+              SELECT 1 FROM vibe_reviews WHERE review_id = vibe_items.active_review_id
+                AND reviewer_thread_id = ${input.heartbeatThreadId ?? null} AND status = 'running'
+            )))
       `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.recordLiveWorkerProgress"))),
       deleteItem: (itemId) =>
         sql`DELETE FROM vibe_items WHERE item_id = ${itemId}`.pipe(

@@ -1,8 +1,5 @@
 import {
-  activeThreadCapacityWait,
-  providerMessageCapacityWait,
-  providerMessageProgress,
-  sharedTurnState,
+  sharedTimelineStatus,
   sharedAgentStatus,
 } from "@t3tools/client-runtime/state/queued-turn-promotion";
 import { formatAssignmentProviderName } from "@t3tools/client-runtime/state/thread-provider-assignments";
@@ -312,20 +309,30 @@ export function buildThreadFeed(
 
   const feed = groupAdjacentActivities(rawEntries);
   const activeId = thread.session?.status === "running" ? thread.session.activeTurnId : null;
-  if (!activeId && !thread.pendingWork) return feed;
+  if (!activeId && !thread.pendingWork && !thread.session?.liveSharedTurn) return feed;
   const newest = loadedMessages.findLast(
     (message) => message.role === "user" && !message.voiceTranscript,
   );
-  const progress = providerMessageProgress(thread.activities, newest?.id, activeId);
-  const capacityWait =
-    providerMessageCapacityWait(thread.activities, newest?.id, activeId) ??
-    activeThreadCapacityWait(thread.activities, activeId);
-  const effectiveProgress = progress ?? (capacityWait !== null ? "waiting" : null);
-  const sharedState = sharedTurnState(thread.activities, activeId);
+  const {
+    progress,
+    capacityWait,
+    waitingForSlot,
+    handoff: sharedState,
+    startedAt,
+  } = sharedTimelineStatus({
+    session: thread.session,
+    activities: thread.activities,
+    newestUserMessageId: newest?.id,
+    authenticationPaused: thread.pendingWork?.state === "blocked-authentication",
+    isWorking: thread.session?.status === "running",
+    startupPending: thread.pendingWork?.kind === "startup-resume",
+    pendingWork: thread.pendingWork,
+  });
+  const effectiveProgress = waitingForSlot ? "waiting" : progress;
   if (newest && (effectiveProgress || sharedState)) {
     const providerKey =
       capacityWait?.providerInstanceId ??
-      (activeId
+      (activeId || startedAt
         ? (thread.session?.providerName ?? thread.modelSelection.instanceId)
         : thread.modelSelection.instanceId);
     const name = redactSensitiveTextInline(formatAssignmentProviderName(providerKey));
@@ -340,7 +347,7 @@ export function buildThreadFeed(
     feed.push({
       type: "working",
       id: "working-indicator-row",
-      createdAt: newest.createdAt,
+      createdAt: startedAt ?? newest.createdAt,
       ...(sharedState ? { sharedState } : {}),
       label:
         sharedAgentStatus(sharedState, name) ??

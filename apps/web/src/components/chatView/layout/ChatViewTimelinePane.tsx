@@ -1,13 +1,8 @@
 import {
-  activeThreadCapacityWait,
-  providerMessageCapacityWait,
-  providerMessageProgress,
-  sharedTurnState,
   sharedAgentStatus,
   isSharedTurnActive,
 } from "@t3tools/client-runtime/state/queued-turn-promotion";
 import { useCallback, useMemo, useState } from "react";
-import { PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY } from "@t3tools/contracts";
 import { describeRunningBackgroundTasks } from "@t3tools/client-runtime/state/thread-activity";
 import { threadEnvironment } from "../../../state/threads";
 import { useAtomCommand } from "../../../state/use-atom-command";
@@ -109,6 +104,7 @@ export function ChatViewTimelinePane({
     visiblePushToTalkStatus,
     visiblePushToTalkLabel,
     serverPendingWork,
+    shared,
     visibleStartupAutoResumePending,
     runningBackgroundTasks,
     sendingNowIdSet,
@@ -158,28 +154,7 @@ export function ChatViewTimelinePane({
     newTerminalShortcutLabel,
     closeTerminalShortcutLabel,
   } = timelineState;
-  const activeTurnId =
-    activeThread.session?.status === "running" ? activeThread.session.activeTurnId : null;
-  const starting = !!serverPendingWork;
-  const progress = useMemo(
-    () =>
-      activeTurnId || starting
-        ? providerMessageProgress(activeThread.activities, newestUserMessageId, activeTurnId)
-        : null,
-    [activeThread.activities, newestUserMessageId, activeTurnId, starting],
-  );
-  const capacityWait = useMemo(
-    () =>
-      activeTurnId || starting
-        ? (providerMessageCapacityWait(
-            activeThread.activities,
-            newestUserMessageId,
-            activeTurnId,
-          ) ?? activeThreadCapacityWait(activeThread.activities, activeTurnId))
-        : null,
-    [activeThread.activities, newestUserMessageId, activeTurnId, starting],
-  );
-  const waitingForSlot = progress === "waiting" || capacityWait !== null;
+  const { handoff, progress, capacityWait, waitingForSlot } = shared;
   const effectiveDeliveryProvider = useMemo(() => {
     const fromCapacityWait = deliveryProvider.resolveByInstanceId(capacityWait?.providerInstanceId);
     if (fromCapacityWait) return fromCapacityWait;
@@ -220,10 +195,6 @@ export function ChatViewTimelinePane({
     isPromotingCapacityQueue,
     promoteCapacityQueue,
   ]);
-  const handoff = useMemo(
-    () => sharedTurnState(activeThread.activities, activeTurnId),
-    [activeThread.activities, activeTurnId],
-  );
 
   const {
     onTimelineFileDragEnter,
@@ -398,11 +369,7 @@ export function ChatViewTimelinePane({
           deliveryReceiptsExpected={effectiveDeliveryProvider.receiptsExpected}
           // While a turn runs here the message waits for that turn first, and
           // "Queued" says so.
-          deliveryWaitingForCapacity={
-            waitingForSlot ||
-            (!timelineIsWorking &&
-              serverPendingWork?.waitingFor === PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY)
-          }
+          deliveryWaitingForCapacity={waitingForSlot}
           deliveryCapacityWait={waitingForSlot ? capacityWait : null}
           unsentMessage={unsentMessage}
           sendingAgainMessageIds={sendingNowIdSet}
@@ -424,6 +391,7 @@ export function ChatViewTimelinePane({
           canPromoteCapacityQueue={canPromoteCapacityQueue}
           isPromotingCapacityQueue={isPromotingCapacityQueue}
           onPromoteCapacityQueue={canPromoteCapacityQueue ? onPromoteCapacityQueue : undefined}
+          compactWorkingStatusLabel={shared.compactLabel}
           workingStatusLabel={
             sharedAgentStatus(handoff, effectiveDeliveryProvider.name) ??
             (waitingForSlot

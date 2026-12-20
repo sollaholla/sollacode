@@ -17723,7 +17723,18 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         const context = new SharedContextState();
         context.beginHostSession(host);
         registerSharedHostChat(host, threadId);
-        registerSharedHostContext(host, context);
+        const heartbeat = Date.parse(item.lastWorkerActivityAt ?? item.updatedAt) + 60000;
+        registerSharedHostContext(host, context, (id) => {
+          const active = context.getActiveRecord(id);
+          return active
+            ? {
+                turnId: active.requestId,
+                state: "working",
+                startedAt: 0,
+                workerActivityAt: heartbeat,
+              }
+            : undefined;
+        });
         try {
           context.upsertRequest({
             chatId: threadId,
@@ -17736,6 +17747,10 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           });
           yield* tick;
           assert.equal((yield* getItem(item.itemId)).status, "working");
+          assert.equal(
+            (yield* getItem(item.itemId)).lastWorkerActivityAt,
+            new Date(heartbeat).toISOString(),
+          );
           assert.deepEqual(
             (yield* leases).map((l) => l.leaseId),
             [original.leaseId],

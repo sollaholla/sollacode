@@ -176,6 +176,7 @@ import {
   vibeItemTargetBranch,
   vibeThreadHasActiveTurn,
   providerHasThreadWork,
+  syncSharedWorkerActivity,
   type VibeProjectContext,
   type VibeSchedulerStep,
 } from "./VibeBoards.ts";
@@ -3963,6 +3964,7 @@ export const make = Effect.gen(function* () {
 
   const syncLiveWorkerProgress = (item: VibeItemRecord, shell: OrchestrationThreadShell) =>
     Effect.gen(function* () {
+      yield* syncSharedWorkerActivity(store, item, shell);
       const baselineMs = isoMs(item.lastWorkerActivityAt ?? null) ?? -Infinity;
       const latestTurn = shell.latestTurn;
       let confirmedAt: typeof shell.updatedAt | null = null;

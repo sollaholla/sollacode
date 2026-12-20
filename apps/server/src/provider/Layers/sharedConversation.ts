@@ -135,6 +135,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const reports = new Map<
     ThreadId,
     {
+      startedAt: number;
+      workerActivityAt?: number;
       last: number;
       hints: number;
       probeAt?: number;
@@ -472,7 +474,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       // to the replacement conversation as missing replies.
       const changedAt = yield* Clock.currentTimeMillis;
       for (const id of pending.keys()) {
-        reports.set(id, { last: changedAt, hints: 0 });
+        reports.set(id, { startedAt: changedAt, last: changedAt, hints: 0 });
         monitor.unregisterRequest(id);
       }
       invalidateWaiters();
@@ -506,7 +508,17 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       model: input.modelSelection?.model,
       atMs: yield* Clock.currentTimeMillis,
     });
-    registerSharedHostContext(id, contextState);
+    registerSharedHostContext(id, contextState, (chatId) => {
+      const turnId = pending.get(chatId);
+      const info = reports.get(chatId);
+      if (!turnId || !info) return undefined;
+      return {
+        turnId,
+        startedAt: info.startedAt,
+        state: parked.has(chatId) ? "waiting" : (info.state ?? "active"),
+        workerActivityAt: info.workerActivityAt,
+      };
+    });
     for (const sessionThreadId of sessions.keys()) {
       registerSharedHostChat(id, sessionThreadId);
     }
@@ -566,12 +578,14 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     threadId: ThreadId,
     turnId: TurnId,
     state: "working" | "waiting" | "checking",
-    substantive = false,
+    signal: "status" | "progress" | "duplicate" = "status",
   ) {
     const previous = reports.get(threadId);
     if (!previous) return;
-    const answeredProbe = state !== "checking" && previous.probeAt !== undefined;
-    if (state !== "checking") {
+    const substantive = signal === "progress";
+    const creditSignal = state !== "checking" && signal !== "duplicate";
+    const answeredProbe = creditSignal && previous.probeAt !== undefined;
+    if (creditSignal) {
       // A reply to our silence probe is stronger than an unsolicited status loop.
       // Credit only this request when answering an explicit statusCheck probe.
       if (answeredProbe) {
@@ -904,10 +918,18 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       }
       const frameNowMs = yield* Clock.currentTimeMillis;
       if (frame.type === "working" || (frame.type === "update" && frame.text)) {
+        // Credit provider liveness even when identical text must not advance the
+        // missing-final watchdog or append another transcript entry.
+        if (info) info.workerActivityAt = Math.max(info.workerActivityAt ?? 0, frameNowMs);
         unparkChat(threadId, frameNowMs);
       }
       if (info && frame.type === "update" && frame.text) {
-        if (info.lastUpdate === frame.text) continue;
+        if (info.lastUpdate === frame.text) {
+          // A repeated update can still end a wait. Publish only the state
+          // transition, leaving the transcript and silence deadline alone.
+          yield* report(threadId, turnId, "working", "duplicate");
+          continue;
+        }
         info.lastUpdate = frame.text;
         info.progressed = true;
         info.toolContinuations = 0;
@@ -923,7 +945,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           threadId,
           turnId,
           frame.type === "waiting" ? "waiting" : "working",
-          frame.type === "update" && !!frame.text,
+          frame.type === "update" && frame.text ? "progress" : "status",
         );
         if (frame.type === "waiting") {
           tryParkLongWaitingRequests(frameNowMs, true);
@@ -1527,7 +1549,15 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               })),
               atMs: startedAt,
             });
-            reports.set(threadId, { last: startedAt, hints: 0 });
+            const prior = previous ? reports.get(threadId) : undefined;
+            reports.set(threadId, {
+              startedAt: prior?.startedAt ?? startedAt,
+              last: startedAt,
+              hints: 0,
+              ...(prior?.workerActivityAt !== undefined
+                ? { workerActivityAt: prior.workerActivityAt }
+                : {}),
+            });
             monitor.registerRequest(threadId, turnId, startedAt);
             Deferred.doneUnsafe(wake, Effect.void);
             sessions.set(threadId, {

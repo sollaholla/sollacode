@@ -85,6 +85,7 @@ interface MessagesTimelineProps {
   /** Auto-resume gap: latest turn settled but the server will start a continuation turn. */
   pendingContinuation?: boolean;
   sharedModeActive?: boolean;
+  compactWorkingStatusLabel?: string | null;
   workingStatusLabel?: string | null;
   receivedBy?: string | null;
   canPromoteCapacityQueue?: boolean;
@@ -186,6 +187,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   isWorking: showActivity,
   pendingContinuation = false,
   sharedModeActive = false,
+  compactWorkingStatusLabel = null,
   workingStatusLabel = null,
   receivedBy = null,
   canPromoteCapacityQueue = false,
@@ -737,6 +739,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     () => ({
       isWorking,
       sharedModeActive,
+      compactWorkingStatusLabel,
       workingStatusLabel,
       receivedBy,
       canPromoteCapacityQueue,
@@ -754,6 +757,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       isWorking,
       latestTurn?.turnId,
       sharedModeActive,
+      compactWorkingStatusLabel,
       workingStatusLabel,
       receivedBy,
       canPromoteCapacityQueue,

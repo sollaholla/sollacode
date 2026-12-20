@@ -95,6 +95,14 @@ export type SharedObservationListener = (
  * model on routine progress.
  */
 const chatsBySharedHost = new Map<ThreadId, Set<ThreadId>>();
+interface LiveSharedTurn {
+  readonly turnId: TurnId;
+  readonly state: "active" | "working" | "waiting" | "checking";
+  readonly startedAt: number;
+  readonly workerActivityAt: number | undefined;
+}
+type ReadLiveTurn = (chatId: ThreadId) => LiveSharedTurn | undefined;
+const liveTurnByHost = new Map<ThreadId, ReadLiveTurn>();
 const contextBySharedHost = new Map<ThreadId, SharedContextState>();
 const sharedHostByChat = new Map<ThreadId, ThreadId>();
 const listenersBySharedHost = new Map<ThreadId, Set<SharedObservationListener>>();
@@ -116,8 +124,19 @@ export function registerSharedHostChat(hostThreadId: ThreadId, childThreadId: Th
 export function registerSharedHostContext(
   hostThreadId: ThreadId,
   contextState: SharedContextState,
+  readLiveTurn?: ReadLiveTurn,
 ): void {
   contextBySharedHost.set(hostThreadId, contextState);
+  if (readLiveTurn) liveTurnByHost.set(hostThreadId, readLiveTurn);
+  else liveTurnByHost.delete(hostThreadId);
+}
+
+/** Read only the current host's admitted request. A checkpoint or idle chat is not live. */
+export function getLiveSharedTurn(chatId: ThreadId, activeTurnId?: TurnId | null) {
+  const host = sharedHostByChat.get(chatId);
+  if (!host) return undefined;
+  const live = liveTurnByHost.get(host)?.(chatId);
+  return activeTurnId && live?.turnId !== activeTurnId ? undefined : live;
 }
 
 export function unregisterSharedHostChat(hostThreadId: ThreadId, childThreadId: ThreadId): void {
@@ -144,6 +163,7 @@ export function clearSharedHost(hostThreadId: ThreadId): void {
   chatsBySharedHost.delete(hostThreadId);
   listenersBySharedHost.delete(hostThreadId);
   contextBySharedHost.delete(hostThreadId);
+  liveTurnByHost.delete(hostThreadId);
 }
 
 export function sharedHostOwnsChat(hostThreadId: ThreadId, targetThreadId: ThreadId): boolean {
