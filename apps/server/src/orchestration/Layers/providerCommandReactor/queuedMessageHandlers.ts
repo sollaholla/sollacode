@@ -233,6 +233,7 @@ export function makeQueuedMessageHandlers(
           yield* appendProviderFailureActivity({
             threadId,
             kind: "provider.turn.start.failed",
+            delivery: { messageId, cancelled: true },
             summary: activeLock.message,
             detail: formatVibeChatInactiveDetail("wait", activeLock.message),
             turnId: null,
