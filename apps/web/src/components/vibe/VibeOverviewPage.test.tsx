@@ -1672,6 +1672,58 @@ describe("VibeOverviewPage", () => {
     }
   });
 
+  defineTest("shows active and waiting counts separately on dashboard Working tiles", async () => {
+    const page = inBrowser ? (await import("vite-plus/test/browser")).page : null;
+    if (page) await import("../../index.css");
+    const cases = [
+      ["Alpha", { working: 6 }, "6"],
+      ["Beta", { working: 5, waitingResource: 1 }, "5/1"],
+      ["Gamma", { working: 0, waitingResource: 1, waitingMerge: 1 }, "0/2"],
+    ] as const;
+    fixture.projects = cases.map(([title]) => ({
+      title,
+      environmentId: "env-1" as EnvironmentId,
+      id: title as ProjectId,
+      workspaceRoot: "/tmp/" + title,
+    }));
+    fixture.boards = cases.map(([id, counts]) =>
+      makeBoardSummary(id, { counts: { ...makeBoardSummary(id).counts, ...counts } }),
+    );
+    fixture.overviewResult = AsyncResult.success({ boards: fixture.boards });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      for (const [name, , label] of cases) {
+        const card = [...container.querySelectorAll('[data-slot="vibe-project-card"]')].find(
+          (node) => node.textContent?.includes(name),
+        )!;
+        const tile = card.querySelector<HTMLElement>('[data-slot="vibe-overview-working-tile"]')!;
+        expect(tile.querySelector("span")?.textContent).toBe(label);
+        if (name === "Gamma") expect(tile.title).toBe("0 active, 2 waiting, 2 total");
+      }
+      if (page)
+        for (const width of [1280, 320]) {
+          await act(async () => page.viewport(width, 760));
+          for (const value of container.querySelectorAll<HTMLElement>(
+            '[data-slot="vibe-overview-working-tile"] > div:first-child',
+          )) {
+            expect(value.scrollWidth).toBeLessThanOrEqual(value.clientWidth + 1);
+          }
+        }
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   defineTest(
     "updates deployment estimates independently and clears finished overview bars",
     async () => {
