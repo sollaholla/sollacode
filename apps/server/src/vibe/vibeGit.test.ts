@@ -354,6 +354,141 @@ describe("Vibe initial snapshot", () => {
     15000,
   );
 
+  it.effect(
+    "keeps credential and state files out of objects, HEAD and worktrees",
+    () =>
+      Effect.gen(function* () {
+        NodeFS.mkdirSync(repo);
+        NodeFS.mkdirSync(NodePath.join(repo, "config"));
+        const privateFiles = [
+          ".secrets.json",
+          ".credentials.json",
+          "api_key.txt",
+          "id_ed25519_sk",
+          "terraform.tfstate",
+          "client_secret_123.apps.googleusercontent.com.json",
+          "test-firebase-adminsdk-123.json",
+          ".dev.vars",
+          "config/.Secrets.JSON",
+          "config/api-key.txt",
+          "config/id_ecdsa_sk",
+          "config/stack.tfstate.backup",
+          "config/.dev.vars.local",
+        ];
+        for (const name of privateFiles) write(repo, name, "synthetic " + name);
+        write(repo, "project.md", "keep");
+        const ensure = yield* bootstrap();
+        expect((yield* ensure(repo)).kind).toBe("worktree");
+        const checkout = addWorktree({
+          cwd: repo,
+          baseBranch: git(repo, "branch", "--show-current"),
+          branch: "vibe/private",
+        });
+        expect(git(repo, "ls-tree", "-r", "--name-only", "HEAD")).toBe("project.md");
+        expect(read(checkout, "project.md")).toBe("keep");
+        for (const name of privateFiles) {
+          expect(read(repo, name)).toBe("synthetic " + name);
+          expect(NodeFS.existsSync(NodePath.join(checkout, name))).toBe(false);
+          const blob = git(repo, "hash-object", "--no-filters", "--", name);
+          expect(runGit(repo, ["cat-file", "-e", blob]).exitCode).not.toBe(0);
+        }
+      }).pipe(Effect.provide(services)),
+    15000,
+  );
+
+  it.effect(
+    "omits bare repositories by structure and leaves sibling project files intact",
+    () =>
+      Effect.gen(function* () {
+        NodeFS.mkdirSync(repo);
+        NodeFS.mkdirSync(NodePath.join(repo, "archives"));
+        write(repo, "archives/project.md", "keep");
+        const backups = ["backup.git", "archives/mirror"];
+        for (const name of backups) {
+          git(repo, "init", "--bare", name);
+          const backup = NodePath.join(repo, name);
+          git(backup, "hash-object", "-w", NodePath.join(repo, "archives/project.md"));
+          write(backup, "notes.md", "nested");
+        }
+        // Discovery must still work when Git omits marker files from its listing.
+        write(repo, ".gitignore", "HEAD\n");
+        const ensure = yield* bootstrap();
+        expect((yield* ensure(repo)).kind).toBe("worktree");
+        expect(git(repo, "ls-tree", "-r", "--name-only", "HEAD").split("\n")).toEqual([
+          ".gitignore",
+          "archives/project.md",
+        ]);
+        const checkout = addWorktree({
+          cwd: repo,
+          baseBranch: git(repo, "branch", "--show-current"),
+          branch: "vibe/bare",
+        });
+        expect(read(checkout, "archives/project.md")).toBe("keep");
+        for (const name of backups) {
+          expect(NodeFS.existsSync(NodePath.join(checkout, name))).toBe(false);
+          expect(read(repo, name + "/notes.md")).toBe("nested");
+          expect(git(NodePath.join(repo, name), "rev-parse", "--is-bare-repository")).toBe("true");
+        }
+      }).pipe(Effect.provide(services)),
+    15000,
+  );
+
+  for (const scenario of ["empty", "unused", "mixed"] as const) {
+    it.effect(
+      "creates one initial commit without running filters when " + scenario,
+      () =>
+        Effect.gen(function* () {
+          NodeFS.mkdirSync(repo);
+          git(repo, "init", "--initial-branch=trunk");
+          git(repo, "config", "filter.example.clean", "echo invoked > ../filter-ran && cat");
+          if (scenario !== "empty") {
+            write(repo, ".gitattributes", "*.bin filter=example\n*.md -filter\n");
+            write(repo, "project.md", "keep");
+          }
+          if (scenario === "mixed") write(repo, "local.bin", "filtered");
+          const ensure = yield* bootstrap();
+          expect(yield* ensure(repo)).toMatchObject({ kind: "worktree", baseBranch: "trunk" });
+          expect(git(repo, "rev-list", "--count", "HEAD")).toBe("1");
+          const checkout = addWorktree({ cwd: repo, baseBranch: "trunk", branch: "vibe/filters" });
+          if (scenario !== "empty") expect(read(checkout, "project.md")).toBe("keep");
+          if (scenario === "mixed") {
+            expect(read(repo, "local.bin")).toBe("filtered");
+            expect(NodeFS.existsSync(NodePath.join(checkout, "local.bin"))).toBe(false);
+          }
+          expect(NodeFS.existsSync(NodePath.join(scratch, "filter-ran"))).toBe(false);
+        }).pipe(Effect.provide(services)),
+      15000,
+    );
+  }
+
+  it.effect("refuses a filter selected between attribute inspection and index creation", () =>
+    Effect.gen(function* () {
+      NodeFS.mkdirSync(repo);
+      git(repo, "init", "--initial-branch=trunk");
+      git(repo, "config", "filter.example.process", "echo invoked > ../filter-ran && exit 1");
+      write(repo, "project.md", "keep");
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const runner = makeVibeGitRunner(driver);
+      const ensure = yield* makeVibeRepositoryBootstrap(
+        {
+          ...runner,
+          run: (cwd, args, options) => {
+            if (args.includes("update-index"))
+              write(repo, ".gitattributes", "*.md filter=example\n");
+            return runner.run(cwd, args, options);
+          },
+        },
+        driver,
+        () => false,
+      );
+      expect(yield* ensure(repo)).toMatchObject({ kind: "folder", setupBlocked: true });
+      expect(NodeFS.existsSync(NodePath.join(scratch, "filter-ran"))).toBe(false);
+      expect(read(repo, "project.md")).toBe("keep");
+      expect(git(repo, "branch", "--list")).toBe("");
+      expect(NodeFS.existsSync(NodePath.join(repo, ".git/index.lock"))).toBe(false);
+    }).pipe(Effect.provide(services)),
+  );
+
   it.effect("refuses forbidden paths and symlink aliases before any init", () =>
     Effect.gen(function* () {
       NodeFS.mkdirSync(repo);

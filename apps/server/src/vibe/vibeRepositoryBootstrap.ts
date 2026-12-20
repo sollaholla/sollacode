@@ -30,8 +30,70 @@ async function hasMetadata(root: string) {
   }
 }
 
+// Git treats a bare repository as ordinary untracked files. Check each
+// ancestor once, even when ignore rules hide its HEAD from ls-files.
+function makeBaselineDirectoryCheck(root: string) {
+  const allowed = new Map<string, Promise<boolean>>();
+  const check = (dir: string): Promise<boolean> => {
+    const cached = allowed.get(dir);
+    if (cached) return cached;
+    const result = (async () => {
+      const path = NodePath.join(root, dir);
+      if (!(await statEntry(path))?.isDirectory()) return false;
+      if (await statEntry(NodePath.join(path, ".git"))) return false;
+      return !(
+        (await statEntry(NodePath.join(path, "HEAD"))) &&
+        (await statEntry(NodePath.join(path, "objects"))) &&
+        (await statEntry(NodePath.join(path, "refs")))
+      );
+    })();
+    allowed.set(dir, result);
+    return result;
+  };
+  return async (name: string) => {
+    for (let i = name.indexOf("/"); i >= 0; i = name.indexOf("/", i + 1)) {
+      if (!(await check(name.slice(0, i)))) return false;
+    }
+    return true;
+  };
+}
+
 const setupError = (detail: string) =>
   new VibeGitError({ operation: "Preparing Vibe repository", detail });
+
+// Attributes can change between check-attr and update-index. Disable each
+// configured driver for the write itself and fail closed on a new match.
+const disableImportFilters = Effect.fn("Vibe.disableImportFilters")(function* (
+  git: VibeGitRunner,
+  root: string,
+) {
+  const config = yield* git.run(root, [
+    "config",
+    "-z",
+    "--name-only",
+    "--get-regexp",
+    "^filter\\..*\\.(clean|process)$",
+  ]);
+  if (config.exitCode === 1) return [];
+  if (config.exitCode !== 0 || config.stdoutTruncated || /[=\uFFFD]/u.test(config.stdout))
+    return yield* setupError(
+      "Check the repository's Git filters before creating the first commit.",
+    );
+  const drivers = new Set(
+    config.stdout
+      .split("\0")
+      .filter(Boolean)
+      .map((key) => key.slice(0, key.lastIndexOf("."))),
+  );
+  return Array.from(drivers).flatMap((driver) => [
+    "-c",
+    driver + ".clean=",
+    "-c",
+    driver + ".process=",
+    "-c",
+    driver + ".required=true",
+  ]);
+});
 
 const initializeBranch = Effect.fn("Vibe.initializeBranch")(function* (
   git: VibeGitRunner,
@@ -63,8 +125,8 @@ const initializeBranch = Effect.fn("Vibe.initializeBranch")(function* (
     if (result.exitCode !== 0 || result.stdoutTruncated)
       return yield* setupError(
         "Git could not complete " +
-          (args[0] === "-c" ? "the commit" : args[0]) +
-          " for the initial snapshot. Check permissions and retry.",
+          (args[0] === "-c" ? "the snapshot" : args[0]) +
+          ". Check Git filters and permissions, then retry.",
       );
     return result.stdout;
   });
@@ -82,20 +144,6 @@ const initializeBranch = Effect.fn("Vibe.initializeBranch")(function* (
   ) {
     return yield* setupError("Select an existing Git branch before starting Vibe.");
   }
-  // Avoid running local clean filters on previously untracked files.
-  const filters = yield* git.run(root, [
-    "config",
-    "--local",
-    "--includes",
-    "--name-only",
-    "--get-regexp",
-    "^filter\\..*\\.(clean|process)$",
-  ]);
-  if (filters.exitCode !== 1)
-    return yield* setupError(
-      "Check the repository's Git filters before creating the first commit.",
-    );
-
   // Work on an isolated index. The primary index can already hold staged
   // changes (including secrets). Never commit or reset those entries.
   let installed = false;
@@ -139,18 +187,41 @@ const initializeBranch = Effect.fn("Vibe.initializeBranch")(function* (
       "Create the first Git commit manually for this large or unsupported file list.",
     );
   // Avoid recording device files, links outside the project or large local exports.
+  const allowedDirectory = makeBaselineDirectoryCheck(root);
   const paths = yield* Effect.forEach(
     candidates,
     (name) =>
       Effect.tryPromise(async () => {
+        if (!(await allowedDirectory(name))) return null;
         const entry = await statEntry(NodePath.join(root, name));
         return entry?.isFile() && entry.size <= 100 * 1024 * 1024 ? name : null;
       }),
     { concurrency: 16 },
   ).pipe(Effect.map((files) => files.filter((file) => file !== null)));
   const empty = (yield* run(["write-tree"], temp)).trim();
-  if (paths.length)
-    yield* run(["update-index", "--add", "-z", "--stdin"], temp, paths.join("\0") + "\0");
+  if (paths.length) {
+    // Query attributes with the same isolated index used for import. --all
+    // distinguishes an absent filter from a driver literally named "unspecified".
+    const filtered = new Set<string>();
+    const attributes = (yield* run(
+      ["check-attr", "-z", "--stdin", "--all"],
+      temp,
+      paths.join("\0") + "\0",
+    )).split("\0");
+    for (let i = 0; i < attributes.length - 1; i += 3) {
+      if (attributes[i + 1] === "filter" && attributes[i + 2] !== "unset")
+        filtered.add(attributes[i]!);
+    }
+    const plain = paths.filter((path) => !filtered.has(path));
+    if (plain.length) {
+      const overrides = yield* disableImportFilters(git, root);
+      yield* run(
+        [...overrides, "update-index", "--add", "-z", "--stdin"],
+        temp,
+        plain.join("\0") + "\0",
+      );
+    }
+  }
   const tree = (yield* run(["write-tree"], temp)).trim();
   const existing = yield* Effect.tryPromise(() => statEntry(index));
   if (existing) {

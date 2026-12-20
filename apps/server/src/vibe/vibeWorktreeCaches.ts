@@ -19,6 +19,11 @@ const sensitivePath =
   /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[\w.-]+)?|credentials\.json|secrets\.json|service-account[\w.-]*\.json|\.npmrc|\.netrc|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|[^/]+\.(?:pem|key|p12|pfx|jks|keystore))$/iu;
 const sensitiveDirectory = /(?:^|\/)\.?(?:secrets|credentials)\/$/iu;
 
+const baselineCredentials =
+  /^\.?(?:credentials?|secrets?|tokens?|passwords?|api[-_]?keys?|client[-_]?secrets?|private[-_]?keys?|service[-_]?account(?:key)?)(?:[._-].*)?$/iu;
+const baselinePrivateFiles =
+  /^(?:\.dev\.vars(?:\..*)?|id_(?:ed25519|ecdsa)_sk(?:\.pub)?|.*\.tfstate(?:\..*)?|(?:.*-)?firebase-adminsdk(?:-.*)?\.json)$/iu;
+
 /** Initial commits must also exclude sensitive names below arbitrary directory names. */
 export function excludeVibeBaselinePath(path: string): boolean {
   if (path.endsWith("/") || sensitivePath.test(path)) return true;
@@ -33,7 +38,9 @@ export function excludeVibeBaselinePath(path: string): boolean {
           part,
         ),
     ) ||
-    /^(?:\.env.*|\.DS_Store|\.git-credentials|\.pypirc|\.dockerconfigjson|\.htpasswd|\.authinfo|(?:credentials?|secrets?|tokens?|passwords?)(?:[.-].*)?|.*\.(?:tsbuildinfo|pyc|log|tmp|bak|swp|sqlite3?|db|zip|tgz|tar|gz|mobileprovision))$/iu.test(
+    baselineCredentials.test(file) ||
+    baselinePrivateFiles.test(file) ||
+    /^(?:\.env.*|\.DS_Store|\.git-credentials|\.pypirc|\.dockerconfigjson|\.htpasswd|\.authinfo|.*\.(?:tsbuildinfo|pyc|log|tmp|bak|swp|sqlite3?|db|zip|tgz|tar|gz|mobileprovision))$/iu.test(
       file,
     )
   );

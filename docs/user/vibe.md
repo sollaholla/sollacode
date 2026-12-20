@@ -20,7 +20,7 @@ For visual work, keep the item open to watch **Attachments** update as the build
 
 When you open a board with permission to run work, enable pickup or queue a task, Vibe prepares Git in the project folder. If the folder has no repository, Vibe creates one locally. If it has no first commit yet, Vibe takes an initial snapshot on the configured branch. Nothing is pushed. Opening the dashboard or viewing a board with read-only access leaves Git alone.
 
-The snapshot includes ordinary project files. It skips staged files, ignored paths, nested repositories, symlinks, files over 100 MiB, common caches and recognizable secret filenames. Keep private files in your ignore rules. Vibe leaves existing commits and your staging area intact.
+The snapshot includes ordinary project files. It skips staged and ignored files, nested repositories (including bare mirrors), symlinks, files over 100 MiB, common caches and recognizable secret filenames. Files with Git filter attributes stay local so the snapshot can run without invoking those filters. Vibe identifies secrets by filename alone. Add private paths to your ignore rules before opening the board. Vibe leaves existing commits and your staging area intact.
 
 ## When the board's computer is hard to reach
 
