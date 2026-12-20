@@ -624,7 +624,10 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     nextRunAt: row.nextRunAt,
     lastTriggeredAt: row.lastTriggeredAt,
     scheduleRunCount: row.scheduleRunCount,
-    workerActivityState: row.workerActivityState,
+    workerActivityState:
+      row.status === "needs-you" && row.workerActivityState === "retrying"
+        ? null
+        : row.workerActivityState,
     lastWorkerActivityAt: row.lastWorkerActivityAt,
     consecutiveInterruptCount: row.consecutiveInterruptCount,
     createdAt: row.createdAt,
@@ -1616,7 +1619,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         nextRunAt: item.nextRunAt ?? null,
         lastTriggeredAt: item.lastTriggeredAt ?? null,
         scheduleRunCount: item.scheduleRunCount ?? 0,
-        workerActivityState: item.workerActivityState ?? null,
+        workerActivityState:
+          item.status === "needs-you" && item.workerActivityState === "retrying"
+            ? null
+            : (item.workerActivityState ?? null),
         lastWorkerActivityAt: item.lastWorkerActivityAt ?? null,
         consecutiveInterruptCount: item.consecutiveInterruptCount ?? 0,
         updatedAt: item.updatedAt,

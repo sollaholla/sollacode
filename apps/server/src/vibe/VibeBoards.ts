@@ -22,6 +22,7 @@ import {
   MessageId,
   NonNegativeInt,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  type ProviderSession,
   ThreadId,
   VIBE_BOARD_STEER_PROMPT_SUMMARY_MAX_LENGTH,
   VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
@@ -146,6 +147,7 @@ import {
   VIBE_MERGE_RESOLUTION_DETAIL_MAX_LENGTH,
   VIBE_MERGE_RESOLUTION_MAX_FILES,
 } from "@t3tools/contracts";
+import { hasActiveSharedBuilder } from "./processRegistry.ts";
 import { getCachedVibeDeviceHardware } from "./hostHardware.ts";
 import {
   buildHostResourceView,
@@ -156,6 +158,7 @@ import {
   releaseHostResourceLeaseTx,
   requestHostResourceLeaseTx,
   revokeHostResourceLeaseTx,
+  type ReadLeaseTurn,
   type ReleaseResourceLeaseResult,
   type RequestResourceLeaseResult,
   type ResourceLeaseStatusResult,
@@ -1033,6 +1036,9 @@ export interface VibeBoardsShape {
     },
     VibeError
   >;
+  readonly readLeaseTurn: ReadLeaseTurn;
+  /** Called under the board lock when a transient failure clears. */
+  readonly saveResumedBuilder: (item: VibeItemRecord) => Effect.Effect<void, VibeError>;
   /** Reconciles host-wide FIFO resource leases against item states and the process registry. */
   readonly reconcileResourceLeases: () => Effect.Effect<void>;
   /** MCP: active worker requests a configured host resource lease. */
@@ -1238,6 +1244,19 @@ export function toVibeReview(
 const TRANSIENT_INTERRUPTION_ATTENTION_KINDS: ReadonlySet<
   NonNullable<VibeItem["attention"]>["kind"]
 > = new Set(["stopped", "turn-failed", "dispatch-failed", "scheduler-timeout", "no-submit"]);
+
+export const providerHasThreadWork = (
+  sessions: ReadonlyArray<ProviderSession>,
+  threadId: ThreadId,
+) =>
+  sessions.some(
+    (s) =>
+      s.threadId === threadId &&
+      (s.status === "running" ||
+        s.status === "connecting" ||
+        s.activeTurnId ||
+        (s.activeBackgroundTaskCount ?? 0) > 0),
+  );
 
 export const vibeThreadHasActiveTurn = (shell: OrchestrationThreadShell): boolean =>
   shell.archivedAt === null &&
@@ -1884,7 +1903,7 @@ export const make = Effect.gen(function* () {
   const engine = yield* Effect.serviceOption(OrchestrationEngine.OrchestrationEngineService);
   const serverConfig = yield* Effect.serviceOption(ServerConfig);
   const databaseStorage = yield* Effect.serviceOption(DatabaseStorage);
-  const intakeProvider = yield* Effect.serviceOption(ProviderService);
+  const providerService = yield* Effect.serviceOption(ProviderService);
   const retentionSettings = yield* Effect.serviceOption(ServerSettingsService);
   const hostPlatformOption = yield* Effect.serviceOption(HostProcessPlatform);
   const hostPlatform = Option.getOrUndefined(hostPlatformOption);
@@ -3697,29 +3716,59 @@ export const make = Effect.gen(function* () {
     }
   });
 
-  const isLeaseThreadTurnEnded = (threadId: ThreadId, leaseRequestedAt: IsoDateTime) =>
+  const readLeaseTurn: ReadLeaseTurn = (threadId, leaseRequestedAt) =>
     Effect.gen(function* () {
+      if (hasActiveSharedBuilder(threadId)) return "active" as const;
       const shellOpt = yield* projections
         .getThreadShellById(threadId)
         .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
-      if (Option.isNone(shellOpt)) return false;
+      if (Option.isNone(shellOpt)) return "unknown" as const;
       const shell = shellOpt.value;
-      const nowMs = yield* Clock.currentTimeMillis;
-      if (isThreadWorking(shell, nowMs)) return false;
-      if (shell.archivedAt !== null) return true;
+      if (shell.archivedAt !== null) return "ended" as const;
+      if (isThreadWorking(shell, yield* Clock.currentTimeMillis) || vibeThreadHasActiveTurn(shell))
+        return "active" as const;
+      if (isVibeWorkerThreadId(threadId) && Option.isSome(providerService)) {
+        // includeStale reads live adapters without consulting persisted bindings.
+        // Bound this last check because lease reconciliation holds a transaction.
+        const sessions = yield* providerService.value
+          .listSessions({ includeStale: true })
+          .pipe(Effect.timeoutOption(Duration.millis(250)));
+        if (Option.isNone(sessions)) return "unknown" as const;
+        if (providerHasThreadWork(sessions.value, threadId)) return "active" as const;
+      }
       const completedAt = shell.latestTurn?.completedAt ?? null;
       if (
-        completedAt !== null &&
-        shell.latestTurn?.state !== "running" &&
-        completedAt >= leaseRequestedAt
-      ) {
-        return true;
-      }
-      return (
+        (completedAt !== null &&
+          shell.latestTurn?.state !== "running" &&
+          completedAt >= leaseRequestedAt) ||
         shell.session?.status === "error" ||
         shell.session?.status === "stopped" ||
         shell.session?.status === "interrupted"
-      );
+      )
+        return "ended" as const;
+      return "unknown" as const;
+    });
+
+  const saveResumedBuilder: VibeBoardsShape["saveResumedBuilder"] = (item) =>
+    Effect.gen(function* () {
+      const outcome = yield* store
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* store.saveItem(item);
+            // This worker already resumed. Account for its current estimates in
+            // place, including a reservation released by an earlier server.
+            return yield* reconcileItemRequiredResourcesChangeTx({
+              store,
+              item,
+              nextRequiredResources: item.requiredResources ?? [],
+              now: item.updatedAt,
+              addSystemNote: addLeaseSystemNote,
+              readLeaseTurn,
+            });
+          }),
+        )
+        .pipe(Effect.mapError(storeFailure("restoring the builder reservation")));
+      yield* notifyLeaseChanges(outcome.changedProjects, outcome.wake);
     });
 
   const reconcileResourceLeases: VibeBoardsShape["reconcileResourceLeases"] = () =>
@@ -3737,7 +3786,7 @@ export const make = Effect.gen(function* () {
               store,
               now,
               addSystemNote: addLeaseSystemNote,
-              isThreadTurnEnded: isLeaseThreadTurnEnded,
+              readLeaseTurn,
             }),
           );
         }),
@@ -3852,7 +3901,7 @@ export const make = Effect.gen(function* () {
                 ...(unit !== undefined ? { unit } : {}),
                 now,
                 addSystemNote: addLeaseSystemNote,
-                isThreadTurnEnded: isLeaseThreadTurnEnded,
+                readLeaseTurn,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("requesting a host resource lease")));
@@ -3875,7 +3924,7 @@ export const make = Effect.gen(function* () {
                 ...(resource !== undefined ? { resource } : {}),
                 now,
                 addSystemNote: addLeaseSystemNote,
-                isThreadTurnEnded: isLeaseThreadTurnEnded,
+                readLeaseTurn,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("releasing a host resource lease")));
@@ -3938,7 +3987,7 @@ export const make = Effect.gen(function* () {
                   nextRequiredResources: resolved,
                   now,
                   addSystemNote: addLeaseSystemNote,
-                  isThreadTurnEnded: isLeaseThreadTurnEnded,
+                  readLeaseTurn,
                 });
               }),
             )
@@ -4062,7 +4111,7 @@ export const make = Effect.gen(function* () {
                 leaseId,
                 now,
                 addSystemNote: addLeaseSystemNote,
-                isThreadTurnEnded: isLeaseThreadTurnEnded,
+                readLeaseTurn,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("revoking a host resource lease")));
@@ -5024,8 +5073,9 @@ export const make = Effect.gen(function* () {
             if (shell.hasPendingApprovals || shell.hasPendingUserInput) return false;
             if (
               vibeThreadHasActiveTurn(shell) ||
-              (shell.session?.status !== "error" &&
-                shell.session?.status !== "interrupted" &&
+              hasActiveSharedBuilder(threadId) ||
+              ((isVibeWorkerThreadId(threadId) ||
+                (shell.session?.status !== "error" && shell.session?.status !== "interrupted")) &&
                 liveBackgroundTasks(shell, nowMs) !== null)
             ) {
               return true;
@@ -7101,7 +7151,7 @@ export const make = Effect.gen(function* () {
                 nextRequiredResources: resolvedRequiredResources,
                 now,
                 addSystemNote: addLeaseSystemNote,
-                isThreadTurnEnded: isLeaseThreadTurnEnded,
+                readLeaseTurn,
               }),
             )
             .pipe(Effect.mapError(storeFailure("reconciling item device resource leases")));
@@ -12049,12 +12099,12 @@ export const make = Effect.gen(function* () {
           return shell.session.providerInstanceId ?? shell.modelSelection.instanceId;
         }),
       );
-      if (Option.isNone(intakeProvider) || !message.trim())
+      if (Option.isNone(providerService) || !message.trim())
         return yield* new VibeInvalidRequestError({
           detail: "This request cannot accept a steering message.",
         });
       // Do not hold the board lock while waiting for provider I/O.
-      yield* intakeProvider.value
+      yield* providerService.value
         .sendTurn({
           threadId,
           input: message.trim(),
@@ -15080,6 +15130,8 @@ export const make = Effect.gen(function* () {
     reportDeployEta,
     failDeploy,
     clearInterruptHold,
+    readLeaseTurn,
+    saveResumedBuilder,
     reconcileResourceLeases,
     requestResourceLease,
     releaseResourceLease,

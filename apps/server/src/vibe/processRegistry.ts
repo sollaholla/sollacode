@@ -15,7 +15,10 @@ import {
   type VibeReleaseId,
   VIBE_MAX_NOTES_PER_ITEM,
 } from "@t3tools/contracts";
-import { publishSharedThreadObservation } from "../provider/sharedConversationRegistry.ts";
+import {
+  getSharedRequestContext,
+  publishSharedThreadObservation,
+} from "../provider/sharedConversationRegistry.ts";
 import { formatVibeChatInactiveDetail, formatVibeItemStatusLabel } from "@t3tools/shared/vibe";
 import { Clock, DateTime, Duration, Effect, Semaphore, Schema, Option } from "effect";
 import type { SqlClient } from "effect/unstable/sql/SqlClient";
@@ -46,6 +49,12 @@ interface Session {
   worktree: string;
   started: number;
   checkout: string | null;
+}
+
+// A pooled host can outlive a chat. Only an outstanding request for this
+// particular Builder is evidence of work.
+export function hasActiveSharedBuilder(threadId: ThreadId) {
+  return isVibeWorkerThreadId(threadId) && getSharedRequestContext(threadId) !== undefined;
 }
 
 export function trackedThread(id: string) {
@@ -388,6 +397,17 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
         if (snapshot !== row.snapshot || roots !== row.roots || launcher !== row.launcher)
           yield* sql`UPDATE vibe_process_sessions SET snapshot=${snapshot}, roots=${roots},launcher=${launcher} WHERE token=${token}`;
         if (live.length > 0) {
+          // A supervised command may be silent for longer than the shared
+          // monitor's idle deadline. Report only freshly inspected members.
+          const child = live[0]!;
+          if (!row.retiring && isVibeWorkerThreadId(row.thread_id)) {
+            publishSharedThreadObservation(ThreadId.make(row.thread_id), {
+              kind: "process.alive",
+              processId: token,
+              label: processLabel(child),
+              pid: child.pid,
+            });
+          }
           yield* sql`UPDATE vibe_resource_leases SET process_observed=1 WHERE process_token=${token} AND state='held' AND process_observed=0`;
         }
         continue;
@@ -473,6 +493,26 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
                   }
                 }
                 continue;
+              }
+              // The scheduler can insert a Needs you note between the original
+              // interruption and cleanup of another token for the same attempt.
+              // A new pickup, worker, or progress marker starts a new incident.
+              if (isVibeWorkerThreadId(row.thread_id) && settled) {
+                const [prior] = yield* sql<{ note_id: string }>`
+                  SELECT n.note_id FROM vibe_items i
+                  JOIN vibe_item_notes n ON n.item_id=i.item_id
+                  JOIN vibe_process_sessions s ON s.token=n.last_token
+                  WHERE i.item_id=${item.item_id} AND i.status='needs-you'
+                    AND i.attention_kind IN ('turn-failed','stopped')
+                    AND i.worker_thread_id=${row.thread_id} AND s.thread_id=i.worker_thread_id
+                    AND n.kind='system' AND n.interrupt_key=${outcomeKey}
+                    AND n.created_at>=coalesce(i.last_worker_activity_at,i.attention_at)
+                    AND n.created_at>=coalesce(i.prompt_dispatched_at,'')
+                    AND NOT EXISTS (SELECT 1 FROM vibe_item_notes p WHERE p.item_id=i.item_id
+                      AND p.kind='progress' AND p.rowid>n.rowid)
+                  LIMIT 1
+                `;
+                if (prior) continue;
               }
               const [latestNote] = yield* sql<{
                 note_id: string;
@@ -570,7 +610,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
                       activeReview?.status === "running" &&
                       activeReview.reviewer_thread_id === row.thread_id;
                   }
-                  if (!isActiveOwner) {
+                  if (!isActiveOwner || hasActiveSharedBuilder(ThreadId.make(row.thread_id))) {
                     continue;
                   }
                   const nextInterrupts = (stateRow.consecutive_interrupt_count ?? 0) + 1;
@@ -1080,13 +1120,15 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
         )
       ORDER BY rowid DESC
       LIMIT 16
-    `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Session>));
+    `;
     const valid = rows.filter((row) => validToken(row.token));
     if (valid.length === 0) return false;
     const inspected = yield* Effect.tryPromise(() => host.inspect(valid)).pipe(
-      Effect.timeoutOption(Duration.millis(VIBE_PROCESS_INSPECT_TIMEOUT_MS)),
-      Effect.map(Option.getOrElse(() => new Map<string, readonly JobProcess[]>())),
-      Effect.orElseSucceed(() => new Map<string, readonly JobProcess[]>()),
+      Effect.timeoutOrElse({
+        duration: Duration.millis(VIBE_PROCESS_INSPECT_TIMEOUT_MS),
+        orElse: () =>
+          Effect.fail(new VibeProcessError({ detail: "Timed out inspecting Vibe jobs" })),
+      }),
     );
     for (const row of valid) {
       const { live } = observe(row, inspected.get(row.token) ?? []);

@@ -146,6 +146,11 @@ const fixture = vi.hoisted(() => ({
   createItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   clearMergeWait: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  retryItem: vi.fn(
+    async (
+      _input: unknown,
+    ): Promise<{ _tag: "Success" } | { _tag: "Failure"; cause: unknown }> => ({ _tag: "Success" }),
+  ),
   steerItem: vi.fn(
     async (
       _args?: unknown,
@@ -516,6 +521,7 @@ vi.mock("../../state/vibe", () => ({
     acceptItem: { _tag: "acceptItem" },
     startItem: { _tag: "startItem" },
     clearMergeWait: { _tag: "clearMergeWait" },
+    retryItem: { _tag: "retryItem" },
     steerItem: { _tag: "steerItem" },
     moveItem: { _tag: "moveItem" },
     clearInterruptHold: { _tag: "clearInterruptHold" },
@@ -539,6 +545,7 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "createItem") return fixture.createItem;
     if (cmd?._tag === "startItem") return fixture.startItem;
     if (cmd?._tag === "clearMergeWait") return fixture.clearMergeWait;
+    if (cmd?._tag === "retryItem") return fixture.retryItem;
     if (cmd?._tag === "steerItem") return fixture.steerItem;
     if (cmd?._tag === "moveItem") return fixture.moveItem;
     if (cmd?._tag === "startProviderAccountSwitch") return fixture.startProviderAccountSwitch;
@@ -13258,6 +13265,79 @@ describe("VibeBoardPage", () => {
       }
     },
     20000,
+  );
+
+  defineTest(
+    "offers direct Retry once per request on Needs you cards with stale activity",
+    async () => {
+      const at = new Date(Date.now() - 18 * 60000).toISOString();
+      const item: VibeItem = {
+        ...makeItem("blocked", "needs-you"),
+        title: "Check GPU results",
+        workerActivityState: "retrying",
+        lastWorkerActivityAt: at,
+        attention: { kind: "turn-failed", message: "The agent's turn failed.", at },
+      };
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [item] }));
+      fixture.retryItem.mockClear().mockResolvedValueOnce({
+        _tag: "Failure",
+        cause: Cause.fail(new Error("Worker unavailable")),
+      });
+      const toast = vi.spyOn(toastManager, "add");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        const page = inBrowser ? (await import("vite-plus/test/browser")).page : null;
+        if (page) {
+          await import("../../index.css");
+          await page.viewport(1280, 820);
+        }
+        await render();
+        const retry = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Retry Check GPU results"]',
+        )!;
+        expect(retry.textContent).toBe("Retry");
+        expect(container.textContent).not.toContain("Retrying");
+        expect(container.textContent).toContain("The agent's turn failed.");
+        if (page) {
+          for (const width of [1280, 375]) {
+            await act(async () => page.viewport(width, 820));
+            await render();
+            if (width === 375)
+              await act(async () => page.getByRole("tab", { name: /^Needs you/ }).click());
+            document.documentElement.classList.toggle("dark", width === 375);
+            await act(async () => {
+              await new Promise((r) => setTimeout(r, 80));
+            });
+            retry.scrollIntoView({ block: "center" });
+            expect(retry.getBoundingClientRect().height).toBeGreaterThan(0);
+            expect(retry.getBoundingClientRect().height).toBeLessThan(40);
+          }
+        }
+        await act(async () => {
+          retry.click();
+          retry.click();
+        });
+        expect(fixture.retryItem).toHaveBeenCalledTimes(1);
+        expect(fixture.retryItem).toHaveBeenCalledWith({
+          environmentId: expect.any(String),
+          input: { itemId: item.itemId },
+        });
+        expect(toast).toHaveBeenCalledWith(
+          expect.objectContaining({ type: "error", description: "Worker unavailable" }),
+        );
+        expect(retry.disabled).toBe(false);
+        await act(async () => retry.click());
+        expect(fixture.retryItem).toHaveBeenCalledTimes(2);
+      } finally {
+        toast.mockRestore();
+        document.documentElement.classList.remove("dark");
+        await unmount();
+        container.remove();
+      }
+    },
   );
 
   defineTest(
