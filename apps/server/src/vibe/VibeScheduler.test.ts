@@ -12185,6 +12185,53 @@ describe("VibeBoards", () => {
     },
   );
 
+  for (const staged of [false, true]) {
+    it.effect(
+      `automatically stashes only overlapping edits before landing (staged: ${staged})`,
+      () =>
+        withReviewerEditRepo((world) =>
+          Effect.gen(function* () {
+            const boards = yield* setUp;
+            yield* boards.updateBoard({
+              projectId,
+              releaseApproval: "auto",
+              autoReleaseReview: false,
+            });
+            const repo = world.workspaceRoot;
+            NodeFS.writeFileSync(NodePath.join(repo, "other.txt"), "base");
+            gitOutput(repo, "add", "other.txt");
+            gitOutput(repo, "commit", "-m", "Add unrelated file");
+            const item = yield* startItem(world);
+            NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "app.txt"), "approved");
+            const review = yield* handInAndOpenReview(world, item.itemId);
+            yield* gradeAndSettle(world, review, passingGrades);
+            NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "pending");
+            if (staged) gitOutput(repo, "add", "app.txt");
+            NodeFS.writeFileSync(NodePath.join(repo, "other.txt"), "unrelated");
+            NodeFS.writeFileSync(NodePath.join(repo, "scratch.txt"), "private");
+            yield* (yield* VibeScheduler).drain;
+            const landed = yield* getItem(item.itemId);
+            assert.strictEqual(landed.status, "done", landed.attention?.message);
+            assert.strictEqual(gitOutput(repo, "show", "HEAD:app.txt"), "approved");
+            assert.strictEqual(gitOutput(repo, "show", "refs/stash:app.txt"), "pending");
+            assert.strictEqual(gitOutput(repo, "stash", "show", "--name-only"), "app.txt");
+            assert.strictEqual(
+              NodeFS.readFileSync(NodePath.join(repo, "other.txt"), "utf8"),
+              "unrelated",
+            );
+            assert.strictEqual(
+              NodeFS.readFileSync(NodePath.join(repo, "scratch.txt"), "utf8"),
+              "private",
+            );
+            const sha = gitOutput(repo, "rev-parse", "refs/stash");
+            assert.isTrue(
+              (yield* boards.snapshot(projectId)).notes.some((n) => n.text.includes(sha)),
+            );
+          }),
+        ),
+    );
+  }
+
   it.effect(
     "stashes overlapping target local changes on retryItem({ stashTargetChanges: true }) and allows moving a merge-blocked item to the end of the queue",
     () => {
@@ -12208,9 +12255,10 @@ describe("VibeBoards", () => {
         const firstReview = yield* handInAndOpenReview(world, first.itemId);
         yield* gradeAndSettle(world, firstReview, passingGrades);
 
-        // Leave overlapping uncommitted edits + an untracked file in checked-out main.
+        // Unrelated staged work requires the explicit stash path.
         NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "uncommitted local edit\n");
         NodeFS.writeFileSync(NodePath.join(repo, "local-notes.txt"), "keep me\n");
+        gitOutput(repo, "add", "local-notes.txt");
 
         yield* boards.shipRelease({ projectId });
         yield* scheduler.drain;
@@ -12256,6 +12304,8 @@ describe("VibeBoards", () => {
         const secondReview = yield* handInAndOpenReview(world, second.itemId);
         yield* gradeAndSettle(world, secondReview, passingGrades);
         NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "dirty again\n");
+        NodeFS.writeFileSync(NodePath.join(repo, "other.txt"), "stage separately");
+        gitOutput(repo, "add", "other.txt");
 
         const release = yield* boards.shipRelease({ projectId });
         yield* scheduler.drain;

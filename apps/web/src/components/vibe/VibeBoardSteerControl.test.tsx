@@ -39,7 +39,6 @@ vi.mock("@tanstack/react-router", () => ({
 import {
   resolveEffectiveBoardSteering,
   VibeBoardSteerDialog,
-  VibeBoardSteeringChatLink,
   VibeBoardSteeringStrip,
   type VibeBoardSteerHandler,
   type VibeBoardSteerOutcome,
@@ -236,22 +235,16 @@ describe("resolveEffectiveBoardSteering", () => {
   });
 });
 
-describe("VibeBoardSteeringStrip & VibeBoardSteeringChatLink", () => {
+describe("VibeBoardSteeringStrip", () => {
   it("shows Steering status, prompt summary, clickable steering chat link, and Stop while active, then clears cleanly when inactive", async () => {
     const onStop = vi.fn();
     await act(async () => {
       root!.render(
-        <div>
-          <VibeBoardSteeringStrip
-            environmentId={ENV_ID}
-            steering={makeSteering({ active: true })}
-            onStop={onStop}
-          />
-          <VibeBoardSteeringChatLink
-            environmentId={ENV_ID}
-            steering={makeSteering({ active: true })}
-          />
-        </div>,
+        <VibeBoardSteeringStrip
+          environmentId={ENV_ID}
+          steering={makeSteering({ active: true })}
+          onStop={onStop}
+        />,
       );
     });
 
@@ -285,35 +278,19 @@ describe("VibeBoardSteeringStrip & VibeBoardSteeringChatLink", () => {
     });
     expect(onStop).toHaveBeenCalledTimes(1);
 
-    // Once inactive, Steering status strip clears while standalone follow-up link remains reachable.
     await act(async () => {
       root!.render(
-        <div>
-          <VibeBoardSteeringStrip
-            environmentId={ENV_ID}
-            steering={makeSteering({ active: false })}
-            onStop={onStop}
-          />
-          <VibeBoardSteeringChatLink
-            environmentId={ENV_ID}
-            steering={makeSteering({ active: false })}
-          />
-        </div>,
+        <VibeBoardSteeringStrip
+          environmentId={ENV_ID}
+          steering={makeSteering({ active: false })}
+          onStop={onStop}
+        />,
       );
     });
 
     expect(container!.querySelector('[data-testid="vibe-board-steering-status"]')).toBeNull();
     expect(container!.querySelector('[data-testid="vibe-board-steering-strip"]')).toBeNull();
-    const followUpLink = container!.querySelector<HTMLAnchorElement>(
-      '[data-testid="vibe-board-steering-chat-link"]',
-    );
-    expect(followUpLink).not.toBeNull();
-    expect(followUpLink!.getAttribute("href")).toBe(
-      `/${encodeURIComponent(ENV_ID)}/${encodeURIComponent(STEER_THREAD_ID)}`,
-    );
-    expect(followUpLink!.className).toContain("h-7");
-    expect(followUpLink!.className).toContain("rounded-[10px]");
-    expect(followUpLink!.className).toContain("border-[var(--line-strong)]");
+    expect(container!.querySelector('[data-testid="vibe-board-steering-chat-link"]')).toBeNull();
   });
 });
 
