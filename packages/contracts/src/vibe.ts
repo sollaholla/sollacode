@@ -7,6 +7,7 @@ import {
   NonNegativeInt,
   ProjectId,
   ThreadId,
+  TurnId,
   TrimmedNonEmptyString,
   TrimmedString,
 } from "./baseSchemas.ts";
@@ -1837,6 +1838,14 @@ export const VibeAutoIntakeResult = Schema.Struct({
   intakeId: Schema.optionalKey(VibeAutoIntakeRunId),
 });
 export type VibeAutoIntakeResult = typeof VibeAutoIntakeResult.Type;
+
+export const VibeAutoIntakeSteerInput = Schema.Struct({
+  projectId: ProjectId,
+  threadId: ThreadId,
+  activeTurnId: TurnId,
+  message: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_STEER_MESSAGE_MAX_LENGTH)),
+});
+export type VibeAutoIntakeSteerInput = typeof VibeAutoIntakeSteerInput.Type;
 
 export const VibeAutoIntakeRetryInput = Schema.Struct({
   projectId: ProjectId,

@@ -2118,6 +2118,63 @@ describe("VibeScheduler in a folder project", () => {
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
+  for (const delivery of ["sleeping", "bound", "absent"] as const) {
+    it.effect(
+      `manual front Retry queues once before Start with ${delivery} builder delivery`,
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const item = yield* startItem(world);
+          const { workerThreadId: threadId, promptMessageId: messageId } = item;
+          assert.ok(threadId && messageId);
+          const at = DateTime.formatIso(yield* DateTime.now);
+          yield* boards.store.saveItem({
+            ...item,
+            status: "needs-you",
+            attention: { kind: "dispatch-failed", at, message: "Startup stalled." },
+          });
+          if (delivery === "sleeping") {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`INSERT INTO thread_work_obligations
+            (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
+             next_attempt_at, created_at, updated_at)
+            VALUES ('delivery', ${threadId}, ${`turn-start:${messageId}`}, 'active-turn-recovery',
+              'sleeping', 'codex', ${at}, ${at}, ${at})`;
+          } else if (delivery === "bound") {
+            yield* settleTurn(world, { threadId, messageId, state: "completed" });
+          }
+          yield* boards.updateBoard({ projectId, autoDequeue: false });
+          const neighbor = yield* boards.createItem({
+            projectId,
+            title: "Other item",
+            description: "Wait here.",
+          });
+          const queued = yield* boards.retryItem(item.itemId, "front");
+          assert.strictEqual(queued.status, "queued");
+          yield* Effect.flip(boards.retryItem(item.itemId, "front"));
+          yield* drainSettled;
+          const snapshot = yield* boards.snapshot(projectId);
+          assert.strictEqual(snapshot.board.autoDequeue, false);
+          assert.deepEqual(
+            snapshot.items.filter((row) => row.status === "queued").map((row) => row.itemId),
+            [item.itemId, neighbor.itemId],
+          );
+          const saved = yield* getItem(item.itemId);
+          assert.isNull(saved.attention);
+          assert.strictEqual(saved.promptMessageId, messageId);
+          assert.strictEqual(saved.promptDispatchedAt, item.promptDispatchedAt);
+          assert.lengthOf(turnStarts(world), 1);
+          yield* boards.startItem(item.itemId);
+          yield* drainSettled;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+          assert.strictEqual((yield* getItem(neighbor.itemId)).status, "queued");
+          assert.lengthOf(turnStarts(world), delivery === "absent" ? 2 : 1);
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+  }
+
   for (const delivery of ["sleeping", "bound"] as const) {
     it.effect(`manual Retry keeps the original ${delivery} builder delivery`, () => {
       const world = newWorld();

@@ -130,6 +130,7 @@ const fixture = vi.hoisted(() => ({
       >
     >(),
   renameTag: vi.fn(async () => ({ _tag: "Success" })),
+  steerAutoIntake: vi.fn(async (_input: unknown) => ({ _tag: "Success" })),
   autoIntake: vi.fn(async (_args?: unknown) => ({
     _tag: "Success" as const,
     value: { threadId: "thread-intake-1" as ThreadId },
@@ -507,6 +508,7 @@ vi.mock("../../state/vibe", () => ({
     steerBoard: { _tag: "steerBoard" },
     setWorktreeRetention: { _tag: "setWorktreeRetention" },
     createItem: { _tag: "createItem" },
+    steerAutoIntake: { _tag: "steerAutoIntake" },
     autoIntake: { _tag: "autoIntake" },
     renameTag: { _tag: "renameTag" },
     shipRelease: { _tag: "shipRelease" },
@@ -530,6 +532,7 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "updateBoard") return fixture.updateBoard;
     if (cmd?._tag === "steerBoard") return fixture.steerBoard;
     if (cmd?._tag === "renameTag") return fixture.renameTag;
+    if (cmd?._tag === "steerAutoIntake") return fixture.steerAutoIntake;
     if (cmd?._tag === "autoIntake") return fixture.autoIntake;
     if (cmd?._tag === "interruptTurn") return fixture.interruptTurn;
     if (cmd?._tag === "setWorktreeRetention") return fixture.setWorktreeRetention;
@@ -9448,6 +9451,91 @@ describe("VibeBoardPage", () => {
     },
   );
 
+  defineTest(
+    "steers the selected Auto-route once and discards cancelled or stale input",
+    async () => {
+      if (inBrowser) await import("../../index.css");
+      fixture.steerAutoIntake.mockClear();
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
+      const requests = ["First", "Second"].map((title) => ({
+        id: `${VIBE_INTAKE_THREAD_ID_PREFIX}${PROJECT_ID}:${title}` as ThreadId,
+        title,
+        createdAt: new Date().toISOString(),
+        archivedAt: null,
+        session: { status: "running", activeTurnId: "turn-" + title },
+        latestTurn: {
+          state: "running" as const,
+          startedAt: new Date().toISOString(),
+          completedAt: null,
+        },
+        pendingWork: null,
+        backgroundTasks: null,
+        latestToolSummary: null,
+      }));
+      fixture.projectThreads = requests;
+      const container = document.createElement("div");
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const trigger = (title: string) =>
+        container.querySelector<HTMLButtonElement>(
+          `button[aria-label="Steer Auto-route: ${title}"]`,
+        )!;
+      const open = async (title: string) => {
+        await act(async () => trigger(title).click());
+        const editor = container.querySelector<HTMLTextAreaElement>(
+          `textarea[aria-label="Steering instruction for ${title}"]`,
+        )!;
+        expect(document.activeElement).toBe(editor);
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+            editor,
+            "  Only mobile  ",
+          );
+          editor.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        return editor;
+      };
+      try {
+        await render();
+        await open("First");
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('button[aria-label="Cancel steering"]')!
+            .click(),
+        );
+        expect(document.activeElement).toBe(trigger("First"));
+        expect(fixture.steerAutoIntake).not.toHaveBeenCalled();
+        const editor = await open("Second");
+        await act(async () => {
+          for (let i = 0; i < 2; i++)
+            editor.dispatchEvent(
+              new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+            );
+        });
+        expect(fixture.steerAutoIntake).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: {
+            projectId: PROJECT_ID,
+            threadId: requests[1]!.id,
+            activeTurnId: "turn-Second",
+            message: "Only mobile",
+          },
+        });
+        await open("First");
+        fixture.projectThreads = [requests[1]!];
+        await render();
+        expect(trigger("First")).toBeNull();
+        expect(
+          container.querySelector('textarea[aria-label="Steering instruction for First"]'),
+        ).toBeNull();
+        expect(fixture.steerAutoIntake).toHaveBeenCalledTimes(1);
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
   it("renders active Auto-route intake chats in Queue with open-chat link, cancel action, and automatic clearing", async () => {
     const intakeThreadId = `${VIBE_INTAKE_THREAD_ID_PREFIX}${PROJECT_ID}:abc123` as ThreadId;
     const finishedIntakeId = `${VIBE_INTAKE_THREAD_ID_PREFIX}${PROJECT_ID}:done99` as ThreadId;
@@ -9526,7 +9614,9 @@ describe("VibeBoardPage", () => {
             resolveInterrupt = resolve;
           }),
       );
-      const cancelBtn = card.querySelector<HTMLButtonElement>("button");
+      const cancelBtn = card.querySelector<HTMLButtonElement>(
+        'button[aria-label^="Cancel Auto-route:"]',
+      );
       expect(cancelBtn?.textContent).toContain("Cancel");
 
       await act(async () => {
@@ -9666,7 +9756,9 @@ describe("VibeBoardPage", () => {
         _tag: "Failure",
         cause: Cause.fail(new Error("Remote unreachable")),
       });
-      const cancelBtn = card.querySelector<HTMLButtonElement>("button")!;
+      const cancelBtn = card.querySelector<HTMLButtonElement>(
+        'button[aria-label^="Cancel Auto-route:"]',
+      )!;
       await act(async () => {
         cancelBtn.click();
       });
@@ -12133,7 +12225,9 @@ describe("VibeBoardPage", () => {
 
   it("supports board-level Steer action, active Steering status, clickable steering chat link, Stop, and clean reset across desktop and mobile", async () => {
     const steerThreadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:steer-42` as ThreadId;
-    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [{ ...makeItem("tagged", "queued"), tags: ["ui" as VibeTag] }] }),
+    );
     const container = document.createElement("div");
     document.body.appendChild(container);
     const { render, unmount } = renderBoard(container);
@@ -12175,7 +12269,7 @@ describe("VibeBoardPage", () => {
       // Server snapshot pushes active Steering state -> Steering status & clickable chat link appear
       fixture.boardResult = AsyncResult.success(
         makeSnapshot({
-          items: [],
+          items: [{ ...makeItem("tagged", "queued"), tags: ["ui" as VibeTag] }],
           steering: {
             active: true,
             threadId: steerThreadId,
@@ -12191,6 +12285,13 @@ describe("VibeBoardPage", () => {
       );
       expect(statusBadge?.textContent).toBe("Steering");
       expect(statusBadge?.getAttribute("role")).toBe("status");
+      expect(container.querySelector('[data-testid="vibe-board-steer-button"]')).toBeNull();
+      const filter = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-filter-toggle"]',
+      )!;
+      await act(async () => filter.click());
+      expect(filter.getAttribute("aria-expanded")).toBe("true");
+      await act(async () => filter.click());
       const activeChatLink = container.querySelector<HTMLAnchorElement>(
         '[data-testid="vibe-board-steering-chat-link"]',
       );
@@ -12214,7 +12315,7 @@ describe("VibeBoardPage", () => {
       // Once steering finishes/stops, Steering status clears cleanly while Steering chat link remains reachable for follow-ups
       fixture.boardResult = AsyncResult.success(
         makeSnapshot({
-          items: [],
+          items: [{ ...makeItem("tagged", "queued"), tags: ["ui" as VibeTag] }],
           steering: {
             active: false,
             threadId: steerThreadId,
@@ -12236,6 +12337,12 @@ describe("VibeBoardPage", () => {
         environmentId: ENV_ID,
         threadId: steerThreadId,
       });
+      const restored = container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="vibe-board-steer-button"]',
+      );
+      expect(restored).toHaveLength(1);
+      await act(async () => restored[0]!.click());
+      expect(document.querySelector('[data-slot="dialog-popup"] textarea')).not.toBeNull();
     } finally {
       await unmount();
       container.remove();
@@ -12246,10 +12353,11 @@ describe("VibeBoardPage", () => {
     "renders board-level Steer controls and active Steering strip cleanly across desktop and narrow 375px mobile in light and dark themes",
     async () => {
       const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
       const steerThreadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:steer-geo` as ThreadId;
       fixture.boardResult = AsyncResult.success(
         makeSnapshot({
-          items: [],
+          items: [{ ...makeItem("tagged", "queued"), tags: ["ui" as VibeTag] }],
           steering: {
             active: true,
             threadId: steerThreadId,
@@ -12278,7 +12386,15 @@ describe("VibeBoardPage", () => {
           const desktopLink = container.querySelector<HTMLAnchorElement>(
             '[data-testid="vibe-board-steering-chat-link"]',
           )!;
-          expect(desktopSteerBtn.getBoundingClientRect().height).toBeLessThanOrEqual(32);
+          expect(desktopSteerBtn).toBeNull();
+          const tools = container.querySelector<HTMLElement>(
+            '[data-slot="vibe-board-summary-tools"]',
+          )!;
+          const filter = tools.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-filter-toggle"]',
+          )!;
+          expect(filter.getBoundingClientRect().width).toBeGreaterThan(0);
+          expect(tools.clientWidth).toBeLessThanOrEqual(filter.offsetWidth + 1);
           expect(desktopLink.getBoundingClientRect().height).toBeLessThanOrEqual(28);
           expect(desktopStrip.scrollWidth).toBeLessThanOrEqual(desktopStrip.clientWidth + 1);
 

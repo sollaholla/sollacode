@@ -76,6 +76,7 @@ import {
   type VibeReleaseId,
   type VibeTag,
   type VibeTagStylesMap,
+  TurnId,
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { KeepWorktreeSwitch, StorageSummary, WorktreeRow, storageRows } from "./WorktreeStorage";
@@ -2349,6 +2350,7 @@ export function VibeBoardPage({
   const createItem = useAtomCommand(vibeEnvironment.createItem, { reportFailure: false });
   const updateItem = useAtomCommand(vibeEnvironment.updateItem, { reportFailure: false });
   const autoIntake = useAtomCommand(vibeEnvironment.autoIntake, { reportFailure: false });
+  const steerAutoIntake = useAtomCommand(vibeEnvironment.steerAutoIntake, { reportFailure: false });
   const retryAutoIntake = useAtomCommand(vibeEnvironment.retryAutoIntake, {
     reportFailure: false,
   });
@@ -6465,23 +6467,18 @@ export function VibeBoardPage({
                 data-slot="vibe-board-summary-tools"
                 className="flex shrink-0 flex-wrap items-center gap-1.5"
               >
-                <button
-                  type="button"
-                  data-testid="vibe-board-steer-button"
-                  aria-label={
-                    boardSteeringActive ? "Board steering is running" : "Steer Vibe board"
-                  }
-                  onClick={() => setBoardSteerOpen(true)}
-                  className={cn(
-                    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
-                    boardSteeringActive
-                      ? "border-sky-500/40 bg-sky-500/12 text-sky-800 hover:bg-sky-500/20 dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-200"
-                      : "border-[var(--line-strong)] bg-background/80 text-muted-foreground hover:border-foreground/60 hover:bg-background hover:text-foreground",
-                  )}
-                >
-                  <CompassIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>Steer</span>
-                </button>
+                {!boardSteeringActive ? (
+                  <button
+                    type="button"
+                    data-testid="vibe-board-steer-button"
+                    aria-label="Steer Vibe board"
+                    onClick={() => setBoardSteerOpen(true)}
+                    className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] border border-[var(--line-strong)] bg-background/80 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/60 hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    <CompassIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Steer</span>
+                  </button>
+                ) : null}
                 <VibeBoardSteeringChatLink environmentId={environmentId} steering={boardSteering} />
                 {openQuestionItemCount > 0 ? (
                   <button
@@ -7565,7 +7562,19 @@ export function VibeBoardPage({
                       >
                         {activeAutoIntakeThreads.map((thread) => (
                           <VibeAutoIntakeCard
-                            key={thread.id}
+                            key={`${environmentId}:${thread.id}:${thread.session?.activeTurnId ?? ""}`}
+                            onSteer={async (activeTurnId, message) => {
+                              const result = await steerAutoIntake({
+                                environmentId,
+                                input: {
+                                  projectId,
+                                  threadId: thread.id,
+                                  activeTurnId: TurnId.make(activeTurnId),
+                                  message,
+                                },
+                              });
+                              if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+                            }}
                             environmentId={environmentId}
                             thread={thread}
                             cancelling={cancellingIntakeThreadIds.has(thread.id)}
