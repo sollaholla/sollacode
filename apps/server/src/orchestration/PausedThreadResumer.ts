@@ -114,10 +114,22 @@ export const makePausedThreadResumer = Effect.gen(function* () {
       ),
     );
 
+  interface ResumeModelSyncHooks {
+    readonly onThreadModelSwitched?: (
+      threadId: ThreadId,
+      modelSelection: ModelSelection,
+    ) => Effect.Effect<void>;
+    readonly withChatModelUpdateGuard?: <A, E, R>(
+      threadId: ThreadId,
+      effect: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E, R>;
+  }
+
   /** Starts one chat again; false when it no longer needs it. */
   const start = Effect.fn("PausedThreadResumer.start")(function* (
     threadId: ThreadId,
     modelSelection: ModelSelection | undefined,
+    hooks?: ResumeModelSyncHooks,
   ) {
     const shell = yield* projection.getThreadShellById(threadId);
     if (Option.isNone(shell) || !isPausedShell(shell.value)) return false;
@@ -127,15 +139,32 @@ export const makePausedThreadResumer = Effect.gen(function* () {
     });
     const unsent = Option.isSome(detail) ? undeliveredMessageId(detail.value) : null;
     const createdAt = DateTime.formatIso(yield* DateTime.now);
+    const runGuarded = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      modelSelection !== undefined && hooks?.withChatModelUpdateGuard !== undefined
+        ? hooks.withChatModelUpdateGuard(threadId, effect)
+        : effect;
     if (unsent !== null) {
       // Normally already moved by `resume`; not when it was mid-turn then.
-      if (modelSelection !== undefined)
-        yield* engine.dispatch({
-          type: "thread.meta.update",
-          commandId: commandId(),
-          threadId,
-          modelSelection,
-        });
+      if (modelSelection !== undefined) {
+        yield* runGuarded(
+          engine
+            .dispatch({
+              type: "thread.meta.update",
+              commandId: commandId(),
+              threadId,
+              modelSelection,
+            })
+            .pipe(
+              Effect.tap(() =>
+                hooks?.onThreadModelSwitched !== undefined
+                  ? hooks
+                      .onThreadModelSwitched(threadId, modelSelection)
+                      .pipe(Effect.ignoreCause({ log: true }))
+                  : Effect.void,
+              ),
+            ),
+        );
+      }
       yield* engine.dispatch({
         type: "thread.queued-message.send-now",
         commandId: commandId(),
@@ -145,30 +174,46 @@ export const makePausedThreadResumer = Effect.gen(function* () {
       });
       return true;
     }
-    yield* engine.dispatch({
-      type: "thread.turn.start",
-      commandId: commandId(),
-      threadId,
-      message: {
-        messageId: MessageId.make(NodeCrypto.randomUUID()),
-        role: "user",
-        text: RESUME_PROMPT,
-        attachments: [],
-      },
-      ...(modelSelection === undefined ? {} : { modelSelection }),
-      runtimeMode: shell.value.runtimeMode,
-      interactionMode: shell.value.interactionMode,
-      createdAt,
-    });
+    yield* runGuarded(
+      engine
+        .dispatch({
+          type: "thread.turn.start",
+          commandId: commandId(),
+          threadId,
+          message: {
+            messageId: MessageId.make(NodeCrypto.randomUUID()),
+            role: "user",
+            text: RESUME_PROMPT,
+            attachments: [],
+          },
+          ...(modelSelection === undefined ? {} : { modelSelection }),
+          runtimeMode: shell.value.runtimeMode,
+          interactionMode: shell.value.interactionMode,
+          createdAt,
+        })
+        .pipe(
+          Effect.tap(() =>
+            modelSelection !== undefined && hooks?.onThreadModelSwitched !== undefined
+              ? hooks
+                  .onThreadModelSwitched(threadId, modelSelection)
+                  .pipe(Effect.ignoreCause({ log: true }))
+              : Effect.void,
+          ),
+        ),
+    );
     return true;
   });
 
   /** Resumes one chat and reports how it went; null when there was nothing to do. */
-  const resumeOne = (threadId: ThreadId, modelSelection: ModelSelection | undefined) =>
+  const resumeOne = (
+    threadId: ThreadId,
+    modelSelection: ModelSelection | undefined,
+    hooks?: ResumeModelSyncHooks,
+  ) =>
     Effect.gen(function* () {
       // Listening before the start, so a refusal right after it is not missed.
       const outcome = yield* outcomeOf(threadId).pipe(Effect.forkChild({ startImmediately: true }));
-      const started = yield* start(threadId, modelSelection);
+      const started = yield* start(threadId, modelSelection, hooks);
       if (!started) {
         yield* Fiber.interrupt(outcome);
         return null;
@@ -186,6 +231,7 @@ export const makePausedThreadResumer = Effect.gen(function* () {
   const switchAll = Effect.fn("PausedThreadResumer.switchAll")(function* (
     threadIds: ReadonlyArray<ThreadId>,
     modelSelection: ModelSelection,
+    hooks?: ResumeModelSyncHooks,
   ) {
     for (const threadId of threadIds) {
       const shell = yield* projection.getThreadShellById(threadId);
@@ -193,17 +239,31 @@ export const makePausedThreadResumer = Effect.gen(function* () {
       const { archivedAt, session, modelSelection: current } = shell.value;
       if (archivedAt !== null || session?.activeTurnId != null) continue;
       if (Equal.equals(current, modelSelection)) continue;
-      yield* engine.dispatch({
-        type: "thread.meta.update",
-        commandId: commandId(),
-        threadId,
-        modelSelection,
-      });
+      const dispatchAndSync = engine
+        .dispatch({
+          type: "thread.meta.update",
+          commandId: commandId(),
+          threadId,
+          modelSelection,
+        })
+        .pipe(
+          Effect.tap(() =>
+            hooks?.onThreadModelSwitched !== undefined
+              ? hooks
+                  .onThreadModelSwitched(threadId, modelSelection)
+                  .pipe(Effect.ignoreCause({ log: true }))
+              : Effect.void,
+          ),
+        );
+      yield* hooks?.withChatModelUpdateGuard !== undefined
+        ? hooks.withChatModelUpdateGuard(threadId, dispatchAndSync)
+        : dispatchAndSync;
     }
   });
 
   const runThrough = Effect.fn("PausedThreadResumer.run")(function* (
     input: OrchestrationResumePausedThreadsInput,
+    hooks?: ResumeModelSyncHooks,
   ) {
     if (
       input.afterThreadId !== undefined &&
@@ -213,7 +273,7 @@ export const makePausedThreadResumer = Effect.gen(function* () {
       return;
     }
     for (const threadId of input.threadIds) {
-      const outcome = yield* resumeOne(threadId, input.modelSelection).pipe(
+      const outcome = yield* resumeOne(threadId, input.modelSelection, hooks).pipe(
         Effect.catch((cause) =>
           Effect.logWarning("could not resume a paused chat", { threadId, cause }).pipe(
             Effect.as(null),
@@ -253,16 +313,17 @@ export const makePausedThreadResumer = Effect.gen(function* () {
     /** Starts a run in the background, replacing any run still going. */
     resume: Effect.fn("PausedThreadResumer.resume")(function* (
       input: OrchestrationResumePausedThreadsInput,
+      hooks?: ResumeModelSyncHooks,
     ) {
       yield* stop;
       if (input.modelSelection !== undefined) {
-        yield* switchAll(input.threadIds, input.modelSelection).pipe(
+        yield* switchAll(input.threadIds, input.modelSelection, hooks).pipe(
           Effect.catch((cause) =>
             Effect.logWarning("could not switch every paused chat", { cause }),
           ),
         );
       }
-      const fiber: Fiber.Fiber<void> = yield* runThrough(input).pipe(
+      const fiber: Fiber.Fiber<void> = yield* runThrough(input, hooks).pipe(
         Effect.raceFirst(stoppedByPerson(input)),
         Effect.ignore,
         Effect.ensuring(

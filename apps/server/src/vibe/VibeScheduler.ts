@@ -894,8 +894,6 @@ export const make = Effect.gen(function* () {
     );
   /** Per chat: the finished turn last seen and since when, for the settle check. */
   const settleSeen = new Map<string, { readonly key: string; readonly since: number }>();
-  /** Per chat: model key last synced to the thread so back-to-back polls do not double-switch. */
-  const lastSyncedModel = new Map<string, string>();
   /** Per chat: incomplete turn id already auto-resumed after a restart. */
   const resumedIncompleteTurns = new Map<string, string>();
   /** Done items whose worker, advisor, and reviewer threads have all been verified settled. */
@@ -2393,7 +2391,7 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       if (input.desiredModel === null) return false;
       if (sameModelSelection(input.shell.modelSelection, input.desiredModel)) {
-        lastSyncedModel.delete(input.threadId);
+        yield* boards.clearThreadModelSynced(input.threadId);
         return false;
       }
       // A settings prompt cannot replace a brief still owned by the
@@ -2412,12 +2410,58 @@ export const make = Effect.gen(function* () {
         )
           return false;
       }
-      const key = modelSelectionKey(input.desiredModel);
-      if (lastSyncedModel.get(input.threadId) === key) {
+
+      const desiredModel = input.desiredModel;
+      // Coordinate with in-flight user chat model commands and persisted role
+      // overrides under the board lock so a concurrent chat Apply/update can
+      // never be reverted by a stale snapshot or racing sync pass.
+      const canDispatchSwitch = yield* boards.withLock(
+        Effect.gen(function* () {
+          if (yield* boards.isThreadModelSynced(input.threadId, desiredModel)) {
+            return false;
+          }
+          if (input.roleLabel !== "release") {
+            const latestItem = Option.getOrNull(
+              yield* store
+                .getItem(input.item.itemId)
+                .pipe(Effect.orElseSucceed(() => Option.none<VibeItemRecord>())),
+            );
+            if (latestItem !== null) {
+              const snapshotOverride =
+                input.roleLabel === "builder"
+                  ? (input.item.builderModelSelection ?? null)
+                  : input.roleLabel === "reviewer"
+                    ? (input.item.reviewerModelSelection ?? null)
+                    : (input.item.advisorModelSelection ?? null);
+              const latestOverride =
+                input.roleLabel === "builder"
+                  ? (latestItem.builderModelSelection ?? null)
+                  : input.roleLabel === "reviewer"
+                    ? (latestItem.reviewerModelSelection ?? null)
+                    : (latestItem.advisorModelSelection ?? null);
+              const sameOverride =
+                snapshotOverride === latestOverride ||
+                (snapshotOverride !== null &&
+                  latestOverride !== null &&
+                  sameModelSelection(snapshotOverride, latestOverride));
+              if (!sameOverride) {
+                return false;
+              }
+            }
+          }
+          yield* boards.recordThreadModelSynced({
+            threadId: input.threadId,
+            projectId: input.item.projectId,
+            modelSelection: desiredModel,
+          });
+          return true;
+        }),
+      );
+      if (!canDispatchSwitch) {
         return false;
       }
 
-      const description = describeModelSelection(input.desiredModel);
+      const description = describeModelSelection(desiredModel);
       const session = input.shell.session;
       const runningTurnId =
         session?.status === "running" && session.activeTurnId !== null
@@ -2444,7 +2488,7 @@ export const make = Effect.gen(function* () {
           ...(input.review
             ? { reviewerFollowUp: { kind: "switch" as const, review: input.review } }
             : {}),
-          modelSelection: input.desiredModel,
+          modelSelection: desiredModel,
           ...(runningTurnId !== null ? { expectedActiveTurnId: runningTurnId } : {}),
         }).pipe(Effect.result);
         // If the running turn finished right before our guarded switch landed,
@@ -2460,17 +2504,16 @@ export const make = Effect.gen(function* () {
             threadId: input.threadId,
             messageId: switchMessageId,
             text: switchText,
-            modelSelection: input.desiredModel,
+            modelSelection: desiredModel,
           }).pipe(Effect.result);
         }
         if (switched._tag === "Success" && switched.success) {
-          lastSyncedModel.set(input.threadId, key);
           yield* engine
             .dispatch({
               type: "thread.meta.update",
               commandId: CommandId.make(`vibe-model-sync:${input.threadId}:${randomSuffix()}`),
               threadId: input.threadId,
-              modelSelection: input.desiredModel,
+              modelSelection: desiredModel,
             })
             .pipe(Effect.ignoreCause({ log: true }));
           settleSeen.delete(input.threadId);
@@ -2485,21 +2528,20 @@ export const make = Effect.gen(function* () {
           );
           return true;
         }
-        lastSyncedModel.delete(input.threadId);
+        yield* boards.clearThreadModelSynced(input.threadId, desiredModel);
         return false;
       }
 
-      lastSyncedModel.set(input.threadId, key);
       const metaUpdated = yield* engine
         .dispatch({
           type: "thread.meta.update",
           commandId: CommandId.make(`vibe-model-sync:${input.threadId}:${randomSuffix()}`),
           threadId: input.threadId,
-          modelSelection: input.desiredModel,
+          modelSelection: desiredModel,
         })
         .pipe(Effect.result);
       if (metaUpdated._tag === "Failure") {
-        lastSyncedModel.delete(input.threadId);
+        yield* boards.clearThreadModelSynced(input.threadId, desiredModel);
         return false;
       }
 
@@ -10586,9 +10628,7 @@ export const make = Effect.gen(function* () {
     for (const threadId of settleSeen.keys()) {
       if (!isTrackedActive(threadId)) settleSeen.delete(threadId);
     }
-    for (const threadId of lastSyncedModel.keys()) {
-      if (!isTrackedActive(threadId)) lastSyncedModel.delete(threadId);
-    }
+    yield* boards.pruneThreadModelSyncStates(isTrackedActive);
     for (const threadId of resumedIncompleteTurns.keys()) {
       if (!isTrackedActive(threadId)) resumedIncompleteTurns.delete(threadId);
     }
