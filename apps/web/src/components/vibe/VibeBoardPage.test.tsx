@@ -12409,11 +12409,82 @@ describe("VibeBoardPage", () => {
         threadId: steerThreadId,
       });
 
-      // Clicking Stop interrupts the steering thread
+      // Clicking Stop asks for confirmation before interrupting the steering thread
       const stopBtn = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Stop board steering"]',
       )!;
       await act(async () => stopBtn.click());
+      expect(fixture.interruptTurn).not.toHaveBeenCalled();
+
+      const confirmDialog = document.querySelector<HTMLElement>(
+        '[data-testid="vibe-board-steering-stop-confirm-dialog"]',
+      );
+      expect(confirmDialog).not.toBeNull();
+      expect(confirmDialog!.textContent).toContain("Are you sure you want to stop");
+
+      // Choosing Cancel dismisses confirmation without interrupting steering
+      const cancelStopBtn = Array.from(
+        confirmDialog!.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "Cancel")!;
+      await act(async () => cancelStopBtn.click());
+      await vi.waitFor(() =>
+        expect(
+          document.querySelector('[data-testid="vibe-board-steering-stop-confirm-dialog"]'),
+        ).toBeNull(),
+      );
+      expect(fixture.interruptTurn).not.toHaveBeenCalled();
+      expect(container.querySelector('[data-testid="vibe-board-steering-strip"]')).not.toBeNull();
+
+      // If steering becomes inactive while the confirmation is open, it clears and does not reopen on reactivation
+      await act(async () => stopBtn.click());
+      expect(
+        document.querySelector('[data-testid="vibe-board-steering-stop-confirm-dialog"]'),
+      ).not.toBeNull();
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [{ ...makeItem("tagged", "queued"), tags: ["ui" as VibeTag] }],
+          steering: {
+            active: false,
+            threadId: steerThreadId,
+            startedAt: "2026-12-15T10:00:00.000Z" as IsoDateTime,
+            promptSummary: "Clean up unneeded / outdated tickets",
+          },
+        }),
+      );
+      await render();
+      expect(
+        document.querySelector('[data-testid="vibe-board-steering-stop-confirm-dialog"]'),
+      ).toBeNull();
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [{ ...makeItem("tagged", "queued"), tags: ["ui" as VibeTag] }],
+          steering: {
+            active: true,
+            threadId: steerThreadId,
+            startedAt: "2026-12-15T10:00:00.000Z" as IsoDateTime,
+            promptSummary: "Clean up unneeded / outdated tickets",
+          },
+        }),
+      );
+      await render();
+      expect(
+        document.querySelector('[data-testid="vibe-board-steering-stop-confirm-dialog"]'),
+      ).toBeNull();
+
+      // Re-opening and confirming interrupts the steering thread once
+      const reactivatedStopBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Stop board steering"]',
+      )!;
+      await act(async () => reactivatedStopBtn.click());
+      const reopenedConfirmDialog = document.querySelector<HTMLElement>(
+        '[data-testid="vibe-board-steering-stop-confirm-dialog"]',
+      )!;
+      const confirmStopBtn = Array.from(
+        reopenedConfirmDialog.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "Stop steering")!;
+      await act(async () => confirmStopBtn.click());
+      expect(fixture.interruptTurn).toHaveBeenCalledTimes(1);
       expect(fixture.interruptTurn).toHaveBeenCalledWith({
         environmentId: ENV_ID,
         input: { threadId: steerThreadId },
@@ -12581,6 +12652,9 @@ describe("VibeBoardPage", () => {
           const desktopLink = container.querySelector<HTMLAnchorElement>(
             '[data-testid="vibe-board-steering-chat-link"]',
           )!;
+          const desktopStopBtn = container.querySelector<HTMLButtonElement>(
+            'button[aria-label="Stop board steering"]',
+          )!;
           expect(desktopSteerBtn).toBeNull();
           const tools = container.querySelector<HTMLElement>(
             '[data-slot="vibe-board-summary-tools"]',
@@ -12591,7 +12665,33 @@ describe("VibeBoardPage", () => {
           expect(filter.getBoundingClientRect().width).toBeGreaterThan(0);
           expect(tools.clientWidth).toBeLessThanOrEqual(filter.offsetWidth + 1);
           expect(desktopLink.getBoundingClientRect().height).toBeLessThanOrEqual(28);
+          expect(desktopStopBtn.getBoundingClientRect().height).toBeLessThanOrEqual(28);
           expect(desktopStrip.scrollWidth).toBeLessThanOrEqual(desktopStrip.clientWidth + 1);
+
+          // Desktop Stop opens confirmation dialog with safe initial focus on Cancel and restores focus on Escape
+          await act(async () => desktopStopBtn.focus());
+          await act(async () => userEvent.keyboard("{Enter}"));
+          const desktopConfirmDialog = document.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-steering-stop-confirm-dialog"]',
+          )!;
+          expect(desktopConfirmDialog).not.toBeNull();
+          expect(desktopConfirmDialog.getAttribute("role")).toBe("alertdialog");
+          expect(desktopConfirmDialog.textContent).toContain("Are you sure you want to stop");
+          const desktopConfirmRect = desktopConfirmDialog.getBoundingClientRect();
+          expect(desktopConfirmRect.left).toBeGreaterThanOrEqual(0);
+          expect(desktopConfirmRect.right).toBeLessThanOrEqual(1281);
+          const desktopCancelBtn = Array.from(
+            desktopConfirmDialog.querySelectorAll<HTMLButtonElement>("button"),
+          ).find((btn) => btn.textContent?.trim() === "Cancel")!;
+          expect(document.activeElement).toBe(desktopCancelBtn);
+          expect(fixture.interruptTurn).not.toHaveBeenCalled();
+          await act(async () => userEvent.keyboard("{Escape}"));
+          await vi.waitFor(() =>
+            expect(
+              document.querySelector('[data-testid="vibe-board-steering-stop-confirm-dialog"]'),
+            ).toBeNull(),
+          );
+          expect(document.activeElement).toBe(desktopStopBtn);
 
           // Narrow mobile (375px)
           await act(async () => page.viewport(375, 812));
@@ -12605,11 +12705,39 @@ describe("VibeBoardPage", () => {
           const mobileLink = container.querySelector<HTMLAnchorElement>(
             '[data-testid="vibe-board-steering-chat-link"]',
           )!;
+          const mobileStopBtn = container.querySelector<HTMLButtonElement>(
+            'button[aria-label="Stop board steering"]',
+          )!;
           expect(mobileStatus.textContent).toBe("Steering");
           expect(mobileStatus.getBoundingClientRect().height).toBeLessThanOrEqual(26);
           expect(mobileLink.getBoundingClientRect().height).toBeLessThanOrEqual(28);
+          expect(mobileStopBtn.getBoundingClientRect().height).toBeLessThanOrEqual(28);
           expect(mobileStrip.scrollWidth).toBeLessThanOrEqual(mobileStrip.clientWidth + 1);
           expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(376);
+
+          // Narrow mobile Stop opens confirmation sheet cleanly within 375px viewport and Cancel restores focus
+          await act(async () => mobileStopBtn.click());
+          const mobileConfirmDialog = document.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-steering-stop-confirm-dialog"]',
+          )!;
+          expect(mobileConfirmDialog).not.toBeNull();
+          const mobileConfirmRect = mobileConfirmDialog.getBoundingClientRect();
+          expect(mobileConfirmRect.left).toBeGreaterThanOrEqual(-1);
+          expect(mobileConfirmRect.right).toBeLessThanOrEqual(376);
+          expect(mobileConfirmDialog.scrollWidth).toBeLessThanOrEqual(
+            mobileConfirmDialog.clientWidth + 1,
+          );
+          const mobileCancelBtn = Array.from(
+            mobileConfirmDialog.querySelectorAll<HTMLButtonElement>("button"),
+          ).find((btn) => btn.textContent?.trim() === "Cancel")!;
+          await act(async () => mobileCancelBtn.click());
+          await vi.waitFor(() =>
+            expect(
+              document.querySelector('[data-testid="vibe-board-steering-stop-confirm-dialog"]'),
+            ).toBeNull(),
+          );
+          expect(fixture.interruptTurn).not.toHaveBeenCalled();
+          expect(document.activeElement).toBe(mobileStopBtn);
 
           // Open consolidated three-dots menu on mobile -> Steer row stays compact (<= 34px tall)
           const menuBtn = container.querySelector<HTMLButtonElement>(

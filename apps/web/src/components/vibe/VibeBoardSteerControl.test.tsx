@@ -236,7 +236,7 @@ describe("resolveEffectiveBoardSteering", () => {
 });
 
 describe("VibeBoardSteeringStrip", () => {
-  it("shows Steering status, prompt summary, clickable steering chat link, and Stop while active, then clears cleanly when inactive", async () => {
+  it("shows Steering status, prompt summary, clickable steering chat link, and confirms before calling Stop, then clears cleanly when inactive", async () => {
     const onStop = vi.fn();
     await act(async () => {
       root!.render(
@@ -273,9 +273,67 @@ describe("VibeBoardSteeringStrip", () => {
     expect(link!.className).toContain("h-6");
     expect(link!.className).toContain("text-[11px]");
     expect(link!.className).toContain("leading-none");
+
+    // Clicking Stop opens confirmation dialog without calling onStop immediately.
+    await act(async () => {
+      stopBtn.focus();
+      stopBtn.click();
+    });
+    expect(onStop).not.toHaveBeenCalled();
+
+    const getConfirmDialog = () =>
+      document.querySelector<HTMLElement>(
+        '[data-testid="vibe-board-steering-stop-confirm-dialog"]',
+      );
+    const dialog = getConfirmDialog();
+    expect(dialog).not.toBeNull();
+    expect(dialog!.getAttribute("role")).toBe("alertdialog");
+    expect(dialog!.getAttribute("aria-modal")).toBe("true");
+    expect(dialog!.textContent).toContain("Stop board steering?");
+    expect(dialog!.textContent).toContain("Are you sure you want to stop");
+
+    // Choosing Cancel closes the dialog without invoking onStop and keeps the strip active.
+    const cancelBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+      (btn) => btn.textContent?.trim() === "Cancel",
+    )!;
+    expect(cancelBtn).toBeDefined();
+    await act(async () => {
+      cancelBtn.click();
+    });
+    await waitForCondition(() => getConfirmDialog() === null);
+    expect(getConfirmDialog()).toBeNull();
+    expect(onStop).not.toHaveBeenCalled();
+    expect(container!.querySelector('[data-testid="vibe-board-steering-strip"]')).not.toBeNull();
+    expect(document.activeElement).toBe(stopBtn);
+
+    // Re-opening and dismissing via Escape also leaves steering active without calling onStop.
     await act(async () => {
       stopBtn.click();
     });
+    expect(getConfirmDialog()).not.toBeNull();
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await waitForCondition(() => getConfirmDialog() === null);
+    expect(getConfirmDialog()).toBeNull();
+    expect(onStop).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(stopBtn);
+
+    // Re-opening and confirming invokes onStop exactly once even on rapid double click.
+    await act(async () => {
+      stopBtn.click();
+    });
+    const reopenedDialog = getConfirmDialog()!;
+    const confirmBtn = Array.from(
+      reopenedDialog.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((btn) => btn.textContent?.trim() === "Stop steering")!;
+    expect(confirmBtn).toBeDefined();
+    await act(async () => {
+      confirmBtn.click();
+      confirmBtn.click();
+    });
+    await waitForCondition(() => getConfirmDialog() === null);
+    expect(getConfirmDialog()).toBeNull();
     expect(onStop).toHaveBeenCalledTimes(1);
 
     await act(async () => {
@@ -291,6 +349,127 @@ describe("VibeBoardSteeringStrip", () => {
     expect(container!.querySelector('[data-testid="vibe-board-steering-status"]')).toBeNull();
     expect(container!.querySelector('[data-testid="vibe-board-steering-strip"]')).toBeNull();
     expect(container!.querySelector('[data-testid="vibe-board-steering-chat-link"]')).toBeNull();
+  });
+
+  it("resets open stop confirmation when steering becomes inactive, changes run/environment, or starts stopping externally", async () => {
+    const onStop = vi.fn();
+    const getConfirmDialog = () =>
+      document.querySelector<HTMLElement>(
+        '[data-testid="vibe-board-steering-stop-confirm-dialog"]',
+      );
+
+    await act(async () => {
+      root!.render(
+        <VibeBoardSteeringStrip
+          environmentId={ENV_ID}
+          steering={makeSteering({ active: true })}
+          onStop={onStop}
+        />,
+      );
+    });
+
+    const stopBtn = container!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Stop board steering"]',
+    )!;
+    await act(async () => {
+      stopBtn.click();
+    });
+    expect(getConfirmDialog()).not.toBeNull();
+
+    // Steering finishes while confirmation is open -> dialog clears and does not reopen on next run (same threadId).
+    await act(async () => {
+      root!.render(
+        <VibeBoardSteeringStrip
+          environmentId={ENV_ID}
+          steering={makeSteering({ active: false })}
+          onStop={onStop}
+        />,
+      );
+    });
+    expect(getConfirmDialog()).toBeNull();
+
+    await act(async () => {
+      root!.render(
+        <VibeBoardSteeringStrip
+          environmentId={ENV_ID}
+          steering={makeSteering({ active: true })}
+          onStop={onStop}
+        />,
+      );
+    });
+    expect(getConfirmDialog()).toBeNull();
+    expect(onStop).not.toHaveBeenCalled();
+
+    // Opening confirmation then switching to a different steering threadId closes the dialog immediately.
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>('button[aria-label="Stop board steering"]')!
+        .click();
+    });
+    expect(getConfirmDialog()).not.toBeNull();
+
+    const nextThreadId = ThreadId.make(`${VIBE_STEER_THREAD_ID_PREFIX}proj-1:run2`);
+    await act(async () => {
+      root!.render(
+        <VibeBoardSteeringStrip
+          environmentId={ENV_ID}
+          steering={makeSteering({ active: true, threadId: nextThreadId })}
+          onStop={onStop}
+        />,
+      );
+    });
+    await waitForCondition(() => getConfirmDialog() === null);
+    expect(getConfirmDialog()).toBeNull();
+
+    // External stopping=true closes any open confirmation and recovering to stopping=false allows re-confirming.
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>('button[aria-label="Stop board steering"]')!
+        .click();
+    });
+    expect(getConfirmDialog()).not.toBeNull();
+
+    await act(async () => {
+      root!.render(
+        <VibeBoardSteeringStrip
+          environmentId={ENV_ID}
+          steering={makeSteering({ active: true, threadId: nextThreadId })}
+          stopping
+          onStop={onStop}
+        />,
+      );
+    });
+    await waitForCondition(() => getConfirmDialog() === null);
+    expect(getConfirmDialog()).toBeNull();
+    expect(
+      container!.querySelector<HTMLButtonElement>('button[aria-label="Stop board steering"]')!
+        .disabled,
+    ).toBe(true);
+
+    await act(async () => {
+      root!.render(
+        <VibeBoardSteeringStrip
+          environmentId={ENV_ID}
+          steering={makeSteering({ active: true, threadId: nextThreadId })}
+          stopping={false}
+          onStop={onStop}
+        />,
+      );
+    });
+    expect(getConfirmDialog()).toBeNull();
+
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>('button[aria-label="Stop board steering"]')!
+        .click();
+    });
+    const confirmBtn = Array.from(
+      getConfirmDialog()!.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((btn) => btn.textContent?.trim() === "Stop steering")!;
+    await act(async () => {
+      confirmBtn.click();
+    });
+    expect(onStop).toHaveBeenCalledTimes(1);
   });
 });
 
