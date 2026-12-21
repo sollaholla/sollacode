@@ -924,4 +924,76 @@ describe("VibeHostResources", () => {
 
     await act(async () => root.unmount());
   });
+
+  it("filters disabled resources out of VibeHostResourcesStrip and unmounts when all resources are disabled", async () => {
+    const root = createRoot(container);
+    const states: ReadonlyArray<VibeHostResourceState> = [
+      {
+        name: VibeHostResourceName.make("CPU"),
+        capacity: NonNegativeInt.make(90),
+        mode: "percentage",
+        kind: "preset",
+        presetId: "cpu",
+        holders: [],
+        queue: [],
+      },
+      {
+        name: VibeHostResourceName.make("GPU"),
+        capacity: NonNegativeInt.make(90),
+        mode: "percentage",
+        kind: "preset",
+        presetId: "gpu",
+        holders: [],
+        queue: [],
+      },
+      {
+        name: VibeHostResourceName.make("Memory"),
+        capacity: NonNegativeInt.make(90),
+        mode: "percentage",
+        kind: "preset",
+        presetId: "memory",
+        holders: [],
+        queue: [],
+      },
+    ];
+    try {
+      await act(async () => {
+        root.render(
+          <VibeHostResourcesStrip
+            environmentId={environmentId}
+            projectId={projectId}
+            resources={states}
+            enabledResources={[
+              {
+                name: VibeHostResourceName.make("CPU"),
+                capacity: NonNegativeInt.make(90),
+                mode: "percentage",
+                kind: "preset",
+                presetId: "cpu",
+              },
+            ]}
+          />,
+        );
+      });
+      expect(container.querySelector('[data-testid="vibe-host-resource-CPU"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="vibe-host-resource-GPU"]')).toBeNull();
+      expect(container.querySelector('[data-testid="vibe-host-resource-Memory"]')).toBeNull();
+
+      // When all device pool resources are disabled, the strip unmounts completely even if stale state lingers.
+      await act(async () => {
+        root.render(
+          <VibeHostResourcesStrip
+            environmentId={environmentId}
+            projectId={projectId}
+            resources={states}
+            enabledResources={[]}
+          />,
+        );
+      });
+      expect(container.querySelector('[data-testid="vibe-host-resources-strip"]')).toBeNull();
+      expect(container.textContent).toBe("");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 });

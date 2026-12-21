@@ -3140,4 +3140,166 @@ describe("Vibe host resource leases", () => {
         }
       }),
   );
+
+  it.effect(
+    "hides disabled device pool resources immediately from all board snapshots without interrupting running workers and keeps them clean on re-enable",
+    () =>
+      Effect.gen(function* () {
+        const dirs = makeTempDirs();
+        try {
+          const world = makeWorld(dirs.rootA, dirs.rootB);
+          const layer = buildServerLayer({ world, runtimeEpoch: "epoch-disable-pool" });
+
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const store = yield* VibeStore;
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+
+            const cpuConfig = {
+              name: VibeHostResourceName.make("CPU"),
+              mode: "percentage" as const,
+              capacity: NonNegativeInt.make(90),
+              kind: "preset" as const,
+              presetId: "cpu" as const,
+            };
+            const gpuConfig = {
+              name: VibeHostResourceName.make("GPU"),
+              mode: "percentage" as const,
+              capacity: NonNegativeInt.make(90),
+              kind: "preset" as const,
+              presetId: "gpu" as const,
+            };
+
+            yield* boards.updateBoard({
+              projectId: projectA,
+              status: "running",
+              maxConcurrentAgents: NonNegativeInt.make(2),
+              hostResources: [cpuConfig, gpuConfig],
+            });
+            yield* boards.updateBoard({
+              projectId: projectB,
+              status: "running",
+              maxConcurrentAgents: NonNegativeInt.make(2),
+            });
+
+            const itemA = yield* boards.createItem({
+              projectId: projectA,
+              title: "Active shader job",
+              description: "Holds CPU and GPU",
+            });
+            const itemB = yield* boards.createItem({
+              projectId: projectB,
+              title: "Queued GPU waiter",
+              description: "Waits for GPU",
+            });
+            yield* drainTimes(scheduler, 2);
+
+            const threadA = (yield* boards.snapshot(projectA)).items.find(
+              (row) => row.itemId === itemA.itemId,
+            )!.workerThreadId!;
+            const threadB = (yield* boards.snapshot(projectB)).items.find(
+              (row) => row.itemId === itemB.itemId,
+            )!.workerThreadId!;
+
+            assert.strictEqual(
+              (yield* callResourceLease(threadA, {
+                action: "request",
+                resource: "CPU",
+                amount: 40,
+                unit: "percent",
+              })).result.status,
+              "granted",
+            );
+            assert.strictEqual(
+              (yield* callResourceLease(threadA, {
+                action: "request",
+                resource: "GPU",
+                amount: 55,
+                unit: "percent",
+              })).result.status,
+              "granted",
+            );
+            assert.strictEqual(
+              (yield* callResourceLease(threadB, {
+                action: "request",
+                resource: "GPU",
+                amount: 55,
+                unit: "percent",
+              })).result.status,
+              "waiting",
+            );
+            finishWorkerTurn(world, threadB);
+
+            // Disable GPU while itemA holds it and itemB waits on it.
+            yield* boards.updateBoard({
+              projectId: projectA,
+              hostResources: [cpuConfig],
+            });
+
+            const snapAAfterPartial = yield* boards.snapshot(projectA);
+            const snapBAfterPartial = yield* boards.snapshot(projectB);
+            assert.deepStrictEqual(
+              (snapAAfterPartial.hostResources ?? []).map((r) => r.name),
+              ["CPU"],
+            );
+            assert.deepStrictEqual(
+              (snapBAfterPartial.hostResources ?? []).map((r) => r.name),
+              ["CPU"],
+            );
+            assert.strictEqual(
+              snapAAfterPartial.items.find((row) => row.itemId === itemA.itemId)?.status,
+              "working",
+            );
+            const leasesAfterPartial = yield* store.listResourceLeases();
+            assert.deepStrictEqual(
+              leasesAfterPartial.map((lease) => lease.resourceKey),
+              ["cpu"],
+            );
+
+            // Disable ALL device pool resources while itemA still holds CPU.
+            yield* boards.updateBoard({
+              projectId: projectA,
+              hostResources: [],
+            });
+            yield* boards.reconcileResourceLeases();
+
+            const snapAAfterAllOff = yield* boards.snapshot(projectA);
+            const snapBAfterAllOff = yield* boards.snapshot(projectB);
+            assert.strictEqual(snapAAfterAllOff.hostResources, undefined);
+            assert.strictEqual(snapBAfterAllOff.hostResources, undefined);
+            assert.deepStrictEqual(snapAAfterAllOff.board?.hostResources ?? [], []);
+            assert.strictEqual(
+              snapAAfterAllOff.items.find((row) => row.itemId === itemA.itemId)?.status,
+              "working",
+            );
+            assert.isEmpty(yield* store.listResourceLeases());
+
+            // Subsequent unrelated board updates must not resurrect disabled resources.
+            yield* boards.updateBoard({
+              projectId: projectA,
+              maxConcurrentAgents: NonNegativeInt.make(3),
+            });
+            assert.strictEqual((yield* boards.snapshot(projectA)).hostResources, undefined);
+            assert.strictEqual((yield* boards.snapshot(projectB)).hostResources, undefined);
+
+            // Re-enabling CPU starts cleanly with 0 usage and zero ghost leases.
+            yield* boards.updateBoard({
+              projectId: projectA,
+              hostResources: [cpuConfig],
+            });
+            const snapReenabled = yield* boards.snapshot(projectA);
+            assert.deepStrictEqual(
+              (snapReenabled.hostResources ?? []).map((r) => r.name),
+              ["CPU"],
+            );
+            assert.strictEqual(snapReenabled.hostResources?.[0]?.holders.length, 0);
+            assert.strictEqual(snapReenabled.hostResources?.[0]?.queue.length, 0);
+            assert.strictEqual(snapReenabled.hostResources?.[0]?.used ?? 0, 0);
+          }).pipe(Effect.provide(layer));
+        } finally {
+          dirs.cleanup();
+        }
+      }),
+  );
 });

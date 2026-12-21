@@ -94,6 +94,9 @@ const vibeGeometryTestProject = {
     "import.meta.env.VITE_CAPTURE_ONBOARDING_SHOTS": JSON.stringify(
       process.env.VITE_CAPTURE_ONBOARDING_SHOTS ?? "",
     ),
+    "import.meta.env.VITE_CAPTURE_ATTACHMENT_SHOTS": JSON.stringify(
+      process.env.VITE_CAPTURE_ATTACHMENT_SHOTS ?? "",
+    ),
   },
   extends: true,
   test: {
@@ -101,6 +104,7 @@ const vibeGeometryTestProject = {
     include: [
       "src/components/vibe/{VibeBoardPage,VibeOverviewPage,VibeReleaseDialog}.test.tsx",
       "src/components/vibe/VibeHostResourcesGeometry.browser.tsx",
+      "src/components/vibe/VibeItemDetailPanelAttachmentsGeometry.browser.tsx",
       "src/components/ui/button.browser.tsx",
       "src/components/ui/dialogGeometry.browser.tsx",
       "src/components/onboarding/Onboarding.browser.tsx",

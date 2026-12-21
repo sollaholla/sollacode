@@ -402,12 +402,19 @@ export function buildHostResourceView(input: {
     effectiveResources.map((resource) => [vibeHostResourceKey(resource.name), resource]),
   );
 
-  // Include every configured device resource plus any active lease on this device.
+  // Only surface currently enabled/configured device resources in the board pool strip when
+  // device-level config is supplied; disabled resources must stay hidden even if stale leases
+  // or deploy reservations exist.
   const deployments = deployPools(input.deployments ?? []);
-  const visibleKeys = new Set<string>([...configuredKeys, ...deployments.keys()]);
-  for (const lease of input.leases) {
-    if (input.deviceResources !== undefined || lease.projectId === input.projectId) {
-      visibleKeys.add(lease.resourceKey);
+  const visibleKeys =
+    input.deviceResources !== undefined
+      ? new Set<string>(configuredKeys)
+      : new Set<string>([...configuredKeys, ...deployments.keys()]);
+  if (input.deviceResources === undefined) {
+    for (const lease of input.leases) {
+      if (lease.projectId === input.projectId) {
+        visibleKeys.add(lease.resourceKey);
+      }
     }
   }
 
@@ -817,11 +824,20 @@ export const reconcileHostResourceLeasesTx = (input: {
       }
 
       if (lease.state === "granted") {
-        if (item.status === "waiting-resource") {
-          if (!findConfiguredDeviceResource(deviceResources, lease.resourceName)) {
+        if (!findConfiguredDeviceResource(deviceResources, lease.resourceName)) {
+          if (item.status === "waiting-resource") {
             yield* pauseItemForRemovedResource(item, lease.resourceName);
-            continue;
+          } else {
+            yield* store.deleteResourceLease(lease.leaseId);
+            yield* addSystemNote(
+              item,
+              `Released device resource lease "${lease.resourceName}" because it was removed from device settings.`,
+            );
+            markDeviceAffected(lease.projectId);
           }
+          continue;
+        }
+        if (item.status === "waiting-resource") {
           if (!(yield* isWaiterClaimable(lease.projectId, lease.itemId))) {
             yield* store.updateResourceLease({
               leaseId: lease.leaseId,
@@ -844,6 +860,18 @@ export const reconcileHostResourceLeasesTx = (input: {
           }
         }
         surviving.push(lease);
+        continue;
+      }
+
+      // `lease.state === "held"`: if the owner disabled/removed this resource from device
+      // settings, release the obsolete lease immediately without interrupting the running task.
+      if (!findConfiguredDeviceResource(deviceResources, lease.resourceName)) {
+        yield* store.deleteResourceLease(lease.leaseId);
+        yield* addSystemNote(
+          item,
+          `Released device resource lease "${lease.resourceName}" because it was removed from device settings.`,
+        );
+        markDeviceAffected(lease.projectId);
         continue;
       }
 
