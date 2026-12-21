@@ -72,6 +72,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -91,6 +92,7 @@ import * as Socket from "effect/unstable/socket/Socket";
 import { vi } from "vite-plus/test";
 
 const TEST_EPOCH = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
+const encodeUnknownJson = Schema.encodeEffect(Schema.UnknownFromJsonString);
 
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
@@ -3177,6 +3179,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         });
         const a = yield* seed("First");
         const b = yield* seed("Second");
+        const sql = Context.get(context, SqlClient.SqlClient);
         const post = Effect.fn("postImage")(function* (
           threadId: ThreadId,
           key: string,
@@ -3210,9 +3213,57 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             payload,
           });
         });
+        const emitGeneratedActivity = Effect.fn("emitGeneratedActivity")(function* (
+          threadId: ThreadId,
+          key: string,
+          attachmentId: string,
+        ) {
+          const activityPayload = {
+            itemType: "image_view",
+            title: "Image view",
+            data: {
+              item: {
+                type: "imageGeneration",
+                savedPath: "/Users/me/.codex/generated_images/generated-shot.png",
+              },
+              result: {
+                content: [{ type: "image", mimeType: "image/png", attachmentId }],
+              },
+            },
+          };
+          const activityPayloadJson = yield* encodeUnknownJson(activityPayload);
+          yield* sql`INSERT INTO projection_thread_activities
+            (activity_id, thread_id, tone, kind, summary, payload_json, sequence, created_at)
+            VALUES (${key}, ${threadId}, 'tool', 'tool.completed', 'Image view', ${activityPayloadJson}, 2, '2026-01-01T00:00:01.000Z')`;
+          yield* PubSub.publish(events, {
+            sequence: 2,
+            eventId: EventId.make("act-" + key),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: "2026-01-01T00:00:01.000Z",
+            commandId: null,
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            type: "thread.activity-appended",
+            payload: {
+              threadId,
+              activity: {
+                id: EventId.make(key),
+                tone: "tool",
+                kind: "tool.completed",
+                summary: "Image view",
+                payload: activityPayload,
+                turnId: null,
+                createdAt: "2026-01-01T00:00:01.000Z",
+              },
+            },
+          });
+        });
         yield* buildAppUnderTest({ vibeBoards: boards });
         const url = yield* getWsServerUrl("/ws");
         const first = createAttachmentId(a.threadId)!;
+        const generated = createAttachmentId(a.threadId)!;
         const second = createAttachmentId(b.threadId)!;
         yield* Effect.scoped(
           withWsRpcClient(url, (client) =>
@@ -3236,13 +3287,36 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                   createdAt: at,
                 },
               ]);
+              // Live tool.completed generated image streams immediately to the open item.
+              yield* emitGeneratedActivity(a.threadId, "gen-a", generated);
+              const withGenerated = (yield* Queue.take(left)).images;
+              assert.deepEqual(
+                withGenerated.map((image) => ({
+                  attachmentId: image.attachmentId,
+                  title: image.title,
+                  source: image.source,
+                })),
+                [
+                  { attachmentId: generated, title: "generated-shot.png", source: undefined },
+                  { attachmentId: first, title: "Progress.png", source: "display_image" },
+                ],
+              );
+              // Displaying that same generated image deduplicates by attachmentId instead of adding a third entry.
+              yield* post(a.threadId, "gen-shown", generated);
+              const deduped = (yield* Queue.take(left)).images;
+              assert.deepEqual(
+                deduped.map((image) => image.attachmentId),
+                [generated, first],
+              );
+              assert.equal(deduped[0]?.source, "display_image");
+              // User attachments on the item remain completely unaffected.
+              const detailAfter = yield* client[WS_METHODS.vibeItemDetail]({ itemId: a.itemId });
+              assert.deepEqual(detailAfter.item.attachments, []);
               yield* post(b.threadId, "second", second);
               assert.deepEqual(
                 (yield* Queue.take(right)).images.map((image) => image.attachmentId),
                 [second],
               );
-              yield* post(a.threadId, "first", first);
-              assert.deepEqual((yield* Queue.take(left)).images, preview);
             }).pipe(Effect.scoped),
           ),
         );
@@ -3255,7 +3329,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
               );
               assert.deepEqual(
                 restored.images.map((image) => image.attachmentId),
-                [first],
+                [generated, first],
               );
               assert.deepEqual(restored, yield* client[WS_METHODS.vibeItemImages](input));
             }),

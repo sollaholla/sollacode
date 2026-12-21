@@ -1180,23 +1180,24 @@ export function VibeItemDetailPanel({
     hydratedDetail.reviews.length > 0
       ? hydratedDetail.reviews
       : snapshotReviews;
-  const { images, progressImages } = useMemo(() => {
+  const images = useMemo(() => {
     const raw = Option.getOrNull(AsyncResult.value(imagesResult))?.images ?? [];
-    const ordered = raw.toSorted((left, right) => {
-      const rightMs = Date.parse(right.createdAt);
-      const leftMs = Date.parse(left.createdAt);
-      if (!Number.isNaN(rightMs) && !Number.isNaN(leftMs) && rightMs !== leftMs) {
-        return rightMs - leftMs;
-      }
-      return right.createdAt.localeCompare(left.createdAt);
-    });
     const manualIds = new Set(item.attachments?.map((attachment) => attachment.id));
-    return {
-      images: ordered.filter((image) => image.source !== "display_image"),
-      progressImages: ordered.filter(
-        (image) => image.source === "display_image" && !manualIds.has(image.attachmentId),
-      ),
-    };
+    const seen = new Set<string>();
+    return raw
+      .filter((image) => {
+        if (manualIds.has(image.attachmentId) || seen.has(image.attachmentId)) return false;
+        seen.add(image.attachmentId);
+        return true;
+      })
+      .toSorted((left, right) => {
+        const rightMs = Date.parse(right.createdAt);
+        const leftMs = Date.parse(left.createdAt);
+        if (!Number.isNaN(rightMs) && !Number.isNaN(leftMs) && rightMs !== leftMs) {
+          return rightMs - leftMs;
+        }
+        return right.createdAt.localeCompare(left.createdAt);
+      });
   }, [imagesResult, item.attachments]);
 
   const canEditBrief = item.status === "queued";
@@ -2140,14 +2141,8 @@ export function VibeItemDetailPanel({
   const orderedReviews = useMemo(() => [...reviews].sort((a, b) => b.round - a.round), [reviews]);
 
   const attachmentGalleryEntries = useMemo(
-    () => [
-      ...itemAttachments.map((entry) => ({ attachmentId: entry.id, name: entry.name })),
-      ...progressImages.map((entry) => ({
-        attachmentId: entry.attachmentId,
-        name: entry.title ?? "Progress image",
-      })),
-    ],
-    [itemAttachments, progressImages],
+    () => itemAttachments.map((entry) => ({ attachmentId: entry.id, name: entry.name })),
+    [itemAttachments],
   );
   const screenshotGalleryEntries = useMemo(
     () =>
@@ -3708,16 +3703,6 @@ export function VibeItemDetailPanel({
                       onRemove={() => void handleRemoveAttachment(attachment.id)}
                     />
                   ))}
-                  {progressImages.map((image, index) => (
-                    <VibeScreenshotTile
-                      key={image.attachmentId}
-                      environmentId={environmentId}
-                      image={image}
-                      onOpen={() =>
-                        openGalleryAt(attachmentGalleryEntries, itemAttachments.length + index)
-                      }
-                    />
-                  ))}
                 </div>
               </div>
             ) : !isMobile ? (
@@ -3731,7 +3716,11 @@ export function VibeItemDetailPanel({
           {images.length > 0 ? (
             <section className="flex shrink-0 flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <h3
+                  aria-live="polite"
+                  aria-atomic="true"
+                  className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"
+                >
                   Verification screenshots ({images.length})
                 </h3>
                 {images.length > SCREENSHOT_PAGE_SIZE ? (

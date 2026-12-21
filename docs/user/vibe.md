@@ -14,7 +14,7 @@ The **Working** count on the dashboard and **In progress** on the board show act
 
 Tap a column tab to see its items, or tap a card to open the full item. Long branch names wrap in the **Ready to release** banner inside item details, and wide Markdown tables and unwrapped code scroll inside the item.
 
-For visual work, keep the item open to watch **Attachments** update as the builder or reviewer posts progress images in chat. Tap a thumbnail to open the gallery. These previews stay in chat and leave all your upload slots available. You can still use **Add image** to send your own references.
+For visual work, keep the item open to watch **Verification screenshots** update as agents generate images or share previews in chat. Tap a thumbnail to open the gallery. **Attachments** stays reserved for images you supply at intake or via **Add image**, paste, or drop.
 
 ## Starting with a new project
 

@@ -1,5 +1,4 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
@@ -10,8 +9,12 @@ import * as Schema from "effect/Schema";
 import { readImageToolOutputPath, toolResultImageAttachmentId } from "@t3tools/shared/filePreview";
 import { normalizeEmbeddedWindowsAbsolutePath } from "@t3tools/shared/path";
 import { normalizeToolActivityPayload } from "@t3tools/shared/toolActivity";
-import { toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
-import { inferImageExtension } from "../imageMime.ts";
+import { createContentAttachmentId, writeContentAttachmentFile } from "../attachmentStore.ts";
+import {
+  decodeBase64RasterImage,
+  detectImageMimeFromBytes,
+  inferImageExtension,
+} from "../imageMime.ts";
 
 /**
  * Images a tool returns are kept as attachment files.
@@ -50,17 +53,34 @@ function rasterMimeTypeForPath(filePath: string): string | null {
   return Object.hasOwn(RASTER_MIME_BY_EXTENSION, ext) ? RASTER_MIME_BY_EXTENSION[ext]! : null;
 }
 
+function isImageGenerationItem(item: Record<string, unknown> | null): boolean {
+  return item?.type === "imageGeneration" || item?.type === "image_generation_call";
+}
+
+function stripInlineImageGenerationResult(data: Record<string, unknown>): Record<string, unknown> {
+  const item = asRecord(data.item);
+  if (!isImageGenerationItem(item) || typeof item?.result !== "string") {
+    return data;
+  }
+  const { result: _rawBase64, ...restItem } = item;
+  return {
+    ...data,
+    item: restItem,
+  };
+}
+
 function attachStoredImageBlock(
   payload: Record<string, unknown>,
   data: Record<string, unknown>,
   block: { readonly type: "image"; readonly mimeType: string; readonly attachmentId: string },
 ): Record<string, unknown> {
-  const existingResult = asRecord(data.result);
+  const nextData = stripInlineImageGenerationResult(data);
+  const existingResult = asRecord(nextData.result);
   const existingContent = Array.isArray(existingResult?.content) ? existingResult.content : [];
   return {
     ...payload,
     data: {
-      ...data,
+      ...nextData,
       result: {
         ...existingResult,
         content: [...existingContent, block],
@@ -76,14 +96,11 @@ async function persistSnapshotFiles(
 ): Promise<void> {
   await NodeFSP.mkdir(attachmentsDir, { recursive: true });
   for (const file of files) {
-    const filePath = NodePath.join(attachmentsDir, file.relativePath);
-    try {
-      await NodeFSP.writeFile(filePath, file.bytes, { flag: "wx" });
-    } catch (cause) {
-      if ((cause as { readonly code?: unknown }).code !== "EEXIST") throw cause;
-      // The same picture again: restart its retention clock instead.
-      await NodeFSP.utimes(filePath, nowSeconds, nowSeconds);
-    }
+    await writeContentAttachmentFile({
+      filePath: NodePath.join(attachmentsDir, file.relativePath),
+      bytes: file.bytes,
+      nowSeconds,
+    });
   }
 }
 
@@ -99,15 +116,6 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 /**
- * Named by the bytes' hash, so the started, updated and completed rows of one
- * call, and an unchanged page snapshotted twice, share a file.
- */
-function attachmentIdFor(threadSegment: string, bytes: Uint8Array): string {
-  const hash = NodeCrypto.createHash("sha256").update(bytes).digest("hex");
-  return `${threadSegment}-${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}`;
-}
-
-/**
  * The snapshot's payload with each inline image swapped for a reference, and
  * the files to write; null when there is nothing to move.
  */
@@ -115,10 +123,9 @@ export function externalizeSnapshotImages(input: {
   readonly payload: unknown;
   readonly threadId: string;
 }): { readonly payload: unknown; readonly files: ReadonlyArray<SnapshotImageFile> } | null {
-  const threadSegment = toSafeThreadAttachmentSegment(input.threadId);
   const payload = asRecord(input.payload);
   const data = asRecord(payload?.data);
-  if (!threadSegment || !payload || !data) return null;
+  if (!payload || !data) return null;
 
   const files: Array<SnapshotImageFile> = [];
   const moveImages = (result: unknown): unknown => {
@@ -136,7 +143,8 @@ export function externalizeSnapshotImages(input: {
       const base64 = typeof source.data === "string" ? source.data.replace(/\s+/gu, "") : "";
       if (!mimeType || base64.length === 0 || !BASE64_PATTERN.test(base64)) return block;
       const bytes = new Uint8Array(Buffer.from(base64, "base64"));
-      const attachmentId = attachmentIdFor(threadSegment, bytes);
+      const attachmentId = createContentAttachmentId(input.threadId, bytes);
+      if (!attachmentId) return block;
       files.push({
         relativePath: `${attachmentId}${inferImageExtension({ mimeType })}`,
         bytes,
@@ -167,10 +175,11 @@ export function externalizeSnapshotImages(input: {
 /**
  * Writes a snapshot activity's images to the attachments directory and
  * returns the activity referencing them. For providers that report an image
- * read by file path without embedding base64 bytes (e.g. Antigravity
- * `read_file` or Codex `image_view`), snapshots the raster file from disk at
- * ingestion time so previews survive temporary file cleanup. Any failure
- * leaves the activity as it was: the row must still land.
+ * read or generation by file path (e.g. Antigravity `read_file` or Codex
+ * `image_view` / `imageGeneration`) or inline base64 `imageGeneration` result,
+ * snapshots the raster image at ingestion time so previews survive temporary
+ * file cleanup and deduplicate with `display_image`. Any failure leaves the
+ * activity as it was: the row must still land.
  */
 export const storeSnapshotImages = Effect.fn("storeSnapshotImages")(function* <
   A extends { readonly payload: unknown },
@@ -202,45 +211,65 @@ export const storeSnapshotImages = Effect.fn("storeSnapshotImages")(function* <
     );
   }
 
-  const threadSegment = toSafeThreadAttachmentSegment(input.threadId);
   const rawPayload = asRecord(input.activity.payload);
   const rawData = asRecord(rawPayload?.data);
-  if (!threadSegment || !rawPayload || !rawData) return input.activity;
+  if (!rawPayload || !rawData) return input.activity;
   if (toolResultImageAttachmentId(rawPayload) !== null) return input.activity;
 
   const normalizedPayload = asRecord(normalizeToolActivityPayload(rawPayload)) ?? rawPayload;
   const readPath = readImageToolOutputPath(normalizedPayload);
-  if (!readPath) return input.activity;
+  const resolvedPath = readPath
+    ? (() => {
+        const normalizedPath = normalizeEmbeddedWindowsAbsolutePath(readPath);
+        return NodePath.isAbsolute(normalizedPath)
+          ? normalizedPath
+          : input.workspaceRoot
+            ? NodePath.resolve(input.workspaceRoot, normalizedPath)
+            : null;
+      })()
+    : null;
+  const diskMimeType = resolvedPath ? rasterMimeTypeForPath(resolvedPath) : null;
 
-  const normalizedPath = normalizeEmbeddedWindowsAbsolutePath(readPath);
-  const resolvedPath = NodePath.isAbsolute(normalizedPath)
-    ? normalizedPath
-    : input.workspaceRoot
-      ? NodePath.resolve(input.workspaceRoot, normalizedPath)
-      : null;
-  if (!resolvedPath) return input.activity;
+  const rawItem = asRecord(rawData.item);
+  const inlineGeneratedBase64 =
+    isImageGenerationItem(rawItem) && typeof rawItem?.result === "string" ? rawItem.result : null;
 
-  const mimeType = rasterMimeTypeForPath(resolvedPath);
-  if (!mimeType) return input.activity;
+  if (!diskMimeType && !inlineGeneratedBase64) return input.activity;
 
   return yield* Effect.tryPromise({
     try: async () => {
-      let stats: Awaited<ReturnType<typeof NodeFSP.stat>>;
-      try {
-        stats = await NodeFSP.stat(resolvedPath);
-      } catch (cause) {
-        const code = (cause as { readonly code?: unknown }).code;
-        if (code === "ENOENT" || code === "ENOTDIR") return input.activity;
-        throw cause;
+      let bytes: Uint8Array | null = null;
+      let mimeType: string | null = null;
+
+      if (resolvedPath && diskMimeType) {
+        try {
+          const stats = await NodeFSP.stat(resolvedPath);
+          if (stats.isFile() && stats.size > 0 && stats.size <= MAX_DISK_READ_IMAGE_BYTES) {
+            const diskBytes = new Uint8Array(await NodeFSP.readFile(resolvedPath));
+            if (diskBytes.byteLength > 0 && diskBytes.byteLength <= MAX_DISK_READ_IMAGE_BYTES) {
+              bytes = diskBytes;
+              // Sniff magic bytes first so extension matches display_image even if
+              // the saved filename extension differs from the encoded image format.
+              mimeType = detectImageMimeFromBytes(diskBytes) ?? diskMimeType;
+            }
+          }
+        } catch (cause) {
+          const code = (cause as { readonly code?: unknown }).code;
+          if (!inlineGeneratedBase64 && code !== "ENOENT" && code !== "ENOTDIR") throw cause;
+        }
       }
-      if (!stats.isFile() || stats.size <= 0 || stats.size > MAX_DISK_READ_IMAGE_BYTES) {
-        return input.activity;
+
+      if (!bytes && inlineGeneratedBase64) {
+        const decoded = decodeBase64RasterImage(inlineGeneratedBase64, MAX_DISK_READ_IMAGE_BYTES);
+        if (decoded) {
+          bytes = decoded.bytes;
+          mimeType = decoded.mimeType;
+        }
       }
-      const bytes = new Uint8Array(await NodeFSP.readFile(resolvedPath));
-      if (bytes.byteLength === 0 || bytes.byteLength > MAX_DISK_READ_IMAGE_BYTES) {
-        return input.activity;
-      }
-      const attachmentId = attachmentIdFor(threadSegment, bytes);
+
+      if (!bytes || !mimeType) return input.activity;
+      const attachmentId = createContentAttachmentId(input.threadId, bytes);
+      if (!attachmentId) return input.activity;
       await persistSnapshotFiles(
         input.attachmentsDir,
         [{ relativePath: `${attachmentId}${inferImageExtension({ mimeType })}`, bytes }],

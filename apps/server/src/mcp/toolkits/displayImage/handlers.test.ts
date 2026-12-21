@@ -18,14 +18,17 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { toolResultImageAttachmentId } from "@t3tools/shared/filePreview";
 
-import { createAttachmentId } from "../../../attachmentStore.ts";
+import { createAttachmentId, createContentAttachmentId } from "../../../attachmentStore.ts";
 import { ServerConfig } from "../../../config.ts";
 import { decideOrchestrationCommand } from "../../../orchestration/decider.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
+import { storeSnapshotImages } from "../../../orchestration/snapshotImageAttachments.ts";
 import { SqlitePersistenceMemory } from "../../../persistence/Layers/Sqlite.ts";
 import { makeSharedConversation } from "../../../provider/Layers/sharedConversation.ts";
 import type { ProviderAdapterShape } from "../../../provider/Services/ProviderAdapter.ts";
@@ -42,6 +45,8 @@ import {
   displayImage,
   resolveDisplayImageTargetThread,
 } from "./handlers.ts";
+
+const encodeUnknownJson = Schema.encodeEffect(Schema.UnknownFromJsonString);
 
 // Minimal valid 1x1 PNG bytes.
 const SAMPLE_PNG = Uint8Array.from([
@@ -796,6 +801,143 @@ describe("DisplayImageToolkit.displayImage", () => {
           Effect.sync(() => {
             for (const hostId of startedHosts) clearSharedHost(hostId);
             NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "uses content-addressed IDs, preserves pre-existing files on failed re-display, and authorizes thread-generated external paths",
+    () => {
+      const tmpRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-display-dedup-"));
+      const workspaceDir = NodePath.join(tmpRoot, "workspace");
+      const attachmentsDir = NodePath.join(tmpRoot, "attachments");
+      const artifactsDir = NodePath.join(tmpRoot, "artifacts");
+      const scratchRootDir = NodePath.join(tmpRoot, "scratch");
+      // External directory outside workspace/scratch/tmpdir (mimics ~/.codex/generated_images).
+      const ignoredScratchDir = NodePath.join(process.cwd(), ".solla-cache");
+      NodeFS.mkdirSync(ignoredScratchDir, { recursive: true });
+      const externalDir = NodeFS.mkdtempSync(NodePath.join(ignoredScratchDir, "display-ext-test-"));
+      NodeFS.mkdirSync(workspaceDir, { recursive: true });
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      const workImg = NodePath.join(workspaceDir, "existing.png");
+      const externalGenImg = NodePath.join(externalDir, "generated.png");
+      const externalOtherImg = NodePath.join(externalDir, "other.png");
+      NodeFS.writeFileSync(workImg, SAMPLE_PNG);
+      NodeFS.writeFileSync(externalGenImg, SAMPLE_JPEG);
+      NodeFS.writeFileSync(externalOtherImg, SAMPLE_WEBP);
+
+      const chatId = ThreadId.make("vibe-item:item-1:11111111");
+      const foreignChatId = ThreadId.make("vibe-item:item-2:22222222");
+      const dispatched: Array<OrchestrationCommand> = [];
+
+      return Effect.gen(function* () {
+        yield* seedProjectAndThread({
+          projectId: ProjectId.make("proj-dedup"),
+          workspaceRoot: workspaceDir,
+          threadId: chatId,
+        });
+        yield* seedProjectAndThread({
+          projectId: ProjectId.make("proj-dedup"),
+          workspaceRoot: workspaceDir,
+          threadId: foreignChatId,
+        });
+
+        // 1) Content-addressed ID matches createContentAttachmentId.
+        const expectedPngId = createContentAttachmentId(chatId, SAMPLE_PNG)!;
+        const first = yield* displayImage({ path: "existing.png", caption: "First show" });
+        assert.equal(first.attachmentId, expectedPngId);
+        const pngFile = NodePath.join(attachmentsDir, `${expectedPngId}.png`);
+        assert.isTrue(NodeFS.existsSync(pngFile));
+
+        // 2) Failed re-display of an already-persisted content-addressed file MUST NOT delete it.
+        const failedRedisplay = yield* displayImage({
+          path: "existing.png",
+          caption: "Retry",
+        }).pipe(
+          Effect.provideService(OrchestrationEngineService, {
+            dispatch: () => Effect.fail({ _tag: "DispatchRejected" } as const),
+          } as never),
+          Effect.exit,
+        );
+        assert.equal(failedRedisplay._tag, "Failure");
+        assert.isTrue(NodeFS.existsSync(pngFile));
+
+        // A copy cut short by a crash is repaired by the next display.
+        NodeFS.writeFileSync(pngFile, SAMPLE_PNG.slice(0, 20));
+        yield* displayImage({ path: "existing.png", caption: "Repair" });
+        assert.deepEqual(new Uint8Array(NodeFS.readFileSync(pngFile)), SAMPLE_PNG);
+
+        // 3) External path is rejected without a persisted tool.completed authorization on this thread.
+        const deniedBefore = yield* displayImage({ path: externalGenImg }).pipe(Effect.exit);
+        assert.equal(deniedBefore._tag, "Failure");
+
+        // Record a foreign thread's imageGeneration activity: must still be rejected for chatId.
+        const sql = yield* SqlClient.SqlClient;
+        const genPayload = yield* encodeUnknownJson({
+          itemType: "image_view",
+          title: "Image view",
+          data: {
+            item: {
+              id: "ig-1",
+              type: "imageGeneration",
+              savedPath: externalGenImg,
+            },
+          },
+        });
+        yield* sql`
+          INSERT INTO projection_thread_activities
+            (activity_id, thread_id, tone, kind, summary, payload_json, sequence, created_at)
+          VALUES
+            ('act-foreign', ${foreignChatId}, 'tool', 'tool.completed', 'Image view', ${genPayload}, 1, '2026-12-21T00:00:00.000Z')
+        `;
+        const deniedForeign = yield* displayImage({ path: externalGenImg }).pipe(Effect.exit);
+        assert.equal(deniedForeign._tag, "Failure");
+
+        // Record chatId's own imageGeneration activity -> exact generated path is now allowed,
+        // while a sibling external file remains rejected.
+        yield* sql`
+          INSERT INTO projection_thread_activities
+            (activity_id, thread_id, tone, kind, summary, payload_json, sequence, created_at)
+          VALUES
+            ('act-own', ${chatId}, 'tool', 'tool.completed', 'Image view', ${genPayload}, 2, '2026-12-21T00:00:01.000Z')
+        `;
+        // Generating stores the image; displaying it afterwards reuses that one file and ID.
+        const generated = yield* storeSnapshotImages({
+          activity: {
+            payload: {
+              itemType: "image_view",
+              title: "Image view",
+              data: { item: { id: "ig-1", type: "imageGeneration", savedPath: externalGenImg } },
+            },
+          },
+          threadId: chatId,
+          attachmentsDir,
+        });
+        const filesAfterGenerate = NodeFS.readdirSync(attachmentsDir).toSorted();
+        const allowed = yield* displayImage({ path: externalGenImg, caption: "Generated mockup" });
+        assert.equal(toolResultImageAttachmentId(generated.payload), allowed.attachmentId);
+        assert.deepEqual(NodeFS.readdirSync(attachmentsDir).toSorted(), filesAfterGenerate);
+        assert.equal(allowed.attachmentId, createContentAttachmentId(chatId, SAMPLE_JPEG));
+        assert.equal(allowed.mimeType, "image/jpeg");
+
+        const deniedSibling = yield* displayImage({ path: externalOtherImg }).pipe(Effect.exit);
+        assert.equal(deniedSibling._tag, "Failure");
+      }).pipe(
+        Effect.provide(
+          makeHarness({
+            invocationThreadId: chatId,
+            attachmentsDir,
+            artifactsDir,
+            scratchRootDir,
+            dispatched,
+          }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
+            NodeFS.rmSync(externalDir, { recursive: true, force: true });
           }),
         ),
       );

@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
+import { createContentAttachmentId } from "../attachmentStore.ts";
 import { externalizeSnapshotImages, storeSnapshotImages } from "./snapshotImageAttachments.ts";
 
 const jpeg = "/9j/2Q==";
@@ -197,4 +198,107 @@ it.effect("snapshots path-only Read image rows from disk so previews survive fil
 
     yield* Effect.promise(() => NodeFSP.rm(tempDir, { recursive: true, force: true }));
   }),
+);
+
+it.effect(
+  "snapshots relative paths via workspaceRoot and Codex imageGeneration items (disk and base64 fallback) using shared content IDs",
+  () =>
+    Effect.gen(function* () {
+      const tempDir = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "snapshot-gen-image-")),
+      );
+      const workspaceRoot = NodePath.join(tempDir, "repo");
+      const attachmentsDir = NodePath.join(tempDir, "attachments");
+      yield* Effect.promise(() => NodeFSP.mkdir(workspaceRoot, { recursive: true }));
+
+      // Minimal valid 1x1 PNG (>12 bytes so magic-byte sniffing recognizes image/png).
+      const pngBytes = Uint8Array.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+      ]);
+      const expectedId = createContentAttachmentId("thread-1", pngBytes)!;
+      const relativePng = "captures/generated.png";
+      yield* Effect.promise(() =>
+        NodeFSP.mkdir(NodePath.join(workspaceRoot, "captures"), { recursive: true }),
+      );
+      yield* Effect.promise(() =>
+        NodeFSP.writeFile(NodePath.join(workspaceRoot, relativePng), pngBytes),
+      );
+
+      // 1) Relative path resolved via workspaceRoot + Codex imageGeneration strips inline base64 result.
+      const diskGen = yield* storeSnapshotImages({
+        activity: {
+          summary: "Image view",
+          payload: {
+            itemType: "image_view",
+            title: "Image view",
+            data: {
+              item: {
+                id: "ig-1",
+                type: "imageGeneration",
+                status: "completed",
+                savedPath: relativePng,
+                result: Buffer.from(pngBytes).toString("base64"),
+              },
+            },
+          },
+        },
+        threadId: "thread-1",
+        attachmentsDir,
+        workspaceRoot,
+      });
+      const diskPayload = diskGen.payload as {
+        readonly data: {
+          readonly item: Record<string, unknown>;
+          readonly result?: { readonly content?: ReadonlyArray<{ readonly attachmentId: string }> };
+        };
+      };
+      assert.equal(diskPayload.data.result?.content?.[0]?.attachmentId, expectedId);
+      assert.isUndefined(diskPayload.data.item.result);
+      assert.equal(diskPayload.data.item.savedPath, relativePng);
+
+      // 2) Missing savedPath falls back to decoding raw base64 result and clears it from payload.
+      const base64Only = yield* storeSnapshotImages({
+        activity: {
+          summary: "Image view",
+          payload: {
+            itemType: "image_view",
+            title: "Image view",
+            data: {
+              item: {
+                id: "ig-2",
+                type: "imageGeneration",
+                status: "completed",
+                result: Buffer.from(pngBytes).toString("base64"),
+              },
+            },
+          },
+        },
+        threadId: "thread-1",
+        attachmentsDir,
+      });
+      const base64Payload = base64Only.payload as {
+        readonly data: {
+          readonly item: Record<string, unknown>;
+          readonly result?: {
+            readonly content?: ReadonlyArray<{
+              readonly type: string;
+              readonly mimeType: string;
+              readonly attachmentId: string;
+            }>;
+          };
+        };
+      };
+      assert.deepEqual(base64Payload.data.result?.content?.[0], {
+        type: "image",
+        mimeType: "image/png",
+        attachmentId: expectedId,
+      });
+      assert.isUndefined(base64Payload.data.item.result);
+
+      yield* Effect.promise(() => NodeFSP.rm(tempDir, { recursive: true, force: true }));
+    }),
 );

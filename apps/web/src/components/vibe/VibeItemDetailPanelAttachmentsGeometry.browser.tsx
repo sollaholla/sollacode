@@ -182,34 +182,31 @@ describe("VibeItemDetailPanel attachment preview geometry", () => {
 
     const makeFixtureSet = (count: number) => {
       const uploads: ChatImageAttachment[] = [];
-      const progress: VibeItemImage[] = [];
       fixture.assetUrls.clear();
       for (let i = 0; i < count; i++) {
         const isPortrait = i % 3 === 1;
         const url = isPortrait ? PORTRAIT_URL : LANDSCAPE_URL;
-        if (i === 0) {
-          const id = `upload-${i}`;
-          fixture.assetUrls.set(id, url);
-          uploads.push({
-            type: "image",
-            id,
-            name: isPortrait ? `portrait-${i}.png` : `landscape-${i}.png`,
-            mimeType: "image/png",
-            sizeBytes: 1024,
-          });
-        } else {
-          const id = `progress-${i}`;
-          fixture.assetUrls.set(id, url);
-          progress.push({
-            source: "display_image",
-            threadId: "thread-worker-1" as ThreadId,
-            attachmentId: id,
-            title: isPortrait ? `Portrait ${i}` : null,
-            createdAt: "2026-12-20T10:05:00.000Z",
-          });
-        }
+        const id = `upload-${i}`;
+        fixture.assetUrls.set(id, url);
+        uploads.push({
+          type: "image",
+          id,
+          name: isPortrait ? `portrait-${i}.png` : `landscape-${i}.png`,
+          mimeType: "image/png",
+          sizeBytes: 1024,
+        });
       }
-      fixture.itemImages = progress;
+      const agentId = "agent-display-1";
+      fixture.assetUrls.set(agentId, LANDSCAPE_URL);
+      fixture.itemImages = [
+        {
+          source: "display_image",
+          threadId: "thread-worker-1" as ThreadId,
+          attachmentId: agentId,
+          title: "Agent progress preview",
+          createdAt: "2026-12-20T10:05:00.000Z",
+        },
+      ];
       return makeItem(uploads);
     };
 

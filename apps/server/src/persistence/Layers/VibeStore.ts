@@ -896,14 +896,40 @@ export function extractToolResultImages(
   } catch {
     return [];
   }
-  const data = asRecord(asRecord(payload)?.data);
+  const payloadRecord = asRecord(payload);
+  const data = asRecord(payloadRecord?.data);
   if (!data) return [];
-  const blocks = [...imageBlocksIn(data.result), ...imageBlocksIn(asRecord(data.item)?.result)];
+  const item = asRecord(data.item);
+  const blocks = [...imageBlocksIn(data.result), ...imageBlocksIn(item?.result)];
   if (blocks.length === 0) return [];
   const input = asRecord(data.input);
-  const filePath = typeof input?.file_path === "string" ? input.file_path : null;
-  const toolName = typeof data.toolName === "string" ? data.toolName : null;
-  const title = filePath ? (filePath.split(/[\\/]/u).pop() ?? null) : toolName;
+  const args = asRecord(data.arguments);
+  const rawFilePath = [
+    input?.file_path,
+    input?.path,
+    args?.Path,
+    args?.path,
+    data.savedPath,
+    data.saved_path,
+    data.path,
+    item?.savedPath,
+    item?.saved_path,
+    item?.path,
+  ].find((value): value is string => typeof value === "string" && value.trim().length > 0);
+  const fileName = rawFilePath?.trim().split(/[\\/]/u).pop()?.trim() || null;
+  const fallbackToolLabel =
+    [data.toolName, item?.tool]
+      .find((value): value is string => typeof value === "string" && value.trim().length > 0)
+      ?.trim() ?? null;
+  const generatedLabel =
+    item?.type === "imageGeneration" || item?.type === "image_generation_call"
+      ? "Generated image"
+      : null;
+  const payloadTitle =
+    typeof payloadRecord?.title === "string" && payloadRecord.title.trim().length > 0
+      ? payloadRecord.title.trim()
+      : null;
+  const title = fileName ?? fallbackToolLabel ?? generatedLabel ?? payloadTitle;
   const seen = new Set<string>();
   return blocks.flatMap((block) => {
     if (seen.has(block.attachmentId)) return [];

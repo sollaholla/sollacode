@@ -10744,6 +10744,7 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.mapError(storeFailure("reading reviews")));
       const threadIds = [
         ...(item.workerThreadId ? [item.workerThreadId] : []),
+        ...(item.advisorThreadId ? [item.advisorThreadId] : []),
         ...reviews.map((review) => review.reviewerThreadId),
       ];
       const images = yield* store
