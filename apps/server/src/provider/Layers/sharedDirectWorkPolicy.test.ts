@@ -193,7 +193,10 @@ describe("Shared mode direct subagent-work policy", () => {
       limitedPolicy,
       "this cap does not apply to authorized vibe_board triage, queueing or automatic board processing.",
     );
-    assert.include(limitedPolicy, "workspace_consult with an existing threadId (never projectId)");
+    assert.include(
+      limitedPolicy,
+      "If explicitly authorized, use workspace_consult with an existing threadId (never projectId)",
+    );
     assert.match(limitedPolicy, /isolation/i);
     assert.match(limitedPolicy, /owner approvals/i);
     assert.match(limitedPolicy, /human signoff/i);

@@ -5427,6 +5427,10 @@ export const make = Effect.gen(function* () {
             }
           }
           if (store.processes) {
+            const hasLive = yield* store.processes
+              .hasLiveProcesses(threadId)
+              .pipe(Effect.orElseSucceed(() => false));
+            if (!hasLive) return false;
             if (Option.isSome(providerService)) {
               const sessions = yield* providerService.value
                 .listSessions({ includeStale: true })
@@ -5435,14 +5439,12 @@ export const make = Effect.gen(function* () {
                 const liveMatching = sessions.filter(
                   (s) => s.threadId === threadId && s.status !== "closed",
                 );
-                if (liveMatching.length > 0) {
-                  return providerHasThreadWork(liveMatching, threadId);
+                if (liveMatching.length > 0 && !providerHasThreadWork(liveMatching, threadId)) {
+                  return false;
                 }
               }
             }
-            return yield* store.processes
-              .hasLiveProcesses(threadId)
-              .pipe(Effect.orElseSucceed(() => false));
+            return true;
           }
           return false;
         });
