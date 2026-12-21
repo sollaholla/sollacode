@@ -3792,9 +3792,21 @@ export const make = Effect.gen(function* () {
             .pipe(Effect.result);
           if (receipt._tag === "Failure") return;
           const promptTurn = Option.getOrNull(receipt.success);
-          if (!promptTurn || promptTurn.turnId === null) return;
+          if (
+            promptTurn !== null &&
+            promptTurn.turnId === null &&
+            promptTurn.state !== "cancelled"
+          ) {
+            return;
+          }
           const latestTurn = chat.latestTurn;
-          if (latestTurn !== null && TERMINAL_TURN_STATES.has(latestTurn.state)) return;
+          const hasStaleRunningTurn =
+            latestTurn !== null && !TERMINAL_TURN_STATES.has(latestTurn.state);
+          if (promptTurn?.turnId != null) {
+            if (latestTurn !== null && TERMINAL_TURN_STATES.has(latestTurn.state)) return;
+          } else if (!hasStaleRunningTurn) {
+            return;
+          }
           if (
             (yield* providerBusy(advisorThreadId, true)) ||
             (yield* threadHasLiveTrackedProcesses(advisorThreadId, true))
@@ -3805,14 +3817,19 @@ export const make = Effect.gen(function* () {
             isoMs(item.advisorPromptDispatchedAt) ?? 0,
             isoMs(chat.session?.updatedAt ?? null) ?? 0,
             isoMs(latestTurn?.requestedAt ?? null) ?? 0,
-            isoMs(promptTurn.requestedAt) ?? 0,
+            isoMs(promptTurn?.requestedAt ?? null) ?? 0,
+            isoMs(promptTurn?.deliveryUpdatedAt ?? null) ?? 0,
           );
           if (lastSignalMs <= 0 || now - lastSignalMs < VIBE_ADVISOR_ORPHAN_GRACE_MS) {
             return;
           }
+          const consultationSince = item.advisorPromptDispatchedAt ?? item.createdAt;
+          const promptTurnId = promptTurn?.turnId ?? null;
+          const consultationTurnId =
+            promptTurnId !== null && latestTurn?.turnId === promptTurnId ? promptTurnId : null;
           const finalized = yield* readAdvisorGuidance({
-            since: item.advisorPromptDispatchedAt ?? item.createdAt,
-            turnId: promptTurn.turnId,
+            since: consultationSince,
+            turnId: consultationTurnId,
             requireAgentStop: true,
           });
           if (finalized !== null) {
@@ -3933,7 +3950,7 @@ export const make = Effect.gen(function* () {
             observed.prompt.turnId !== null &&
             observed.shell.latestTurn?.turnId === observed.prompt.turnId
               ? observed.prompt.turnId
-              : observed.prompt.turnId;
+              : null;
           if (observed.state === "interrupted") {
             const finalized = yield* readAdvisorGuidance({
               since: consultationSince,
@@ -4041,11 +4058,7 @@ export const make = Effect.gen(function* () {
           }
           const guidance = yield* readAdvisorGuidance({
             since: consultationSince,
-            turnId:
-              observed.prompt.turnId !== null &&
-              observed.shell.latestTurn?.turnId === observed.prompt.turnId
-                ? observed.prompt.turnId
-                : null,
+            turnId: consultationTurnId,
             requireAgentStop: false,
           });
           yield* finishAdvisor({ item, board, context, guidance });

@@ -25814,9 +25814,9 @@ describe("VibeBoards deploy-recovery hold decisions", () => {
         const working = yield* getItem(created.itemId);
         assert.strictEqual(working.advisorThreadId, null);
         assert.ok(working.workerThreadId && working.promptMessageId);
-        const builderPrompt = turnStarts(world)
-          .filter((c) => c.threadId === working.workerThreadId)
-          .at(-1)!.message.text;
+        const builderPrompt = turnStarts(world).findLast(
+          (c) => c.threadId === working.workerThreadId,
+        )!.message.text;
         assert.include(builderPrompt, "Keep the state machine pure and test edge cases.");
         assert.notInclude(builderPrompt, "AGENT_STOP\n\n");
 
@@ -25891,9 +25891,9 @@ describe("VibeBoards deploy-recovery hold decisions", () => {
             const working1 = yield* getItem(item1.itemId);
             assert.strictEqual(working1.advisorThreadId, null);
             assert.ok(working1.workerThreadId && working1.promptMessageId);
-            const prompt1 = turnStarts(world)
-              .filter((c) => c.threadId === working1.workerThreadId)
-              .at(-1)!.message.text;
+            const prompt1 = turnStarts(world).findLast(
+              (c) => c.threadId === working1.workerThreadId,
+            )!.message.text;
             assert.include(prompt1, "Check the lock boundary before dispatching.");
             const notes1 = yield* (yield* VibeStore).listItemNotes(item1.itemId, 20);
             assert.isTrue(
@@ -25932,9 +25932,9 @@ describe("VibeBoards deploy-recovery hold decisions", () => {
             const working2 = yield* getItem(item2.itemId);
             assert.strictEqual(working2.advisorThreadId, null);
             assert.ok(working2.workerThreadId && working2.promptMessageId);
-            const prompt2 = turnStarts(world)
-              .filter((c) => c.threadId === working2.workerThreadId)
-              .at(-1)!.message.text;
+            const prompt2 = turnStarts(world).findLast(
+              (c) => c.threadId === working2.workerThreadId,
+            )!.message.text;
             assert.notInclude(prompt2, "Let me read a few files first before forming a plan.");
             const notes2 = yield* (yield* VibeStore).listItemNotes(item2.itemId, 20);
             assert.isTrue(
@@ -25976,9 +25976,9 @@ describe("VibeBoards deploy-recovery hold decisions", () => {
             const working3 = yield* getItem(item3.itemId);
             assert.strictEqual(working3.advisorThreadId, null);
             assert.ok(working3.workerThreadId && working3.promptMessageId);
-            const prompt3 = turnStarts(world)
-              .filter((c) => c.threadId === working3.workerThreadId)
-              .at(-1)!.message.text;
+            const prompt3 = turnStarts(world).findLast(
+              (c) => c.threadId === working3.workerThreadId,
+            )!.message.text;
             assert.include(prompt3, "Reuse the existing migration helper.");
             const advisorTurnsAfter = world.commands.filter(
               (c) => c.type === "thread.turn.start" && c.threadId === advising3.advisorThreadId,
@@ -26063,13 +26063,38 @@ describe("VibeBoards deploy-recovery hold decisions", () => {
         assert.strictEqual((yield* getItem(created.itemId)).advisorThreadId, advisorThreadId);
         delete world.liveBuilder;
 
-        // Now truly orphaned (no user input, no live provider) -> retries once, then falls back cleanly when exhausted.
+        // Now truly orphaned starting from advisorPromptAttempts = 0:
+        // exercise the full retry loop when each orphan resume prompt fails to bind
+        // while latestTurn.state stays "running", verifying bounded retry exhaustion
+        // falls back cleanly to Builder instead of deadlocking.
         const store = yield* VibeStore;
-        const current = yield* getItem(created.itemId);
-        yield* store.saveItem({
-          ...current,
-          advisorPromptAttempts: VIBE_MAX_PROMPT_RETRIES,
-        });
+        assert.strictEqual((yield* getItem(created.itemId)).advisorPromptAttempts, 0);
+
+        for (
+          let expectedAttempt = 1;
+          expectedAttempt <= VIBE_MAX_PROMPT_RETRIES;
+          expectedAttempt++
+        ) {
+          yield* scheduler.drain;
+          const retried = yield* getItem(created.itemId);
+          assert.strictEqual(retried.advisorThreadId, advisorThreadId);
+          assert.strictEqual(retried.advisorPromptAttempts, expectedAttempt);
+          assert.isTrue(
+            retried.advisorPromptMessageId?.includes("advisor-orphan:") ?? false,
+            `expected orphan retry message on attempt ${expectedAttempt}`,
+          );
+          // Stay undisturbed before the next bounded grace interval elapses.
+          yield* TestClock.adjust(Duration.millis(VIBE_ADVISOR_ORPHAN_GRACE_MS - 5_000));
+          yield* scheduler.drain;
+          assert.strictEqual(
+            (yield* getItem(created.itemId)).advisorPromptAttempts,
+            expectedAttempt,
+          );
+          // Advance past the grace interval so the unbound retry is eligible again.
+          yield* TestClock.adjust(Duration.millis(10_000));
+        }
+
+        // Retries are now exhausted -> next drain deterministically falls back to Builder.
         yield* scheduler.drain;
 
         const recovered = yield* getItem(created.itemId);
@@ -26086,6 +26111,167 @@ describe("VibeBoards deploy-recovery hold decisions", () => {
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );
+
+  it.effect(
+    "reconciles finalized AGENT_STOP guidance from a multi-turn Agent-mode Advisor continuation on interrupted or incomplete turns",
+    () => {
+      const advisorModel: ModelSelection = {
+        instanceId: ProviderInstanceId.make("advisor-provider"),
+        model: "advisor-deep",
+      };
+      return Effect.gen(function* () {
+        for (const terminalState of ["interrupted", "incomplete"] as const) {
+          const world = newWorld();
+          yield* Effect.gen(function* () {
+            const boards = yield* setUp;
+            const scheduler = yield* VibeScheduler;
+            const sql = yield* SqlClient.SqlClient;
+            yield* boards.updateBoard({ projectId, advisorModelSelection: advisorModel });
+
+            const created = yield* boards.createItem({
+              projectId,
+              title: `Multi-turn advisor (${terminalState})`,
+              description: "Preserve finalized guidance from a continuation turn.",
+            });
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+
+            const advising = yield* getItem(created.itemId);
+            assert.ok(advising.advisorThreadId && advising.advisorPromptMessageId);
+            const advisorThreadId = advising.advisorThreadId;
+
+            // Turn T1 (bound to advisorPromptMessageId) emits progress without AGENT_STOP.
+            yield* settleTurn(world, {
+              threadId: advisorThreadId,
+              messageId: advising.advisorPromptMessageId,
+              state: "completed",
+              reply: "Inspecting the state machine before writing guidance.",
+            });
+
+            // Agent-mode continuation turn T2 emits finalized guidance ending in AGENT_STOP
+            // and settles as interrupted or incomplete.
+            yield* TestClock.adjust(Duration.millis(1_000));
+            const t2At = DateTime.formatIso(yield* DateTime.now);
+            const t2Id = TurnId.make(`turn-advisor-cont-${terminalState}`);
+            const t2MsgId = MessageId.make(`msg-advisor-cont-${terminalState}`);
+            yield* sql`
+              INSERT INTO projection_turns
+                (thread_id, turn_id, pending_message_id, state, requested_at, started_at, completed_at, checkpoint_files_json)
+              VALUES (${advisorThreadId}, ${t2Id}, ${`agent-auto-resume-message:${advisorThreadId}:t1`}, ${terminalState}, ${t2At}, ${t2At}, ${t2At}, '[]')
+            `;
+            yield* sql`
+              INSERT INTO projection_thread_messages
+                (message_id, thread_id, turn_id, role, text, is_streaming, created_at, updated_at)
+              VALUES (${t2MsgId}, ${advisorThreadId}, ${t2Id}, 'assistant', ${`Use continuation guidance for ${terminalState}.\n\nAGENT_STOP`}, 0, ${t2At}, ${t2At})
+            `;
+            const existingShell = world.shells.get(advisorThreadId)!;
+            world.shells.set(advisorThreadId, {
+              ...existingShell,
+              latestTurn: {
+                turnId: t2Id,
+                state: terminalState,
+                requestedAt: t2At,
+                startedAt: t2At,
+                completedAt: t2At,
+                assistantMessageId: t2MsgId,
+              },
+              session: {
+                threadId: advisorThreadId,
+                status: terminalState === "interrupted" ? "interrupted" : "stopped",
+                providerName: ProviderDriverKind.make("antigravity"),
+                runtimeMode: "full-access",
+                activeTurnId: null,
+                lastError: null,
+                updatedAt: t2At,
+              },
+              updatedAt: t2At,
+            });
+
+            yield* drainSettled;
+
+            const working = yield* getItem(created.itemId);
+            assert.strictEqual(working.advisorThreadId, null);
+            assert.ok(working.workerThreadId && working.promptMessageId);
+            const builderPrompt = turnStarts(world).findLast(
+              (c) => c.threadId === working.workerThreadId,
+            )!.message.text;
+            assert.include(builderPrompt, `Use continuation guidance for ${terminalState}.`);
+            assert.notInclude(
+              builderPrompt,
+              "Inspecting the state machine before writing guidance.",
+            );
+          }).pipe(Effect.provide(makeLayer(world)));
+        }
+      });
+    },
+  );
+
+  it.effect("ignores stale finalized guidance from an older run on a reused Advisor chat", () => {
+    const world = newWorld();
+    const advisorModel: ModelSelection = {
+      instanceId: ProviderInstanceId.make("advisor-provider"),
+      model: "advisor-deep",
+    };
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const sql = yield* SqlClient.SqlClient;
+      yield* boards.updateBoard({
+        projectId,
+        advisorModelSelection: advisorModel,
+        reuseChats: true,
+      });
+
+      const created = yield* boards.createItem({
+        projectId,
+        title: "Reused advisor stale message guard",
+        description: "Never reuse finalized guidance from a prior run predating dispatch.",
+      });
+      // Create worker + advisor chats and dispatch current consultation after advancing clock.
+      yield* scheduler.drain;
+      yield* scheduler.drain;
+      const beforeDispatch = DateTime.formatIso(yield* DateTime.now);
+      const advisingPre = yield* getItem(created.itemId);
+      assert.ok(advisingPre.advisorThreadId);
+      const advisorThreadId = advisingPre.advisorThreadId;
+
+      // Seed a stale finalized AGENT_STOP message from an older turn predating advisorPromptDispatchedAt.
+      const staleTurnId = TurnId.make("turn-stale-prior-run");
+      yield* sql`
+          INSERT INTO projection_turns
+            (thread_id, turn_id, pending_message_id, state, requested_at, started_at, completed_at, checkpoint_files_json)
+          VALUES (${advisorThreadId}, ${staleTurnId}, 'vibe:advisor:older-run', 'completed', ${beforeDispatch}, ${beforeDispatch}, ${beforeDispatch}, '[]')
+        `;
+      yield* sql`
+          INSERT INTO projection_thread_messages
+            (message_id, thread_id, turn_id, role, text, is_streaming, created_at, updated_at)
+          VALUES ('msg-stale-prior-run', ${advisorThreadId}, ${staleTurnId}, 'assistant', ${"STALE GUIDANCE FROM RUN 1\n\nAGENT_STOP"}, 0, ${beforeDispatch}, ${beforeDispatch})
+        `;
+
+      // Advance clock and dispatch the current consultation prompt.
+      yield* TestClock.adjust(Duration.millis(5_000));
+      yield* scheduler.drain;
+      const advising = yield* getItem(created.itemId);
+      assert.ok(advising.advisorPromptMessageId && advising.advisorPromptDispatchedAt);
+
+      // Current consultation is interrupted without producing any assistant output of its own.
+      yield* settleTurn(world, {
+        threadId: advisorThreadId,
+        messageId: advising.advisorPromptMessageId,
+        state: "interrupted",
+      });
+      yield* drainSettled;
+
+      const working = yield* getItem(created.itemId);
+      assert.strictEqual(working.advisorThreadId, null);
+      assert.ok(working.workerThreadId && working.promptMessageId);
+      const builderPrompt = turnStarts(world).findLast(
+        (c) => c.threadId === working.workerThreadId,
+      )!.message.text;
+      assert.notInclude(builderPrompt, "STALE GUIDANCE FROM RUN 1");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
 
   it.effect(
     "guards Advisor handoff against duplicate drains and restarts between persistence and Builder dispatch without corrupting recurrence counters",
