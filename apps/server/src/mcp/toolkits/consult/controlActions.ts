@@ -1,11 +1,7 @@
 import {
   ApprovalRequestId,
   CommandId,
-  isVibeAdvisorThreadId,
-  isVibeDeployThreadId,
-  isVibeReleaseThreadId,
-  isVibeReviewThreadId,
-  isVibeWorkerThreadId,
+  isVibeBackgroundThreadId,
   type OrchestrationThreadActivity,
   type OrchestrationThreadShell,
   type ProviderApprovalDecision,
@@ -40,13 +36,6 @@ import {
   WorkspaceConsultRefusedError,
   type WorkspaceConsultInput,
 } from "./types.ts";
-
-const isVibeBackgroundThreadId = (threadId: string): boolean =>
-  isVibeWorkerThreadId(threadId) ||
-  isVibeReviewThreadId(threadId) ||
-  isVibeAdvisorThreadId(threadId) ||
-  isVibeReleaseThreadId(threadId) ||
-  isVibeDeployThreadId(threadId);
 
 const asRecord = (value: unknown): Record<string, unknown> | null =>
   typeof value === "object" && value !== null && !Array.isArray(value)
