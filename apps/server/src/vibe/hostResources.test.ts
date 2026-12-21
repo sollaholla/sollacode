@@ -3404,14 +3404,14 @@ describe("Turning device resources on and off", () => {
     });
   type Device = Effect.Success<ReturnType<typeof setup>>;
 
-  const onDevice = (
+  const onDevice = <E>(
     title: string,
     initial: ReadonlyArray<string>,
     body: (
       device: Device,
       world: HarnessWorld,
       dirs: ReturnType<typeof makeTempDirs>,
-    ) => Effect.Effect<void, unknown, VibeBoards>,
+    ) => Effect.Effect<void, E, VibeBoards>,
   ) =>
     it.effect(title, () =>
       Effect.gen(function* () {

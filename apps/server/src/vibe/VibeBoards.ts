@@ -177,16 +177,16 @@ import {
 import { hasActiveSharedBuilder } from "./processRegistry.ts";
 import { getCachedVibeDeviceHardware } from "./hostHardware.ts";
 import {
-  buildHostResourceView,
   applyDeviceResourceChangeTx,
+  buildHostResourceView,
   checkTicketResourceIncrease,
   loadEffectiveDeviceResources,
   readWorkerHostResourceStatus,
   reconcileHostResourceLeasesTx,
   reconcileItemRequiredResourcesChangeTx,
-  resolveRevisedResourceEstimates,
   releaseHostResourceLeaseTx,
   requestHostResourceLeaseTx,
+  resolveRevisedResourceEstimates,
   revokeHostResourceLeaseTx,
   type ReadLeaseTurn,
   type ReleaseResourceLeaseResult,
