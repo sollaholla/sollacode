@@ -619,4 +619,87 @@ describe("VibeHostResources & Vibe input geometry (narrow vs wide)", () => {
       }
     },
   );
+
+  it("hides disabled device pool resources completely on narrow mobile (iPhone 390x844) viewport", async () => {
+    await page.viewport(390, 844);
+    const container = document.createElement("div");
+    container.className = "w-full bg-background p-2 text-foreground";
+    document.body.append(container);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const root = createRoot(container);
+
+    const allResources: ReadonlyArray<VibeHostResourceState> = [
+      {
+        name: VibeHostResourceName.make("CPU"),
+        capacity: NonNegativeInt.make(90),
+        mode: "percentage",
+        kind: "preset",
+        presetId: "cpu",
+        holders: [],
+        queue: [],
+      },
+      {
+        name: VibeHostResourceName.make("GPU"),
+        capacity: NonNegativeInt.make(90),
+        mode: "percentage",
+        kind: "preset",
+        presetId: "gpu",
+        holders: [],
+        queue: [],
+      },
+      {
+        name: VibeHostResourceName.make("Memory"),
+        capacity: NonNegativeInt.make(90),
+        mode: "percentage",
+        kind: "preset",
+        presetId: "memory",
+        holders: [],
+        queue: [],
+      },
+    ];
+
+    try {
+      await act(async () =>
+        root.render(
+          <VibeHostResourcesStrip
+            environmentId={environmentId}
+            projectId={projectA}
+            resources={allResources}
+            enabledResources={[
+              {
+                name: VibeHostResourceName.make("GPU"),
+                capacity: NonNegativeInt.make(90),
+                mode: "percentage",
+                kind: "preset",
+                presetId: "gpu",
+              },
+            ]}
+            deviceLabel="Studio Mac"
+          />,
+        ),
+      );
+      expect(container.querySelector('[data-testid="vibe-host-resource-GPU"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="vibe-host-resource-CPU"]')).toBeNull();
+      expect(container.querySelector('[data-testid="vibe-host-resource-Memory"]')).toBeNull();
+      expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth + 1);
+
+      await act(async () =>
+        root.render(
+          <VibeHostResourcesStrip
+            environmentId={environmentId}
+            projectId={projectA}
+            resources={allResources}
+            enabledResources={[]}
+            deviceLabel="Studio Mac"
+          />,
+        ),
+      );
+      expect(container.querySelector('[data-testid="vibe-host-resources-strip"]')).toBeNull();
+      expect(container.getBoundingClientRect().height).toBeLessThanOrEqual(20);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
+  });
 });

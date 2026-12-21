@@ -7292,11 +7292,14 @@ export function VibeBoardPage({
           ) : null}
 
           <div className={cn("contents", settingsExpanded && "max-md:hidden")}>
-            {snapshot?.hostResources && snapshot.hostResources.length > 0 ? (
+            {snapshot?.hostResources &&
+            snapshot.hostResources.length > 0 &&
+            (board?.hostResources?.length ?? 0) > 0 ? (
               <VibeHostResourcesStrip
                 environmentId={environmentId}
                 projectId={projectId}
                 resources={snapshot.hostResources}
+                enabledResources={board?.hostResources ?? []}
                 deviceLabel={boardEnvironmentLabel ?? undefined}
                 onSelectItem={(itemId) => openItem(itemId)}
               />
@@ -8693,7 +8696,9 @@ export function VibeBoardPage({
           allowedTags={board?.allowedTags}
           roleModelConfig={itemRoleModelConfig}
           hostResources={board?.hostResources}
-          hostResourceStates={snapshot?.hostResources}
+          hostResourceStates={
+            (board?.hostResources?.length ?? 0) > 0 ? snapshot?.hostResources : undefined
+          }
           deviceHardware={snapshot?.deviceHardware}
           deviceLabel={boardEnvironmentLabel ?? undefined}
           mobileLayoutOverride={releaseOpen ? detailMobileLayoutAtReleaseOpen : undefined}
