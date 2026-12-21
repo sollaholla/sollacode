@@ -86,12 +86,12 @@ Vibe runs Builder, Reviewer and Advisor chats in Full access, so routine work in
 
 Scratch and temp files never need your permission:
 
-- **Builders** put them under `.solla-cache/<task>/` in their checkout or in a folder they create in the OS temp dir, and delete them when done. Vibe never commits `.solla-cache/` (see [Storage, worktrees & cleanup](#storage-worktrees--cleanup)). Any other untracked file is committed at hand-in.
-- **Reviewers** write freely in their disposable review worktree. Without one, they use the OS temp dir.
+- **Builders** put scratch files and temporary verification screenshots under `.solla-cache/<task>/`, `$SOLLA_SCRATCH_DIR`, or a folder they create in the OS temp dir, share visual proof via `display_image`, and delete scratch when done. Vibe never commits `.solla-cache/` (see [Storage, worktrees & cleanup](#storage-worktrees--cleanup)). Any other untracked file is committed at hand-in, and unrequested newly-added verification screenshots in repo docs folders block hand-in and release (existing intentional user-facing docs and dashboards stay intact).
+- **Reviewers** write freely in their disposable review worktree (or OS temp / `$SOLLA_SCRATCH_DIR` without one), share captures via `display_image`, and flag unrequested verification screenshots committed to repo docs.
 - **Advisors** use the OS temp dir only. The checkout belongs to the Builder, and anything they left in it would be committed with the Builder's work.
-- **Release agents** use `.solla-cache/` or the OS temp dir. Changing any other file in the checkout pauses the item for you.
+- **Release agents** use `.solla-cache/`, `$SOLLA_SCRATCH_DIR`, or the OS temp dir, and reject unrequested verification screenshots committed to repo docs unless explicitly requested as deliverables. Changing any other file in the checkout pauses the item for you.
 
-What still needs you: an action request (`request_action_approval`) from a Builder, Reviewer or Advisor always waits for you on the board, even though those chats run in Full access and Agent mode. Release and Deploy chats carry out the board's own workflow and are not asked again. The other rails stay in place: Vibe refuses a project or worktree inside Solla's live userdata, never commits `.solla-cache/`, refuses to hand in untracked archives outside it, and lets Reviewer, Advisor and Release chats only inspect the board. Builders are told never to push, rebase or merge outside the Vibe flow.
+What still needs you: an action request (`request_action_approval`) from a Builder, Reviewer or Advisor always waits for you on the board, even though those chats run in Full access and Agent mode. Release and Deploy chats carry out the board's own workflow and are not asked again. The other rails stay in place: Vibe refuses a project or worktree inside Solla's live userdata, never commits `.solla-cache/`, refuses to hand in untracked archives or unrequested repo docs verification screenshots outside it, and lets Reviewer, Advisor and Release chats only inspect the board. Builders are told never to push, rebase or merge outside the Vibe flow.
 
 ## When an agent asks you
 

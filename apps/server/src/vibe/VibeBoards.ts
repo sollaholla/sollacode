@@ -349,6 +349,10 @@ import {
   sweepOrphanedExternalWorktreeCaches,
   sweepOrphanedScratchDirs,
 } from "./vibeScratch.ts";
+import {
+  filterUnrequestedVibeDocsScreenshots,
+  formatUnrequestedVibeDocsScreenshotsDetail,
+} from "./docsScreenshots.ts";
 import { pruneThumbnailCacheDir } from "../assets/ImageThumbnails.ts";
 import { pruneStaleVoiceMlxDownloads } from "../voiceNoteMlxRuntime.ts";
 import {
@@ -359,6 +363,7 @@ import {
   checkoutFromFingerprint,
   checkoutFingerprint,
   countOrphanedVibeWorktreeDirs,
+  findAddedVibeDocsScreenshots,
   findLandedVibeCommit,
   findUntrackedVibeArchives,
   forceRemoveVibeWorktreeDetailed,
@@ -13327,6 +13332,39 @@ export const make = Effect.gen(function* () {
             return yield* new VibeInvalidRequestError({
               detail: formatUntrackedVibeArchiveDetail(untrackedArchives),
             });
+          }
+          const addedDocsScreenshots = yield* findAddedVibeDocsScreenshots(git, {
+            worktree: item.value.worktreePath,
+            baseBranch: item.value.baseBranch,
+          }).pipe(
+            Effect.mapError(
+              (error) =>
+                new VibeOperationError({
+                  operation: "checking for unrequested repo docs screenshots",
+                  detail: error.detail,
+                }),
+            ),
+          );
+          if (addedDocsScreenshots.length > 0) {
+            const ownerSteering = ownerSteeringFromNotes(
+              yield* store
+                .listItemNotes(item.value.itemId, VIBE_MAX_NOTES_PER_ITEM)
+                .pipe(Effect.orElseSucceed(() => [])),
+            );
+            const unrequestedDocsScreenshots = filterUnrequestedVibeDocsScreenshots(
+              addedDocsScreenshots,
+              {
+                title: item.value.title,
+                description: item.value.description,
+                itemType: item.value.itemType,
+                ownerSteering,
+              },
+            );
+            if (unrequestedDocsScreenshots.length > 0) {
+              return yield* new VibeInvalidRequestError({
+                detail: formatUnrequestedVibeDocsScreenshotsDetail(unrequestedDocsScreenshots),
+              });
+            }
           }
         }
         // The hand-in is kept, but while the asking chat's card is open and

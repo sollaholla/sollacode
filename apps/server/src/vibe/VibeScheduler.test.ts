@@ -21016,6 +21016,193 @@ describe("review loop stops", () => {
   );
 
   it.effect(
+    "blocks unrequested verification screenshots committed or untracked in repo docs at hand-in and release while keeping intentional docs images intact",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          // Track an intentional user-facing docs image and dashboard on main before starting.
+          NodeFS.mkdirSync(NodePath.join(world.workspaceRoot, "docs/media/readme"), {
+            recursive: true,
+          });
+          NodeFS.mkdirSync(NodePath.join(world.workspaceRoot, "docs/dashboards"), {
+            recursive: true,
+          });
+          NodeFS.writeFileSync(
+            NodePath.join(world.workspaceRoot, "docs/media/readme/board.png"),
+            "existing board png v1\n",
+          );
+          NodeFS.writeFileSync(
+            NodePath.join(world.workspaceRoot, "docs/dashboards/overview.png"),
+            "existing dashboard png v1\n",
+          );
+          runGit(world.workspaceRoot, ["add", "--all"]);
+          runGit(world.workspaceRoot, ["commit", "--message", "track intentional docs images"]);
+
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const item = yield* startItem(world);
+          assert.ok(item.worktreePath && item.workerThreadId && item.promptMessageId);
+          const { worktreePath } = item;
+
+          // 1. Updating an existing tracked doc image + writing scratch captures under .solla-cache/ is allowed.
+          NodeFS.writeFileSync(
+            NodePath.join(worktreePath, "docs/media/readme/board.png"),
+            "existing board png v2\n",
+          );
+          NodeFS.mkdirSync(NodePath.join(worktreePath, ".solla-cache/verify"), {
+            recursive: true,
+          });
+          NodeFS.writeFileSync(
+            NodePath.join(worktreePath, ".solla-cache/verify/after.png"),
+            "scratch capture\n",
+          );
+
+          // 2. Committing ad-hoc verification PNGs under nested Engine/docs/ blocks vibe_submit_work.
+          NodeFS.mkdirSync(NodePath.join(worktreePath, "Engine/docs/road-capture"), {
+            recursive: true,
+          });
+          NodeFS.writeFileSync(
+            NodePath.join(worktreePath, "Engine/docs/road-capture/old-low.png"),
+            "stale verification png\n",
+          );
+          runGit(worktreePath, ["add", "Engine/docs/road-capture/old-low.png"]);
+          runGit(worktreePath, ["commit", "--message", "accidental verification capture"]);
+
+          const refusedCommitted = yield* Effect.result(
+            boards.submitWork({ threadId: item.workerThreadId, summary: "Done." }),
+          );
+          assert.strictEqual(refusedCommitted._tag, "Failure");
+          if (refusedCommitted._tag === "Failure") {
+            assert.include(
+              refusedCommitted.failure.message,
+              "Engine/docs/road-capture/old-low.png",
+            );
+            assert.include(refusedCommitted.failure.message, "display_image");
+          }
+
+          // 3. Remove the committed verification PNG -> hand-in succeeds, then drop an untracked PNG before review starts.
+          runGit(worktreePath, ["rm", "-f", "Engine/docs/road-capture/old-low.png"]);
+          runGit(worktreePath, ["commit", "--message", "remove accidental verification capture"]);
+          yield* submitInspected({ threadId: item.workerThreadId, summary: "Cleaned capture." });
+          NodeFS.mkdirSync(NodePath.join(worktreePath, "Engine/docs/road-capture"), {
+            recursive: true,
+          });
+          NodeFS.writeFileSync(
+            NodePath.join(worktreePath, "Engine/docs/road-capture/new-far.png"),
+            "untracked verification png\n",
+          );
+          yield* settleTurn(world, {
+            threadId: item.workerThreadId,
+            messageId: item.promptMessageId,
+            state: "completed",
+          });
+          yield* drainSettled;
+
+          const preReviewBlocked = yield* getItem(item.itemId);
+          assert.strictEqual(preReviewBlocked.status, "needs-you");
+          assert.strictEqual(preReviewBlocked.attention?.kind, "review-not-submitted");
+          assert.include(
+            preReviewBlocked.attention?.message ?? "",
+            "Engine/docs/road-capture/new-far.png",
+          );
+          assert.notInclude(
+            gitOutput(worktreePath, "ls-tree", "-r", "--name-only", "HEAD"),
+            "Engine/docs/road-capture/new-far.png",
+          );
+
+          // 4. Delete the untracked verification PNG, retry, pass review, then verify release admission also blocks if one reappears.
+          NodeFS.unlinkSync(NodePath.join(worktreePath, "Engine/docs/road-capture/new-far.png"));
+          assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).status, "queued");
+          yield* scheduler.drain; // claim
+          yield* scheduler.drain; // resume prompt
+          const resumed = yield* getItem(item.itemId);
+          assert.strictEqual(resumed.status, "working");
+          assert.ok(resumed.workerThreadId && resumed.promptMessageId);
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          yield* boards.submitReview({
+            threadId: review.reviewerThreadId,
+            grades: passingGrades,
+            summary: "Clean diff.",
+            evidence: yield* passingEvidence(review.reviewerThreadId),
+          });
+          yield* settleTurn(world, {
+            threadId: review.reviewerThreadId,
+            messageId: review.promptMessageId,
+            state: "completed",
+          });
+          yield* drainSettled;
+
+          const merging = yield* getItem(item.itemId);
+          assert.strictEqual(merging.status, "merging");
+          NodeFS.mkdirSync(NodePath.join(worktreePath, "Engine/docs/road-capture"), {
+            recursive: true,
+          });
+          NodeFS.writeFileSync(
+            NodePath.join(worktreePath, "Engine/docs/road-capture/moving.png"),
+            "stray release capture\n",
+          );
+          yield* scheduler.drain;
+
+          const mergeBlocked = yield* getItem(item.itemId);
+          assert.strictEqual(mergeBlocked.status, "needs-you");
+          assert.strictEqual(mergeBlocked.attention?.kind, "merge-blocked");
+          assert.include(
+            mergeBlocked.attention?.message ?? "",
+            "Engine/docs/road-capture/moving.png",
+          );
+
+          // 5. Removing the stray PNG lets the item land with intentional docs/dashboards intact.
+          NodeFS.unlinkSync(NodePath.join(worktreePath, "Engine/docs/road-capture/moving.png"));
+          assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).status, "merging");
+          yield* scheduler.drain;
+          const done = yield* getItem(item.itemId);
+          assert.strictEqual(done.status, "done");
+          assert.strictEqual(
+            gitOutput(world.workspaceRoot, "show", "main:docs/media/readme/board.png"),
+            "existing board png v2",
+          );
+          assert.strictEqual(
+            gitOutput(world.workspaceRoot, "show", "main:docs/dashboards/overview.png"),
+            "existing dashboard png v1",
+          );
+          assert.notInclude(
+            gitOutput(world.workspaceRoot, "ls-tree", "-r", "--name-only", "main"),
+            "Engine/docs/road-capture/",
+          );
+
+          // 6. An item whose brief explicitly requests a new docs screenshot deliverable hands in cleanly.
+          const docsItem = yield* boards.createItem({
+            projectId,
+            title: "Add new dashboard screenshot to docs",
+            description: "Add updated dashboard screenshot at docs/dashboards/new-view.png.",
+            itemType: "docs",
+          });
+          yield* scheduler.drain; // claim
+          yield* scheduler.drain; // prompt
+          const activeDocs = Option.getOrThrow(yield* store.getItem(docsItem.itemId));
+          assert.ok(activeDocs.worktreePath && activeDocs.workerThreadId);
+          NodeFS.mkdirSync(NodePath.join(activeDocs.worktreePath, "docs/dashboards"), {
+            recursive: true,
+          });
+          NodeFS.writeFileSync(
+            NodePath.join(activeDocs.worktreePath, "docs/dashboards/new-view.png"),
+            "intentional deliverable png\n",
+          );
+          runGit(activeDocs.worktreePath, ["add", "docs/dashboards/new-view.png"]);
+          runGit(activeDocs.worktreePath, ["commit", "--message", "add requested dashboard png"]);
+          const submittedDocs = yield* Effect.result(
+            submitInspected({
+              threadId: activeDocs.workerThreadId,
+              summary: "Added docs/dashboards/new-view.png.",
+            }),
+          );
+          assert.strictEqual(submittedDocs._tag, "Success");
+        }),
+      ),
+  );
+
+  it.effect(
     "excludes actively deploying done items from snapshot keptWorktreeCount until deploy finishes",
     () => {
       const world = newWorld();

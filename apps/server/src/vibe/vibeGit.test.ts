@@ -23,6 +23,7 @@ import {
   detectVibeWorkspace,
   ensureVibeScratchExcluded,
   fastForwardTargetToWorktree,
+  findAddedVibeDocsScreenshots,
   findUntrackedVibeArchives,
   forceRemoveVibeWorktreeDetailed,
   formatCheckedOutAdvanceError,
@@ -1475,6 +1476,98 @@ describe("workspaceFingerprint", () => {
           expect(renamed).toEqual({ ok: true, committed: true });
           expect(committedPaths(worktree)).toContain("apps/mobile/deps/pkg-v2.tgz");
           expect(committedPaths(worktree)).not.toContain("apps/mobile/deps/pkg.tgz");
+        }),
+    );
+  });
+
+  describe("added verification screenshots in repo docs folders", () => {
+    const initRepoWithExistingDocsImages = () => {
+      initRepo();
+      NodeFS.mkdirSync(NodePath.join(repo, "docs", "media", "readme"), { recursive: true });
+      NodeFS.mkdirSync(NodePath.join(repo, "docs", "dashboards"), { recursive: true });
+      write(repo, "docs/media/readme/board.png", "existing board png v1\n");
+      write(repo, "docs/dashboards/overview.png", "existing dashboard png v1\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "track intentional docs images");
+    };
+
+    it.effect(
+      "detects committed, staged, and untracked new docs screenshots while keeping existing tracked docs images intact",
+      () =>
+        Effect.gen(function* () {
+          initRepoWithExistingDocsImages();
+          const worktree = makeItemWorktree();
+
+          // Existing tracked docs images untouched or updated in place are not flagged.
+          write(worktree, "docs/media/readme/board.png", "existing board png v2\n");
+          expect(
+            yield* findAddedVibeDocsScreenshots(runner, { worktree, baseBranch: "main" }),
+          ).toEqual([]);
+
+          // Scratch captures under .solla-cache/ and non-docs assets are ignored.
+          NodeFS.mkdirSync(NodePath.join(worktree, ".solla-cache", "verify", "docs"), {
+            recursive: true,
+          });
+          write(worktree, ".solla-cache/verify/docs/capture.png", "scratch png\n");
+          NodeFS.mkdirSync(NodePath.join(worktree, "apps", "web", "public"), { recursive: true });
+          write(worktree, "apps/web/public/logo.png", "app asset\n");
+          expect(
+            yield* findAddedVibeDocsScreenshots(runner, { worktree, baseBranch: "main" }),
+          ).toEqual([]);
+
+          // Committed, staged, and untracked new verification screenshots under nested docs/ are all detected.
+          NodeFS.mkdirSync(NodePath.join(worktree, "Engine", "docs", "road-capture"), {
+            recursive: true,
+          });
+          write(worktree, "Engine/docs/road-capture/old-low.png", "committed png\n");
+          git(worktree, "add", "Engine/docs/road-capture/old-low.png");
+          git(worktree, "commit", "--message", "accidental verification screenshot");
+
+          write(worktree, "Engine/docs/road-capture/new-low.png", "staged png\n");
+          git(worktree, "add", "Engine/docs/road-capture/new-low.png");
+
+          write(worktree, "Engine/docs/road-capture/moving.png", "untracked png\n");
+
+          expect(
+            yield* findAddedVibeDocsScreenshots(runner, { worktree, baseBranch: "main" }),
+          ).toEqual([
+            "Engine/docs/road-capture/moving.png",
+            "Engine/docs/road-capture/new-low.png",
+            "Engine/docs/road-capture/old-low.png",
+          ]);
+
+          // Removing the committed, staged, and untracked screenshots clears the check.
+          NodeFS.unlinkSync(NodePath.join(worktree, "Engine/docs/road-capture/moving.png"));
+          git(worktree, "rm", "-f", "Engine/docs/road-capture/new-low.png");
+          git(worktree, "rm", "-f", "Engine/docs/road-capture/old-low.png");
+          git(worktree, "commit", "--message", "remove verification screenshots");
+
+          expect(
+            yield* findAddedVibeDocsScreenshots(runner, { worktree, baseBranch: "main" }),
+          ).toEqual([]);
+        }),
+    );
+
+    it.effect(
+      "ignores existing docs images deleted on main after branching and renamed tracked docs images",
+      () =>
+        Effect.gen(function* () {
+          initRepoWithExistingDocsImages();
+          const worktree = makeItemWorktree();
+
+          // main deletes an older doc image after this worktree branched off.
+          git(repo, "rm", "docs/dashboards/overview.png");
+          git(repo, "commit", "--message", "main removed old dashboard");
+
+          // Plain filesystem rename of an existing tracked docs image in the worktree.
+          NodeFS.renameSync(
+            NodePath.join(worktree, "docs/media/readme/board.png"),
+            NodePath.join(worktree, "docs/media/readme/board-renamed.png"),
+          );
+
+          expect(
+            yield* findAddedVibeDocsScreenshots(runner, { worktree, baseBranch: "main" }),
+          ).toEqual([]);
         }),
     );
   });
