@@ -430,29 +430,34 @@ function VibeAttachmentTile({
   const url = useAssetUrl(environmentId, resource);
   const thumbUrl = url ? displayAssetThumbnailUrl(url, "tile") : null;
   return (
-    <div className="group relative overflow-hidden rounded-xl border border-border/80 bg-muted/30">
+    <div className="group relative flex flex-col overflow-hidden rounded-xl border border-border/80 bg-muted/30">
       <button
         type="button"
         disabled={!url}
         aria-label={`Preview ${attachment.name}`}
         onClick={onOpen}
-        className="block w-full text-left focus-visible:outline-2 focus-visible:outline-ring"
+        className="flex w-full flex-col text-left focus-visible:outline-2 focus-visible:outline-ring"
       >
-        {thumbUrl ? (
-          <img
-            src={thumbUrl}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            onLoad={() => markDisplayedImage(thumbUrl)}
-            className="aspect-video w-full object-cover transition-transform group-hover:scale-[1.02]"
-          />
-        ) : (
-          <div className="flex aspect-video items-center justify-center text-xs text-muted-foreground">
-            <ImageIcon className="size-4 opacity-50" />
-          </div>
-        )}
-        <div className="truncate border-t border-border/70 bg-card/95 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+        <div
+          data-testid="vibe-attachment-media"
+          className="aspect-video w-full shrink-0 overflow-hidden bg-muted/40"
+        >
+          {thumbUrl ? (
+            <img
+              src={thumbUrl}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              onLoad={() => markDisplayedImage(thumbUrl)}
+              className="size-full object-cover transition-transform group-hover:scale-[1.02]"
+            />
+          ) : (
+            <div className="flex size-full items-center justify-center text-xs text-muted-foreground">
+              <ImageIcon className="size-4 opacity-50" />
+            </div>
+          )}
+        </div>
+        <div className="shrink-0 truncate border-t border-border/70 bg-card/95 px-2.5 py-1.5 text-[11px] text-muted-foreground">
           {attachment.name}
         </div>
       </button>
@@ -487,7 +492,7 @@ function VibeScreenshotTile({
   const url = useAssetUrl(environmentId, resource);
   if (!url) {
     return (
-      <div className="flex aspect-video items-center justify-center rounded-xl border border-border/80 bg-muted/40 text-xs text-muted-foreground">
+      <div className="flex aspect-video w-full shrink-0 items-center justify-center rounded-xl border border-border/80 bg-muted/40 text-xs text-muted-foreground">
         <ImageIcon className="size-4 opacity-50" />
       </div>
     );
@@ -499,23 +504,28 @@ function VibeScreenshotTile({
       type="button"
       aria-label={`Preview ${label}`}
       onClick={onOpen}
-      className="group relative overflow-hidden rounded-xl border border-border/80 bg-muted/30 text-left transition-colors hover:border-primary/40 focus-visible:outline-2 focus-visible:outline-ring"
+      className="group relative flex w-full flex-col overflow-hidden rounded-xl border border-border/80 bg-muted/30 text-left transition-colors hover:border-primary/40 focus-visible:outline-2 focus-visible:outline-ring"
     >
-      <img
-        src={thumbUrl}
-        alt=""
-        loading="lazy"
-        decoding="async"
-        onLoad={() => markDisplayedImage(thumbUrl)}
-        className={cn(
-          "aspect-video w-full",
-          image.source === "display_image"
-            ? "object-contain"
-            : "object-cover transition-transform group-hover:scale-[1.02]",
-        )}
-      />
+      <div
+        data-testid="vibe-attachment-media"
+        className="aspect-video w-full shrink-0 overflow-hidden bg-muted/40"
+      >
+        <img
+          src={thumbUrl}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          onLoad={() => markDisplayedImage(thumbUrl)}
+          className={cn(
+            "size-full",
+            image.source === "display_image"
+              ? "object-contain"
+              : "object-cover transition-transform group-hover:scale-[1.02]",
+          )}
+        />
+      </div>
       {image.title ? (
-        <div className="truncate border-t border-border/70 bg-card/95 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+        <div className="w-full shrink-0 truncate border-t border-border/70 bg-card/95 px-2.5 py-1.5 text-[11px] text-muted-foreground">
           {image.title}
         </div>
       ) : null}
@@ -3628,7 +3638,7 @@ export function VibeItemDetailPanel({
           </section>
 
           {/* Item Attachments */}
-          <section className="flex flex-col gap-2">
+          <section className="flex shrink-0 flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <PaperclipIcon className="size-3 text-muted-foreground" />
@@ -3677,32 +3687,38 @@ export function VibeItemDetailPanel({
             ) : null}
             {attachmentGalleryEntries.length > 0 ? (
               <div
+                data-testid="vibe-attachments-scroll"
                 className={cn(
-                  "grid grid-cols-2 gap-2.5",
-                  progressImages.length > 0 && "max-h-[16.5rem] overflow-y-auto p-0.5",
+                  "p-0.5",
+                  attachmentGalleryEntries.length > 4 && "max-h-[22rem] overflow-y-auto",
                 )}
               >
-                {itemAttachments.map((attachment, index) => (
-                  <VibeAttachmentTile
-                    key={attachment.id}
-                    environmentId={environmentId}
-                    attachment={attachment}
-                    canRemove={canEditAttachments}
-                    removing={uploadingAttachments}
-                    onOpen={() => openGalleryAt(attachmentGalleryEntries, index)}
-                    onRemove={() => void handleRemoveAttachment(attachment.id)}
-                  />
-                ))}
-                {progressImages.map((image, index) => (
-                  <VibeScreenshotTile
-                    key={image.attachmentId}
-                    environmentId={environmentId}
-                    image={image}
-                    onOpen={() =>
-                      openGalleryAt(attachmentGalleryEntries, itemAttachments.length + index)
-                    }
-                  />
-                ))}
+                <div
+                  data-testid="vibe-attachments-grid"
+                  className="grid grid-cols-2 auto-rows-max items-start gap-2.5"
+                >
+                  {itemAttachments.map((attachment, index) => (
+                    <VibeAttachmentTile
+                      key={attachment.id}
+                      environmentId={environmentId}
+                      attachment={attachment}
+                      canRemove={canEditAttachments}
+                      removing={uploadingAttachments}
+                      onOpen={() => openGalleryAt(attachmentGalleryEntries, index)}
+                      onRemove={() => void handleRemoveAttachment(attachment.id)}
+                    />
+                  ))}
+                  {progressImages.map((image, index) => (
+                    <VibeScreenshotTile
+                      key={image.attachmentId}
+                      environmentId={environmentId}
+                      image={image}
+                      onOpen={() =>
+                        openGalleryAt(attachmentGalleryEntries, itemAttachments.length + index)
+                      }
+                    />
+                  ))}
+                </div>
               </div>
             ) : !isMobile ? (
               <p className="rounded-xl border border-dashed border-border/70 px-3.5 py-3 text-center text-xs text-muted-foreground">
@@ -3713,7 +3729,7 @@ export function VibeItemDetailPanel({
 
           {/* Agent Screenshots — bounded height (~4 visible at a time) with scroll-to-load */}
           {images.length > 0 ? (
-            <section className="flex flex-col gap-2">
+            <section className="flex shrink-0 flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                   Verification screenshots ({images.length})
@@ -3744,7 +3760,7 @@ export function VibeItemDetailPanel({
                   }}
                   className="max-h-[16.5rem] overflow-y-auto p-2"
                 >
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 auto-rows-max items-start gap-2">
                     {images.slice(0, visibleScreenshotCount).map((image, index) => (
                       <VibeScreenshotTile
                         key={`${image.threadId}:${image.attachmentId}`}
