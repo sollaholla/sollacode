@@ -1646,6 +1646,190 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
       `;
       assert.isFalse(yield* retryAfterRecovery);
 
+      // Interrupted builder resumed by startup-auto-resume: human and consultation
+      // follow-ups durably delivered into the resumed turn B (or an unbroken synthetic
+      // descendant C) must count as absorbed, while unabsorbed or broken-chain
+      // follow-ups still block synthetic dispatch.
+      const resumedThreadId = ThreadId.make("thread-work-admit-resumed-turn-followups");
+      const resumedSourceMsg = MessageId.make("vibe:item-example:1");
+      const resumedTurnA = TurnId.make("turn-resumed-a");
+      const resumedTurnB = TurnId.make("turn-resumed-b");
+      const resumedTurnC = TurnId.make("turn-resumed-c");
+      const resumedStartupMsg = MessageId.make(
+        `startup-auto-resume-message:${resumedThreadId}:${resumedTurnA}`,
+      );
+      const resumedAgentMsg = MessageId.make(
+        `agent-auto-resume-message:${resumedThreadId}:${resumedTurnB}`,
+      );
+      yield* insertThread(resumedThreadId);
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id, turn_id, pending_message_id, assistant_message_id,
+          state, requested_at, started_at, completed_at, checkpoint_files_json
+        ) VALUES
+          (
+            ${resumedThreadId}, ${resumedTurnA}, ${resumedSourceMsg}, 'a-res-1',
+            'interrupted', ${now}, ${now}, ${now}, '[]'
+          ),
+          (
+            ${resumedThreadId}, ${resumedTurnB}, ${resumedStartupMsg}, 'a-res-2',
+            'error', ${later}, ${later}, ${later}, '[]'
+          ),
+          (
+            ${resumedThreadId}, ${resumedTurnC}, ${resumedAgentMsg}, 'a-res-3',
+            'error', ${later}, ${later}, ${later}, '[]'
+          )
+      `;
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, command_id, causation_event_id, correlation_id,
+          actor_kind, payload_json, metadata_json
+        ) VALUES
+          (
+            'evt-res-source', 'thread', ${resumedThreadId}, 1,
+            'thread.turn-start-requested', ${now}, 'cmd-res-src', NULL, NULL, 'user',
+            ${encodeUnknownJson({ threadId: resumedThreadId, messageId: resumedSourceMsg })}, '{}'
+          ),
+          (
+            'evt-res-human-followup', 'thread', ${resumedThreadId}, 2,
+            'thread.turn-start-requested', ${later}, 'cmd-res-human', NULL, NULL, 'user',
+            ${encodeUnknownJson({ threadId: resumedThreadId, messageId: "human-steer-on-resumed-b" })}, '{}'
+          ),
+          (
+            'evt-res-human-delivered', 'thread', ${resumedThreadId}, 3,
+            'thread.activity-appended', ${later}, 'cmd-res-human-del', NULL, NULL, 'system',
+            ${encodeUnknownJson({
+              threadId: resumedThreadId,
+              activity: {
+                kind: "message.delivered",
+                payload: { messageId: "human-steer-on-resumed-b" },
+                turnId: resumedTurnB,
+              },
+            })}, '{}'
+          ),
+          (
+            'evt-res-consult-followup', 'thread', ${resumedThreadId}, 4,
+            'thread.turn-start-requested', ${later}, 'cmd-res-consult', NULL, NULL, 'user',
+            ${encodeUnknownJson({ threadId: resumedThreadId, messageId: "consult-steer-on-resumed-c" })}, '{}'
+          ),
+          (
+            'evt-res-consult-delivered', 'thread', ${resumedThreadId}, 5,
+            'thread.activity-appended', ${later}, 'cmd-res-consult-del', NULL, NULL, 'system',
+            ${encodeUnknownJson({
+              threadId: resumedThreadId,
+              activity: {
+                kind: "message.delivered",
+                payload: { messageId: "consult-steer-on-resumed-c" },
+                turnId: resumedTurnC,
+              },
+            })}, '{}'
+          )
+      `;
+      yield* repository.insert({
+        obligationId: `thread-work:active-turn-recovery:${resumedThreadId}:turn-start:${resumedSourceMsg}`,
+        threadId: resumedThreadId,
+        sourceTurnId: TurnId.make(`turn-start:${resumedSourceMsg}`),
+        kind: "active-turn-recovery",
+        state: "executing",
+        providerInstanceId,
+        attempt: 1,
+        nextAttemptAt: null,
+        claimedAt: now,
+        leaseExpiresAt: later,
+        blockedReason: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      assert.isTrue(
+        yield* repository.tryAdmitSyntheticDispatch({
+          obligationId: `thread-work:active-turn-recovery:${resumedThreadId}:turn-start:${resumedSourceMsg}`,
+          expectedAttempt: 1,
+          sourceMessageId: resumedSourceMsg,
+          updatedAt: later,
+        }),
+      );
+
+      // A genuinely unabsorbed follow-up after the resumed turn MUST still block admission.
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, command_id, actor_kind, payload_json, metadata_json
+        ) VALUES (
+          'evt-res-unabsorbed', 'thread', ${resumedThreadId}, 6,
+          'thread.turn-start-requested', ${later}, 'cmd-res-unabsorbed', 'user',
+          ${encodeUnknownJson({ threadId: resumedThreadId, messageId: "unabsorbed-later-human" })}, '{}'
+        )
+      `;
+      assert.isFalse(
+        yield* repository.tryAdmitSyntheticDispatch({
+          obligationId: `thread-work:active-turn-recovery:${resumedThreadId}:turn-start:${resumedSourceMsg}`,
+          expectedAttempt: 1,
+          sourceMessageId: resumedSourceMsg,
+          updatedAt: later,
+        }),
+      );
+
+      // Negative control: an intervening distinct non-synthetic user turn breaks the
+      // chain, so a follow-up delivered after that turn does not count as absorbed.
+      const brokenChainThreadId = ThreadId.make("thread-work-admit-broken-chain");
+      const brokenSourceMsg = MessageId.make("vibe:item-broken:1");
+      const brokenTurnA = TurnId.make("turn-broken-a");
+      const brokenTurnUser = TurnId.make("turn-broken-user");
+      const brokenTurnB = TurnId.make("turn-broken-b");
+      yield* insertThread(brokenChainThreadId);
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id, turn_id, pending_message_id, assistant_message_id,
+          state, requested_at, started_at, completed_at, checkpoint_files_json
+        ) VALUES
+          (${brokenChainThreadId}, ${brokenTurnA}, ${brokenSourceMsg}, 'a-br-1', 'interrupted', ${now}, ${now}, ${now}, '[]'),
+          (${brokenChainThreadId}, ${brokenTurnUser}, 'distinct-user-turn', 'a-br-u', 'completed', ${later}, ${later}, ${later}, '[]'),
+          (${brokenChainThreadId}, ${brokenTurnB}, ${`startup-auto-resume-message:${brokenChainThreadId}:${brokenTurnA}`}, 'a-br-2', 'error', ${later}, ${later}, ${later}, '[]')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, command_id, actor_kind, payload_json, metadata_json
+        ) VALUES
+          ('evt-br-src', 'thread', ${brokenChainThreadId}, 1, 'thread.turn-start-requested', ${now}, 'cmd-br-1', 'user',
+            ${encodeUnknownJson({ threadId: brokenChainThreadId, messageId: brokenSourceMsg })}, '{}'),
+          ('evt-br-fu', 'thread', ${brokenChainThreadId}, 2, 'thread.turn-start-requested', ${later}, 'cmd-br-2', 'user',
+            ${encodeUnknownJson({ threadId: brokenChainThreadId, messageId: "fu-after-break" })}, '{}'),
+          ('evt-br-del', 'thread', ${brokenChainThreadId}, 3, 'thread.activity-appended', ${later}, 'cmd-br-3', 'system',
+            ${encodeUnknownJson({
+              threadId: brokenChainThreadId,
+              activity: {
+                kind: "message.delivered",
+                payload: { messageId: "fu-after-break" },
+                turnId: brokenTurnB,
+              },
+            })}, '{}')
+      `;
+      yield* repository.insert({
+        obligationId: `thread-work:active-turn-recovery:${brokenChainThreadId}:turn-start:${brokenSourceMsg}`,
+        threadId: brokenChainThreadId,
+        sourceTurnId: TurnId.make(`turn-start:${brokenSourceMsg}`),
+        kind: "active-turn-recovery",
+        state: "executing",
+        providerInstanceId,
+        attempt: 1,
+        nextAttemptAt: null,
+        claimedAt: now,
+        leaseExpiresAt: later,
+        blockedReason: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      assert.isFalse(
+        yield* repository.tryAdmitSyntheticDispatch({
+          obligationId: `thread-work:active-turn-recovery:${brokenChainThreadId}:turn-start:${brokenSourceMsg}`,
+          expectedAttempt: 1,
+          sourceMessageId: brokenSourceMsg,
+          updatedAt: later,
+        }),
+      );
+
       const missingSource = yield* seed({ suffix: "missing-source", includeSourceEvent: false });
       assert.isFalse(
         yield* repository.tryAdmitSyntheticDispatch({

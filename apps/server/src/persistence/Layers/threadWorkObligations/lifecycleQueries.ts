@@ -2,7 +2,10 @@ import { PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX } from "@t3tools/shared/autom
 import type * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 
-import { confirmedRecoveryChain } from "../../confirmedRecoveryChain.ts";
+import {
+  confirmedRecoveryChain,
+  isInUnbrokenSyntheticLineage,
+} from "../../confirmedRecoveryChain.ts";
 import {
   ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
   CancelThreadWorkByThreadInput,
@@ -193,110 +196,65 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
                   -- no provider turn (observed 2026-08-28 on 66e462cc).
                   AND NOT EXISTS (
                     SELECT 1
-                    FROM orchestration_events AS absorbed
-                      INDEXED BY idx_orch_events_message_delivery
-                    WHERE absorbed.aggregate_kind = 'thread'
-                      AND absorbed.stream_id = later.stream_id
-                      AND absorbed.event_type = 'thread.activity-appended'
-                      AND json_extract(absorbed.payload_json, '$.activity.kind') =
-                        'message.delivered'
-                      AND json_extract(absorbed.payload_json, '$.activity.payload.messageId') =
-                        json_extract(later.payload_json, '$.messageId')
+                    FROM (
+                      SELECT
+                        json_extract(absorbed.payload_json, '$.activity.turnId') AS turn_id
+                      FROM orchestration_events AS absorbed
+                        INDEXED BY idx_orch_events_message_delivery
+                      WHERE absorbed.aggregate_kind = 'thread'
+                        AND absorbed.stream_id = later.stream_id
+                        AND absorbed.event_type = 'thread.activity-appended'
+                        AND json_extract(absorbed.payload_json, '$.activity.kind') =
+                          'message.delivered'
+                        AND json_extract(absorbed.payload_json, '$.activity.payload.messageId') =
+                          json_extract(later.payload_json, '$.messageId')
+                      UNION ALL
+                      SELECT absorbed_act.turn_id AS turn_id
+                      FROM projection_thread_activities AS absorbed_act
+                      WHERE absorbed_act.thread_id = later.stream_id
+                        AND absorbed_act.kind = 'message.delivered'
+                        AND json_extract(absorbed_act.payload_json, '$.messageId') =
+                          json_extract(later.payload_json, '$.messageId')
+                    ) AS delivered
+                    WHERE delivered.turn_id IS NOT NULL
                       AND (
-                        json_extract(absorbed.payload_json, '$.activity.turnId') =
-                          work.source_turn_id
+                        delivered.turn_id = work.source_turn_id
                         -- active-turn-recovery keys source_turn_id as
                         -- turn-start:<messageId>, not the provider turn id, so
-                        -- resolve the latest bound turn for the source message
-                        -- (plus any unbroken reactive or recovery turns after
-                        -- it) just as the earlier-turn check below does.
-                        -- Without this, any follow-up steered into the running
-                        -- turn falsely cancelled its recovery (2026-12-19).
+                        -- accept deliveries into the root bound turn or any
+                        -- unbroken same-thread synthetic-resume descendant
+                        -- (startup-auto-resume, agent-auto-resume,
+                        -- active-turn-recovery-delivery, or reactive NULL turn).
                         OR (
                           work.kind = 'active-turn-recovery'
+                          AND ${isInUnbrokenSyntheticLineage(sql, {
+                            threadId: sql`work.thread_id`,
+                            sourceMessageId: sql`json_extract(source_event.payload_json, '$.messageId')`,
+                            candidateTurnId: sql`delivered.turn_id`,
+                          })}
+                        )
+                        OR (
+                          work.kind <> 'active-turn-recovery'
+                          AND ${isInUnbrokenSyntheticLineage(sql, {
+                            threadId: sql`work.thread_id`,
+                            sourceMessageId: sql`json_extract(source_event.payload_json, '$.messageId')`,
+                            candidateTurnId: sql`work.source_turn_id`,
+                          })}
+                          AND ${isInUnbrokenSyntheticLineage(sql, {
+                            threadId: sql`work.thread_id`,
+                            sourceMessageId: sql`json_extract(source_event.payload_json, '$.messageId')`,
+                            candidateTurnId: sql`delivered.turn_id`,
+                          })}
                           AND EXISTS (
                             SELECT 1
-                            FROM projection_turns AS source_turn
-                            WHERE source_turn.row_id = (
-                              SELECT candidate.row_id
-                              FROM projection_turns AS candidate
-                              WHERE candidate.thread_id = later.stream_id
-                                AND candidate.turn_id IS NOT NULL
-                                AND candidate.pending_message_id =
-                                  json_extract(source_event.payload_json, '$.messageId')
-                              ORDER BY COALESCE(candidate.started_at, candidate.requested_at) DESC,
-                                candidate.row_id DESC
-                              LIMIT 1
-                            )
-                            AND (
-                              json_extract(absorbed.payload_json, '$.activity.turnId') =
-                                source_turn.turn_id
-                              OR EXISTS (
-                                SELECT 1
-                                FROM projection_turns AS lineage_turn
-                                WHERE lineage_turn.thread_id = source_turn.thread_id
-                                  AND lineage_turn.turn_id =
-                                    json_extract(absorbed.payload_json, '$.activity.turnId')
-                                  AND lineage_turn.row_id > source_turn.row_id
-                                  AND (
-                                    lineage_turn.pending_message_id IS NULL
-                                    OR lineage_turn.pending_message_id =
-                                      'active-turn-recovery-delivery:' || work.thread_id || ':' ||
-                                      json_extract(source_event.payload_json, '$.messageId')
-                                  )
-                                  AND NOT EXISTS (
-                                    SELECT 1
-                                    FROM projection_turns AS intervening
-                                    WHERE intervening.thread_id = source_turn.thread_id
-                                      AND intervening.turn_id IS NOT NULL
-                                      AND intervening.pending_message_id IS NOT NULL
-                                      AND intervening.pending_message_id <>
-                                        'active-turn-recovery-delivery:' || work.thread_id || ':' ||
-                                        json_extract(source_event.payload_json, '$.messageId')
-                                      AND intervening.row_id > source_turn.row_id
-                                      AND intervening.row_id <= lineage_turn.row_id
-                                  )
-                              )
-                            )
+                            FROM projection_turns AS delivered_turn
+                            INNER JOIN projection_turns AS target_turn
+                              ON target_turn.thread_id = delivered_turn.thread_id
+                              AND target_turn.turn_id = work.source_turn_id
+                            WHERE delivered_turn.thread_id = work.thread_id
+                              AND delivered_turn.turn_id = delivered.turn_id
+                              AND delivered_turn.row_id <= target_turn.row_id
                           )
-                        )
-                        OR EXISTS (
-                          SELECT 1
-                          FROM projection_turns AS target_turn
-                          INNER JOIN projection_turns AS source_turn
-                            ON source_turn.row_id = (
-                              SELECT candidate.row_id
-                              FROM projection_turns AS candidate
-                              WHERE candidate.thread_id = target_turn.thread_id
-                                AND candidate.turn_id IS NOT NULL
-                                AND candidate.pending_message_id =
-                                  json_extract(source_event.payload_json, '$.messageId')
-                                AND candidate.row_id < target_turn.row_id
-                              ORDER BY candidate.row_id DESC
-                              LIMIT 1
-                            )
-                          INNER JOIN projection_turns AS lineage_turn
-                            ON lineage_turn.thread_id = target_turn.thread_id
-                            AND lineage_turn.turn_id =
-                              json_extract(absorbed.payload_json, '$.activity.turnId')
-                            AND lineage_turn.row_id >= source_turn.row_id
-                            AND lineage_turn.row_id <= target_turn.row_id
-                            AND (
-                              lineage_turn.row_id = source_turn.row_id
-                              OR lineage_turn.pending_message_id IS NULL
-                            )
-                          WHERE target_turn.thread_id = later.stream_id
-                            AND target_turn.turn_id = work.source_turn_id
-                            AND target_turn.pending_message_id IS NULL
-                            AND NOT EXISTS (
-                              SELECT 1
-                              FROM projection_turns AS intervening
-                              WHERE intervening.thread_id = target_turn.thread_id
-                                AND intervening.turn_id IS NOT NULL
-                                AND intervening.pending_message_id IS NOT NULL
-                                AND intervening.row_id > source_turn.row_id
-                                AND intervening.row_id <= target_turn.row_id
-                            )
                         )
                       )
                   )

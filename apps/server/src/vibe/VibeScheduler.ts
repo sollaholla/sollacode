@@ -390,6 +390,8 @@ export const VIBE_NO_SUBMIT_GRACE_MS = 60_000;
 export const VIBE_TURN_ERROR_GRACE_MS = 120_000;
 /** Bounded consecutive automatic resume follow-ups after a shared provider drops an addressed reply. */
 export const VIBE_MAX_SHARED_RECOVERY_ATTEMPTS = 3;
+/** Bounded consecutive automatic recoveries for an interrupted already-started builder turn. */
+export const VIBE_MAX_INTERRUPTED_BUILDER_RECOVERY_ATTEMPTS = 3;
 // Leave older failures for the owner. A new installation should not bring
 // back a long-abandoned queue.
 const SHARED_RECOVERY_WINDOW_MS = 60 * 60_000;
@@ -397,6 +399,9 @@ const SHARED_RECOVERY_WINDOW_MS = 60 * 60_000;
 const LEGACY_SHARED_RECOVERY = "The shared provider ended during startup recovery.";
 const SHARED_RECOVERY =
   "The shared provider ended without an addressed reply. Continue this item in the existing checkout. Check persisted history, tool receipts and live state first. Never repeat a recorded action or hand-in. Finish the remaining work and follow the original submission instructions.";
+const INTERRUPTED_BUILDER_RECOVERY =
+  "The resumed builder turn was interrupted before completing. Continue this item in the existing checkout. Check persisted history, tool receipts, and live worktree state first without repeating already-recorded actions or submissions, finish the remaining work, and follow the original submission instructions.";
+const INTERRUPTED_BUILDER_EXHAUSTED_MARKER = "Automatic recovery stopped after";
 const SHARED_RECOVERY_ATTEMPT_RE = /\(Recovery follow-up (\d+)(?: of \d+)?\.\)\s*$/u;
 const sharedRecoveryAttemptCount = (promptText: string | null): number => {
   if (!promptText) return 0;
@@ -407,10 +412,19 @@ const sharedRecoveryAttemptCount = (promptText: string | null): number => {
   const parsed = Number.parseInt(match[1] ?? "1", 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
 };
+const interruptedBuilderRecoveryAttemptCount = (promptText: string | null): number => {
+  if (!promptText || !promptText.startsWith(INTERRUPTED_BUILDER_RECOVERY)) return 0;
+  const match = SHARED_RECOVERY_ATTEMPT_RE.exec(promptText);
+  if (!match) return 1;
+  const parsed = Number.parseInt(match[1] ?? "1", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+};
 const builderRecoveryDelay = (prior: number) =>
   Math.min(300_000, VIBE_RESTART_RESUME_GRACE_MS * 2 ** Math.min(prior, 5));
 const buildSharedRecoveryPrompt = (attempt: number): string =>
   attempt <= 1 ? SHARED_RECOVERY : `${SHARED_RECOVERY} (Recovery follow-up ${attempt}.)`;
+const buildInterruptedBuilderRecoveryPrompt = (attempt: number): string =>
+  `${INTERRUPTED_BUILDER_RECOVERY} (Recovery follow-up ${attempt} of ${VIBE_MAX_INTERRUPTED_BUILDER_RECOVERY_ATTEMPTS}.)`;
 const parsePrefixedSharedRecoveryAttempt = (
   messageId: MessageId | null,
   prefix: string,
@@ -8219,6 +8233,151 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  // Automatically recover an already-started builder parked in Needs you when
+  // its startup-resumed turn failed/interrupted (including after 3 consecutive
+  // interrupts or with follow-ups already delivered into that resumed turn).
+  const retryInterruptedBuilder = Effect.fn("VibeScheduler.retryInterruptedBuilder")(function* (
+    item: VibeItemRecord,
+  ) {
+    const { workerThreadId: threadId, promptMessageId: messageId, attention } = item;
+    if (
+      !threadId ||
+      !messageId ||
+      !messageId.startsWith(VIBE_PROMPT_MESSAGE_ID_PREFIX) ||
+      item.submittedAt !== null ||
+      item.activeReviewId !== null ||
+      item.releaseThreadId !== null ||
+      !canAutoRecoverActiveNeedsYou(item) ||
+      attention?.kind !== "turn-failed" ||
+      attention.message === missingSharedReply ||
+      isUsageLockedError(attention.message)
+    )
+      return;
+
+    const nowMs = yield* Clock.currentTimeMillis;
+    const failedAgeMs = nowMs - Date.parse(attention.at);
+    if (!Number.isFinite(failedAgeMs) || failedAgeMs >= SHARED_RECOVERY_WINDOW_MS) return;
+
+    const priorAttempts = interruptedBuilderRecoveryAttemptCount(item.promptText);
+    if (priorAttempts >= VIBE_MAX_INTERRUPTED_BUILDER_RECOVERY_ATTEMPTS) {
+      if (!attention.message.includes(INTERRUPTED_BUILDER_EXHAUSTED_MARKER)) {
+        const exhausted = yield* patchItem(item, (current, now) =>
+          canAutoRecoverActiveNeedsYou(current) &&
+          current.workerThreadId === threadId &&
+          current.promptMessageId === messageId &&
+          current.updatedAt === item.updatedAt &&
+          current.attention?.at === attention.at &&
+          current.attention.kind === "turn-failed"
+            ? {
+                ...current,
+                attention: {
+                  ...current.attention,
+                  message: `${current.attention.message} ${INTERRUPTED_BUILDER_EXHAUSTED_MARKER} ${VIBE_MAX_INTERRUPTED_BUILDER_RECOVERY_ATTEMPTS} attempts; inspect the builder chat and click Retry to continue.`,
+                },
+                updatedAt: now,
+              }
+            : null,
+        );
+        if (exhausted) {
+          yield* note(
+            exhausted,
+            `Automatic builder recovery exhausted after ${VIBE_MAX_INTERRUPTED_BUILDER_RECOVERY_ATTEMPTS} attempts; leaving in Needs you.`,
+          );
+        }
+      }
+      return;
+    }
+
+    const delay = builderRecoveryDelay(priorAttempts);
+    if (failedAgeMs < delay) return;
+
+    const initialShell = Option.getOrNull(yield* getShell(threadId));
+    const failedTurnId = initialShell?.latestTurn?.turnId ?? null;
+    if (
+      !initialShell ||
+      !failedTurnId ||
+      (initialShell.latestTurn?.state !== "error" &&
+        initialShell.latestTurn?.state !== "interrupted")
+    )
+      return;
+
+    const nextAttempt = priorAttempts + 1;
+    const recoveryPrompt = buildInterruptedBuilderRecoveryPrompt(nextAttempt);
+    const saved = yield* patchItem(
+      item,
+      (current, now) =>
+        canAutoRecoverActiveNeedsYou(current) &&
+        current.workerThreadId === threadId &&
+        current.promptMessageId === messageId &&
+        current.updatedAt === item.updatedAt &&
+        current.attention?.at === attention.at &&
+        current.attention.kind === "turn-failed" &&
+        current.submittedAt === null &&
+        current.activeReviewId === null &&
+        current.releaseThreadId === null
+          ? {
+              ...current,
+              status: "working",
+              attention: null,
+              workerActivityState: "retrying",
+              consecutiveInterruptCount: NonNegativeInt.make(0),
+              promptMessageId: null,
+              promptText: recoveryPrompt,
+              promptDispatchedAt: null,
+              promptAttempts: 0,
+              updatedAt: now,
+            }
+          : null,
+      (current) =>
+        Effect.gen(function* () {
+          const shell = Option.getOrNull(yield* getShell(threadId));
+          if (
+            !shell ||
+            shell.archivedAt ||
+            shell.settledOverride === "settled" ||
+            shell.pendingWork ||
+            shell.hasPendingApprovals ||
+            shell.hasPendingUserInput ||
+            vibeThreadHasActiveTurn(shell) ||
+            hasActiveSharedBuilder(threadId) ||
+            isUsageLockedError(shell.session?.lastError ?? null) ||
+            (yield* providerBusy(threadId, true)) ||
+            (yield* threadHasLiveTrackedProcesses(threadId, true))
+          )
+            return false;
+          if (
+            shell.latestTurn?.turnId !== failedTurnId ||
+            (shell.latestTurn.state !== "error" && shell.latestTurn.state !== "interrupted")
+          )
+            return false;
+          const isFailedStartupResume = yield* store.failedStartupResumedBuilderTurn(
+            threadId,
+            failedTurnId,
+            messageId,
+          );
+          if (!isFailedStartupResume) return false;
+          if (
+            (yield* store.reviewInterruption({
+              threadId,
+              messageId,
+              allowAbsorbedFollowUps: true,
+            })) !== "recoverable"
+          )
+            return false;
+          const board = Option.getOrNull(yield* store.getBoard(item.projectId));
+          if (!board || board.status !== "running" || board.autoDequeue === false) return false;
+          return yield* boards.canStartBuilderRecovery(current);
+        }).pipe(Effect.orElseSucceed(() => false)),
+    );
+    if (saved) {
+      settleSeen.delete(threadId);
+      yield* note(
+        saved,
+        `Continuing the existing builder after its startup-resumed turn failed (attempt ${nextAttempt} of ${VIBE_MAX_INTERRUPTED_BUILDER_RECOVERY_ATTEMPTS}).`,
+      );
+    }
+  });
+
   const canReconcileNeedsYou = (item: VibeItemRecord) =>
     item.status === "needs-you" &&
     item.workerActivityState !== "stalled" &&
@@ -8507,6 +8666,7 @@ export const make = Effect.gen(function* () {
         for (const item of items) {
           if (!reconciledActiveIds.has(item.itemId) && vibeCanActivate(gate, item.itemId)) {
             yield* retryBuilderStartup(item).pipe(Effect.ignoreCause({ log: true }));
+            yield* retryInterruptedBuilder(item).pipe(Effect.ignoreCause({ log: true }));
           }
         }
       }
