@@ -5148,7 +5148,6 @@ export const make = Effect.gen(function* () {
     const runs = yield* store
       .listAutoIntakeRuns({ projectId, statuses: ["running", "queued"] })
       .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeAutoIntakeRunRecord> => []));
-    if (runs.length === 0) return [] as ReadonlyArray<VibeAutoIntakeRun>;
     const ordered = [...runs].toSorted((left, right) => {
       const statusRank = (status: VibeAutoIntakeRunRecord["status"]) =>
         status === "running" ? 0 : 1;
@@ -5160,6 +5159,7 @@ export const make = Effect.gen(function* () {
     });
     const nowMs = yield* Clock.currentTimeMillis;
     const active: Array<VibeAutoIntakeRun> = [];
+    const runningThreadIds = new Set<ThreadId>();
     for (const run of ordered) {
       if (run.status === "queued") {
         active.push(yield* toSnapshotAutoIntakeRun(run));
@@ -5179,7 +5179,30 @@ export const make = Effect.gen(function* () {
           : ageMs < 15_000;
       }
       if (isActive) {
+        if (run.threadId !== null) runningThreadIds.add(run.threadId);
         active.push(yield* toSnapshotAutoIntakeRun(run));
+      }
+    }
+    // Keep the most recent routed run attached while its turn is still wrapping up
+    // on the shared Auto-route chat so active cards never flash the generic title.
+    const recentSucceeded = yield* store
+      .listAutoIntakeRuns({ projectId, statuses: ["succeeded"] })
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeAutoIntakeRunRecord> => []));
+    const seenWrappingThreads = new Set<ThreadId>();
+    for (const run of recentSucceeded) {
+      if (
+        run.threadId === null ||
+        runningThreadIds.has(run.threadId) ||
+        seenWrappingThreads.has(run.threadId)
+      ) {
+        continue;
+      }
+      seenWrappingThreads.add(run.threadId);
+      const shellOpt = yield* projections
+        .getThreadShellById(run.threadId)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      if (Option.isSome(shellOpt) && vibeThreadHasActiveTurn(shellOpt.value)) {
+        active.unshift(yield* toSnapshotAutoIntakeRun(run));
       }
     }
     return active;
@@ -12265,20 +12288,31 @@ export const make = Effect.gen(function* () {
       });
       const now = yield* nowIso;
       if (resolution.kind === "busy") {
-        yield* store
-          .updateAutoIntakeRun({
-            ...params.run,
-            threadId: resolution.threadId,
-            status: "queued",
-            failureKind: null,
-            errorSummary: null,
-            failedAt: null,
-            dismissedAt: null,
-            updatedAt: now,
-          })
-          .pipe(Effect.ignoreCause({ log: true }));
-        yield* changed(params.run.projectId);
-        yield* wake;
+        // Never emit `wake` while the shared chat's turn is still active — turn
+        // completion wakes the scheduler via `shouldWakeVibeSchedulerForEvent`,
+        // avoiding a tight spin loop when Run 1 routed mid-turn.
+        const needsQueueWrite =
+          params.run.status !== "queued" ||
+          params.run.threadId !== resolution.threadId ||
+          params.run.failureKind !== null ||
+          params.run.errorSummary !== null ||
+          params.run.failedAt !== null ||
+          params.run.dismissedAt !== null;
+        if (needsQueueWrite) {
+          yield* store
+            .updateAutoIntakeRun({
+              ...params.run,
+              threadId: resolution.threadId,
+              status: "queued",
+              failureKind: null,
+              errorSummary: null,
+              failedAt: null,
+              dismissedAt: null,
+              updatedAt: now,
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+          yield* changed(params.run.projectId);
+        }
         return resolution.threadId;
       }
 
@@ -12588,7 +12622,6 @@ export const make = Effect.gen(function* () {
             };
             yield* store.insertAutoIntakeRun(queuedRun).pipe(Effect.ignoreCause({ log: true }));
             yield* changed(input.projectId);
-            yield* wake;
             return sharedThreadId;
           }
 
@@ -12831,6 +12864,15 @@ export const make = Effect.gen(function* () {
                   ? isAutoIntakeShellStillActive(activeShellOpt.value, activeAgeMs, activeUpdatedMs)
                   : activeAgeMs < 15_000
               ) {
+                return;
+              }
+            }
+
+            if (latest.threadId !== null) {
+              const queuedShellOpt = yield* projections
+                .getThreadShellById(latest.threadId)
+                .pipe(Effect.orElseSucceed(() => Option.none()));
+              if (Option.isSome(queuedShellOpt) && vibeThreadHasActiveTurn(queuedShellOpt.value)) {
                 return;
               }
             }
@@ -13132,7 +13174,6 @@ export const make = Effect.gen(function* () {
             })
             .pipe(Effect.ignoreCause({ log: true }));
           yield* changed(input.projectId);
-          yield* wake;
         } else {
           const retryingRun: VibeAutoIntakeRunRecord = {
             ...existing,
@@ -13196,10 +13237,19 @@ export const make = Effect.gen(function* () {
             detail: `Auto-route request ${input.intakeId} was not found on this board.`,
           });
         }
+        const existing = existingOpt.value;
+        if (existing.status === "dismissed" || existing.status === "succeeded") {
+          return;
+        }
+        if (existing.status === "running") {
+          return yield* new VibeInvalidRequestError({
+            detail: "This Auto-route request is already running. Cancel it from the active card.",
+          });
+        }
         const now = yield* nowIso;
         yield* store
           .updateAutoIntakeRun({
-            ...existingOpt.value,
+            ...existing,
             status: "dismissed",
             dismissedAt: now,
             updatedAt: now,

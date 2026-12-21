@@ -21,12 +21,15 @@ import {
   type UploadChatImageAttachment,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ServerConfig } from "../config.ts";
@@ -976,6 +979,139 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
           else process.env.T3CODE_VIBE_MAX_INTAKE_THREAD_TURNS = prevMaxIntakeTurns;
         }),
       );
+    },
+  );
+
+  it.effect(
+    "never spin-wakes or rewrites queued runs while a mid-turn routed run finishes, guards dismissAutoIntake on running runs, and protects canonical :e1 epochs from auto-archival",
+    () => {
+      const world: TestWorld = { commands: [], shells: new Map(), defaultModel: model };
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const boards = yield* VibeBoards;
+        const sql = yield* SqlClient.SqlClient;
+        const canonical0 = ThreadId.make(`${VIBE_INTAKE_THREAD_ID_PREFIX}${projectA}`);
+
+        // 1. Run 1 starts, Run 2 queues behind it on the same canonical thread.
+        const run1 = yield* boards.autoIntake({ projectId: projectA, prompt: "First live route" });
+        const run2 = yield* boards.autoIntake({
+          projectId: projectA,
+          prompt: "Second queued route",
+        });
+        assert.equal(run1.threadId, canonical0);
+        assert.equal(run2.threadId, canonical0);
+
+        // Guard: dismissAutoIntake rejects active running runs without mutating status.
+        const runningDismissErr = yield* boards
+          .dismissAutoIntake({ projectId: projectA, intakeId: run1.intakeId! })
+          .pipe(Effect.flip);
+        assert.equal(runningDismissErr._tag, "VibeInvalidRequestError");
+        const run1StillRunning = Option.getOrThrow(
+          yield* boards.store.getAutoIntakeRun(run1.intakeId!),
+        );
+        assert.equal(run1StillRunning.status, "running");
+
+        // Run 1 routes mid-turn via createItem (marks run1 'succeeded' while its provider turn is still running).
+        yield* boards.createItem(
+          { projectId: projectA, title: "Created mid-turn", description: "Still wrapping up" },
+          { intakeThreadId: canonical0 },
+        );
+
+        // Snapshot keeps Run 1's summary while its turn is still active alongside queued Run 2.
+        const wrappingActive = (yield* boards.snapshot(projectA)).activeAutoIntakeRuns ?? [];
+        assert.deepEqual(
+          wrappingActive.map((entry) => [entry.prompt, entry.status]),
+          [
+            ["First live route", "succeeded"],
+            ["Second queued route", "queued"],
+          ],
+        );
+
+        // Drain any pre-existing wake signal from createItem, then run reconcileAutoIntakeRuns 3 times
+        // while Run 1's turn is still running: must emit 0 wakes and perform 0 writes on queued Run 2.
+        const pollWake = Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(
+            boards.takeWake.pipe(Effect.timeoutOption(Duration.millis(10))),
+          );
+          yield* TestClock.adjust(Duration.millis(20));
+          return yield* Fiber.join(fiber);
+        });
+        while (Option.isSome(yield* pollWake)) {
+          // drain prior wakes
+        }
+        const queuedBefore = Option.getOrThrow(
+          yield* boards.store.getAutoIntakeRun(run2.intakeId!),
+        );
+        for (let i = 0; i < 3; i += 1) {
+          yield* boards.reconcileAutoIntakeRuns();
+        }
+        const wakeDuringBusy = yield* pollWake;
+        assert.isTrue(Option.isNone(wakeDuringBusy), "reconcile must not self-wake while busy");
+        const queuedAfter = Option.getOrThrow(yield* boards.store.getAutoIntakeRun(run2.intakeId!));
+        assert.equal(queuedAfter.status, "queued");
+        assert.equal(queuedAfter.updatedAt, queuedBefore.updatedAt);
+
+        // Dismissing a queued run before it starts succeeds cleanly.
+        const run3 = yield* boards.autoIntake({ projectId: projectA, prompt: "Cancel me queued" });
+        yield* boards.dismissAutoIntake({ projectId: projectA, intakeId: run3.intakeId! });
+        assert.equal(
+          Option.getOrThrow(yield* boards.store.getAutoIntakeRun(run3.intakeId!)).status,
+          "dismissed",
+        );
+
+        // Once Run 1's turn completes, reconcile pumps Run 2 once onto the same canonical chat.
+        const s1 = world.shells.get(canonical0)!;
+        world.shells.set(canonical0, {
+          ...s1,
+          latestTurn: {
+            ...s1.latestTurn!,
+            state: "completed",
+            completedAt: IsoDateTime.make("2026-01-01T00:01:00.000Z"),
+          },
+          session: { ...s1.session!, status: "ready", activeTurnId: null, lastError: null },
+        });
+        yield* boards.reconcileAutoIntakeRuns();
+        assert.equal(
+          Option.getOrThrow(yield* boards.store.getAutoIntakeRun(run2.intakeId!)).status,
+          "running",
+        );
+
+        // 2. Archive eligibility protects canonical epoch 0 and :e1+ threads across intake/deploy/release
+        // while keeping legacy non-canonical helper/release/deploy threads archive-eligible.
+        const oldSettled = "2020-01-01T00:00:00.000Z";
+        const canonicalProtected = [
+          ThreadId.make(`vibe-intake:${projectA}:e1`),
+          ThreadId.make(`vibe-deploy:${projectA}`),
+          ThreadId.make(`vibe-deploy:${projectA}:e1`),
+          ThreadId.make(`vibe-release:${projectA}`),
+          ThreadId.make(`vibe-release:${projectA}:e1`),
+        ];
+        const legacyArchiveable = [
+          ThreadId.make(`vibe-intake:${projectA}:abc123:clean`),
+          ThreadId.make(`vibe-deploy:rel-legacy:xyz`),
+          ThreadId.make(`vibe-release:item-legacy:xyz`),
+        ];
+        for (const tid of [...canonicalProtected, ...legacyArchiveable]) {
+          yield* sql`
+            INSERT INTO projection_threads (
+              thread_id, project_id, title, created_at, updated_at, settled_override, settled_at
+            ) VALUES (
+              ${tid}, ${projectA}, 'Settled thread', ${oldSettled}, ${oldSettled}, 'settled', ${oldSettled}
+            )
+          `;
+        }
+        const eligible = yield* boards.store.listArchiveEligibleVibeThreads({
+          helperSettledBeforeIso: "2026-01-01T00:00:00.000Z",
+          doneSettledBeforeIso: "2026-01-01T00:00:00.000Z",
+          limit: 50,
+        });
+        for (const tid of canonicalProtected) {
+          assert.notInclude(eligible, tid);
+        }
+        for (const tid of legacyArchiveable) {
+          assert.include(eligible, tid);
+        }
+      }).pipe(Effect.provide(makeTestLayer(world)));
     },
   );
 

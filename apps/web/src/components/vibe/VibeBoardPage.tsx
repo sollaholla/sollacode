@@ -5184,10 +5184,10 @@ export function VibeBoardPage({
       return thread ? [thread] : [];
     });
   }, [activeAutoIntakeKey, projectThreads]);
-  const [cancellingIntakeThreadIds, setCancellingIntakeThreadIds] = useState<ReadonlySet<ThreadId>>(
+  const [cancellingIntakeKeys, setCancellingIntakeKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const cancellingIntakeRef = useRef<Set<ThreadId>>(new Set());
+  const cancellingIntakeRef = useRef<Set<string>>(new Set());
 
   const failedAutoIntakeRuns = useMemo(
     () => selectFailedAutoIntakeRuns(snapshot?.autoIntakeRuns),
@@ -5200,11 +5200,30 @@ export function VibeBoardPage({
         map.set(run.threadId, run);
       }
     }
+    for (const run of snapshot?.activeAutoIntakeRuns ?? []) {
+      if (run.status === "succeeded" && run.threadId !== null && !map.has(run.threadId)) {
+        map.set(run.threadId, run);
+      }
+    }
     return map;
   }, [snapshot?.activeAutoIntakeRuns]);
   const queuedAutoIntakeRuns = useMemo(
     () => selectQueuedAutoIntakeRuns(snapshot?.activeAutoIntakeRuns),
     [snapshot?.activeAutoIntakeRuns],
+  );
+  const activeAutoIntakeCancelKey = (
+    thread: (typeof activeAutoIntakeThreads)[number],
+    run: VibeAutoIntakeRun | null | undefined,
+  ): string =>
+    run ? `run:${run.intakeId}` : `thread:${thread.id}:${thread.session?.activeTurnId ?? ""}`;
+  const activeAutoIntakeCancelKeySetKey = useMemo(
+    () =>
+      activeAutoIntakeThreads
+        .map((thread) =>
+          activeAutoIntakeCancelKey(thread, runningAutoIntakeRunsByThreadId.get(thread.id) ?? null),
+        )
+        .join("\0"),
+    [activeAutoIntakeThreads, runningAutoIntakeRunsByThreadId],
   );
   const [retryingIntakeIds, setRetryingIntakeIds] = useState<ReadonlySet<string>>(() => new Set());
   const retryingIntakeRef = useRef<Set<string>>(new Set());
@@ -5215,7 +5234,7 @@ export function VibeBoardPage({
 
   useEffect(() => {
     cancellingIntakeRef.current.clear();
-    setCancellingIntakeThreadIds(new Set());
+    setCancellingIntakeKeys(new Set());
     retryingIntakeRef.current.clear();
     setRetryingIntakeIds(new Set());
     dismissingIntakeRef.current.clear();
@@ -5225,32 +5244,38 @@ export function VibeBoardPage({
   }, [environmentId, projectId]);
 
   useEffect(() => {
-    const activeIds =
-      activeAutoIntakeKey.length > 0 ? new Set(activeAutoIntakeKey.split("\0")) : new Set<string>();
+    const activeKeys =
+      activeAutoIntakeCancelKeySetKey.length > 0
+        ? new Set(activeAutoIntakeCancelKeySetKey.split("\0"))
+        : new Set<string>();
     let changed = false;
-    for (const id of cancellingIntakeRef.current) {
-      if (!activeIds.has(id)) {
-        cancellingIntakeRef.current.delete(id);
+    for (const key of cancellingIntakeRef.current) {
+      if (!activeKeys.has(key)) {
+        cancellingIntakeRef.current.delete(key);
         changed = true;
       }
     }
     if (changed) {
-      setCancellingIntakeThreadIds(new Set(cancellingIntakeRef.current));
+      setCancellingIntakeKeys(new Set(cancellingIntakeRef.current));
     }
-  }, [activeAutoIntakeKey]);
+  }, [activeAutoIntakeCancelKeySetKey]);
 
   const handleCancelAutoIntake = useCallback(
-    async (thread: (typeof activeAutoIntakeThreads)[number]) => {
-      if (cancellingIntakeRef.current.has(thread.id)) return;
-      cancellingIntakeRef.current.add(thread.id);
-      setCancellingIntakeThreadIds(new Set(cancellingIntakeRef.current));
+    async (
+      thread: (typeof activeAutoIntakeThreads)[number],
+      run: VibeAutoIntakeRun | null | undefined,
+    ) => {
+      const cancelKey = activeAutoIntakeCancelKey(thread, run);
+      if (cancellingIntakeRef.current.has(cancelKey)) return;
+      cancellingIntakeRef.current.add(cancelKey);
+      setCancellingIntakeKeys(new Set(cancellingIntakeRef.current));
       const result = await interruptThreadTurn({
         environmentId,
         input: buildThreadTurnInterruptInput(thread),
       });
       if (result._tag === "Failure") {
-        cancellingIntakeRef.current.delete(thread.id);
-        setCancellingIntakeThreadIds(new Set(cancellingIntakeRef.current));
+        cancellingIntakeRef.current.delete(cancelKey);
+        setCancellingIntakeKeys(new Set(cancellingIntakeRef.current));
         if (!isAtomCommandInterrupted(result)) {
           const failure = squashAtomCommandFailure(result);
           toastManager.add({
@@ -5377,7 +5402,10 @@ export function VibeBoardPage({
           const failure = squashAtomCommandFailure(result);
           toastManager.add({
             type: "error",
-            title: "Could not dismiss Auto-route error",
+            title:
+              run.status === "queued"
+                ? "Could not cancel queued Auto-route"
+                : "Could not dismiss Auto-route error",
             description: failure instanceof Error ? failure.message : String(failure),
           });
         }
@@ -5428,7 +5456,7 @@ export function VibeBoardPage({
       key: "queue",
       label: "Queue",
       count: columns.queued.length,
-      routing: activeAutoIntakeThreads.length > 0,
+      routing: activeAutoIntakeThreads.length > 0 || queuedAutoIntakeRuns.length > 0,
     },
     ...(columns.needsYou.length > 0
       ? [
@@ -7625,28 +7653,34 @@ export function VibeBoardPage({
                         data-slot="vibe-auto-intake-list"
                         className="flex flex-col gap-2"
                       >
-                        {activeAutoIntakeThreads.map((thread) => (
-                          <VibeAutoIntakeCard
-                            key={`${environmentId}:${thread.id}:${thread.session?.activeTurnId ?? ""}`}
-                            onSteer={async (activeTurnId, message) => {
-                              const result = await steerAutoIntake({
-                                environmentId,
-                                input: {
-                                  projectId,
-                                  threadId: thread.id,
-                                  activeTurnId: TurnId.make(activeTurnId),
-                                  message,
-                                },
-                              });
-                              if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-                            }}
-                            environmentId={environmentId}
-                            thread={thread}
-                            run={runningAutoIntakeRunsByThreadId.get(thread.id) ?? null}
-                            cancelling={cancellingIntakeThreadIds.has(thread.id)}
-                            onCancel={() => void handleCancelAutoIntake(thread)}
-                          />
-                        ))}
+                        {activeAutoIntakeThreads.map((thread) => {
+                          const matchingRun =
+                            runningAutoIntakeRunsByThreadId.get(thread.id) ?? null;
+                          const cancelKey = activeAutoIntakeCancelKey(thread, matchingRun);
+                          return (
+                            <VibeAutoIntakeCard
+                              key={`${environmentId}:${thread.id}:${matchingRun?.intakeId ?? ""}:${thread.session?.activeTurnId ?? ""}`}
+                              onSteer={async (activeTurnId, message) => {
+                                const result = await steerAutoIntake({
+                                  environmentId,
+                                  input: {
+                                    projectId,
+                                    threadId: thread.id,
+                                    activeTurnId: TurnId.make(activeTurnId),
+                                    message,
+                                  },
+                                });
+                                if (result._tag === "Failure")
+                                  throw squashAtomCommandFailure(result);
+                              }}
+                              environmentId={environmentId}
+                              thread={thread}
+                              run={matchingRun}
+                              cancelling={cancellingIntakeKeys.has(cancelKey)}
+                              onCancel={() => void handleCancelAutoIntake(thread, matchingRun)}
+                            />
+                          );
+                        })}
                         {queuedAutoIntakeRuns.map((run) => (
                           <VibeQueuedAutoIntakeCard
                             key={run.intakeId}
@@ -7802,7 +7836,9 @@ export function VibeBoardPage({
                         );
                       })}
                     </SortableContext>
-                    {columns.queued.length === 0 && activeAutoIntakeThreads.length === 0 ? (
+                    {columns.queued.length === 0 &&
+                    activeAutoIntakeThreads.length === 0 &&
+                    queuedAutoIntakeRuns.length === 0 ? (
                       <ColumnEmptyState
                         icon={<InboxIcon className="size-4" />}
                         title="Queue is empty"

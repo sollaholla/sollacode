@@ -4046,8 +4046,21 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.map((rows) => Number(rows[0]?.count ?? 0)),
           Effect.mapError(mapStoreError("VibeStore.countThreadUserTurns")),
         ),
-      listArchiveEligibleVibeThreads: ({ helperSettledBeforeIso, doneSettledBeforeIso, limit }) =>
-        sql<{ readonly threadId: ThreadId }>`
+      listArchiveEligibleVibeThreads: ({ helperSettledBeforeIso, doneSettledBeforeIso, limit }) => {
+        // Exclude canonical project-scoped reusable epochs (`<prefix><projectId>` and
+        // `<prefix><projectId>:e<digits>`) from idle auto-archival while keeping legacy
+        // per-run/per-item/per-release threads archive-eligible. Saturated epochs are
+        // archived immediately upon rotation by `resolveReusableProjectVibeThread`.
+        const notCanonicalEpoch = (prefix: string) =>
+          `NOT (
+            t.thread_id = ('${prefix}' || t.project_id)
+            OR (
+              instr(t.thread_id, '${prefix}' || t.project_id || ':e') = 1
+              AND length(t.thread_id) > length('${prefix}' || t.project_id || ':e')
+              AND substr(t.thread_id, length('${prefix}' || t.project_id || ':e') + 1) NOT GLOB '*[^0-9]*'
+            )
+          )`;
+        return sql<{ readonly threadId: ThreadId }>`
         SELECT t.thread_id AS "threadId"
         FROM projection_threads AS t
         WHERE t.deleted_at IS NULL
@@ -4058,7 +4071,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           AND (
             (
               (
-                (t.thread_id LIKE 'vibe-intake:%' AND t.thread_id != ('vibe-intake:' || t.project_id))
+                (t.thread_id LIKE 'vibe-intake:%' AND ${sql.literal(notCanonicalEpoch("vibe-intake:"))})
                 OR t.thread_id LIKE 'vibe-tag:%'
               )
               AND julianday(t.settled_at) <= julianday(${helperSettledBeforeIso})
@@ -4068,8 +4081,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                 t.thread_id LIKE 'vibe-item:%'
                 OR t.thread_id LIKE 'vibe-review:%'
                 OR t.thread_id LIKE 'vibe-advisor:%'
-                OR t.thread_id LIKE 'vibe-release:%:%'
-                OR (t.thread_id LIKE 'vibe-deploy:%' AND t.thread_id != ('vibe-deploy:' || t.project_id))
+                OR (t.thread_id LIKE 'vibe-release:%' AND ${sql.literal(notCanonicalEpoch("vibe-release:"))})
+                OR (t.thread_id LIKE 'vibe-deploy:%' AND ${sql.literal(notCanonicalEpoch("vibe-deploy:"))})
               )
               AND julianday(t.settled_at) <= julianday(${doneSettledBeforeIso})
             )
@@ -4107,7 +4120,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       `.pipe(
           Effect.map((rows) => rows.map((row) => row.threadId)),
           Effect.mapError(mapStoreError("VibeStore.listArchiveEligibleVibeThreads")),
-        ),
+        );
+      },
       listItemThreads: (itemId, projectId) =>
         sql<{ readonly threadId: ThreadId }>`
         SELECT t.thread_id AS "threadId"

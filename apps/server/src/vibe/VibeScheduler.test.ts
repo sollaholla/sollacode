@@ -13517,11 +13517,20 @@ describe("VibeBoards", () => {
           ),
         );
 
-        // Active rotated epoch :e1 is protected from archival while running.
+        // Active AND idle settled rotated epoch :e1 remain protected from auto-archival,
+        // while legacy per-release deploy threads stay archive-eligible once idle.
         yield* sql`
           UPDATE projection_threads
           SET settled_override = 'settled', settled_at = ${oldSettled}
           WHERE thread_id = ${canonical1}
+        `;
+        const legacyDeployId = ThreadId.make(`${VIBE_DEPLOY_THREAD_ID_PREFIX}rel-legacy:old1`);
+        yield* sql`
+          INSERT INTO projection_threads (
+            thread_id, project_id, title, created_at, updated_at, settled_override, settled_at
+          ) VALUES (
+            ${legacyDeployId}, ${projectId}, 'Legacy deploy', ${oldSettled}, ${oldSettled}, 'settled', ${oldSettled}
+          )
         `;
         const eligibleWhileE1Running = yield* store.listArchiveEligibleVibeThreads({
           helperSettledBeforeIso: "2026-12-10T00:00:00.000Z",
@@ -13529,6 +13538,20 @@ describe("VibeBoards", () => {
           limit: 50,
         });
         assert.notInclude(eligibleWhileE1Running, canonical1);
+        assert.include(eligibleWhileE1Running, legacyDeployId);
+
+        yield* boards.submitDeployResult({
+          threadId: canonical1,
+          status: "succeeded",
+          summary: "Deployed v1.0.3.",
+        });
+        const eligibleAfterE1Idle = yield* store.listArchiveEligibleVibeThreads({
+          helperSettledBeforeIso: "2026-12-10T00:00:00.000Z",
+          doneSettledBeforeIso: "2026-12-10T00:00:00.000Z",
+          limit: 50,
+        });
+        assert.notInclude(eligibleAfterE1Idle, canonical1);
+        assert.include(eligibleAfterE1Idle, legacyDeployId);
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
@@ -19913,9 +19936,7 @@ describe("scheduler stall", () => {
                 cmd.type === "thread.create" && isVibeDeployThreadId(cmd.threadId),
             );
           assert.lengthOf(
-            deployCreates().filter((cmd) =>
-              cmd.threadId.startsWith(`${VIBE_DEPLOY_THREAD_ID_PREFIX}${release2Id}:`),
-            ),
+            deployCreates(),
             0,
             "second queued deploy on the same project must not start in the same pass",
           );
