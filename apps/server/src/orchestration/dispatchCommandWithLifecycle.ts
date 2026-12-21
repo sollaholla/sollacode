@@ -35,7 +35,9 @@ export interface OrchestrationDispatchLifecycleDeps {
   readonly terminalManager?: TerminalManager.TerminalManager["Service"];
   readonly commandReceipts?: OrchestrationCommandReceiptRepository["Service"];
   readonly vibeStore?: VibeStore["Service"];
-  readonly vibeBoards?: Pick<VibeBoardsShape, "syncRoleModelFromChat">;
+  readonly vibeBoards?: Pick<VibeBoardsShape, "syncRoleModelFromChat"> & {
+    readonly withChatModelUpdateGuard?: VibeBoardsShape["withChatModelUpdateGuard"];
+  };
   readonly dispatchBootstrapTurnStart?: (
     command: Extract<OrchestrationCommand, { type: "thread.turn.start" }>,
   ) => Effect.Effect<{ readonly sequence: number }, OrchestrationDispatchCommandError>;
@@ -145,31 +147,41 @@ export function makeOrchestrationCommandLifecycleDispatcher(
               Effect.orElseSucceed(() => false),
             )
           : false;
-      const result = yield* dispatchNormalizedCommand(normalizedCommand);
-      if (vibeBoards !== undefined) {
-        if (
-          normalizedCommand.type === "thread.meta.update" &&
-          normalizedCommand.modelSelection !== undefined
-        ) {
+      const userModelSyncTarget =
+        vibeBoards === undefined
+          ? null
+          : normalizedCommand.type === "thread.meta.update" &&
+              normalizedCommand.modelSelection !== undefined
+            ? {
+                threadId: normalizedCommand.threadId,
+                modelSelection: normalizedCommand.modelSelection,
+              }
+            : normalizedCommand.type === "thread.turn.start" &&
+                !normalizedCommand.bootstrap &&
+                normalizedCommand.modelSelection !== undefined
+              ? {
+                  threadId: normalizedCommand.threadId,
+                  modelSelection: normalizedCommand.modelSelection,
+                }
+              : null;
+
+      const dispatchAndSync = Effect.gen(function* () {
+        const result = yield* dispatchNormalizedCommand(normalizedCommand);
+        if (userModelSyncTarget !== null && vibeBoards !== undefined) {
           yield* vibeBoards
-            .syncRoleModelFromChat({
-              threadId: normalizedCommand.threadId,
-              modelSelection: normalizedCommand.modelSelection,
-            })
-            .pipe(Effect.ignoreCause({ log: true }));
-        } else if (
-          normalizedCommand.type === "thread.turn.start" &&
-          !normalizedCommand.bootstrap &&
-          normalizedCommand.modelSelection !== undefined
-        ) {
-          yield* vibeBoards
-            .syncRoleModelFromChat({
-              threadId: normalizedCommand.threadId,
-              modelSelection: normalizedCommand.modelSelection,
-            })
+            .syncRoleModelFromChat(userModelSyncTarget)
             .pipe(Effect.ignoreCause({ log: true }));
         }
-      }
+        return result;
+      });
+
+      const result =
+        userModelSyncTarget !== null && vibeBoards?.withChatModelUpdateGuard !== undefined
+          ? yield* vibeBoards.withChatModelUpdateGuard(
+              userModelSyncTarget.threadId,
+              dispatchAndSync,
+            )
+          : yield* dispatchAndSync;
       if (normalizedCommand.type === "thread.archive") {
         if (shouldStopSessionAfterArchive) {
           yield* Effect.gen(function* () {

@@ -1150,15 +1150,42 @@ export interface VibeBoardsShape {
     readonly role?: "builder" | "reviewer" | "advisor";
   }>;
   /**
-   * True when the user recently applied `modelSelection` directly in `threadId`
-   * so `syncActiveChatModel` avoids dispatching a duplicate switch turn while
-   * the provider session is still transitioning.
+   * Guards a user-initiated chat model command on `threadId` from concurrent
+   * `VibeScheduler.syncActiveChatModel` reverts/duplicate switches until the
+   * command completes and `syncRoleModelFromChat` commits (or rolls back on failure).
    */
-  readonly isChatModelSelectionApplied: (
+  readonly withChatModelUpdateGuard: <A, E, R>(
+    threadId: ThreadId,
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
+  /**
+   * True when `threadId` has an in-flight user chat model command or already
+   * holds `modelSelection` as its latest synced selection (either from chat or
+   * from a scheduler switch), so `syncActiveChatModel` should not dispatch a
+   * duplicate or reverting switch.
+   */
+  readonly isThreadModelSynced: (
     threadId: ThreadId,
     modelSelection: ModelSelection,
   ) => Effect.Effect<boolean>;
-  readonly clearChatModelSelectionApplied: (threadId: ThreadId) => Effect.Effect<void>;
+  /** Records the latest synced model selection for `threadId` in the unified state machine. */
+  readonly recordThreadModelSynced: (input: {
+    readonly threadId: ThreadId;
+    readonly projectId: ProjectId;
+    readonly modelSelection: ModelSelection;
+  }) => Effect.Effect<void>;
+  /**
+   * Clears the synced model marker for `threadId`. When `expectedModelSelection`
+   * is provided, only clears if the current marker still matches it.
+   */
+  readonly clearThreadModelSynced: (
+    threadId: ThreadId,
+    expectedModelSelection?: ModelSelection,
+  ) => Effect.Effect<void>;
+  /** Prunes synced model markers for threads no longer tracked as active. */
+  readonly pruneThreadModelSyncStates: (
+    isTrackedActive: (threadId: ThreadId) => boolean,
+  ) => Effect.Effect<void>;
 }
 
 export class VibeBoards extends Context.Service<VibeBoards, VibeBoardsShape>()(
@@ -3216,25 +3243,110 @@ export const make = Effect.gen(function* () {
   const wake = Queue.offer(wakeQueue, undefined).pipe(Effect.asVoid);
   const takeWake = Queue.take(wakeQueue);
 
-  const chatAppliedModelKeys = new Map<ThreadId, string>();
-  const isChatModelSelectionApplied: VibeBoardsShape["isChatModelSelectionApplied"] = (
+  type ThreadModelSyncState = {
+    syncedKey: string | null;
+    projectId: ProjectId | null;
+    inFlightChatUpdates: number;
+  };
+  const threadModelSyncStates = new Map<ThreadId, ThreadModelSyncState>();
+
+  const setThreadModelSyncKey = (
+    threadId: ThreadId,
+    projectId: ProjectId,
+    modelSelection: ModelSelection,
+  ) => {
+    const existing = threadModelSyncStates.get(threadId);
+    const key = canonicalModelSelectionKey(modelSelection);
+    if (existing) {
+      existing.syncedKey = key;
+      existing.projectId = projectId;
+    } else {
+      threadModelSyncStates.set(threadId, {
+        syncedKey: key,
+        projectId,
+        inFlightChatUpdates: 0,
+      });
+    }
+  };
+
+  const clearThreadModelSyncKey = (threadId: ThreadId, expectedModelSelection?: ModelSelection) => {
+    const existing = threadModelSyncStates.get(threadId);
+    if (!existing) return;
+    if (
+      expectedModelSelection !== undefined &&
+      existing.syncedKey !== canonicalModelSelectionKey(expectedModelSelection)
+    ) {
+      return;
+    }
+    existing.syncedKey = null;
+    if (existing.inFlightChatUpdates === 0) {
+      threadModelSyncStates.delete(threadId);
+    }
+  };
+
+  const withChatModelUpdateGuard: VibeBoardsShape["withChatModelUpdateGuard"] = (
     threadId,
-    modelSelection,
-  ) =>
-    Effect.sync(
-      () => chatAppliedModelKeys.get(threadId) === canonicalModelSelectionKey(modelSelection),
+    effect,
+  ) => {
+    if (parseVibeRoleChatThread(threadId) === null) return effect;
+    return Effect.acquireUseRelease(
+      withLock(
+        Effect.sync(() => {
+          const existing = threadModelSyncStates.get(threadId);
+          if (existing) {
+            existing.inFlightChatUpdates += 1;
+          } else {
+            threadModelSyncStates.set(threadId, {
+              syncedKey: null,
+              projectId: null,
+              inFlightChatUpdates: 1,
+            });
+          }
+        }),
+      ),
+      () => effect,
+      () =>
+        withLock(
+          Effect.sync(() => {
+            const existing = threadModelSyncStates.get(threadId);
+            if (!existing) return;
+            existing.inFlightChatUpdates = Math.max(0, existing.inFlightChatUpdates - 1);
+            if (existing.inFlightChatUpdates === 0 && existing.syncedKey === null) {
+              threadModelSyncStates.delete(threadId);
+            }
+          }),
+        ),
     );
-  const clearChatModelSelectionApplied: VibeBoardsShape["clearChatModelSelectionApplied"] = (
+  };
+
+  const isThreadModelSynced: VibeBoardsShape["isThreadModelSynced"] = (threadId, modelSelection) =>
+    Effect.sync(() => {
+      const existing = threadModelSyncStates.get(threadId);
+      if (!existing) return false;
+      return (
+        existing.inFlightChatUpdates > 0 ||
+        existing.syncedKey === canonicalModelSelectionKey(modelSelection)
+      );
+    });
+
+  const recordThreadModelSynced: VibeBoardsShape["recordThreadModelSynced"] = (input) =>
+    Effect.sync(() => {
+      setThreadModelSyncKey(input.threadId, input.projectId, input.modelSelection);
+    });
+
+  const clearThreadModelSynced: VibeBoardsShape["clearThreadModelSynced"] = (
     threadId,
+    expectedModelSelection,
   ) =>
     Effect.sync(() => {
-      chatAppliedModelKeys.delete(threadId);
+      clearThreadModelSyncKey(threadId, expectedModelSelection);
     });
-  const clearItemChatModelSelectionsApplied = (itemId: VibeItemId) => {
+
+  const clearItemThreadModelSyncStates = (itemId: VibeItemId) => {
     const workerPrefix = `${VIBE_WORKER_THREAD_ID_PREFIX}${itemId}`;
     const advisorPrefix = `${VIBE_ADVISOR_THREAD_ID_PREFIX}${itemId}`;
     const reviewPrefix = `${VIBE_REVIEW_THREAD_ID_PREFIX}${itemId}`;
-    for (const threadId of chatAppliedModelKeys.keys()) {
+    for (const threadId of threadModelSyncStates.keys()) {
       const raw = String(threadId);
       if (
         raw === workerPrefix ||
@@ -3244,10 +3356,29 @@ export const make = Effect.gen(function* () {
         raw === reviewPrefix ||
         raw.startsWith(`${reviewPrefix}:`)
       ) {
-        chatAppliedModelKeys.delete(threadId);
+        clearThreadModelSyncKey(threadId);
       }
     }
   };
+
+  const clearProjectThreadModelSyncStates = (projectId: ProjectId) => {
+    for (const [threadId, state] of threadModelSyncStates.entries()) {
+      if (state.projectId === projectId) {
+        clearThreadModelSyncKey(threadId);
+      }
+    }
+  };
+
+  const pruneThreadModelSyncStates: VibeBoardsShape["pruneThreadModelSyncStates"] = (
+    isTrackedActive,
+  ) =>
+    Effect.sync(() => {
+      for (const threadId of threadModelSyncStates.keys()) {
+        if (!isTrackedActive(threadId)) {
+          clearThreadModelSyncKey(threadId);
+        }
+      }
+    });
 
   const activeSchedulerSteps = yield* Ref.make(new Map<symbol, VibeSchedulerStep>());
   const beginSchedulerStep: VibeBoardsShape["beginSchedulerStep"] = (step) =>
@@ -6536,7 +6667,7 @@ export const make = Effect.gen(function* () {
           (input.deployModelSelection !== undefined &&
             !sameNullableModelSelection(board.deployModelSelection, next.deployModelSelection));
         if (modelChanged) {
-          chatAppliedModelKeys.clear();
+          clearProjectThreadModelSyncStates(input.projectId);
         }
         if (modelChanged && next.status === "running") {
           const gate = yield* activationGate(input.projectId);
@@ -7409,7 +7540,7 @@ export const make = Effect.gen(function* () {
         }
 
         if (roleModelsChanged) {
-          clearItemChatModelSelectionsApplied(item.itemId);
+          clearItemThreadModelSyncStates(item.itemId);
           if (revivedNotice !== null) {
             yield* addNote({
               item: next,
@@ -15670,38 +15801,42 @@ export const make = Effect.gen(function* () {
         );
         if (item === null) return { synced: false };
 
+        const activeReview =
+          item.activeReviewId === null
+            ? null
+            : Option.getOrNull(
+                yield* store
+                  .getReview(VibeReviewId.make(item.activeReviewId))
+                  .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>())),
+              );
+        const hasRunningReview = activeReview !== null && activeReview.status === "running";
+
         if (parsed.role === "builder") {
           const isActiveBuilder =
             item.workerThreadId === input.threadId &&
             (item.status === "needs-you" ||
               ((item.status === "working" ||
-                item.status === "waiting-resource" ||
-                item.status === "waiting-merge") &&
+                item.status === "waiting-merge" ||
+                (item.status === "waiting-resource" && !hasRunningReview)) &&
                 item.advisorThreadId === null));
           if (!isActiveBuilder) return { synced: false };
         } else if (parsed.role === "advisor") {
           const isActiveAdvisor =
             item.advisorThreadId === input.threadId &&
             (item.status === "working" ||
-              item.status === "waiting-resource" ||
-              item.status === "needs-you");
+              item.status === "needs-you" ||
+              (item.status === "waiting-resource" && !hasRunningReview));
           if (!isActiveAdvisor) return { synced: false };
         } else {
+          const isActiveReviewerStatus =
+            item.status === "reviewing" ||
+            item.status === "needs-you" ||
+            (item.status === "waiting-resource" && hasRunningReview);
           if (
-            item.activeReviewId === null ||
-            (item.status !== "reviewing" && item.status !== "needs-you")
-          ) {
-            return { synced: false };
-          }
-          const review = Option.getOrNull(
-            yield* store
-              .getReview(VibeReviewId.make(item.activeReviewId))
-              .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>())),
-          );
-          if (
-            review === null ||
-            review.reviewerThreadId !== input.threadId ||
-            (review.status !== "running" && review.status !== "paused")
+            !isActiveReviewerStatus ||
+            activeReview === null ||
+            activeReview.reviewerThreadId !== input.threadId ||
+            (activeReview.status !== "running" && activeReview.status !== "paused")
           ) {
             return { synced: false };
           }
@@ -15745,7 +15880,7 @@ export const make = Effect.gen(function* () {
           currentOverride = item.advisorModelSelection ?? null;
         }
 
-        chatAppliedModelKeys.set(input.threadId, canonicalModelSelectionKey(input.modelSelection));
+        setThreadModelSyncKey(input.threadId, item.projectId, input.modelSelection);
 
         if (sameNullableModelSelection(currentOverride, normalizedOverride)) {
           return { synced: false };
@@ -15893,8 +16028,11 @@ export const make = Effect.gen(function* () {
     mergeWaitStatus,
     clearMergeWait,
     syncRoleModelFromChat,
-    isChatModelSelectionApplied,
-    clearChatModelSelectionApplied,
+    withChatModelUpdateGuard,
+    isThreadModelSynced,
+    recordThreadModelSynced,
+    clearThreadModelSynced,
+    pruneThreadModelSyncStates,
   } satisfies VibeBoardsShape;
 });
 

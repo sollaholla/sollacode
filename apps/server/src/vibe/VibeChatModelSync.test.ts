@@ -26,6 +26,10 @@ import { TestClock } from "effect/testing";
 
 import * as ServerConfig from "../config.ts";
 import { makeOrchestrationCommandLifecycleDispatcher } from "../orchestration/dispatchCommandWithLifecycle.ts";
+import {
+  PausedThreadResumer,
+  PausedThreadResumerLive,
+} from "../orchestration/PausedThreadResumer.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -100,6 +104,9 @@ const makeShell = (
 const makeTestLayer = (
   shells: Map<string, OrchestrationThreadShell>,
   dispatchedCommands: Array<OrchestrationCommand>,
+  options?: {
+    readonly onDispatch?: (command: OrchestrationCommand) => Effect.Effect<void, Error> | void;
+  },
 ) => {
   const database = NodeSqliteClient.layerMemory();
   const projections = Layer.mock(ProjectionSnapshotQuery)({
@@ -137,19 +144,24 @@ const makeTestLayer = (
         readThreadEvents: () => Stream.empty,
         latestSequence: Effect.succeed(0),
         streamDomainEvents: Stream.fromPubSub(events),
-        dispatch: (command: OrchestrationCommand) => {
-          dispatchedCommands.push(command);
-          if (command.type === "thread.meta.update" && command.modelSelection !== undefined) {
-            const existing = shells.get(command.threadId);
-            if (existing) {
-              shells.set(command.threadId, {
-                ...existing,
-                modelSelection: command.modelSelection,
-              });
+        dispatch: (command: OrchestrationCommand) =>
+          Effect.gen(function* () {
+            dispatchedCommands.push(command);
+            if (command.type === "thread.meta.update" && command.modelSelection !== undefined) {
+              const existing = shells.get(command.threadId);
+              if (existing) {
+                shells.set(command.threadId, {
+                  ...existing,
+                  modelSelection: command.modelSelection,
+                });
+              }
             }
-          }
-          return Effect.succeed({ sequence: dispatchedCommands.length });
-        },
+            const hook = options?.onDispatch?.(command);
+            if (hook !== undefined) {
+              yield* hook.pipe(Effect.orDie);
+            }
+            return { sequence: dispatchedCommands.length };
+          }),
       };
     }),
   );
@@ -760,4 +772,380 @@ describe("Vibe role chat to item model sync", () => {
       assert.isNull(stillUnchanged.builderModelSelection);
     }).pipe(Effect.provide(makeTestLayer(shells, commands)));
   });
+
+  it.effect(
+    "handles Vibe UI -> chat -> Vibe UI round-trip (A -> B -> C -> B) without stale synced-model blocking",
+    () => {
+      const shells = new Map<string, OrchestrationThreadShell>();
+      const commands: Array<OrchestrationCommand> = [];
+      const modelA = boardBuilderDefault;
+      const modelB: ModelSelection = {
+        instanceId: ProviderInstanceId.make("claude_a"),
+        model: "claude-opus-4-6",
+        options: [{ id: "effort", value: "high" }],
+      };
+      const modelC: ModelSelection = {
+        instanceId: ProviderInstanceId.make("claude_b"),
+        model: "claude-sonnet-4-6",
+        options: [{ id: "effort", value: "low" }],
+      };
+
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const store = yield* VibeStore;
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const dispatcher = yield* makeUserDispatcher;
+
+        yield* boards.updateBoard({
+          projectId,
+          status: "running",
+          modelSelection: modelA,
+        });
+
+        const created = yield* boards.createItem({
+          projectId,
+          title: "Round-trip A->B->C->B",
+          description: "Verify Vibe UI can switch back to previously Vibe-synced model B.",
+        });
+        const item = Option.getOrThrow(yield* store.getItem(created.itemId));
+        const workerThreadId = ThreadId.make(`vibe-item:${item.itemId}`);
+        yield* store.saveItem({
+          ...item,
+          status: "working",
+          workerThreadId,
+          promptMessageId: MessageId.make(`vibe-prompt:builder:${item.itemId}`),
+          promptDispatchedAt: "2026-12-20T10:00:00.000Z" as IsoDateTime,
+          promptSeq: NonNegativeInt.make(1),
+        });
+        shells.set(workerThreadId, makeShell(workerThreadId, modelA));
+
+        // 1) A -> B via Vibe UI: scheduler switches chat to B and records synced state for B.
+        yield* boards.updateItem({
+          itemId: item.itemId,
+          builderModelSelection: modelB,
+        });
+        yield* scheduler.drain;
+        assert.deepStrictEqual(shells.get(workerThreadId)?.modelSelection, modelB);
+
+        // 2) B -> C via chat (user meta update / Apply).
+        yield* dispatcher.dispatchNormalizedCommandWithLifecycle({
+          type: "thread.meta.update",
+          commandId: CommandId.make("send:chat-b-to-c:metadata"),
+          threadId: workerThreadId,
+          modelSelection: modelC,
+        });
+        assert.deepStrictEqual(
+          Option.getOrThrow(yield* store.getItem(item.itemId)).builderModelSelection,
+          modelC,
+        );
+        assert.deepStrictEqual(shells.get(workerThreadId)?.modelSelection, modelC);
+
+        // 3) C -> B via Vibe UI again: must NOT be blocked by stale synced key for B.
+        const beforeSwitchBack = commands.length;
+        yield* boards.updateItem({
+          itemId: item.itemId,
+          builderModelSelection: modelB,
+        });
+        yield* scheduler.drain;
+
+        const switchBackCmds = commands.slice(beforeSwitchBack);
+        const switchTurn = switchBackCmds.find(
+          (cmd) =>
+            cmd.type === "thread.turn.start" &&
+            cmd.threadId === workerThreadId &&
+            String(cmd.commandId).startsWith("vibe-model-switch:"),
+        );
+        const syncMeta = switchBackCmds.find(
+          (cmd) =>
+            cmd.type === "thread.meta.update" &&
+            cmd.threadId === workerThreadId &&
+            String(cmd.commandId).startsWith("vibe-model-sync:"),
+        );
+        assert.ok(switchTurn && switchTurn.type === "thread.turn.start");
+        assert.deepStrictEqual(switchTurn.modelSelection, modelB);
+        assert.ok(syncMeta && syncMeta.type === "thread.meta.update");
+        assert.deepStrictEqual(syncMeta.modelSelection, modelB);
+        assert.deepStrictEqual(shells.get(workerThreadId)?.modelSelection, modelB);
+
+        // Verify board update on another project does not clear this project's synced state.
+        const otherProjectId = ProjectId.make("project-other-board");
+        const otherThreadId = ThreadId.make("vibe-item:other-item");
+        yield* boards.recordThreadModelSynced({
+          threadId: otherThreadId,
+          projectId: otherProjectId,
+          modelSelection: modelC,
+        });
+        yield* boards.updateBoard({
+          projectId,
+          modelSelection: modelB,
+        });
+        assert.isTrue(yield* boards.isThreadModelSynced(otherThreadId, modelC));
+      }).pipe(Effect.provide(makeTestLayer(shells, commands)));
+    },
+  );
+
+  it.effect(
+    "prevents concurrent scheduler drain between command dispatch and syncRoleModelFromChat from reverting chat",
+    () => {
+      const shells = new Map<string, OrchestrationThreadShell>();
+      const commands: Array<OrchestrationCommand> = [];
+      const userChoice: ModelSelection = {
+        instanceId: ProviderInstanceId.make("claude_race"),
+        model: "claude-opus-4-6",
+        options: [{ id: "effort", value: "high" }],
+      };
+
+      let drainDuringDispatch: Effect.Effect<void> = Effect.void;
+      let drainedMidDispatch = false;
+
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const store = yield* VibeStore;
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const dispatcher = yield* makeUserDispatcher;
+
+        yield* boards.updateBoard({
+          projectId,
+          status: "running",
+          modelSelection: boardBuilderDefault,
+        });
+
+        const created = yield* boards.createItem({
+          projectId,
+          title: "Race guard check",
+          description: "Verify in-flight chat command guard prevents spurious revert.",
+        });
+        const item = Option.getOrThrow(yield* store.getItem(created.itemId));
+        const workerThreadId = ThreadId.make(`vibe-item:${item.itemId}`);
+        yield* store.saveItem({
+          ...item,
+          status: "working",
+          workerThreadId,
+          promptMessageId: MessageId.make(`vibe-prompt:builder:${item.itemId}`),
+          promptDispatchedAt: "2026-12-20T10:00:00.000Z" as IsoDateTime,
+          promptSeq: NonNegativeInt.make(1),
+        });
+        shells.set(workerThreadId, makeShell(workerThreadId, boardBuilderDefault));
+
+        // Trigger scheduler.drain right after shell.modelSelection updates inside dispatch,
+        // BEFORE syncRoleModelFromChat runs.
+        drainDuringDispatch = Effect.gen(function* () {
+          if (drainedMidDispatch) return;
+          drainedMidDispatch = true;
+          yield* scheduler.drain;
+        });
+
+        yield* dispatcher.dispatchNormalizedCommandWithLifecycle({
+          type: "thread.meta.update",
+          commandId: CommandId.make("send:race-test:metadata"),
+          threadId: workerThreadId,
+          modelSelection: userChoice,
+        });
+
+        assert.isTrue(drainedMidDispatch);
+        const revertCommands = commands.filter(
+          (cmd) =>
+            String(cmd.commandId).startsWith("vibe-model-switch:") ||
+            String(cmd.commandId).startsWith("vibe-model-sync:"),
+        );
+        assert.isEmpty(revertCommands);
+        assert.deepStrictEqual(
+          Option.getOrThrow(yield* store.getItem(item.itemId)).builderModelSelection,
+          userChoice,
+        );
+        assert.deepStrictEqual(shells.get(workerThreadId)?.modelSelection, userChoice);
+      }).pipe(
+        Effect.provide(
+          makeTestLayer(shells, commands, {
+            onDispatch: (command) =>
+              command.type === "thread.meta.update" &&
+              String(command.commandId) === "send:race-test:metadata"
+                ? drainDuringDispatch
+                : undefined,
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "matches active reviewer/builder parity during waiting-resource and syncs only switched threads from PausedThreadResumer",
+    () => {
+      const shells = new Map<string, OrchestrationThreadShell>();
+      const commands: Array<OrchestrationCommand> = [];
+      const reviewerChoice: ModelSelection = {
+        instanceId: ProviderInstanceId.make("claude_rev"),
+        model: "claude-opus-4-6",
+        options: [{ id: "effort", value: "high" }],
+      };
+      const builderChoice: ModelSelection = {
+        instanceId: ProviderInstanceId.make("codex_b"),
+        model: "gpt-5.4",
+        options: [{ id: "reasoningEffort", value: "low" }],
+      };
+
+      const baseLayer = makeTestLayer(shells, commands);
+      const testLayer = PausedThreadResumerLive.pipe(Layer.provideMerge(baseLayer));
+
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const store = yield* VibeStore;
+        const boards = yield* VibeBoards;
+        const resumer = yield* PausedThreadResumer;
+        const dispatcher = yield* makeUserDispatcher;
+
+        yield* boards.updateBoard({
+          projectId,
+          status: "running",
+          modelSelection: boardBuilderDefault,
+          reviewerModelSelection: boardReviewerDefault,
+        });
+
+        const created = yield* boards.createItem({
+          projectId,
+          title: "Waiting resource parity",
+          description:
+            "Verify waiting-resource reviewer ownership and PausedThreadResumer boundary.",
+        });
+        const item = Option.getOrThrow(yield* store.getItem(created.itemId));
+        const workerThreadId = ThreadId.make(`vibe-item:${item.itemId}`);
+        const reviewId = VibeReviewId.make("review-waiting-1");
+        const reviewerThreadId = ThreadId.make(`vibe-review:${item.itemId}:1`);
+
+        yield* store.insertReview({
+          reviewId,
+          itemId: item.itemId,
+          round: NonNegativeInt.make(1),
+          reviewerThreadId,
+          status: "running",
+          targetGrade: "A",
+          grades: [],
+          summary: "",
+          reviewedCommit: null,
+          workspaceFingerprint: null,
+          promptMessageId: MessageId.make(`vibe-prompt:review:${item.itemId}:1`),
+          promptDispatchedAt: "2026-12-20T10:00:00.000Z" as IsoDateTime,
+          promptAttempts: NonNegativeInt.make(0),
+          nudgedAt: null,
+          createdAt: "2026-12-20T10:00:00.000Z" as IsoDateTime,
+          completedAt: null,
+        });
+        yield* store.saveItem({
+          ...item,
+          status: "waiting-resource",
+          workerThreadId,
+          activeReviewId: reviewId,
+        });
+        shells.set(workerThreadId, makeShell(workerThreadId, boardBuilderDefault));
+        shells.set(reviewerThreadId, makeShell(reviewerThreadId, boardReviewerDefault));
+
+        // While waiting-resource with a running review, Builder is NOT active (locked), Reviewer IS active.
+        yield* dispatcher.dispatchNormalizedCommandWithLifecycle({
+          type: "thread.meta.update",
+          commandId: CommandId.make("meta:waiting-builder"),
+          threadId: workerThreadId,
+          modelSelection: builderChoice,
+        });
+        assert.isNull(Option.getOrThrow(yield* store.getItem(item.itemId)).builderModelSelection);
+
+        yield* dispatcher.dispatchNormalizedCommandWithLifecycle({
+          type: "thread.meta.update",
+          commandId: CommandId.make("meta:waiting-reviewer"),
+          threadId: reviewerThreadId,
+          modelSelection: reviewerChoice,
+        });
+        assert.deepStrictEqual(
+          Option.getOrThrow(yield* store.getItem(item.itemId)).reviewerModelSelection,
+          reviewerChoice,
+        );
+
+        // PausedThreadResumer skips mid-turn threads and only syncs actually switched threads.
+        const activeMidTurnItem = Option.getOrThrow(yield* store.getItem(item.itemId));
+        yield* store.saveItem({
+          ...activeMidTurnItem,
+          status: "needs-you",
+          activeReviewId: null,
+        });
+        const midTurnBuilderThread = makeShell(workerThreadId, boardBuilderDefault, {
+          session: {
+            threadId: workerThreadId,
+            status: "running",
+            providerName: "codex",
+            runtimeMode: "full-access",
+            activeTurnId: TurnId.make("turn-still-running"),
+            lastError: null,
+            updatedAt: "2026-12-20T10:05:00.000Z" as IsoDateTime,
+          },
+        });
+        shells.set(workerThreadId, midTurnBuilderThread);
+
+        const switchedByResumer: Array<ThreadId> = [];
+        yield* resumer.resume(
+          {
+            threadIds: [workerThreadId],
+            modelSelection: builderChoice,
+          },
+          {
+            onThreadModelSwitched: (threadId, selection) =>
+              Effect.sync(() => {
+                switchedByResumer.push(threadId);
+              }).pipe(
+                Effect.andThen(
+                  boards
+                    .syncRoleModelFromChat({ threadId, modelSelection: selection })
+                    .pipe(Effect.asVoid),
+                ),
+              ),
+            withChatModelUpdateGuard: boards.withChatModelUpdateGuard,
+          },
+        );
+        yield* resumer.stop;
+        assert.isEmpty(switchedByResumer);
+        assert.isNull(Option.getOrThrow(yield* store.getItem(item.itemId)).builderModelSelection);
+
+        // Now mark the thread genuinely paused (no activeTurnId) -> switchAll switches & syncs it.
+        shells.set(
+          workerThreadId,
+          makeShell(workerThreadId, boardBuilderDefault, {
+            session: {
+              threadId: workerThreadId,
+              status: "error",
+              providerName: "codex",
+              runtimeMode: "full-access",
+              activeTurnId: null,
+              lastError: "Usage limit exceeded",
+              updatedAt: "2026-12-20T10:06:00.000Z" as IsoDateTime,
+            },
+          }),
+        );
+        yield* resumer.resume(
+          {
+            threadIds: [workerThreadId],
+            modelSelection: builderChoice,
+          },
+          {
+            onThreadModelSwitched: (threadId, selection) =>
+              Effect.sync(() => {
+                switchedByResumer.push(threadId);
+              }).pipe(
+                Effect.andThen(
+                  boards
+                    .syncRoleModelFromChat({ threadId, modelSelection: selection })
+                    .pipe(Effect.asVoid),
+                ),
+              ),
+            withChatModelUpdateGuard: boards.withChatModelUpdateGuard,
+          },
+        );
+        yield* resumer.stop;
+        assert.include(switchedByResumer, workerThreadId);
+        assert.deepStrictEqual(
+          Option.getOrThrow(yield* store.getItem(item.itemId)).builderModelSelection,
+          builderChoice,
+        );
+      }).pipe(Effect.provide(testLayer));
+    },
+  );
 });

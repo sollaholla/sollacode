@@ -356,22 +356,17 @@ export const makeOrchestrationRpcHandlers = (ctx: WsRpcSessionContext) =>
       [ORCHESTRATION_WS_METHODS.resumePausedThreads]: (input) =>
         observeRpcEffect(
           ORCHESTRATION_WS_METHODS.resumePausedThreads,
-          pausedThreadResumer.resume(input).pipe(
-            Effect.tap(() => {
-              const selection = input.modelSelection;
-              if (Option.isNone(vibeBoards) || selection === undefined) return Effect.void;
-              return Effect.forEach(
-                input.threadIds,
-                (threadId) =>
-                  vibeBoards.value
-                    .syncRoleModelFromChat({
-                      threadId,
-                      modelSelection: selection,
-                    })
-                    .pipe(Effect.ignoreCause({ log: true })),
-                { discard: true },
-              );
-            }),
+          pausedThreadResumer.resume(
+            input,
+            Option.isSome(vibeBoards)
+              ? {
+                  onThreadModelSwitched: (threadId, modelSelection) =>
+                    vibeBoards.value
+                      .syncRoleModelFromChat({ threadId, modelSelection })
+                      .pipe(Effect.asVoid),
+                  withChatModelUpdateGuard: vibeBoards.value.withChatModelUpdateGuard,
+                }
+              : undefined,
           ),
           { "rpc.aggregate": "orchestration" },
         ),
