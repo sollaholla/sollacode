@@ -924,6 +924,27 @@ describe("DisplayImageToolkit.displayImage", () => {
 
         const deniedSibling = yield* displayImage({ path: externalOtherImg }).pipe(Effect.exit);
         assert.equal(deniedSibling._tag, "Failure");
+
+        // Later work in a long chat does not hide the file: every row here shares a
+        // timestamp, so pages must also continue correctly within one instant.
+        const addLaterRows = (from: number, to: number) => sql`
+          WITH RECURSIVE later(n) AS (
+            SELECT ${from} UNION ALL SELECT n + 1 FROM later WHERE n < ${to}
+          )
+          INSERT INTO projection_thread_activities
+            (activity_id, thread_id, tone, kind, summary, payload_json, sequence, created_at)
+          SELECT printf('later-%05d', n), ${chatId}, 'tool', 'tool.completed', 'Ran a command',
+            '{"itemType":"command_execution"}', n + 10, '2026-12-21T00:00:02.000Z'
+          FROM later
+        `;
+        yield* addLaterRows(1, 4_950);
+        const afterMoreWork = yield* displayImage({ path: externalGenImg });
+        assert.equal(afterMoreWork.attachmentId, allowed.attachmentId);
+
+        // The search is bounded, so a file from far earlier is refused.
+        yield* addLaterRows(4_951, 5_100);
+        const tooOld = yield* displayImage({ path: externalGenImg }).pipe(Effect.exit);
+        assert.equal(tooOld._tag, "Failure");
       }).pipe(
         Effect.provide(
           makeHarness({

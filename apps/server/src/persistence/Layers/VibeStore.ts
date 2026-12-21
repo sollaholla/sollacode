@@ -132,6 +132,8 @@ import {
 const IMAGE_SCAN_ROWS_PER_THREAD = 2_000;
 /** Largest tool-result payload parsed for image references. */
 const IMAGE_PAYLOAD_MAX_CHARS = 256_000;
+/** A generated file named only by an ID, such as `exec-<uuid>.png` or `ig_<hex>.png`. */
+const MACHINE_FILE_NAME_PATTERN = /^(?:[a-z]+[-_])?[0-9a-f][0-9a-f-]{15,}\.\w+$/iu;
 
 const UNACKNOWLEDGED_DEPLOY = "deploy_status = 'failed' AND deploy_failure_acknowledged_at IS NULL";
 
@@ -929,7 +931,10 @@ export function extractToolResultImages(
     typeof payloadRecord?.title === "string" && payloadRecord.title.trim().length > 0
       ? payloadRecord.title.trim()
       : null;
-  const title = fileName ?? fallbackToolLabel ?? generatedLabel ?? payloadTitle;
+  // Codex names its files `exec-<uuid>.png`, which tells a person nothing.
+  const readableFileName =
+    generatedLabel && fileName && MACHINE_FILE_NAME_PATTERN.test(fileName) ? null : fileName;
+  const title = readableFileName ?? fallbackToolLabel ?? generatedLabel ?? payloadTitle;
   const seen = new Set<string>();
   return blocks.flatMap((block) => {
     if (seen.has(block.attachmentId)) return [];

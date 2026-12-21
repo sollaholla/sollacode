@@ -25,6 +25,9 @@ import {
   type ProjectorDefinition,
 } from "./pipelineContext.ts";
 
+/** An attachment ID in a stored payload, including inside a tool's JSON text result. */
+const ATTACHMENT_ID_REFERENCE_PATTERN = /attachmentId\\*"\s*:\s*\\*"([\w.:-]+)/gu;
+
 export function makeEntityProjectors(ctx: ProjectionPipelineContext) {
   const {
     sql,
@@ -596,35 +599,37 @@ export function makeEntityProjectors(ctx: ProjectionPipelineContext) {
     }
   });
 
-  /** Whether a tool row that survives a revert to `turnCount` still shows this attachment. */
-  const projectedActivityKeepsAttachment = Effect.fn("projectedActivityKeepsAttachment")(
-    function* (input: {
-      readonly threadId: ThreadId;
-      readonly attachmentId: string;
-      readonly turnCount: number;
-    }) {
-      const rows = yield* sql<{ readonly present: number }>`
-        SELECT 1 AS present
-        FROM projection_thread_activities AS activity
-        WHERE activity.thread_id = ${input.threadId}
-          AND activity.kind = 'tool.completed'
-          AND instr(activity.payload_json, ${input.attachmentId}) > 0
-          AND (
-            activity.turn_id IS NULL
-            OR EXISTS (
-              SELECT 1 FROM projection_turns AS turn
-              WHERE turn.thread_id = activity.thread_id
-                AND turn.turn_id = activity.turn_id
-                AND turn.checkpoint_turn_count <= ${input.turnCount}
-            )
+  /** Attachments still shown by the tool rows that survive a revert to `turnCount`, read in one pass. */
+  const attachmentIdsInKeptToolRows = Effect.fn("attachmentIdsInKeptToolRows")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly turnCount: number;
+  }) {
+    const rows = yield* sql<{ readonly payloadJson: string }>`
+      SELECT activity.payload_json AS "payloadJson"
+      FROM projection_thread_activities AS activity
+      WHERE activity.thread_id = ${input.threadId}
+        AND activity.kind = 'tool.completed'
+        AND (
+          activity.turn_id IS NULL
+          OR activity.turn_id IN (
+            SELECT turn.turn_id FROM projection_turns AS turn
+            WHERE turn.thread_id = ${input.threadId}
+              AND turn.turn_id IS NOT NULL
+              AND turn.checkpoint_turn_count <= ${input.turnCount}
           )
-        LIMIT 1
-      `.pipe(
-        Effect.mapError(toPersistenceSqlError("ProjectionPipeline.revert:attachmentReference")),
-      );
-      return rows.length > 0;
-    },
-  );
+        )
+        AND instr(activity.payload_json, 'attachmentId') > 0
+    `.pipe(
+      Effect.mapError(toPersistenceSqlError("ProjectionPipeline.revert:attachmentReferences")),
+    );
+    const attachmentIds = new Set<string>();
+    for (const row of rows) {
+      for (const match of row.payloadJson.matchAll(ATTACHMENT_ID_REFERENCE_PATTERN)) {
+        attachmentIds.add(match[1]!);
+      }
+    }
+    return attachmentIds;
+  });
 
   const applyThreadMessagesProjection: ProjectorDefinition["apply"] = Effect.fn(
     "applyThreadMessagesProjection",
@@ -809,13 +814,17 @@ export function makeEntityProjectors(ctx: ProjectionPipelineContext) {
           (relativePath) => !keptAttachmentPaths.has(relativePath),
         );
         // An image a tool made and then displayed is one file. The displayed
-        // message has no turn, so it can go while the tool row stays.
-        const prunedPaths = yield* Effect.filter(removedPaths, (relativePath) =>
-          projectedActivityKeepsAttachment({
-            threadId: event.payload.threadId,
-            attachmentId: relativePath.slice(0, relativePath.lastIndexOf(".")),
-            turnCount: event.payload.turnCount,
-          }).pipe(Effect.map((kept) => !kept)),
+        // message has no turn, so it can go while the tool row stays. Uploads
+        // never share a file with a tool, so reverting them skips the read.
+        const displayedPaths = collectThreadAttachmentRelativePaths(
+          event.payload.threadId,
+          existingRows.filter((row) => row.role === "assistant"),
+        );
+        const keptAttachmentIds = removedPaths.some((path) => displayedPaths.has(path))
+          ? yield* attachmentIdsInKeptToolRows(event.payload)
+          : new Set<string>();
+        const prunedPaths = removedPaths.filter(
+          (path) => !keptAttachmentIds.has(path.slice(0, path.lastIndexOf("."))),
         );
         attachmentSideEffects.prunedThreadRelativePaths.set(
           event.payload.threadId,

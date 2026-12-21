@@ -53,6 +53,21 @@ export { detectImageMimeFromBytes };
 
 const decodeActivityPayload = Schema.decodeUnknownOption(Schema.UnknownFromJsonString);
 
+/** Reaches back through a very long chat; a page of rows takes a few milliseconds. */
+const TOOL_PATH_SCAN_ROWS = 5_000;
+const TOOL_PATH_SCAN_PAGE_ROWS = 100;
+
+interface ToolPathRow {
+  readonly id: string;
+  readonly turnId: string | null;
+  readonly tone: string;
+  readonly kind: string;
+  readonly summary: string;
+  /** Null unless the row mentions the file's name. */
+  readonly payloadJson: string | null;
+  readonly createdAt: string;
+}
+
 interface ThreadWorkspaceRow {
   readonly threadId: string;
   readonly deletedAt: string | null;
@@ -174,6 +189,53 @@ export const resolveDisplayImageTargetThread = (input: {
     }
     return Effect.succeed(input.invocationThreadId);
   });
+
+/**
+ * Whether one of the chat's recent tool rows read or generated exactly one of
+ * these paths. SQLite runs on the server's main thread and a chat can hold tens
+ * of megabytes of rows, so this reads small pages, newest first, and lets other
+ * work run between them.
+ */
+const threadToolAuthorizesImagePath = Effect.fn("threadToolAuthorizesImagePath")(function* (
+  threadId: ThreadId,
+  paths: ReadonlyArray<string>,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const pathSvc = yield* Path.Path;
+  const names = [...new Set(paths.map((path) => pathSvc.basename(path)))];
+  const namesFile = sql.or(names.map((name) => sql`instr(payload_json, ${name}) > 0`));
+  let before: { readonly createdAt: string; readonly id: string } | null = null;
+  for (let scanned = 0; scanned < TOOL_PATH_SCAN_ROWS; scanned += TOOL_PATH_SCAN_PAGE_ROWS) {
+    const rows: ReadonlyArray<ToolPathRow> = yield* sql<ToolPathRow>`
+      SELECT
+        activity_id AS "id",
+        turn_id AS "turnId",
+        tone,
+        kind,
+        summary,
+        CASE WHEN ${namesFile} THEN payload_json END AS "payloadJson",
+        created_at AS "createdAt"
+      FROM projection_thread_activities
+      WHERE thread_id = ${threadId}
+        AND kind = 'tool.completed'
+        ${before ? sql`AND (created_at, activity_id) < (${before.createdAt}, ${before.id})` : sql``}
+      ORDER BY created_at DESC, activity_id DESC
+      LIMIT ${TOOL_PATH_SCAN_PAGE_ROWS}
+    `.pipe(Effect.orElseSucceed(() => []));
+    for (const { payloadJson, ...row } of rows) {
+      if (payloadJson === null) continue;
+      const payload = decodeActivityPayload(payloadJson);
+      if (Option.isNone(payload)) continue;
+      const activity = { ...row, payload: payload.value } as OrchestrationThreadActivity;
+      if (paths.some((path) => activityAuthorizesExternalImagePath(activity, path))) return true;
+    }
+    const last = rows.at(-1);
+    if (!last || rows.length < TOOL_PATH_SCAN_PAGE_ROWS) return false;
+    before = last;
+    yield* Effect.yieldNow;
+  }
+  return false;
+});
 
 export const displayImage = Effect.fn("DisplayImageToolkit.displayImage")(function* (
   input: DisplayImageInput,
@@ -379,72 +441,9 @@ export const displayImage = Effect.fn("DisplayImageToolkit.displayImage")(functi
   // explicitly authorizes it, after sensitive paths and foreign chat stores
   // have already been rejected above.
   if (!withinAllowedRoot) {
-    const resolvedBase = pathSvc.basename(resolvedFilePath).toLowerCase();
-    const candidateBase = pathSvc.basename(candidatePath).toLowerCase();
-    const activityRows = yield* sql<{
-      readonly id: string;
-      readonly turnId: string | null;
-      readonly tone: string;
-      readonly kind: string;
-      readonly summary: string;
-      readonly payloadJson: string;
-      readonly sequence: number | null;
-      readonly createdAt: string;
-    }>`
-      SELECT
-        activity_id AS "id",
-        turn_id AS "turnId",
-        tone,
-        kind,
-        summary,
-        payload_json AS "payloadJson",
-        sequence,
-        created_at AS "createdAt"
-      FROM projection_thread_activities
-      WHERE thread_id = ${targetThreadId}
-        AND kind = 'tool.completed'
-        AND (
-          instr(lower(payload_json), ${resolvedBase}) > 0
-          OR instr(lower(payload_json), ${candidateBase}) > 0
-        )
-      ORDER BY created_at DESC, rowid DESC
-      LIMIT 64
-    `.pipe(
-      Effect.orElseSucceed(
-        () =>
-          [] as ReadonlyArray<{
-            readonly id: string;
-            readonly turnId: string | null;
-            readonly tone: string;
-            readonly kind: string;
-            readonly summary: string;
-            readonly payloadJson: string;
-            readonly sequence: number | null;
-            readonly createdAt: string;
-          }>,
-      ),
-    );
-    for (const row of activityRows) {
-      const payloadOption = decodeActivityPayload(row.payloadJson);
-      if (Option.isNone(payloadOption)) continue;
-      const activity = {
-        id: row.id,
-        turnId: row.turnId,
-        tone: row.tone,
-        kind: row.kind,
-        summary: row.summary,
-        payload: payloadOption.value,
-        sequence: row.sequence ?? undefined,
-        createdAt: row.createdAt,
-      } as OrchestrationThreadActivity;
-      if (
-        activityAuthorizesExternalImagePath(activity, resolvedFilePath) ||
-        activityAuthorizesExternalImagePath(activity, candidatePath)
-      ) {
-        withinAllowedRoot = true;
-        break;
-      }
-    }
+    withinAllowedRoot = yield* threadToolAuthorizesImagePath(targetThreadId, [
+      ...new Set([resolvedFilePath, candidatePath]),
+    ]);
   }
 
   if (!withinAllowedRoot) {

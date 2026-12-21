@@ -119,6 +119,25 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(SqlitePersistenceMemory)))(
             [{ attachmentId: generatedId, title: "Generated image" }],
           );
 
+          // A generated file named only by an ID reads as "Generated image".
+          assert.deepEqual(
+            extractToolResultImages(
+              encode({
+                itemType: "image_view",
+                title: "Image view",
+                data: {
+                  item: {
+                    type: "imageGeneration",
+                    savedPath:
+                      "/Users/me/.codex/generated_images/exec-0a1b2c3d-0000-4000-8000-000000000001.png",
+                  },
+                  result: { content: [{ type: "image", attachmentId: generatedId }] },
+                },
+              }),
+            ),
+            [{ attachmentId: generatedId, title: "Generated image" }],
+          );
+
           // Persist generated image activity, then display_image for the same bytes AND a distinct existing image.
           const genPayload = encode({
             itemType: "image_view",

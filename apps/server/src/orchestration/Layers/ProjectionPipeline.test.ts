@@ -1669,7 +1669,6 @@ it.layer(
       const threadId = ThreadId.make("Thread Revert.Files");
       const keepAttachmentId = "thread-revert-files-00000000-0000-4000-8000-000000000001";
       const removeAttachmentId = "thread-revert-files-00000000-0000-4000-8000-000000000002";
-      const sharedAttachmentId = "thread-revert-files-00000000-0000-4000-8000-000000000004";
       const otherThreadAttachmentId =
         "thread-revert-files-extra-00000000-0000-4000-8000-000000000003";
 
@@ -1831,70 +1830,99 @@ it.layer(
         },
       });
 
-      // One file, made by a tool in the kept turn and then displayed outside any turn.
-      yield* appendAndProject({
-        type: "thread.activity-appended",
-        eventId: EventId.make("evt-revert-files-generated"),
-        aggregateKind: "thread",
-        aggregateId: threadId,
-        occurredAt: now,
-        commandId: CommandId.make("cmd-revert-files-generated"),
-        causationEventId: null,
-        correlationId: CorrelationId.make("cmd-revert-files-generated"),
-        metadata: {},
-        payload: {
-          threadId,
-          activity: {
-            id: EventId.make("activity-generated"),
-            tone: "tool",
-            kind: "tool.completed",
-            summary: "Image view",
+      // Images displayed outside any turn, so the revert drops every one of these
+      // messages. A file stays only while a surviving tool row still shows it.
+      const imageResult = (attachmentId: string) => ({
+        data: { result: { content: [{ type: "image", attachmentId }] } },
+      });
+      const displayed = [
+        { name: "generated", keptBy: "turn-keep", payload: imageResult },
+        { name: "generated-again", keptBy: "turn-keep", payload: imageResult },
+        {
+          // A tool that reports its attachment as JSON text.
+          name: "reported",
+          keptBy: "turn-keep",
+          payload: (attachmentId: string) => ({
+            data: {
+              result: { content: [{ type: "text", text: `{"attachmentId":"${attachmentId}"}` }] },
+            },
+          }),
+        },
+        { name: "outside-turn", keptBy: null, payload: imageResult },
+        { name: "reverted", keptBy: "turn-remove", payload: imageResult },
+        { name: "display-only", keptBy: undefined, payload: imageResult },
+      ].map((image, index) => ({
+        ...image,
+        attachmentId: `thread-revert-files-00000000-0000-4000-8000-00000000001${index}`,
+      }));
+      for (const image of displayed) {
+        if (image.keptBy !== undefined) {
+          yield* appendAndProject({
+            type: "thread.activity-appended",
+            eventId: EventId.make(`evt-revert-files-tool-${image.name}`),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: now,
+            commandId: CommandId.make(`cmd-revert-files-tool-${image.name}`),
+            causationEventId: null,
+            correlationId: CorrelationId.make(`cmd-revert-files-tool-${image.name}`),
+            metadata: {},
             payload: {
-              data: { result: { content: [{ type: "image", attachmentId: sharedAttachmentId }] } },
+              threadId,
+              activity: {
+                id: EventId.make(`activity-${image.name}`),
+                tone: "tool",
+                kind: "tool.completed",
+                summary: "Image view",
+                payload: image.payload(image.attachmentId),
+                turnId: image.keptBy === null ? null : TurnId.make(image.keptBy),
+                createdAt: now,
+              },
             },
-            turnId: TurnId.make("turn-keep"),
+          });
+        }
+        yield* appendAndProject({
+          type: "thread.message-sent",
+          eventId: EventId.make(`evt-revert-files-shown-${image.name}`),
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: now,
+          commandId: CommandId.make(`cmd-revert-files-shown-${image.name}`),
+          causationEventId: null,
+          correlationId: CorrelationId.make(`cmd-revert-files-shown-${image.name}`),
+          metadata: {},
+          payload: {
+            threadId,
+            messageId: MessageId.make(`agent-image:${image.name}`),
+            role: "assistant",
+            text: "",
+            attachments: [
+              {
+                type: "image",
+                id: image.attachmentId,
+                name: `${image.name}.png`,
+                mimeType: "image/png",
+                sizeBytes: 5,
+              },
+            ],
+            turnId: null,
+            streaming: false,
             createdAt: now,
+            updatedAt: now,
           },
-        },
-      });
-      yield* appendAndProject({
-        type: "thread.message-sent",
-        eventId: EventId.make("evt-revert-files-displayed"),
-        aggregateKind: "thread",
-        aggregateId: threadId,
-        occurredAt: now,
-        commandId: CommandId.make("cmd-revert-files-displayed"),
-        causationEventId: null,
-        correlationId: CorrelationId.make("cmd-revert-files-displayed"),
-        metadata: {},
-        payload: {
-          threadId,
-          messageId: MessageId.make("agent-image:displayed"),
-          role: "assistant",
-          text: "",
-          attachments: [
-            {
-              type: "image",
-              id: sharedAttachmentId,
-              name: "generated.png",
-              mimeType: "image/png",
-              sizeBytes: 6,
-            },
-          ],
-          turnId: null,
-          streaming: false,
-          createdAt: now,
-          updatedAt: now,
-        },
-      });
+        });
+      }
+      const displayedPath = (image: { readonly attachmentId: string }) =>
+        path.join(attachmentsDir, `${image.attachmentId}.png`);
 
-      const sharedPath = path.join(attachmentsDir, `${sharedAttachmentId}.png`);
       const keepPath = path.join(attachmentsDir, `${keepAttachmentId}.png`);
       const removePath = path.join(attachmentsDir, `${removeAttachmentId}.png`);
       yield* fileSystem.makeDirectory(attachmentsDir, { recursive: true });
       yield* fileSystem.writeFileString(keepPath, "keep");
       yield* fileSystem.writeFileString(removePath, "remove");
-      yield* fileSystem.writeFileString(sharedPath, "shared");
+      for (const image of displayed) {
+        yield* fileSystem.writeFileString(displayedPath(image), "shown");
+      }
       const otherThreadPath = path.join(attachmentsDir, `${otherThreadAttachmentId}.png`);
       yield* fileSystem.writeFileString(otherThreadPath, "other");
       assert.isTrue(yield* exists(keepPath));
@@ -1918,7 +1946,11 @@ it.layer(
       });
 
       assert.isTrue(yield* exists(keepPath));
-      assert.isTrue(yield* exists(sharedPath));
+      const survivors: Array<string> = [];
+      for (const image of displayed) {
+        if (yield* exists(displayedPath(image))) survivors.push(image.name);
+      }
+      assert.deepEqual(survivors, ["generated", "generated-again", "reported", "outside-turn"]);
       assert.isFalse(yield* exists(removePath));
       assert.isTrue(yield* exists(otherThreadPath));
     }),
