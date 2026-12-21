@@ -112,6 +112,7 @@ import {
   formatGitFailureDetail,
   gitStderrExcerpt,
 } from "../vcs/gitDriver/failureDetail.ts";
+import { acquireItemRequiredResourcesTx } from "./hostResources.ts";
 import { VIBE_FAST_BUILDER_NOTE } from "./vibePrompts.ts";
 import {
   makeInitialReleaseRecord,
@@ -5501,6 +5502,129 @@ describe("VibeScheduler deploy failure recovery", () => {
       summary: "Done",
     });
   });
+
+  for (const policy of ["every", "newest"] as const) {
+    it.effect(`protects consecutive deploy handoffs from ticket claims under ${policy}`, () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const worker = yield* startItem(world, "Live resource request");
+          const cpu = VibeHostResourceName.make("CPU");
+          const resources = [
+            { resource: cpu, unit: "percent" as const, amount: NonNegativeInt.make(80) },
+          ];
+          yield* boards.updateBoard({
+            projectId,
+            autoDequeue: false,
+            deployMode: "auto",
+            deployQueuePolicy: policy,
+            hostResources: [{ name: cpu, mode: "percentage", capacity: NonNegativeInt.make(90) }],
+            deployRequiredResources: resources,
+          });
+          const sha = runGit(world.workspaceRoot, ["rev-parse", "main"]).stdout.trim();
+          const first = yield* ship(world, "v1.0.0", sha);
+          yield* scheduler.drain;
+          yield* TestClock.adjust(1000);
+          const next = yield* ship(world, "v1.0.1", sha);
+          const blocker = yield* boards.createItem({
+            projectId,
+            title: "CPU blocker",
+            description: "",
+            priority: "blocker",
+            requiredResources: resources,
+          });
+          const claim = () =>
+            store.withTransaction(
+              Effect.gen(function* () {
+                const item = yield* getItem(blocker.itemId);
+                const now = DateTime.formatIso(yield* DateTime.now);
+                return yield* acquireItemRequiredResourcesTx({
+                  store,
+                  item,
+                  threadId: ThreadId.make("vibe-item:cpu-blocker"),
+                  now,
+                  addSystemNote: () => Effect.void,
+                });
+              }),
+            );
+          assert.equal((yield* claim()).status, "waiting");
+          yield* finishDeploy(first);
+          // Both paths can run before the scheduler gets its next turn.
+          yield* boards.reconcileResourceLeases();
+          const reconciled = (yield* store.listResourceLeases()).map((row) => row.state);
+          const immediate = yield* claim();
+          assert.deepEqual(
+            { reconciled, claim: immediate.status },
+            { reconciled: ["waiting"], claim: "waiting" },
+          );
+          assert.deepEqual(
+            (yield* store.listDeployReservations()).map((row) => [row.releaseId, row.state]),
+            [[next, "waiting"]],
+          );
+          const live = yield* boards.requestResourceLease({
+            threadId: worker.workerThreadId!,
+            resource: cpu,
+            amount: 5,
+            unit: "percent",
+          });
+          assert.equal(live.status, "waiting");
+          yield* scheduler.drain;
+          yield* finishDeploy(next);
+          yield* boards.reconcileResourceLeases();
+          assert.equal(
+            (yield* store.listResourceLeases()).find((row) => row.itemId === blocker.itemId)?.state,
+            "granted",
+          );
+        }),
+      ),
+    );
+  }
+
+  it.effect("does not reserve a paused or settling successor at deploy handoff", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const cpu = VibeHostResourceName.make("CPU");
+        yield* boards.updateBoard({
+          projectId,
+          autoDequeue: false,
+          deployMode: "auto",
+          deployQueuePolicy: "newest",
+          hostResources: [{ name: cpu, mode: "percentage", capacity: NonNegativeInt.make(90) }],
+          deployRequiredResources: [
+            { resource: cpu, unit: "percent", amount: NonNegativeInt.make(80) },
+          ],
+        });
+        const sha = runGit(world.workspaceRoot, ["rev-parse", "main"]).stdout.trim();
+        const first = yield* ship(world, "v1.0.0", sha);
+        yield* scheduler.drain;
+        yield* TestClock.adjust(1000);
+        yield* boards.updateBoard(
+          yield* decodeBoardUpdate({ projectId, autoDeploySettleMinutes: 10 }),
+        );
+        const next = yield* ship(world, "v1.0.1", sha);
+        yield* finishDeploy(first);
+        assert.isNotNull(Option.getOrThrow(yield* store.getRelease(next)).deployNotBefore);
+        assert.isEmpty(yield* store.listDeployReservations());
+        yield* boards.updateBoard({ projectId, status: "paused" });
+        yield* TestClock.adjust(11 * 60_000);
+        yield* scheduler.drain;
+        assert.isEmpty(yield* store.listDeployReservations());
+        yield* boards.updateBoard({ projectId, status: "running" });
+        yield* scheduler.drain;
+        assert.deepEqual(
+          (yield* store.listDeployReservations()).map((row) => [row.releaseId, row.state]),
+          [[next, "held"]],
+        );
+        yield* finishDeploy(next);
+        assert.isEmpty(yield* store.listDeployReservations());
+      }),
+    ),
+  );
 
   it.effect(
     "retires a release created before a newer one as soon as the newer one queues, with out-of-order shipping",

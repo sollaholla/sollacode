@@ -992,6 +992,7 @@ export interface VibeBoardsShape {
     board: VibeStoredBoard,
     context: VibeProjectContext,
   ) => Effect.Effect<ReadonlyArray<VibeCarryCandidate>, VibeError>;
+  readonly loadDeployQueue: () => Effect.Effect<readonly VibeReleaseRecord[], VibeError>;
   /**
    * Scheduler helper: classifies a queued/crash-recovered deploy as `superseded` (it has no
    * version and nothing to deploy, a newer release in the same workspace/branch already
@@ -14700,6 +14701,68 @@ export const make = Effect.gen(function* () {
     return retired;
   });
 
+  // Publish every eligible head before any isolated deploy step can win a
+  // race. A running deployment remains a holder across scheduler restarts.
+  const queueDeployResources = (releases: readonly VibeReleaseRecord[]) =>
+    Effect.gen(function* () {
+      const queued = releases.filter(
+        (r) => r.deployStatus === "queued" && r.deployExecution?.deployRequiredResources?.length,
+      );
+      if (!queued.length) return;
+      const busy = new Set(
+        releases.filter((r) => r.deployStatus === "running").map((r) => r.projectId),
+      );
+      const now = yield* Clock.currentTimeMillis;
+      const heads = new Map<string, string>();
+      for (const release of queued) {
+        if (
+          !release.workspaceRoot ||
+          busy.has(release.projectId) ||
+          (release.deployNotBefore && now < Date.parse(release.deployNotBefore))
+        )
+          continue;
+        const board = yield* ensureBoard(release.projectId);
+        if (board.status === "paused") continue;
+        const context = yield* projectContext(release.projectId, {
+          gitRepoPath: board.gitRepoPath ?? null,
+          deployWorkspacePath: board.deployWorkspacePath ?? null,
+        });
+        if (Option.isNone(context)) continue;
+        const order = yield* queuedDeployOrder(release, board, context.value);
+        if (order.kind !== "ready") continue;
+        heads.set(release.releaseId, context.value.title);
+        busy.add(release.projectId);
+      }
+
+      const previous = new Map(
+        (yield* store.listDeployReservations()).map((row) => [row.releaseId, row.projectName]),
+      );
+      for (const release of queued) {
+        const name = heads.get(release.releaseId);
+        if (previous.get(release.releaseId) !== name) {
+          yield* store.setDeployResourceQueue(release.releaseId, name ?? null);
+        }
+      }
+    });
+
+  // Read the active set under the same lock as completion. An older scheduler
+  // snapshot must never clear a successor registered during the handoff.
+  const loadDeployQueue: VibeBoardsShape["loadDeployQueue"] = () =>
+    withLock(
+      Effect.gen(function* () {
+        const releases = yield* store.listActiveDeploys();
+        if (
+          releases.some(
+            (r) =>
+              r.deployStatus === "queued" && r.deployExecution?.deployRequiredResources?.length,
+          )
+        ) {
+          yield* store.withTransaction(queueDeployResources(releases));
+        }
+        return releases;
+      }).pipe(Effect.mapError(mapLeaseError("refreshing deployment reservations"))),
+    );
+
   /** Saves the deploy result and its board changes under the board lock and atomic SQL CAS. */
   const completeDeploy = Effect.fn("vibe.completeDeploy")(function* (
     release: VibeReleaseRecord,
@@ -14916,9 +14979,21 @@ export const make = Effect.gen(function* () {
             updated: appliedRelease,
             retired: retiredPrior ? [{ item: retiredPrior, clearItemRecord: false }] : [],
           };
-        }),
+        }).pipe(
+          Effect.tap((outcome) =>
+            Effect.gen(function* () {
+              if (outcome.outcome !== "applied") return;
+              // Publishing the next eligible waiter and releasing its predecessor
+              // must commit together, before any ticket can claim the freed budget.
+              const remaining = (yield* store.listActiveDeploys()).filter(
+                (row) => row.projectId === release.projectId,
+              );
+              yield* queueDeployResources(remaining);
+            }),
+          ),
+        ),
       )
-      .pipe(Effect.mapError(storeFailure("completing the release deploy")));
+      .pipe(Effect.mapError(mapLeaseError("completing the release deploy")));
     return txResult;
   });
 
@@ -15570,6 +15645,7 @@ export const make = Effect.gen(function* () {
     deployAttempts,
     acknowledgeDeployFailure,
     carryCandidates,
+    loadDeployQueue,
     queuedDeployOrder,
     preInstallDrainMinutes,
     reportProgress,

@@ -10156,58 +10156,6 @@ export const make = Effect.gen(function* () {
     }
   });
 
-  // Publish every eligible head before any isolated deploy step can win a
-  // race. A running deployment remains a holder across scheduler restarts.
-  const queueDeployResources = (releases: readonly VibeReleaseRecord[]) =>
-    Effect.gen(function* () {
-      const queued = releases.filter(
-        (r) => r.deployStatus === "queued" && r.deployExecution?.deployRequiredResources?.length,
-      );
-      if (!queued.length) return;
-      const busy = new Set(
-        releases.filter((r) => r.deployStatus === "running").map((r) => r.projectId),
-      );
-      const now = yield* Clock.currentTimeMillis;
-      const heads = new Map<string, string>();
-      for (const release of queued) {
-        if (
-          !release.workspaceRoot ||
-          busy.has(release.projectId) ||
-          (release.deployNotBefore && now < Date.parse(release.deployNotBefore))
-        )
-          continue;
-        const board = yield* boards.ensureBoard(release.projectId);
-        if (board.status === "paused") continue;
-        const context = yield* boards.projectContext(release.projectId, {
-          gitRepoPath: board.gitRepoPath ?? null,
-          deployWorkspacePath: board.deployWorkspacePath ?? null,
-        });
-        if (Option.isNone(context)) continue;
-        const order = yield* boards.queuedDeployOrder(release, board, context.value);
-        if (order.kind !== "ready") continue;
-        heads.set(release.releaseId, context.value.title);
-        busy.add(release.projectId);
-      }
-      yield* boards.withLock(
-        store.withTransaction(
-          Effect.gen(function* () {
-            const previous = new Map(
-              (yield* store.listDeployReservations()).map((row) => [
-                row.releaseId,
-                row.projectName,
-              ]),
-            );
-            for (const release of queued) {
-              const name = heads.get(release.releaseId);
-              if (previous.get(release.releaseId) !== name) {
-                yield* store.setDeployResourceQueue(release.releaseId, name ?? null);
-              }
-            }
-          }),
-        ),
-      );
-    });
-
   // Each board subscribes only to its own changes, but the pool is shared.
   let lastDeployPool: readonly VibeDeployReservation[] = [];
   const publishDeployPool = Effect.gen(function* () {
@@ -10220,7 +10168,7 @@ export const make = Effect.gen(function* () {
   const drainBoardWork = Effect.gen(function* () {
     yield* upgradeLegacyReviewerThreadsOnce;
     // Apply detected deploy blockers before stepping active items or claiming queued ones.
-    const activeDeploys = yield* inStep({ phase: "load" }, store.listActiveDeploys());
+    const activeDeploys = yield* inStep({ phase: "load" }, boards.loadDeployQueue());
     const runningDeployProjects = new Set<string>(
       activeDeploys
         .filter((entry) => entry.deployStatus === "running" && entry.deployThreadId !== null)
@@ -10229,7 +10177,6 @@ export const make = Effect.gen(function* () {
     for (const projectId of (yield* Ref.get(inFlightDeploys)).values()) {
       runningDeployProjects.add(projectId);
     }
-    yield* inStep({ phase: "load" }, queueDeployResources(activeDeploys));
     for (const release of activeDeploys) {
       yield* stepDeployNow(release, runningDeployProjects);
     }
