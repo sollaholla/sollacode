@@ -32,6 +32,7 @@ import {
   reviewWorktreeCaches,
 } from "./vibeWorktreeCaches.ts";
 import { VIBE_SCRATCH_DIR } from "./scratchPolicy.ts";
+import { isDocsScreenshotPath } from "./docsScreenshots.ts";
 import { linkReadOnlyNodeModulesAsync } from "./verification/runner.ts";
 import type { VibeCheckoutSnapshot } from "../persistence/Services/VibeStore.ts";
 import {
@@ -879,92 +880,77 @@ export const ensureVibeScratchExcluded = (git: VibeGitRunner, worktree: string) 
     ),
   );
 
-/**
- * Returns repo-relative paths of new (untracked) binary archives outside
- * `.solla-cache/` that Vibe must not auto-commit. Tracked archives that are
- * modified, deleted, staged, or renamed (including unstaged exact-content
- * renames of a deleted tracked file) are allowed.
- */
-export const findUntrackedVibeArchives = Effect.fn("vibeGit.findUntrackedVibeArchives")(function* (
-  git: VibeGitRunner,
-  worktree: string,
-): Effect.fn.Return<ReadonlyArray<string>, VibeGitError> {
-  const topLevel = yield* git.run(worktree, ["rev-parse", "--show-toplevel"], {
-    env: { GIT_OPTIONAL_LOCKS: "0" },
-  });
-  const worktreeRoot = firstLine(topLevel.stdout);
-  if (topLevel.exitCode !== 0 || topLevel.stdoutTruncated || !NodePath.isAbsolute(worktreeRoot)) {
-    return yield* new VibeGitError({
-      operation: "Locate worktree root",
-      detail: topLevel.stdoutTruncated
-        ? "Git worktree root path was truncated and could not be verified safely."
-        : brief(topLevel),
-    });
-  }
-  yield* ensureVibeScratchExcluded(git, worktreeRoot);
-  const candidates: Array<string> = [];
-  let consumed = false;
-  let pending: Array<Uint8Array> = [];
-  const pushEntry = (bytes: Buffer) => {
-    if (bytes.length === 0) return;
-    const entry = bytes.toString("utf8");
-    if (isBinaryArchivePath(entry)) {
-      candidates.push(entry);
-    }
-  };
-  const consumeStdout = (chunk: Uint8Array) => {
-    consumed = true;
-    let start = 0;
-    for (let index = 0; index < chunk.length; index += 1) {
-      if (chunk[index] !== 0) continue;
-      if (pending.length > 0) {
-        pending.push(chunk.subarray(start, index));
-        pushEntry(Buffer.concat(pending));
-        pending = [];
-      } else {
-        pushEntry(Buffer.from(chunk.buffer, chunk.byteOffset + start, index - start));
+const streamNullDelimitedMatchingPaths = Effect.fn("vibeGit.streamNullDelimitedMatchingPaths")(
+  function* (
+    git: VibeGitRunner,
+    worktreeRoot: string,
+    args: ReadonlyArray<string>,
+    operation: string,
+    truncatedDetail: string,
+    predicate: (relativePath: string) => boolean,
+  ): Effect.fn.Return<ReadonlyArray<string>, VibeGitError> {
+    const matches: Array<string> = [];
+    let consumed = false;
+    let pending: Array<Uint8Array> = [];
+    const pushEntry = (bytes: Buffer) => {
+      if (bytes.length === 0) return;
+      const entry = bytes.toString("utf8");
+      if (predicate(entry)) {
+        matches.push(entry);
       }
-      start = index + 1;
-    }
-    if (start < chunk.length) {
-      pending.push(Buffer.from(chunk.subarray(start)));
-    }
-  };
-  const listing = yield* git.run(
-    worktreeRoot,
-    ["ls-files", "--others", "--exclude-standard", "-z"],
-    {
+    };
+    const consumeStdout = (chunk: Uint8Array) => {
+      consumed = true;
+      let start = 0;
+      for (let index = 0; index < chunk.length; index += 1) {
+        if (chunk[index] !== 0) continue;
+        if (pending.length > 0) {
+          pending.push(chunk.subarray(start, index));
+          pushEntry(Buffer.concat(pending));
+          pending = [];
+        } else {
+          pushEntry(Buffer.from(chunk.buffer, chunk.byteOffset + start, index - start));
+        }
+        start = index + 1;
+      }
+      if (start < chunk.length) {
+        pending.push(Buffer.from(chunk.subarray(start)));
+      }
+    };
+    const result = yield* git.run(worktreeRoot, args, {
       env: { GIT_OPTIONAL_LOCKS: "0" },
       consumeStdout,
-    },
-  );
-  if (listing.exitCode !== 0) {
-    return yield* new VibeGitError({
-      operation: "Check untracked files",
-      detail: brief(listing),
     });
-  }
-  if (listing.stdoutTruncated) {
-    return yield* new VibeGitError({
-      operation: "Check untracked files",
-      detail: "Git untracked file listing was truncated and could not be verified safely.",
-    });
-  }
-  if (consumed) {
-    if (pending.length > 0) {
-      pushEntry(Buffer.concat(pending));
-      pending = [];
+    if (result.exitCode !== 0) {
+      return yield* new VibeGitError({ operation, detail: brief(result) });
     }
-  } else if (listing.stdout.length > 0) {
-    for (const entry of listing.stdout.split("\0")) {
-      if (isBinaryArchivePath(entry)) {
-        candidates.push(entry);
+    if (result.stdoutTruncated) {
+      return yield* new VibeGitError({ operation, detail: truncatedDetail });
+    }
+    if (consumed) {
+      if (pending.length > 0) {
+        pushEntry(Buffer.concat(pending));
+        pending = [];
+      }
+    } else if (result.stdout.length > 0) {
+      for (const entry of result.stdout.split("\0")) {
+        if (predicate(entry)) {
+          matches.push(entry);
+        }
       }
     }
-  }
-  if (candidates.length === 0) return [];
+    return matches;
+  },
+);
 
-  const sortedCandidates = candidates.toSorted();
+const filterOutExactDeletedRenames = Effect.fn("vibeGit.filterOutExactDeletedRenames")(function* (
+  git: VibeGitRunner,
+  worktreeRoot: string,
+  candidates: ReadonlyArray<string>,
+  compareRef = "HEAD",
+): Effect.fn.Return<ReadonlyArray<string>, VibeGitError> {
+  if (candidates.length === 0) return [];
+  const sortedCandidates = [...new Set(candidates)].toSorted();
   const deletedByPath = new Map<string, string>();
   const collectDeleted = (args: ReadonlyArray<string>) =>
     Effect.gen(function* () {
@@ -991,7 +977,7 @@ export const findUntrackedVibeArchives = Effect.fn("vibeGit.findUntrackedVibeArc
     "--raw",
     "--diff-filter=D",
     "-z",
-    "HEAD",
+    compareRef,
   ]);
   yield* collectDeleted([
     "diff",
@@ -1058,6 +1044,113 @@ export const findUntrackedVibeArchives = Effect.fn("vibeGit.findUntrackedVibeArc
   }
   return blocked;
 });
+
+/**
+ * Returns repo-relative paths of new (untracked) binary archives outside
+ * `.solla-cache/` that Vibe must not auto-commit. Tracked archives that are
+ * modified, deleted, staged, or renamed (including unstaged exact-content
+ * renames of a deleted tracked file) are allowed.
+ */
+export const findUntrackedVibeArchives = Effect.fn("vibeGit.findUntrackedVibeArchives")(function* (
+  git: VibeGitRunner,
+  worktree: string,
+): Effect.fn.Return<ReadonlyArray<string>, VibeGitError> {
+  const topLevel = yield* git.run(worktree, ["rev-parse", "--show-toplevel"], {
+    env: { GIT_OPTIONAL_LOCKS: "0" },
+  });
+  const worktreeRoot = firstLine(topLevel.stdout);
+  if (topLevel.exitCode !== 0 || topLevel.stdoutTruncated || !NodePath.isAbsolute(worktreeRoot)) {
+    return yield* new VibeGitError({
+      operation: "Locate worktree root",
+      detail: topLevel.stdoutTruncated
+        ? "Git worktree root path was truncated and could not be verified safely."
+        : brief(topLevel),
+    });
+  }
+  yield* ensureVibeScratchExcluded(git, worktreeRoot);
+  const candidates = yield* streamNullDelimitedMatchingPaths(
+    git,
+    worktreeRoot,
+    ["ls-files", "--others", "--exclude-standard", "-z"],
+    "Check untracked files",
+    "Git untracked file listing was truncated and could not be verified safely.",
+    isBinaryArchivePath,
+  );
+  return yield* filterOutExactDeletedRenames(git, worktreeRoot, candidates, "HEAD");
+});
+
+/**
+ * Returns repo-relative paths of newly added (committed since the merge-base
+ * with `baseBranch`, staged, or untracked outside `.solla-cache/`) raster
+ * screenshots inside repository docs directories. Pre-existing tracked docs
+ * images that are untouched, modified in place, or renamed are not returned.
+ */
+export const findAddedVibeDocsScreenshots = Effect.fn("vibeGit.findAddedVibeDocsScreenshots")(
+  function* (
+    git: VibeGitRunner,
+    input: {
+      readonly worktree: string;
+      readonly baseBranch?: string | null;
+    },
+  ): Effect.fn.Return<ReadonlyArray<string>, VibeGitError> {
+    const topLevel = yield* git.run(input.worktree, ["rev-parse", "--show-toplevel"], {
+      env: { GIT_OPTIONAL_LOCKS: "0" },
+    });
+    const worktreeRoot = firstLine(topLevel.stdout);
+    if (topLevel.exitCode !== 0 || topLevel.stdoutTruncated || !NodePath.isAbsolute(worktreeRoot)) {
+      return yield* new VibeGitError({
+        operation: "Locate worktree root",
+        detail: topLevel.stdoutTruncated
+          ? "Git worktree root path was truncated and could not be verified safely."
+          : brief(topLevel),
+      });
+    }
+    yield* ensureVibeScratchExcluded(git, worktreeRoot);
+
+    let compareRef = "HEAD";
+    const trimmedBase = input.baseBranch?.trim() ?? "";
+    if (trimmedBase.length > 0) {
+      let mergeBase = yield* git.run(
+        worktreeRoot,
+        ["merge-base", `refs/heads/${trimmedBase}`, "HEAD"],
+        { env: { GIT_OPTIONAL_LOCKS: "0" } },
+      );
+      if (mergeBase.exitCode !== 0) {
+        mergeBase = yield* git.run(worktreeRoot, ["merge-base", trimmedBase, "HEAD"], {
+          env: { GIT_OPTIONAL_LOCKS: "0" },
+        });
+      }
+      const baseCommit = firstLine(mergeBase.stdout);
+      if (mergeBase.exitCode === 0 && !mergeBase.stdoutTruncated && objectId.test(baseCommit)) {
+        compareRef = baseCommit;
+      }
+    }
+
+    const diffAdded = yield* streamNullDelimitedMatchingPaths(
+      git,
+      worktreeRoot,
+      ["diff", "-M", "--name-only", "--diff-filter=A", "--no-ext-diff", "-z", compareRef],
+      "Check added docs screenshots",
+      "Git added file listing was truncated and could not be verified safely.",
+      isDocsScreenshotPath,
+    );
+    const untrackedRaw = yield* streamNullDelimitedMatchingPaths(
+      git,
+      worktreeRoot,
+      ["ls-files", "--others", "--exclude-standard", "-z"],
+      "Check untracked docs screenshots",
+      "Git untracked file listing was truncated and could not be verified safely.",
+      isDocsScreenshotPath,
+    );
+    const untrackedAdded = yield* filterOutExactDeletedRenames(
+      git,
+      worktreeRoot,
+      untrackedRaw,
+      compareRef,
+    );
+    return [...new Set([...diffAdded, ...untrackedAdded])].toSorted();
+  },
+);
 
 const snapshotVibeCheckoutInScope = (
   git: VibeGitRunner,

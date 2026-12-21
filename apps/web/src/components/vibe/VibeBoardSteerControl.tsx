@@ -24,6 +24,15 @@ import { useLatestRef } from "../../hooks/useLatestRef";
 import { VibeActionIcon } from "./VibeActionIcon";
 import { cn, isMacPlatform } from "../../lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -181,6 +190,53 @@ export function VibeBoardSteeringStrip({
   readonly onStop?: (() => void) | undefined;
   readonly className?: string | undefined;
 }) {
+  const activeStopKey =
+    steering?.active && onStop ? `${environmentId}\0${steering.threadId}` : null;
+  const [confirmStopKey, setConfirmStopKey] = useState<string | null>(null);
+  const confirmDispatchedRef = useRef(false);
+  const stopButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  const confirmStopOpen = activeStopKey !== null && confirmStopKey === activeStopKey && !stopping;
+
+  useEffect(() => {
+    if (
+      activeStopKey === null ||
+      stopping ||
+      (confirmStopKey !== null && confirmStopKey !== activeStopKey)
+    ) {
+      setConfirmStopKey(null);
+    }
+  }, [activeStopKey, confirmStopKey, stopping]);
+
+  const handleOpenStopConfirm = useCallback(() => {
+    if (activeStopKey === null || stopping) return;
+    confirmDispatchedRef.current = false;
+    setConfirmStopKey(activeStopKey);
+  }, [activeStopKey, stopping]);
+
+  const handleConfirmStopOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (nextOpen) {
+        if (activeStopKey !== null && !stopping) {
+          confirmDispatchedRef.current = false;
+          setConfirmStopKey(activeStopKey);
+        }
+        return;
+      }
+      if (!stopping) {
+        setConfirmStopKey(null);
+      }
+    },
+    [activeStopKey, stopping],
+  );
+
+  const handleConfirmStop = useCallback(() => {
+    if (!confirmStopOpen || stopping || !onStop || confirmDispatchedRef.current) return;
+    confirmDispatchedRef.current = true;
+    setConfirmStopKey(null);
+    onStop();
+  }, [confirmStopOpen, onStop, stopping]);
+
   if (!steering?.active) return null;
 
   const summary = steering.promptSummary?.trim() ?? "";
@@ -229,21 +285,58 @@ export function VibeBoardSteeringStrip({
           <ExternalLinkIcon className="size-2.5 shrink-0 opacity-70" aria-hidden="true" />
         </Link>
         {onStop ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            disabled={stopping}
-            aria-label="Stop board steering"
-            className={cn(
-              VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
-              "shrink-0 border-border/80 bg-background/80 text-muted-foreground hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive dark:hover:text-rose-300",
-            )}
-            onClick={onStop}
-          >
-            <SquareIcon className="size-2.5 shrink-0" aria-hidden="true" />
-            <span>{stopping ? "Stopping…" : "Stop"}</span>
-          </Button>
+          <>
+            <Button
+              ref={stopButtonRef}
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={stopping}
+              aria-label="Stop board steering"
+              className={cn(
+                VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                "shrink-0 border-border/80 bg-background/80 text-muted-foreground hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive dark:hover:text-rose-300",
+              )}
+              onClick={handleOpenStopConfirm}
+            >
+              <SquareIcon className="size-2.5 shrink-0" aria-hidden="true" />
+              <span>{stopping ? "Stopping…" : "Stop"}</span>
+            </Button>
+            <AlertDialog open={confirmStopOpen} onOpenChange={handleConfirmStopOpenChange}>
+              <AlertDialogPopup
+                data-testid="vibe-board-steering-stop-confirm-dialog"
+                data-controlled-open={confirmStopOpen ? "true" : "false"}
+                finalFocus={() =>
+                  stopButtonRef.current?.isConnected && !stopButtonRef.current.disabled
+                    ? stopButtonRef.current
+                    : false
+                }
+              >
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Stop board steering?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    Are you sure you want to stop the active board steering chat? Any in-progress
+                    board updates will be interrupted.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogClose
+                    render={<Button type="button" variant="outline" disabled={stopping} />}
+                  >
+                    Cancel
+                  </AlertDialogClose>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    disabled={stopping || !confirmStopOpen}
+                    onClick={handleConfirmStop}
+                  >
+                    {stopping ? "Stopping…" : "Stop steering"}
+                  </Button>
+                </AlertDialogFooter>
+              </AlertDialogPopup>
+            </AlertDialog>
+          </>
         ) : null}
       </div>
     </div>

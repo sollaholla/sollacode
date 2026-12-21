@@ -327,7 +327,7 @@ export function vibeWorkerStartPrompt(
     "Pre-submit self-audit",
     "- Check all criteria, empty/null, errors, concurrency/locks and parity across affected contracts, clients, server and docs.",
     ...(item.fast ? fastSelfAuditLines(item) : standardSelfAuditLines(item)),
-    `- Stop any dev servers or background watchers you started. Remove your stray temp files, scratch scripts and screenshots outside \`${VIBE_SCRATCH_DIR}\` before calling \`vibe_submit_work\`.`,
+    `- Stop any dev servers or background watchers you started. Keep verification screenshots in scratch + \`display_image\`; remove stray temp files, scripts, and unrequested docs screenshots outside \`${VIBE_SCRATCH_DIR}\` before calling \`vibe_submit_work\`.`,
     item.workspace.kind === "worktree" && item.workspace.baseBranch
       ? `- Inspect your own \`git diff ${item.workspace.baseBranch}..HEAD\` for regressions and cleanup.`
       : "- Inspect your own diff critically once for regressions or missed cleanup before handing in.",
@@ -659,6 +659,7 @@ export function vibeReviewerPrompt(input: {
         ]
       : []),
     "For UI reviews: flag visually bloated 44px chrome on compact buttons, chips, pills, or inline controls as a UI/UX defect, and never ask builders to inflate visible compact surfaces to 44px to satisfy touch-target heuristics.",
+    "Flag unrequested temporary/verification screenshots committed in repo docs folders unless explicitly part of a deliverable (keep intentional user-facing docs/dashboards intact); keep your own captures in scratch and share them via `display_image`.",
     "",
     ...(input.reviewWorktreePath
       ? [
@@ -785,6 +786,8 @@ export function vibeReleaseAgentPrompt(input: {
     readonly reviewedCommit: string;
     readonly resolvedFiles: ReadonlyArray<string>;
   } | null;
+  /** Newly added raster images under repo docs folders that do not appear requested in the brief. */
+  readonly flaggedDocsScreenshots?: ReadonlyArray<string>;
 }): string {
   const resolution = input.unreviewedResolution ?? null;
   const reviewHistory =
@@ -847,6 +850,17 @@ export function vibeReleaseAgentPrompt(input: {
           `Read exactly those hunks with \`git log --first-parent --remerge-diff -p ${resolution.reviewedCommit.slice(0, 12)}..HEAD\` and audit them closely: both sides' intent survives, nothing is dropped or duplicated. Check them with targeted checks on those files only; the rest of the item was already reviewed.`,
         ]
       : []),
+    ...(input.flaggedDocsScreenshots && input.flaggedDocsScreenshots.length > 0
+      ? [
+          "",
+          "FLAGGED REPO DOCS SCREENSHOTS (unrequested verification screenshots detected in this diff):",
+          ...input.flaggedDocsScreenshots.slice(0, 50).map((file) => `- ${file}`),
+          ...(input.flaggedDocsScreenshots.length > 50
+            ? [`- …and ${input.flaggedDocsScreenshots.length - 50} more`]
+            : []),
+          'Verify whether these images are explicitly requested user-facing deliverables. If they are ad-hoc/stale verification screenshots, call `vibe_submit_release_decision` with `verdict: "request_changes"` so the Builder removes them and uses scratch + `display_image` instead.',
+        ]
+      : []),
     "",
     ...ownerSteeringBlock(input.ownerSteering, "release"),
     "Prior review history on this item:",
@@ -859,7 +873,7 @@ export function vibeReleaseAgentPrompt(input: {
     OWNER_WAIVER_POLICY,
     "",
     "Audit checklist:",
-    `1. Inspect \`git diff ${input.targetBranch}..HEAD\` and verify the final merge commit is clean, complete, and has no semantic conflicts or regressions against recent changes on \`${input.targetBranch}\`.`,
+    `1. Inspect \`git diff ${input.targetBranch}..HEAD\` and verify the final merge commit is clean, complete, has no semantic conflicts or regressions against recent changes on \`${input.targetBranch}\`, and commits no unrequested temporary/verification screenshots into repo docs folders (keep intentional user-facing docs/dashboards intact; request changes if unrequested docs verification PNGs were committed).`,
     "2. Cross-check all prior review findings above to confirm nothing slipped through or regressed after merging with the target branch.",
     input.fast
       ? "3. Fast release: the owner opted this board into fast (expedited) release audits. Do not run tests, builds or other checks; confirm the merged state is healthy by reading the merge diff and the code around it. Conflicts, regressions and unresolved review findings still block approval."

@@ -1092,6 +1092,32 @@ describe("scratch files and owner questions", () => {
     expect(VIBE_RELEASE_SCRATCH_RULE).toContain(`\`${VIBE_SCRATCH_DIR}\``);
   });
 
+  it("steers verification screenshots to scratch + display_image and flags unrequested docs screenshots across Builder, Reviewer, and Release", () => {
+    expect(VIBE_BUILDER_SCRATCH_RULE).toContain("display_image");
+    expect(VIBE_BUILDER_SCRATCH_RULE).toContain("unrequested repo docs screenshots block hand-in");
+    expect(vibeWorkerStartPrompt(sampleItem)).toContain("display_image");
+    expect(vibeWorkerStartPrompt(sampleItem)).toContain("unrequested docs screenshots");
+
+    const reviewer = vibeReviewerPrompt({
+      item: sampleItem,
+      workerSummary: "Fixed it.",
+      reviewWorktreePath: "/tmp/review",
+    });
+    expect(reviewer).toContain("unrequested temporary/verification screenshots");
+    expect(reviewer).toContain("intentional user-facing docs/dashboards intact");
+    expect(reviewer).toContain("display_image");
+
+    const release = vibeReleaseAgentPrompt({
+      ...releaseInput,
+      flaggedDocsScreenshots: ["Engine/docs/road-capture/old-low.png"],
+    });
+    expect(release).toContain("unrequested temporary/verification screenshots");
+    expect(release).toContain("intentional user-facing docs/dashboards intact");
+    expect(release).toContain("FLAGGED REPO DOCS SCREENSHOTS");
+    expect(release).toContain("- Engine/docs/road-capture/old-low.png");
+    expect(vibeReleaseAgentPrompt(releaseInput)).not.toContain("FLAGGED REPO DOCS SCREENSHOTS");
+  });
+
   it("opens the OS temp dir in the ask-fewer-questions boundary without granting access", () => {
     const input = withVibeWorkerQuestionGuidance(
       "Verify",

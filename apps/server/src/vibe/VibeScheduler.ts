@@ -214,6 +214,7 @@ import {
   ensureWorktreeParent,
   expectedVibeWorktreePath,
   fastForwardTargetToWorktree,
+  findAddedVibeDocsScreenshots,
   findUntrackedVibeArchives,
   formatUntrackedVibeArchiveDetail,
   resolveVibeDeployCommit,
@@ -238,6 +239,10 @@ import {
   vibeReviewWorktreePath,
   workspaceFingerprint,
 } from "./vibeGit.ts";
+import {
+  filterUnrequestedVibeDocsScreenshots,
+  formatUnrequestedVibeDocsScreenshotsDetail,
+} from "./docsScreenshots.ts";
 import { classifyVibeLandedChanges, type VibeLandedChanges } from "./vibeReleaseVersion.ts";
 import {
   formatGitFailureDetail,
@@ -1385,6 +1390,35 @@ export const make = Effect.gen(function* () {
 
   const note = (item: VibeItemRecord, text: string) =>
     boards.addNote({ item, kind: "system", text }).pipe(Effect.ignoreCause({ log: true }));
+
+  const unrequestedDocsScreenshotsForItem = Effect.fn("VibeScheduler.unrequestedDocsScreenshots")(
+    function* (
+      item: VibeItemRecord,
+      worktreePath: string,
+      baseBranch: string | null,
+      preloadedOwnerSteering?: string | null,
+    ) {
+      const addedDocsScreenshots = yield* findAddedVibeDocsScreenshots(boards.git, {
+        worktree: worktreePath,
+        baseBranch,
+      }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+      if (addedDocsScreenshots.length === 0) return [] as ReadonlyArray<string>;
+      const ownerSteering =
+        preloadedOwnerSteering !== undefined
+          ? preloadedOwnerSteering
+          : ownerSteeringFromNotes(
+              yield* store
+                .listItemNotes(item.itemId, VIBE_MAX_NOTES_PER_ITEM)
+                .pipe(Effect.orElseSucceed(() => [])),
+            );
+      return filterUnrequestedVibeDocsScreenshots(addedDocsScreenshots, {
+        title: item.title,
+        description: item.description,
+        itemType: item.itemType,
+        ownerSteering,
+      });
+    },
+  );
 
   const roundLimitMessage = (limit: number) =>
     `Review round limit (${limit}) reached. Choose Retry for more rounds or Accept as-is.`;
@@ -3310,6 +3344,20 @@ export const make = Effect.gen(function* () {
           : context.projectRoot;
       let reviewedCommit: VibeReviewRecord["reviewedCommit"] = null;
       if (item.workspaceKind === "worktree" && item.worktreePath) {
+        const unrequestedDocsScreenshots = yield* unrequestedDocsScreenshotsForItem(
+          item,
+          item.worktreePath,
+          item.baseBranch,
+        );
+        if (unrequestedDocsScreenshots.length > 0) {
+          yield* needsYou(
+            item,
+            "review-not-submitted",
+            formatUnrequestedVibeDocsScreenshotsDetail(unrequestedDocsScreenshots),
+            { builderAttempt: true },
+          );
+          return;
+        }
         const leftovers = yield* commitVibeWorktreeLeftovers(boards.git, {
           worktree: item.worktreePath,
           title: `${item.title} (review round ${round})`,
@@ -6618,6 +6666,19 @@ export const make = Effect.gen(function* () {
               );
               return;
             }
+            const unrequestedDocsScreenshots = yield* unrequestedDocsScreenshotsForItem(
+              item,
+              worktreePath,
+              item.baseBranch ?? targetBranch,
+            );
+            if (unrequestedDocsScreenshots.length > 0) {
+              yield* needsYou(
+                item,
+                "merge-blocked",
+                formatUnrequestedVibeDocsScreenshotsDetail(unrequestedDocsScreenshots),
+              );
+              return;
+            }
             // A merge resolution that skipped its re-review is admitted only on
             // a live re-check and only for the Release Agent's audit.
             const resolutionCovers = Effect.gen(function* () {
@@ -7525,6 +7586,12 @@ export const make = Effect.gen(function* () {
             .listItemNotes(item.itemId, VIBE_MAX_NOTES_PER_ITEM)
             .pipe(Effect.orElseSucceed(() => [])),
         );
+        const flaggedDocsScreenshots = yield* unrequestedDocsScreenshotsForItem(
+          item,
+          worktreePath,
+          prepared.success.kind === "clean" ? targetBranch : (item.baseBranch ?? targetBranch),
+          releaseOwnerSteering,
+        );
         const prompt = vibeReleaseAgentPrompt({
           item: {
             ...itemBrief(item, board, context),
@@ -7543,6 +7610,7 @@ export const make = Effect.gen(function* () {
           fast: board.fastRelease === true,
           ownerSteering: releaseOwnerSteering,
           unreviewedResolution,
+          ...(flaggedDocsScreenshots.length > 0 ? { flaggedDocsScreenshots } : {}),
         });
         const now = yield* nowIso;
         const saved = yield* patchItem(item, (latest, ts) =>
