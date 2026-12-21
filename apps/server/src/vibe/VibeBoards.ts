@@ -5208,6 +5208,19 @@ export const make = Effect.gen(function* () {
             }
           }
           if (store.processes) {
+            if (Option.isSome(providerService)) {
+              const sessions = yield* providerService.value
+                .listSessions({ includeStale: true })
+                .pipe(Effect.orElseSucceed(() => null));
+              if (sessions !== null) {
+                const liveMatching = sessions.filter(
+                  (s) => s.threadId === threadId && s.status !== "closed",
+                );
+                if (liveMatching.length > 0) {
+                  return providerHasThreadWork(liveMatching, threadId);
+                }
+              }
+            }
             return yield* store.processes
               .hasLiveProcesses(threadId)
               .pipe(Effect.orElseSucceed(() => false));

@@ -388,6 +388,8 @@ export const VIBE_MAX_FAST_FORWARD_ATTEMPTS = 3;
 export const VIBE_NO_SUBMIT_GRACE_MS = 60_000;
 /** An errored turn is given this long for the provider's own retries before the item needs the person. */
 export const VIBE_TURN_ERROR_GRACE_MS = 120_000;
+/** How long an orphaned Advisor consultation (no active session/provider/process work) waits before reconciling or recovering. */
+export const VIBE_ADVISOR_ORPHAN_GRACE_MS = 120_000;
 /** Bounded consecutive automatic resume follow-ups after a shared provider drops an addressed reply. */
 export const VIBE_MAX_SHARED_RECOVERY_ATTEMPTS = 3;
 /** Bounded consecutive automatic recoveries for an interrupted already-started builder turn. */
@@ -1723,6 +1725,23 @@ export const make = Effect.gen(function* () {
   const threadHasLiveTrackedProcesses = Effect.fn("VibeScheduler.threadHasLiveTrackedProcesses")(
     function* (threadId: ThreadId, onUnknown = false) {
       if (!store.processes) return false;
+      // Warm persistent provider CLIs stay enrolled in `vibe_process_sessions`
+      // while idle between turns. When the live provider session itself reports
+      // idle (no active turn or background tasks), do not treat that warm CLI
+      // process as unfinished work.
+      if (Option.isSome(providers)) {
+        const sessions = yield* providers.value
+          .listSessions({ includeStale: true })
+          .pipe(Effect.timeoutOption(Duration.millis(VIBE_PROVIDER_BUSY_TIMEOUT_MS)));
+        if (Option.isSome(sessions)) {
+          const liveMatching = sessions.value.filter(
+            (s) => s.threadId === threadId && s.status !== "closed",
+          );
+          if (liveMatching.length > 0) {
+            return providerHasThreadWork(liveMatching, threadId);
+          }
+        }
+      }
       return yield* store.processes
         .hasLiveProcesses(threadId)
         .pipe(Effect.orElseSucceed(() => onUnknown));
@@ -1947,7 +1966,8 @@ export const make = Effect.gen(function* () {
         (chat.hasPendingUserInput && !answeredInChat) ||
         chat.hasPendingApprovals ||
         (yield* providerHasLiveBackgroundTasks(input.threadId)) ||
-        (input.ignoreTrackedProcesses
+        (input.ignoreTrackedProcesses ||
+        (!isVibeWorkerThreadId(input.threadId) && latest.state === "completed")
           ? false
           : yield* threadHasLiveTrackedProcesses(
               input.threadId,
@@ -3456,7 +3476,13 @@ export const make = Effect.gen(function* () {
       const previousGrade = previousFailed ? lowestVibeGrade(previousFailed.grades) : null;
 
       const saved = yield* patchItem(item, (latest, now) => {
-        if (latest.status !== "working" || latest.advisorThreadId !== item.advisorThreadId) {
+        if (
+          latest.status !== "working" ||
+          latest.advisorThreadId !== item.advisorThreadId ||
+          latest.advisorPromptMessageId !== item.advisorPromptMessageId ||
+          latest.promptSeq !== item.promptSeq ||
+          latest.promptMessageId !== null
+        ) {
           return null;
         }
         const latestBrief = itemBrief(latest, board, context);
@@ -3719,16 +3745,138 @@ export const make = Effect.gen(function* () {
         return;
       }
 
+      const readAdvisorGuidance = (input: {
+        readonly since: string;
+        readonly turnId?: TurnId | null;
+        readonly requireAgentStop: boolean;
+      }) =>
+        Effect.gen(function* () {
+          const last = yield* store
+            .latestAssistantMessage({
+              threadId: advisorThreadId,
+              since: input.since,
+              ...(input.turnId ? { turnId: input.turnId } : {}),
+            })
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isNone(last)) return null;
+          if (input.requireAgentStop && !emittedAgentStop(last.value.text)) {
+            return null;
+          }
+          const cleaned = stripAgentStopToken(last.value.text).trim();
+          return cleaned.length > 0 ? clip(cleaned, VIBE_ADVISOR_GUIDANCE_MAX_LENGTH) : null;
+        });
+
       const observed = yield* observeChat({
         threadId: advisorThreadId,
         messageId: item.advisorPromptMessageId,
         dispatchedAt: item.advisorPromptDispatchedAt,
       });
       switch (observed.kind) {
-        case "busy":
+        case "busy": {
+          if (observed.authenticationRequired || Option.isNone(shell)) return;
+          const chat = shell.value;
+          const now = yield* Clock.currentTimeMillis;
+          if (
+            chat.hasPendingUserInput ||
+            chat.hasPendingApprovals ||
+            (chat.pendingWork ?? null) !== null ||
+            chat.session?.activeTurnId != null ||
+            chat.session?.status === "running" ||
+            chat.session?.status === "starting" ||
+            liveBackgroundTasks(chat, now) !== null
+          ) {
+            return;
+          }
+          const receipt = yield* store
+            .getPromptTurn({ threadId: advisorThreadId, messageId: item.advisorPromptMessageId })
+            .pipe(Effect.result);
+          if (receipt._tag === "Failure") return;
+          const promptTurn = Option.getOrNull(receipt.success);
+          if (!promptTurn || promptTurn.turnId === null) return;
+          const latestTurn = chat.latestTurn;
+          if (latestTurn !== null && TERMINAL_TURN_STATES.has(latestTurn.state)) return;
+          if (
+            (yield* providerBusy(advisorThreadId, true)) ||
+            (yield* threadHasLiveTrackedProcesses(advisorThreadId, true))
+          ) {
+            return;
+          }
+          const lastSignalMs = Math.max(
+            isoMs(item.advisorPromptDispatchedAt) ?? 0,
+            isoMs(chat.session?.updatedAt ?? null) ?? 0,
+            isoMs(latestTurn?.requestedAt ?? null) ?? 0,
+            isoMs(promptTurn.requestedAt) ?? 0,
+          );
+          if (lastSignalMs <= 0 || now - lastSignalMs < VIBE_ADVISOR_ORPHAN_GRACE_MS) {
+            return;
+          }
+          const finalized = yield* readAdvisorGuidance({
+            since: item.advisorPromptDispatchedAt ?? item.createdAt,
+            turnId: promptTurn.turnId,
+            requireAgentStop: true,
+          });
+          if (finalized !== null) {
+            yield* finishAdvisor({ item, board, context, guidance: finalized });
+            return;
+          }
+          if (item.advisorPromptAttempts < VIBE_MAX_PROMPT_RETRIES) {
+            const resumeMessageId = MessageId.make(
+              `${VIBE_PROMPT_MESSAGE_ID_PREFIX}advisor-orphan:${item.itemId}:${randomSuffix()}`,
+            );
+            const advisorModel =
+              resolveItemAdvisorModel(item, board) ??
+              (yield* resolveItemBuilderModel(item, board, context));
+            const saved = yield* patchItem(item, (latest, ts) =>
+              latest.status === "working" &&
+              latest.advisorThreadId === advisorThreadId &&
+              latest.advisorPromptMessageId === item.advisorPromptMessageId
+                ? {
+                    ...latest,
+                    advisorPromptMessageId: resumeMessageId,
+                    advisorPromptDispatchedAt: ts,
+                    advisorPromptAttempts: latest.advisorPromptAttempts + 1,
+                    updatedAt: ts,
+                  }
+                : null,
+            );
+            if (saved !== null) {
+              settleSeen.delete(advisorThreadId);
+              yield* dispatchTurn({
+                commandId: `vibe-advisor-orphan-resume:${saved.itemId}:${randomSuffix()}`,
+                threadId: advisorThreadId,
+                messageId: resumeMessageId,
+                text: "Your previous advisor consultation stopped unexpectedly before finishing. Pick up where you left off, write your concise guidance in your final message, and end with AGENT_STOP on its own line.",
+                ...(advisorModel !== null ? { modelSelection: advisorModel } : {}),
+              }).pipe(Effect.ignoreCause({ log: true }));
+              yield* note(
+                saved,
+                "Advisor consultation stalled without an active session; retrying advisor.",
+              );
+            }
+            return;
+          }
+          yield* finishAdvisor({
+            item,
+            board,
+            context,
+            guidance: null,
+            fallbackNote:
+              "Advisor consultation stopped unexpectedly without final guidance; continuing with builder.",
+          });
           return;
+        }
         case "missing-thread": {
           const advisorState = yield* getThreadState(advisorThreadId);
+          if (advisorState === "archived") {
+            const finalized = yield* readAdvisorGuidance({
+              since: item.advisorPromptDispatchedAt ?? item.createdAt,
+              requireAgentStop: true,
+            });
+            if (finalized !== null) {
+              yield* finishAdvisor({ item, board, context, guidance: finalized });
+              return;
+            }
+          }
           yield* finishAdvisor({
             item,
             board,
@@ -3780,7 +3928,22 @@ export const make = Effect.gen(function* () {
         }
         case "settled": {
           if (observed.settledForMs < VIBE_SETTLE_STABLE_MS) return;
+          const consultationSince = item.advisorPromptDispatchedAt ?? item.createdAt;
+          const consultationTurnId =
+            observed.prompt.turnId !== null &&
+            observed.shell.latestTurn?.turnId === observed.prompt.turnId
+              ? observed.prompt.turnId
+              : observed.prompt.turnId;
           if (observed.state === "interrupted") {
+            const finalized = yield* readAdvisorGuidance({
+              since: consultationSince,
+              turnId: consultationTurnId,
+              requireAgentStop: true,
+            });
+            if (finalized !== null) {
+              yield* finishAdvisor({ item, board, context, guidance: finalized });
+              return;
+            }
             yield* finishAdvisor({
               item,
               board,
@@ -3820,6 +3983,15 @@ export const make = Effect.gen(function* () {
             return;
           }
           if (observed.state === "incomplete") {
+            const finalized = yield* readAdvisorGuidance({
+              since: consultationSince,
+              turnId: consultationTurnId,
+              requireAgentStop: true,
+            });
+            if (finalized !== null) {
+              yield* finishAdvisor({ item, board, context, guidance: finalized });
+              return;
+            }
             const latestTurnId = observed.shell.latestTurn?.turnId ?? null;
             if (
               latestTurnId !== null &&
@@ -3858,16 +4030,24 @@ export const make = Effect.gen(function* () {
               }
               return;
             }
+            yield* finishAdvisor({
+              item,
+              board,
+              context,
+              guidance: null,
+              fallbackNote: "Advisor did not finish after restart; continuing with builder.",
+            });
+            return;
           }
-          const last = yield* store
-            .latestAssistantMessage({
-              threadId: advisorThreadId,
-              since: item.advisorPromptDispatchedAt ?? item.createdAt,
-            })
-            .pipe(Effect.orElseSucceed(() => Option.none()));
-          const cleaned = Option.isSome(last) ? stripAgentStopToken(last.value.text).trim() : "";
-          const guidance =
-            cleaned.length > 0 ? clip(cleaned, VIBE_ADVISOR_GUIDANCE_MAX_LENGTH) : null;
+          const guidance = yield* readAdvisorGuidance({
+            since: consultationSince,
+            turnId:
+              observed.prompt.turnId !== null &&
+              observed.shell.latestTurn?.turnId === observed.prompt.turnId
+                ? observed.prompt.turnId
+                : null,
+            requireAgentStop: false,
+          });
           yield* finishAdvisor({ item, board, context, guidance });
           return;
         }

@@ -276,7 +276,8 @@ export function makeRuntimeEventLifecycleProcessor(ctx: ProviderRuntimeIngestion
               const turnState = normalizeRuntimeTurnState(event.payload.state);
               return turnState === "failed"
                 ? "error"
-                : turnState === "interrupted" || turnState === "cancelled"
+                : (turnState === "interrupted" || turnState === "cancelled") &&
+                    !turnEmittedAgentStop
                   ? "interrupted"
                   : "ready";
             }
