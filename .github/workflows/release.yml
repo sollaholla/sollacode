@@ -579,9 +579,36 @@ jobs:
             electron-builder-cache-${{ matrix.platform }}-${{ matrix.arch }}-
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust_target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            echo "rustup not found on PATH; installing minimal rustup"
+            curl --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          fi
+          rust_target="${{ matrix.rust_target }}"
+          for attempt in 1 2 3 4 5; do
+            if rustup toolchain install stable --profile minimal --no-self-update \
+              && rustup default stable \
+              && rustup target add "$rust_target"; then
+              break
+            fi
+            if [[ "$attempt" -eq 5 ]]; then
+              echo "Setup Rust failed after $attempt attempts." >&2
+              exit 1
+            fi
+            wait_secs=$((attempt * 5))
+            echo "Setup Rust attempt $attempt failed; retrying in ${wait_secs}s..." >&2
+            sleep "$wait_secs"
+          done
+          cargo_bin="$HOME/.cargo/bin"
+          if command -v cygpath >/dev/null 2>&1; then
+            cargo_bin="$(cygpath -w "$cargo_bin")"
+          fi
+          echo "$cargo_bin" >> "$GITHUB_PATH"
+          rustc --version
+          cargo --version
 
       - name: Cache resource monitor build
         uses: actions/cache@v6
@@ -718,6 +745,9 @@ jobs:
           }
 
           if [[ "${{ matrix.platform }}" == "mac" ]]; then
+            # Disable Spotlight indexing so mds_stores does not hold mounted DMG
+            # volumes busy while dmgbuild runs hdiutil detach on CI runners.
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
             if has_all "$CSC_LINK" "$CSC_KEY_PASSWORD" "$APPLE_API_KEY" "$APPLE_API_KEY_ID" "$APPLE_API_ISSUER"; then
               if ! has_all "$APPLE_TEAM_ID" "$MACOS_PROVISIONING_PROFILE"; then
                 echo "macOS signing is configured, but APPLE_TEAM_ID or MACOS_PROVISIONING_PROFILE is missing." >&2

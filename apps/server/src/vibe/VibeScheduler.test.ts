@@ -3829,6 +3829,7 @@ describe("Vibe repository selection", () => {
           [159, "VibeResourceModesAndEstimates"],
           [160, "SharedConversationCheckpoints"],
           [161, "VibeInspection"],
+          [162, "VibeDeployReservations"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>

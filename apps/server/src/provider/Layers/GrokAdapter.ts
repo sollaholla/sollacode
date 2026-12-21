@@ -296,10 +296,12 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             )
             .pipe(
               Effect.tap((promptResult) =>
-                Effect.all([
-                  Ref.set(promptRpcSucceeded, true),
-                  Ref.set(promptResultRef, promptResult),
-                ]),
+                Effect.uninterruptible(
+                  Effect.all([
+                    Ref.set(promptResultRef, promptResult),
+                    Ref.set(promptRpcSucceeded, true),
+                  ]),
+                ),
               ),
               Effect.catch((error) =>
                 Effect.gen(function* () {

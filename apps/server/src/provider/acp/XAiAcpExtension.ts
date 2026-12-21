@@ -287,8 +287,8 @@ export const makeXAiPromptCompletionRuntime = Effect.fn("makeXAiPromptCompletion
           ),
         );
         return Option.isSome(scopeOption)
-          ? Effect.forkIn(settle, scopeOption.value).pipe(Effect.asVoid)
-          : Effect.forkDetach(settle).pipe(Effect.asVoid);
+          ? Effect.forkIn(settle, scopeOption.value, { startImmediately: true }).pipe(Effect.asVoid)
+          : Effect.forkDetach(settle, { startImmediately: true }).pipe(Effect.asVoid);
       },
     );
 

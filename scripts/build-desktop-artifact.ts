@@ -1055,6 +1055,103 @@ export const runCommand = (
   });
 };
 
+export const MAC_DMG_DETACH_RETRY_MAX_ATTEMPTS = 3;
+
+export function isRetryableMacDmgDetachFailure(error: BuildCommandFailedError): boolean {
+  const output = `${error.stderrTail ?? ""}\n${error.stdoutTail ?? ""}`.toLowerCase();
+  if (output.includes("unable to detach device cleanly")) {
+    return true;
+  }
+  if (
+    output.includes("hdiutil") &&
+    output.includes("couldn't eject") &&
+    output.includes("resource busy")
+  ) {
+    return true;
+  }
+  return output.includes("dmgbuild") && output.includes("resource busy");
+}
+
+const cleanupMountedMacDmgVolumes = Effect.fn("cleanupMountedMacDmgVolumes")(function* (
+  productName: string,
+  verbose: boolean,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const volumesDir = "/Volumes";
+  const entries = yield* fs
+    .readDirectory(volumesDir)
+    .pipe(Effect.orElseSucceed(() => [] as string[]));
+  const matching = entries.filter(
+    (entry) => entry === productName || entry.startsWith(`${productName} `),
+  );
+  for (const volume of matching) {
+    const volumePath = NodePath.join(volumesDir, volume);
+    yield* Effect.logWarning(
+      `[desktop-artifact] Force-detaching lingering macOS DMG volume '${volumePath}' before retry...`,
+    );
+    yield* runCommand(ChildProcess.make("hdiutil", ["detach", "-force", volumePath]), {
+      label: `hdiutil detach -force ${volumePath}`,
+      verbose,
+    }).pipe(Effect.ignore);
+  }
+});
+
+export const runElectronBuilderWithMacDmgRetry = Effect.fn("runElectronBuilderWithMacDmgRetry")(
+  function* (options: {
+    readonly platform: typeof BuildPlatform.Type;
+    readonly productName: string;
+    readonly makeCommand: () => ChildProcess.Command;
+    readonly label: string;
+    readonly verbose: boolean;
+    readonly timeoutMinutes?: number;
+    readonly maxAttempts?: number;
+    readonly retryDelaySeconds?: (attempt: number) => number;
+    readonly cleanupVolumes?: (productName: string) => Effect.Effect<void, never, never>;
+  }) {
+    const maxAttempts =
+      options.platform === "mac"
+        ? Math.max(1, options.maxAttempts ?? MAC_DMG_DETACH_RETRY_MAX_ATTEMPTS)
+        : 1;
+    const retryDelaySeconds = options.retryDelaySeconds ?? ((attempt) => attempt * 3);
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const outcome = yield* Effect.result(
+        runCommand(options.makeCommand(), {
+          label: options.label,
+          verbose: options.verbose,
+          ...(options.timeoutMinutes !== undefined
+            ? { timeoutMinutes: options.timeoutMinutes }
+            : {}),
+        }),
+      );
+      if (outcome._tag === "Success") {
+        return;
+      }
+      const error = outcome.failure;
+      const canRetry =
+        options.platform === "mac" &&
+        attempt < maxAttempts &&
+        error._tag === "BuildCommandFailedError" &&
+        isRetryableMacDmgDetachFailure(error);
+      if (!canRetry) {
+        return yield* error;
+      }
+      const waitSeconds = retryDelaySeconds(attempt);
+      yield* Effect.logWarning(
+        `[desktop-artifact] electron-builder hit transient macOS DMG detach contention (attempt ${attempt}/${maxAttempts}); cleaning up mounted volumes and retrying in ${waitSeconds}s...`,
+      );
+      if (options.cleanupVolumes !== undefined) {
+        yield* options.cleanupVolumes(options.productName);
+      } else {
+        yield* cleanupMountedMacDmgVolumes(options.productName, options.verbose);
+      }
+      if (waitSeconds > 0) {
+        yield* Effect.sleep(Duration.seconds(waitSeconds));
+      }
+    }
+  },
+);
+
 export function resolveMacSpeechTranscriberTargets(
   arch: typeof BuildArch.Type,
 ): ReadonlyArray<string> {
@@ -2698,21 +2795,22 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     buildEnv.ELECTRON_BUILDER_COMPRESSION_LEVEL ??= "5";
   }
   const builderCommand = localVpCommand(repoRoot, builderArgs);
-  yield* runCommand(
-    ChildProcess.make(builderCommand.command, builderCommand.args, {
-      cwd: repoRoot,
-      env: buildEnv,
-      shell: builderCommand.shell,
-      // A packager stuck in exit ignores SIGTERM; escalate so stopping it
-      // after a timeout cannot itself wait forever.
-      forceKillAfter: "10 seconds",
-    }),
-    {
-      label: `vp exec --filter @t3tools/desktop -- electron-builder --projectDir ${stageAppDir} ${platformConfig.cliFlag} --${options.arch} --publish never`,
-      verbose: options.verbose,
-      timeoutMinutes: options.builderTimeoutMinutes,
-    },
-  );
+  yield* runElectronBuilderWithMacDmgRetry({
+    platform: options.platform,
+    productName: resolveDesktopProductName(appVersion),
+    makeCommand: () =>
+      ChildProcess.make(builderCommand.command, builderCommand.args, {
+        cwd: repoRoot,
+        env: buildEnv,
+        shell: builderCommand.shell,
+        // A packager stuck in exit ignores SIGTERM; escalate so stopping it
+        // after a timeout cannot itself wait forever.
+        forceKillAfter: "10 seconds",
+      }),
+    label: `vp exec --filter @t3tools/desktop -- electron-builder --projectDir ${stageAppDir} ${platformConfig.cliFlag} --${options.arch} --publish never`,
+    verbose: options.verbose,
+    timeoutMinutes: options.builderTimeoutMinutes,
+  });
   const builderMs = performance.now() - builderStartMs;
 
   if (depsResult.persistAfterBuilder !== undefined) {
