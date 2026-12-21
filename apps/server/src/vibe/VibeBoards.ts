@@ -178,11 +178,13 @@ import { hasActiveSharedBuilder } from "./processRegistry.ts";
 import { getCachedVibeDeviceHardware } from "./hostHardware.ts";
 import {
   buildHostResourceView,
+  applyDeviceResourceChangeTx,
   checkTicketResourceIncrease,
   loadEffectiveDeviceResources,
   readWorkerHostResourceStatus,
   reconcileHostResourceLeasesTx,
   reconcileItemRequiredResourcesChangeTx,
+  resolveRevisedResourceEstimates,
   releaseHostResourceLeaseTx,
   requestHostResourceLeaseTx,
   revokeHostResourceLeaseTx,
@@ -4329,7 +4331,11 @@ export const make = Effect.gen(function* () {
           );
           let resolved: ReadonlyArray<VibeResourceEstimate> = [];
           if (requiredResources.length > 0) {
-            const checked = resolveVibeRequiredResources(requiredResources, deviceResources);
+            const checked = resolveRevisedResourceEstimates(
+              requiredResources,
+              item,
+              deviceResources,
+            );
             if (!checked.ok) {
               return yield* new VibeInvalidRequestError({ detail: checked.detail });
             }
@@ -6632,6 +6638,13 @@ export const make = Effect.gen(function* () {
             });
         }
 
+        // Read before saving: without a device pool, the board rows are the pool.
+        const previousHostResources =
+          nextHostResources === undefined
+            ? []
+            : yield* loadEffectiveDeviceResources(store).pipe(
+                Effect.mapError(storeFailure("reading device resources")),
+              );
         yield* (
           settings.size === 0
             ? store.saveBoard(next)
@@ -6639,8 +6652,19 @@ export const make = Effect.gen(function* () {
         ).pipe(Effect.mapError(storeFailure("saving board settings")));
 
         if (nextHostResources !== undefined) {
+          const nextPool = nextHostResources;
           yield* store
-            .replaceDeviceResources(nextHostResources, now)
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* store.replaceDeviceResources(nextPool, now);
+                yield* applyDeviceResourceChangeTx({
+                  store,
+                  previous: previousHostResources,
+                  next: nextPool,
+                  now,
+                });
+              }),
+            )
             .pipe(Effect.mapError(storeFailure("saving device resources")));
         }
 
@@ -7454,8 +7478,9 @@ export const make = Effect.gen(function* () {
             const deviceResources = yield* loadEffectiveDeviceResources(store).pipe(
               Effect.mapError(storeFailure("reading device resources")),
             );
-            const checkedResources = resolveVibeRequiredResources(
+            const checkedResources = resolveRevisedResourceEstimates(
               input.requiredResources,
+              item,
               deviceResources,
             );
             if (!checkedResources.ok) {

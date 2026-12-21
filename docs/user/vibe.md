@@ -472,6 +472,12 @@ Host resources are **opt-in per project**. Boards that do not configure any host
 
 **Board visibility & revocation.** Whenever a board configures host resources, a compact **Host resources** strip appears above the columns showing each resource's usage (`holders/capacity`), current holder(s), and FIFO queue (`#1`, `#2`, …). Select **Revoke** on any holder or waiter (or call `vibe_board` `action: "revoke_resource_lease"`) to release that lease immediately and promote the next waiter in line.
 
+**Turning a resource on or off.** You can change resources at any time without stopping work that is already running.
+
+- **Off**: the resource no longer limits anything. Running chats continue in the same turn, and items or deploys that were waiting for it carry on when a slot is free. If an item needs several resources, the ones still on are reserved as usual. Solla hides the resource from the board but keeps track of who is using it.
+- **On again**: work that is still using the resource counts toward its limit straight away on every board, even if that puts it over budget. Items that have not resumed yet go back to waiting in their original order, and new work starts only when it fits.
+- Items you stopped, paused boards and pending approvals stay as they are.
+
 **Automatic release & restart survival.** A lease is released automatically—with no idle-gap timer—whenever:
 
 - the worker calls `vibe_resource_lease` with `action: "release"` (or hands work in via `vibe_submit_work`),

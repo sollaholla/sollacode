@@ -17,6 +17,7 @@ import {
   type OrchestrationCommand,
   type OrchestrationProjectShell,
   type OrchestrationThreadShell,
+  type VibeItemId,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -3142,7 +3143,7 @@ describe("Vibe host resource leases", () => {
   );
 
   it.effect(
-    "hides disabled device pool resources immediately from all board snapshots without interrupting running workers and keeps them clean on re-enable",
+    "hides disabled device pool resources immediately from all board snapshots without interrupting running workers and still counts that work on re-enable",
     () =>
       Effect.gen(function* () {
         const dirs = makeTempDirs();
@@ -3251,10 +3252,18 @@ describe("Vibe host resource leases", () => {
               snapAAfterPartial.items.find((row) => row.itemId === itemA.itemId)?.status,
               "working",
             );
-            const leasesAfterPartial = yield* store.listResourceLeases();
-            assert.deepStrictEqual(
-              leasesAfterPartial.map((lease) => lease.resourceKey),
-              ["cpu"],
+            // The running holder's lease stays on record, and the waiter is let through.
+            assert.sameDeepMembers(
+              (yield* store.listResourceLeases()).map((lease) => [
+                lease.resourceKey,
+                lease.threadId,
+                lease.state,
+              ]),
+              [
+                ["cpu", threadA, "held"],
+                ["gpu", threadA, "held"],
+                ["gpu", threadB, "granted"],
+              ],
             );
 
             // Disable ALL device pool resources while itemA still holds CPU.
@@ -3273,7 +3282,7 @@ describe("Vibe host resource leases", () => {
               snapAAfterAllOff.items.find((row) => row.itemId === itemA.itemId)?.status,
               "working",
             );
-            assert.isEmpty(yield* store.listResourceLeases());
+            assert.lengthOf(yield* store.listResourceLeases(), 3);
 
             // Subsequent unrelated board updates must not resurrect disabled resources.
             yield* boards.updateBoard({
@@ -3283,7 +3292,7 @@ describe("Vibe host resource leases", () => {
             assert.strictEqual((yield* boards.snapshot(projectA)).hostResources, undefined);
             assert.strictEqual((yield* boards.snapshot(projectB)).hostResources, undefined);
 
-            // Re-enabling CPU starts cleanly with 0 usage and zero ghost leases.
+            // Re-enabling CPU counts the worker that is still using it.
             yield* boards.updateBoard({
               projectId: projectA,
               hostResources: [cpuConfig],
@@ -3293,13 +3302,463 @@ describe("Vibe host resource leases", () => {
               (snapReenabled.hostResources ?? []).map((r) => r.name),
               ["CPU"],
             );
-            assert.strictEqual(snapReenabled.hostResources?.[0]?.holders.length, 0);
+            assert.deepStrictEqual(
+              snapReenabled.hostResources?.[0]?.holders.map((holder) => holder.threadId),
+              [threadA],
+            );
             assert.strictEqual(snapReenabled.hostResources?.[0]?.queue.length, 0);
-            assert.strictEqual(snapReenabled.hostResources?.[0]?.used ?? 0, 0);
+            assert.strictEqual(snapReenabled.hostResources?.[0]?.used, 40);
+
+            // Ending the work leaves no ghost lease behind.
+            yield* boards.moveItem({ itemId: itemA.itemId, beforeItemId: null });
+            assert.strictEqual((yield* boards.snapshot(projectA)).hostResources?.[0]?.used, 0);
           }).pipe(Effect.provide(layer));
         } finally {
           dirs.cleanup();
         }
+      }),
+  );
+});
+
+describe("Turning device resources on and off", () => {
+  const pool = (...names: ReadonlyArray<string>) =>
+    names.map((name) => ({
+      name: VibeHostResourceName.make(name),
+      mode: name === "Editor" ? ("count" as const) : ("percentage" as const),
+      capacity: NonNegativeInt.make(name === "Editor" ? 1 : 90),
+    }));
+  const needs = (...entries: ReadonlyArray<readonly [name: string, amount: number]>) =>
+    entries.map(([name, amount]) => ({
+      resource: VibeHostResourceName.make(name),
+      amount: NonNegativeInt.make(amount),
+      unit: name === "Editor" ? ("count" as const) : ("percent" as const),
+    }));
+
+  /** Two running boards sharing one device, with the lookups these tests repeat. */
+  const setup = (world: HarnessWorld, initial: ReadonlyArray<string>) =>
+    Effect.gen(function* () {
+      yield* runMigrations();
+      const store = yield* VibeStore;
+      const boards = yield* VibeBoards;
+      const scheduler = yield* VibeScheduler;
+      for (const projectId of [projectA, projectB]) {
+        yield* boards.updateBoard({
+          projectId,
+          status: "running",
+          maxConcurrentAgents: NonNegativeInt.make(4),
+        });
+      }
+      const setPool = (...names: ReadonlyArray<string>) =>
+        boards.updateBoard({ projectId: projectA, hostResources: pool(...names) });
+      yield* setPool(...initial);
+      const row = (item: { readonly itemId: VibeItemId }) =>
+        store.getItem(item.itemId).pipe(Effect.map(Option.getOrThrow));
+      const status = (item: { readonly itemId: VibeItemId }) =>
+        row(item).pipe(Effect.map((entry) => entry.status));
+      return {
+        store,
+        boards,
+        scheduler,
+        setPool,
+        row,
+        status,
+        drain: drainTimes(scheduler, 3),
+        add: (
+          projectId: ProjectId,
+          title: string,
+          requiredResources: ReturnType<typeof needs> = [],
+          fastMode = false,
+        ) =>
+          boards.createItem({
+            projectId,
+            title,
+            description: "Acme work",
+            requiredResources,
+            fastMode,
+          }),
+        thread: (item: { readonly itemId: VibeItemId }) =>
+          row(item).pipe(Effect.map((entry) => entry.workerThreadId!)),
+        used: (name: string) =>
+          boards
+            .snapshot(projectB)
+            .pipe(
+              Effect.map((snap) => snap.hostResources?.find((entry) => entry.name === name)?.used),
+            ),
+        leases: (item: { readonly itemId: VibeItemId }) =>
+          store
+            .listItemResourceLeases(item.itemId)
+            .pipe(
+              Effect.map((rows) =>
+                rows.map((lease) => `${lease.resourceName} ${lease.amount} ${lease.state}`),
+              ),
+            ),
+        /** Turn starts and interrupts sent to a chat, in order. */
+        turns: (threadId: ThreadId) =>
+          world.commands.flatMap((command) =>
+            (command.type === "thread.turn.start" || command.type === "thread.turn.interrupt") &&
+            command.threadId === threadId
+              ? [command.type]
+              : [],
+          ),
+      };
+    });
+  type Device = Effect.Success<ReturnType<typeof setup>>;
+
+  const onDevice = (
+    title: string,
+    initial: ReadonlyArray<string>,
+    body: (
+      device: Device,
+      world: HarnessWorld,
+      dirs: ReturnType<typeof makeTempDirs>,
+    ) => Effect.Effect<void, unknown, VibeBoards>,
+  ) =>
+    it.effect(title, () =>
+      Effect.gen(function* () {
+        const dirs = makeTempDirs();
+        try {
+          const world = makeWorld(dirs.rootA, dirs.rootB);
+          yield* setup(world, initial).pipe(
+            Effect.flatMap((device) => body(device, world, dirs)),
+            Effect.provide(buildServerLayer({ world, runtimeEpoch: "epoch-toggle" })),
+          );
+        } finally {
+          dirs.cleanup();
+        }
+      }),
+    );
+
+  onDevice(
+    "keeps the same turn running through off and on, and counts it across boards until it ends",
+    ["CPU"],
+    (device, world) =>
+      Effect.gen(function* () {
+        const { boards, store, drain, status } = device;
+        const holder = yield* device.add(projectA, "Compile", needs(["CPU", 60]), true);
+        yield* drain;
+        const threadId = yield* device.thread(holder);
+        assert.deepEqual(device.turns(threadId), ["thread.turn.start"]);
+
+        yield* device.setPool();
+        yield* drain;
+        assert.equal(yield* status(holder), "working");
+        assert.isNull((yield* device.row(holder)).attention);
+        yield* device.setPool("CPU");
+        yield* drain;
+
+        assert.equal(yield* status(holder), "working");
+        assert.equal(yield* device.thread(holder), threadId);
+        assert.equal(world.shells.get(threadId)?.session?.status, "running");
+        assert.deepEqual(device.turns(threadId), ["thread.turn.start"]);
+        assert.equal(yield* device.used("CPU"), 60);
+
+        // The other board shares the device, so its 60% job has to wait.
+        const second = yield* device.add(projectB, "Test sweep", needs(["CPU", 60]));
+        yield* drain;
+        assert.equal(yield* status(second), "waiting-resource");
+
+        // Saving the same settings again changes nothing.
+        const before = yield* store.listResourceLeases();
+        yield* device.setPool("CPU");
+        assert.deepEqual(yield* store.listResourceLeases(), before);
+
+        // The original turn hands its work in normally.
+        yield* boards.submitWork({ threadId, summary: "Compiled and checked." });
+        const submitted = yield* device.row(holder);
+        assert.isNull(submitted.attention);
+        assert.isNotNull(submitted.submittedAt);
+        assert.deepEqual(device.turns(threadId), ["thread.turn.start"]);
+        finishWorkerTurn(world, threadId);
+        yield* store.saveItem({ ...submitted, status: "done" });
+        yield* drain;
+
+        assert.isEmpty(yield* device.leases(holder));
+        assert.equal(yield* status(second), "working");
+        assert.equal(yield* device.used("CPU"), 60);
+      }),
+  );
+
+  onDevice(
+    "counts work that started while the resource was off, without a new turn",
+    [],
+    (device) =>
+      Effect.gen(function* () {
+        yield* device.setPool("CPU", "GPU");
+        const item = yield* device.add(projectA, "Render", needs(["CPU", 60], ["GPU", 50]));
+        yield* device.setPool("CPU");
+        yield* device.drain;
+        const threadId = yield* device.thread(item);
+        // GPU being off must not drop the CPU reservation too.
+        assert.deepEqual(yield* device.leases(item), ["CPU 60 held"]);
+        const second = yield* device.add(projectB, "Compile", needs(["CPU", 60]));
+        yield* device.drain;
+        assert.equal(yield* device.status(second), "waiting-resource");
+
+        yield* device.setPool("CPU", "GPU");
+        yield* device.drain;
+        assert.equal(yield* device.used("GPU"), 50);
+        assert.equal(yield* device.used("CPU"), 60);
+        assert.equal(yield* device.status(item), "working");
+        assert.deepEqual(device.turns(threadId), ["thread.turn.start"]);
+      }),
+  );
+
+  onDevice(
+    "lets every kind of waiter continue once when the resource is turned off",
+    ["CPU"],
+    (device, world) =>
+      Effect.gen(function* () {
+        const { boards, drain, status } = device;
+        const holder = yield* device.add(projectA, "Compile", needs(["CPU", 60]));
+        const idle = yield* device.add(projectA, "Turn ended");
+        const live = yield* device.add(projectB, "Turn still open");
+        yield* drain;
+        const idleThread = yield* device.thread(idle);
+        const liveThread = yield* device.thread(live);
+        for (const threadId of [idleThread, liveThread]) {
+          const asked = yield* callResourceLease(threadId, {
+            action: "request",
+            resource: "CPU",
+            amount: 50,
+          });
+          assert.equal(asked.result.status, "waiting");
+        }
+        finishWorkerTurn(world, idleThread);
+        const unstarted = yield* device.add(projectB, "Never started", needs(["CPU", 70]));
+        yield* drain;
+        assert.equal(yield* status(unstarted), "waiting-resource");
+        assert.deepEqual(device.turns(idleThread), ["thread.turn.start"]);
+
+        yield* device.setPool();
+        yield* drain;
+        for (const item of [holder, idle, unstarted]) {
+          assert.equal(yield* status(item), "working");
+          assert.isNull((yield* device.row(item)).attention);
+        }
+        assert.deepEqual(device.turns(idleThread), ["thread.turn.start", "thread.turn.start"]);
+        assert.deepEqual(device.turns(yield* device.thread(unstarted)), ["thread.turn.start"]);
+        // Nothing is sent over a live turn, and the card never lands in Needs you.
+        assert.equal(yield* status(live), "waiting-resource");
+        assert.deepEqual(device.turns(liveThread), ["thread.turn.start"]);
+
+        finishWorkerTurn(world, liveThread);
+        yield* drain;
+        assert.equal(yield* status(live), "working");
+        assert.deepEqual(device.turns(liveThread), ["thread.turn.start", "thread.turn.start"]);
+
+        const resume = world.commands.findLast(
+          (command) => command.type === "thread.turn.start" && command.threadId === liveThread,
+        );
+        assert.equal(resume?.type, "thread.turn.start");
+        if (resume?.type === "thread.turn.start") {
+          assert.include(resume.message.text, "turned off");
+          assert.notInclude(resume.message.text, "You now hold the lease");
+        }
+        const notes = (yield* boards.itemDetail(live.itemId)).notes.map((note) => note.text);
+        assert.isTrue(notes.some((text) => text.startsWith("No longer waiting for CPU (50%)")));
+      }),
+  );
+
+  onDevice(
+    "sends freed waiters back in order when the resource returns before a slot frees",
+    ["CPU"],
+    (device, world) =>
+      Effect.gen(function* () {
+        const { drain, status } = device;
+        const holder = yield* device.add(projectA, "Compile", needs(["CPU", 60]));
+        yield* drain;
+        const first = yield* device.add(projectB, "First", needs(["CPU", 50]));
+        const second = yield* device.add(projectB, "Second", needs(["CPU", 50]));
+        yield* drain;
+        assert.equal(yield* status(first), "waiting-resource");
+        assert.equal(yield* status(second), "waiting-resource");
+
+        // No scheduler pass between the toggles, so nobody has taken a slot yet.
+        yield* device.setPool();
+        assert.deepEqual(yield* device.leases(first), ["CPU 50 granted"]);
+        assert.deepEqual(yield* device.leases(second), ["CPU 50 granted"]);
+        yield* device.setPool("CPU");
+        assert.deepEqual(yield* device.leases(first), ["CPU 50 waiting"]);
+        assert.deepEqual(yield* device.leases(second), ["CPU 50 waiting"]);
+        yield* drain;
+        assert.equal(yield* device.used("CPU"), 60);
+
+        finishWorkerTurn(world, yield* device.thread(holder));
+        yield* device.store.saveItem({ ...(yield* device.row(holder)), status: "done" });
+        yield* drain;
+        assert.equal(yield* status(first), "working");
+        assert.equal(yield* status(second), "waiting-resource");
+        assert.equal(yield* device.used("CPU"), 50);
+      }),
+  );
+
+  onDevice("answers lease calls while resources are off", ["CPU", "Editor"], (device) =>
+    Effect.gen(function* () {
+      const item = yield* device.add(projectA, "Bake", needs(["CPU", 60]));
+      const other = yield* device.add(projectB, "Export");
+      yield* device.drain;
+      const threadId = yield* device.thread(item);
+      const otherThread = yield* device.thread(other);
+      const call = (action: "request" | "release" | "status", resource: string, amount?: number) =>
+        callResourceLease(threadId, {
+          action,
+          resource,
+          ...(amount === undefined ? {} : { amount }),
+        }).pipe(Effect.map(({ result }) => result));
+      assert.equal((yield* call("request", "Editor")).status, "granted");
+
+      // Editor stays on: one resource off.
+      yield* device.setPool("Editor");
+      assert.include((yield* call("status", "CPU")).detail, "turned off");
+      assert.equal((yield* call("request", "CPU")).status, "granted");
+      // A hidden lease must not stop the agent waiting for a resource that is on.
+      const waiting = yield* callResourceLease(otherThread, {
+        action: "request",
+        resource: "CPU",
+        amount: 80,
+      }).pipe(
+        Effect.andThen(callResourceLease(otherThread, { action: "request", resource: "Editor" })),
+      );
+      assert.equal(waiting.result.status, "waiting");
+      assert.deepEqual(yield* device.leases(other), ["CPU 80 waiting", "Editor 1 waiting"]);
+
+      // Estimates saved before the toggle survive a revise.
+      const revised = yield* callResourceLease(threadId, {
+        action: "revise",
+        requiredResources: needs(["CPU", 40], ["Editor", 1]),
+      });
+      assert.equal(revised.result.status, "updated");
+      assert.sameMembers(yield* device.leases(item), ["CPU 40 held", "Editor 1 held"]);
+
+      // Everything off.
+      yield* device.setPool();
+      assert.equal((yield* call("status", "CPU")).status, "ok");
+      assert.equal((yield* call("release", "Editor")).status, "released");
+      assert.equal((yield* call("release", "Editor")).status, "idle");
+      assert.equal((yield* call("request", "GPU", 70)).status, "granted");
+      assert.equal((yield* call("release", "CPU")).status, "released");
+      const unknown = yield* Effect.flip(call("request", "Kiln"));
+      assert.include(unknown.detail, "continue without a lease");
+
+      yield* device.setPool("GPU");
+      assert.equal(yield* device.used("GPU"), 70);
+    }),
+  );
+
+  onDevice("does not let another name for a preset skip its limit", ["Memory"], (device) =>
+    Effect.gen(function* () {
+      const item = yield* device.add(projectA, "Index");
+      yield* device.drain;
+      const refused = yield* Effect.flip(
+        callResourceLease(yield* device.thread(item), { action: "request", resource: "RAM" }),
+      );
+      assert.include(refused.detail, "Memory");
+    }),
+  );
+
+  onDevice(
+    "adapts leases to a new unit when a resource comes back in another mode",
+    ["CPU"],
+    (device) =>
+      Effect.gen(function* () {
+        const holder = yield* device.add(projectA, "Compile", needs(["CPU", 60]));
+        yield* device.drain;
+        const waiter = yield* device.add(projectB, "Sweep", needs(["CPU", 60]));
+        yield* device.drain;
+        yield* device.setPool();
+        yield* device.boards.updateBoard({
+          projectId: projectA,
+          hostResources: [
+            {
+              name: VibeHostResourceName.make("CPU"),
+              mode: "count",
+              capacity: NonNegativeInt.make(1),
+            },
+          ],
+        });
+        yield* device.drain;
+        assert.deepEqual(yield* device.leases(holder), ["CPU 1 held"]);
+        assert.deepEqual(yield* device.leases(waiter), ["CPU 1 waiting"]);
+        assert.equal(yield* device.used("CPU"), 1);
+      }),
+  );
+
+  onDevice(
+    "runs a queued deploy once when its resource is turned off and counts it afterwards",
+    ["CPU"],
+    (device, world, dirs) =>
+      Effect.gen(function* () {
+        const { boards, store, drain } = device;
+        yield* device.add(projectB, "Compile", needs(["CPU", 60]));
+        yield* drain;
+        yield* boards.updateBoard({
+          projectId: projectA,
+          deployPrompt: "Install the release",
+          deployRequiredResources: needs(["CPU", 60]),
+        });
+        const deploy = yield* boards.deployRelease({
+          projectId: projectA,
+          workspaceRoot: NodeFS.realpathSync(dirs.rootA),
+        });
+        const release = store.getRelease(deploy.releaseId).pipe(Effect.map(Option.getOrThrow));
+        yield* drain;
+        assert.equal((yield* release).deployStatus, "queued");
+
+        yield* device.setPool();
+        yield* drain;
+        const running = yield* release;
+        assert.equal(running.deployStatus, "running");
+        assert.isNull(running.deployError);
+        yield* device.setPool("CPU");
+        yield* drain;
+        assert.equal((yield* release).deployThreadId, running.deployThreadId);
+        assert.deepEqual(device.turns(running.deployThreadId!), ["thread.turn.start"]);
+        assert.equal(yield* device.used("CPU"), 120);
+      }),
+  );
+
+  onDevice(
+    "leaves owner stops, paused boards and pending approvals alone",
+    ["CPU"],
+    (device, world) =>
+      Effect.gen(function* () {
+        const { boards, store, drain, status } = device;
+        const approving = yield* device.add(projectA, "Asks first", needs(["CPU", 60]));
+        yield* drain;
+        const approvingThread = yield* device.thread(approving);
+        world.shells.set(approvingThread, {
+          ...world.shells.get(approvingThread)!,
+          hasPendingApprovals: true,
+        });
+        const stopped = yield* device.add(projectA, "Owner stopped", needs(["CPU", 60]));
+        const held = yield* device.add(projectB, "On a paused board", needs(["CPU", 60]));
+        yield* drain;
+        const [lease] = yield* store.listItemResourceLeases(stopped.itemId);
+        yield* boards.revokeResourceLease({ projectId: projectA, leaseId: lease!.leaseId });
+        const stop = (yield* device.row(stopped)).attention;
+        assert.equal(stop?.kind, "stopped");
+        yield* boards.updateBoard({ projectId: projectB, status: "paused" });
+
+        for (const names of [[], ["CPU"], []]) {
+          yield* device.setPool(...names);
+          yield* drain;
+          assert.equal(yield* status(stopped), "needs-you");
+          assert.deepEqual((yield* device.row(stopped)).attention, stop);
+          assert.equal(yield* status(held), "waiting-resource");
+          assert.isNull((yield* device.row(held)).workerThreadId);
+          assert.equal(yield* status(approving), "working");
+          assert.isTrue(world.shells.get(approvingThread)?.hasPendingApprovals);
+          assert.deepEqual(device.turns(approvingThread), ["thread.turn.start"]);
+        }
+        // The card must not claim to be queued behind a resource that is off.
+        const card = (yield* boards.snapshot(projectB)).items.find(
+          (entry) => entry.itemId === held.itemId,
+        );
+        assert.equal(card?.resourceWait?.state, "granted");
+
+        yield* boards.updateBoard({ projectId: projectB, status: "running" });
+        yield* drain;
+        assert.equal(yield* status(held), "working");
       }),
   );
 });
