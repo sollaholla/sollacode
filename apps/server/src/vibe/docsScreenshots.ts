@@ -4,29 +4,53 @@ const DOCS_DIR_SEGMENT = /^(?:docs?|documentation)$/iu;
 const RASTER_IMAGE_BASENAME = /^.+?\.(?:png|jpe?g|webp|gif|bmp|tiff?|avif)$/iu;
 const SCRATCH_DIR_SEGMENT = /^\.solla-cache$/iu;
 
-const IMAGE_NOUN =
-  "(?:screenshots?|images?|diagrams?|figures?|gifs?|pngs?|jpe?gs?|webps?|visuals?|media|charts?|dashboards?|illustrations?|mockups?)";
+// Require the image noun to be the head noun of the phrase (followed by punctuation,
+// end-of-segment, a preposition, or conjunction) rather than a modifier of a feature/doc
+// noun (e.g. "screenshot upload feature", "image cropper", "image gallery docs").
+const IMAGE_HEAD_NOUN_BOUNDARY =
+  "(?=$|[,.;:!?)}\\]]|\\s+(?:in|into|to|under|of|for|from|on|at|inside|and|or|showing|depicting|illustrating|capturing|that|which)\\b)";
+
+const IMAGE_NOUN = `(?:screenshots?|images?|diagrams?|figures?|gifs?|pngs?|jpe?gs?|webps?|charts?|illustrations?|mockups?)${IMAGE_HEAD_NOUN_BOUNDARY}`;
+
+// Strictly repository documentation destinations (never UI-only terms like "dashboard" or "user-facing" alone).
 const DOCS_TARGET =
-  "(?:docs?\\/|documentation|readme|docs?\\b|guide|handbook|manual|dashboard|wiki|\\.mdx?\\b|\\.html?\\b)";
+  "(?:docs?\\/|documentation|readme|\\bdocs\\b|\\bdoc\\b(?=\\s+(?:folder|dir|directory|files?|pages?|images?|screenshots?|diagrams?|figures?|media))|\\.mdx?\\b)";
+
 const DELIVERABLE_VERB =
   "(?:add(?:ing)?|commit(?:ting)?|save|saving|store|storing|include|including|embed(?:ding)?|insert(?:ing)?|update|updating|replace|replacing|create|creating|generate|generating|refresh(?:ing)?|publish(?:ing)?|keep(?:ing)?|allow(?:ing)?|retain(?:ing)?|place|placing|put(?:ting)?|deliver(?:ing)?|ship(?:ping)?|check(?:ing)?\\s+in)";
 const DOCS_EDIT_VERB =
   "(?:add(?:ing)?|update|updating|create|creating|write|writing|build(?:ing)?|document(?:ing)?|refresh(?:ing)?|expand(?:ing)?|enrich(?:ing)?|illustrate|illustrating|generate|generating|publish(?:ing)?|keep(?:ing)?)";
 
-// Short non-bridging gap that never crosses verification verbs or conjunctions.
+// Short non-bridging modifier gap that never crosses conjunctions, verification verbs, or meta-doc words.
 const SHORT_MODIFIER_GAP =
-  "(?:\\s+(?!(?:and|or|but|verify(?:ing)?|test(?:ing)?|check(?:ing)?|prove|proving|attach(?:ing)?)\\b)[a-z0-9_/'-]+){0,5}\\s+";
+  "(?:\\s+(?!(?:and|or|but|for|about|how|when|to|verify(?:ing)?|test(?:ing)?|check(?:ing)?|prove|proving|attach(?:ing)?|instructions?|details?|notes?|info|explaining|describing|documenting|covering|mentioning|referencing)\\b)[a-z0-9_/'-]+){0,5}\\s+";
 
+// Do not treat prose documenting a feature ("document how to add screenshots", "explain adding screenshots") as a deliverable image ask.
+const NOT_PRECEDED_BY_DOC_PROSE =
+  "(?<!\\b(?:document|documenting|explain|explaining|describe|describing|detail|detailing|how\\s+to|for|about|when)\\s+)";
+
+const PAREN_EXAMPLE_CLAUSE = /\([^()]*\b(?:for example|e\.g\.?|i\.e\.?|such as)\b[^()]*\)/giu;
+const INLINE_EXAMPLE_CLAUSE =
+  /\b(?:for example|e\.g\.?|i\.e\.?|such as)\b(?:[^;\n!?]|\.(?!\s|$))*/giu;
 const TRAILING_CONTRAST = /(?:\b(?:instead of|rather than|as opposed to|without)\b[\s\S]*)$/iu;
-const EXAMPLE_CLAUSE = /\b(?:for example|e\.g\.?)\b[^.;\n]*/giu;
 const PROHIBITION_SENTENCE =
   /\b(?:never|don['’]?t|do not|must not|should not|avoid|prevent|forbid|ban|block|flag|prohibit|disallow|stop)\b/iu;
+const SCRATCH_REDIRECT_SENTENCE =
+  /(?:\.solla-cache|SOLLA_SCRATCH_DIR|\bdisplay_image\b|\btemp\s+(?:dir|directory|folder)\b)/iu;
+const PROBLEM_REPORT_SEGMENT =
+  /\b(?:older|previous|prior|earlier|archived|left\b|caused|confusion|still\s+show(?:s|ed|ing)?|pre[- ]?fix)\b/iu;
 const CLEANUP_SEGMENT =
   /\b(?:clean\s*up|stale|unrequested|ad[- ]?hoc|outdated|left\s*behind|stray|orphaned)\b/iu;
 const DELETE_SEGMENT = /\b(?:remove|delete|drop|strip|purge)\b/iu;
 
+const HAS_DELIVERABLE_VERB = new RegExp(
+  `${NOT_PRECEDED_BY_DOC_PROSE}\\b${DELIVERABLE_VERB}\\b`,
+  "iu",
+);
+const HAS_DOCS_TARGET = new RegExp(DOCS_TARGET, "iu");
+
 const VERB_IMAGE_TO_DOCS = new RegExp(
-  `\\b${DELIVERABLE_VERB}\\b${SHORT_MODIFIER_GAP}\\b${IMAGE_NOUN}\\b(?:\\s+(?:of|for|showing)[a-z0-9_/' -]{0,36})?\\s+(?:in|into|to|under|for|inside)\\b[^,;\\n]{0,32}${DOCS_TARGET}`,
+  `${NOT_PRECEDED_BY_DOC_PROSE}\\b${DELIVERABLE_VERB}\\b${SHORT_MODIFIER_GAP}\\b${IMAGE_NOUN}\\b(?:\\s+(?:of|for|showing)[a-z0-9_/' -]{0,36})?\\s+(?:in|into|to|under|for|inside)\\b[^,;\\n]{0,32}${DOCS_TARGET}`,
   "iu",
 );
 const VERB_DOCS_WITH_IMAGE = new RegExp(
@@ -34,18 +58,14 @@ const VERB_DOCS_WITH_IMAGE = new RegExp(
   "iu",
 );
 const VERB_DOCS_IMAGE_COMPOUND = new RegExp(
-  `\\b${DELIVERABLE_VERB}\\b${SHORT_MODIFIER_GAP}\\b(?:docs?|documentation|readme|user[- ]?facing|guide|handbook|manual|dashboard)\\s+${IMAGE_NOUN}\\b`,
-  "iu",
-);
-const DOCS_TYPE_IMAGE_DELIVERABLE = new RegExp(
-  `\\b${DELIVERABLE_VERB}\\b${SHORT_MODIFIER_GAP}\\b${IMAGE_NOUN}\\b`,
+  `${NOT_PRECEDED_BY_DOC_PROSE}\\b${DELIVERABLE_VERB}\\b${SHORT_MODIFIER_GAP}\\b(?:docs?|documentation|readme)\\s+${IMAGE_NOUN}\\b`,
   "iu",
 );
 const OWNER_STEERING_ALLOWS_SCREENSHOTS = new RegExp(
   `\\b(?:keep|commit|allow|include|save|retain|permit|approve)\\b${SHORT_MODIFIER_GAP}\\b(?:screenshots?|images?|pngs?|jpe?gs?|webps?|gifs?|captures?|visuals?)\\b`,
   "iu",
 );
-const ANY_IMAGE_OR_MEDIA_NOUN = new RegExp(`\\b(?:${IMAGE_NOUN}|assets?)\\b`, "iu");
+const ANY_IMAGE_OR_MEDIA_NOUN = new RegExp(`\\b(?:${IMAGE_NOUN}|media|assets?)\\b`, "iu");
 const POSITIVE_SPLIT_BEFORE_DELIVERABLE = new RegExp(`\\band\\s+(?=${DELIVERABLE_VERB}\\b)`, "iu");
 
 export interface VibeDocsScreenshotPolicyContext {
@@ -97,18 +117,30 @@ export function isDocsScreenshotPath(relativePath: string): boolean {
 
 function extractPositiveSegments(raw: string | null | undefined): ReadonlyArray<string> {
   if (!raw || raw.trim().length === 0) return [];
-  const sentences = raw
+  // Strip parenthetical and inline examples BEFORE splitting on `. ` so abbreviations
+  // like `e.g. Engine/docs/foo/a.png, b.png` never break into orphan positive fragments.
+  const withoutExamples = raw
+    .replace(PAREN_EXAMPLE_CLAUSE, " ")
+    .replace(INLINE_EXAMPLE_CLAUSE, " ");
+  const sentences = withoutExamples
     .split(/\r?\n|[.;!?]+(?:\s+|$)/u)
-    .map((entry) => entry.replace(EXAMPLE_CLAUSE, " ").replace(TRAILING_CONTRAST, "").trim())
+    .map((entry) => entry.replace(TRAILING_CONTRAST, "").trim())
     .filter((entry) => entry.length > 0);
   const positive: Array<string> = [];
   for (const sentence of sentences) {
     if (PROHIBITION_SENTENCE.test(sentence)) continue;
+    if (SCRATCH_REDIRECT_SENTENCE.test(sentence)) continue;
     const parts = sentence.split(POSITIVE_SPLIT_BEFORE_DELIVERABLE);
     for (const part of parts) {
       const trimmed = part.trim();
       if (trimmed.length === 0) continue;
-      if (CLEANUP_SEGMENT.test(trimmed) || DELETE_SEGMENT.test(trimmed)) continue;
+      if (
+        CLEANUP_SEGMENT.test(trimmed) ||
+        DELETE_SEGMENT.test(trimmed) ||
+        PROBLEM_REPORT_SEGMENT.test(trimmed)
+      ) {
+        continue;
+      }
       positive.push(trimmed);
     }
   }
@@ -134,18 +166,19 @@ function segmentExplicitlyRequestsDocsImage(
   normalizedPath: string,
   baseName: string,
   subfolders: ReadonlyArray<string>,
-  options: { readonly isDocsItemType: boolean; readonly isOwnerSteering: boolean },
+  options: { readonly isOwnerSteering: boolean },
 ): boolean {
   if (containsPathToken(segment, normalizedPath)) return true;
   if (
     containsPathToken(segment, baseName) &&
-    (new RegExp(`\\b${DELIVERABLE_VERB}\\b`, "iu").test(segment) ||
-      new RegExp(DOCS_TARGET, "iu").test(segment))
+    HAS_DELIVERABLE_VERB.test(segment) &&
+    HAS_DOCS_TARGET.test(segment)
   ) {
     return true;
   }
   if (
     subfolders.length > 0 &&
+    HAS_DELIVERABLE_VERB.test(segment) &&
     ANY_IMAGE_OR_MEDIA_NOUN.test(segment) &&
     subfolders.some((dir) => containsDirToken(segment, dir))
   ) {
@@ -156,9 +189,6 @@ function segmentExplicitlyRequestsDocsImage(
     VERB_DOCS_WITH_IMAGE.test(segment) ||
     VERB_DOCS_IMAGE_COMPOUND.test(segment)
   ) {
-    return true;
-  }
-  if (options.isDocsItemType && DOCS_TYPE_IMAGE_DELIVERABLE.test(segment)) {
     return true;
   }
   if (options.isOwnerSteering && OWNER_STEERING_ALLOWS_SCREENSHOTS.test(segment)) {
@@ -185,7 +215,6 @@ export function filterUnrequestedVibeDocsScreenshots(
     ...extractPositiveSegments(context.description),
   ];
   const steeringSegments = extractPositiveSegments(context.ownerSteering);
-  const isDocsItemType = context.itemType === "docs";
 
   const unrequested: Array<string> = [];
   for (const candidate of candidates) {
@@ -194,7 +223,6 @@ export function filterUnrequestedVibeDocsScreenshots(
     const subfolders = docsSubfolderPrefixes(candidate);
     const requestedByBrief = briefSegments.some((segment) =>
       segmentExplicitlyRequestsDocsImage(segment, candidate, baseName, subfolders, {
-        isDocsItemType,
         isOwnerSteering: false,
       }),
     );
@@ -202,7 +230,6 @@ export function filterUnrequestedVibeDocsScreenshots(
       !requestedByBrief &&
       steeringSegments.some((segment) =>
         segmentExplicitlyRequestsDocsImage(segment, candidate, baseName, subfolders, {
-          isDocsItemType,
           isOwnerSteering: true,
         }),
       );

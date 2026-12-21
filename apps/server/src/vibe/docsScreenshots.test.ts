@@ -73,6 +73,86 @@ describe("filterUnrequestedVibeDocsScreenshots", () => {
         itemType: "bug",
       }),
     ).toEqual(["Engine/docs/road-capture/new-far.png"]);
+
+    // Parenthetical and inline `e.g. ` (with period-space) listing multiple filenames must stay blocked.
+    const multiExamplePaths = [
+      "Engine/docs/road-capture/new-far.png",
+      "Engine/docs/road-capture/old-low.png",
+      "Engine/docs/road-capture/moving.png",
+    ];
+    expect(
+      filterUnrequestedVibeDocsScreenshots(multiExamplePaths, {
+        title: "Clean up verification captures",
+        description:
+          "Older items left screenshots in Engine/docs/road-capture/ (e.g. Engine/docs/road-capture/new-far.png, Engine/docs/road-capture/old-low.png, and moving.png that showed pre-fix patches). Put captures in .solla-cache/ instead.",
+        itemType: "bug",
+      }),
+    ).toEqual([
+      "Engine/docs/road-capture/moving.png",
+      "Engine/docs/road-capture/new-far.png",
+      "Engine/docs/road-capture/old-low.png",
+    ]);
+
+    expect(
+      filterUnrequestedVibeDocsScreenshots(multiExamplePaths, {
+        title: "Keep verification PNGs out of docs",
+        description:
+          "Do not commit verification PNGs, e.g. Engine/docs/road-capture/new-far.png, Engine/docs/road-capture/old-low.png, or Engine/docs/road-capture/moving.png.",
+        itemType: "bug",
+      }),
+    ).toEqual([
+      "Engine/docs/road-capture/moving.png",
+      "Engine/docs/road-capture/new-far.png",
+      "Engine/docs/road-capture/old-low.png",
+    ]);
+  });
+
+  it("still blocks unrequested docs PNGs on UI/game briefs mentioning dashboard or user-facing visuals without repo docs", () => {
+    expect(
+      filterUnrequestedVibeDocsScreenshots(["docs/verify/before.png"], {
+        title: "Improve user-facing visuals on the analytics dashboard",
+        description:
+          "Add charts to the dashboard, update dashboard visuals, and refresh user-facing visuals for mobile and desktop.",
+        itemType: "feature",
+      }),
+    ).toEqual(["docs/verify/before.png"]);
+
+    expect(
+      filterUnrequestedVibeDocsScreenshots(["docs/verify/screenshot.png"], {
+        title: "Fix button spacing",
+        description: "Add the spacing fix shown in screenshot.png.",
+        itemType: "bug",
+      }),
+    ).toEqual(["docs/verify/screenshot.png"]);
+  });
+
+  it("still blocks unrequested docs PNGs when updating markdown docs about screenshot/image features", () => {
+    expect(
+      filterUnrequestedVibeDocsScreenshots(["docs/user/verify-capture.png"], {
+        title: "Document screenshot uploads in docs/user/vibe.md",
+        description:
+          "Update docs/user/vibe.md with the new screenshot upload feature and image gallery documentation.",
+        itemType: "docs",
+      }),
+    ).toEqual(["docs/user/verify-capture.png"]);
+
+    expect(
+      filterUnrequestedVibeDocsScreenshots(["docs/user/verify-capture.png"], {
+        title: "Update docs/user/vibe.md",
+        description:
+          "Update docs/user/vibe.md with instructions for adding screenshots and document adding image attachments in docs/user/vibe.md.",
+        itemType: "docs",
+      }),
+    ).toEqual(["docs/user/verify-capture.png"]);
+
+    expect(
+      filterUnrequestedVibeDocsScreenshots(["docs/user/verify-capture.png"], {
+        title: "Document image cropper and screenshot diffing",
+        description:
+          "Update docs/user/vibe.md with the new image cropper, screenshot diffing, and screenshot mode.",
+        itemType: "docs",
+      }),
+    ).toEqual(["docs/user/verify-capture.png"]);
   });
 
   it("allows docs screenshots explicitly named or requested as deliverables in the brief", () => {
