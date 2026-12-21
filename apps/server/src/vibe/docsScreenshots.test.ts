@@ -197,6 +197,24 @@ describe("filterUnrequestedVibeDocsScreenshots", () => {
         itemType: "docs",
       }),
     ).toEqual([]);
+
+    // Inline example clauses must stop at the sentence-ending period so a following deliverable sentence still counts.
+    expect(
+      filterUnrequestedVibeDocsScreenshots(["docs/dashboards/new.png"], {
+        title: "Update docs",
+        description:
+          "Avoid ad-hoc screenshots, e.g. Engine/docs/old.png. Add docs/dashboards/new.png.",
+        itemType: "docs",
+      }),
+    ).toEqual([]);
+
+    expect(
+      filterUnrequestedVibeDocsScreenshots(["docs/media/new.png"], {
+        title: "Update docs",
+        description: "Remove stale captures such as docs/old.png. Add docs/media/new.png.",
+        itemType: "docs",
+      }),
+    ).toEqual([]);
   });
 
   it("honors explicit positive owner steering while ignoring prohibitive steering", () => {

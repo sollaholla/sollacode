@@ -29,9 +29,9 @@ const SHORT_MODIFIER_GAP =
 const NOT_PRECEDED_BY_DOC_PROSE =
   "(?<!\\b(?:document|documenting|explain|explaining|describe|describing|detail|detailing|how\\s+to|for|about|when)\\s+)";
 
-const PAREN_EXAMPLE_CLAUSE = /\([^()]*\b(?:for example|e\.g\.?|i\.e\.?|such as)\b[^()]*\)/giu;
+const PAREN_EXAMPLE_CLAUSE = /\([^()]*\b(?:for example\b|e\.g\b\.?|i\.e\b\.?|such as\b)[^()]*\)/giu;
 const INLINE_EXAMPLE_CLAUSE =
-  /\b(?:for example|e\.g\.?|i\.e\.?|such as)\b(?:[^;\n!?]|\.(?!\s|$))*/giu;
+  /\b(?:for example\b|e\.g\b\.?|i\.e\b\.?|such as\b)(?:[^.;\n!?]|\.(?!\s|$))*/giu;
 const TRAILING_CONTRAST = /(?:\b(?:instead of|rather than|as opposed to|without)\b[\s\S]*)$/iu;
 const PROHIBITION_SENTENCE =
   /\b(?:never|don['’]?t|do not|must not|should not|avoid|prevent|forbid|ban|block|flag|prohibit|disallow|stop)\b/iu;

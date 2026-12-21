@@ -1570,6 +1570,38 @@ describe("workspaceFingerprint", () => {
           ).toEqual([]);
         }),
     );
+
+    it.effect(
+      "does not flag pre-existing docs screenshots merged in from a distinct release target branch",
+      () =>
+        Effect.gen(function* () {
+          initRepoWithExistingDocsImages();
+          const worktree = makeItemWorktree();
+          write(worktree, "feature.txt", "worktree change\n");
+          git(worktree, "add", "feature.txt");
+          git(worktree, "commit", "--message", "worktree change");
+
+          // Create a separate release target branch that already carries an intentional docs PNG.
+          git(repo, "checkout", "-b", "release");
+          write(repo, "docs/media/readme/release-guide.png", "release branch png\n");
+          git(repo, "add", "docs/media/readme/release-guide.png");
+          git(repo, "commit", "--message", "release branch doc screenshot");
+          git(repo, "checkout", "main");
+
+          const prepared = yield* prepareVibeMergeInWorktree(runner, {
+            root: repo,
+            worktree,
+            targetBranch: "release",
+            title: "Cross-branch release",
+          });
+          expect(prepared.kind).toBe("clean");
+
+          // Diffing against the merged targetBranch must not flag release-guide.png from that target branch.
+          expect(
+            yield* findAddedVibeDocsScreenshots(runner, { worktree, baseBranch: "release" }),
+          ).toEqual([]);
+        }),
+    );
   });
 
   it.effect("commits untracked files even when status.showUntrackedFiles is no", () =>

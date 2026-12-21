@@ -21203,6 +21203,75 @@ describe("review loop stops", () => {
   );
 
   it.effect(
+    "does not falsely flag pre-existing docs screenshots from a distinct release target branch during release audit",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          // Create a separate `release` target branch that already tracks an intentional docs PNG.
+          runGit(world.workspaceRoot, ["checkout", "-b", "release"]);
+          NodeFS.mkdirSync(NodePath.join(world.workspaceRoot, "docs/media/readme"), {
+            recursive: true,
+          });
+          NodeFS.writeFileSync(
+            NodePath.join(world.workspaceRoot, "docs/media/readme/release-guide.png"),
+            "release target png\n",
+          );
+          runGit(world.workspaceRoot, ["add", "docs/media/readme/release-guide.png"]);
+          runGit(world.workspaceRoot, ["commit", "--message", "track release docs png"]);
+          runGit(world.workspaceRoot, ["checkout", "main"]);
+
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({
+            projectId,
+            releaseApproval: "manual",
+          });
+
+          const item = yield* startItem(world);
+          assert.ok(item.worktreePath && item.workerThreadId && item.promptMessageId);
+          NodeFS.writeFileSync(NodePath.join(item.worktreePath, "feature.txt"), "clean code\n");
+
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          yield* boards.submitReview({
+            threadId: review.reviewerThreadId,
+            grades: passingGrades,
+            summary: "Looks good.",
+            evidence: yield* passingEvidence(review.reviewerThreadId),
+          });
+          yield* settleTurn(world, {
+            threadId: review.reviewerThreadId,
+            messageId: review.promptMessageId,
+            state: "completed",
+          });
+          yield* drainSettled;
+
+          const staged = yield* getItem(item.itemId);
+          assert.strictEqual(staged.status, "ready-to-release");
+
+          yield* boards.shipRelease({
+            projectId,
+            itemIds: [item.itemId],
+            targetBranch: "release",
+          });
+          yield* scheduler.drain;
+
+          const auditing = yield* getItem(item.itemId);
+          assert.strictEqual(auditing.status, "merging");
+          assert.strictEqual(auditing.releaseAudit?.targetBranch, "release");
+          assert.ok(auditing.releaseThreadId);
+          const releaseTurn = world.commands.find(
+            (command) =>
+              command.type === "thread.turn.start" && command.threadId === auditing.releaseThreadId,
+          );
+          assert.ok(releaseTurn && releaseTurn.type === "thread.turn.start");
+          assert.include(releaseTurn.message.text, "`release`");
+          assert.notInclude(releaseTurn.message.text, "FLAGGED REPO DOCS SCREENSHOTS");
+          assert.notInclude(releaseTurn.message.text, "docs/media/readme/release-guide.png");
+        }),
+      ),
+  );
+
+  it.effect(
     "excludes actively deploying done items from snapshot keptWorktreeCount until deploy finishes",
     () => {
       const world = newWorld();
