@@ -1723,6 +1723,9 @@ export const make = Effect.gen(function* () {
   const threadHasLiveTrackedProcesses = Effect.fn("VibeScheduler.threadHasLiveTrackedProcesses")(
     function* (threadId: ThreadId, onUnknown = false) {
       if (!store.processes) return false;
+      const liveResult = yield* store.processes.hasLiveProcesses(threadId).pipe(Effect.result);
+      if (liveResult._tag === "Failure") return onUnknown;
+      if (!liveResult.success) return false;
       // Warm persistent provider CLIs stay enrolled in `vibe_process_sessions`
       // while idle between turns. When the live provider session itself reports
       // idle (no active turn or background tasks), do not treat that warm CLI
@@ -1735,14 +1738,12 @@ export const make = Effect.gen(function* () {
           const liveMatching = sessions.value.filter(
             (s) => s.threadId === threadId && s.status !== "closed",
           );
-          if (liveMatching.length > 0) {
-            return providerHasThreadWork(liveMatching, threadId);
+          if (liveMatching.length > 0 && !providerHasThreadWork(liveMatching, threadId)) {
+            return false;
           }
         }
       }
-      return yield* store.processes
-        .hasLiveProcesses(threadId)
-        .pipe(Effect.orElseSucceed(() => onUnknown));
+      return true;
     },
   );
 
