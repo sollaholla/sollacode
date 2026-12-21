@@ -139,17 +139,23 @@ function makeFakeNativeAdapter() {
   };
 }
 
+// Shared mode must never leave ordinary board items paused or outside auto-dequeue.
+function assertOrdinaryItemsStayQueued(text: string) {
+  assert.include(
+    text,
+    "Leave ordinary items' schedule unset; never pause them or auto-dequeue for shared mode.",
+  );
+  assert.include(text, "owner approvals, human signoff, release/external-action gates");
+}
+
 function assertDirectWorkAndBoundaryPolicy(text: string) {
   // Retains strict shared-mode bans and authorized workspace_consult boundaries.
   assert.include(text, "never spawn subagents, delegate to them or open chats");
   assert.include(
     text,
-    "This ban does not apply to authorized vibe_board triage, queueing or automatic board processing.",
+    "Authorized vibe_board work and automatic Builder/Reviewer/Advisor runs are exempt.",
   );
-  assert.include(
-    text,
-    "Do not disable schedules or hold ordinary items solely because of shared mode.",
-  );
+  assertOrdinaryItemsStayQueued(text);
   assert.include(
     text,
     "If explicitly authorized, use workspace_consult with an existing threadId (never projectId)",
@@ -191,8 +197,9 @@ describe("Shared mode direct subagent-work policy", () => {
     assert.include(limitedPolicy, "Shared Backend subagent limit");
     assert.include(
       limitedPolicy,
-      "this cap does not apply to authorized vibe_board triage, queueing or automatic board processing.",
+      "authorized vibe_board work and automatic Builder/Reviewer/Advisor runs are exempt.",
     );
+    assertOrdinaryItemsStayQueued(limitedPolicy);
     assert.include(
       limitedPolicy,
       "If explicitly authorized, use workspace_consult with an existing threadId (never projectId)",

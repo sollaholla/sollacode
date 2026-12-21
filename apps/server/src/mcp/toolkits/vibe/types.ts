@@ -581,7 +581,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)).annotate({
     description:
-      "Optional one-time or recurring schedule for create_item or update_item (pass null on update_item to clear/unschedule). Supports { kind: 'once', runAt, timezone?, enabled? }, { kind: 'interval', everyMinutes, startAt?, timezone?, enabled? }, { kind: 'daily', hour, minute, timezone, enabled? }, { kind: 'weekly', weekdays: [0..6], hour, minute, timezone, enabled? }, or { kind: 'cron', expression: '<min> <hour> <dom> <mon> <dow>', timezone, enabled? }. Scheduled items run in place and never duplicate in the queue.",
+      "Optional one-time or recurring schedule for create_item or update_item (pass null on update_item to clear/unschedule). Supports { kind: 'once', runAt, timezone?, enabled? }, { kind: 'interval', everyMinutes, startAt?, timezone?, enabled? }, { kind: 'daily', hour, minute, timezone, enabled? }, { kind: 'weekly', weekdays: [0..6], hour, minute, timezone, enabled? }, or { kind: 'cron', expression: '<min> <hour> <dom> <mon> <dow>', timezone, enabled? }. Scheduled items run in place and never duplicate in the queue. Omit for ordinary queue items: auto-dequeue starts them. enabled: false holds the item as Schedule paused, so set it only when the owner asks for a pause.",
   }),
   fromTag: Schema.optional(Schema.NullOr(VibeTag)).annotate({
     description: "For rename_tag: existing custom tag name to rename.",
