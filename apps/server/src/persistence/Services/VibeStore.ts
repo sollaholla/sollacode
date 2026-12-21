@@ -1256,7 +1256,11 @@ export interface VibeStoreShape {
     readonly threadId: ThreadId;
     readonly cancelledAt: IsoDateTime;
   }) => Effect.Effect<ReadonlyArray<ProjectId>, ProjectionRepositoryError>;
-  readonly hasAutoIntakeStopAfterLatestTurnStart: (
+  /**
+   * Whether someone stopped the chat's latest turn. Stops the server sends itself
+   * (question cards, approvals, recovery) and stops of earlier turns do not count.
+   */
+  readonly userStoppedLatestAutoIntakeTurn: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, ProjectionRepositoryError>;
   readonly listAutoIntakeRuns: (input?: {

@@ -5636,7 +5636,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.mapError(mapStoreError("VibeStore.cancelRunningAutoIntakeRunsByThread")),
         ),
 
-      hasAutoIntakeStopAfterLatestTurnStart: (threadId) =>
+      userStoppedLatestAutoIntakeTurn: (threadId) =>
         sql<{ stopped: number }>`
           WITH latest_start AS (
             SELECT MAX(sequence) AS seq
@@ -5652,11 +5652,12 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               AND aggregate_kind = 'thread'
               AND stream_id = ${threadId}
               AND event_type IN ('thread.turn-interrupt-requested', 'thread.session-stop-requested')
+              AND actor_kind = 'client'
               AND sequence > latest_start.seq
           ) AS "stopped"
         `.pipe(
           Effect.map((rows) => (rows[0]?.stopped ?? 0) !== 0),
-          Effect.mapError(mapStoreError("VibeStore.hasAutoIntakeStopAfterLatestTurnStart")),
+          Effect.mapError(mapStoreError("VibeStore.userStoppedLatestAutoIntakeTurn")),
         ),
 
       listAutoIntakeRuns: (input) =>

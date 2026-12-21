@@ -248,6 +248,53 @@ const makeTestLayer = (world: TestWorld) => {
   return Layer.mergeAll(database, store, boards);
 };
 
+type IntakeThreadEventType =
+  | "thread.turn-start-requested"
+  | "thread.turn-interrupt-requested"
+  | "thread.session-stop-requested";
+
+/** Appends persisted thread events; `actorKind` separates the person's Stop from the server's own. */
+const makeThreadEventInserter = (sql: SqlClient.SqlClient) => {
+  let seq = 0;
+  return (
+    threadId: ThreadId,
+    eventType: IntakeThreadEventType,
+    occurredAt: string,
+    actorKind: "client" | "server" = "client",
+  ) => {
+    seq += 1;
+    return sql`
+      INSERT INTO orchestration_events (
+        event_id, aggregate_kind, stream_id, stream_version, event_type,
+        occurred_at, command_id, causation_event_id, correlation_id, actor_kind, payload_json, metadata_json
+      ) VALUES (
+        ${`evt-intake-${seq}`}, 'thread', ${threadId}, ${seq}, ${eventType},
+        ${occurredAt}, ${`${actorKind === "server" ? "server:" : ""}cmd-${seq}`}, NULL, NULL,
+        ${actorKind}, '{}', '{}'
+      )
+    `;
+  };
+};
+
+/** Ends the chat's current turn, the way a provider's last event would. */
+const settleShell = (
+  world: TestWorld,
+  threadId: ThreadId,
+  state: "completed" | "incomplete" | "interrupted",
+  sessionStatus: "ready" | "stopped",
+) => {
+  const shell = world.shells.get(threadId)!;
+  world.shells.set(threadId, {
+    ...shell,
+    latestTurn: {
+      ...shell.latestTurn!,
+      state,
+      completedAt: IsoDateTime.make("2026-01-01T00:05:00.000Z"),
+    },
+    session: { ...shell.session!, status: sessionStatus, activeTurnId: null, lastError: null },
+  });
+};
+
 describe("VibeBoards failed Auto intake durability and recovery", () => {
   it.effect(
     "queues overlapping Auto-route requests onto the single shared chat, steers only the active turn, and never restarts finished routing",
@@ -1126,31 +1173,9 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
       return Effect.gen(function* () {
         yield* runMigrations();
         const boards = yield* VibeBoards;
-        const sql = yield* SqlClient.SqlClient;
+        const insertEvent = makeThreadEventInserter(yield* SqlClient.SqlClient);
 
-        let seq = 0;
-        const insertEvent = (
-          threadId: ThreadId,
-          eventType:
-            | "thread.turn-start-requested"
-            | "thread.turn-interrupt-requested"
-            | "thread.session-stop-requested",
-          occurredAt: string,
-        ) => {
-          seq += 1;
-          const eventId = `evt-intake-${seq}`;
-          return sql`
-            INSERT INTO orchestration_events (
-              event_id, aggregate_kind, stream_id, stream_version, event_type,
-              occurred_at, command_id, causation_event_id, correlation_id, actor_kind, payload_json, metadata_json
-            ) VALUES (
-              ${eventId}, 'thread', ${threadId}, ${seq}, ${eventType},
-              ${occurredAt}, ${`cmd-${seq}`}, NULL, NULL, 'client', '{}', '{}'
-            )
-          `;
-        };
-
-        // 1. User cancels an in-progress Auto-route (direct cancel persistence + queued sibling preserved).
+        // 1. User cancels an in-progress Auto-route (queued sibling preserved).
         const run1 = yield* boards.autoIntake({
           projectId: projectA,
           prompt: "Cancel this auto-route",
@@ -1162,12 +1187,17 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
         const sharedThreadId = run1.threadId;
         assert.equal(run2.threadId, sharedThreadId);
 
-        const cancelledAt = IsoDateTime.make("2026-01-01T00:00:30.000Z");
-        const cancelledProjects = yield* boards.store.cancelRunningAutoIntakeRunsByThread({
-          threadId: sharedThreadId,
-          cancelledAt,
-        });
-        assert.deepEqual(cancelledProjects, [projectA]);
+        yield* insertEvent(
+          sharedThreadId,
+          "thread.turn-start-requested",
+          "2026-01-01T00:00:01.000Z",
+        );
+        yield* insertEvent(
+          sharedThreadId,
+          "thread.turn-interrupt-requested",
+          "2026-01-01T00:00:30.000Z",
+        );
+        yield* boards.cancelStoppedAutoIntake(sharedThreadId);
 
         // While the provider session is still tearing down:
         // - overview routing count drops from 2 to 1 (only queued run2 remains pending)
@@ -1220,7 +1250,7 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
           [["Queued behind cancelled route", "running"]],
         );
 
-        // 2. Event-log fallback: if reconcile runs after thread.turn-interrupt-requested (before direct cancel),
+        // 2. Event-log fallback: if reconcile runs after thread.turn-interrupt-requested (before the live cancel),
         // even a trailing "completed" turn still settles as "cancelled" instead of "no_routing_result".
         yield* insertEvent(
           sharedThreadId,
@@ -1345,6 +1375,74 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
       }).pipe(Effect.provide(makeTestLayer(world)));
     },
   );
+
+  it.effect("keeps a route the server itself stopped as a retryable failure", () => {
+    const world: TestWorld = { commands: [], shells: new Map(), defaultModel: model };
+    return Effect.gen(function* () {
+      yield* runMigrations();
+      const boards = yield* VibeBoards;
+      const insertEvent = makeThreadEventInserter(yield* SqlClient.SqlClient);
+
+      for (const [eventType, turnState, sessionStatus, failureKind] of [
+        // A question or approval card ends its own turn.
+        ["thread.turn-interrupt-requested", "interrupted", "ready", "interrupted"],
+        // Recovery stops a session whose turn the provider already dropped.
+        ["thread.session-stop-requested", "incomplete", "stopped", "no_routing_result"],
+      ] as const) {
+        const run = yield* boards.autoIntake({ projectId: projectA, prompt: `Route ${eventType}` });
+        yield* insertEvent(run.threadId, "thread.turn-start-requested", "2026-01-01T00:00:01.000Z");
+        yield* insertEvent(run.threadId, eventType, "2026-01-01T00:00:02.000Z", "server");
+        yield* boards.cancelStoppedAutoIntake(run.threadId);
+        settleShell(world, run.threadId, turnState, sessionStatus);
+        yield* boards.reconcileAutoIntakeRuns();
+
+        const record = Option.getOrThrow(yield* boards.store.getAutoIntakeRun(run.intakeId!));
+        assert.equal(record.status, "failed", eventType);
+        assert.equal(record.failureKind, failureKind);
+      }
+      assert.equal((yield* boards.snapshot(projectA)).autoIntakeRuns?.length, 2);
+    }).pipe(Effect.provide(makeTestLayer(world)));
+  });
+
+  it.effect("never lets a late stop for one route cancel the next route on the shared chat", () => {
+    const world: TestWorld = { commands: [], shells: new Map(), defaultModel: model };
+    return Effect.gen(function* () {
+      yield* runMigrations();
+      const boards = yield* VibeBoards;
+      const insertEvent = makeThreadEventInserter(yield* SqlClient.SqlClient);
+
+      const first = yield* boards.autoIntake({ projectId: projectA, prompt: "Stopped route" });
+      const next = yield* boards.autoIntake({ projectId: projectA, prompt: "Next route" });
+      const statusOf = (run: typeof first) =>
+        boards.store
+          .getAutoIntakeRun(run.intakeId!)
+          .pipe(Effect.map((record) => Option.getOrThrow(record).status));
+
+      yield* insertEvent(first.threadId, "thread.turn-start-requested", "2026-01-01T00:00:01.000Z");
+      yield* insertEvent(
+        first.threadId,
+        "thread.turn-interrupt-requested",
+        "2026-01-01T00:00:02.000Z",
+      );
+      settleShell(world, first.threadId, "interrupted", "ready");
+      // A routine pass settles the stopped route and starts the next one first.
+      yield* boards.reconcileAutoIntakeRuns();
+      yield* insertEvent(next.threadId, "thread.turn-start-requested", "2026-01-01T00:00:03.000Z");
+      assert.deepEqual([yield* statusOf(first), yield* statusOf(next)], ["cancelled", "running"]);
+
+      // Only now is the first route's stop event handled.
+      yield* boards.cancelStoppedAutoIntake(first.threadId);
+      assert.equal(yield* statusOf(next), "running");
+
+      yield* insertEvent(
+        next.threadId,
+        "thread.session-stop-requested",
+        "2026-01-01T00:00:04.000Z",
+      );
+      yield* boards.cancelStoppedAutoIntake(next.threadId);
+      assert.equal(yield* statusOf(next), "cancelled");
+    }).pipe(Effect.provide(makeTestLayer(world)));
+  });
 
   it.effect("wakes scheduler immediately on intake turn interruption and session stop events", () =>
     Effect.sync(() => {

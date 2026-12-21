@@ -982,6 +982,11 @@ export interface VibeBoardsShape {
     readonly itemId?: VibeItemId | null;
     readonly targetThreadId?: ThreadId | null;
   }) => Effect.Effect<void>;
+  /**
+   * Settles a route as cancelled as soon as someone stops its turn. Safe to call for
+   * any stop on an Auto-route chat: a late one never touches a newer route.
+   */
+  readonly cancelStoppedAutoIntake: (threadId: ThreadId) => Effect.Effect<void>;
   readonly reconcileAutoIntakeRuns: (
     projectId?: ProjectId,
     options?: { readonly deletedThreadId?: ThreadId },
@@ -12691,6 +12696,22 @@ export const make = Effect.gen(function* () {
       Effect.ignoreCause({ log: true }),
     );
 
+  // The board lock keeps the check and the write together: starting the next
+  // queued route on this chat also holds it, so that route is never cancelled.
+  const cancelStoppedAutoIntake: VibeBoardsShape["cancelStoppedAutoIntake"] = (threadId) =>
+    withLock(
+      Effect.gen(function* () {
+        if (!(yield* store.userStoppedLatestAutoIntakeTurn(threadId))) return [];
+        return yield* store.cancelRunningAutoIntakeRunsByThread({
+          threadId,
+          cancelledAt: yield* nowIso,
+        });
+      }),
+    ).pipe(
+      Effect.flatMap((projectIds) => Effect.forEach(projectIds, changed, { discard: true })),
+      Effect.ignoreCause({ log: true }),
+    );
+
   const reconcileAutoIntakeRuns: VibeBoardsShape["reconcileAutoIntakeRuns"] = (
     projectId,
     options,
@@ -12749,7 +12770,7 @@ export const make = Effect.gen(function* () {
             deletedThreadId !== undefined && run.threadId === deletedThreadId;
           if (!explicitlyDeleted && ageMs < 15_000) continue;
           const stoppedByUser = yield* store
-            .hasAutoIntakeStopAfterLatestTurnStart(run.threadId)
+            .userStoppedLatestAutoIntakeTurn(run.threadId)
             .pipe(Effect.orElseSucceed(() => false));
           const failureKind: VibeAutoIntakeFailureKind = explicitlyDeleted
             ? "interrupted"
@@ -12794,7 +12815,7 @@ export const make = Effect.gen(function* () {
         if (isAutoIntakeShellStillActive(shell, ageMs, updatedMs)) continue;
 
         const stoppedByUser = yield* store
-          .hasAutoIntakeStopAfterLatestTurnStart(run.threadId)
+          .userStoppedLatestAutoIntakeTurn(run.threadId)
           .pipe(Effect.orElseSucceed(() => false));
         const turnState = shell.latestTurn?.state ?? null;
         const failureKind: VibeAutoIntakeFailureKind =
@@ -16598,6 +16619,7 @@ export const make = Effect.gen(function* () {
     retryAutoIntake,
     dismissAutoIntake,
     recordAutoIntakeRouting,
+    cancelStoppedAutoIntake,
     reconcileAutoIntakeRuns,
     renameTag,
     repositorySuggestions,

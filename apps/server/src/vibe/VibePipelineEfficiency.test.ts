@@ -514,6 +514,66 @@ describe("Vibe pipeline efficiency optimizations", () => {
   );
 
   it.effect(
+    "settles an Auto-route as cancelled while its stopped turn is still tearing down",
+    () => {
+      const world: TestWorld = {
+        commands: [],
+        shells: new Map(),
+        workspaceRoot: "/nonexistent/vibe-project",
+      };
+      return Effect.scoped(
+        Effect.gen(function* () {
+          yield* runMigrations();
+          const sql = yield* SqlClient.SqlClient;
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          yield* scheduler.start();
+          const run = yield* boards.autoIntake({ projectId, prompt: "Cancel this route" });
+
+          const now = DateTime.formatIso(yield* DateTime.now);
+          for (const [version, eventType] of [
+            "thread.turn-start-requested",
+            "thread.turn-interrupt-requested",
+          ].entries()) {
+            yield* sql`
+            INSERT INTO orchestration_events (
+              event_id, aggregate_kind, stream_id, stream_version, event_type,
+              occurred_at, command_id, actor_kind, payload_json, metadata_json
+            ) VALUES (
+              ${`evt-${version}`}, 'thread', ${run.threadId}, ${version}, ${eventType},
+              ${now}, ${`cmd-${version}`}, 'client', '{}', '{}'
+            )
+          `;
+          }
+
+          const snapshotStatus = boards
+            .snapshot(projectId)
+            .pipe(Effect.map((snapshot) => snapshot.activeAutoIntakeRuns?.[0]?.status));
+          assert.strictEqual(yield* snapshotStatus, "running");
+
+          // The scheduler subscribes in the background, so repeat the event until it lands.
+          const liveClock = Clock.Clock.defaultValue();
+          const deadline = (yield* liveClock.currentTimeMillis) + 5_000;
+          while (
+            (yield* snapshotStatus) === "running" &&
+            (yield* liveClock.currentTimeMillis) < deadline
+          ) {
+            yield* PubSub.publish(world.events!, {
+              type: "thread.turn-interrupt-requested",
+              payload: { threadId: run.threadId, createdAt: now },
+            } as OrchestrationEvent);
+            yield* liveClock.sleep(Duration.millis(5));
+          }
+
+          assert.strictEqual(world.shells.get(run.threadId)?.session?.status, "running");
+          assert.strictEqual(yield* snapshotStatus, "cancelled");
+          assert.deepEqual((yield* boards.snapshot(projectId)).autoIntakeRuns ?? [], []);
+        }),
+      ).pipe(Effect.provide(makeTestLayer(world)));
+    },
+  );
+
+  it.effect(
     "sends only the revision delta diff (round1..round2) to a warm reused reviewer on Round 2+",
     () => {
       const scratch = NodeFS.realpathSync.native(

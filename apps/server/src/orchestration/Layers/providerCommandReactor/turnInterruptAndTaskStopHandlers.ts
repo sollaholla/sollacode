@@ -1,4 +1,4 @@
-import { isVibeDeployThreadId, isVibeIntakeThreadId, IsoDateTime } from "@t3tools/contracts";
+import { isVibeDeployThreadId, IsoDateTime } from "@t3tools/contracts";
 import { VIBE_PAUSE_COMMAND_PREFIX } from "../../../persistence/Services/VibeStore.ts";
 import * as Effect from "effect/Effect";
 
@@ -114,16 +114,6 @@ export function makeTurnInterruptAndTaskStopHandlers(
           threadId,
           intent: "cancelled",
           recordedAt: IsoDateTime.make(event.payload.createdAt),
-        })
-        .pipe(Effect.ignoreCause({ log: true }));
-    }
-    if (isVibeIntakeThreadId(threadId)) {
-      // Persist explicit cancellation BEFORE tearing down the provider turn/session
-      // so trailing completion events or reconciliation never turn it into a failure.
-      yield* vibeStore
-        .cancelRunningAutoIntakeRunsByThread({
-          threadId,
-          cancelledAt: IsoDateTime.make(event.payload.createdAt),
         })
         .pipe(Effect.ignoreCause({ log: true }));
     }
