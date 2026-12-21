@@ -8222,6 +8222,7 @@ export const make = Effect.gen(function* () {
           readonly noteText: string;
         }> = [];
         const resourceWaitChangedProjects = new Set<ProjectId>();
+        const deviceResources = yield* loadEffectiveDeviceResources(store);
         let claimedNewWorktrees = 0;
         let progressed = true;
         while (progressed && active.length + started.length < VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) {
@@ -8273,10 +8274,7 @@ export const make = Effect.gen(function* () {
                 continue;
               }
               const now = yield* nowIso;
-              const { summary, granted, off } = describeGrantedLeases(
-                itemLeases,
-                yield* loadEffectiveDeviceResources(store),
-              );
+              const { summary, granted, off } = describeGrantedLeases(itemLeases, deviceResources);
               const isPreStartWait = waiting.workerThreadId === null;
               const resumed: VibeItemRecord = {
                 ...waiting,
