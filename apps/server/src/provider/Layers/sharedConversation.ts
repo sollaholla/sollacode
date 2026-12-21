@@ -591,6 +591,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         .sendTurn({
           threadId: host.id,
           modelSelection: host.selection,
+          ...hostTurnDefaults({ steer: true }),
           input: cancelInput,
           liveSteerTarget: { providerInstanceId: instanceId, activeTurnId: nativeTurn },
         })

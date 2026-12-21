@@ -850,4 +850,82 @@ describe("Shared mode effort propagation, attention handling, and anti-shortcutt
         assert.equal((completed[1]!.payload as { state: string }).state, "failed");
       }),
   );
+
+  it.effect(
+    "preserves tokenOptimizerEnabled and autoCompactionThresholdPercentage on cancel() live-steer while a sibling remains active",
+    () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("claudeAgent");
+        const instanceId = ProviderInstanceId.make("claudeAgent");
+        const fx = yield* makeRecordingNativeAdapter({ driver, instanceId });
+        const shared = yield* makeSharedConversation(
+          fx.native,
+          instanceId,
+          "/",
+          Effect.succeed(true),
+        );
+        yield* Stream.runDrain(shared.streamEvents).pipe(Effect.forkScoped);
+
+        const selection: ModelSelection = {
+          instanceId,
+          model: "claude-opus-4-6",
+          options: [{ id: "effort", value: "high" }],
+        };
+        const chatA = ThreadId.make("chat-cancel-a");
+        const chatB = ThreadId.make("chat-cancel-b");
+        yield* shared.startSession({
+          threadId: chatA,
+          provider: driver,
+          providerInstanceId: instanceId,
+          cwd: "/workspace/a",
+          runtimeMode: "full-access",
+          modelSelection: selection,
+          autoCompactionThresholdPercentage: 80,
+          tokenOptimizerEnabled: true,
+        });
+        yield* shared.startSession({
+          threadId: chatB,
+          provider: driver,
+          providerInstanceId: instanceId,
+          cwd: "/workspace/b",
+          runtimeMode: "full-access",
+          modelSelection: selection,
+          autoCompactionThresholdPercentage: 80,
+          tokenOptimizerEnabled: true,
+        });
+
+        const turnA = yield* shared.sendTurn({
+          threadId: chatA,
+          input: "Work on task A",
+          messageText: "Work on task A",
+          interactionMode: "default",
+          modelSelection: selection,
+          autoCompactionThresholdPercentage: 80,
+          tokenOptimizerEnabled: true,
+        });
+        const turnB = yield* shared.sendTurn({
+          threadId: chatB,
+          input: "Work on task B",
+          messageText: "Work on task B",
+          interactionMode: "default",
+          modelSelection: selection,
+          autoCompactionThresholdPercentage: 80,
+          tokenOptimizerEnabled: true,
+        });
+
+        // Cancel chatA while chatB is still active -> cancel() live-steer must preserve host options.
+        yield* shared.interruptTurn(chatA, turnA.turnId);
+        const cancelCall = fx.sendCalls.at(-1);
+        assert.isDefined(cancelCall);
+        const cancelPayload = JSON.parse(cancelCall!.input ?? "{}") as { readonly type?: string };
+        assert.equal(cancelPayload.type, "cancel");
+        assert.equal(cancelCall!.tokenOptimizerEnabled, true);
+        assert.equal(cancelCall!.autoCompactionThresholdPercentage, 80);
+        assert.deepEqual(cancelCall!.modelSelection, selection);
+        assert.isUndefined(cancelCall!.interactionMode);
+
+        yield* fx.emitReply(chatB, turnB.turnId, "final", "B done.", true);
+        yield* shared.stopAll();
+      }),
+  );
 });

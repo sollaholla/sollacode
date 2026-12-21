@@ -186,8 +186,8 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
                   providerInstanceId: bindingInstanceId,
                   runtimeMode: input.binding.runtimeMode ?? "full-access",
                   ...(persistedCwd !== undefined ? { cwd: persistedCwd } : {}),
-                  ...(persistedModelSelection !== undefined
-                    ? { modelSelection: persistedModelSelection }
+                  ...(effectiveModelSelection !== undefined
+                    ? { modelSelection: effectiveModelSelection }
                     : {}),
                   sourceMessageId: input.sourceMessageId ?? null,
                   ...(pendingContextRecovery !== undefined

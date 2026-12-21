@@ -1,10 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsoleInEffect:off - Gated live parity benchmark comparing standard vs shared mode against real Codex CLI.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  DEFAULT_MODEL,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
@@ -24,6 +26,20 @@ import { makeCodexAdapter } from "./CodexAdapter.ts";
 import { makeSharedConversation } from "./sharedConversation.ts";
 
 const LIVE_ENABLED = process.env["SOLLA_LIVE_SHARED_PARITY"] === "1";
+
+function resolveLiveParityModel(): string {
+  const explicit = process.env["SOLLA_LIVE_PARITY_MODEL"]?.trim();
+  if (explicit) return explicit;
+  const codexHome = process.env["CODEX_HOME"]?.trim() || NodePath.join(NodeOS.homedir(), ".codex");
+  try {
+    const raw = NodeFS.readFileSync(NodePath.join(codexHome, "config.toml"), "utf8");
+    const match = /^\s*model\s*=\s*["']([^"']+)["']/m.exec(raw);
+    if (match?.[1]?.trim()) return match[1].trim();
+  } catch {
+    // Fall back to the contract default if no local Codex config is present.
+  }
+  return DEFAULT_MODEL;
+}
 
 const FIXTURE_FILES: Readonly<Record<string, string>> = {
   "range.mjs": `/**
@@ -209,7 +225,7 @@ function runLiveCodexTask(mode: "standard" | "shared") {
     const instanceId = ProviderInstanceId.make("codex");
     const modelSelection: ModelSelection = {
       instanceId,
-      model: process.env["SOLLA_LIVE_PARITY_MODEL"] ?? "gpt-5.4",
+      model: resolveLiveParityModel(),
       options: [
         { id: "reasoningEffort", value: process.env["SOLLA_LIVE_PARITY_EFFORT"] ?? "high" },
       ],
@@ -257,6 +273,27 @@ function runLiveCodexTask(mode: "standard" | "shared") {
             Deferred.doneUnsafe(
               done,
               Effect.succeed({ state: event.payload.state, text: replyText }),
+            );
+          } else if (event.type === "runtime.error") {
+            Deferred.doneUnsafe(
+              done,
+              Effect.succeed({ state: `error:${event.payload.message}`, text: replyText }),
+            );
+          } else if (event.type === "session.exited") {
+            Deferred.doneUnsafe(
+              done,
+              Effect.succeed({
+                state: `exited:${event.payload.reason ?? "unknown"}`,
+                text: replyText,
+              }),
+            );
+          } else if (event.type === "session.state.changed" && event.payload.state === "error") {
+            Deferred.doneUnsafe(
+              done,
+              Effect.succeed({
+                state: `error:${event.payload.reason ?? "session error"}`,
+                text: replyText,
+              }),
             );
           }
         }),
@@ -307,7 +344,7 @@ describe.skipIf(!LIVE_ENABLED)("Shared mode live parity benchmark (real Codex CL
           JSON.stringify(
             {
               benchmark: "live-shared-mode-parity",
-              model: process.env["SOLLA_LIVE_PARITY_MODEL"] ?? "gpt-5.4",
+              model: resolveLiveParityModel(),
               effort: process.env["SOLLA_LIVE_PARITY_EFFORT"] ?? "high",
               standard,
               shared,
