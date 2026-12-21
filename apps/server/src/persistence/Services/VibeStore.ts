@@ -922,11 +922,12 @@ export interface VibeStoreShape {
     turnId: TurnId,
     builderMessageId: MessageId,
   ) => Effect.Effect<boolean, ProjectionRepositoryError>;
-  /** Only a failed/interrupted startup-resumed turn in the unbroken chain rooted at builderMessageId may auto-recover. */
+  /** Only a failed/interrupted startup-resumed turn (or follow-up recovery turn when allowRootTurn is true) in the unbroken chain rooted at builderMessageId may auto-recover. */
   readonly failedStartupResumedBuilderTurn: (
     threadId: ThreadId,
     turnId: TurnId,
     builderMessageId: MessageId,
+    allowRootTurn?: boolean,
   ) => Effect.Effect<boolean, ProjectionRepositoryError>;
   /** Open `user-input.requested` cards for one Vibe thread, oldest first. */
   readonly listOpenUserInputRequests: (

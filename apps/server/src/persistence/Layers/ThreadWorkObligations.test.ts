@@ -1749,8 +1749,40 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
           updatedAt: later,
         }),
       );
+      // Exact incident shape: startup-resume obligation keyed directly to interrupted
+      // turn A must also admit when human/consultation follow-ups were durably delivered
+      // to startup-resumed turn B or unbroken synthetic descendant C (row_id > A.row_id).
+      yield* repository.cancelByThread({
+        threadId: resumedThreadId,
+        mode: "thread-terminal",
+        updatedAt: later,
+        blockedReason: "test reset for startup-resume admission check",
+      });
+      yield* repository.insert({
+        obligationId: `thread-work:startup-resume:${resumedThreadId}:${resumedTurnA}`,
+        threadId: resumedThreadId,
+        sourceTurnId: resumedTurnA,
+        kind: "startup-resume",
+        state: "executing",
+        providerInstanceId,
+        attempt: 1,
+        nextAttemptAt: null,
+        claimedAt: now,
+        leaseExpiresAt: later,
+        blockedReason: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      assert.isTrue(
+        yield* repository.tryAdmitSyntheticDispatch({
+          obligationId: `thread-work:startup-resume:${resumedThreadId}:${resumedTurnA}`,
+          expectedAttempt: 1,
+          updatedAt: later,
+        }),
+      );
 
-      // A genuinely unabsorbed follow-up after the resumed turn MUST still block admission.
+      // A genuinely unabsorbed follow-up after the resumed turn MUST still block admission
+      // for both active-turn-recovery and startup-resume obligations.
       yield* sql`
         INSERT INTO orchestration_events (
           event_id, aggregate_kind, stream_id, stream_version, event_type,
@@ -1763,7 +1795,35 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
       `;
       assert.isFalse(
         yield* repository.tryAdmitSyntheticDispatch({
-          obligationId: `thread-work:active-turn-recovery:${resumedThreadId}:turn-start:${resumedSourceMsg}`,
+          obligationId: `thread-work:startup-resume:${resumedThreadId}:${resumedTurnA}`,
+          expectedAttempt: 1,
+          updatedAt: later,
+        }),
+      );
+      yield* repository.cancelByThread({
+        threadId: resumedThreadId,
+        mode: "thread-terminal",
+        updatedAt: later,
+        blockedReason: "test reset for active-turn-recovery negative check",
+      });
+      yield* repository.insert({
+        obligationId: `thread-work:active-turn-recovery:${resumedThreadId}:turn-start:${resumedSourceMsg}:recheck`,
+        threadId: resumedThreadId,
+        sourceTurnId: TurnId.make(`turn-start:${resumedSourceMsg}`),
+        kind: "active-turn-recovery",
+        state: "executing",
+        providerInstanceId,
+        attempt: 1,
+        nextAttemptAt: null,
+        claimedAt: now,
+        leaseExpiresAt: later,
+        blockedReason: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      assert.isFalse(
+        yield* repository.tryAdmitSyntheticDispatch({
+          obligationId: `thread-work:active-turn-recovery:${resumedThreadId}:turn-start:${resumedSourceMsg}:recheck`,
           expectedAttempt: 1,
           sourceMessageId: resumedSourceMsg,
           updatedAt: later,
@@ -1826,6 +1886,34 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
           obligationId: `thread-work:active-turn-recovery:${brokenChainThreadId}:turn-start:${brokenSourceMsg}`,
           expectedAttempt: 1,
           sourceMessageId: brokenSourceMsg,
+          updatedAt: later,
+        }),
+      );
+      yield* repository.cancelByThread({
+        threadId: brokenChainThreadId,
+        mode: "thread-terminal",
+        updatedAt: later,
+        blockedReason: "test reset for broken-chain startup-resume check",
+      });
+      yield* repository.insert({
+        obligationId: `thread-work:startup-resume:${brokenChainThreadId}:${brokenTurnA}`,
+        threadId: brokenChainThreadId,
+        sourceTurnId: brokenTurnA,
+        kind: "startup-resume",
+        state: "executing",
+        providerInstanceId,
+        attempt: 1,
+        nextAttemptAt: null,
+        claimedAt: now,
+        leaseExpiresAt: later,
+        blockedReason: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      assert.isFalse(
+        yield* repository.tryAdmitSyntheticDispatch({
+          obligationId: `thread-work:startup-resume:${brokenChainThreadId}:${brokenTurnA}`,
+          expectedAttempt: 1,
           updatedAt: later,
         }),
       );

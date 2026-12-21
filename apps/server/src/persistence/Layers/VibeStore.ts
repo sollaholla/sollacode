@@ -3606,7 +3606,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           WHEN source.seq IS NULL OR (${beforeStart ? 0 : 1} AND EXISTS (
             SELECT 1 FROM cancellation WHERE ${
               allowAbsorbedFollowUps
-                ? sql`blocked_reason NOT IN ('turn was interrupted', 'superseded by user turn', 'a later user turn won', ${missingSharedReply})`
+                ? sql`blocked_reason NOT IN ('turn was interrupted', 'superseded by user turn', 'a later user turn won', 'a later user turn won before native synthetic dispatch', ${missingSharedReply})`
                 : sql`blocked_reason IS NOT ${sharedReplyDropped ? missingSharedReply : "turn was interrupted"}`
             }
           )) OR EXISTS (
@@ -3955,7 +3955,12 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.map((rows) => rows.length === 1),
           Effect.mapError(mapStoreError("VibeStore.failedAutomaticBuilderTurn")),
         ),
-      failedStartupResumedBuilderTurn: (threadId, turnId, builderMessageId) =>
+      failedStartupResumedBuilderTurn: (
+        threadId,
+        turnId,
+        builderMessageId,
+        allowRootTurn = false,
+      ) =>
         sql`
           SELECT 1 FROM projection_turns
           WHERE thread_id = ${threadId} AND turn_id = ${turnId}
@@ -3964,7 +3969,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               threadId: sql`${threadId}`,
               sourceMessageId: sql`${builderMessageId}`,
               candidateTurnId: sql`${turnId}`,
-              requireStartupResumeTarget: true,
+              requireStartupResumeTarget: !allowRootTurn,
             })}
           LIMIT 1
         `.pipe(

@@ -245,16 +245,6 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
                             sourceMessageId: sql`json_extract(source_event.payload_json, '$.messageId')`,
                             candidateTurnId: sql`delivered.turn_id`,
                           })}
-                          AND EXISTS (
-                            SELECT 1
-                            FROM projection_turns AS delivered_turn
-                            INNER JOIN projection_turns AS target_turn
-                              ON target_turn.thread_id = delivered_turn.thread_id
-                              AND target_turn.turn_id = work.source_turn_id
-                            WHERE delivered_turn.thread_id = work.thread_id
-                              AND delivered_turn.turn_id = delivered.turn_id
-                              AND delivered_turn.row_id <= target_turn.row_id
-                          )
                         )
                       )
                   )

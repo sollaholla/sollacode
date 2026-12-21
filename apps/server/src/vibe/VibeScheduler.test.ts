@@ -2550,14 +2550,29 @@ describe("VibeScheduler in a folder project", () => {
               ('evt-rec-consult-del', 'thread', ${threadId}, 6, 'thread.activity-appended', ${now}, 'cmd-rcd', 'system',
                 ${evConsultDel}, '{}')
           `;
-          // Simulate prior cancelled active-turn-recovery from the old false-suppression bug.
+          // Simulate exact production cancellation reason from activeTurnRecovery / recoverySupervision.
           yield* sql`
             INSERT INTO thread_work_obligations
               (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
                blocked_reason, created_at, updated_at)
-            VALUES ('old-cancelled-atr', ${threadId}, ${`turn-start:${messageId}`}, 'active-turn-recovery',
-              'cancelled', 'codex', 'superseded by user turn', ${now}, ${now})
+            VALUES
+              ('old-cancelled-atr', ${threadId}, ${`turn-start:${messageId}`}, 'active-turn-recovery',
+               'cancelled', 'codex', 'a later user turn won before native synthetic dispatch', ${now}, ${now}),
+              ('old-cancelled-sr', ${threadId}, ${turnAId}, 'startup-resume',
+               'cancelled', 'codex', 'a later user turn won before native synthetic dispatch', ${now}, ${now})
           `;
+
+          // Prove the old failure on the same fixture: without absorbed-follow-up awareness,
+          // reviewInterruption classifies the absorbed follow-ups + cancellation as "unknown".
+          assert.strictEqual(yield* store.reviewInterruption({ threadId, messageId }), "unknown");
+          assert.strictEqual(
+            yield* store.reviewInterruption({
+              threadId,
+              messageId,
+              allowAbsorbedFollowUps: true,
+            }),
+            "recoverable",
+          );
 
           const shell = world.shells.get(threadId)!;
           world.shells.set(threadId, {
@@ -2589,27 +2604,66 @@ describe("VibeScheduler in a folder project", () => {
           assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
           assert.lengthOf(turnStarts(world), 1);
 
-          // After backoff elapses, the scheduler recovers the same builder chat automatically.
+          // Concurrent drains under lock after backoff elapses must recover once without duplicating work.
           yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + 1_000));
-          yield* scheduler.drain;
+          yield* Effect.all([scheduler.drain, scheduler.drain, scheduler.drain], {
+            concurrency: "unbounded",
+          });
           yield* scheduler.drain;
           const recovered = yield* getItem(item.itemId);
           assert.strictEqual(recovered.status, "working");
           assert.strictEqual(recovered.workerThreadId, threadId);
+          assert.strictEqual(recovered.worktreePath, item.worktreePath);
           assert.isNull(recovered.attention);
-          assert.notEqual(recovered.promptMessageId, messageId);
+          assert.ok(recovered.promptMessageId && recovered.promptMessageId !== messageId);
           assert.lengthOf(turnStarts(world), 2);
+          // Already delivered follow-ups must stay in context without being re-dispatched.
+          const dispatchedTexts = turnStarts(world).map((c) => c.message.text);
+          assert.isFalse(dispatchedTexts.some((t) => t.includes("human-followup-1")));
+          assert.isFalse(dispatchedTexts.some((t) => t.includes("consult-followup-1")));
+
+          // Verify actual new builder activity on the resumed turn, later hand-in, and exactly one review.
+          const afterRecoveryNow = DateTime.formatIso(yield* DateTime.now);
+          const resumedShell = world.shells.get(threadId)!;
+          world.shells.set(threadId, {
+            ...resumedShell,
+            updatedAt: afterRecoveryNow,
+            session: {
+              ...resumedShell.session!,
+              status: "running",
+              activeTurnId: TurnId.make(`turn-${recovered.promptMessageId}`),
+            },
+          });
+          yield* submitInspected({
+            threadId,
+            summary: "Completed remaining work after automatic builder recovery.",
+          });
+          yield* settleTurn(world, {
+            threadId,
+            messageId: recovered.promptMessageId,
+            state: "completed",
+          });
+          yield* drainSettled;
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const reviewing = yield* getItem(item.itemId);
+          assert.strictEqual(reviewing.status, "reviewing");
+          assert.ok(reviewing.activeReviewId);
+          const reviewRows = yield* sql<{ count: number }>`
+            SELECT COUNT(*) AS count FROM vibe_reviews WHERE item_id = ${item.itemId}
+          `;
+          assert.strictEqual(reviewRows[0]?.count, 1);
         }).pipe(Effect.provide(makeLayer(world)));
       },
     );
   }
 
   it.effect(
-    "bounds interrupted-builder auto-recovery after persistent failures and enforces negative controls",
+    "progresses interrupted-builder recovery through real bounded attempts (1..3) and retains a useful exhausted reason",
     () => {
       const world = newWorld();
       return Effect.gen(function* () {
-        const boards = yield* setUp;
+        yield* setUp;
         const scheduler = yield* VibeScheduler;
         const store = yield* VibeStore;
         const sql = yield* SqlClient.SqlClient;
@@ -2617,28 +2671,129 @@ describe("VibeScheduler in a folder project", () => {
         const { workerThreadId: threadId, promptMessageId: messageId } = item;
         assert.ok(threadId && messageId);
 
+        // Initial startup-resumed turn B fails with an absorbed follow-up.
         yield* settleTurn(world, { threadId, messageId, state: "interrupted" });
         const turnAId = `turn-${messageId}`;
         const startupMsgId = `startup-auto-resume-message:${threadId}:${turnAId}`;
         yield* settleTurn(world, { threadId, messageId: startupMsgId, state: "error" });
-        const turnBId = `turn-${startupMsgId}`;
         const now = DateTime.formatIso(yield* DateTime.now);
-        const evNegSrc = yield* encodeUnknownJson({ threadId, messageId });
-        const evNegUnabsorbed = yield* encodeUnknownJson({
-          threadId,
-          messageId: "unabsorbed-human-msg",
-        });
-        const evNegDelivered = yield* encodeUnknownJson({
-          threadId,
-          activity: {
-            kind: "message.delivered",
-            payload: { messageId: "unabsorbed-human-msg" },
-            turnId: turnBId,
-          },
-        });
-        const evNegStop = yield* encodeUnknownJson({ threadId });
-        // Negative control 1: unabsorbed later human follow-up MUST block auto-recovery.
+        const evSrc = yield* encodeUnknownJson({ threadId, messageId });
         yield* sql`
+          INSERT INTO orchestration_events (
+            event_id, aggregate_kind, stream_id, stream_version, event_type,
+            occurred_at, command_id, actor_kind, payload_json, metadata_json
+          ) VALUES
+            ('evt-prog-src', 'thread', ${threadId}, 2, 'thread.turn-start-requested', ${now}, 'cmd-ps', 'client',
+              ${evSrc}, '{}')
+        `;
+
+        // Park in Needs you and verify real progression through attempts 1 -> 2 -> 3 -> exhausted.
+        let expectedStarts = 1;
+        let streamSeq = 3;
+        for (let attempt = 1; attempt <= 3; attempt += 1) {
+          const current = yield* getItem(item.itemId);
+          const parkedAt = DateTime.formatIso(yield* DateTime.now);
+          const shell = world.shells.get(threadId)!;
+          world.shells.set(threadId, {
+            ...shell,
+            session: { ...shell.session!, status: "ready", activeTurnId: null, lastError: null },
+          });
+          yield* store.saveItem({
+            ...current,
+            status: "needs-you",
+            workerActivityState: "stalled",
+            consecutiveInterruptCount: 3,
+            attention: { kind: "turn-failed", message: "The agent's turn failed.", at: parkedAt },
+          });
+          // Backoff grows exponentially; advancing 6 minutes clears any bounded delay within the 1h window.
+          yield* TestClock.adjust(Duration.minutes(6));
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          expectedStarts += 1;
+          const working = yield* getItem(item.itemId);
+          assert.strictEqual(working.status, "working");
+          assert.include(working.promptText ?? "", `(Recovery follow-up ${attempt} of 3.)`);
+          assert.lengthOf(turnStarts(world), expectedStarts);
+          assert.ok(working.promptMessageId);
+          // Simulate this recovery turn itself failing without another server restart.
+          const recMsgId = working.promptMessageId;
+          const evRec = yield* encodeUnknownJson({ threadId, messageId: recMsgId });
+          const failNow = DateTime.formatIso(yield* DateTime.now);
+          yield* sql`
+            INSERT INTO orchestration_events (
+              event_id, aggregate_kind, stream_id, stream_version, event_type,
+              occurred_at, command_id, actor_kind, payload_json, metadata_json
+            ) VALUES (
+              ${`evt-prog-rec-${attempt}`}, 'thread', ${threadId}, ${streamSeq},
+              'thread.turn-start-requested', ${failNow}, ${`cmd-pr-${attempt}`}, 'client',
+              ${evRec}, '{}'
+            )
+          `;
+          streamSeq += 1;
+          yield* settleTurn(world, { threadId, messageId: recMsgId, state: "error" });
+        }
+
+        // After attempt 3 fails, the builder stays in Needs you with an actionable exhausted reason.
+        const afterThird = yield* getItem(item.itemId);
+        const exhaustedAt = DateTime.formatIso(yield* DateTime.now);
+        const shellAfter = world.shells.get(threadId)!;
+        world.shells.set(threadId, {
+          ...shellAfter,
+          session: { ...shellAfter.session!, status: "ready", activeTurnId: null, lastError: null },
+        });
+        yield* store.saveItem({
+          ...afterThird,
+          status: "needs-you",
+          attention: { kind: "turn-failed", message: "The agent's turn failed.", at: exhaustedAt },
+        });
+        yield* TestClock.adjust(Duration.minutes(6));
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const exhausted = yield* getItem(item.itemId);
+        assert.strictEqual(exhausted.status, "needs-you");
+        assert.include(
+          exhausted.attention?.message ?? "",
+          "Automatic recovery stopped after 3 attempts",
+        );
+        assert.lengthOf(turnStarts(world), expectedStarts);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect("enforces all negative controls before interrupted-builder auto-recovery", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const store = yield* VibeStore;
+      const sql = yield* SqlClient.SqlClient;
+      const item = yield* startItem(world);
+      const { workerThreadId: threadId, promptMessageId: messageId } = item;
+      assert.ok(threadId && messageId);
+
+      yield* settleTurn(world, { threadId, messageId, state: "interrupted" });
+      const turnAId = `turn-${messageId}`;
+      const startupMsgId = `startup-auto-resume-message:${threadId}:${turnAId}`;
+      yield* settleTurn(world, { threadId, messageId: startupMsgId, state: "error" });
+      const turnBId = `turn-${startupMsgId}`;
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const evNegSrc = yield* encodeUnknownJson({ threadId, messageId });
+      const evNegUnabsorbed = yield* encodeUnknownJson({
+        threadId,
+        messageId: "unabsorbed-human-msg",
+      });
+      const evNegDelivered = yield* encodeUnknownJson({
+        threadId,
+        activity: {
+          kind: "message.delivered",
+          payload: { messageId: "unabsorbed-human-msg" },
+          turnId: turnBId,
+        },
+      });
+      const evNegStop = yield* encodeUnknownJson({ threadId });
+
+      // 1. Real newer unabsorbed request blocks recovery.
+      yield* sql`
           INSERT INTO orchestration_events (
             event_id, aggregate_kind, stream_id, stream_version, event_type,
             occurred_at, command_id, actor_kind, payload_json, metadata_json
@@ -2648,21 +2803,21 @@ describe("VibeScheduler in a folder project", () => {
             ('evt-neg-unabsorbed', 'thread', ${threadId}, 3, 'thread.turn-start-requested', ${now}, 'cmd-nu', 'user',
               ${evNegUnabsorbed}, '{}')
         `;
-        yield* store.saveItem({
-          ...item,
-          status: "needs-you",
-          workerActivityState: "stalled",
-          consecutiveInterruptCount: 3,
-          attention: { kind: "turn-failed", message: "The agent's turn failed.", at: now },
-        });
-        yield* TestClock.adjust(Duration.minutes(6));
-        yield* scheduler.drain;
-        yield* scheduler.drain;
-        assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
-        assert.lengthOf(turnStarts(world), 1);
+      yield* store.saveItem({
+        ...item,
+        status: "needs-you",
+        workerActivityState: "stalled",
+        consecutiveInterruptCount: 3,
+        attention: { kind: "turn-failed", message: "The agent's turn failed.", at: now },
+      });
+      yield* TestClock.adjust(Duration.minutes(6));
+      yield* scheduler.drain;
+      yield* scheduler.drain;
+      assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+      assert.lengthOf(turnStarts(world), 1);
 
-        // Deliver that follow-up to turnB so we can verify other negative controls independently.
-        yield* sql`
+      // Deliver that follow-up to turnB so remaining negative controls are isolated independently.
+      yield* sql`
           INSERT INTO orchestration_events (
             event_id, aggregate_kind, stream_id, stream_version, event_type,
             occurred_at, command_id, actor_kind, payload_json, metadata_json
@@ -2672,38 +2827,50 @@ describe("VibeScheduler in a folder project", () => {
           )
         `;
 
-        // Negative control 2: pending approval blocks recovery.
-        const shell = world.shells.get(threadId)!;
-        world.shells.set(threadId, { ...shell, hasPendingApprovals: true });
-        yield* scheduler.drain;
-        assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
-        assert.lengthOf(turnStarts(world), 1);
+      const baseShell = {
+        ...world.shells.get(threadId)!,
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        session: {
+          ...world.shells.get(threadId)!.session!,
+          status: "ready" as const,
+          activeTurnId: null,
+          lastError: null,
+        },
+      };
 
-        // Negative control 3: usage-limit error blocks recovery.
-        world.shells.set(threadId, {
-          ...shell,
-          hasPendingApprovals: false,
-          session: { ...shell.session!, status: "error", lastError: "usage limit reached" },
-        });
-        yield* scheduler.drain;
-        assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
-        assert.lengthOf(turnStarts(world), 1);
+      // 2. Pending approval blocks recovery.
+      world.shells.set(threadId, { ...baseShell, hasPendingApprovals: true });
+      yield* scheduler.drain;
+      assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+      assert.lengthOf(turnStarts(world), 1);
 
-        // Negative control 4: board paused blocks recovery.
-        world.shells.set(threadId, {
-          ...shell,
-          hasPendingApprovals: false,
-          session: { ...shell.session!, status: "ready", lastError: null },
-        });
-        const board = Option.getOrThrow(yield* store.getBoard(item.projectId));
-        yield* store.saveBoard({ ...board, status: "paused" });
-        yield* scheduler.drain;
-        assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
-        assert.lengthOf(turnStarts(world), 1);
-        yield* store.saveBoard({ ...board, status: "running" });
+      // 3. Pending question (user input) blocks recovery.
+      world.shells.set(threadId, { ...baseShell, hasPendingUserInput: true });
+      yield* scheduler.drain;
+      assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+      assert.lengthOf(turnStarts(world), 1);
 
-        // Negative control 5: explicit stop blocks recovery.
-        yield* sql`
+      // 4. Auth / quota block prevents recovery.
+      world.shells.set(threadId, {
+        ...baseShell,
+        session: { ...baseShell.session, status: "error", lastError: "usage limit reached" },
+      });
+      yield* scheduler.drain;
+      assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+      assert.lengthOf(turnStarts(world), 1);
+      world.shells.set(threadId, baseShell);
+
+      // 5. Paused board blocks recovery.
+      const board = Option.getOrThrow(yield* store.getBoard(item.projectId));
+      yield* store.saveBoard({ ...board, status: "paused" });
+      yield* scheduler.drain;
+      assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+      assert.lengthOf(turnStarts(world), 1);
+      yield* store.saveBoard({ ...board, status: "running" });
+
+      // 6. Explicit user stop blocks recovery.
+      yield* sql`
           INSERT INTO orchestration_events (
             event_id, aggregate_kind, stream_id, stream_version, event_type,
             occurred_at, command_id, actor_kind, payload_json, metadata_json
@@ -2712,34 +2879,65 @@ describe("VibeScheduler in a folder project", () => {
             ${evNegStop}, '{}'
           )
         `;
+      yield* scheduler.drain;
+      assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+      assert.lengthOf(turnStarts(world), 1);
+      yield* sql`DELETE FROM orchestration_events WHERE event_id = 'evt-neg-stop'`;
+
+      // 7. Unknown cancellation reason blocks recovery.
+      yield* sql`
+          INSERT INTO thread_work_obligations
+            (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
+             blocked_reason, created_at, updated_at)
+          VALUES ('neg-unknown-cancel', ${threadId}, ${`turn-start:${messageId}`}, 'active-turn-recovery',
+            'cancelled', 'codex', 'unexpected provider crash', ${now}, ${now})
+        `;
+      yield* scheduler.drain;
+      assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+      assert.lengthOf(turnStarts(world), 1);
+      yield* sql`DELETE FROM thread_work_obligations WHERE obligation_id = 'neg-unknown-cancel'`;
+
+      // 8. Active provider and active tracked process both prevent duplicate recovery dispatch.
+      const parkedBeforeActive = yield* getItem(item.itemId);
+      world.liveBuilder = threadId;
+      yield* scheduler.drain;
+      assert.lengthOf(turnStarts(world), 1);
+      assert.strictEqual((yield* getItem(item.itemId)).promptMessageId, messageId);
+      delete world.liveBuilder;
+      yield* store.saveItem(parkedBeforeActive);
+
+      world.liveBackgroundTaskThread = threadId;
+      yield* scheduler.drain;
+      assert.lengthOf(turnStarts(world), 1);
+      assert.strictEqual((yield* getItem(item.itemId)).promptMessageId, messageId);
+      world.liveBackgroundTaskThread = undefined;
+      yield* store.saveItem(parkedBeforeActive);
+
+      // 9. Existing submission / active review / release thread blocks recovery (never replays hand-in).
+      const parkedItem = yield* getItem(item.itemId);
+      for (const patch of [
+        { submittedAt: now },
+        { activeReviewId: "review-existing" as never },
+        { releaseThreadId: ThreadId.make("release-existing") },
+      ]) {
+        yield* store.saveItem({ ...parkedItem, ...patch });
         yield* scheduler.drain;
         assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
         assert.lengthOf(turnStarts(world), 1);
-        yield* sql`DELETE FROM orchestration_events WHERE event_id = 'evt-neg-stop'`;
+      }
+      yield* store.saveItem(parkedItem);
 
-        // Negative control 6: exhausted recovery attempts leave Needs you with actionable reason.
-        const currentBeforeExhaust = yield* getItem(item.itemId);
-        const exhaustedAt = DateTime.formatIso(yield* DateTime.now);
-        yield* store.saveItem({
-          ...currentBeforeExhaust,
-          status: "needs-you",
-          promptText:
-            "The resumed builder turn was interrupted before completing. Continue this item in the existing checkout. Check persisted history, tool receipts, and live worktree state first without repeating already-recorded actions or submissions, finish the remaining work, and follow the original submission instructions. (Recovery follow-up 3 of 3.)",
-          attention: { kind: "turn-failed", message: "The agent's turn failed.", at: exhaustedAt },
-        });
-        yield* TestClock.adjust(Duration.minutes(6));
-        yield* scheduler.drain;
-        const exhausted = yield* getItem(item.itemId);
-        assert.strictEqual(exhausted.status, "needs-you");
-        assert.include(
-          exhausted.attention?.message ?? "",
-          "Automatic recovery stopped after 3 attempts",
-        );
-        assert.lengthOf(turnStarts(world), 1);
-        void boards;
-      }).pipe(Effect.provide(makeLayer(world)));
-    },
-  );
+      // 10. Superseding attempt (newer non-synthetic turn) blocks recovery.
+      yield* settleTurn(world, {
+        threadId,
+        messageId: MessageId.make("superseding-user-turn-1"),
+        state: "error",
+      });
+      yield* scheduler.drain;
+      assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+      assert.lengthOf(turnStarts(world), 1);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
 
   it.effect("needs the person when the agent stops without handing in", () => {
     const world = newWorld();

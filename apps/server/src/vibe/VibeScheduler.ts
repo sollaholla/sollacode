@@ -403,6 +403,8 @@ const INTERRUPTED_BUILDER_RECOVERY =
   "The resumed builder turn was interrupted before completing. Continue this item in the existing checkout. Check persisted history, tool receipts, and live worktree state first without repeating already-recorded actions or submissions, finish the remaining work, and follow the original submission instructions.";
 const INTERRUPTED_BUILDER_EXHAUSTED_MARKER = "Automatic recovery stopped after";
 const SHARED_RECOVERY_ATTEMPT_RE = /\(Recovery follow-up (\d+)(?: of \d+)?\.\)\s*$/u;
+const INTERRUPTED_BUILDER_RECOVERY_ATTEMPT_RE =
+  /\(Recovery follow-up (\d+)(?: of \d+)?\.\)(?:\s|$)/u;
 const sharedRecoveryAttemptCount = (promptText: string | null): number => {
   if (!promptText) return 0;
   if (promptText.startsWith(LEGACY_SHARED_RECOVERY)) return 1;
@@ -414,7 +416,7 @@ const sharedRecoveryAttemptCount = (promptText: string | null): number => {
 };
 const interruptedBuilderRecoveryAttemptCount = (promptText: string | null): number => {
   if (!promptText || !promptText.startsWith(INTERRUPTED_BUILDER_RECOVERY)) return 0;
-  const match = SHARED_RECOVERY_ATTEMPT_RE.exec(promptText);
+  const match = INTERRUPTED_BUILDER_RECOVERY_ATTEMPT_RE.exec(promptText);
   if (!match) return 1;
   const parsed = Number.parseInt(match[1] ?? "1", 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
@@ -8354,6 +8356,7 @@ export const make = Effect.gen(function* () {
             threadId,
             failedTurnId,
             messageId,
+            priorAttempts > 0,
           );
           if (!isFailedStartupResume) return false;
           if (
