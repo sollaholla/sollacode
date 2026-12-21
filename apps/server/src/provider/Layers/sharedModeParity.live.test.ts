@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsoleInEffect:off - Gated live parity benchmark comparing standard vs shared mode against real Codex CLI.
+// @effect-diagnostics nodeBuiltinImport:off globalConsoleInEffect:off preferSchemaOverJson:off - Gated live parity benchmark comparing standard vs shared mode against real Codex CLI.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -13,6 +13,7 @@ import {
   type ModelSelection,
   type ProviderRuntimeEvent,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -301,7 +302,7 @@ function runLiveCodexTask(mode: "standard" | "shared") {
       Effect.forkScoped,
     );
 
-    const startedAt = Date.now();
+    const startedAt = yield* Clock.currentTimeMillis;
     yield* adapter.startSession({
       threadId,
       provider: ProviderDriverKind.make("codex"),
@@ -324,7 +325,7 @@ function runLiveCodexTask(mode: "standard" | "shared") {
         opt._tag === "Some" ? opt.value : { state: "timeout", text: replyText },
       ),
     );
-    const elapsedMs = Date.now() - startedAt;
+    const elapsedMs = (yield* Clock.currentTimeMillis) - startedAt;
     yield* adapter.stopAll();
     return yield* Effect.promise(() =>
       evaluateWorkspace(dir, mode, outcome.state, outcome.text, elapsedMs),
