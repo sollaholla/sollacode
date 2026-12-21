@@ -6,8 +6,12 @@ import {
   AuthSessionId,
   CommandId,
   EnvironmentHttpApi,
+  IsoDateTime,
+  MessageId,
   ProjectId,
+  ProviderInstanceId,
   ThreadId,
+  type ModelSelection,
   type OrchestrationCommand,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -196,4 +200,78 @@ it.effect("rechecks Vibe assignment after startup before manual and queued sends
       ).pipe(Layer.provideMerge(NodeServices.layer)),
     ),
   ),
+);
+
+it.effect(
+  "syncs Vibe role model selection through the shared lifecycle dispatcher for meta.update and turn.start",
+  () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("vibe-item:item-sync-1");
+      const selection: ModelSelection = {
+        instanceId: ProviderInstanceId.make("claude_b"),
+        model: "claude-opus-4-6",
+        options: [{ id: "effort", value: "high" }],
+      };
+      const synced: Array<{
+        readonly threadId: ThreadId;
+        readonly modelSelection: ModelSelection;
+      }> = [];
+      const dispatcher = makeOrchestrationCommandLifecycleDispatcher({
+        orchestrationEngine: {
+          dispatch: () => Effect.succeed({ sequence: 1 }),
+        },
+        projectionSnapshotQuery: { getThreadShellById: () => Effect.succeed(Option.none()) },
+        vibeBoards: {
+          syncRoleModelFromChat: (input: {
+            readonly threadId: ThreadId;
+            readonly modelSelection: ModelSelection;
+          }) =>
+            Effect.sync(() => {
+              synced.push(input);
+              return { synced: true };
+            }),
+        },
+      } as unknown as OrchestrationDispatchLifecycleDeps);
+
+      yield* dispatcher.dispatchNormalizedCommandWithLifecycle({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-meta-1"),
+        threadId,
+        modelSelection: selection,
+      });
+      yield* dispatcher.dispatchNormalizedCommandWithLifecycle({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-turn-1"),
+        threadId,
+        modelSelection: selection,
+        message: {
+          messageId: MessageId.make("msg-1"),
+          role: "user",
+          text: "Apply",
+          attachments: [],
+        },
+        runtimeMode: "full-access",
+        interactionMode: "agent",
+        createdAt: "2026-12-20T10:00:00.000Z" as IsoDateTime,
+      });
+      // Meta update without modelSelection does not trigger sync.
+      yield* dispatcher.dispatchNormalizedCommandWithLifecycle({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-meta-title"),
+        threadId,
+        title: "Renamed",
+      });
+
+      expect(synced).toEqual([
+        { threadId, modelSelection: selection },
+        { threadId, modelSelection: selection },
+      ]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-vibe-sync-" }),
+          WorkspacePaths.layer,
+        ).pipe(Layer.provideMerge(NodeServices.layer)),
+      ),
+    ),
 );

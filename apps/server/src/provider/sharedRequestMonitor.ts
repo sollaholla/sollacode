@@ -301,6 +301,20 @@ export class SharedRequestMonitor {
   }
 
   /**
+   * Refreshes local liveness for an unambiguously attributable host-side signal
+   * (e.g. active reasoning deltas or native tool execution when only one chat
+   * is pending) without emitting UI churn or waking the model.
+   */
+  recordHostActivity(chatId: ThreadId, nowMs: number): void {
+    const state = this.requests.get(chatId);
+    if (!state) return;
+    state.hasLocalEvents = true;
+    state.lastMeaningfulLocalAt =
+      state.lastMeaningfulLocalAt === null ? nowMs : Math.max(state.lastMeaningfulLocalAt, nowMs);
+    state.noisyOnlySince = null;
+  }
+
+  /**
    * Attaches a real filesystem watcher + bounded poll fallback to a log file
    * for a specific request. Tracks `(dev, ino, offset)` so log rotation and
    * truncation reset cleanly without stalling, and disposes deterministically

@@ -25,6 +25,7 @@ import {
 } from "../../Errors.ts";
 import { type CodexAdapterShape } from "../../Services/CodexAdapter.ts";
 import { isSharedHost } from "../sharedConversationProtocol.ts";
+import { getSharedBackendMaxSubagents } from "../../sharedConversationRegistry.ts";
 import { resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
 import {
   makeCodexSessionRuntime,
@@ -96,7 +97,7 @@ export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
             : {}),
           ...(serviceTier ? { serviceTier } : {}),
           ...(autoCompactionTokenLimit !== undefined ? { autoCompactionTokenLimit } : {}),
-          ...(isSharedHost(input.threadId)
+          ...(isSharedHost(input.threadId) && getSharedBackendMaxSubagents() <= 1
             ? {
                 appServerArgs: [
                   "-c",

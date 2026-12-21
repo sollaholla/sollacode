@@ -3,6 +3,7 @@ import {
   MessageId,
   NonNegativeInt,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
   TurnId,
@@ -12,6 +13,7 @@ import {
   type OrchestrationEvent,
   type OrchestrationProjectShell,
   type OrchestrationThreadShell,
+  type ProviderSession,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -83,6 +85,7 @@ const makeTestLayer = (
   options?: {
     readonly liveByToken?: Map<string, JobProcess[]>;
     readonly dispatchedCommands?: Array<OrchestrationCommand>;
+    readonly providerSessions?: Array<ProviderSession>;
   },
 ) => {
   const database = NodeSqliteClient.layerMemory();
@@ -152,7 +155,9 @@ const makeTestLayer = (
 
   const hostLayer = Layer.mergeAll(
     projections,
-    Layer.mock(ProviderService)({ listSessions: () => Effect.succeed([]) }),
+    Layer.mock(ProviderService)({
+      listSessions: () => Effect.sync(() => options?.providerSessions ?? []),
+    }),
     engine,
     git,
   ).pipe(Layer.provideMerge(storeLayer));
@@ -559,6 +564,118 @@ describe("Vibe auto-recovery Needs you clearing and notification suppression", (
         const restoredReview = Option.getOrThrow(yield* store.getReview(reviewId));
         assert.strictEqual(restoredReview.status, "running");
       }).pipe(Effect.provide(makeTestLayer(shells, { liveByToken, dispatchedCommands })));
+    },
+  );
+
+  it.effect(
+    "checks tracked processes before provider sessions so idle warm CLIs and untracked connecting sessions do not falsely clear Needs you",
+    () => {
+      const shells = new Map<string, OrchestrationThreadShell>();
+      const liveByToken = new Map<string, JobProcess[]>();
+      const providerSessions: Array<ProviderSession> = [];
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const store = yield* VibeStore;
+        const boards = yield* VibeBoards;
+
+        yield* boards.snapshot(projectId);
+        const at = IsoDateTime.make("2026-12-19T10:10:00.000Z");
+
+        // Case 1: Reviewer has a "connecting" provider session but NO tracked processes
+        // and no active turn -> must stay Needs you rather than projecting as recovering.
+        const connectingItem = yield* boards.createItem({
+          projectId,
+          title: "Connecting reviewer without tracked process",
+          description: "",
+        });
+        const connectingReviewId = VibeReviewId.make(`rev-${connectingItem.itemId}-1`);
+        const connectingReviewerThreadId = ThreadId.make(`vibe-review:${connectingItem.itemId}`);
+        yield* store.insertReview({
+          reviewId: connectingReviewId,
+          itemId: connectingItem.itemId,
+          round: 1,
+          targetGrade: "A+",
+          reviewerThreadId: connectingReviewerThreadId,
+          promptMessageId: MessageId.make(`vibe:review:${connectingReviewId}`),
+          promptDispatchedAt: at,
+          promptAttempts: NonNegativeInt.make(1),
+          nudgedAt: null,
+          status: "paused",
+          grades: [],
+          summary: "",
+          reviewedCommit: null,
+          workspaceFingerprint: null,
+          createdAt: at,
+          completedAt: at,
+        });
+        yield* store.saveItem({
+          ...Option.getOrThrow(yield* store.getItem(connectingItem.itemId)),
+          status: "needs-you",
+          activeReviewId: connectingReviewId,
+          attention: { kind: "stopped", message: "Review interrupted.", at },
+          updatedAt: at,
+        });
+        shells.set(connectingReviewerThreadId, makeShell(connectingReviewerThreadId));
+        providerSessions.push({
+          threadId: connectingReviewerThreadId,
+          provider: ProviderDriverKind.make("codex"),
+          runtimeMode: "full-access",
+          status: "connecting",
+          createdAt: at,
+          updatedAt: at,
+        });
+
+        // Case 2: Worker has a live tracked warm CLI process in vibe_process_sessions,
+        // but its live provider session reports idle ("ready", no active turn/tasks) ->
+        // warm idle CLI must not falsely clear Needs you.
+        const warmIdleItem = yield* boards.createItem({
+          projectId,
+          title: "Idle warm CLI worker",
+          description: "",
+        });
+        const warmWorkerThreadId = ThreadId.make(`vibe-item:${warmIdleItem.itemId}:w1`);
+        const worktreePath = "/Users/me/worktrees/warm-idle-1";
+        yield* store.saveItem({
+          ...Option.getOrThrow(yield* store.getItem(warmIdleItem.itemId)),
+          status: "needs-you",
+          workerThreadId: warmWorkerThreadId,
+          worktreePath,
+          attention: { kind: "stopped", message: "Builder stopped.", at },
+          updatedAt: at,
+        });
+        shells.set(warmWorkerThreadId, makeShell(warmWorkerThreadId, { worktreePath }));
+        const processes = store.processes!;
+        yield* processes.start(warmWorkerThreadId, worktreePath);
+        yield* processes.finishLaunch(warmWorkerThreadId);
+        const warmToken = currentSession(warmWorkerThreadId)!;
+        assert.isDefined(warmToken);
+        liveByToken.set(warmToken, [
+          {
+            pid: 5151,
+            started: "100",
+            executable: "/usr/local/bin/codex",
+            group: 5151,
+            session: 5151,
+          },
+        ]);
+        providerSessions.push({
+          threadId: warmWorkerThreadId,
+          provider: ProviderDriverKind.make("antigravity"),
+          runtimeMode: "full-access",
+          status: "ready",
+          activeBackgroundTaskCount: 0,
+          createdAt: at,
+          updatedAt: at,
+        });
+
+        const snap = yield* boards.snapshot(projectId);
+        const connectingProjected = snap.items.find((i) => i.itemId === connectingItem.itemId)!;
+        const warmIdleProjected = snap.items.find((i) => i.itemId === warmIdleItem.itemId)!;
+        assert.strictEqual(connectingProjected.status, "needs-you");
+        assert.isNotNull(connectingProjected.attention);
+        assert.strictEqual(warmIdleProjected.status, "needs-you");
+        assert.isNotNull(warmIdleProjected.attention);
+      }).pipe(Effect.provide(makeTestLayer(shells, { liveByToken, providerSessions })));
     },
   );
 });

@@ -150,7 +150,10 @@ function assertDirectWorkAndBoundaryPolicy(text: string) {
     text,
     "Do not disable schedules or hold ordinary items solely because of shared mode.",
   );
-  assert.include(text, "workspace_consult with an existing threadId (never projectId)");
+  assert.include(
+    text,
+    "If explicitly authorized, use workspace_consult with an existing threadId (never projectId)",
+  );
   assert.include(text, "handoffs or independent reviews");
 
   // Direct execution for both review audits (copy/media example) and non-review delegated tasks.
@@ -190,7 +193,10 @@ describe("Shared mode direct subagent-work policy", () => {
       limitedPolicy,
       "this cap does not apply to authorized vibe_board triage, queueing or automatic board processing.",
     );
-    assert.include(limitedPolicy, "workspace_consult with an existing threadId (never projectId)");
+    assert.include(
+      limitedPolicy,
+      "If explicitly authorized, use workspace_consult with an existing threadId (never projectId)",
+    );
     assert.match(limitedPolicy, /isolation/i);
     assert.match(limitedPolicy, /owner approvals/i);
     assert.match(limitedPolicy, /human signoff/i);
