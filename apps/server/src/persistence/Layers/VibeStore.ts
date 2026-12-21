@@ -5602,6 +5602,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               CASE status
                 WHEN 'running' THEN 0
                 WHEN 'succeeded' THEN 1
+                WHEN 'cancelled' THEN 1
                 WHEN 'failed' THEN 1
                 WHEN 'dismissed' THEN 2
                 WHEN 'queued' THEN 3
@@ -5615,6 +5616,47 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         })(threadId).pipe(
           Effect.map(Option.map(toAutoIntakeRunRecord)),
           Effect.mapError(mapStoreError("VibeStore.getAutoIntakeRunByThreadId")),
+        ),
+
+      cancelRunningAutoIntakeRunsByThread: ({ threadId, cancelledAt }) =>
+        sql<{ projectId: string }>`
+          UPDATE vibe_auto_intake_runs
+          SET
+            status = 'cancelled',
+            failure_kind = NULL,
+            failure_message = NULL,
+            failed_at = NULL,
+            dismissed_at = NULL,
+            updated_at = ${cancelledAt}
+          WHERE thread_id = ${threadId}
+            AND status = 'running'
+          RETURNING project_id AS "projectId"
+        `.pipe(
+          Effect.map((rows) => [...new Set(rows.map((row) => ProjectId.make(row.projectId)))]),
+          Effect.mapError(mapStoreError("VibeStore.cancelRunningAutoIntakeRunsByThread")),
+        ),
+
+      hasAutoIntakeStopAfterLatestTurnStart: (threadId) =>
+        sql<{ stopped: number }>`
+          WITH latest_start AS (
+            SELECT MAX(sequence) AS seq
+            FROM orchestration_events
+            WHERE aggregate_kind = 'thread'
+              AND stream_id = ${threadId}
+              AND event_type = 'thread.turn-start-requested'
+          )
+          SELECT EXISTS (
+            SELECT 1
+            FROM orchestration_events, latest_start
+            WHERE latest_start.seq IS NOT NULL
+              AND aggregate_kind = 'thread'
+              AND stream_id = ${threadId}
+              AND event_type IN ('thread.turn-interrupt-requested', 'thread.session-stop-requested')
+              AND sequence > latest_start.seq
+          ) AS "stopped"
+        `.pipe(
+          Effect.map((rows) => (rows[0]?.stopped ?? 0) !== 0),
+          Effect.mapError(mapStoreError("VibeStore.hasAutoIntakeStopAfterLatestTurnStart")),
         ),
 
       listAutoIntakeRuns: (input) =>

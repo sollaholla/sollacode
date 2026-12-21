@@ -1252,6 +1252,13 @@ export interface VibeStoreShape {
   readonly getAutoIntakeRunByThreadId: (
     threadId: ThreadId,
   ) => Effect.Effect<Option.Option<VibeAutoIntakeRunRecord>, ProjectionRepositoryError>;
+  readonly cancelRunningAutoIntakeRunsByThread: (input: {
+    readonly threadId: ThreadId;
+    readonly cancelledAt: IsoDateTime;
+  }) => Effect.Effect<ReadonlyArray<ProjectId>, ProjectionRepositoryError>;
+  readonly hasAutoIntakeStopAfterLatestTurnStart: (
+    threadId: ThreadId,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
   readonly listAutoIntakeRuns: (input?: {
     readonly projectId?: ProjectId;
     readonly includeDismissed?: boolean;

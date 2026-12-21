@@ -95,7 +95,14 @@ export function formatAutoIntakeTitle(rawTitle: string): string {
 export function describeAutoIntakeStatus(
   thread: Pick<VibeAutoIntakeThread, "session" | "pendingWork" | "latestToolSummary">,
   cancelling: boolean,
+  cancelled = false,
 ): { readonly statusLabel: string; readonly summaryText: string } {
+  if (cancelled) {
+    return {
+      statusLabel: "Cancelled",
+      summaryText: "Auto-route cancelled.",
+    };
+  }
   if (cancelling) {
     return {
       statusLabel: "Cancelling…",
@@ -135,6 +142,8 @@ export function VibeAutoIntakeCard({
   readonly onSteer: (turnId: string, message: string) => Promise<void>;
   readonly onCancel: () => void;
 }) {
+  const cancelled = run?.status === "cancelled";
+  const stopping = cancelling || cancelled;
   const displayTitle = run
     ? formatAutoIntakePromptSummary(run.prompt, run.attachments.length)
     : formatAutoIntakeTitle(thread.title);
@@ -152,7 +161,7 @@ export function VibeAutoIntakeCard({
   };
   const submit = async () => {
     const message = draft?.trim();
-    if (!turnId || cancelling || sending.current || !message) return;
+    if (!turnId || stopping || sending.current || !message) return;
     sending.current = true;
     setBusy(true);
     setError(null);
@@ -167,20 +176,28 @@ export function VibeAutoIntakeCard({
       setBusy(false);
     }
   };
-  const { statusLabel, summaryText } = describeAutoIntakeStatus(thread, cancelling);
+  const { statusLabel, summaryText } = describeAutoIntakeStatus(thread, cancelling, cancelled);
 
   return (
     <div
       data-slot="vibe-auto-intake-card"
       data-thread-id={thread.id}
-      className="group relative flex min-w-0 flex-col gap-2 rounded-xl border border-sky-500/35 bg-sky-500/[0.05] p-3.5 text-left shadow-2xs transition-[border-color,background-color,box-shadow] hover:border-sky-500/55 has-[a:focus-visible]:ring-1 has-[a:focus-visible]:ring-ring dark:border-sky-400/30 dark:bg-sky-400/[0.06] dark:hover:border-sky-400/50"
+      data-status={cancelled ? "cancelled" : cancelling ? "cancelling" : "active"}
+      className={cn(
+        "group relative flex min-w-0 flex-col gap-2 rounded-xl border p-3.5 text-left shadow-2xs transition-[border-color,background-color,box-shadow] has-[a:focus-visible]:ring-1 has-[a:focus-visible]:ring-ring",
+        stopping
+          ? "border-border/80 bg-muted/30 hover:border-border dark:border-border/70 dark:bg-muted/20 dark:hover:border-border"
+          : "border-sky-500/35 bg-sky-500/[0.05] hover:border-sky-500/55 dark:border-sky-400/30 dark:bg-sky-400/[0.06] dark:hover:border-sky-400/50",
+      )}
     >
       <div className="flex min-w-0 flex-col gap-1.5">
         <div className="flex min-w-0 items-center justify-between gap-2">
           <span
             className={cn(
               VIBE_CARD_STATUS_BADGE_CLASS,
-              "shrink-0 border border-sky-500/30 bg-sky-500/12 text-sky-700 dark:text-sky-300",
+              stopping
+                ? "shrink-0 border border-border/70 bg-muted/60 text-muted-foreground"
+                : "shrink-0 border border-sky-500/30 bg-sky-500/12 text-sky-700 dark:text-sky-300",
             )}
           >
             <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
@@ -188,9 +205,14 @@ export function VibeAutoIntakeCard({
           </span>
           <span
             role="status"
-            className="inline-flex h-5 shrink-0 items-center gap-1 text-[10px] leading-none font-medium text-sky-700/90 dark:text-sky-300/90"
+            className={cn(
+              "inline-flex h-5 shrink-0 items-center gap-1 text-[10px] leading-none font-medium",
+              stopping ? "text-muted-foreground" : "text-sky-700/90 dark:text-sky-300/90",
+            )}
           >
-            <span className="size-1.5 rounded-full bg-sky-500" aria-hidden="true" />
+            {!stopping ? (
+              <span className="size-1.5 rounded-full bg-sky-500" aria-hidden="true" />
+            ) : null}
             <span>{statusLabel}</span>
           </span>
         </div>
@@ -205,62 +227,73 @@ export function VibeAutoIntakeCard({
         </p>
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5 border-t border-sky-500/20 pt-2">
+      <div
+        className={cn(
+          "flex flex-wrap items-center gap-1.5 border-t pt-2",
+          stopping ? "border-border/60" : "border-sky-500/20",
+        )}
+      >
         <Link
           to="/$environmentId/$threadId"
           params={buildThreadRouteParams(scopeThreadRef(environmentId, thread.id))}
           aria-label={`Open Auto-route chat: ${displayTitle}`}
           className={cn(
             VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
-            "inline-flex shrink-0 items-center border border-sky-500/35 bg-sky-500/10 text-sky-700 transition-colors hover:bg-sky-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background dark:text-sky-300 after:absolute after:inset-0 after:rounded-xl after:content-['']",
+            stopping
+              ? "inline-flex shrink-0 items-center border border-border/80 bg-background/85 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background after:absolute after:inset-0 after:rounded-xl after:content-['']"
+              : "inline-flex shrink-0 items-center border border-sky-500/35 bg-sky-500/10 text-sky-700 transition-colors hover:bg-sky-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background dark:text-sky-300 after:absolute after:inset-0 after:rounded-xl after:content-['']",
           )}
         >
           <ExternalLinkIcon className="size-2.5 shrink-0" aria-hidden="true" />
           <span>Open chat</span>
         </Link>
-        <Button
-          ref={trigger}
-          type="button"
-          size="xs"
-          variant="outline"
-          className={cn(VIBE_CARD_INTERACTIVE_CONTROL_CLASS, "relative z-10 shrink-0")}
-          aria-expanded={draft !== null}
-          aria-label={`Steer Auto-route: ${displayTitle}`}
-          disabled={!turnId || cancelling}
-          onClick={() => {
-            if (sending.current) return;
-            if (draft !== null) close();
-            else {
-              setSent(false);
-              setDraft("");
-            }
-          }}
-        >
-          <VibeActionIcon action="steer" size="card" />
-          Steer
-        </Button>
-        <span className="relative z-10 ml-auto inline-flex shrink-0">
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            aria-label={`Cancel Auto-route: ${displayTitle}`}
-            disabled={cancelling}
-            className={cn(
-              VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
-              "shrink-0 border-border/80 bg-background/80 text-muted-foreground hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive dark:hover:text-rose-300",
-            )}
-            onClick={(event) => {
-              event.stopPropagation();
-              onCancel();
-            }}
-          >
-            <XIcon className="size-2.5 shrink-0" aria-hidden="true" />
-            <span>{cancelling ? "Cancelling…" : "Cancel"}</span>
-          </Button>
-        </span>
+        {!cancelled ? (
+          <>
+            <Button
+              ref={trigger}
+              type="button"
+              size="xs"
+              variant="outline"
+              className={cn(VIBE_CARD_INTERACTIVE_CONTROL_CLASS, "relative z-10 shrink-0")}
+              aria-expanded={draft !== null}
+              aria-label={`Steer Auto-route: ${displayTitle}`}
+              disabled={!turnId || stopping}
+              onClick={() => {
+                if (sending.current) return;
+                if (draft !== null) close();
+                else {
+                  setSent(false);
+                  setDraft("");
+                }
+              }}
+            >
+              <VibeActionIcon action="steer" size="card" />
+              Steer
+            </Button>
+            <span className="relative z-10 ml-auto inline-flex shrink-0">
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                aria-label={`Cancel Auto-route: ${displayTitle}`}
+                disabled={stopping}
+                className={cn(
+                  VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                  "shrink-0 border-border/80 bg-background/80 text-muted-foreground hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive dark:hover:text-rose-300",
+                )}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onCancel();
+                }}
+              >
+                <XIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                <span>{cancelling ? "Cancelling…" : "Cancel"}</span>
+              </Button>
+            </span>
+          </>
+        ) : null}
       </div>
-      {draft !== null && !cancelling && turnId ? (
+      {draft !== null && !stopping && turnId ? (
         <form
           className="relative z-10 flex flex-col gap-1.5"
           onSubmit={(event) => {

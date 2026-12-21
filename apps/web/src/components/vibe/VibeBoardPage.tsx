@@ -5201,7 +5201,11 @@ export function VibeBoardPage({
       }
     }
     for (const run of snapshot?.activeAutoIntakeRuns ?? []) {
-      if (run.status === "succeeded" && run.threadId !== null && !map.has(run.threadId)) {
+      if (
+        (run.status === "succeeded" || run.status === "cancelled") &&
+        run.threadId !== null &&
+        !map.has(run.threadId)
+      ) {
         map.set(run.threadId, run);
       }
     }
@@ -5216,6 +5220,20 @@ export function VibeBoardPage({
     run: VibeAutoIntakeRun | null | undefined,
   ): string =>
     run ? `run:${run.intakeId}` : `thread:${thread.id}:${thread.session?.activeTurnId ?? ""}`;
+  const hasPendingAutoIntake = useMemo(() => {
+    if (queuedAutoIntakeRuns.length > 0) return true;
+    return activeAutoIntakeThreads.some((thread) => {
+      const matchingRun = runningAutoIntakeRunsByThreadId.get(thread.id) ?? null;
+      if (matchingRun?.status === "cancelled") return false;
+      const cancelKey = activeAutoIntakeCancelKey(thread, matchingRun);
+      return !cancellingIntakeKeys.has(cancelKey);
+    });
+  }, [
+    activeAutoIntakeThreads,
+    cancellingIntakeKeys,
+    queuedAutoIntakeRuns.length,
+    runningAutoIntakeRunsByThreadId,
+  ]);
   const activeAutoIntakeCancelKeySetKey = useMemo(
     () =>
       activeAutoIntakeThreads
@@ -5456,7 +5474,7 @@ export function VibeBoardPage({
       key: "queue",
       label: "Queue",
       count: columns.queued.length,
-      routing: activeAutoIntakeThreads.length > 0 || queuedAutoIntakeRuns.length > 0,
+      routing: hasPendingAutoIntake,
     },
     ...(columns.needsYou.length > 0
       ? [
@@ -7676,7 +7694,10 @@ export function VibeBoardPage({
                               environmentId={environmentId}
                               thread={thread}
                               run={matchingRun}
-                              cancelling={cancellingIntakeKeys.has(cancelKey)}
+                              cancelling={
+                                cancellingIntakeKeys.has(cancelKey) ||
+                                matchingRun?.status === "cancelled"
+                              }
                               onCancel={() => void handleCancelAutoIntake(thread, matchingRun)}
                             />
                           );

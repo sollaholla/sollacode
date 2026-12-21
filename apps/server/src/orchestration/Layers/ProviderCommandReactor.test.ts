@@ -31,10 +31,14 @@ import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   EventId,
+  IsoDateTime,
   MessageId,
+  NonNegativeInt,
   ProjectId,
   ThreadId,
   TurnId,
+  VIBE_INTAKE_THREAD_ID_PREFIX,
+  VibeAutoIntakeRunId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -19275,4 +19279,101 @@ describe("ProviderCommandReactor", () => {
     expect(historyIds).not.toContain("msg-handoff-q-u1");
     expect(historyIds).not.toContain("msg-handoff-q-u2");
   });
+
+  effectIt.effect(
+    "persists cancelled status on running Vibe auto-intake runs for turn interrupt and session stop without touching queued runs",
+    () =>
+      Effect.gen(function* () {
+        const intakeThreadId = ThreadId.make(`${VIBE_INTAKE_THREAD_ID_PREFIX}project-1`);
+        const harness = yield* Effect.promise(() =>
+          createHarness({ initialThreadId: intakeThreadId }),
+        );
+        const t0 = IsoDateTime.make("2026-01-01T00:00:00.000Z");
+        const t1 = IsoDateTime.make("2026-01-01T00:00:10.000Z");
+        const t2 = IsoDateTime.make("2026-01-01T00:00:20.000Z");
+
+        const running1 = VibeAutoIntakeRunId.make("intake-reactor-running-1");
+        const queued1 = VibeAutoIntakeRunId.make("intake-reactor-queued-1");
+        yield* harness.vibeStore.insertAutoIntakeRun({
+          intakeId: running1,
+          projectId: ProjectId.make("project-1"),
+          prompt: "Interrupt this running route",
+          attachments: [],
+          modelSelection: null,
+          keepWorktree: null,
+          requiredResources: [],
+          threadId: intakeThreadId,
+          status: "running",
+          failureKind: null,
+          errorSummary: null,
+          routedOutcome: null,
+          routedItemId: null,
+          routedThreadId: null,
+          attemptCount: NonNegativeInt.make(1),
+          createdAt: t0,
+          updatedAt: t0,
+          failedAt: null,
+          dismissedAt: null,
+        });
+        yield* harness.vibeStore.insertAutoIntakeRun({
+          intakeId: queued1,
+          projectId: ProjectId.make("project-1"),
+          prompt: "Stay queued behind interrupted route",
+          attachments: [],
+          modelSelection: null,
+          keepWorktree: null,
+          requiredResources: [],
+          threadId: intakeThreadId,
+          status: "queued",
+          failureKind: null,
+          errorSummary: null,
+          routedOutcome: null,
+          routedItemId: null,
+          routedThreadId: null,
+          attemptCount: NonNegativeInt.make(1),
+          createdAt: t0,
+          updatedAt: t0,
+          failedAt: null,
+          dismissedAt: null,
+        });
+
+        yield* harness.engine.dispatch({
+          type: "thread.turn.interrupt",
+          commandId: CommandId.make("cmd-intake-turn-interrupt"),
+          threadId: intakeThreadId,
+          createdAt: t1,
+        });
+        yield* Effect.promise(() => harness.drain());
+
+        const afterInterruptRunning = Option.getOrThrow(
+          yield* harness.vibeStore.getAutoIntakeRun(running1),
+        );
+        const afterInterruptQueued = Option.getOrThrow(
+          yield* harness.vibeStore.getAutoIntakeRun(queued1),
+        );
+        expect(afterInterruptRunning.status).toBe("cancelled");
+        expect(afterInterruptRunning.failureKind).toBeNull();
+        expect(afterInterruptQueued.status).toBe("queued");
+
+        // Promote the queued run to running and verify thread.session.stop also persists cancelled.
+        yield* harness.vibeStore.updateAutoIntakeRun({
+          ...afterInterruptQueued,
+          status: "running",
+          updatedAt: t1,
+        });
+        yield* harness.engine.dispatch({
+          type: "thread.session.stop",
+          commandId: CommandId.make("cmd-intake-session-stop"),
+          threadId: intakeThreadId,
+          createdAt: t2,
+        });
+        yield* Effect.promise(() => harness.drain());
+
+        const afterSessionStop = Option.getOrThrow(
+          yield* harness.vibeStore.getAutoIntakeRun(queued1),
+        );
+        expect(afterSessionStop.status).toBe("cancelled");
+        expect(afterSessionStop.failureKind).toBeNull();
+      }),
+  );
 });

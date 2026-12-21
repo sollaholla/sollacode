@@ -159,6 +159,21 @@ describe("describeAutoIntakeStatus", () => {
           pendingWork: null,
           latestToolSummary: "Reading board",
         },
+        false,
+        true,
+      ),
+    ).toEqual({
+      statusLabel: "Cancelled",
+      summaryText: "Auto-route cancelled.",
+    });
+
+    expect(
+      describeAutoIntakeStatus(
+        {
+          session: { status: "running", activeTurnId: "turn-1" },
+          pendingWork: null,
+          latestToolSummary: "Reading board",
+        },
         true,
       ),
     ).toEqual({
@@ -244,6 +259,11 @@ describe("selectFailedAutoIntakeRuns", () => {
     });
     const running = makeFailedRun("intake-running", { status: "running" });
     const succeeded = makeFailedRun("intake-ok", { status: "succeeded" });
+    const cancelled = makeFailedRun("intake-cancelled", {
+      status: "cancelled",
+      failureKind: null,
+      failureMessage: null,
+    });
     const dismissed = makeFailedRun("intake-dismissed", { status: "dismissed" });
 
     const selected = selectFailedAutoIntakeRuns([
@@ -251,6 +271,7 @@ describe("selectFailedAutoIntakeRuns", () => {
       running,
       newerB,
       succeeded,
+      cancelled,
       newerA,
       dismissed,
     ]);
@@ -359,6 +380,93 @@ describe("VibeAutoIntakeCard and VibeQueuedAutoIntakeCard on reused Auto-route c
       cancelBtn?.click();
     });
     expect(onCancelQueued).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("renders a neutral cancelled state without pending indicator, error messaging, or retry controls during teardown", async () => {
+    const sharedThreadId = ThreadId.make(`${VIBE_INTAKE_THREAD_ID_PREFIX}proj-1`);
+    const thread = makeIntakeThread(sharedThreadId, {
+      title: "Auto-route chat",
+    });
+    const cancelledRun = makeFailedRun("intake-cancelled-ui", {
+      status: "cancelled",
+      prompt: "Cancel before item creation",
+      threadId: sharedThreadId,
+      failureKind: null,
+      failureMessage: null,
+    });
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <VibeAutoIntakeCard
+          environmentId={ENV_ID}
+          thread={thread}
+          run={cancelledRun}
+          cancelling={true}
+          onSteer={async () => {}}
+          onCancel={() => {}}
+        />,
+      );
+    });
+
+    const card = host.querySelector<HTMLElement>('[data-slot="vibe-auto-intake-card"]');
+    expect(card).not.toBeNull();
+    expect(card?.getAttribute("data-status")).toBe("cancelled");
+    expect(card?.getAttribute("role")).toBeNull();
+    expect(card?.className).not.toMatch(/destructive|rose-|sky-/u);
+    expect(card?.querySelector(".bg-sky-500")).toBeNull();
+    expect(card?.textContent).toContain("Cancel before item creation");
+    expect(card?.textContent).not.toContain("Auto-route chat");
+    expect(card?.textContent).toContain("Cancelled");
+    expect(card?.textContent).toContain("Auto-route cancelled.");
+    expect(card?.textContent).not.toContain("Auto-route failed");
+    expect(card?.textContent).not.toContain("Retry");
+    expect(card?.textContent).not.toContain("Routing…");
+    expect(card?.querySelectorAll("button")).toHaveLength(0);
+    expect(card?.querySelector("a")?.textContent).toContain("Open chat");
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("clears the pending dot while optimistically cancelling before server confirmation", async () => {
+    const sharedThreadId = ThreadId.make(`${VIBE_INTAKE_THREAD_ID_PREFIX}proj-1`);
+    const thread = makeIntakeThread(sharedThreadId, {
+      title: "Auto-route chat",
+    });
+    const runningRun = makeFailedRun("intake-cancelling-ui", {
+      status: "running",
+      prompt: "Stopping this route",
+      threadId: sharedThreadId,
+      failureKind: null,
+      failureMessage: null,
+    });
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <VibeAutoIntakeCard
+          environmentId={ENV_ID}
+          thread={thread}
+          run={runningRun}
+          cancelling={true}
+          onSteer={async () => {}}
+          onCancel={() => {}}
+        />,
+      );
+    });
+
+    const card = host.querySelector<HTMLElement>('[data-slot="vibe-auto-intake-card"]');
+    expect(card?.getAttribute("data-status")).toBe("cancelling");
+    expect(card?.querySelector(".bg-sky-500")).toBeNull();
+    expect(card?.textContent).toContain("Cancelling…");
+    const buttons = [...(card?.querySelectorAll("button") ?? [])];
+    expect(buttons.every((button) => button.disabled)).toBe(true);
 
     await act(async () => {
       root.unmount();
@@ -530,6 +638,51 @@ describe("VibeFailedAutoIntakeCard", () => {
     expect(host.textContent).toContain(
       "Choose a Builder or Advisor model on the board, then try again.",
     );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("preserves error messaging and retry controls for genuine uncancelled no_routing_result failures", () => {
+    const onRetry = vi.fn();
+    const run = makeFailedRun("ui-no-result", {
+      prompt: "Uncancelled route with no match",
+      failureKind: "no_routing_result",
+      failureMessage:
+        "Auto-route finished without creating or matching a Vibe item. Open the chat for details, or retry or edit your request.",
+      threadExists: true,
+    });
+
+    const root = createRoot(host);
+    act(() => {
+      root.render(
+        <VibeFailedAutoIntakeCard
+          environmentId={ENV_ID}
+          run={run}
+          retrying={false}
+          dismissing={false}
+          onRetry={onRetry}
+          onEditRetry={() => {}}
+          onDismiss={() => {}}
+        />,
+      );
+    });
+
+    const alert = host.querySelector('[role="alert"][data-slot="vibe-failed-auto-intake-card"]');
+    expect(alert?.getAttribute("data-failure-kind")).toBe("no_routing_result");
+    expect(alert?.textContent).toContain("Auto-route failed");
+    expect(alert?.textContent).toContain(
+      "Auto-route finished without creating or matching a Vibe item.",
+    );
+    const retryBtn = [...host.querySelectorAll("button")].find(
+      (button) => button.textContent?.includes("Retry") && !button.textContent?.includes("Edit"),
+    );
+    expect(retryBtn).toBeDefined();
+    act(() => {
+      retryBtn?.click();
+    });
+    expect(onRetry).toHaveBeenCalledTimes(1);
 
     act(() => {
       root.unmount();

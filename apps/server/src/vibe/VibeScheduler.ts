@@ -12,6 +12,7 @@ import * as NodeUtil from "node:util";
 import {
   CommandId,
   EventId,
+  IsoDateTime,
   MessageId,
   NonNegativeInt,
   ThreadId,
@@ -11088,6 +11089,36 @@ export const make = Effect.gen(function* () {
           Stream.runForEach((event) =>
             onRoleQuestionEvent(event).pipe(
               Effect.andThen(wakeIfNeedsYouRecovering(event)),
+              Effect.andThen(
+                (event.type === "thread.turn-interrupt-requested" ||
+                  event.type === "thread.session-stop-requested") &&
+                  isVibeIntakeThreadId(event.payload.threadId)
+                  ? Effect.gen(function* () {
+                      const cancelledProjects = yield* store
+                        .cancelRunningAutoIntakeRunsByThread({
+                          threadId: event.payload.threadId,
+                          cancelledAt: IsoDateTime.make(event.payload.createdAt),
+                        })
+                        .pipe(Effect.orElseSucceed((): ReadonlyArray<ProjectId> => []));
+                      if (cancelledProjects.length > 0) {
+                        yield* Effect.forEach(
+                          cancelledProjects,
+                          (projectId) => boards.changed(projectId),
+                          { discard: true },
+                        );
+                        return;
+                      }
+                      // If ProviderCommandReactor persisted the cancellation first,
+                      // still publish a board change so UI clears active indicators promptly.
+                      const latestRun = yield* store
+                        .getAutoIntakeRunByThreadId(event.payload.threadId)
+                        .pipe(Effect.orElseSucceed(() => Option.none()));
+                      if (Option.isSome(latestRun) && latestRun.value.status === "cancelled") {
+                        yield* boards.changed(latestRun.value.projectId);
+                      }
+                    }).pipe(Effect.ignoreCause({ log: true }))
+                  : Effect.void,
+              ),
               Effect.andThen(
                 event.type === "thread.deleted" && isVibeIntakeThreadId(event.payload.threadId)
                   ? boards.reconcileAutoIntakeRuns(undefined, {

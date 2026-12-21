@@ -5188,13 +5188,14 @@ export const make = Effect.gen(function* () {
         active.push(yield* toSnapshotAutoIntakeRun(run));
       }
     }
-    // Keep the most recent routed run attached while its turn is still wrapping up
-    // on the shared Auto-route chat so active cards never flash the generic title.
-    const recentSucceeded = yield* store
-      .listAutoIntakeRuns({ projectId, statuses: ["succeeded"] })
+    // Keep the most recent routed or cancelled run attached while its turn is still
+    // wrapping up or tearing down on the shared Auto-route chat so active cards
+    // never flash the generic title or revert to active "Routing…" styling.
+    const recentSettled = yield* store
+      .listAutoIntakeRuns({ projectId, statuses: ["succeeded", "cancelled"] })
       .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeAutoIntakeRunRecord> => []));
     const seenWrappingThreads = new Set<ThreadId>();
-    for (const run of recentSucceeded) {
+    for (const run of recentSettled) {
       if (
         run.threadId === null ||
         runningThreadIds.has(run.threadId) ||
@@ -12747,6 +12748,9 @@ export const make = Effect.gen(function* () {
           const explicitlyDeleted =
             deletedThreadId !== undefined && run.threadId === deletedThreadId;
           if (!explicitlyDeleted && ageMs < 15_000) continue;
+          const stoppedByUser = yield* store
+            .hasAutoIntakeStopAfterLatestTurnStart(run.threadId)
+            .pipe(Effect.orElseSucceed(() => false));
           const failureKind: VibeAutoIntakeFailureKind = explicitlyDeleted
             ? "interrupted"
             : "start_failed";
@@ -12758,14 +12762,26 @@ export const make = Effect.gen(function* () {
               if (Option.isNone(latest) || latest.value.status !== "running") return null;
               const now = yield* nowIso;
               yield* store
-                .updateAutoIntakeRun({
-                  ...latest.value,
-                  status: "failed",
-                  failureKind,
-                  errorSummary: formatPlainAutoIntakeFailure(failureKind, null, false),
-                  failedAt: now,
-                  updatedAt: now,
-                })
+                .updateAutoIntakeRun(
+                  stoppedByUser
+                    ? {
+                        ...latest.value,
+                        status: "cancelled",
+                        failureKind: null,
+                        errorSummary: null,
+                        failedAt: null,
+                        dismissedAt: null,
+                        updatedAt: now,
+                      }
+                    : {
+                        ...latest.value,
+                        status: "failed",
+                        failureKind,
+                        errorSummary: formatPlainAutoIntakeFailure(failureKind, null, false),
+                        failedAt: now,
+                        updatedAt: now,
+                      },
+                )
                 .pipe(Effect.ignoreCause({ log: true }));
               return latest.value.projectId;
             }),
@@ -12777,6 +12793,9 @@ export const make = Effect.gen(function* () {
         const shell = shellOpt.value;
         if (isAutoIntakeShellStillActive(shell, ageMs, updatedMs)) continue;
 
+        const stoppedByUser = yield* store
+          .hasAutoIntakeStopAfterLatestTurnStart(run.threadId)
+          .pipe(Effect.orElseSucceed(() => false));
         const turnState = shell.latestTurn?.state ?? null;
         const failureKind: VibeAutoIntakeFailureKind =
           turnState === "error" || shell.session?.status === "error"
@@ -12796,14 +12815,26 @@ export const make = Effect.gen(function* () {
             if (latest.value.threadId !== run.threadId) return null;
             const now = yield* nowIso;
             yield* store
-              .updateAutoIntakeRun({
-                ...latest.value,
-                status: "failed",
-                failureKind,
-                errorSummary: summary,
-                failedAt: now,
-                updatedAt: now,
-              })
+              .updateAutoIntakeRun(
+                stoppedByUser
+                  ? {
+                      ...latest.value,
+                      status: "cancelled",
+                      failureKind: null,
+                      errorSummary: null,
+                      failedAt: null,
+                      dismissedAt: null,
+                      updatedAt: now,
+                    }
+                  : {
+                      ...latest.value,
+                      status: "failed",
+                      failureKind,
+                      errorSummary: summary,
+                      failedAt: now,
+                      updatedAt: now,
+                    },
+              )
               .pipe(Effect.ignoreCause({ log: true }));
             return latest.value.projectId;
           }),
@@ -13243,7 +13274,11 @@ export const make = Effect.gen(function* () {
           });
         }
         const existing = existingOpt.value;
-        if (existing.status === "dismissed" || existing.status === "succeeded") {
+        if (
+          existing.status === "dismissed" ||
+          existing.status === "succeeded" ||
+          existing.status === "cancelled"
+        ) {
           return;
         }
         if (existing.status === "running") {

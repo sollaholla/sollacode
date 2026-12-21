@@ -1115,6 +1115,237 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
     },
   );
 
+  it.effect(
+    "keeps a cancelled Auto-route neutral across teardown, late completion, and board refresh while preserving uncancelled no-result failures on reused chats",
+    () => {
+      const world: TestWorld = {
+        commands: [],
+        shells: new Map(),
+        defaultModel: model,
+      };
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const boards = yield* VibeBoards;
+        const sql = yield* SqlClient.SqlClient;
+
+        let seq = 0;
+        const insertEvent = (
+          threadId: ThreadId,
+          eventType:
+            | "thread.turn-start-requested"
+            | "thread.turn-interrupt-requested"
+            | "thread.session-stop-requested",
+          occurredAt: string,
+        ) => {
+          seq += 1;
+          const eventId = `evt-intake-${seq}`;
+          return sql`
+            INSERT INTO orchestration_events (
+              event_id, aggregate_kind, stream_id, stream_version, event_type,
+              occurred_at, command_id, causation_event_id, correlation_id, actor_kind, payload_json, metadata_json
+            ) VALUES (
+              ${eventId}, 'thread', ${threadId}, ${seq}, ${eventType},
+              ${occurredAt}, ${`cmd-${seq}`}, NULL, NULL, 'client', '{}', '{}'
+            )
+          `;
+        };
+
+        // 1. User cancels an in-progress Auto-route (direct cancel persistence + queued sibling preserved).
+        const run1 = yield* boards.autoIntake({
+          projectId: projectA,
+          prompt: "Cancel this auto-route",
+        });
+        const run2 = yield* boards.autoIntake({
+          projectId: projectA,
+          prompt: "Queued behind cancelled route",
+        });
+        const sharedThreadId = run1.threadId;
+        assert.equal(run2.threadId, sharedThreadId);
+
+        const cancelledAt = IsoDateTime.make("2026-01-01T00:00:30.000Z");
+        const cancelledProjects = yield* boards.store.cancelRunningAutoIntakeRunsByThread({
+          threadId: sharedThreadId,
+          cancelledAt,
+        });
+        assert.deepEqual(cancelledProjects, [projectA]);
+
+        // While the provider session is still tearing down:
+        // - overview routing count drops from 2 to 1 (only queued run2 remains pending)
+        // - activeAutoIntakeRuns keeps run1 attached with status="cancelled" (no title/routing flicker)
+        // - autoIntakeRuns (failed cards) stays empty
+        const duringTeardownOverview = yield* boards.overview;
+        assert.equal(
+          duringTeardownOverview.boards.find((entry) => entry.projectId === projectA)?.counts
+            .routing,
+          1,
+        );
+        const teardownSnap = yield* boards.snapshot(projectA);
+        assert.equal((teardownSnap.autoIntakeRuns ?? []).length, 0);
+        assert.deepEqual(
+          (teardownSnap.activeAutoIntakeRuns ?? []).map((entry) => [entry.prompt, entry.status]),
+          [
+            ["Cancel this auto-route", "cancelled"],
+            ["Queued behind cancelled route", "queued"],
+          ],
+        );
+
+        // Late completion event lands without creating or matching a Vibe item, followed by reconcile and refresh.
+        const shellAfterRun1 = world.shells.get(sharedThreadId)!;
+        world.shells.set(sharedThreadId, {
+          ...shellAfterRun1,
+          latestTurn: {
+            ...shellAfterRun1.latestTurn!,
+            state: "completed",
+            completedAt: IsoDateTime.make("2026-01-01T00:01:00.000Z"),
+          },
+          session: {
+            ...shellAfterRun1.session!,
+            status: "ready",
+            activeTurnId: null,
+            lastError: null,
+          },
+        });
+        yield* boards.reconcileAutoIntakeRuns();
+
+        const run1Record = Option.getOrThrow(yield* boards.store.getAutoIntakeRun(run1.intakeId!));
+        assert.equal(run1Record.status, "cancelled");
+        assert.isNull(run1Record.failureKind);
+        assert.isNull(run1Record.errorSummary);
+
+        // Board refresh shows zero failed cards, and queued run2 has been pumped cleanly onto the shared chat.
+        const afterRun1Snap = yield* boards.snapshot(projectA);
+        assert.equal((afterRun1Snap.autoIntakeRuns ?? []).length, 0);
+        assert.deepEqual(
+          (afterRun1Snap.activeAutoIntakeRuns ?? []).map((entry) => [entry.prompt, entry.status]),
+          [["Queued behind cancelled route", "running"]],
+        );
+
+        // 2. Event-log fallback: if reconcile runs after thread.turn-interrupt-requested (before direct cancel),
+        // even a trailing "completed" turn still settles as "cancelled" instead of "no_routing_result".
+        yield* insertEvent(
+          sharedThreadId,
+          "thread.turn-start-requested",
+          "2026-01-01T00:01:01.000Z",
+        );
+        yield* insertEvent(
+          sharedThreadId,
+          "thread.turn-interrupt-requested",
+          "2026-01-01T00:01:05.000Z",
+        );
+        const shellAfterRun2 = world.shells.get(sharedThreadId)!;
+        world.shells.set(sharedThreadId, {
+          ...shellAfterRun2,
+          latestTurn: {
+            ...shellAfterRun2.latestTurn!,
+            state: "completed",
+            completedAt: IsoDateTime.make("2026-01-01T00:01:06.000Z"),
+          },
+          session: {
+            ...shellAfterRun2.session!,
+            status: "stopped",
+            activeTurnId: null,
+            lastError: null,
+          },
+        });
+        yield* boards.reconcileAutoIntakeRuns();
+
+        const run2Record = Option.getOrThrow(yield* boards.store.getAutoIntakeRun(run2.intakeId!));
+        assert.equal(run2Record.status, "cancelled");
+        assert.isNull(run2Record.failureKind);
+        const afterRun2Snap = yield* boards.snapshot(projectA);
+        assert.equal((afterRun2Snap.autoIntakeRuns ?? []).length, 0);
+        assert.equal((afterRun2Snap.activeAutoIntakeRuns ?? []).length, 0);
+        const afterRun2Overview = yield* boards.overview;
+        assert.equal(
+          afterRun2Overview.boards.find((entry) => entry.projectId === projectA)?.counts.routing,
+          undefined,
+        );
+
+        // 3. Subsequent uncancelled run on the SAME reused chat that finishes without routing
+        // MUST still surface as a genuine no_routing_result failure (prior cancel must not taint it).
+        const run3 = yield* boards.autoIntake({
+          projectId: projectA,
+          prompt: "Uncancelled no-result route",
+        });
+        assert.equal(run3.threadId, sharedThreadId);
+        yield* insertEvent(
+          sharedThreadId,
+          "thread.turn-start-requested",
+          "2026-01-01T00:02:00.000Z",
+        );
+        const shellAfterRun3 = world.shells.get(sharedThreadId)!;
+        world.shells.set(sharedThreadId, {
+          ...shellAfterRun3,
+          latestTurn: {
+            ...shellAfterRun3.latestTurn!,
+            state: "completed",
+            completedAt: IsoDateTime.make("2026-01-01T00:02:10.000Z"),
+          },
+          session: {
+            ...shellAfterRun3.session!,
+            status: "ready",
+            activeTurnId: null,
+            lastError: null,
+          },
+        });
+        yield* boards.reconcileAutoIntakeRuns();
+
+        const afterRun3Snap = yield* boards.snapshot(projectA);
+        assert.equal((afterRun3Snap.autoIntakeRuns ?? []).length, 1);
+        const failedRun3 = afterRun3Snap.autoIntakeRuns![0]!;
+        assert.equal(failedRun3.intakeId, run3.intakeId);
+        assert.equal(failedRun3.status, "failed");
+        assert.equal(failedRun3.failureKind, "no_routing_result");
+        assert.include(
+          failedRun3.failureMessage ?? "",
+          "Auto-route finished without creating or matching a Vibe item",
+        );
+
+        // 4. Session stop event (thread.session-stop-requested) also reconciles as cancelled, never failed.
+        const run4 = yield* boards.autoIntake({
+          projectId: projectA,
+          prompt: "Session-stopped route",
+        });
+        yield* insertEvent(
+          sharedThreadId,
+          "thread.turn-start-requested",
+          "2026-01-01T00:03:00.000Z",
+        );
+        yield* insertEvent(
+          sharedThreadId,
+          "thread.session-stop-requested",
+          "2026-01-01T00:03:05.000Z",
+        );
+        const shellAfterRun4 = world.shells.get(sharedThreadId)!;
+        world.shells.set(sharedThreadId, {
+          ...shellAfterRun4,
+          latestTurn: {
+            ...shellAfterRun4.latestTurn!,
+            state: "incomplete",
+            completedAt: IsoDateTime.make("2026-01-01T00:03:06.000Z"),
+          },
+          session: {
+            ...shellAfterRun4.session!,
+            status: "stopped",
+            activeTurnId: null,
+            lastError: null,
+          },
+        });
+        yield* boards.reconcileAutoIntakeRuns();
+
+        const run4Record = Option.getOrThrow(yield* boards.store.getAutoIntakeRun(run4.intakeId!));
+        assert.equal(run4Record.status, "cancelled");
+        assert.isNull(run4Record.failureKind);
+        // Only the genuine uncancelled failure (run3) appears in failed autoIntakeRuns.
+        const finalSnap = yield* boards.snapshot(projectA);
+        assert.deepEqual(
+          (finalSnap.autoIntakeRuns ?? []).map((entry) => entry.intakeId),
+          [run3.intakeId],
+        );
+      }).pipe(Effect.provide(makeTestLayer(world)));
+    },
+  );
+
   it.effect("wakes scheduler immediately on intake turn interruption and session stop events", () =>
     Effect.sync(() => {
       const intakeThreadId = ThreadId.make(`vibe-intake:${projectA}:abc123:clean`);

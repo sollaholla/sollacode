@@ -4,6 +4,7 @@ import {
   EventId,
   IsoDateTime,
   isVibeDeployThreadId,
+  isVibeIntakeThreadId,
   MessageId,
   ThreadId,
   RuntimeTaskId,
@@ -834,6 +835,16 @@ export function makeApprovalAndForkHandlers(
           threadId: event.payload.threadId,
           intent: "cancelled",
           recordedAt: IsoDateTime.make(event.payload.createdAt),
+        })
+        .pipe(Effect.ignoreCause({ log: true }));
+    }
+    if (isVibeIntakeThreadId(event.payload.threadId)) {
+      // Persist explicit cancellation BEFORE stopping the provider session so
+      // trailing completion events or reconciliation never turn it into a failure.
+      yield* vibeStore
+        .cancelRunningAutoIntakeRunsByThread({
+          threadId: event.payload.threadId,
+          cancelledAt: IsoDateTime.make(event.payload.createdAt),
         })
         .pipe(Effect.ignoreCause({ log: true }));
     }

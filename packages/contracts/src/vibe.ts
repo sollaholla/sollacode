@@ -139,6 +139,7 @@ export const VIBE_AUTO_INTAKE_STATUSES = [
   "queued",
   "running",
   "succeeded",
+  "cancelled",
   "failed",
   "dismissed",
 ] as const;

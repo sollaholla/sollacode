@@ -21,6 +21,7 @@ import {
   type ServerSettings,
   type ThreadId,
   type VcsStatusResult,
+  type VibeAutoIntakeRunId,
   type VibeBoardSnapshot,
   type VibeBoardSteeringState,
   type VibeItem,
@@ -10029,6 +10030,155 @@ describe("VibeBoardPage", () => {
       fixture.nowMs += 60 * 60_000;
       await render(remoteEnvId);
       expect(container.querySelectorAll('[data-slot="vibe-auto-intake-card"]')).toHaveLength(0);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("clears the pending indicator and shows a neutral cancelled state on cancel without turning into an Auto-route failed card", async () => {
+    const sharedThreadId = `${VIBE_INTAKE_THREAD_ID_PREFIX}${PROJECT_ID}` as ThreadId;
+    const activeRun = {
+      intakeId: "intake-cancel-board" as VibeAutoIntakeRunId,
+      projectId: PROJECT_ID,
+      prompt: "Route that user will cancel",
+      attachments: [],
+      keepWorktree: null,
+      modelSelection: null,
+      threadId: sharedThreadId,
+      threadExists: true,
+      status: "running" as const,
+      failureKind: null,
+      failureMessage: null,
+      routedOutcome: null,
+      routedItemId: null,
+      routedThreadId: null,
+      createdAt: "2026-12-10T11:59:00.000Z" as IsoDateTime,
+      updatedAt: "2026-12-10T11:59:00.000Z" as IsoDateTime,
+    };
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ status: "running", items: [] }),
+      activeAutoIntakeRuns: [activeRun],
+    } as never);
+    fixture.projectThreads = [
+      {
+        id: sharedThreadId,
+        title: "Auto-route chat",
+        createdAt: "2026-12-10T11:59:00.000Z",
+        archivedAt: null,
+        session: { status: "running", activeTurnId: "turn-cancel-1" },
+        latestTurn: {
+          state: "running",
+          startedAt: "2026-12-10T11:59:00.000Z",
+          completedAt: null,
+        },
+        pendingWork: null,
+        backgroundTasks: null,
+        latestToolSummary: null,
+      },
+    ];
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const activeCard = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-auto-intake-card"]',
+      )!;
+      expect(activeCard).not.toBeNull();
+      expect(activeCard.getAttribute("data-status")).toBe("active");
+      expect(activeCard.querySelector(".bg-sky-500")).not.toBeNull();
+      const queueTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (tab) => tab.textContent?.includes("Queue"),
+      );
+      expect(queueTab?.querySelector("span.rounded-full")).not.toBeNull();
+
+      // Click Cancel -> optimistic cancelling clears pending dot on both card and Queue tab.
+      const cancelBtn = activeCard.querySelector<HTMLButtonElement>(
+        'button[aria-label^="Cancel Auto-route:"]',
+      )!;
+      await act(async () => {
+        cancelBtn.click();
+      });
+      expect(activeCard.getAttribute("data-status")).toBe("cancelling");
+      expect(activeCard.querySelector(".bg-sky-500")).toBeNull();
+      expect(queueTab?.querySelector("span.rounded-full")).toBeNull();
+
+      // Server persists status="cancelled" while provider session is still tearing down.
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({ status: "running", items: [] }),
+        activeAutoIntakeRuns: [{ ...activeRun, status: "cancelled" as const }],
+      } as never);
+      await render();
+
+      const cancelledCard = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-auto-intake-card"]',
+      )!;
+      expect(cancelledCard).not.toBeNull();
+      expect(cancelledCard.getAttribute("data-status")).toBe("cancelled");
+      expect(cancelledCard.querySelector(".bg-sky-500")).toBeNull();
+      expect(cancelledCard.textContent).toContain("Route that user will cancel");
+      expect(cancelledCard.textContent).not.toContain("Auto-route chat");
+      expect(cancelledCard.textContent).toContain("Cancelled");
+      expect(cancelledCard.textContent).not.toContain("Auto-route failed");
+      expect(cancelledCard.textContent).not.toContain("Retry");
+      expect(container.querySelectorAll('[data-slot="vibe-failed-auto-intake-card"]')).toHaveLength(
+        0,
+      );
+
+      // Once provider teardown settles, the card clears cleanly with zero failure cards.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ status: "running", items: [] }) as never,
+      );
+      fixture.projectThreads = [
+        {
+          id: sharedThreadId,
+          title: "Auto-route chat",
+          createdAt: "2026-12-10T11:59:00.000Z",
+          archivedAt: null,
+          session: { status: "stopped", activeTurnId: null },
+          latestTurn: {
+            state: "completed",
+            startedAt: "2026-12-10T11:59:00.000Z",
+            completedAt: "2026-12-10T11:59:05.000Z",
+          },
+          pendingWork: null,
+          backgroundTasks: null,
+          latestToolSummary: null,
+        },
+      ];
+      await render();
+      expect(container.querySelectorAll('[data-slot="vibe-auto-intake-card"]')).toHaveLength(0);
+      expect(container.querySelectorAll('[data-slot="vibe-failed-auto-intake-card"]')).toHaveLength(
+        0,
+      );
+      expect(queueTab?.querySelector("span.rounded-full")).toBeNull();
+
+      // Genuine uncancelled no_routing_result failure still renders the red error card and Retry controls.
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({ status: "running", items: [] }),
+        autoIntakeRuns: [
+          {
+            ...activeRun,
+            intakeId: "intake-real-fail" as VibeAutoIntakeRunId,
+            prompt: "Uncancelled route with no item",
+            status: "failed" as const,
+            failureKind: "no_routing_result" as const,
+            failureMessage:
+              "Auto-route finished without creating or matching a Vibe item. Open the chat for details, or retry or edit your request.",
+          },
+        ],
+      } as never);
+      await render();
+      const failedCard = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-failed-auto-intake-card"]',
+      );
+      expect(failedCard).not.toBeNull();
+      expect(failedCard?.textContent).toContain("Auto-route failed");
+      expect(failedCard?.textContent).toContain("Uncancelled route with no item");
+      expect(failedCard?.textContent).toContain("Retry");
     } finally {
       await unmount();
       container.remove();
