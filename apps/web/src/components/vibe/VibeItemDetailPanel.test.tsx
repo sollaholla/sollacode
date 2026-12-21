@@ -1933,6 +1933,58 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
     }
   });
 
+  it("keeps the attachment grid separated from the vertical scroll container and marks attachment frames non-shrinking across 1, 4, and 8+ images", async () => {
+    mockViewport({ width: 1280, height: 800, coarsePointer: false });
+    createFakeImageLoader();
+    const makeUploads = (n: number) =>
+      Array.from({ length: n }, (_, index) => {
+        const id = `upload-${index + 1}`;
+        fixture.assetUrls.set(id, `https://example.test/${id}.png`);
+        return {
+          type: "image" as const,
+          id,
+          name: `Shot ${index + 1}.png`,
+          mimeType: "image/png",
+          sizeBytes: 64,
+        };
+      });
+
+    const panel = await renderInAppRoot({ item: makeItem({ attachments: makeUploads(4) }) });
+    try {
+      const scroll4 = document.querySelector<HTMLElement>(
+        '[data-testid="vibe-attachments-scroll"]',
+      );
+      const grid4 = document.querySelector<HTMLElement>('[data-testid="vibe-attachments-grid"]');
+      expect(scroll4).not.toBeNull();
+      expect(grid4).not.toBeNull();
+      expect(scroll4).not.toBe(grid4);
+      expect(scroll4!.className).not.toContain("overflow-y-auto");
+      expect(grid4!.className).toContain("auto-rows-max");
+      expect(grid4!.className).toContain("items-start");
+      expect(grid4!.closest("section")?.className).toContain("shrink-0");
+
+      await panel.rerender({ item: makeItem({ attachments: makeUploads(8) }) });
+      const scroll8 = document.querySelector<HTMLElement>(
+        '[data-testid="vibe-attachments-scroll"]',
+      );
+      const grid8 = document.querySelector<HTMLElement>('[data-testid="vibe-attachments-grid"]');
+      expect(scroll8!.className).toContain("overflow-y-auto");
+      expect(scroll8!.className).toContain("max-h-[22rem]");
+      expect(grid8!.className).not.toContain("overflow-y-auto");
+      expect(grid8!.className).not.toContain("max-h-");
+      const mediaFrames = document.querySelectorAll<HTMLElement>(
+        '[data-testid="vibe-attachment-media"]',
+      );
+      expect(mediaFrames).toHaveLength(8);
+      for (const frame of mediaFrames) {
+        expect(frame.className).toContain("aspect-video");
+        expect(frame.className).toContain("shrink-0");
+      }
+    } finally {
+      await panel.unmount();
+    }
+  });
+
   it("opens Attachments in a centered zoomable lightbox with progressive loading, controls/keyboard/wheel zoom, clamped pan, inert isolation, and clean dismissal on desktop", async () => {
     mockViewport({ width: 1280, height: 800, coarsePointer: false });
     const fakeImages = createFakeImageLoader();

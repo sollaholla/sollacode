@@ -17,14 +17,17 @@ import * as Stream from "effect/Stream";
 import {
   SOLLA_MCP_SERVER_INSTRUCTIONS,
   SOLLA_TERMINAL_MCP_SERVER_INSTRUCTIONS,
+  buildSollaMcpServerInstructions,
   buildSollaProviderInitializationPrompt,
+  buildSollaTerminalMcpServerInstructions,
 } from "../../mcp/McpServerInstructions.ts";
 import { buildProviderHandoffTurnInput } from "../../orchestration/ProviderHandoff.ts";
 import { contextRecoveryReminder } from "../contextRecovery.ts";
-import { SHARED_CHAT_POLICY } from "../sharedChatPolicy.ts";
+import { SHARED_CHAT_POLICY, buildSharedChatPolicy } from "../sharedChatPolicy.ts";
 import type { ProviderAdapterShape } from "../Services/ProviderAdapter.ts";
 import { ProviderAdapterRequestError, type ProviderAdapterError } from "../Errors.ts";
 import { makeSharedConversation } from "./sharedConversation.ts";
+import { sharedProtocolPolicyVersion } from "./sharedConversationProtocol.ts";
 
 interface SentHostPrompt {
   readonly threadId: ThreadId;
@@ -171,39 +174,135 @@ function assertDirectWorkAndBoundaryPolicy(text: string) {
 }
 
 describe("Shared mode direct subagent-work policy", () => {
-  it("encodes direct execution, fresh self-review, and approval/isolation boundaries in SHARED_CHAT_POLICY and MCP instructions without altering non-shared flows", () => {
+  it("encodes direct execution, fresh self-review, and approval/isolation boundaries in shared-mode prompts while keeping standard-mode prompts free of shared-mode directives", () => {
     assertDirectWorkAndBoundaryPolicy(SHARED_CHAT_POLICY);
-    assertDirectWorkAndBoundaryPolicy(SOLLA_MCP_SERVER_INSTRUCTIONS);
-    assertDirectWorkAndBoundaryPolicy(SOLLA_TERMINAL_MCP_SERVER_INSTRUCTIONS);
+    assertDirectWorkAndBoundaryPolicy(buildSharedChatPolicy(0));
+    assertDirectWorkAndBoundaryPolicy(buildSollaMcpServerInstructions({ maxSubagents: 0 }));
+    assertDirectWorkAndBoundaryPolicy(buildSollaTerminalMcpServerInstructions({ maxSubagents: 0 }));
 
-    // Non-shared workflow guidance remains intact and separate from shared mode.
+    // Limit > 0 permits bounded subagent concurrency while preserving shared-mode isolation/board rules.
+    const limitedPolicy = buildSharedChatPolicy(4);
+    assert.notInclude(limitedPolicy, "never spawn subagents");
+    assert.include(limitedPolicy, "up to 4 total active agents including yourself");
+    assert.include(limitedPolicy, "at most 3 concurrent subagents");
+    assert.include(limitedPolicy, "Shared Backend subagent limit");
     assert.include(
-      SOLLA_MCP_SERVER_INSTRUCTIONS,
-      "Outside shared mode, project_chat start delegates without polling.",
+      limitedPolicy,
+      "this cap does not apply to authorized vibe_board triage, queueing or automatic board processing.",
     );
-    assert.include(SOLLA_MCP_SERVER_INSTRUCTIONS, "request_action_approval");
-    assert.include(SOLLA_MCP_SERVER_INSTRUCTIONS, "present_ship_it");
+    assert.include(limitedPolicy, "workspace_consult with an existing threadId (never projectId)");
+    assert.match(limitedPolicy, /isolation/i);
+    assert.match(limitedPolicy, /owner approvals/i);
+    assert.match(limitedPolicy, /human signoff/i);
+    assert.match(limitedPolicy, /external-action gates/i);
 
-    const initInitial = buildSollaProviderInitializationPrompt({
-      threadId: ThreadId.make("chat-normal"),
+    assert.notEqual(
+      sharedProtocolPolicyVersion(undefined, 0),
+      sharedProtocolPolicyVersion(undefined, 4),
+    );
+    assert.equal(
+      sharedProtocolPolicyVersion(undefined, 0),
+      sharedProtocolPolicyVersion(undefined, undefined),
+    );
+
+    // Standard-mode MCP instructions and initialization prompts MUST NOT contain shared-mode directives.
+    for (const standardText of [
+      SOLLA_MCP_SERVER_INSTRUCTIONS,
+      SOLLA_TERMINAL_MCP_SERVER_INSTRUCTIONS,
+      buildSollaProviderInitializationPrompt({
+        threadId: ThreadId.make("chat-normal"),
+        providerInstanceId: ProviderInstanceId.make("antigravity"),
+        hasShellBridge: true,
+        reason: "initial",
+      }),
+      buildSollaProviderInitializationPrompt({
+        threadId: ThreadId.make("chat-normal"),
+        providerInstanceId: ProviderInstanceId.make("antigravity"),
+        hasShellBridge: true,
+        reason: "updated",
+      }),
+    ]) {
+      assert.notInclude(standardText, "In shared mode");
+      assert.notInclude(standardText, "never spawn subagents");
+      assert.notInclude(standardText, "Shared Backend subagent limit");
+    }
+
+    // Shared-mode initialization prompts include the configured shared policy (0 vs > 0).
+    const sharedInitOff = buildSollaProviderInitializationPrompt({
+      threadId: ThreadId.make("chat-shared"),
       providerInstanceId: ProviderInstanceId.make("antigravity"),
       hasShellBridge: true,
       reason: "initial",
+      sharedMode: { maxSubagents: 0 },
     });
-    const initUpdated = buildSollaProviderInitializationPrompt({
-      threadId: ThreadId.make("chat-normal"),
+    assertDirectWorkAndBoundaryPolicy(sharedInitOff);
+    const sharedInitLimited = buildSollaProviderInitializationPrompt({
+      threadId: ThreadId.make("chat-shared"),
       providerInstanceId: ProviderInstanceId.make("antigravity"),
       hasShellBridge: true,
       reason: "updated",
+      sharedMode: { maxSubagents: 3 },
     });
-    assertDirectWorkAndBoundaryPolicy(initInitial);
-    assertDirectWorkAndBoundaryPolicy(initUpdated);
+    assert.include(sharedInitLimited, "up to 3 total active agents including yourself");
+    assert.notInclude(sharedInitLimited, "never spawn subagents");
+
+    // Non-shared workflow guidance remains intact without mentioning shared mode.
+    assert.include(SOLLA_MCP_SERVER_INSTRUCTIONS, "project_chat start delegates without polling.");
+    assert.notInclude(SOLLA_MCP_SERVER_INSTRUCTIONS.toLowerCase(), "shared mode");
+    assert.include(SOLLA_MCP_SERVER_INSTRUCTIONS, "request_action_approval");
+    assert.include(SOLLA_MCP_SERVER_INSTRUCTIONS, "present_ship_it");
 
     // Non-shared context recovery prompt does not impose shared-mode spawning bans.
     const nonSharedRecovery = contextRecoveryReminder("provider-handoff");
     assert.notInclude(nonSharedRecovery, "never spawn subagents");
     assert.notInclude(nonSharedRecovery, "In shared mode");
   });
+
+  it.effect("refreshes the shared protocol when maxSubagents changes on a warm shared host", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fake = makeFakeNativeAdapter();
+        let maxSubagents = 0;
+        const shared = yield* makeSharedConversation(
+          fake.adapter,
+          ProviderInstanceId.make("codex"),
+          "/repo",
+          Effect.succeed(true),
+          undefined,
+          { getMaxSubagents: () => maxSubagents },
+        );
+        yield* Stream.runDrain(shared.streamEvents).pipe(Effect.forkScoped);
+
+        const chat = ThreadId.make("chat-subagent-limit");
+        yield* shared.startSession({
+          threadId: chat,
+          provider: ProviderDriverKind.make("codex"),
+          runtimeMode: "full-access",
+          cwd: "/repo/app",
+        });
+
+        const r1 = yield* shared.sendTurn({ threadId: chat, input: "Initial check." });
+        assert.equal(fake.sentPrompts.length, 1);
+        assertDirectWorkAndBoundaryPolicy(String(fake.sentPrompts[0]!.parsed.protocol));
+
+        yield* fake.emitHostReply(
+          fake.sentPrompts[0]!.threadId,
+          [{ chatId: chat, requestId: r1.turnId, type: "working" }],
+          false,
+        );
+        yield* Effect.yieldNow;
+
+        maxSubagents = 4;
+        yield* shared.sendTurn({ threadId: chat, input: "Now check with subagent limit 4." });
+        assert.equal(fake.sentPrompts.length, 2);
+        const bumped = fake.sentPrompts[1]!.parsed;
+        assert.equal(bumped.protocolReason, "policy_or_tool_change");
+        assert.include(String(bumped.protocol), "up to 4 total active agents including yourself");
+        assert.notInclude(String(bumped.protocol), "never spawn subagents");
+        assert.notEqual(bumped.policyVersion, fake.sentPrompts[0]!.parsed.policyVersion);
+      }),
+    ),
+  );
 
   it.effect(
     "delivers updated policy on initial request, follow-up policy bump, compaction/resume recovery, and provider handoff on an already-warm host",

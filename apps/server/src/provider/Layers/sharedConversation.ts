@@ -101,6 +101,8 @@ export interface SharedConversationOptions {
   readonly maxContextBytes?: number;
   /** Optional policy/tool digest; changing it triggers safe rule reinstallation before work. */
   readonly policyDigest?: () => string;
+  /** Live reader for `sharedBackend.maxSubagents`; changing it updates policy version and instructions. */
+  readonly getMaxSubagents?: () => number;
   /** Baseline benchmark mode: always resend full protocol instructions and omit compact records. */
   readonly legacyFullProtocol?: boolean;
   /** Optional summarizer for compacting active-request intent/steering; failures fall back safely. */
@@ -374,7 +376,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     }
     return parkedNow;
   };
-  const currentPolicyVersion = () => sharedProtocolPolicyVersion(options?.policyDigest?.() ?? "");
+  const currentMaxSubagents = () => options?.getMaxSubagents?.() ?? 0;
+  const currentPolicyVersion = () =>
+    sharedProtocolPolicyVersion(options?.policyDigest?.() ?? "", currentMaxSubagents());
   const resolveProtocolInstall = (requiresReviewRules: boolean) => {
     const policyVersion = currentPolicyVersion();
     if (options?.legacyFullProtocol) {
@@ -1162,16 +1166,18 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           ) ??
             false));
       const activeRecords = needsCompactRecords ? candidateRecords : undefined;
+      const maxSubagents = currentMaxSubagents();
       const recoveryInput = requestMissingReplies(
         requested,
         options?.legacyFullProtocol
-          ? { localEventsByChat, visualReminders }
+          ? { localEventsByChat, visualReminders, maxSubagents }
           : {
               visualReminders,
               policyVersion: recoveryProtocol.policyVersion,
               installBase: recoveryProtocol.installBase,
               installReview: recoveryProtocol.installReview,
               installReason: recoveryProtocol.reason,
+              maxSubagents,
               activeRecords,
               ...(localEventsByChat.size > 0 ? { localEventsByChat } : {}),
             },
@@ -1513,6 +1519,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             const activeRecord = includeActiveContext
               ? contextState.buildRecoveryEntries(new Map([[threadId, turnId]]))[0]
               : undefined;
+            const maxSubagents = currentMaxSubagents();
             const request = sharedRequest(
               input,
               turnId,
@@ -1520,12 +1527,18 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               !!previous,
               images,
               options?.legacyFullProtocol
-                ? undefined
+                ? {
+                    policyVersion: decision.policyVersion,
+                    installBase: true,
+                    installReview: requiresReviewRules,
+                    maxSubagents,
+                  }
                 : {
                     policyVersion: decision.policyVersion,
                     installBase: decision.installBase,
                     installReview: decision.installReview,
                     installReason: decision.reason,
+                    maxSubagents,
                     activeRecord,
                   },
             );

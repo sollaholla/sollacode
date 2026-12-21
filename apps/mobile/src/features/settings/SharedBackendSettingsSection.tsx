@@ -1,6 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { sharedProviderRows } from "@t3tools/client-runtime/state/provider-capacity";
-import type { EnvironmentId, ServerConfig, ServerSettingsPatch } from "@t3tools/contracts";
+import {
+  DEFAULT_SHARED_BACKEND_MAX_SUBAGENTS,
+  type EnvironmentId,
+  type ServerConfig,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts";
 import { containsInlineSensitiveText } from "@t3tools/shared/sensitiveTextRedaction";
 import { useMemo, useState } from "react";
 import { Pressable, Switch, View } from "react-native";
@@ -12,6 +17,15 @@ import { RedactedSensitiveText } from "../../components/RedactedSensitiveText";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "./components/SettingsSection";
+
+const SHARED_SUBAGENT_LIMIT_PRESETS = [0, 2, 3, 4, 6, 8, 12, 16, 32] as const;
+
+function formatSubagentLimitLabel(limit: number): string {
+  if (limit <= 0) return "Off (no subagents)";
+  if (limit === 1) return "1 total agent (0 subagents)";
+  const subagents = limit - 1;
+  return `${limit} total (${subagents} ${subagents === 1 ? "subagent" : "subagents"} + self)`;
+}
 
 function label(value: string) {
   return containsInlineSensitiveText(value) ? (
@@ -39,6 +53,12 @@ function SharedProviderSettings({
     () => (enabled ? sharedProviderRows(settings.sharedBackend, config.providers) : []),
     [enabled, settings.sharedBackend, config.providers],
   );
+  const maxSubagents = settings.sharedBackend.maxSubagents ?? DEFAULT_SHARED_BACKEND_MAX_SUBAGENTS;
+  const subagentLimitOptions = useMemo(() => {
+    const values = new Set<number>(SHARED_SUBAGENT_LIMIT_PRESETS);
+    values.add(maxSubagents);
+    return Array.from(values).sort((a, b) => a - b);
+  }, [maxSubagents]);
   const update = useAtomCommand(serverEnvironment.updateSettings);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -77,6 +97,41 @@ function SharedProviderSettings({
       ) : null}
       {enabled ? (
         <>
+          <View className="rounded-xl border border-border bg-subtle px-3 py-2">
+            <View className="min-h-10 flex-row items-center justify-between gap-3">
+              <Text className="text-sm font-t3-medium text-foreground">Subagent limit</Text>
+              <ControlPillMenu
+                className="shrink"
+                title="Shared Backend subagent limit"
+                actions={subagentLimitOptions.map((value) => ({
+                  id: String(value),
+                  title: formatSubagentLimitLabel(value),
+                  state: value === maxSubagents ? "on" : "off",
+                }))}
+                onPressAction={({ nativeEvent }) => {
+                  const parsed = Number.parseInt(nativeEvent.event, 10);
+                  if (!Number.isFinite(parsed) || parsed === maxSubagents) return;
+                  void save({ sharedBackend: { maxSubagents: parsed } });
+                }}
+              >
+                <View
+                  accessible
+                  accessibilityRole="button"
+                  accessibilityLabel={`Shared Backend subagent limit, ${formatSubagentLimitLabel(maxSubagents)}`}
+                  className="flex-row items-center gap-1.5 py-2"
+                >
+                  <Text numberOfLines={1} className="shrink text-sm font-t3-medium text-foreground">
+                    {formatSubagentLimitLabel(maxSubagents)}
+                  </Text>
+                  <SymbolView name="chevron.down" size={11} />
+                </View>
+              </ControlPillMenu>
+            </View>
+            <Text className="text-xs text-foreground-muted">
+              Max total active agents in shared mode, including the main agent. Set to Off to forbid
+              subagents.
+            </Text>
+          </View>
           {providerRows.map((row) => {
             const account = config.providers.find(
               (provider) => provider.instanceId === row.selection?.instanceId,

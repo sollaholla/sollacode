@@ -1,9 +1,24 @@
-import type { ThreadId, TurnId } from "@t3tools/contracts";
+import {
+  DEFAULT_SHARED_BACKEND_MAX_SUBAGENTS,
+  type ThreadId,
+  type TurnId,
+} from "@t3tools/contracts";
 import type {
   ActiveSharedRequestRecord,
   SharedContextState,
   SharedRequestReceiptRef,
 } from "./sharedContextState.ts";
+import { normalizeSharedBackendMaxSubagents } from "./sharedChatPolicy.ts";
+
+let sharedBackendMaxSubagents = DEFAULT_SHARED_BACKEND_MAX_SUBAGENTS;
+
+export function setSharedBackendMaxSubagents(limit: number | undefined): void {
+  sharedBackendMaxSubagents = normalizeSharedBackendMaxSubagents(limit);
+}
+
+export function getSharedBackendMaxSubagents(): number {
+  return sharedBackendMaxSubagents;
+}
 
 export type SharedReceiptKind =
   | "recorded_submission"

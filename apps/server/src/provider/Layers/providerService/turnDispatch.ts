@@ -22,6 +22,7 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 
 import { isSharedCursor } from "../sharedConversationProtocol.ts";
+import { getSharedBackendMaxSubagents } from "../../sharedConversationRegistry.ts";
 import { REVIEWER_POLICY } from "../../../vibe/reviewerPolicy.ts";
 import { T3_BROWSER_CONTROL_POLICY } from "../../../browserControlPolicy.ts";
 import { ServerConfig } from "../../../config.ts";
@@ -291,10 +292,13 @@ export function makeProviderTurnDispatch(
                 bindingBeforeNativeDispatch.runtimePayload,
                 instanceId,
               );
+              const sharedMode = shared
+                ? { maxSubagents: getSharedBackendMaxSubagents() }
+                : undefined;
               const currentInstructionHash =
                 mcpSession !== undefined
                   ? sollaSystemPromptHash(
-                      mcpServerInstructionsForThread(input.threadId, instanceId),
+                      mcpServerInstructionsForThread(input.threadId, instanceId, { sharedMode }),
                     )
                   : undefined;
               const deliveredInstructionHash = readSollaInstructionHashForProvider(
@@ -376,6 +380,7 @@ export function makeProviderTurnDispatch(
                     hasShellBridge: mcpSession.shellBridgeInstructions !== undefined,
                     includeBrowserPolicy: !contextAlreadyHasBrowserPolicy,
                     reason: instructionsChanged ? "updated" : "initial",
+                    sharedMode,
                   })
                 : undefined;
               const hostToolsBlock = nativeHostTools
