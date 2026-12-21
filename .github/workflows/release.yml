@@ -67,8 +67,7 @@ jobs:
       !failure() && !cancelled() &&
       (github.event_name != 'schedule' || needs.check_changes.outputs.has_changes == 'true')
     runs-on: ubuntu-24.04
-    # Only names the release. Public-safety, checks, tests, and builds fan out
-    # immediately in parallel, and nothing is published unless all of them pass.
+    # Verify the release target before starting the platform builds.
     timeout-minutes: 10
     outputs:
       release_channel: ${{ steps.release_meta.outputs.release_channel }}
@@ -81,6 +80,7 @@ jobs:
       is_prerelease: ${{ steps.release_meta.outputs.is_prerelease }}
       make_latest: ${{ steps.release_meta.outputs.make_latest }}
       ref: ${{ github.sha }}
+      existing_tag: ${{ steps.target.outputs.existing_tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -149,6 +149,14 @@ jobs:
               echo "make_latest=false" >> "$GITHUB_OUTPUT"
             fi
           fi
+
+      - id: target
+        name: Verify release target
+        env:
+          RELEASE_TAG: ${{ steps.release_meta.outputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HAS_RELEASE_APP: ${{ secrets.RELEASE_APP_ID != '' }}
+        run: bash .github/scripts/release-target.sh
 
       - id: previous_tag
         name: Resolve previous release tag
@@ -972,12 +980,21 @@ jobs:
           merge-multiple: true
           path: release-assets
 
+      - id: target
+        name: Verify release target
+        env:
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HAS_RELEASE_APP: ${{ secrets.RELEASE_APP_ID != '' }}
+          REQUIRE_TAG: ${{ needs.preflight.outputs.existing_tag }}
+        run: bash .github/scripts/release-target.sh
+
       - name: Publish release
         if: needs.preflight.outputs.previous_tag != ''
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ needs.preflight.outputs.tag }}
-          target_commitish: ${{ needs.preflight.outputs.ref }}
+          target_commitish: ${{ steps.target.outputs.target_commitish }}
           name: ${{ needs.preflight.outputs.release_name }}
           generate_release_notes: true
           # Builds are unsigned without the optional certificates, and an
@@ -997,10 +1014,10 @@ jobs:
 
       - name: Publish first release
         if: needs.preflight.outputs.previous_tag == ''
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ needs.preflight.outputs.tag }}
-          target_commitish: ${{ needs.preflight.outputs.ref }}
+          target_commitish: ${{ steps.target.outputs.target_commitish }}
           name: ${{ needs.preflight.outputs.release_name }}
           generate_release_notes: true
           prerelease: ${{ needs.preflight.outputs.is_prerelease }}

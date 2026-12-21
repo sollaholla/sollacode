@@ -33,6 +33,18 @@ This document covers the checked-in workflow for Solla Code stable and nightly d
   - nightly releases are aliased to the `nightly` hosted app channel
 - Signing is optional and auto-detected per platform from secrets.
 
+## Release tag verification
+
+Preflight and the publish job verify the remote tag against the exact build commit.
+A missing push tag or a moved tag stops the release. For an existing tag the publisher
+leaves `target_commitish` empty. GitHub uses the tag and avoids the extra workflow
+permission check on an explicit commit. See [GitHub’s release API](https://docs.github.com/en/rest/releases/releases#create-a-release).
+
+New nightly and manual tags still specify the exact build commit. If workflows differ
+from the default branch, creating a tag this way requires a release App with Contents
+and Workflows write access. Otherwise preflight stops before packaging. For a stable
+release, use the reviewed tag push procedure below. Never move a published tag.
+
 ## Before you tag
 
 Run `node scripts/check-public-safety.ts --public-pin <full-sha>` against the verified
