@@ -163,6 +163,7 @@ import { hasActiveSharedBuilder } from "./processRegistry.ts";
 import { getCachedVibeDeviceHardware } from "./hostHardware.ts";
 import {
   buildHostResourceView,
+  checkTicketResourceIncrease,
   loadEffectiveDeviceResources,
   readWorkerHostResourceStatus,
   reconcileHostResourceLeasesTx,
@@ -3413,6 +3414,7 @@ export const make = Effect.gen(function* () {
       ? {
           ...emptySettings,
           deployMode: board.deployMode,
+          deployRequiredResources: board.deployRequiredResources ?? [],
           deployQueuePolicy: board.deployQueuePolicy,
           autoDeploySettleMinutes: board.autoDeploySettleMinutes,
           preInstallDrainMinutes: board.preInstallDrainMinutes,
@@ -3490,6 +3492,12 @@ export const make = Effect.gen(function* () {
     return {
       identity,
       modelSelection,
+      ...(settings.deployRequiredResources?.length
+        ? {
+            deployRequiredResources: settings.deployRequiredResources,
+            resourceProjectName: context.title,
+          }
+        : {}),
       deployQueuePolicy: settings.deployQueuePolicy,
       autoDeploySettleMinutes: settings.autoDeploySettleMinutes,
       workflowFiles: settings.deployWorkflowFiles,
@@ -3841,6 +3849,22 @@ export const make = Effect.gen(function* () {
       return "unknown" as const;
     });
 
+  const validateResourceIncrease = (
+    item: VibeItemRecord,
+    resources: readonly VibeResourceEstimate[],
+  ) =>
+    Effect.gen(function* () {
+      if (
+        yield* checkTicketResourceIncrease(store, item, resources).pipe(
+          Effect.mapError(storeFailure("checking deploy reservations")),
+        )
+      ) {
+        return yield* new VibeInvalidRequestError({
+          detail: "Cannot increase this reservation while a deployment needs the resource.",
+        });
+      }
+    });
+
   const saveResumedBuilder: VibeBoardsShape["saveResumedBuilder"] = (item) =>
     Effect.gen(function* () {
       const outcome = yield* store
@@ -4064,6 +4088,7 @@ export const make = Effect.gen(function* () {
             resolved = checked.resources;
           }
           const now = yield* nowIso;
+          yield* validateResourceIncrease(item, resolved);
           const updatedItem: VibeItemRecord = {
             ...item,
             requiredResources: resolved,
@@ -4119,6 +4144,9 @@ export const make = Effect.gen(function* () {
             }
           }
           const view = buildHostResourceView({
+            deployments: yield* store
+              .listDeployReservations()
+              .pipe(Effect.mapError(storeFailure("reading deploy reservations"))),
             projectId: reconciled.item.projectId,
             deviceResources,
             boards: allBoards,
@@ -5370,7 +5398,11 @@ export const make = Effect.gen(function* () {
         ...board,
         hostResources: deviceResources,
       };
+      const deployments = yield* store
+        .listDeployReservations()
+        .pipe(Effect.mapError(storeFailure("reading deploy reservations")));
       const needResourceView =
+        deployments.length > 0 ||
         deviceResources.length > 0 ||
         allLeases.length > 0 ||
         items.some((item) => item.status === "waiting-resource");
@@ -5414,6 +5446,7 @@ export const make = Effect.gen(function* () {
           }
         }
         const view = buildHostResourceView({
+          deployments,
           projectId,
           deviceResources,
           boards: allBoards,
@@ -6133,6 +6166,7 @@ export const make = Effect.gen(function* () {
           }
         }
         if (
+          input.deployRequiredResources !== undefined ||
           input.deployQueuePolicy !== undefined ||
           input.autoDeploySettleMinutes !== undefined ||
           input.preInstallDrainMinutes !== undefined ||
@@ -6154,9 +6188,22 @@ export const make = Effect.gen(function* () {
               detail: "The deployment directory is unavailable or disallowed.",
             });
           }
+          const estimates =
+            input.deployRequiredResources === undefined
+              ? undefined
+              : resolveVibeRequiredResources(
+                  input.deployRequiredResources,
+                  nextHostResources ??
+                    (yield* loadEffectiveDeviceResources(store).pipe(
+                      Effect.mapError(storeFailure("reading device resources")),
+                    )),
+                );
+          if (estimates && !estimates.ok)
+            return yield* new VibeInvalidRequestError({ detail: estimates.detail });
           settings.set(context.deployWorkspaceRoot, {
             ...(yield* getSettings(context.deployWorkspaceRoot)),
             ...(deployIdentity !== undefined ? { deployIdentity } : {}),
+            ...(estimates ? { deployRequiredResources: estimates.resources } : {}),
             ...(input.deployQueuePolicy !== undefined
               ? { deployQueuePolicy: input.deployQueuePolicy }
               : {}),
@@ -7043,6 +7090,7 @@ export const make = Effect.gen(function* () {
               return yield* new VibeInvalidRequestError({ detail: checkedResources.detail });
             }
             resolvedRequiredResources = checkedResources.resources;
+            yield* validateResourceIncrease(item, resolvedRequiredResources);
           }
         }
 
@@ -8028,6 +8076,22 @@ export const make = Effect.gen(function* () {
       }
     });
 
+  // Protect a new request before releasing the board lock. The scheduler
+  // refreshes eligibility and project titles before starting any deploy.
+  const registerDeployWait = (release: VibeReleaseRecord) =>
+    Effect.gen(function* () {
+      const execution = release.deployExecution;
+      if (!execution?.deployRequiredResources?.length || release.deployNotBefore) return;
+      const board = Option.getOrNull(yield* store.getBoard(release.projectId));
+      if (board?.status === "paused") return;
+      const active = yield* store.listProjectActiveDeploys(release.projectId);
+      if (active.some((row) => row.deployStatus === "running")) return;
+      yield* store.setDeployResourceQueue(
+        release.releaseId,
+        execution.resourceProjectName ?? release.projectId,
+      );
+    });
+
   const recordReleaseMember: VibeBoardsShape["recordReleaseMember"] = (
     item,
     outcome,
@@ -8199,6 +8263,7 @@ export const make = Effect.gen(function* () {
         };
         yield* store.saveRelease(savedRelease);
         if (queuedNow) {
+          yield* registerDeployWait(savedRelease);
           yield* retireQueuedBehind(
             savedRelease,
             legacyScope ?? {
@@ -10444,6 +10509,9 @@ export const make = Effect.gen(function* () {
                 }
               }
               const view = buildHostResourceView({
+                deployments: yield* store
+                  .listDeployReservations()
+                  .pipe(Effect.mapError(storeFailure("reading deploy reservations"))),
                 projectId: item.projectId,
                 deviceResources,
                 boards,
@@ -12755,6 +12823,7 @@ export const make = Effect.gen(function* () {
         autoReleaseReview: board.autoReleaseReview !== false,
         fastRelease: board.fastRelease === true,
         deployMode: board.deployMode ?? "manual",
+        deployRequiredResources: board.deployRequiredResources ?? [],
         deployQueuePolicy: board.deployQueuePolicy,
         autoDeploySettleMinutes: board.autoDeploySettleMinutes,
         preInstallDrainMinutes: board.preInstallDrainMinutes,
@@ -14017,11 +14086,17 @@ export const make = Effect.gen(function* () {
               Effect.mapError(storeFailure("retiring older queued deploys")),
             );
           }
+          yield* registerDeployWait(queued).pipe(
+            Effect.mapError(storeFailure("queueing deploy resources")),
+          );
           return queued;
         }
         yield* store
           .insertRelease(next)
           .pipe(Effect.mapError(storeFailure("queueing release deploy")));
+        yield* registerDeployWait(next).pipe(
+          Effect.mapError(storeFailure("queueing deploy resources")),
+        );
         return next;
       }),
     ).pipe(

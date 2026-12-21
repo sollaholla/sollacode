@@ -435,7 +435,8 @@ export function VibeHostResourcesStrip({
                     ) : (
                       <ul className="flex flex-col gap-1.5">
                         {resource.holders.map((holder) => {
-                          const sameBoard = holder.projectId === projectId;
+                          const itemId = holder.itemId;
+                          const sameBoard = itemId !== null && holder.projectId === projectId;
                           const busyRevoke = revokeGuard.isPending(holder.leaseId);
                           const projectTag =
                             !sameBoard && holder.projectName
@@ -457,7 +458,7 @@ export function VibeHostResourcesStrip({
                                     onClick={() => {
                                       suppressFocusOpenKeyRef.current = resourceKey;
                                       setOpenResourceKey(null);
-                                      onSelectItem(holder.itemId);
+                                      onSelectItem(itemId);
                                     }}
                                   >
                                     {holder.itemTitle}
@@ -506,7 +507,7 @@ export function VibeHostResourcesStrip({
                     )}
                   </div>
 
-                  {/* Waiting queue section in FIFO order */}
+                  {/* Deployments first, then tickets by priority */}
                   <div
                     data-testid={`vibe-host-resource-popover-waiting-${resource.name}`}
                     className="flex flex-col gap-1.5 border-t border-border/50 pt-2"
@@ -521,7 +522,8 @@ export function VibeHostResourcesStrip({
                     ) : (
                       <ol className="flex flex-col gap-1.5">
                         {resource.queue.map((waiter, index) => {
-                          const sameBoard = waiter.projectId === projectId;
+                          const itemId = waiter.itemId;
+                          const sameBoard = itemId !== null && waiter.projectId === projectId;
                           const busyRevoke = revokeGuard.isPending(waiter.leaseId);
                           const projectTag =
                             !sameBoard && waiter.projectName
@@ -548,7 +550,7 @@ export function VibeHostResourcesStrip({
                                       onClick={() => {
                                         suppressFocusOpenKeyRef.current = resourceKey;
                                         setOpenResourceKey(null);
-                                        onSelectItem(waiter.itemId);
+                                        onSelectItem(itemId);
                                       }}
                                     >
                                       {waiter.itemTitle}
@@ -616,6 +618,7 @@ export function VibeRequiredResourcesSelector({
   disabled = false,
   deviceLabel,
   deviceHardware,
+  deployment = false,
   idPrefix = "vibe-required-resources",
   activeLeases,
   onRevokeLease,
@@ -628,6 +631,7 @@ export function VibeRequiredResourcesSelector({
   readonly deviceLabel?: string | undefined;
   readonly deviceHardware?: VibeDeviceHardwareSummary | null | undefined;
   readonly idPrefix?: string;
+  readonly deployment?: boolean;
   readonly activeLeases?: ReadonlyArray<VibeResourceLeaseEntry> | undefined;
   readonly onRevokeLease?: (leaseId: VibeResourceLeaseId, resourceName: string) => void;
   readonly isRevokingLease?: (leaseId: VibeResourceLeaseId) => boolean;
@@ -642,6 +646,15 @@ export function VibeRequiredResourcesSelector({
   const selectedByKey = new Map(
     selected.map((entry) => [vibeHostResourceKey(entry.resource), entry]),
   );
+  const unavailable = deployment
+    ? selected.filter(
+        (entry) =>
+          !availableResources.some(
+            (resource) =>
+              vibeHostResourceKey(resource.name) === vibeHostResourceKey(entry.resource),
+          ),
+      )
+    : [];
   const hasOnDemandOnly =
     selected.length === 0 &&
     liveLeases.length > 0 &&
@@ -717,12 +730,14 @@ export function VibeRequiredResourcesSelector({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className={cn(VIBE_FIELD_LABEL_CLASS, "font-semibold text-foreground/85")}>
-          Heavy device resources{" "}
+          {deployment ? "Deployment resources" : "Heavy device resources"}{" "}
           <span className="font-normal text-muted-foreground">(optional)</span>
         </span>
         <span className="text-[11px] text-muted-foreground">
           {selected.length === 0
-            ? "Routine task — runs without reserving"
+            ? deployment
+              ? "No reservation"
+              : "Routine task — runs without reserving"
             : `${selected.length} estimated on ${deviceLabel ?? "this device"}`}
         </span>
       </div>
@@ -738,7 +753,7 @@ export function VibeRequiredResourcesSelector({
         <div
           className="flex flex-wrap items-center gap-1.5"
           role="group"
-          aria-label="Heavy device resources"
+          aria-label={deployment ? "Deployment resources" : "Heavy device resources"}
         >
           {availableResources.map((resource) => {
             const key = vibeHostResourceKey(resource.name);
@@ -827,6 +842,24 @@ export function VibeRequiredResourcesSelector({
             );
           })}
         </div>
+      ) : null}
+      {unavailable.length ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span>Unavailable: {unavailable.map((entry) => entry.resource).join(", ")}</span>
+          <Button
+            type="button"
+            size="xs"
+            disabled={disabled}
+            onClick={() => onChange(selected.filter((entry) => !unavailable.includes(entry)))}
+          >
+            Remove unavailable
+          </Button>
+        </div>
+      ) : null}
+      {deployment ? (
+        <p className="text-[11px] text-muted-foreground">
+          Future deployments wait for all selected resources and release them when finished.
+        </p>
       ) : null}
       {validationError ? (
         <p role="alert" className={VIBE_FIELD_ERROR_CLASS}>

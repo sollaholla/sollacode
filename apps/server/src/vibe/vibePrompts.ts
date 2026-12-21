@@ -885,6 +885,7 @@ export function vibeReleaseAgentNudgePrompt(): string {
 
 /** Deploy Agent prompt: executes configured workflow file(s) and/or custom prompt for a shipped release. */
 export function vibeDeployAgentPrompt(input: {
+  readonly resources?: readonly VibeResourceEstimate[];
   readonly projectTitle: string;
   readonly workspaceRoot: string;
   readonly releaseId: string;
@@ -929,6 +930,12 @@ export function vibeDeployAgentPrompt(input: {
     "Release context:",
     `- Workspace: ${input.workspaceRoot}`,
     `- Release ID: ${input.releaseId}`,
+    ...(input.resources?.length
+      ? [
+          "- Reserved for this deployment until it ends: " +
+            input.resources.map(formatVibeResourceEstimate).join(", "),
+        ]
+      : []),
     ...(formattedReleaseVersion ? [`- Release version: ${formattedReleaseVersion}`] : []),
     ...(input.targetBranch ? [`- Target branch: \`${input.targetBranch}\``] : []),
     ...(input.landedCommits.length > 0

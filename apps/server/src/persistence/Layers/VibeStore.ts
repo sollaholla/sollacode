@@ -107,6 +107,7 @@ import {
   VibeDeployExecution,
   VibeReleaseAudit,
   VibeStoredDeployStatus,
+  VibeDeployReservation,
   VibeWorkspaceSettings,
   type VibeStoredBoard,
   type VibeMergeWaitRow,
@@ -1425,6 +1426,19 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
     `,
     });
 
+    const listDeployReservations = SqlSchema.findAll({
+      Request: Schema.Void,
+      Result: VibeDeployReservation,
+      execute: () => sql`
+        SELECT release_id AS "releaseId", project_id AS "projectId",
+          resource_project_name AS "projectName", release_version AS "releaseVersion",
+          deploy_thread_id AS "threadId", resource_requested_at AS "requestedAt",
+          deploy_started_at AS "grantedAt", json_extract(deploy_execution_json, '$.deployRequiredResources') AS resources,
+          CASE WHEN deploy_status = 'running' THEN 'held' ELSE 'waiting' END AS state
+        FROM vibe_releases WHERE resource_project_name IS NOT NULL
+          AND deploy_status IN ('queued','running') AND deploy_execution_json IS NOT NULL ORDER BY release_id
+      `,
+    });
     const listActiveDeployRows = SqlSchema.findAll({
       Request: Schema.Void,
       Result: ReleaseDbRow,
@@ -4146,6 +4160,18 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ),
           Effect.mapError(mapStoreError("VibeStore.listProjectActiveDeploys")),
         ),
+      listDeployReservations: () =>
+        listDeployReservations(undefined).pipe(
+          Effect.mapError(mapStoreError("VibeStore.listDeployReservations")),
+        ),
+      setDeployResourceQueue: (releaseId, projectName) =>
+        sql`
+        UPDATE vibe_releases SET resource_project_name = ${projectName},
+          resource_requested_at = CASE WHEN ${projectName} IS NULL THEN NULL
+            ELSE COALESCE(resource_requested_at, strftime('%Y-%m-%dT%H:%M:%fZ','now')) END
+        WHERE release_id = ${releaseId} AND deploy_status = 'queued'
+          AND resource_project_name IS NOT ${projectName}
+      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.setDeployResourceQueue"))),
       listActiveDeploys: () =>
         listActiveDeployRows(undefined).pipe(
           Effect.map((rows) => rows.map(toReleaseRecord)),

@@ -8,6 +8,7 @@ import {
   ThreadId,
   VibeHostResourceName,
   VibeItemId,
+  VibeReleaseId,
   VibeResourceLeaseId,
   type VibeHostResourceState,
 } from "@t3tools/contracts";
@@ -72,6 +73,73 @@ describe("VibeHostResources", () => {
 
   afterEach(() => {
     container.remove();
+  });
+
+  it("shows held and waiting deployments without ticket actions", async () => {
+    const root = createRoot(container);
+    const name = VibeHostResourceName.make("CPU");
+    const base = {
+      projectId,
+      projectName: "Acme",
+      resource: name,
+      itemId: null,
+      threadId: null,
+      requestedAt: IsoDateTime.make("2026-12-14T12:00:00.000Z"),
+      grantedAt: null,
+      unit: "percent" as const,
+      amount: NonNegativeInt.make(65),
+    };
+    try {
+      await act(async () =>
+        root.render(
+          <VibeHostResourcesStrip
+            environmentId={environmentId}
+            projectId={projectId}
+            onSelectItem={vi.fn()}
+            resources={[
+              {
+                name,
+                capacity: NonNegativeInt.make(90),
+                mode: "percentage",
+                kind: "preset",
+                presetId: "cpu",
+                holders: [
+                  {
+                    ...base,
+                    leaseId: VibeResourceLeaseId.make("held"),
+                    releaseId: VibeReleaseId.make("first"),
+                    itemTitle: "Deploy v1",
+                    state: "held",
+                    position: null,
+                  },
+                ],
+                queue: [
+                  {
+                    ...base,
+                    leaseId: VibeResourceLeaseId.make("next"),
+                    releaseId: VibeReleaseId.make("second"),
+                    itemTitle: "Deploy v2",
+                    state: "waiting",
+                    position: NonNegativeInt.make(1),
+                  },
+                ],
+              },
+            ]}
+          />,
+        ),
+      );
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-host-resource-CPU"]')!
+          .focus(),
+      );
+      const panel = document.querySelector('[data-testid="vibe-host-resource-popover-CPU"]')!;
+      for (const text of ["Deploy v1", "Acme", "65%", "#1", "Deploy v2"])
+        expect(panel.textContent).toContain(text);
+      expect(panel.querySelector("li button")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
   it("formats waiting-on-resource labels consistently", () => {

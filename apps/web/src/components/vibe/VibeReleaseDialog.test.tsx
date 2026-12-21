@@ -574,6 +574,58 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
     }
   });
 
+  it("saves deployment reservations for the selected directory", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const path = "/Users/me/acme";
+    const snapshot = {
+      ...makePreview(""),
+      deployWorkspaceRoot: path,
+      board: {
+        deployMode: "manual",
+        deployWorkflowFiles: [],
+        deployPrompt: "Install",
+        hostResources: [{ name: "CPU", mode: "percentage", capacity: 90 }],
+      },
+    } as unknown as VibeBoardSnapshot;
+    try {
+      await act(async () =>
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="deploy"
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme"
+              workspaceRoot={path}
+              releaseApproval="manual"
+              repositorySnapshot={snapshot}
+            />
+          </TooltipProvider>,
+        ),
+      );
+      const chip = document.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-deploy-resources-chip-cpu"]',
+      )!;
+      expect(chip.getAttribute("aria-pressed")).toBe("false");
+      await act(async () => chip.click());
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          expectedWorkspaceRoot: path,
+          deployRequiredResources: [{ resource: "CPU", unit: "percent", amount: 50 }],
+        },
+      });
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   it("restores an unsaved Deploy draft when returning to its directory after a remote change", async () => {
     const container = document.createElement("div");
     document.body.append(container);

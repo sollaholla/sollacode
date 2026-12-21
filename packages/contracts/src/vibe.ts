@@ -435,9 +435,10 @@ export const VibeResourceLeaseEntry = Schema.Struct({
   priority: Schema.optionalKey(Schema.NullOr(VibeItemPriority)),
   projectId: ProjectId,
   projectName: Schema.optionalKey(Schema.String),
-  itemId: VibeItemId,
+  releaseId: Schema.optionalKey(VibeReleaseId),
+  itemId: Schema.NullOr(VibeItemId),
   itemTitle: Schema.String.check(Schema.isMaxLength(VIBE_ITEM_TITLE_MAX_LENGTH)),
-  threadId: ThreadId,
+  threadId: Schema.NullOr(ThreadId),
   /** 1-based priority queue position for waiters; `null` for active holders/granted reservations. */
   position: Schema.NullOr(NonNegativeInt),
   requestedAt: IsoDateTime,
@@ -706,6 +707,9 @@ export const VibeBoard = Schema.Struct({
   ),
   /** Whether the Release Agent audits the candidate merge commit before landing (defaults to true). */
   autoReleaseReview: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  deployRequiredResources: Schema.optionalKey(
+    Schema.Array(VibeResourceEstimate).check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES)),
+  ),
   deployQueuePolicy: VibeDeployQueuePolicy.pipe(
     Schema.withDecodingDefault(Effect.succeed("every" as const)),
   ),
@@ -1768,6 +1772,9 @@ export const VibeBoardUpdateInput = Schema.Struct({
   expectedGitRepoPath: Schema.optionalKey(Schema.NullOr(Schema.String)),
   expectedRepositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
   autoReleaseReview: Schema.optional(Schema.Boolean),
+  deployRequiredResources: Schema.optionalKey(
+    Schema.Array(VibeResourceEstimate).check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES)),
+  ),
   deployQueuePolicy: Schema.optional(VibeDeployQueuePolicy),
   autoDeploySettleMinutes: Schema.optional(VibeAutoDeploySettleMinutes),
   preInstallDrainMinutes: Schema.optional(VibePreInstallDrainMinutes),
@@ -2264,6 +2271,9 @@ export const VibeReleasePreviewResult = Schema.Struct({
   ),
   autoReleaseReview: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   fastRelease: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  deployRequiredResources: Schema.optionalKey(
+    Schema.Array(VibeResourceEstimate).check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES)),
+  ),
   deployQueuePolicy: VibeDeployQueuePolicy.pipe(
     Schema.withDecodingDefault(Effect.succeed("every" as const)),
   ),

@@ -147,7 +147,11 @@ import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { getCachedVibeDeviceHardware } from "./hostHardware.ts";
 import { hasActiveSharedBuilder } from "./processRegistry.ts";
-import { acquireItemRequiredResourcesTx, pendingResourceWaitThreadId } from "./hostResources.ts";
+import {
+  checkDeployAdmission,
+  acquireItemRequiredResourcesTx,
+  pendingResourceWaitThreadId,
+} from "./hostResources.ts";
 import { buildMergeWaitResumeNote, buildMergeWaitResumeSystemNote } from "./mergeWaits.ts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import {
@@ -165,6 +169,7 @@ import {
 import type {
   VibeItemRecord,
   VibePromptTurn,
+  VibeDeployReservation,
   VibeReleaseRecord,
   VibeReviewRecord,
   VibeStoredBoard,
@@ -9217,6 +9222,7 @@ export const make = Effect.gen(function* () {
       targetBranch: release.baseBranch,
       itemTitles: landedItemTitles,
       landedCommits: release.landedCommits,
+      resources: execution.deployRequiredResources ?? [],
       workflowFiles: execution.workflowFiles,
       customPrompt: execution.customPrompt,
       fast: execution.fastDeploy === true,
@@ -9366,6 +9372,20 @@ export const make = Effect.gen(function* () {
         )
           return;
         if (runningDeployProjects.has(release.projectId) || board.status === "paused") return;
+        const needsResources = Boolean(execution.deployRequiredResources?.length);
+        if (needsResources) {
+          const admission = yield* checkDeployAdmission(store, release.releaseId).pipe(
+            Effect.mapError(storeFailure("checking deploy resources")),
+          );
+          if (admission === "waiting") return;
+          if (admission === "invalid") {
+            yield* failDeploy(
+              release,
+              "The approved resources are no longer available on this device. Check deployment settings before retrying.",
+            );
+            return;
+          }
+        }
         const drain = yield* preInstallDrain(release, board, context, workspaceRoot);
         if (drain === null) return;
         if (!(yield* validateExecution(release))) return;
@@ -9464,6 +9484,15 @@ export const make = Effect.gen(function* () {
               latest.workspaceRoot !== workspaceRoot ||
               latest.baseBranch !== release.baseBranch ||
               !NodeUtil.isDeepStrictEqual(latest.deployExecution, execution)
+            )
+              return null;
+            // Saving "running" grants the entire request. Recheck inside the
+            // same board lock used by ticket claims and live revisions.
+            if (
+              needsResources &&
+              (yield* checkDeployAdmission(store, latest.releaseId).pipe(
+                Effect.mapError(storeFailure("rechecking deploy resources")),
+              )) !== "ready"
             )
               return null;
             const ts = yield* nowIso;
@@ -10127,6 +10156,67 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  // Publish every eligible head before any isolated deploy step can win a
+  // race. A running deployment remains a holder across scheduler restarts.
+  const queueDeployResources = (releases: readonly VibeReleaseRecord[]) =>
+    Effect.gen(function* () {
+      const queued = releases.filter(
+        (r) => r.deployStatus === "queued" && r.deployExecution?.deployRequiredResources?.length,
+      );
+      if (!queued.length) return;
+      const busy = new Set(
+        releases.filter((r) => r.deployStatus === "running").map((r) => r.projectId),
+      );
+      const now = yield* Clock.currentTimeMillis;
+      const heads = new Map<string, string>();
+      for (const release of queued) {
+        if (
+          !release.workspaceRoot ||
+          busy.has(release.projectId) ||
+          (release.deployNotBefore && now < Date.parse(release.deployNotBefore))
+        )
+          continue;
+        const board = yield* boards.ensureBoard(release.projectId);
+        if (board.status === "paused") continue;
+        const context = yield* boards.projectContext(release.projectId, {
+          gitRepoPath: board.gitRepoPath ?? null,
+          deployWorkspacePath: board.deployWorkspacePath ?? null,
+        });
+        if (Option.isNone(context)) continue;
+        const order = yield* boards.queuedDeployOrder(release, board, context.value);
+        if (order.kind !== "ready") continue;
+        heads.set(release.releaseId, context.value.title);
+        busy.add(release.projectId);
+      }
+      yield* boards.withLock(
+        store.withTransaction(
+          Effect.gen(function* () {
+            const previous = new Map(
+              (yield* store.listDeployReservations()).map((row) => [
+                row.releaseId,
+                row.projectName,
+              ]),
+            );
+            for (const release of queued) {
+              const name = heads.get(release.releaseId);
+              if (previous.get(release.releaseId) !== name) {
+                yield* store.setDeployResourceQueue(release.releaseId, name ?? null);
+              }
+            }
+          }),
+        ),
+      );
+    });
+
+  // Each board subscribes only to its own changes, but the pool is shared.
+  let lastDeployPool: readonly VibeDeployReservation[] = [];
+  const publishDeployPool = Effect.gen(function* () {
+    const rows = yield* store.listDeployReservations();
+    if (NodeUtil.isDeepStrictEqual(rows, lastDeployPool)) return;
+    for (const board of yield* store.listBoards()) yield* boards.changed(board.projectId);
+    lastDeployPool = rows;
+  });
+
   const drainBoardWork = Effect.gen(function* () {
     yield* upgradeLegacyReviewerThreadsOnce;
     // Apply detected deploy blockers before stepping active items or claiming queued ones.
@@ -10139,9 +10229,11 @@ export const make = Effect.gen(function* () {
     for (const projectId of (yield* Ref.get(inFlightDeploys)).values()) {
       runningDeployProjects.add(projectId);
     }
+    yield* inStep({ phase: "load" }, queueDeployResources(activeDeploys));
     for (const release of activeDeploys) {
       yield* stepDeployNow(release, runningDeployProjects);
     }
+    yield* inStep({ phase: "load" }, publishDeployPool);
     // A drain whose project has no queued deploy left (failed, cancelled or
     // rejected) closes, so the next deploy waits its full bound.
     yield* inStep({ phase: "load" }, store.pruneDeployDrains()).pipe(

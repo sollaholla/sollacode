@@ -9,8 +9,8 @@ import {
   ModelSelection,
   MessageId,
   NonNegativeInt,
-  type ProjectId,
-  type ThreadId,
+  ProjectId,
+  ThreadId,
   type TurnId,
   VibeAttention,
   VibeAutoIntakeFailureKind,
@@ -35,7 +35,7 @@ import {
   type VibeResourceLeaseState,
   type VibeHostResourceConfig,
   type VibeHostResourceName,
-  type VibeResourceEstimate,
+  VibeResourceEstimate,
   type VibeResourceUnit,
   VibeReview,
   type VibeItemId,
@@ -143,6 +143,7 @@ export type VibeReviewRecord = typeof VibeReviewRecord.Type;
 export const VibeWorkspaceSettings = Schema.Struct({
   deployIdentity: Schema.optionalKey(Schema.NullOr(Schema.String)),
   targetBranch: VibeBoard.fields.targetBranch,
+  deployRequiredResources: VibeBoard.fields.deployRequiredResources,
   deployQueuePolicy: VibeBoard.fields.deployQueuePolicy,
   autoDeploySettleMinutes: VibeBoard.fields.autoDeploySettleMinutes,
   preInstallDrainMinutes: VibeBoard.fields.preInstallDrainMinutes,
@@ -171,6 +172,7 @@ export interface VibeBoardSteeringUpdate {
 }
 
 export const VibeDeployExecution = Schema.Struct({
+  resourceProjectName: Schema.optionalKey(Schema.String),
   carriedReleases: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -179,6 +181,7 @@ export const VibeDeployExecution = Schema.Struct({
       }),
     ).check(Schema.isMaxLength(20)),
   ),
+  deployRequiredResources: VibeBoard.fields.deployRequiredResources,
   deployQueuePolicy: VibeBoard.fields.deployQueuePolicy,
   autoDeploySettleMinutes: VibeBoard.fields.autoDeploySettleMinutes,
   identity: Schema.String,
@@ -188,6 +191,19 @@ export const VibeDeployExecution = Schema.Struct({
   /** Snapshot of the directory's fast-deploy setting when the deploy was approved. */
   fastDeploy: Schema.optionalKey(Schema.Boolean),
 });
+export const VibeDeployReservation = Schema.Struct({
+  releaseId: VibeReleaseId,
+  projectId: ProjectId,
+  projectName: Schema.String,
+  releaseVersion: Schema.NullOr(Schema.String),
+  threadId: Schema.NullOr(ThreadId),
+  state: Schema.Literals(["held", "waiting"]),
+  requestedAt: IsoDateTime,
+  grantedAt: Schema.NullOr(IsoDateTime),
+  resources: Schema.fromJsonString(Schema.Array(VibeResourceEstimate)),
+});
+export type VibeDeployReservation = typeof VibeDeployReservation.Type;
+
 export type VibeDeployExecution = typeof VibeDeployExecution.Type;
 
 export const VibeStoredDeployStatus = Schema.Union([
@@ -1018,7 +1034,15 @@ export interface VibeStoreShape {
   readonly listProjectActiveDeploys: (
     projectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<VibeActiveDeploySummary>, ProjectionRepositoryError>;
-  /** Releases whose deploy is currently queued or running, oldest first. */
+  /** Register a queued release or remove its wait when ineligible. */
+  readonly setDeployResourceQueue: (
+    releaseId: VibeReleaseId,
+    projectName: string | null,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly listDeployReservations: () => Effect.Effect<
+    ReadonlyArray<VibeDeployReservation>,
+    ProjectionRepositoryError
+  >;
   readonly listActiveDeploys: () => Effect.Effect<
     ReadonlyArray<VibeReleaseRecord>,
     ProjectionRepositoryError

@@ -1,3 +1,4 @@
+import { VibeRequiredResourcesSelector } from "./VibeHostResources";
 import { VibeSharedProvider } from "./VibeSharedProvider";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
@@ -17,6 +18,7 @@ import {
   type VibeBoardSnapshot,
   type VibeDeployMode,
   type VibeDeployQueuePolicy,
+  type VibeResourceEstimate,
   type VibeDeployWorkflowFile,
   type VibeItemId,
   type VibeReleaseApprovalMode,
@@ -1561,6 +1563,7 @@ export function VibeReleaseDialog({
     change:
       | { deployMode: VibeDeployMode }
       | { deployQueuePolicy: VibeDeployQueuePolicy }
+      | { deployRequiredResources: readonly VibeResourceEstimate[] }
       | { autoDeploySettleMinutes: number }
       | { preInstallDrainMinutes: number }
       | { fastDeploy: boolean },
@@ -2646,6 +2649,20 @@ export function VibeReleaseDialog({
                         <p className="text-[11px] leading-relaxed text-muted-foreground">
                           Saved for this deployment directory.
                         </p>
+                        <VibeRequiredResourcesSelector
+                          deployment
+                          idPrefix="vibe-deploy-resources"
+                          availableResources={currentSnapshot?.board.hostResources ?? []}
+                          selected={
+                            scopedSnapshot?.board.deployRequiredResources ??
+                            scopedPreview?.deployRequiredResources ??
+                            []
+                          }
+                          disabled={busy || !deployRoot}
+                          onChange={(deployRequiredResources) =>
+                            void saveDeploySettings({ deployRequiredResources })
+                          }
+                        />
                       </div>
                       <div className="flex min-w-0 flex-col gap-1.5">
                         <label className="flex flex-col gap-1.5">

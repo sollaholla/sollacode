@@ -42,7 +42,7 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { currentSession, ownedCommand, type JobProcess } from "./processHost.ts";
 import type { JobOwner } from "./posixJobs.ts";
-import { VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
+import { clearCancelledVibeDeploy, VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
 import { setCachedVibeDeviceHardwareForTest } from "./hostHardware.ts";
 import { VibeScheduler, VibeSchedulerLive } from "./VibeScheduler.ts";
 
@@ -375,6 +375,188 @@ const makeTempDirs = () => {
 };
 
 describe("Vibe host resource leases", () => {
+  it.effect("restores held deployment reservations after restart and clears cancellation", () =>
+    Effect.gen(function* () {
+      const dirs = makeTempDirs();
+      try {
+        const world = makeWorld(dirs.rootA, dirs.rootB);
+        const layer = (runtimeEpoch: string) =>
+          buildServerLayer({
+            world,
+            databasePath: NodePath.join(dirs.base, "leases.sqlite"),
+            runtimeEpoch,
+          });
+        const id = yield* Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+          const cpu = VibeHostResourceName.make("CPU");
+          yield* boards.updateBoard({
+            projectId: projectA,
+            deployPrompt: "Install",
+            hostResources: [{ name: cpu, mode: "percentage", capacity: NonNegativeInt.make(90) }],
+            deployRequiredResources: [
+              { resource: cpu, amount: NonNegativeInt.make(45), unit: "percent" },
+            ],
+          });
+          const queued = yield* boards.deployRelease({
+            projectId: projectA,
+            workspaceRoot: NodeFS.realpathSync(dirs.rootA),
+          });
+          yield* (yield* VibeScheduler).drain;
+          return queued.releaseId;
+        }).pipe(Effect.provide(layer("before")));
+        yield* Effect.gen(function* () {
+          const store = yield* VibeStore;
+          assert.equal((yield* store.listDeployReservations())[0]?.state, "held");
+          const running = Option.getOrThrow(yield* store.getRelease(id));
+          yield* store.saveRelease(clearCancelledVibeDeploy(running, "cancelled"));
+          assert.isEmpty(yield* store.listDeployReservations());
+          yield* store.saveRelease({ ...running, deployStatus: "queued", deployThreadId: null });
+          assert.isEmpty(yield* store.listDeployReservations());
+          yield* store.setDeployResourceQueue(id, "Acme");
+          assert.equal((yield* store.listDeployReservations())[0]?.state, "waiting");
+          yield* store.saveRelease(
+            clearCancelledVibeDeploy(Option.getOrThrow(yield* store.getRelease(id)), "cancelled"),
+          );
+          assert.isEmpty(yield* store.listDeployReservations());
+        }).pipe(Effect.provide(layer("after")));
+      } finally {
+        dirs.cleanup();
+      }
+    }),
+  );
+
+  for (const title of ["zULu", "aCME"]) {
+    it.effect("reserves deploy resources ahead of blocker tickets in project order: " + title, () =>
+      Effect.gen(function* () {
+        const dirs = makeTempDirs();
+        try {
+          const world = makeWorld(dirs.rootA, dirs.rootB);
+          world.projects.set(projectA, { ...world.projects.get(projectA)!, title: "Acme" });
+          world.projects.set(projectB, { ...world.projects.get(projectB)!, title });
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+            const store = yield* VibeStore;
+            const cpu = VibeHostResourceName.make("CPU");
+            const slot = VibeHostResourceName.make("Editor");
+            const estimates = [
+              { resource: cpu, amount: NonNegativeInt.make(80), unit: "percent" as const },
+              { resource: slot, amount: NonNegativeInt.make(1), unit: "count" as const },
+            ];
+            yield* boards.updateBoard({
+              projectId: projectA,
+              maxConcurrentAgents: NonNegativeInt.make(3),
+              hostResources: [
+                { name: cpu, capacity: NonNegativeInt.make(90), mode: "percentage" },
+                { name: slot, capacity: NonNegativeInt.make(1), mode: "count" },
+                {
+                  name: VibeHostResourceName.make("Printer"),
+                  capacity: NonNegativeInt.make(1),
+                  mode: "count",
+                },
+              ],
+            });
+            const workers: ThreadId[] = [];
+            for (const name of ["Holder", "Blocker", "Small"]) {
+              const item = yield* boards.createItem({
+                projectId: projectA,
+                title: name,
+                description: "Work",
+                priority: "blocker",
+              });
+              yield* scheduler.drain;
+              workers.push(
+                (yield* boards.snapshot(projectA)).items.find((row) => row.itemId === item.itemId)!
+                  .workerThreadId!,
+              );
+            }
+            const request = (index: number, resource: string, amount = 1) =>
+              callResourceLease(workers[index]!, { action: "request", resource, amount });
+            assert.equal((yield* request(0, slot)).result.status, "granted");
+            assert.equal((yield* request(1, slot)).result.status, "waiting");
+            for (const projectId of [projectB, projectA]) {
+              yield* boards.updateBoard({
+                projectId,
+                deployPrompt: "Install the release",
+                deployRequiredResources: estimates,
+              });
+              yield* boards.deployRelease({
+                projectId,
+                workspaceRoot: NodeFS.realpathSync(world.projects.get(projectId)!.workspaceRoot),
+              });
+              yield* boards.updateBoard({ projectId, deployRequiredResources: [] });
+            }
+            // No scheduler pass between enqueue and a competing live request.
+            const revision = yield* Effect.result(
+              callResourceLease(workers[2]!, {
+                action: "revise",
+                requiredResources: [{ resource: cpu, amount: 5, unit: "percent" }],
+              }),
+            );
+            assert.equal(revision._tag, "Failure");
+            if (revision._tag === "Failure") assert.include(revision.failure.detail, "deployment");
+            assert.equal((yield* request(2, "Printer")).result.status, "granted");
+            yield* callResourceLease(workers[2]!, { action: "release", resource: "Printer" });
+            assert.equal((yield* request(2, cpu, 5)).result.status, "waiting");
+            yield* scheduler.drain;
+            const pool = (yield* boards.snapshot(projectA)).hostResources!.find(
+              (r) => r.name === slot,
+            )!;
+            assert.deepEqual(
+              pool.queue.map((r) => r.projectName),
+              ["Acme", title, "Acme"],
+            );
+            assert.deepEqual(
+              pool.queue.map((r) => r.position),
+              [1, 2, 3],
+            );
+            assert.isNull(pool.queue[0]!.threadId);
+            assert.equal(
+              (yield* callResourceLease(workers[1]!, { action: "status", resource: slot })).result
+                .resources?.[0]?.myPosition,
+              3,
+            );
+            yield* callResourceLease(workers[0]!, { action: "release", resource: slot });
+            for (const projectId of [projectA, projectB]) {
+              yield* scheduler.drain;
+              const running = (yield* store.listDeployReservations()).filter(
+                (r) => r.state === "held",
+              );
+              assert.deepEqual(
+                running.map((r) => r.projectId),
+                [projectId],
+              );
+              const snap = yield* boards.snapshot(projectId);
+              assert.equal(snap.hostResources!.find((r) => r.name === slot)!.used, 1);
+              assert.equal(
+                snap.hostResources!.find((r) => r.name === cpu)!.used,
+                projectId === projectA ? 80 : 85,
+              );
+              yield* boards.submitDeployResult({
+                threadId: running[0]!.threadId!,
+                status: projectId === projectA ? "succeeded" : "failed",
+                summary: "Finished",
+                ...(projectId === projectB
+                  ? { error: "Build failed", failureCategory: "build" as const }
+                  : {}),
+              });
+            }
+            assert.isEmpty(yield* store.listDeployReservations());
+            yield* boards.reconcileResourceLeases();
+            assert.equal(
+              (yield* boards.snapshot(projectA)).hostResources!.find((r) => r.name === slot)!
+                .holders[0]?.threadId,
+              workers[1],
+            );
+          }).pipe(Effect.provide(buildServerLayer({ world, runtimeEpoch: "deploy" })));
+        } finally {
+          dirs.cleanup();
+        }
+      }),
+    );
+  }
   it.effect(
     "grants leases in FIFO order, frees waiting item concurrency slots so unrelated items start, and prioritizes granted waiters over queued items",
     () =>

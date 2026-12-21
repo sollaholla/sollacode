@@ -40,6 +40,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import type {
+  VibeDeployReservation,
   VibeItemRecord,
   VibeProcessSessionInfo,
   VibeResourceLeaseRow,
@@ -196,6 +197,113 @@ export const loadEffectiveDeviceResources = (
     }));
   });
 
+// A waiting deployment protects all of its keys, even when only one is
+// saturated. This keeps a stream of small requests from starving it.
+function deployPools(reservations: readonly VibeDeployReservation[]) {
+  const pools = new Map<
+    string,
+    { used: number; holders: VibeResourceLeaseEntry[]; queue: VibeResourceLeaseEntry[] }
+  >();
+  const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  for (const row of reservations.toSorted(
+    (a, b) =>
+      compare(a.projectName.trim().toLowerCase(), b.projectName.trim().toLowerCase()) ||
+      compare(a.projectId, b.projectId) ||
+      compare(a.requestedAt, b.requestedAt) ||
+      compare(a.releaseId, b.releaseId),
+  )) {
+    for (const estimate of row.resources) {
+      const key = vibeHostResourceKey(estimate.resource);
+      let pool = pools.get(key);
+      if (!pool) {
+        pool = { used: 0, holders: [], queue: [] };
+        pools.set(key, pool);
+      }
+      const waiting = row.state === "waiting";
+      if (!waiting) pool.used += estimate.amount;
+      (waiting ? pool.queue : pool.holders).push({
+        ...estimate,
+        leaseId: VibeResourceLeaseId.make(
+          NodeCrypto.createHash("sha256")
+            .update(row.releaseId)
+            .update("\0")
+            .update(key)
+            .digest("hex"),
+        ),
+        projectId: row.projectId,
+        projectName: row.projectName,
+        releaseId: row.releaseId,
+        itemId: null,
+        itemTitle: "Deploy " + (row.releaseVersion ?? row.releaseId),
+        threadId: row.threadId,
+        state: row.state,
+        origin: "reserved",
+        requestedAt: row.requestedAt,
+        grantedAt: waiting ? null : row.grantedAt,
+        position: waiting ? NonNegativeInt.make(pool.queue.length + 1) : null,
+      });
+    }
+  }
+  return pools;
+}
+
+export const checkDeployAdmission = (
+  store: VibeStoreShape,
+  releaseId: VibeDeployReservation["releaseId"],
+) =>
+  Effect.gen(function* () {
+    const reservations = yield* store.listDeployReservations();
+    const mine = reservations.find((row) => row.releaseId === releaseId);
+    if (!mine) return "waiting" as const;
+    if (mine.state === "held") return "ready" as const;
+    const resources = yield* loadEffectiveDeviceResources(store);
+    const resolved = resolveVibeRequiredResources(mine.resources, resources);
+    if (!resolved.ok) return "invalid" as const;
+    const pools = deployPools(reservations);
+    const caps = computeDeviceResourceCapacities(resources, []);
+    const tickets = yield* store.listResourceLeases();
+    for (const estimate of resolved.resources) {
+      const key = vibeHostResourceKey(estimate.resource);
+      const pool = pools.get(key);
+      if (!pool || pool.queue[0]?.releaseId !== releaseId) return "waiting" as const;
+      let used = pool.used;
+      for (const lease of tickets) {
+        if (lease.resourceKey === key && lease.state !== "waiting") used += lease.amount;
+      }
+      if (used + estimate.amount > (caps.get(key)?.budgetCap ?? 0)) return "waiting" as const;
+    }
+    return "ready" as const;
+  });
+
+export const checkTicketResourceIncrease = (
+  store: VibeStoreShape,
+  item: VibeItemRecord,
+  estimates: readonly VibeResourceEstimate[],
+) =>
+  Effect.gen(function* () {
+    if (item.status !== "working" && item.status !== "reviewing") return false;
+    const pools = deployPools(yield* store.listDeployReservations());
+    if (!pools.size) return false;
+    const tickets = yield* store.listResourceLeases();
+    const caps = computeDeviceResourceCapacities(yield* loadEffectiveDeviceResources(store));
+    return estimates.some(({ resource, amount }) => {
+      const key = vibeHostResourceKey(resource);
+      const pool = pools.get(key);
+      if (!pool) return false;
+      let otherUsed = pool.used;
+      let own = 0;
+      for (const row of tickets) {
+        if (row.resourceKey !== key || row.state === "waiting") continue;
+        if (row.itemId === item.itemId) own += row.amount;
+        else otherUsed += row.amount;
+      }
+      return (
+        amount > own &&
+        (pool.queue.length > 0 || otherUsed + amount > (caps.get(key)?.budgetCap ?? 0))
+      );
+    });
+  });
+
 function itemRequiresResource(item: VibeItemRecord, resourceKey: string): boolean {
   return (item.requiredResources ?? []).some(
     (entry) => vibeHostResourceKey(entry.resource) === resourceKey,
@@ -249,7 +357,11 @@ const computeWaitingLeasePosition = (input: {
       compareWaitingLeasePriority(left, right, itemPriorities, minSeqByItem),
     );
     const index = ordered.findIndex((entry) => entry.leaseId === input.targetLeaseId);
-    return index >= 0 ? index + 1 : ordered.length;
+    const key = waiting[0]?.resourceKey;
+    const ahead = key
+      ? (deployPools(yield* input.store.listDeployReservations()).get(key)?.queue.length ?? 0)
+      : 0;
+    return ahead + (index >= 0 ? index + 1 : ordered.length);
   });
 
 /**
@@ -257,6 +369,7 @@ const computeWaitingLeasePosition = (input: {
  * and the device-wide resource holder/budget/queue summary from the authoritative lease rows.
  */
 export function buildHostResourceView(input: {
+  readonly deployments?: readonly VibeDeployReservation[];
   readonly projectId: ProjectId;
   readonly boards: ReadonlyArray<Pick<VibeBoard, "projectId" | "hostResources">>;
   readonly deviceResources?: ReadonlyArray<VibeHostResourceConfig> | undefined;
@@ -290,7 +403,8 @@ export function buildHostResourceView(input: {
   );
 
   // Include every configured device resource plus any active lease on this device.
-  const visibleKeys = new Set<string>(configuredKeys);
+  const deployments = deployPools(input.deployments ?? []);
+  const visibleKeys = new Set<string>([...configuredKeys, ...deployments.keys()]);
   for (const lease of input.leases) {
     if (input.deviceResources !== undefined || lease.projectId === input.projectId) {
       visibleKeys.add(lease.resourceKey);
@@ -318,11 +432,11 @@ export function buildHostResourceView(input: {
   }
 
   const itemWaits = new Map<VibeItemId, VibeItemResourceWait>();
-  for (const [, rows] of leasesByKey) {
+  for (const [key, rows] of leasesByKey) {
     const waitingRows = rows
       .filter((row) => row.state === "waiting")
       .toSorted((a, b) => compareWaitingLeasePriority(a, b, itemPriorities, minSeqByItem));
-    let waitPosition = 0;
+    let waitPosition = deployments.get(key)?.queue.length ?? 0;
     for (const row of waitingRows) {
       waitPosition += 1;
       const prev = itemWaits.get(row.itemId);
@@ -373,7 +487,13 @@ export function buildHostResourceView(input: {
     const rows = leasesByKey.get(key) ?? [];
     const configured = configuredByKey.get(key);
     const capInfo = capacities.get(key);
-    const displayName = configured?.name ?? capInfo?.name ?? rows[0]?.resourceName;
+    const pool = deployments.get(key);
+    const displayName =
+      configured?.name ??
+      capInfo?.name ??
+      rows[0]?.resourceName ??
+      pool?.holders[0]?.resource ??
+      pool?.queue[0]?.resource;
     if (!displayName) continue;
     const presetId =
       configured?.presetId ?? capInfo?.presetId ?? inferVibeHostResourcePresetId(displayName);
@@ -392,13 +512,13 @@ export function buildHostResourceView(input: {
           ? 90
           : 1);
     const capacity = NonNegativeInt.make(budgetCap);
-    const holders: Array<VibeResourceLeaseEntry> = [];
+    const holders = pool?.holders ?? [];
     const waitingRows = rows
       .filter((row) => row.state === "waiting")
       .toSorted((a, b) => compareWaitingLeasePriority(a, b, itemPriorities, minSeqByItem));
     const activeRows = rows.filter((row) => row.state !== "waiting");
 
-    let usedTotal = 0;
+    let usedTotal = pool?.used ?? 0;
     for (const row of activeRows) {
       usedTotal += row.amount;
       const title = input.itemTitles.get(row.itemId) ?? row.itemId;
@@ -422,8 +542,8 @@ export function buildHostResourceView(input: {
       });
     }
 
-    const queue: Array<VibeResourceLeaseEntry> = [];
-    let waitPos = 0;
+    const queue = pool?.queue ?? [];
+    let waitPos = queue.length;
     for (const row of waitingRows) {
       waitPos += 1;
       const title = input.itemTitles.get(row.itemId) ?? row.itemId;
@@ -878,6 +998,7 @@ export const reconcileHostResourceLeasesTx = (input: {
     }
 
     // Track current active (`held` or `granted`) reserved amounts per resource key.
+    const deployments = deployPools(yield* store.listDeployReservations());
     const activeUsedByKey = new Map<string, number>();
     const waitingByItem = new Map<VibeItemId, Array<VibeResourceLeaseRow>>();
     for (const row of activeSurviving) {
@@ -944,7 +1065,8 @@ export const reconcileHostResourceLeasesTx = (input: {
       const allAvailable = waiterRows.every((row) => {
         const cap = capacities.get(row.resourceKey)?.budgetCap ?? 1;
         const currentUsed = activeUsedByKey.get(row.resourceKey) ?? 0;
-        return currentUsed + row.amount <= cap;
+        const pool = deployments.get(row.resourceKey);
+        return !pool?.queue.length && currentUsed + (pool?.used ?? 0) + row.amount <= cap;
       });
       if (!allAvailable) continue;
 
@@ -1046,6 +1168,7 @@ export const acquireItemRequiredResourcesTx = (input: {
     ]);
     const itemLeasesByKey = new Map(itemLeases.map((lease) => [lease.resourceKey, lease]));
 
+    const deployments = deployPools(yield* store.listDeployReservations());
     const activeUsedByKey = new Map<string, number>();
     for (const lease of allLeases) {
       if (lease.state === "held" || lease.state === "granted") {
@@ -1065,7 +1188,9 @@ export const acquireItemRequiredResourcesTx = (input: {
           : 0;
       const cap = capacities.get(key)?.budgetCap ?? 1;
       const otherUsed = Math.max(0, (activeUsedByKey.get(key) ?? 0) - ownActive);
-      return otherUsed + estimate.amount <= cap;
+      const pool = deployments.get(key);
+      if (pool?.queue.length && estimate.amount > ownActive) return false;
+      return otherUsed + (pool?.used ?? 0) + estimate.amount <= cap;
     });
 
     if (canAcquireAll) {
@@ -1577,6 +1702,28 @@ export const requestHostResourceLeaseTx = (input: {
     };
 
     const existing = itemLeases.find((entry) => entry.resourceKey === resourceKey);
+    const pool = deployPools(yield* store.listDeployReservations()).get(resourceKey);
+    if (
+      existing &&
+      pool &&
+      input.amount !== undefined &&
+      requestedAmount > existing.amount &&
+      (pool.queue.length ||
+        pool.used +
+          requestedAmount +
+          resourceLeases.reduce(
+            (used, lease) =>
+              lease.state === "waiting" || lease.itemId === item.itemId
+                ? used
+                : used + lease.amount,
+            0,
+          ) >
+          effectiveCap)
+    ) {
+      return yield* new VibeInvalidRequestError({
+        detail: "Cannot increase this reservation while a deployment needs the resource.",
+      });
+    }
     if (existing) {
       if (existing.state === "held") {
         if (input.amount !== undefined && existing.amount !== requestedAmount) {
@@ -1676,7 +1823,11 @@ export const requestHostResourceLeaseTx = (input: {
       ? "reserved"
       : "on-demand";
 
-    if (item.status === "working" && activeUsed + requestedAmount <= effectiveCap) {
+    if (
+      item.status === "working" &&
+      !pool?.queue.length &&
+      activeUsed + (pool?.used ?? 0) + requestedAmount <= effectiveCap
+    ) {
       const session = Option.getOrNull(
         yield* store.findActiveProcessSession(threadId, item.itemId),
       );
@@ -2101,6 +2252,7 @@ export const readWorkerHostResourceStatus = (input: {
       if (prev === undefined || lease.seq < prev) minSeqByItem.set(lease.itemId, lease.seq);
     }
 
+    const deployments = deployPools(yield* store.listDeployReservations());
     const entries: Array<ResourceLeaseStatusEntry> = targets.map((target) => {
       const key = vibeHostResourceKey(target.name);
       const rows = allLeases.filter((lease) => lease.resourceKey === key);
@@ -2109,14 +2261,18 @@ export const readWorkerHostResourceStatus = (input: {
         .filter((row) => row.state === "waiting")
         .toSorted((a, b) => compareWaitingLeasePriority(a, b, itemPriorities, minSeqByItem));
       const mine = rows.find((row) => row.itemId === item.itemId) ?? null;
+      const pool = deployments.get(key);
+      const ahead = pool?.queue.length ?? 0;
       const myPosition =
         mine?.state === "waiting"
-          ? NonNegativeInt.make(waiters.findIndex((row) => row.leaseId === mine.leaseId) + 1)
+          ? NonNegativeInt.make(
+              ahead + waiters.findIndex((row) => row.leaseId === mine.leaseId) + 1,
+            )
           : null;
       const capInfo = capacities.get(key);
       const mode = capInfo?.mode ?? vibeHostResourceEffectiveMode(target);
       const budgetCap = capInfo?.budgetCap ?? vibeHostResourceBudgetCap(target);
-      const used = holders.reduce((sum, row) => sum + row.amount, 0);
+      const used = holders.reduce((sum, row) => sum + row.amount, pool?.used ?? 0);
       const excess = Math.max(0, used - budgetCap);
       return {
         name: target.name,
@@ -2126,8 +2282,8 @@ export const readWorkerHostResourceStatus = (input: {
         used: NonNegativeInt.make(used),
         excess: NonNegativeInt.make(excess),
         overBudget: used > budgetCap,
-        heldCount: NonNegativeInt.make(holders.length),
-        queueLength: NonNegativeInt.make(waiters.length),
+        heldCount: NonNegativeInt.make(holders.length + (pool?.holders.length ?? 0)),
+        queueLength: NonNegativeInt.make(waiters.length + ahead),
         myState: mine?.state ?? null,
         myAmount: mine ? NonNegativeInt.make(mine.amount) : null,
         myUnit: mine?.unit ?? null,

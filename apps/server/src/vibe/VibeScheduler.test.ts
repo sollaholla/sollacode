@@ -18,6 +18,7 @@ import {
   GitCommandError,
   isVibeDeployThreadId,
   NonNegativeInt,
+  VibeHostResourceName,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
   ProjectId,
@@ -4977,6 +4978,20 @@ describe("VibeScheduler deploy failure recovery", () => {
               autoDequeue: false,
               deployMode: "auto",
               deployQueuePolicy: policy,
+              hostResources: [
+                {
+                  name: VibeHostResourceName.make("CPU"),
+                  mode: "percentage",
+                  capacity: NonNegativeInt.make(90),
+                },
+              ],
+              deployRequiredResources: [
+                {
+                  resource: VibeHostResourceName.make("CPU"),
+                  unit: "percent",
+                  amount: NonNegativeInt.make(40),
+                },
+              ],
             });
             const sha = runGit(world.workspaceRoot, ["rev-parse", "main"]).stdout.trim();
             const covered = policy === "newest" ? yield* ship(world, "v0.9.0", sha) : null;
@@ -5006,6 +5021,11 @@ describe("VibeScheduler deploy failure recovery", () => {
             const current = Option.getOrThrow(yield* store.getRelease(newer));
             assert.ok(current.deployThreadId);
             assert.strictEqual(current.deployedCommit, policy === "every" ? null : sha);
+            assert.deepEqual(
+              (yield* store.listDeployReservations()).map((row) => [row.releaseId, row.state]),
+              [[newer, "held"]],
+            );
+            assert.include(lastTurnStart(world).message.text, "CPU 40%");
             assert.strictEqual(
               lastTurnStart(world).message.text.includes("Deploy only the pinned commit"),
               policy === "newest",
