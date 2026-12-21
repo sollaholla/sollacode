@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   countActiveVibeAgentsFromItems,
+  countVibeWorkingItems,
   countActiveVibeAgentsFromSummary,
   formatVibeBoardDisplayStatusTitle,
   resolveVibeBoardDisplayStatus,
@@ -503,5 +504,66 @@ describe("vibeOverviewPriorityRank", () => {
       tokens30d: 0,
     });
     expect(heldRank).toBe(0);
+  });
+});
+
+describe("Working column activity", () => {
+  const rank = (displayStatus: ReturnType<typeof resolveVibeBoardDisplayStatus>) =>
+    vibeOverviewPriorityRank({
+      displayStatus,
+      needsYou: 0,
+      readyToRelease: 0,
+      queued: 0,
+      done: 0,
+      tokens30d: 0,
+    });
+  it.each(["working", "waiting-resource", "waiting-merge"] as const)(
+    "ranks %s with active work even at zero slots",
+    (status) => {
+      const counts = countVibeWorkingItems([{ status }]);
+      for (const activeAgents of [0, 1]) {
+        const display = resolveVibeBoardDisplayStatus({
+          boardStatus: "running",
+          activeAgents,
+          counts,
+        });
+        expect(display.activeAgents).toBe(activeAgents);
+        expect(display.label).toBe(
+          activeAgents ? "Running" : status === "working" ? "In progress" : "Waiting",
+        );
+        expect(formatVibeBoardDisplayStatusTitle(display)).not.toContain("0 active agents");
+        expect(rank(display)).toBe(0);
+      }
+    },
+  );
+  it("keeps waits out of slots and respects deploy, hold and pause precedence", () => {
+    const items = (["waiting-merge", "waiting-resource", "queued"] as const).map((status) => ({
+      status,
+      itemId: VibeItemId.make(status),
+      workspaceKind: "worktree" as const,
+    }));
+    const counts = countVibeWorkingItems(items);
+    expect(countActiveVibeAgentsFromItems(items)).toBe(0);
+    expect(countActiveVibeAgentsFromSummary({ ...counts, reviewing: 0 })).toBe(0);
+    const input = { counts, boardStatus: "paused" as const, activeAgents: 0 };
+    expect(resolveVibeBoardDisplayStatus(input).label).toBe("Paused");
+    expect(resolveVibeBoardDisplayStatus({ ...input, activeAgents: 1 }).label).toBe("Pausing");
+    expect(resolveVibeBoardDisplayStatus({ ...input, isHeld: true }).label).toBe("Board held");
+    expect(
+      resolveVibeBoardDisplayStatus({ ...input, isHeld: true, activeDeployCount: 1 }).label,
+    ).toBe("Deploying");
+    for (const counts of [
+      {},
+      countVibeWorkingItems([{ status: "queued" }]),
+      { waitingMerge: -1, waitingResource: NaN },
+    ]) {
+      const idle = resolveVibeBoardDisplayStatus({
+        boardStatus: "running",
+        counts,
+        activeAgents: 0,
+      });
+      expect(idle.label).toBe("Idle");
+      expect(rank(idle)).toBeGreaterThan(0);
+    }
   });
 });

@@ -845,6 +845,8 @@ export function VibeOverviewPage() {
           ? resolveVibeBoardDisplayStatus({
               boardStatus: board?.status ?? null,
               activeAgents: board ? countActiveVibeAgentsFromSummary(board.counts) : 0,
+              counts: board?.counts,
+              failedDeployCount: board?.deployFailures?.length,
               activeDeployCount: board?.activeDeployCount,
             })
           : null;

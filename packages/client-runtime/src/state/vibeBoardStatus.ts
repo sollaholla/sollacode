@@ -1,12 +1,20 @@
 import type { VibeBoardStatus, VibeItem, VibeItemCounts, VibeItemId } from "@t3tools/contracts";
-import { vibeItemTakesAgentSlot } from "@t3tools/shared/vibe";
+import { vibeColumnForStatus, vibeItemTakesAgentSlot } from "@t3tools/shared/vibe";
 
-export type VibeBoardDisplayStatusKind = "deploying" | "held" | "running" | "idle" | "paused";
+export type VibeBoardDisplayStatusKind =
+  | "deploying"
+  | "held"
+  | "running"
+  | "waiting"
+  | "idle"
+  | "paused";
 
 export type VibeBoardDisplayStatusLabel =
   | "Deploying"
   | "Board held"
   | "Running"
+  | "In progress"
+  | "Waiting"
   | "Idle"
   | "Paused"
   | "Pausing";
@@ -18,6 +26,8 @@ export interface VibeBoardDisplayStatus {
   readonly isSchedulerEnabled: boolean;
   /** Active items currently holding an agent slot (including Needs you). */
   readonly activeAgents: number;
+  readonly waitingResource?: number;
+  readonly waitingMerge?: number;
   /** Queued or running release deployments. */
   readonly activeDeployCount: number;
   /** Board is paused for new queue claims while in-flight agents are still finishing. */
@@ -66,10 +76,24 @@ export function countActiveVibeAgentsFromItems(
   return count;
 }
 
-/** Deployments take precedence, followed by board holds, pause, running, and idle. */
+// A Working-column item can remain visible while its agent slot is free.
+export function countVibeWorkingItems(items: readonly Pick<VibeItem, "status">[]) {
+  let working = 0;
+  let waitingResource = 0;
+  let waitingMerge = 0;
+  for (const { status } of items) {
+    if (vibeColumnForStatus(status) !== "in-progress") continue;
+    if (status === "waiting-resource") waitingResource++;
+    else if (status === "waiting-merge") waitingMerge++;
+    else working++;
+  }
+  return { working, waitingResource, waitingMerge };
+}
+
 export function resolveVibeBoardDisplayStatus(input: {
   readonly boardStatus: VibeBoardStatus | null | undefined;
   readonly activeAgents: number;
+  readonly counts?: Partial<ReturnType<typeof countVibeWorkingItems>> | undefined;
   readonly activeDeployCount?: number | undefined;
   readonly isHeld?: boolean | undefined;
   readonly deployMode?: "manual" | "auto" | undefined;
@@ -83,7 +107,12 @@ export function resolveVibeBoardDisplayStatus(input: {
   const isHeld = input.isHeld === true || failedDeployCount > 0;
   const isSchedulerEnabled = input.boardStatus !== "paused";
   const isDraining = !isSchedulerEnabled && activeAgents > 0;
+  const working = sanitizeNonNegativeInt(input.counts?.working ?? 0);
+  const waitingResource = sanitizeNonNegativeInt(input.counts?.waitingResource ?? 0);
+  const waitingMerge = sanitizeNonNegativeInt(input.counts?.waitingMerge ?? 0);
   const activity = {
+    ...(waitingResource ? { waitingResource } : {}),
+    ...(waitingMerge ? { waitingMerge } : {}),
     activeAgents,
     activeDeployCount,
     isSchedulerEnabled,
@@ -110,12 +139,11 @@ export function resolveVibeBoardDisplayStatus(input: {
     };
   }
 
-  if (activeAgents > 0) {
-    return {
-      kind: "running",
-      label: "Running",
-      ...activity,
-    };
+  if (activeAgents > 0 || working > 0) {
+    return { ...activity, kind: "running", label: activeAgents > 0 ? "Running" : "In progress" };
+  }
+  if (waitingResource || waitingMerge) {
+    return { ...activity, kind: "waiting", label: "Waiting" };
   }
 
   return {
@@ -153,7 +181,22 @@ export function formatVibeBoardDisplayStatusTitle(status: VibeBoardDisplayStatus
       return parts.join(" · ");
     }
     case "running":
-      return `${status.activeAgents} active ${status.activeAgents === 1 ? "agent" : "agents"} running`;
+    case "waiting": {
+      const parts: string[] = [];
+      if (status.activeAgents > 0) {
+        parts.push(
+          `${status.activeAgents} active ${status.activeAgents === 1 ? "agent" : "agents"} running`,
+        );
+      } else if (status.kind === "running") {
+        parts.push("Work in progress");
+      }
+      const addWait = (count: number, reason: string) => {
+        if (count) parts.push(`${count} ${count === 1 ? "item" : "items"} waiting for ${reason}`);
+      };
+      addWait(status.waitingResource ?? 0, "host resources");
+      addWait(status.waitingMerge ?? 0, "merge");
+      return parts.join(" · ");
+    }
     case "idle":
       return "Board is enabled and idle — no active agents";
     case "paused":
@@ -187,6 +230,8 @@ export function vibeOverviewPriorityRank(entry: VibeOverviewRankInput): number {
   if (
     entry.displayStatus?.kind === "deploying" ||
     entry.displayStatus?.kind === "held" ||
+    entry.displayStatus?.kind === "waiting" ||
+    entry.displayStatus?.kind === "running" ||
     activeAgents > 0 ||
     entry.needsYou > 0 ||
     entry.readyToRelease > 0
