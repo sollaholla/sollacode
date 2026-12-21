@@ -245,12 +245,14 @@ export const planThreadArchives = Effect.fn("planThreadArchives")(function* ({
   threads,
   occurredAt,
   decide,
+  scheduledSideChatCleanup,
 }: {
   readonly readModel: OrchestrationReadModel;
   readonly command: Extract<OrchestrationCommand, { type: "thread.archive" | "thread.delete" }>;
   readonly threads: OrchestrationReadModel["threads"];
   readonly occurredAt: string;
   readonly decide: DecideOrchestrationCommandFn;
+  readonly scheduledSideChatCleanup?: boolean | undefined;
 }) {
   const stops = yield* decideCommandSequence({
     readModel,
@@ -258,7 +260,7 @@ export const planThreadArchives = Effect.fn("planThreadArchives")(function* ({
     commands: threads
       .filter(
         (thread) =>
-          thread.id !== command.threadId &&
+          (thread.id !== command.threadId || scheduledSideChatCleanup === true) &&
           thread.session !== null &&
           thread.session.status !== "stopped",
       )
@@ -286,6 +288,7 @@ export const planThreadArchives = Effect.fn("planThreadArchives")(function* ({
           ...(thread.id === command.threadId
             ? {}
             : { archivedWithParentThreadId: command.threadId }),
+          ...(scheduledSideChatCleanup === true ? { scheduledSideChatCleanup: true as const } : {}),
         },
       })),
     ),

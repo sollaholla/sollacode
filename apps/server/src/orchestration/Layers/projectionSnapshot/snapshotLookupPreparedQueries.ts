@@ -215,6 +215,53 @@ export function makeSnapshotLookupPreparedQueries(sql: SqlClient.SqlClient) {
       `,
   });
 
+  const getNonDeletedThreadRowById = SqlSchema.findOneOption({
+    Request: ThreadIdLookupInput,
+    Result: ProjectionThreadDbRowSchema,
+    execute: ({ threadId }) =>
+      sql`
+        SELECT
+          thread_id AS "threadId",
+          project_id AS "projectId",
+          title,
+          previous_titles_json AS "previousTitles",
+          created_by_thread_id AS "createdByThreadId",
+          browser_profile_thread_id AS "browserProfileThreadId",
+          is_side_chat AS "isSideChat",
+          side_chat_parent_thread_id AS "sideChatParentThreadId",
+          model_selection_json AS "modelSelection",
+          runtime_mode AS "runtimeMode",
+          interaction_mode AS "interactionMode",
+          branch,
+          worktree_path AS "worktreePath",
+          latest_turn_id AS "latestTurnId",
+          created_at AS "createdAt",
+          updated_at AS "updatedAt",
+          archived_at AS "archivedAt",
+          pinned_at AS "pinnedAt",
+          settled_override AS "settledOverride",
+          settled_at AS "settledAt",
+          snoozed_until AS "snoozedUntil",
+          snoozed_at AS "snoozedAt",
+          latest_user_message_at AS "latestUserMessageAt",
+          pending_approval_count AS "pendingApprovalCount",
+          pending_user_input_count AS "pendingUserInputCount",
+          has_actionable_proposed_plan AS "hasActionableProposedPlan",
+          pending_work_kind AS "pendingWorkKind",
+          pending_work_state AS "pendingWorkState",
+          pending_work_since AS "pendingWorkSince",
+          pending_work_waiting_for AS "pendingWorkWaitingFor",
+          background_task_count AS "backgroundTaskCount",
+          background_tasks_started_at AS "backgroundTasksStartedAt",
+          background_tasks_activity_at AS "backgroundTasksActivityAt",
+          deleted_at AS "deletedAt"
+        FROM projection_threads
+        WHERE thread_id = ${threadId}
+          AND deleted_at IS NULL
+        LIMIT 1
+      `,
+  });
+
   const getActiveThreadRowById = SqlSchema.findOneOption({
     Request: ThreadIdLookupInput,
     Result: ProjectionThreadDbRowSchema,
@@ -238,6 +285,7 @@ export function makeSnapshotLookupPreparedQueries(sql: SqlClient.SqlClient) {
           created_at AS "createdAt",
           updated_at AS "updatedAt",
           archived_at AS "archivedAt",
+          pinned_at AS "pinnedAt",
           settled_override AS "settledOverride",
           settled_at AS "settledAt",
           snoozed_until AS "snoozedUntil",
@@ -657,6 +705,7 @@ export function makeSnapshotLookupPreparedQueries(sql: SqlClient.SqlClient) {
     getActiveProjectRowById,
     getFirstActiveThreadIdByProject,
     getThreadCheckpointContextThreadRow,
+    getNonDeletedThreadRowById,
     getActiveThreadRowById,
     getLatestTurnStartContextRow,
     getDeliveredMessageRows,

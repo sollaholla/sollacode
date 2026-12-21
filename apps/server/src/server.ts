@@ -97,6 +97,7 @@ import * as PreviewMediaBroker from "./preview/PreviewMediaBroker.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import * as VmManager from "./vm/VmManager.ts";
 import * as VmAgentWorkspace from "./vm/VmAgentWorkspace.ts";
+import { ScheduledSideChatRetentionLive } from "./vm/ScheduledSideChatRetention.ts";
 import { VmAgentTaskSchedulerLive } from "./vm/VmAgentTaskScheduler.ts";
 import { VibeStoreLive } from "./persistence/Layers/VibeStore.ts";
 import { VibeBoards, VibeBoardsLive } from "./vibe/VibeBoards.ts";
@@ -109,6 +110,7 @@ import { VmAgentStoreLive } from "./persistence/Layers/VmAgents.ts";
 import { PreviewSessionStoreLive } from "./persistence/Layers/PreviewSessions.ts";
 import { VmAgentWorkspaceStoreLive } from "./persistence/Layers/VmAgentWorkspaces.ts";
 import { VmAgentCollaborationStoreLive } from "./persistence/Layers/VmAgentCollaborations.ts";
+import { VmAgentScheduledSideChatStoreLive } from "./persistence/Layers/VmAgentScheduledSideChats.ts";
 import { VmAgentCollaborationLive } from "./vm/VmAgentCollaboration.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as ProcessRunner from "./processRunner.ts";
@@ -447,6 +449,7 @@ const VmAgentPersistenceLayerLive = Layer.mergeAll(
   VmAgentStoreLive,
   VmAgentWorkspaceStoreLive,
   VmAgentCollaborationStoreLive,
+  VmAgentScheduledSideChatStoreLive,
 ).pipe(Layer.provideMerge(PersistenceLayerLive));
 
 const VmManagerLayerLive = VmManager.VmManagerLive;
@@ -457,10 +460,15 @@ const VmAgentCollaborationLayerLive = VmAgentCollaborationLive.pipe(
   Layer.provide(OrchestrationLayerLive),
 );
 
+const ScheduledSideChatRetentionLayerLive = ScheduledSideChatRetentionLive.pipe(
+  Layer.provide(OrchestrationLayerLive),
+);
+
 const VmLayerLive = Layer.mergeAll(
   VmManagerLayerLive,
   VmAgentWorkspaceLayerLive,
   VmAgentCollaborationLayerLive,
+  ScheduledSideChatRetentionLayerLive,
 ).pipe(
   // provideMerge keeps the agent stores in the runtime context for provider
   // identity injection and VM MCP toolkits while satisfying all VM services

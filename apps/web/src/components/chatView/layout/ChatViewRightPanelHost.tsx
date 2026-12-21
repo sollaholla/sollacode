@@ -109,6 +109,7 @@ export function ChatViewRightPanelHost({
     selectSecondaryRightPanelSurfaceById,
     openKindInRightPanelSplit,
     activateRightPanelSurface,
+    togglePinSideChatSurface,
     promoteSideChatSurface,
     closeRightPanelSurface,
     closeOtherRightPanelSurfaces,
@@ -180,6 +181,14 @@ export function ChatViewRightPanelHost({
       codeSurfaceSaveControlRef={codeSurfaceSaveControlRef}
       onCloseSurface={(targetSurface) => {
         void closeRightPanelSurface(targetSurface);
+      }}
+      sideChatPinned={
+        surface?.kind === "side-chat"
+          ? sideChatStatusByThreadId.get(surface.resourceId)?.pinnedAt != null
+          : undefined
+      }
+      onTogglePinSideChat={(targetSurface) => {
+        void togglePinSideChatSurface(targetSurface);
       }}
       onPromoteSideChat={(targetSurface) => {
         void promoteSideChatSurface(targetSurface);
@@ -270,6 +279,9 @@ export function ChatViewRightPanelHost({
         onRenameSurface={renameRightPanelSurface}
         onCopyFilePath={copyRightPanelFilePath}
         onCopySideChatId={copySideChatId}
+        onTogglePinSideChat={(targetSurface) => {
+          void togglePinSideChatSurface(targetSurface);
+        }}
         onAddBrowser={createBrowserSurface}
         onAddSimulator={addSimulatorSurface}
         onAddTerminal={addTerminalSurface}
@@ -316,6 +328,9 @@ export function ChatViewRightPanelHost({
         onRenameSurface={renameRightPanelSurface}
         onCopyFilePath={copyRightPanelFilePath}
         onCopySideChatId={copySideChatId}
+        onTogglePinSideChat={(targetSurface) => {
+          void togglePinSideChatSurface(targetSurface);
+        }}
         onAddBrowser={createBrowserSurface}
         onAddSimulator={addSimulatorSurface}
         onAddTerminal={addTerminalSurface}

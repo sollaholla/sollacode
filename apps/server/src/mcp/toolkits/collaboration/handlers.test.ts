@@ -13,6 +13,8 @@ import {
   type RuntimeMode,
   type ServerProvider,
   VmAgentId,
+  VmAgentTaskId,
+  VmAgentTaskRunId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -27,6 +29,10 @@ import { OrchestrationEngineService } from "../../../orchestration/Services/Orch
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import { VmAgentCollaborationStore } from "../../../persistence/Services/VmAgentCollaborations.ts";
+import {
+  type RecordVmAgentScheduledSideChatInput,
+  VmAgentScheduledSideChatStore,
+} from "../../../persistence/Services/VmAgentScheduledSideChats.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
 import * as ThreadHistoryQuery from "../history/ThreadHistoryQuery.ts";
 
@@ -767,6 +773,50 @@ it.effect(
   },
 );
 
+it.effect(
+  "records schedule provenance on create_side_chat only when the calling turn has confirmed scheduled run provenance",
+  () => {
+    const recorded: RecordVmAgentScheduledSideChatInput[] = [];
+    const scheduleTaskId = VmAgentTaskId.make("task-hourly-check");
+    const scheduleRunId = VmAgentTaskRunId.make("run-hourly-1");
+    const harness = makeHarness([makeThread(mainThreadId, "Acme Agent")]);
+    const scheduledStoreLayer = Layer.succeed(VmAgentScheduledSideChatStore, {
+      resolveActiveScheduledRunProvenance: (sourceId) =>
+        Effect.succeed(
+          sourceId === mainThreadId
+            ? Option.some({
+                vmAgentId: VmAgentId.make("agent-acme"),
+                parentThreadId: mainThreadId,
+                scheduleTaskId,
+                scheduleRunId,
+              })
+            : Option.none(),
+        ),
+      record: (entry) =>
+        Effect.sync(() => {
+          recorded.push(entry);
+        }),
+      getByThreadId: () => Effect.succeed(Option.none()),
+      listCleanupCandidates: () => Effect.succeed([]),
+    });
+    return Effect.gen(function* () {
+      const result = yield* callTool(
+        { action: "create_side_chat", title: "Scheduled check", task: "Check service health" },
+        invocationFor(mainThreadId),
+      );
+      expect(result.isError).toBe(false);
+      expect(recorded).toHaveLength(1);
+      expect(recorded[0]).toMatchObject({
+        parentThreadId: mainThreadId,
+        scheduleTaskId,
+        scheduleRunId,
+        sourceKind: "side-chat",
+        delegationId: null,
+      });
+    }).pipe(Effect.provide(Layer.merge(harness.layer, scheduledStoreLayer)));
+  },
+);
+
 it.effect("lets a side chat message its main chat, and the main chat answer, as themselves", () => {
   const harness = makeHarness();
   return Effect.gen(function* () {
@@ -934,5 +984,49 @@ it.effect(
       expect(sideText).toContain("Do not keep retrying");
       expect(harness.commands).toEqual([]);
     }).pipe(Effect.provide(harness.layer));
+  },
+);
+
+it.effect(
+  "records schedule provenance on create_side_chat only when the calling turn has confirmed scheduled run provenance",
+  () => {
+    const recorded: RecordVmAgentScheduledSideChatInput[] = [];
+    const scheduleTaskId = VmAgentTaskId.make("task-hourly-check");
+    const scheduleRunId = VmAgentTaskRunId.make("run-hourly-1");
+    const harness = makeHarness([makeThread(mainThreadId, "Acme Agent")]);
+    const scheduledStoreLayer = Layer.succeed(VmAgentScheduledSideChatStore, {
+      resolveActiveScheduledRunProvenance: (sourceId) =>
+        Effect.succeed(
+          sourceId === mainThreadId
+            ? Option.some({
+                vmAgentId: VmAgentId.make("agent-acme"),
+                parentThreadId: mainThreadId,
+                scheduleTaskId,
+                scheduleRunId,
+              })
+            : Option.none(),
+        ),
+      record: (entry) =>
+        Effect.sync(() => {
+          recorded.push(entry);
+        }),
+      getByThreadId: () => Effect.succeed(Option.none()),
+      listCleanupCandidates: () => Effect.succeed([]),
+    });
+    return Effect.gen(function* () {
+      const result = yield* callTool(
+        { action: "create_side_chat", title: "Scheduled check", task: "Check service health" },
+        invocationFor(mainThreadId),
+      );
+      expect(result.isError).toBe(false);
+      expect(recorded).toHaveLength(1);
+      expect(recorded[0]).toMatchObject({
+        parentThreadId: mainThreadId,
+        scheduleTaskId,
+        scheduleRunId,
+        sourceKind: "side-chat",
+        delegationId: null,
+      });
+    }).pipe(Effect.provide(Layer.merge(harness.layer, scheduledStoreLayer)));
   },
 );

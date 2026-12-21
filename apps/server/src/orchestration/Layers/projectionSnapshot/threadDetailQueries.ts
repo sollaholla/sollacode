@@ -49,7 +49,8 @@ export function makeThreadDetailQueries(deps: {
 }) {
   const { sql, activityFullOutputRepository, snapshotQueries, threadQueries, getSnapshotSequence } =
     deps;
-  const { getActiveThreadRowById, resolveHeldMessageQueueStates } = snapshotQueries;
+  const { getActiveThreadRowById, getNonDeletedThreadRowById, resolveHeldMessageQueueStates } =
+    snapshotQueries;
   const {
     listThreadMessageRowsByThread,
     listRecentThreadMessageRowsByThread,
@@ -137,9 +138,13 @@ export function makeThreadDetailQueries(deps: {
       readonly resolveHeldMessageReceipts?: boolean;
       /** See ProjectionSnapshotQueryShape.getThreadDetailById. */
       readonly includeQueuedHeldMessages?: boolean;
+      /** Include archived (non-deleted) threads when reading archived history. */
+      readonly includeArchived?: boolean;
     },
   ) =>
     Effect.gen(function* () {
+      const lookupThreadRow =
+        options?.includeArchived === true ? getNonDeletedThreadRowById : getActiveThreadRowById;
       const [
         threadRow,
         windowMessageRows,
@@ -150,7 +155,7 @@ export function makeThreadDetailQueries(deps: {
         sessionRow,
         activeHeldRows,
       ] = yield* Effect.all([
-        getActiveThreadRowById({ threadId }).pipe(
+        lookupThreadRow({ threadId }).pipe(
           Effect.mapError(
             toPersistenceSqlOrDecodeError(
               "ProjectionSnapshotQuery.getThreadDetailById:getThread:query",
@@ -304,6 +309,7 @@ export function makeThreadDetailQueries(deps: {
         createdAt: threadRow.value.createdAt,
         updatedAt: threadRow.value.updatedAt,
         archivedAt: threadRow.value.archivedAt,
+        pinnedAt: threadRow.value.pinnedAt ?? null,
         settledOverride: threadRow.value.settledOverride,
         settledAt: threadRow.value.settledAt,
         snoozedUntil: threadRow.value.snoozedUntil,
@@ -358,6 +364,7 @@ export function makeThreadDetailQueries(deps: {
             checkpointLimit: THREAD_DETAIL_SNAPSHOT_CHECKPOINT_LIMIT,
             dropSupersededToolUpdates: true,
             resolveHeldMessageReceipts: true,
+            includeArchived: true,
           });
           if (Option.isNone(detail)) {
             return Option.none<OrchestrationThreadDetailSnapshot>();
@@ -466,7 +473,7 @@ export function makeThreadDetailQueries(deps: {
     sql
       .withTransaction(
         Effect.gen(function* () {
-          const threadRow = yield* getActiveThreadRowById({ threadId }).pipe(
+          const threadRow = yield* getNonDeletedThreadRowById({ threadId }).pipe(
             Effect.mapError(
               toPersistenceSqlOrDecodeError(
                 "ProjectionSnapshotQuery.getThreadHistoryPage:getThread:query",

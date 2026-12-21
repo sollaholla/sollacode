@@ -17,12 +17,19 @@ import type * as Option from "effect/Option";
 
 import type { ProjectionRepositoryError } from "../Errors.ts";
 
+export interface VmAgentDelegationScheduleOrigin {
+  readonly taskId: VmAgentTaskId;
+  readonly runId: VmAgentTaskRunId;
+}
+
 export interface CreateVmAgentDelegationInput {
   readonly delegation: VmAgentDelegation;
   readonly idempotencyKey: string;
   readonly initialMessage: VmAgentDelegationMessage;
   /** Durable agent row used only as the existing task scheduler's carrier. */
   readonly schedulerVmAgentId: VmAgentId;
+  /** Present only for ephemeral delegations spawned by a confirmed scheduled run. */
+  readonly originSchedule?: VmAgentDelegationScheduleOrigin | undefined;
 }
 
 export interface AppendVmAgentDelegationMessageInput {
@@ -82,6 +89,9 @@ export interface VmAgentCollaborationStoreShape {
     sourceVmAgentId: VmAgentId,
     idempotencyKey: string,
   ) => Effect.Effect<Option.Option<VmAgentDelegation>, ProjectionRepositoryError>;
+  readonly getScheduleOrigin?: (
+    delegationId: VmAgentDelegationId,
+  ) => Effect.Effect<Option.Option<VmAgentDelegationScheduleOrigin>, ProjectionRepositoryError>;
   readonly listMessages: (
     delegationId: VmAgentDelegationId,
   ) => Effect.Effect<ReadonlyArray<VmAgentDelegationMessage>, ProjectionRepositoryError>;

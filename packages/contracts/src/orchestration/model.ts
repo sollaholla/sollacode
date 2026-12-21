@@ -527,6 +527,8 @@ export const OrchestrationThread = Schema.Struct({
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   archivedAt: Schema.NullOr(IsoDateTime).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** When the user pinned this chat to keep it visible (e.g. exempt from scheduled side-chat auto-archiving). Optional so older servers still decode. */
+  pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   settledOverride: Schema.NullOr(Schema.Literals(["settled", "active"])).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -600,6 +602,8 @@ export const OrchestrationThreadShell = Schema.Struct({
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   archivedAt: Schema.NullOr(IsoDateTime).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** When the user pinned this chat to keep it visible (e.g. exempt from scheduled side-chat auto-archiving). Optional so older servers still decode. */
+  pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   settledOverride: Schema.NullOr(Schema.Literals(["settled", "active"])).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),

@@ -87,6 +87,7 @@ export function useChatViewProviderStatusAndUsage(threadState: ChatViewThreadSta
       const persistedProviderName = thread.session?.providerName?.trim() || null;
       statusByThreadId.set(thread.id, {
         hasConversation: thread.latestUserMessageAt !== null,
+        pinnedAt: thread.pinnedAt ?? null,
         ...(thread.previousTitles && thread.previousTitles.length > 0
           ? { previousTitles: thread.previousTitles }
           : {}),

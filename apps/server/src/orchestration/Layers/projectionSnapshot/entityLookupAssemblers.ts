@@ -323,6 +323,7 @@ export function makeEntityLookupAssemblers(
         createdAt: threadRow.value.createdAt,
         updatedAt: threadRow.value.updatedAt,
         archivedAt: threadRow.value.archivedAt,
+        pinnedAt: threadRow.value.pinnedAt ?? null,
         settledOverride: threadRow.value.settledOverride,
         settledAt: threadRow.value.settledAt,
         snoozedUntil: threadRow.value.snoozedUntil,

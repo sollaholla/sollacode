@@ -1,4 +1,5 @@
-import { ArchiveIcon, ArchiveX, LoaderIcon } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
+import { ArchiveIcon, ArchiveX, ExternalLinkIcon, LoaderIcon } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { ARCHIVED_THREAD_DELETE_BATCH_SIZE, type ScopedThreadRef } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -11,7 +12,9 @@ import { planArchivedThreadCleanup } from "@t3tools/client-runtime/state/threads
 import * as Arr from "effect/Array";
 import { useThreadActions } from "../../../hooks/useThreadActions";
 import { readLocalApi } from "../../../localApi";
-import { useProjects, useServerConfigs } from "../../../state/entities";
+import { sideChatDisplayTitle } from "../../../sideChat";
+import { useProjects, useServerConfigs, useThreadShells } from "../../../state/entities";
+import { buildThreadRouteParams } from "../../../threadRoutes";
 import { orchestrationEnvironment } from "../../../state/orchestration";
 import { useArchivedThreadSnapshots } from "../../../lib/archivedThreadsState";
 import { formatRelativeTimeLabel } from "../../../timestampFormat";
@@ -31,6 +34,7 @@ function describeArchiveCleanupFailure(interrupted: boolean, error: unknown): st
 }
 
 export function ArchivedThreadsPanel() {
+  const navigate = useNavigate();
   const [isDeletingArchive, setIsDeletingArchive] = useState(false);
   const deleteArchivedThread = useAtomCommand(threadEnvironment.delete, {
     reportFailure: false,
@@ -41,6 +45,7 @@ export function ArchivedThreadsPanel() {
   );
   const serverConfigs = useServerConfigs();
   const projects = useProjects();
+  const activeThreadShells = useThreadShells();
   const { unarchiveThread, confirmAndDeleteThread } = useThreadActions();
   const environmentIds = useMemo(
     () => [...new Set(projects.map((project) => project.environmentId))],
@@ -103,17 +108,46 @@ export function ArchivedThreadsPanel() {
     return groups;
   }, [archivedSnapshots]);
 
+  const threadTitleByScopedKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const thread of activeThreadShells) {
+      map.set(`${thread.environmentId}:${thread.id}`, thread.title);
+    }
+    for (const { environmentId, snapshot } of archivedSnapshots) {
+      for (const thread of snapshot.threads) {
+        map.set(`${environmentId}:${thread.id}`, thread.title);
+      }
+    }
+    return map;
+  }, [activeThreadShells, archivedSnapshots]);
+
+  const openArchivedThread = useCallback(
+    (threadRef: ScopedThreadRef) => {
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(threadRef),
+      });
+    },
+    [navigate],
+  );
+
   const handleArchivedThreadContextMenu = useCallback(
     async (threadRef: ScopedThreadRef, position: { x: number; y: number }) => {
       const api = readLocalApi();
       if (!api) return;
       const clicked = await api.contextMenu.show(
         [
+          { id: "view", label: "View history" },
           { id: "unarchive", label: "Unarchive" },
           { id: "delete", label: "Delete", destructive: true },
         ],
         position,
       );
+
+      if (clicked === "view") {
+        openArchivedThread(threadRef);
+        return;
+      }
 
       if (clicked === "unarchive") {
         const result = await unarchiveThread(threadRef);
@@ -148,7 +182,7 @@ export function ArchivedThreadsPanel() {
         }
       }
     },
-    [confirmAndDeleteThread, refreshArchivedThreads, unarchiveThread],
+    [confirmAndDeleteThread, openArchivedThread, refreshArchivedThreads, unarchiveThread],
   );
 
   const deleteAllArchivedThreads = async () => {
@@ -291,77 +325,111 @@ export function ArchivedThreadsPanel() {
             title={project.name}
             icon={<ProjectFavicon environmentId={project.environmentId} cwd={project.cwd} />}
           >
-            {projectThreads.map((thread) => (
-              <SettingsRow
-                key={thread.id}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  void (async () => {
-                    const result = await settlePromise(() =>
-                      handleArchivedThreadContextMenu(
-                        scopeThreadRef(thread.environmentId, thread.id),
-                        {
-                          x: event.clientX,
-                          y: event.clientY,
-                        },
-                      ),
-                    );
-                    if (result._tag === "Failure") {
-                      const error = squashAtomCommandFailure(result);
-                      toastManager.add(
-                        stackedThreadToast({
-                          type: "error",
-                          title: "Archived thread action failed",
-                          description:
-                            error instanceof Error ? error.message : "An error occurred.",
-                        }),
-                      );
-                    }
-                  })();
-                }}
-                title={thread.title}
-                description={
-                  <>
-                    Archived {formatRelativeTimeLabel(thread.archivedAt ?? thread.createdAt)}
-                    {" \u00b7 Created "}
-                    {formatRelativeTimeLabel(thread.createdAt)}
-                  </>
-                }
-                control={
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-7 max-md:h-11 max-md:min-h-11 pointer-coarse:h-11 pointer-coarse:min-h-11 shrink-0 cursor-pointer gap-1.5 px-2.5"
-                    onClick={() => {
-                      void (async () => {
-                        const result = await unarchiveThread(
+            {projectThreads.map((thread) => {
+              const parentTitle =
+                thread.isSideChat === true && thread.sideChatParentThreadId != null
+                  ? (threadTitleByScopedKey.get(
+                      `${thread.environmentId}:${thread.sideChatParentThreadId}`,
+                    ) ?? null)
+                  : null;
+              const displayTitle =
+                thread.isSideChat === true ? sideChatDisplayTitle(thread.title) : thread.title;
+              return (
+                <SettingsRow
+                  key={thread.id}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    void (async () => {
+                      const result = await settlePromise(() =>
+                        handleArchivedThreadContextMenu(
                           scopeThreadRef(thread.environmentId, thread.id),
+                          {
+                            x: event.clientX,
+                            y: event.clientY,
+                          },
+                        ),
+                      );
+                      if (result._tag === "Failure") {
+                        const error = squashAtomCommandFailure(result);
+                        toastManager.add(
+                          stackedThreadToast({
+                            type: "error",
+                            title: "Archived thread action failed",
+                            description:
+                              error instanceof Error ? error.message : "An error occurred.",
+                          }),
                         );
-                        if (result._tag === "Success") {
-                          refreshArchivedThreads();
-                          return;
+                      }
+                    })();
+                  }}
+                  title={
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      <span className="truncate">{displayTitle}</span>
+                      {thread.isSideChat === true ? (
+                        <span className="shrink-0 rounded border border-border/70 bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                          Side chat
+                        </span>
+                      ) : null}
+                    </span>
+                  }
+                  description={
+                    <>
+                      {parentTitle ? `From ${parentTitle} · ` : ""}
+                      Archived {formatRelativeTimeLabel(thread.archivedAt ?? thread.createdAt)}
+                      {" \u00b7 Created "}
+                      {formatRelativeTimeLabel(thread.createdAt)}
+                    </>
+                  }
+                  control={
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 shrink-0 cursor-pointer gap-1.5 px-2"
+                        onClick={() =>
+                          openArchivedThread(scopeThreadRef(thread.environmentId, thread.id))
                         }
-                        if (!isAtomCommandInterrupted(result)) {
-                          const error = squashAtomCommandFailure(result);
-                          toastManager.add(
-                            stackedThreadToast({
-                              type: "error",
-                              title: "Failed to unarchive thread",
-                              description:
-                                error instanceof Error ? error.message : "An error occurred.",
-                            }),
-                          );
-                        }
-                      })();
-                    }}
-                  >
-                    <ArchiveX className="size-3.5" />
-                    <span>Unarchive</span>
-                  </Button>
-                }
-              />
-            ))}
+                      >
+                        <ExternalLinkIcon className="size-3.5" />
+                        <span>View</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 shrink-0 cursor-pointer gap-1.5 px-2.5"
+                        onClick={() => {
+                          void (async () => {
+                            const result = await unarchiveThread(
+                              scopeThreadRef(thread.environmentId, thread.id),
+                            );
+                            if (result._tag === "Success") {
+                              refreshArchivedThreads();
+                              return;
+                            }
+                            if (!isAtomCommandInterrupted(result)) {
+                              const error = squashAtomCommandFailure(result);
+                              toastManager.add(
+                                stackedThreadToast({
+                                  type: "error",
+                                  title: "Failed to unarchive thread",
+                                  description:
+                                    error instanceof Error ? error.message : "An error occurred.",
+                                }),
+                              );
+                            }
+                          })();
+                        }}
+                      >
+                        <ArchiveX className="size-3.5" />
+                        <span>Unarchive</span>
+                      </Button>
+                    </div>
+                  }
+                />
+              );
+            })}
           </SettingsSection>
         ))
       )}

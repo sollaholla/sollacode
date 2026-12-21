@@ -153,6 +153,7 @@ export const ThreadArchivedPayload = Schema.Struct({
   archivedAt: IsoDateTime,
   updatedAt: IsoDateTime,
   archivedWithParentThreadId: Schema.optionalKey(ThreadId),
+  scheduledSideChatCleanup: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export const ThreadUnarchivedPayload = Schema.Struct({
@@ -194,6 +195,7 @@ export const ThreadMetaUpdatedPayload = Schema.Struct({
   title: Schema.optional(TrimmedNonEmptyString),
   previousTitles: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   isSideChat: Schema.optionalKey(Schema.Boolean),
+  pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   modelSelection: Schema.optional(ModelSelection),
   branch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),

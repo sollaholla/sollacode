@@ -131,6 +131,7 @@ export function makeEntityProjectors(ctx: ProjectionPipelineContext) {
           createdAt: event.payload.createdAt,
           updatedAt: event.payload.updatedAt,
           archivedAt: null,
+          pinnedAt: null,
           settledOverride: null,
           settledAt: null,
           snoozedUntil: null,
@@ -174,6 +175,7 @@ export function makeEntityProjectors(ctx: ProjectionPipelineContext) {
           createdAt: event.payload.createdAt,
           updatedAt: event.payload.updatedAt,
           archivedAt: null,
+          pinnedAt: null,
           settledOverride: null,
           settledAt: null,
           snoozedUntil: null,
@@ -199,6 +201,17 @@ export function makeEntityProjectors(ctx: ProjectionPipelineContext) {
           archivedAt: event.payload.archivedAt,
           updatedAt: event.payload.updatedAt,
         });
+        if (event.payload.scheduledSideChatCleanup === true) {
+          yield* sql`
+            UPDATE vm_agent_scheduled_side_chats
+            SET auto_archived_at = ${event.payload.archivedAt}
+            WHERE thread_id = ${event.payload.threadId}
+          `.pipe(
+            Effect.mapError(
+              toPersistenceSqlError("applyThreadsProjection:markScheduledSideChatArchived"),
+            ),
+          );
+        }
         return;
       }
 
@@ -214,6 +227,17 @@ export function makeEntityProjectors(ctx: ProjectionPipelineContext) {
           archivedAt: null,
           updatedAt: event.payload.updatedAt,
         });
+        // Restoring an archived scheduled side chat protects it from future
+        // automatic archiving so the user's explicit restore is never undone.
+        yield* sql`
+          UPDATE vm_agent_scheduled_side_chats
+          SET restored_at = ${event.payload.updatedAt}
+          WHERE thread_id = ${event.payload.threadId}
+        `.pipe(
+          Effect.mapError(
+            toPersistenceSqlError("applyThreadsProjection:markScheduledSideChatRestored"),
+          ),
+        );
         return;
       }
 
@@ -308,6 +332,7 @@ export function makeEntityProjectors(ctx: ProjectionPipelineContext) {
           ...(event.payload.isSideChat === false
             ? { isSideChat: false, sideChatParentThreadId: null, deletedAt: null }
             : {}),
+          ...(event.payload.pinnedAt !== undefined ? { pinnedAt: event.payload.pinnedAt } : {}),
           ...(event.payload.modelSelection !== undefined
             ? { modelSelection: event.payload.modelSelection }
             : {}),

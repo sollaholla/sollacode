@@ -96,6 +96,7 @@ export const purgeDeletedThreadPersistence = Effect.fn("purgeDeletedThreadPersis
       yield* sql`DELETE FROM projection_turns WHERE thread_id = ${threadId}`;
       yield* sql`DELETE FROM provider_session_runtime WHERE thread_id = ${threadId}`;
       yield* sql`DELETE FROM thread_work_obligations WHERE thread_id = ${threadId}`;
+      yield* sql`DELETE FROM vm_agent_scheduled_side_chats WHERE thread_id = ${threadId}`;
       yield* sql`DELETE FROM projection_threads WHERE thread_id = ${threadId}`;
 
       // Event payloads are the durable duplicate of conversation history.

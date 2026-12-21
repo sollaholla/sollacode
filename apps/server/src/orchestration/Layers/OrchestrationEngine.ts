@@ -30,6 +30,7 @@ import {
   orchestrationCommandDuration,
 } from "../../observability/Metrics.ts";
 import { canDeleteChatHistoryCandidate } from "../../persistence/ChatHistoryCleanup.ts";
+import { canArchiveScheduledSideChatCandidate } from "../../persistence/Layers/VmAgentScheduledSideChats.ts";
 import { toPersistenceSqlError } from "../../persistence/Errors.ts";
 import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts.ts";
@@ -286,6 +287,21 @@ const makeOrchestrationEngine = Effect.gen(function* () {
                 return yield* new OrchestrationCommandInvariantError({
                   commandType: command.type,
                   detail: "The chat changed or is no longer eligible for history cleanup.",
+                });
+              }
+
+              if (
+                command.type === "thread.archive" &&
+                command.scheduledSideChatCleanup !== undefined &&
+                eventBases.length > 0 &&
+                !(yield* canArchiveScheduledSideChatCandidate(sql, {
+                  threadId: command.threadId,
+                  ...command.scheduledSideChatCleanup,
+                }))
+              ) {
+                return yield* new OrchestrationCommandInvariantError({
+                  commandType: command.type,
+                  detail: "The side chat changed or is no longer eligible for scheduled cleanup.",
                 });
               }
 

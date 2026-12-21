@@ -222,7 +222,8 @@ const make = Effect.gen(function* () {
         if (event.type === "thread.deleted") return worker.enqueue(event.payload.threadId);
         if (
           event.type === "thread.archived" &&
-          event.payload.archivedWithParentThreadId !== undefined
+          (event.payload.archivedWithParentThreadId !== undefined ||
+            event.payload.scheduledSideChatCleanup === true)
         ) {
           return archiveWorker.enqueue(event.payload.threadId);
         }

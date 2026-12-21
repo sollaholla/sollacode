@@ -1,12 +1,25 @@
-import { type DiscoveredLocalServer, type ThreadArtifactSummary } from "@t3tools/contracts";
+import {
+  type DiscoveredLocalServer,
+  type EnvironmentId,
+  type ThreadArtifactSummary,
+} from "@t3tools/contracts";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeThreadShell } from "@t3tools/client-runtime/state/models";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { useCallback, useEffect, useMemo } from "react";
 
+import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { setActivePreviewTab, useThreadPreviewState } from "../../previewStateStore";
 import { useRightPanelOwnerRef } from "../../rightPanelOwner";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { sideChatDisplayTitle } from "../../sideChat";
 import { requestTerminalGeometryActivation } from "../../terminalGeometryActivation";
+import { buildThreadRouteParams } from "../../threadRoutes";
 import { type ThreadShell } from "../../types";
+import { stackedThreadToast, toastManager } from "../ui/toast";
 import { type ChatOverviewTerminalEntry } from "../chat/ChatOverviewPanel";
 import {
   resolveChatOverviewPanelWidth,
@@ -15,6 +28,8 @@ import {
 import { openDiscoveredPort } from "../preview/openDiscoveredPort";
 import type { ChatViewThreadState } from "./useChatViewThreadState";
 import type { ChatViewTimelineState } from "./useChatViewTimelineState";
+
+const EMPTY_ARCHIVED_ENV_IDS: ReadonlyArray<EnvironmentId> = [];
 
 /**
  * Derives ChatOverviewPanel visibility, width measurement, entries (side chats,
@@ -28,7 +43,10 @@ export function useChatViewOverviewPanel(
     embeddedSideChat,
     embeddedPanelMaximized,
     agentSurfaces,
+    isServerThread,
     routeThreadRef,
+    navigate,
+    unarchiveThreadAction,
     openPreview,
     setChatOverviewPanelCollapsed,
     chatMainPaneEl,
@@ -94,6 +112,35 @@ export function useChatViewOverviewPanel(
     () => sideChatChildShells.filter((thread) => !closingSideChatThreadIds.has(thread.id)),
     [closingSideChatThreadIds, sideChatChildShells],
   );
+  const archivedEnvironmentIds = useMemo(
+    () =>
+      overviewPanelAllowed && isServerThread && !embeddedSideChat && activeThreadRef !== null
+        ? [activeThreadRef.environmentId]
+        : EMPTY_ARCHIVED_ENV_IDS,
+    [activeThreadRef, embeddedSideChat, isServerThread, overviewPanelAllowed],
+  );
+  const { snapshots: archivedSnapshots, refresh: refreshArchivedThreads } =
+    useArchivedThreadSnapshots(archivedEnvironmentIds);
+  const overviewArchivedSideChats = useMemo<ReadonlyArray<ThreadShell>>(() => {
+    if (!activeThreadRef || embeddedSideChat || !isServerThread) return [];
+    const entry = archivedSnapshots.find(
+      (snapshot) => snapshot.environmentId === activeThreadRef.environmentId,
+    );
+    if (!entry) return [];
+    return entry.snapshot.threads
+      .filter(
+        (thread) =>
+          thread.archivedAt !== null &&
+          thread.isSideChat === true &&
+          thread.sideChatParentThreadId === activeThreadRef.threadId,
+      )
+      .map((thread) => scopeThreadShell(activeThreadRef.environmentId, thread))
+      .toSorted((left, right) => {
+        const leftKey = left.archivedAt ?? left.updatedAt;
+        const rightKey = right.archivedAt ?? right.updatedAt;
+        return rightKey.localeCompare(leftKey) || right.id.localeCompare(left.id);
+      });
+  }, [activeThreadRef, archivedSnapshots, embeddedSideChat, isServerThread]);
   const overviewTerminals = useMemo<ChatOverviewTerminalEntry[]>(() => {
     const runningSet = new Set(runningTerminalIds);
     return activeKnownTerminalIds.map((terminalId) => ({
@@ -134,6 +181,49 @@ export function useChatViewOverviewPanel(
         .openSideChat(activeThreadRef, sideChat.id, sideChatDisplayTitle(sideChat.title));
     },
     [activeThreadRef],
+  );
+
+  const openOverviewArchivedSideChat = useCallback(
+    (sideChat: ThreadShell) => {
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(scopeThreadRef(sideChat.environmentId, sideChat.id)),
+      });
+    },
+    [navigate],
+  );
+
+  const restoreOverviewArchivedSideChat = useCallback(
+    (sideChat: ThreadShell) => {
+      void unarchiveThreadAction(scopeThreadRef(sideChat.environmentId, sideChat.id)).then(
+        (result) => {
+          if (result._tag === "Success") {
+            refreshArchivedThreads();
+            if (activeThreadRef) {
+              useRightPanelStore
+                .getState()
+                .openSideChat(activeThreadRef, sideChat.id, sideChatDisplayTitle(sideChat.title));
+            }
+            toastManager.add({
+              type: "success",
+              title: "Side chat restored",
+            });
+            return;
+          }
+          if (!isAtomCommandInterrupted(result)) {
+            const error = squashAtomCommandFailure(result);
+            toastManager.add(
+              stackedThreadToast({
+                type: "error",
+                title: "Failed to restore side chat",
+                description: error instanceof Error ? error.message : "An error occurred.",
+              }),
+            );
+          }
+        },
+      );
+    },
+    [activeThreadRef, refreshArchivedThreads, unarchiveThreadAction],
   );
 
   const openOverviewPlan = useCallback(() => {
@@ -237,6 +327,7 @@ export function useChatViewOverviewPanel(
   return {
     overviewPanelAllowed,
     overviewSideChats,
+    overviewArchivedSideChats,
     overviewTerminals,
     overviewPanelRef,
     overviewPreviewState,
@@ -244,6 +335,8 @@ export function useChatViewOverviewPanel(
     overviewHasActiveIndicator,
     overviewRemoteEnvironmentLabel,
     openOverviewSideChat,
+    openOverviewArchivedSideChat,
+    restoreOverviewArchivedSideChat,
     openOverviewPlan,
     openOverviewTerminal,
     openOverviewPort,

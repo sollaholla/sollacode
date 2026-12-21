@@ -397,9 +397,11 @@ function ArchivedThreadRow(props: {
   const iconColor = useThemeColor("--color-icon-subtle");
   const separatorColor = useThemeColor("--color-separator");
   const timestamp = relativeTime(props.thread.archivedAt ?? props.thread.updatedAt);
-  const subtitle = [props.environmentLabel, props.thread.branch].filter((part): part is string =>
-    Boolean(part),
-  );
+  const subtitle = [
+    props.thread.isSideChat === true ? "Side chat" : null,
+    props.environmentLabel,
+    props.thread.branch,
+  ].filter((part): part is string => Boolean(part));
   return (
     <ThreadSwipeable
       backgroundColor={cardColor}

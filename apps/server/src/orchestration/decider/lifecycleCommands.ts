@@ -440,6 +440,94 @@ export const decideLifecycleCommand = Effect.fn("decideLifecycleCommand")(functi
         command,
         threadId: command.threadId,
       });
+      if (command.scheduledSideChatCleanup !== undefined) {
+        if (archiving.archivedAt !== null) return [];
+        const cleanup = command.scheduledSideChatCleanup;
+        const occurredAt = yield* nowIso;
+        if (
+          archiving.isSideChat !== true ||
+          archiving.sideChatParentThreadId !== cleanup.expectedParentThreadId
+        ) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "The side chat's parent ownership changed before scheduled cleanup.",
+          });
+        }
+        if (archiving.pinnedAt != null) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "Pinned side chats are protected from scheduled cleanup.",
+          });
+        }
+        if (
+          archiving.session?.status === "starting" ||
+          archiving.session?.status === "running" ||
+          archiving.session?.status === "error" ||
+          archiving.session?.activeTurnId != null ||
+          archiving.session?.liveSharedTurn !== undefined
+        ) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "The side chat session is active or in an error state.",
+          });
+        }
+        if (
+          hasOpenBlockingRequest(archiving) ||
+          archiving.proposedPlans.some(
+            (plan) => plan.implementedAt === null && plan.closedAt === null,
+          )
+        ) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "The side chat is awaiting user input, approval, or plan review.",
+          });
+        }
+        if (archiving.pendingWork != null || threadHasQueuedTurnStart(archiving, occurredAt)) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "The side chat has pending or queued work.",
+          });
+        }
+        if (
+          archiving.latestTurn === null ||
+          archiving.latestTurn.state !== "completed" ||
+          archiving.latestTurn.turnId !== cleanup.expectedCompletedTurnId ||
+          archiving.latestTurn.completedAt !== cleanup.expectedCompletedAt ||
+          archiving.updatedAt !== cleanup.expectedUpdatedAt
+        ) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "The side chat's completion or state changed before scheduled cleanup.",
+          });
+        }
+        const expectedCompletedAtMs = Date.parse(cleanup.expectedCompletedAt);
+        if (!Number.isFinite(expectedCompletedAtMs)) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "The side chat's completion timestamp is invalid.",
+          });
+        }
+        const hasNewerUserMessage = archiving.messages.some(
+          (message) =>
+            message.role === "user" &&
+            message.voiceTranscript !== true &&
+            Date.parse(message.createdAt) > expectedCompletedAtMs,
+        );
+        if (hasNewerUserMessage) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "The side chat received a new user message after its completed turn.",
+          });
+        }
+        return yield* planThreadArchives({
+          readModel,
+          command,
+          threads: [archiving],
+          occurredAt,
+          decide,
+          scheduledSideChatCleanup: true,
+        });
+      }
       const sideChats =
         archiving.isSideChat === true ? [] : activeSideChatsUnder(readModel, archiving.id);
       const threads = archiving.archivedAt === null ? [...sideChats, archiving] : sideChats;
@@ -729,6 +817,12 @@ export const decideLifecycleCommand = Effect.fn("decideLifecycleCommand")(functi
               previousTitles: thread.previousTitles,
             })
           : undefined;
+      const pinnedAt =
+        command.pinned === undefined
+          ? undefined
+          : command.pinned
+            ? (thread.pinnedAt ?? occurredAt)
+            : null;
       const metaUpdatedEvent: Omit<OrchestrationEvent, "sequence"> = {
         ...(yield* withEventBase({
           aggregateKind: "thread",
@@ -742,6 +836,7 @@ export const decideLifecycleCommand = Effect.fn("decideLifecycleCommand")(functi
           ...(title !== undefined ? { title } : {}),
           ...(previousTitles !== undefined && previousTitles.length > 0 ? { previousTitles } : {}),
           ...(command.isSideChat !== undefined ? { isSideChat: command.isSideChat } : {}),
+          ...(pinnedAt !== undefined ? { pinnedAt } : {}),
           ...(command.modelSelection !== undefined
             ? { modelSelection: command.modelSelection }
             : {}),

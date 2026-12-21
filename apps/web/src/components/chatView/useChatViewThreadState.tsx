@@ -225,8 +225,10 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
   const startThreadTurn = useAtomCommand(threadEnvironment.enqueueTurn, { reportFailure: false });
   const {
     forkThread: forkThreadAction,
+    setThreadPinned: setThreadPinnedAction,
     promoteSideChat: promoteSideChatAction,
     archiveThread: archiveThreadAction,
+    unarchiveThread: unarchiveThreadAction,
   } = useThreadActions();
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
@@ -760,8 +762,10 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
     sendQueuedMessageNow,
     startThreadTurn,
     forkThreadAction,
+    setThreadPinnedAction,
     promoteSideChatAction,
     archiveThreadAction,
+    unarchiveThreadAction,
     interruptThreadTurn,
     promoteQueuedThreadTurns,
     queuedMessagePromotionPhasesRef,

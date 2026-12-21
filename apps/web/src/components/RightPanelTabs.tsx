@@ -116,6 +116,7 @@ interface RightPanelTabsProps {
   onReorderSurface: (surface: RightPanelSurface, overSurfaceId: string) => void;
   onCopyFilePath: (relativePath: string) => void;
   onCopySideChatId: (threadId: string) => void;
+  onTogglePinSideChat?: (surface: Extract<RightPanelSurface, { kind: "side-chat" }>) => void;
   onAddBrowser: () => void;
   onAddSimulator?: () => void;
   onAddTerminal: () => void;
@@ -183,6 +184,10 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
       const surfaceIndex = props.surfaces.findIndex((entry) => entry.id === surface.id);
       if (surfaceIndex < 0) return;
 
+      const sideChatStatus =
+        surface.kind === "side-chat"
+          ? (props.sideChatStatusByThreadId.get(surface.resourceId) ?? null)
+          : null;
       const items = rightPanelTabContextMenuItems(
         surface,
         surfaceIndex,
@@ -194,6 +199,7 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
               secondarySurfaceId: props.secondarySurfaceId ?? null,
             }
           : undefined,
+        surface.kind === "side-chat" ? { pinned: sideChatStatus?.pinnedAt != null } : undefined,
       );
 
       const action = await api.contextMenu.show(items, point);
@@ -203,6 +209,9 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
           break;
         case "copy-chat-id":
           if (surface.kind === "side-chat") props.onCopySideChatId(surface.resourceId);
+          break;
+        case "toggle-pin":
+          if (surface.kind === "side-chat") props.onTogglePinSideChat?.(surface);
           break;
         case "open-in-split":
           props.onOpenInSplit?.(surface);

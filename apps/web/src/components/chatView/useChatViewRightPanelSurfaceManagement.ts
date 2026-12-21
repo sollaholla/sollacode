@@ -43,12 +43,14 @@ export function useChatViewRightPanelSurfaceManagement(
   const {
     closeTerminalMutation,
     updateThreadMetadata,
+    setThreadPinnedAction,
     promoteSideChatAction,
     archiveThreadAction,
     closePreview,
     navigate,
     storeCloseTerminal,
     activeThreadRef,
+    sideChatChildShells,
     setClosingSideChatThreadIds,
     promotingSideChatThreadId,
     setPromotingSideChatThreadId,
@@ -484,8 +486,43 @@ export function useChatViewRightPanelSurfaceManagement(
     );
   }, []);
 
+  const togglePinSideChatSurface = useCallback(
+    async (surface: Extract<RightPanelSurface, { kind: "side-chat" }>) => {
+      if (!activeThreadRef || isVibeItemChat(surface.resourceId)) return;
+      const sideChatShell = sideChatChildShells.find((entry) => entry.id === surface.resourceId);
+      const nextPinned = sideChatShell?.pinnedAt == null;
+      const sideChatThreadRef = scopeThreadRef(
+        activeThreadRef.environmentId,
+        ThreadId.make(surface.resourceId),
+      );
+      const result = await setThreadPinnedAction(sideChatThreadRef, nextPinned);
+      if (result._tag === "Failure") {
+        if (!isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: nextPinned ? "Failed to pin side chat" : "Failed to unpin side chat",
+              description: error instanceof Error ? error.message : "An error occurred.",
+            }),
+          );
+        }
+        return;
+      }
+      toastManager.add({
+        type: "success",
+        title: nextPinned ? "Side chat pinned" : "Side chat unpinned",
+        description: nextPinned
+          ? "Pinned side chats stay visible across scheduled runs."
+          : undefined,
+      });
+    },
+    [activeThreadRef, setThreadPinnedAction, sideChatChildShells],
+  );
+
   return {
     archiveSideChatSurfaces,
+    togglePinSideChatSurface,
     promoteSideChatSurface,
     cleanupRightPanelSurfaces,
     syncActivePreviewSurface,

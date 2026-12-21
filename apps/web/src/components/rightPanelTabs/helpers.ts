@@ -10,6 +10,7 @@ import type { RightPanelSurface } from "~/rightPanelStore";
 export interface SideChatTabStatus {
   readonly hasConversation: boolean;
   readonly isWorking: boolean;
+  readonly pinnedAt?: string | null | undefined;
   readonly previousTitles?: ReadonlyArray<string>;
   readonly provider: {
     readonly driverKind: ProviderDriverKind;
@@ -45,6 +46,7 @@ export const RIGHT_PANEL_HEADER_Z_INDEX = 40;
 export type TabContextMenuAction =
   | "copy-path"
   | "copy-chat-id"
+  | "toggle-pin"
   | "open-in-split"
   | "swap-split"
   | "close-split"
@@ -66,6 +68,7 @@ export function rightPanelTabContextMenuItems(
   surfaceIndex: number,
   surfaceCount: number,
   splitOptions?: RightPanelTabSplitMenuOptions,
+  sideChatOptions?: { readonly pinned?: boolean | undefined },
 ): ContextMenuItem<TabContextMenuAction>[] {
   const items: ContextMenuItem<TabContextMenuAction>[] = [];
   if (surface.kind === "file") {
@@ -75,6 +78,10 @@ export function rightPanelTabContextMenuItems(
   // collaboration tools take one), and the tab is the only place it is
   // visible at all — the title is user-editable and says nothing about it.
   if (surface.kind === "side-chat") {
+    items.push({
+      id: "toggle-pin",
+      label: sideChatOptions?.pinned === true ? "Unpin side chat" : "Pin side chat",
+    });
     items.push({ id: "copy-chat-id", label: "Copy chat ID" });
   }
   if (splitOptions?.canSplit) {

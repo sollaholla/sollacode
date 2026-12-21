@@ -3,10 +3,12 @@ import { projectVibeChat } from "../vibeItemChats";
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import { createFileRoute, useLocation, useNavigate } from "@tanstack/react-router";
 import { resolveChatNavigation } from "@t3tools/client-runtime/state/chat-navigation";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { CHAT_LOAD_INDICATOR_DELAY_MS } from "@t3tools/shared/chatLoadOverlay";
 import { Suspense, useEffect, useMemo, useState } from "react";
 
 import { finalizePromotedDraftThreadByRef, useComposerDraftStore } from "../composerDraftStore";
+import { useArchivedThreadSnapshots } from "../lib/archivedThreadsState";
 import {
   buildThreadRouteParams,
   canonicalizeOrchestratorThreadRef,
@@ -31,6 +33,8 @@ import { ChatLoadIndicator } from "../components/chat/ChatLoadOverlay";
 import { PaneLoadingState } from "../components/PaneLoadingState";
 import { useRightPanelStore } from "../rightPanelStore";
 import { sideChatDisplayTitle, wasSideChatPromotedHere } from "../sideChat";
+
+const EMPTY_ARCHIVED_LOOKUP_ENVIRONMENT_IDS: ReadonlyArray<EnvironmentId> = Object.freeze([]);
 
 function RouteDelayedChatLoadingCanvas() {
   const [showIndicator, setShowIndicator] = useState(false);
@@ -89,16 +93,47 @@ function ChatThreadRouteView() {
     }
     return store.hasDraftThreadsInEnvironment(threadRef.environmentId);
   });
+  const needsArchivedLookup =
+    threadRef !== null &&
+    bootstrapComplete &&
+    serverThreadShell === null &&
+    serverThreadDetail === null &&
+    serverThreadStatus !== "deleted" &&
+    !draftThreadExists;
+  const archivedLookupEnvironmentIds = useMemo(
+    () =>
+      needsArchivedLookup && threadRef !== null
+        ? [threadRef.environmentId]
+        : EMPTY_ARCHIVED_LOOKUP_ENVIRONMENT_IDS,
+    [needsArchivedLookup, threadRef],
+  );
+  const archivedSnapshots = useArchivedThreadSnapshots(archivedLookupEnvironmentIds);
+  const archivedThreadShell = useMemo(() => {
+    if (!needsArchivedLookup || threadRef === null) {
+      return null;
+    }
+    const entry = archivedSnapshots.snapshots.find(
+      (snapshot) => snapshot.environmentId === threadRef.environmentId,
+    );
+    return entry?.snapshot.threads.find((thread) => thread.id === threadRef.threadId) ?? null;
+  }, [archivedSnapshots.snapshots, needsArchivedLookup, threadRef]);
+  const serverThreadShellExists = serverThreadShell !== null || archivedThreadShell !== null;
+  const archivedLookupPending =
+    needsArchivedLookup &&
+    archivedThreadShell === null &&
+    (archivedSnapshots.isLoading ||
+      (archivedSnapshots.error === null && archivedSnapshots.snapshots.length === 0));
   const renderState = resolveThreadRouteRenderState({
     bootstrapComplete,
-    serverThreadShellExists: serverThreadShell !== null,
+    serverThreadShellExists,
     serverThreadDetailExists: serverThreadDetail !== null,
     serverThreadDetailDeleted: serverThreadStatus === "deleted",
     draftThreadExists,
+    archivedLookupPending,
   });
   const threadSyncPhase = resolveThreadSyncPhase({
     detailExists: serverThreadDetail !== null,
-    shellExists: serverThreadShell !== null,
+    shellExists: serverThreadShellExists,
     status: serverThreadStatus,
   });
   const serverThreadExists = serverThreadDetail !== null || serverThreadShell !== null;
