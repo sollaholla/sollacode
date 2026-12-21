@@ -76,6 +76,21 @@ export const SharedBackendConcurrency = Schema.Int.check(
 );
 export type SharedBackendConcurrency = typeof SharedBackendConcurrency.Type;
 
+/**
+ * Maximum permitted total active agents in shared mode (including the shared
+ * agent itself). `0` disables subagents and preserves the default shared-mode ban.
+ */
+export const MIN_SHARED_BACKEND_MAX_SUBAGENTS = 0;
+export const MAX_SHARED_BACKEND_MAX_SUBAGENTS = 32;
+export const DEFAULT_SHARED_BACKEND_MAX_SUBAGENTS = 0;
+export const SharedBackendMaxSubagents = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_SHARED_BACKEND_MAX_SUBAGENTS,
+    maximum: MAX_SHARED_BACKEND_MAX_SUBAGENTS,
+  }),
+);
+export type SharedBackendMaxSubagents = typeof SharedBackendMaxSubagents.Type;
+
 export const SharedBackendInstanceConfig = Schema.Struct({
   maxActiveThreads: Schema.optionalKey(Schema.NullOr(SharedBackendConcurrency)),
 });
@@ -86,6 +101,9 @@ export const SharedBackendSettings = Schema.Struct({
   providerSelections: Schema.optionalKey(Schema.Record(ProviderDriverKind, ModelSelection)),
   maxActiveThreads: SharedBackendConcurrency.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SHARED_BACKEND_CONCURRENCY)),
+  ),
+  maxSubagents: SharedBackendMaxSubagents.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SHARED_BACKEND_MAX_SUBAGENTS)),
   ),
   instances: Schema.Record(ProviderInstanceId, SharedBackendInstanceConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
@@ -101,6 +119,7 @@ export const SharedBackendSettingsPatch = Schema.Struct({
     Schema.Record(ProviderDriverKind, Schema.NullOr(ModelSelection)),
   ),
   maxActiveThreads: Schema.optionalKey(SharedBackendConcurrency),
+  maxSubagents: Schema.optionalKey(SharedBackendMaxSubagents),
   /**
    * Merges entries into `sharedBackend.instances`. Passing `null` removes that
    * instance's override.

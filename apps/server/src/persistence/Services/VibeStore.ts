@@ -811,6 +811,8 @@ export interface VibeStoreShape {
     readonly beforeStart?: boolean;
     /** Accept only the shared provider's missing-reply cancellation on this path. */
     readonly sharedReplyDropped?: boolean;
+    /** Ignore synthetic resumes and later follow-ups durably delivered into the turn's unbroken synthetic-resume chain. */
+    readonly allowAbsorbedFollowUps?: boolean;
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
   }) => Effect.Effect<
@@ -914,11 +916,18 @@ export interface VibeStoreShape {
     Option.Option<{ readonly turnId: TurnId; readonly state: string }>,
     ProjectionRepositoryError
   >;
-  /** Only an automatic startup resume or the current numbered builder prompt may continue. */
+  /** Only the current numbered builder prompt or its unbroken synthetic-resume descendant may continue. */
   readonly failedAutomaticBuilderTurn: (
     threadId: ThreadId,
     turnId: TurnId,
     builderMessageId: MessageId,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  /** Only a failed/interrupted startup-resumed turn (or follow-up recovery turn when allowRootTurn is true) in the unbroken chain rooted at builderMessageId may auto-recover. */
+  readonly failedStartupResumedBuilderTurn: (
+    threadId: ThreadId,
+    turnId: TurnId,
+    builderMessageId: MessageId,
+    allowRootTurn?: boolean,
   ) => Effect.Effect<boolean, ProjectionRepositoryError>;
   /** Open `user-input.requested` cards for one Vibe thread, oldest first. */
   readonly listOpenUserInputRequests: (

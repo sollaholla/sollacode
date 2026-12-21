@@ -231,6 +231,7 @@ function mergeSharedBackendSettings(
   return {
     ...(providerSelections ? { providerSelections } : {}),
     maxActiveThreads: patch.maxActiveThreads ?? current.maxActiveThreads,
+    maxSubagents: patch.maxSubagents ?? current.maxSubagents,
     instances,
     ...(usageBudget ? { usageBudget } : {}),
   };

@@ -40,6 +40,7 @@
  */
 import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import {
+  DEFAULT_SHARED_BACKEND_MAX_SUBAGENTS,
   DEFAULT_SHARED_USAGE_BUDGET_CONFIG,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
@@ -61,6 +62,7 @@ import * as Path from "effect/Path";
 import * as FileSystem from "effect/FileSystem";
 import { ServerConfig } from "../../config.ts";
 import { configureSharedUsageLedger } from "../sharedUsageLedger.ts";
+import { setSharedBackendMaxSubagents } from "../sharedConversationRegistry.ts";
 import { makeSharedConversation } from "./sharedConversation.ts";
 import { ProviderInstanceRegistryMutableLayer } from "./ProviderInstanceRegistryLive.ts";
 
@@ -138,6 +140,9 @@ export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
     const root = path.parse(path.resolve(".")).root;
     let currentUsageBudget: SharedUsageBudgetConfig =
       settings?.sharedBackend.usageBudget ?? DEFAULT_SHARED_USAGE_BUDGET_CONFIG;
+    let currentMaxSubagents =
+      settings?.sharedBackend.maxSubagents ?? DEFAULT_SHARED_BACKEND_MAX_SUBAGENTS;
+    setSharedBackendMaxSubagents(currentMaxSubagents);
     const usageLedger = configureSharedUsageLedger({
       persistPath: path.join(serverConfig.stateDir, "shared-usage-ledger.json"),
       getBudgetConfig: () => currentUsageBudget,
@@ -157,7 +162,11 @@ export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
             root,
             enabled,
             { attachmentsDir, fileSystem, path },
-            { usageLedger, checkpointStore },
+            {
+              usageLedger,
+              checkpointStore,
+              getMaxSubagents: () => currentMaxSubagents,
+            },
           );
           return { ...instance, adapter };
         }),
@@ -173,6 +182,8 @@ export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
             Effect.gen(function* () {
               currentUsageBudget =
                 next.sharedBackend.usageBudget ?? DEFAULT_SHARED_USAGE_BUDGET_CONFIG;
+              currentMaxSubagents = next.sharedBackend.maxSubagents;
+              setSharedBackendMaxSubagents(currentMaxSubagents);
               yield* mutator
                 .reconcile(deriveProviderInstanceConfigMap(next))
                 .pipe(

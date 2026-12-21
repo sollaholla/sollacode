@@ -878,15 +878,18 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
 
       // The mock emits "hello from ", then `_x.ai/session/prompt_complete` (which
       // settles on the next I/O turn via setImmediate), then "mock". Wait until
-      // the trailing chunk arrives and one I/O turn elapses so prompt success is
-      // guaranteed before interrupting sendTurn.
+      // the trailing chunk arrives and two I/O turns elapse so the fallback
+      // resolution and prompt-success ref update have both completed before
+      // interrupting sendTurn.
       yield* Deferred.await(trailingContentDelta);
-      yield* Effect.promise(
-        () =>
-          new Promise<void>((resolve) => {
-            setImmediate(resolve);
-          }),
-      );
+      for (let i = 0; i < 2; i++) {
+        yield* Effect.promise(
+          () =>
+            new Promise<void>((resolve) => {
+              setImmediate(resolve);
+            }),
+        );
+      }
       yield* Fiber.interrupt(sendTurnFiber);
       yield* Deferred.await(turnCompleted).pipe(Effect.timeout("5 seconds"), TestClock.withLive);
       const snapshot = yield* adapter.readThread(threadId);

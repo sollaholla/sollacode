@@ -24,9 +24,12 @@ import {
   BuildCommandFailedError,
   BuildCommandTimedOutError,
   DEFAULT_BUILDER_TIMEOUT_MINUTES,
+  isRetryableMacDmgDetachFailure,
+  MAC_DMG_DETACH_RETRY_MAX_ATTEMPTS,
   NSIS_TEMPLATE_PATH_LIMIT,
   NsisTemplatePathTooLongError,
   runCommand,
+  runElectronBuilderWithMacDmgRetry,
   createStageWorkspaceConfig,
   createStagePatchedDependencies,
   createBuildConfig,
@@ -954,4 +957,194 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       outputName: "Solla-Code-1.2.3-x64-unpacked",
     });
   });
+
+  it("classifies transient macOS DMG detach contention errors", () => {
+    assert.isTrue(
+      isRetryableMacDmgDetachFailure(
+        new BuildCommandFailedError({
+          command: "electron-builder",
+          exitCode: 1,
+          stderrTail:
+            'dmgbuild.core.DMGError: Unable to detach device cleanly: hdiutil: couldn\'t eject "disk2" - Resource busy',
+        }),
+      ),
+    );
+    assert.isTrue(
+      isRetryableMacDmgDetachFailure(
+        new BuildCommandFailedError({
+          command: "electron-builder",
+          exitCode: 1,
+          stdoutTail: 'hdiutil: couldn\'t eject "disk4" - Resource busy',
+        }),
+      ),
+    );
+    assert.isFalse(
+      isRetryableMacDmgDetachFailure(
+        new BuildCommandFailedError({
+          command: "electron-builder",
+          exitCode: 1,
+          stderrTail: "codesign failed: unknown signing identity",
+        }),
+      ),
+    );
+  });
+
+  it.effect(
+    "retries macOS electron-builder on transient DMG detach contention and cleans up volumes",
+    () => {
+      let attempts = 0;
+      const cleanedProducts: string[] = [];
+      const layer = Layer.succeed(
+        ChildProcessSpawner.ChildProcessSpawner,
+        ChildProcessSpawner.make(() => {
+          attempts += 1;
+          if (attempts === 1) {
+            return Effect.succeed(
+              ChildProcessSpawner.makeHandle({
+                pid: ChildProcessSpawner.ProcessId(1),
+                exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+                isRunning: Effect.succeed(false),
+                kill: () => Effect.void,
+                unref: Effect.succeed(Effect.void),
+                stdin: Sink.drain,
+                stdout: Stream.empty,
+                stderr: Stream.make(
+                  new TextEncoder().encode(
+                    'dmgbuild.core.DMGError: Unable to detach device cleanly: hdiutil: couldn\'t eject "disk2" - Resource busy\n',
+                  ),
+                ),
+                all: Stream.empty,
+                getInputFd: () => Sink.drain,
+                getOutputFd: () => Stream.empty,
+              }),
+            );
+          }
+          return Effect.succeed(mockProcess(0));
+        }),
+      );
+
+      return runElectronBuilderWithMacDmgRetry({
+        platform: "mac",
+        productName: "Solla Code",
+        makeCommand: () => ChildProcess.make("electron-builder", []),
+        label: "electron-builder",
+        verbose: false,
+        retryDelaySeconds: () => 0,
+        cleanupVolumes: (productName) =>
+          Effect.sync(() => {
+            cleanedProducts.push(productName);
+          }),
+      }).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            assert.equal(attempts, 2);
+            assert.deepStrictEqual(cleanedProducts, ["Solla Code"]);
+          }),
+        ),
+        Effect.provide(layer),
+      );
+    },
+  );
+
+  it.effect("does not retry non-DMG failures or non-macOS builds and caps DMG retries", () =>
+    Effect.gen(function* () {
+      let nonDmgAttempts = 0;
+      const nonDmgLayer = Layer.succeed(
+        ChildProcessSpawner.ChildProcessSpawner,
+        ChildProcessSpawner.make(() => {
+          nonDmgAttempts += 1;
+          return Effect.succeed(mockProcess(1));
+        }),
+      );
+      const nonDmgExit = yield* Effect.exit(
+        runElectronBuilderWithMacDmgRetry({
+          platform: "mac",
+          productName: "Solla Code",
+          makeCommand: () => ChildProcess.make("electron-builder", []),
+          label: "electron-builder",
+          verbose: false,
+          retryDelaySeconds: () => 0,
+          cleanupVolumes: () => Effect.void,
+        }).pipe(Effect.provide(nonDmgLayer)),
+      );
+      assert.isTrue(Exit.isFailure(nonDmgExit));
+      assert.equal(nonDmgAttempts, 1);
+
+      let persistentDmgAttempts = 0;
+      const persistentDmgLayer = Layer.succeed(
+        ChildProcessSpawner.ChildProcessSpawner,
+        ChildProcessSpawner.make(() => {
+          persistentDmgAttempts += 1;
+          return Effect.succeed(
+            ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(1),
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+              isRunning: Effect.succeed(false),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              stdin: Sink.drain,
+              stdout: Stream.empty,
+              stderr: Stream.make(
+                new TextEncoder().encode(
+                  'dmgbuild.core.DMGError: Unable to detach device cleanly: hdiutil: couldn\'t eject "disk2" - Resource busy\n',
+                ),
+              ),
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            }),
+          );
+        }),
+      );
+      const persistentExit = yield* Effect.exit(
+        runElectronBuilderWithMacDmgRetry({
+          platform: "mac",
+          productName: "Solla Code",
+          makeCommand: () => ChildProcess.make("electron-builder", []),
+          label: "electron-builder",
+          verbose: false,
+          retryDelaySeconds: () => 0,
+          cleanupVolumes: () => Effect.void,
+        }).pipe(Effect.provide(persistentDmgLayer)),
+      );
+      assert.isTrue(Exit.isFailure(persistentExit));
+      assert.equal(persistentDmgAttempts, MAC_DMG_DETACH_RETRY_MAX_ATTEMPTS);
+
+      let linuxAttempts = 0;
+      const linuxLayer = Layer.succeed(
+        ChildProcessSpawner.ChildProcessSpawner,
+        ChildProcessSpawner.make(() => {
+          linuxAttempts += 1;
+          return Effect.succeed(
+            ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(1),
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+              isRunning: Effect.succeed(false),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              stdin: Sink.drain,
+              stdout: Stream.empty,
+              stderr: Stream.make(new TextEncoder().encode("Unable to detach device cleanly")),
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            }),
+          );
+        }),
+      );
+      const linuxExit = yield* Effect.exit(
+        runElectronBuilderWithMacDmgRetry({
+          platform: "linux",
+          productName: "Solla Code",
+          makeCommand: () => ChildProcess.make("electron-builder", []),
+          label: "electron-builder",
+          verbose: false,
+          retryDelaySeconds: () => 0,
+          cleanupVolumes: () => Effect.void,
+        }).pipe(Effect.provide(linuxLayer)),
+      );
+      assert.isTrue(Exit.isFailure(linuxExit));
+      assert.equal(linuxAttempts, 1);
+    }),
+  );
 });

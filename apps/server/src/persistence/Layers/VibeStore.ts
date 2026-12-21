@@ -1,4 +1,5 @@
 import { Inspection } from "../../vibe/inspection.ts";
+import { isInUnbrokenSyntheticLineage } from "../confirmedRecoveryChain.ts";
 import {
   parseThreadSegmentFromAttachmentId,
   toSafeThreadAttachmentSegment,
@@ -3569,7 +3570,13 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           }),
           Effect.mapError(mapStoreError("VibeStore.turnInterruption")),
         ),
-      reviewInterruption: ({ threadId, messageId, beforeStart, sharedReplyDropped }) =>
+      reviewInterruption: ({
+        threadId,
+        messageId,
+        beforeStart,
+        sharedReplyDropped,
+        allowAbsorbedFollowUps,
+      }) =>
         // A bound turn masks the delivery cancellation in getPromptTurn. Check both
         // records and order by event sequence, since client clocks can disagree.
         sql<{ outcome: "stop-requested" | "unknown" | "recoverable" | "unrecorded" }>`
@@ -3597,12 +3604,63 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           -- A bound interruption only resumes for the supervisor's exact reason.
           -- Before binding, the caller separately checks the cancellation receipt.
           WHEN source.seq IS NULL OR (${beforeStart ? 0 : 1} AND EXISTS (
-            SELECT 1 FROM cancellation WHERE blocked_reason IS NOT ${sharedReplyDropped ? missingSharedReply : "turn was interrupted"}
+            SELECT 1 FROM cancellation WHERE ${
+              allowAbsorbedFollowUps
+                ? sql`blocked_reason NOT IN ('turn was interrupted', 'superseded by user turn', 'a later user turn won', 'a later user turn won before native synthetic dispatch', ${missingSharedReply})`
+                : sql`blocked_reason IS NOT ${sharedReplyDropped ? missingSharedReply : "turn was interrupted"}`
+            }
           )) OR EXISTS (
-            SELECT 1 FROM orchestration_events
-            WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
-              AND event_type IN ('thread.settled', 'thread.turn-start-requested')
-              AND sequence > source.seq
+            SELECT 1 FROM orchestration_events AS later
+            WHERE later.aggregate_kind = 'thread' AND later.stream_id = ${threadId}
+              AND later.sequence > source.seq
+              AND (
+                later.event_type = 'thread.settled'
+                OR (
+                  later.event_type = 'thread.turn-start-requested'
+                  AND (
+                    ${allowAbsorbedFollowUps ? 0 : 1} = 1
+                    OR (
+                      json_extract(later.payload_json, '$.messageId') NOT LIKE 'startup-auto-resume-message:' || ${threadId} || ':%'
+                      AND json_extract(later.payload_json, '$.messageId') NOT LIKE 'agent-auto-resume-message:' || ${threadId} || ':%'
+                      AND json_extract(later.payload_json, '$.messageId') <> 'active-turn-recovery-delivery:' || ${threadId} || ':' || ${messageId}
+                      AND NOT EXISTS (
+                        SELECT 1 FROM projection_thread_activities AS removed
+                        WHERE removed.thread_id = ${threadId}
+                          AND removed.kind = 'queue.message-removed'
+                          AND json_extract(removed.payload_json, '$.messageId') =
+                            json_extract(later.payload_json, '$.messageId')
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1
+                        FROM (
+                          SELECT json_extract(absorbed.payload_json, '$.activity.turnId') AS turn_id
+                          FROM orchestration_events AS absorbed
+                            INDEXED BY idx_orch_events_message_delivery
+                          WHERE absorbed.aggregate_kind = 'thread'
+                            AND absorbed.stream_id = ${threadId}
+                            AND absorbed.event_type = 'thread.activity-appended'
+                            AND json_extract(absorbed.payload_json, '$.activity.kind') = 'message.delivered'
+                            AND json_extract(absorbed.payload_json, '$.activity.payload.messageId') =
+                              json_extract(later.payload_json, '$.messageId')
+                          UNION ALL
+                          SELECT absorbed_act.turn_id AS turn_id
+                          FROM projection_thread_activities AS absorbed_act
+                          WHERE absorbed_act.thread_id = ${threadId}
+                            AND absorbed_act.kind = 'message.delivered'
+                            AND json_extract(absorbed_act.payload_json, '$.messageId') =
+                              json_extract(later.payload_json, '$.messageId')
+                        ) AS delivered
+                        WHERE delivered.turn_id IS NOT NULL
+                          AND ${isInUnbrokenSyntheticLineage(sql, {
+                            threadId: sql`${threadId}`,
+                            sourceMessageId: sql`${messageId}`,
+                            candidateTurnId: sql`delivered.turn_id`,
+                          })}
+                      )
+                    )
+                  )
+                )
+              )
           ) THEN 'unknown'
           ELSE 'recoverable'
         END AS outcome FROM source
@@ -3875,11 +3933,48 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         sql`
           SELECT 1 FROM projection_turns
           WHERE thread_id = ${threadId} AND turn_id = ${turnId} AND state = 'error'
-            AND (pending_message_id LIKE 'startup-auto-resume-message:%' OR pending_message_id = ${builderMessageId})
+            AND (
+              pending_message_id = ${builderMessageId}
+              OR ${isInUnbrokenSyntheticLineage(sql, {
+                threadId: sql`${threadId}`,
+                sourceMessageId: sql`${builderMessageId}`,
+                candidateTurnId: sql`${turnId}`,
+              })}
+              OR (
+                pending_message_id LIKE 'startup-auto-resume-message:%'
+                AND NOT EXISTS (
+                  SELECT 1 FROM projection_turns AS root_turn
+                  WHERE root_turn.thread_id = ${threadId}
+                    AND root_turn.turn_id IS NOT NULL
+                    AND root_turn.pending_message_id = ${builderMessageId}
+                )
+              )
+            )
           LIMIT 1
         `.pipe(
           Effect.map((rows) => rows.length === 1),
           Effect.mapError(mapStoreError("VibeStore.failedAutomaticBuilderTurn")),
+        ),
+      failedStartupResumedBuilderTurn: (
+        threadId,
+        turnId,
+        builderMessageId,
+        allowRootTurn = false,
+      ) =>
+        sql`
+          SELECT 1 FROM projection_turns
+          WHERE thread_id = ${threadId} AND turn_id = ${turnId}
+            AND state IN ('error', 'interrupted')
+            AND ${isInUnbrokenSyntheticLineage(sql, {
+              threadId: sql`${threadId}`,
+              sourceMessageId: sql`${builderMessageId}`,
+              candidateTurnId: sql`${turnId}`,
+              requireStartupResumeTarget: !allowRootTurn,
+            })}
+          LIMIT 1
+        `.pipe(
+          Effect.map((rows) => rows.length === 1),
+          Effect.mapError(mapStoreError("VibeStore.failedStartupResumedBuilderTurn")),
         ),
       listOpenUserInputRequests: (threadId) =>
         loadOpenUserInputRequestsForThread(threadId).pipe(

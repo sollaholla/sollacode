@@ -182,15 +182,29 @@ export function VibeHostResourcesStrip({
   environmentId,
   projectId,
   resources,
+  enabledResources,
   deviceLabel,
   onSelectItem,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly resources: ReadonlyArray<VibeHostResourceState>;
+  readonly enabledResources?: ReadonlyArray<VibeHostResourceConfig> | undefined;
   readonly deviceLabel?: string | undefined;
   readonly onSelectItem?: (itemId: VibeItemId) => void;
 }) {
+  const visibleResources =
+    enabledResources === undefined
+      ? resources
+      : (() => {
+          const enabledKeys = new Set(
+            enabledResources.map((entry) => vibeHostResourceKey(entry.name)),
+          );
+          if (enabledKeys.size === 0) return [];
+          return resources.filter((resource) =>
+            enabledKeys.has(vibeHostResourceKey(resource.name)),
+          );
+        })();
   const revokeLease = useAtomCommand(vibeEnvironment.revokeResourceLease, {
     reportFailure: false,
   });
@@ -202,15 +216,15 @@ export function VibeHostResourcesStrip({
 
   useEffect(() => {
     if (openResourceKey === null) return;
-    const stillPresent = resources.some(
+    const stillPresent = visibleResources.some(
       (resource) => vibeHostResourceKey(resource.name) === openResourceKey,
     );
     if (!stillPresent) {
       setOpenResourceKey(null);
     }
-  }, [openResourceKey, resources]);
+  }, [openResourceKey, visibleResources]);
 
-  if (resources.length === 0) return null;
+  if (visibleResources.length === 0) return null;
 
   const handleRevoke = async (leaseId: VibeResourceLeaseId, resourceName: string) => {
     await revokeGuard.run(leaseId, async () => {
@@ -252,7 +266,7 @@ export function VibeHostResourcesStrip({
         ) : null}
       </span>
       <div className="flex min-w-0 shrink-0 flex-nowrap items-center gap-1.5">
-        {resources.map((resource) => {
+        {visibleResources.map((resource) => {
           const resourceKey = vibeHostResourceKey(resource.name);
           const mode: VibeHostResourceMode = resource.mode ?? "count";
           const isPercentage = mode === "percentage";

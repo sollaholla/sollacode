@@ -5,7 +5,7 @@ import { isVibeReviewThreadId, type ProviderInstanceId, type ThreadId } from "@t
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 
 import { T3_BROWSER_CONTROL_POLICY } from "../browserControlPolicy.ts";
-import { SHARED_CHAT_POLICY } from "../provider/sharedChatPolicy.ts";
+import { buildSharedChatPolicy } from "../provider/sharedChatPolicy.ts";
 import { LOCAL_SERVER_POLICY } from "../provider/sollaThreadTag.ts";
 import {
   SYSTEM_PROMPT_MEMORY_POLICY,
@@ -20,35 +20,71 @@ const COMPOSER_REFERENCE_POLICY =
 
 export const TERMINAL_AGENT_PROVIDER_INSTANCE_ID = "solla-terminal-agent";
 
-const SOLLA_MCP_TOOL_GUIDANCE = `Tools: thread_artifact previews, thread_collaboration for parent/siblings, workspace_consult list_threads then ask across computers (waitMs 0 sends immediately, ask an agent's chat to call_user), workspace_orchestration for threads/terminals, agent_collaboration for custom agents, read_shared_evidence by evidenceId, history, terminal and preview. ${SHARED_CHAT_POLICY} Outside shared mode, project_chat start delegates without polling. vibe_board defaults to this project. Only manage settings, roles, items or releases on explicit request. Solla automates Builder → Reviewer → Advisor → Release. Workers may only inspect or create separate follow-up bugs via create_item. Reviewer/advisor/release/deploy have read-only board access. Vibe roles cannot manage their own items or grant owner approval. Assigned reviewers may submit independent verdicts even if the same shared agent built it. ${COMPOSER_REFERENCE_POLICY} ${T3_BROWSER_CONTROL_POLICY} Reuse relevant preview_status tabs and preview_close unused ones.
+export interface SharedModeInstructionOptions {
+  readonly maxSubagents?: number | undefined;
+}
 
-Before consequential external actions (sends, publishing, purchases, account changes), call request_action_approval with exact destination and content. Wait for approval. Before deploy/release/shipping call present_ship_it. Only auto_shipped proceeds, otherwise end and wait. Use preview_request_credentials for sign-in/2FA/passkeys. Ask via ask_user_question in shared mode, otherwise native questions or ask_user_question. For non-browser manual steps use agent_workspace report_blocker. On pending, end that chat without retrying or proceeding (AGENT_STOP in Agent mode). Continue other chats. Full access or Agent mode with Agent mode answers auto-approves actions except Vibe Builder/Reviewer/Advisor always require owner approval.
+function buildSollaMcpToolGuidance(sharedMode?: SharedModeInstructionOptions): string {
+  const delegationGuidance =
+    sharedMode !== undefined
+      ? `${buildSharedChatPolicy(sharedMode.maxSubagents)} `
+      : "project_chat start delegates without polling. ";
+  const questionGuidance =
+    sharedMode !== undefined
+      ? "Ask via ask_user_question in shared mode, otherwise native questions or ask_user_question."
+      : "Use native questions or ask_user_question when clarification is needed.";
+  return `Tools: thread_artifact previews, thread_collaboration for parent/siblings, workspace_consult list_threads then ask across computers (waitMs 0 sends immediately, ask an agent's chat to call_user), workspace_orchestration for threads/terminals, agent_collaboration for custom agents, read_shared_evidence by evidenceId, history, terminal and preview. ${delegationGuidance}vibe_board defaults to this project. Only manage settings, roles, items or releases on explicit request. Solla automates Builder → Reviewer → Advisor → Release. Workers may only inspect or create separate follow-up bugs via create_item. Reviewer/advisor/release/deploy have read-only board access. Vibe roles cannot manage their own items or grant owner approval. Assigned reviewers may submit independent verdicts even if the same shared agent built it. ${COMPOSER_REFERENCE_POLICY} ${T3_BROWSER_CONTROL_POLICY} Reuse relevant preview_status tabs and preview_close unused ones.
+
+Before consequential external actions (sends, publishing, purchases, account changes), call request_action_approval with exact destination and content. Wait for approval. Before deploy/release/shipping call present_ship_it. Only auto_shipped proceeds, otherwise end and wait. Use preview_request_credentials for sign-in/2FA/passkeys. ${questionGuidance} For non-browser manual steps use agent_workspace report_blocker. On pending, end that chat without retrying or proceeding (AGENT_STOP in Agent mode). Continue other chats. Full access or Agent mode with Agent mode answers auto-approves actions except Vibe Builder/Reviewer/Advisor always require owner approval.
 
 Use provider-qualified tools, inspect deferred schemas and verify live state. ${LOCAL_SERVER_POLICY} ${WORKSPACE_STORAGE_POLICY} ${SYSTEM_PROMPT_MEMORY_POLICY}`;
+}
 
-export const SOLLA_MCP_SERVER_INSTRUCTIONS = `Connected to Solla Code's credential-bound t3-code MCP server (injected in memory outside repo/user MCP config). ${SOLLA_MCP_TOOL_GUIDANCE}`;
+export function buildSollaMcpServerInstructions(sharedMode?: SharedModeInstructionOptions): string {
+  return `Connected to Solla Code's credential-bound t3-code MCP server (injected in memory outside repo/user MCP config). ${buildSollaMcpToolGuidance(sharedMode)}`;
+}
 
-export const SOLLA_TERMINAL_MCP_SERVER_INSTRUCTIONS = `Attached to the Solla thread owning this terminal (credential-bound t3-code MCP server injected outside repo/user MCP config). ${SOLLA_MCP_TOOL_GUIDANCE}`;
+export function buildSollaTerminalMcpServerInstructions(
+  sharedMode?: SharedModeInstructionOptions,
+): string {
+  return `Attached to the Solla thread owning this terminal (credential-bound t3-code MCP server injected outside repo/user MCP config). ${buildSollaMcpToolGuidance(sharedMode)}`;
+}
+
+/** Standard (non-shared) mode MCP instructions — free of shared-mode subagent bans or rate limits. */
+export const SOLLA_MCP_SERVER_INSTRUCTIONS = buildSollaMcpServerInstructions();
+
+/** Standard (non-shared) mode terminal MCP instructions — free of shared-mode subagent bans or rate limits. */
+export const SOLLA_TERMINAL_MCP_SERVER_INSTRUCTIONS = buildSollaTerminalMcpServerInstructions();
 
 const ORCHESTRATOR_MCP_INSTRUCTIONS = `You are this computer's orchestrator. Use agent_builder for local custom agents and workspace_orchestration for local threads/terminals. For another computer, find its Orchestrator via workspace_consult list_threads (computers lists unreachable hosts), ask with threadId + environmentId, and report back (its agents use its folders/sign-ins; remote orchestrator requests still follow normal approvals). For urgent updates/decisions, call workspace_orchestration call_user with a one-sentence callReason; for routine progress, write in this chat.`;
 
 export function mcpServerInstructionsForThread(
   threadId: ThreadId,
   providerInstanceId: ProviderInstanceId,
+  options?: { readonly sharedMode?: SharedModeInstructionOptions | undefined },
 ): string {
+  const baseInstructions =
+    options?.sharedMode !== undefined
+      ? buildSollaMcpServerInstructions(options.sharedMode)
+      : SOLLA_MCP_SERVER_INSTRUCTIONS;
   if (isVibeReviewThreadId(threadId)) {
-    return `${SOLLA_MCP_SERVER_INSTRUCTIONS}\n\n${REVIEWER_POLICY}`;
+    return `${baseInstructions}\n\n${REVIEWER_POLICY}`;
   }
   if (providerInstanceId === TERMINAL_AGENT_PROVIDER_INSTANCE_ID) {
-    return SOLLA_TERMINAL_MCP_SERVER_INSTRUCTIONS;
+    return options?.sharedMode !== undefined
+      ? buildSollaTerminalMcpServerInstructions(options.sharedMode)
+      : SOLLA_TERMINAL_MCP_SERVER_INSTRUCTIONS;
   }
   return isOrchestratorThreadId(threadId)
-    ? `${SOLLA_MCP_SERVER_INSTRUCTIONS}\n\n${ORCHESTRATOR_MCP_INSTRUCTIONS}`
-    : SOLLA_MCP_SERVER_INSTRUCTIONS;
+    ? `${baseInstructions}\n\n${ORCHESTRATOR_MCP_INSTRUCTIONS}`
+    : baseInstructions;
 }
 
-export function mcpServerInstructionsForScope(scope: McpInvocationScope): string {
-  return mcpServerInstructionsForThread(scope.threadId, scope.providerInstanceId);
+export function mcpServerInstructionsForScope(
+  scope: McpInvocationScope,
+  options?: { readonly sharedMode?: SharedModeInstructionOptions | undefined },
+): string {
+  return mcpServerInstructionsForThread(scope.threadId, scope.providerInstanceId, options);
 }
 
 export interface SollaProviderInitializationOptions {
@@ -67,6 +103,11 @@ export interface SollaProviderInitializationOptions {
    * provider.
    */
   readonly reason?: "initial" | "updated";
+  /**
+   * Set ONLY for shared-backend sessions so standard-mode threads never receive
+   * shared-mode subagent restrictions or rate-limit guidance.
+   */
+  readonly sharedMode?: SharedModeInstructionOptions | undefined;
 }
 
 /**
@@ -81,6 +122,7 @@ export function buildSollaProviderInitializationPrompt(
   const rawInstructions = mcpServerInstructionsForThread(
     options.threadId,
     options.providerInstanceId,
+    { sharedMode: options.sharedMode },
   );
   const instructions =
     options.includeBrowserPolicy === false

@@ -31,6 +31,8 @@ import {
 } from "./McpServerInstructions.ts";
 import { REVIEWER_POLICY } from "../vibe/reviewerPolicy.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
+import { setSharedBackendMaxSubagents } from "../provider/sharedConversationRegistry.ts";
+import { sharedHostPrefix } from "../provider/Layers/sharedConversationProtocol.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 
 const decodeJsonText = Schema.decodeUnknownEffect(Schema.UnknownFromJsonString);
@@ -197,6 +199,43 @@ it("adds scope-aware host instructions only to MCP initialize responses", () => 
   if (providerResponse.body._tag !== "Uint8Array") return;
   const providerPayload = JSON.parse(new TextDecoder().decode(providerResponse.body.body));
   expect(providerPayload.result.instructions).toBe(SOLLA_MCP_SERVER_INSTRUCTIONS);
+  expect(providerPayload.result.instructions).not.toContain("never spawn subagents");
+  expect(providerPayload.result.instructions).not.toContain("In shared mode");
+
+  // Shared-host MCP initialize receives dynamic shared-mode subagent policy without leaking it to standard sessions.
+  setSharedBackendMaxSubagents(0);
+  const sharedDefaultResponse = McpHttpServer.normalizeMcpHttpResponse(initialize, {
+    ...invocation,
+    threadId: ThreadId.make(`${sharedHostPrefix}host-1`),
+  });
+  expect(sharedDefaultResponse.body._tag).toBe("Uint8Array");
+  if (sharedDefaultResponse.body._tag === "Uint8Array") {
+    const sharedDefaultPayload = JSON.parse(
+      new TextDecoder().decode(sharedDefaultResponse.body.body),
+    );
+    expect(sharedDefaultPayload.result.instructions).toContain("never spawn subagents");
+    expect(sharedDefaultPayload.result.instructions).toContain("Shared Backend subagent limit");
+  }
+  setSharedBackendMaxSubagents(4);
+  try {
+    const sharedCappedResponse = McpHttpServer.normalizeMcpHttpResponse(initialize, {
+      ...invocation,
+      threadId: ThreadId.make(`${sharedHostPrefix}host-1`),
+    });
+    expect(sharedCappedResponse.body._tag).toBe("Uint8Array");
+    if (sharedCappedResponse.body._tag === "Uint8Array") {
+      const sharedCappedPayload = JSON.parse(
+        new TextDecoder().decode(sharedCappedResponse.body.body),
+      );
+      expect(sharedCappedPayload.result.instructions).not.toContain("never spawn subagents");
+      expect(sharedCappedPayload.result.instructions).toContain(
+        "up to 4 total active agents including yourself",
+      );
+      expect(sharedCappedPayload.result.instructions).toContain("at most 3 concurrent subagents");
+    }
+  } finally {
+    setSharedBackendMaxSubagents(0);
+  }
   expect(providerPayload.result.instructions).toContain("thread_artifact");
   expect(providerPayload.result.instructions).toContain(T3_BROWSER_CONTROL_POLICY);
   expect(providerPayload.result.instructions).toContain(WORKSPACE_STORAGE_POLICY);
