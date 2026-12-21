@@ -264,8 +264,10 @@ import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFi
 import {
   selectActiveAutoIntakeThreads,
   selectFailedAutoIntakeRuns,
+  selectQueuedAutoIntakeRuns,
   VibeAutoIntakeCard,
   VibeFailedAutoIntakeCard,
+  VibeQueuedAutoIntakeCard,
 } from "./VibeAutoIntakeCard";
 import { VibeBoardProjectControls, vibeBoardTerminalThreadId } from "./VibeBoardProjectControls";
 import { VibeBoardStatusBadge, VibeBoardStatusLight } from "./VibeBoardStatusBadge";
@@ -5191,6 +5193,19 @@ export function VibeBoardPage({
     () => selectFailedAutoIntakeRuns(snapshot?.autoIntakeRuns),
     [snapshot?.autoIntakeRuns],
   );
+  const runningAutoIntakeRunsByThreadId = useMemo(() => {
+    const map = new Map<ThreadId, VibeAutoIntakeRun>();
+    for (const run of snapshot?.activeAutoIntakeRuns ?? []) {
+      if (run.status === "running" && run.threadId !== null && !map.has(run.threadId)) {
+        map.set(run.threadId, run);
+      }
+    }
+    return map;
+  }, [snapshot?.activeAutoIntakeRuns]);
+  const queuedAutoIntakeRuns = useMemo(
+    () => selectQueuedAutoIntakeRuns(snapshot?.activeAutoIntakeRuns),
+    [snapshot?.activeAutoIntakeRuns],
+  );
   const [retryingIntakeIds, setRetryingIntakeIds] = useState<ReadonlySet<string>>(() => new Set());
   const retryingIntakeRef = useRef<Set<string>>(new Set());
   const [dismissingIntakeIds, setDismissingIntakeIds] = useState<ReadonlySet<string>>(
@@ -7604,7 +7619,7 @@ export function VibeBoardPage({
                         ))}
                       </section>
                     ) : null}
-                    {activeAutoIntakeThreads.length > 0 ? (
+                    {activeAutoIntakeThreads.length > 0 || queuedAutoIntakeRuns.length > 0 ? (
                       <section
                         aria-label="Active Auto-route requests"
                         data-slot="vibe-auto-intake-list"
@@ -7627,8 +7642,18 @@ export function VibeBoardPage({
                             }}
                             environmentId={environmentId}
                             thread={thread}
+                            run={runningAutoIntakeRunsByThreadId.get(thread.id) ?? null}
                             cancelling={cancellingIntakeThreadIds.has(thread.id)}
                             onCancel={() => void handleCancelAutoIntake(thread)}
+                          />
+                        ))}
+                        {queuedAutoIntakeRuns.map((run) => (
+                          <VibeQueuedAutoIntakeCard
+                            key={run.intakeId}
+                            environmentId={environmentId}
+                            run={run}
+                            cancelling={dismissingIntakeIds.has(run.intakeId)}
+                            onCancel={() => void handleDismissFailedAutoIntake(run)}
                           />
                         ))}
                       </section>

@@ -10,6 +10,8 @@ import {
   ProviderInstanceId,
   ThreadId,
   TurnId,
+  VIBE_INTAKE_THREAD_ID_PREFIX,
+  VIBE_INTAKE_THREAD_TITLE,
   isVibeIntakeThreadId,
   type ModelSelection,
   type OrchestrationCommand,
@@ -144,6 +146,31 @@ const makeTestLayer = (world: TestWorld) => {
                   ${command.branch}, ${command.worktreePath}, ${command.createdAt}, ${command.createdAt}
                 )
               `.pipe(Effect.ignoreCause({ log: false }));
+            } else if (command.type === "thread.meta.update") {
+              const shell = world.shells.get(command.threadId);
+              if (shell) {
+                world.shells.set(command.threadId, {
+                  ...shell,
+                  ...(command.title !== undefined ? { title: command.title } : {}),
+                  ...(command.modelSelection !== undefined
+                    ? { modelSelection: command.modelSelection }
+                    : {}),
+                });
+              }
+              if (command.title !== undefined) {
+                yield* sql`
+                  UPDATE projection_threads SET title = ${command.title} WHERE thread_id = ${command.threadId}
+                `.pipe(Effect.ignoreCause({ log: false }));
+              }
+            } else if (command.type === "thread.archive") {
+              const now = IsoDateTime.make("2026-01-01T00:10:00.000Z");
+              const shell = world.shells.get(command.threadId);
+              if (shell) {
+                world.shells.set(command.threadId, { ...shell, archivedAt: now });
+              }
+              yield* sql`
+                UPDATE projection_threads SET archived_at = ${now} WHERE thread_id = ${command.threadId}
+              `.pipe(Effect.ignoreCause({ log: false }));
             } else if (command.type === "thread.turn.start") {
               if (world.failTurnStart) {
                 return yield* Effect.fail(new Error("Simulated turn start failure") as never);
@@ -172,6 +199,20 @@ const makeTestLayer = (world: TestWorld) => {
                   },
                 });
               }
+              const attachmentsJson =
+                command.message.attachments.length > 0
+                  ? yield* encodeUnknownJson(command.message.attachments).pipe(
+                      Effect.orElseSucceed(() => "[]"),
+                    )
+                  : "[]";
+              yield* sql`
+                INSERT OR IGNORE INTO projection_thread_messages
+                  (message_id, thread_id, role, text, attachments_json, is_streaming, created_at, updated_at)
+                VALUES (
+                  ${command.message.messageId}, ${command.threadId}, ${command.message.role},
+                  ${command.message.text}, ${attachmentsJson}, 0, ${command.createdAt}, ${command.createdAt}
+                )
+              `.pipe(Effect.ignoreCause({ log: false }));
             }
             return { sequence: world.commands.length };
           }),
@@ -206,16 +247,34 @@ const makeTestLayer = (world: TestWorld) => {
 
 describe("VibeBoards failed Auto intake durability and recovery", () => {
   it.effect(
-    "steers only the selected live Auto-route turn and never restarts finished routing",
+    "queues overlapping Auto-route requests onto the single shared chat, steers only the active turn, and never restarts finished routing",
     () => {
       const world: TestWorld = { commands: [], shells: new Map(), defaultModel: model, steers: [] };
       return Effect.gen(function* () {
         yield* runMigrations();
         const boards = yield* VibeBoards;
+        const canonicalId = ThreadId.make(`${VIBE_INTAKE_THREAD_ID_PREFIX}${projectA}`);
         const first = yield* boards.autoIntake({ projectId: projectA, prompt: "First request" });
         const second = yield* boards.autoIntake({ projectId: projectA, prompt: "Second request" });
-        assert.notEqual(first.threadId, second.threadId);
-        const threadId = second.threadId;
+        assert.equal(first.threadId, canonicalId);
+        assert.equal(second.threadId, canonicalId);
+        assert.equal(world.shells.get(canonicalId)?.title, VIBE_INTAKE_THREAD_TITLE);
+        assert.equal(
+          world.commands.filter((cmd) => cmd.type === "thread.create").length,
+          1,
+          "overlapping Auto-route submissions must not spawn duplicate threads",
+        );
+
+        const activeRuns = (yield* boards.snapshot(projectA)).activeAutoIntakeRuns ?? [];
+        assert.deepEqual(
+          activeRuns.map((run) => [run.prompt, run.status]),
+          [
+            ["First request", "running"],
+            ["Second request", "queued"],
+          ],
+        );
+
+        const threadId = first.threadId;
         const session = world.shells.get(threadId)!.session!;
         const activeTurnId = session.activeTurnId!;
         const input = { projectId: projectA, threadId, activeTurnId, message: "Only mobile" };
@@ -227,7 +286,7 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
         yield* boards.steerAutoIntake(input);
         assert.equal(world.commands.length, before);
         yield* boards.createItem(
-          { projectId: projectA, title: "Routed", description: "Second request" },
+          { projectId: projectA, title: "Routed", description: "First request" },
           { intakeThreadId: threadId },
         );
         const after = world.commands.length;
@@ -243,6 +302,25 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
             },
           },
         ]);
+
+        // Once the first turn completes, reconcile pumps the queued second request onto the same chat.
+        const s1 = world.shells.get(canonicalId)!;
+        world.shells.set(canonicalId, {
+          ...s1,
+          latestTurn: {
+            ...s1.latestTurn!,
+            state: "completed",
+            completedAt: IsoDateTime.make("2026-01-01T00:01:00.000Z"),
+          },
+          session: { ...s1.session!, status: "ready", activeTurnId: null, lastError: null },
+        });
+        yield* boards.reconcileAutoIntakeRuns();
+        const afterPump = (yield* boards.snapshot(projectA)).activeAutoIntakeRuns ?? [];
+        assert.deepEqual(
+          afterPump.map((run) => [run.prompt, run.status]),
+          [["Second request", "running"]],
+        );
+        assert.equal(world.commands.filter((cmd) => cmd.type === "thread.create").length, 1);
       }).pipe(Effect.provide(makeTestLayer(world)));
     },
   );
@@ -296,9 +374,9 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
         const res1 = yield* boards.autoIntake({ projectId: projectA, prompt: "Error case" });
         const res2 = yield* boards.autoIntake({ projectId: projectA, prompt: "No routing case" });
         assert.isTrue(isVibeIntakeThreadId(res1.threadId));
-        assert.isTrue(isVibeIntakeThreadId(res2.threadId));
+        assert.equal(res2.threadId, res1.threadId);
 
-        // Simulate provider turn error on res1 and silent completion without routing on res2.
+        // Simulate provider turn error on res1 -> reconcile records turn_failed and starts queued res2 on the same chat.
         const s1 = world.shells.get(res1.threadId)!;
         world.shells.set(res1.threadId, {
           ...s1,
@@ -314,13 +392,16 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
             lastError: "Provider session crashed with 503",
           },
         });
+        yield* boards.reconcileAutoIntakeRuns();
+
+        // Simulate silent completion without routing on res2 -> reconcile records no_routing_result.
         const s2 = world.shells.get(res2.threadId)!;
         world.shells.set(res2.threadId, {
           ...s2,
           latestTurn: {
             ...s2.latestTurn!,
             state: "completed",
-            completedAt: IsoDateTime.make("2026-01-01T00:01:00.000Z"),
+            completedAt: IsoDateTime.make("2026-01-01T00:02:00.000Z"),
           },
           session: { ...s2.session!, status: "ready", activeTurnId: null, lastError: null },
         });
@@ -692,7 +773,7 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
         assert.equal(countsFor(afterTwo, projectA)?.scheduled, 1);
         assert.equal(countsFor(afterTwo, projectB)?.routing, undefined);
 
-        // Leave routing via successful createItem (routed): routing drops 2 -> 1, queued increases 2 -> 3.
+        // Leave routing via successful createItem (routed): routing drops 2 -> 1 (run2 stays queued), queued increases 2 -> 3.
         yield* boards.createItem(
           {
             projectId: projectA,
@@ -706,6 +787,20 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
         assert.equal(countsFor(afterRouted, projectA)?.queued, 3);
         assert.equal(countsFor(afterRouted, projectA)?.scheduled, 1);
 
+        // Complete run1's turn and reconcile so queued run2 starts on the shared chat.
+        const shell1 = world.shells.get(run1.threadId)!;
+        world.shells.set(run1.threadId, {
+          ...shell1,
+          latestTurn: {
+            ...shell1.latestTurn!,
+            state: "completed",
+            completedAt: IsoDateTime.make("2026-01-01T00:01:00.000Z"),
+          },
+          session: { ...shell1.session!, status: "ready", activeTurnId: null, lastError: null },
+        });
+        yield* boards.reconcileAutoIntakeRuns();
+        assert.equal(countsFor(yield* boards.overview, projectA)?.routing, 1);
+
         // Leave routing via cancellation (interrupted turn) -> drops 1 -> 0 (omitted).
         const shell2 = world.shells.get(run2.threadId)!;
         world.shells.set(run2.threadId, {
@@ -713,7 +808,7 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
           latestTurn: {
             ...shell2.latestTurn!,
             state: "interrupted",
-            completedAt: IsoDateTime.make("2026-01-01T00:01:00.000Z"),
+            completedAt: IsoDateTime.make("2026-01-01T00:02:00.000Z"),
           },
           session: { ...shell2.session!, status: "ready", activeTurnId: null, lastError: null },
         });
@@ -749,6 +844,138 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
         const afterStartFailure = yield* boards.overview;
         assert.equal(countsFor(afterStartFailure, projectA)?.routing, undefined);
       }).pipe(Effect.provide(makeTestLayer(world)));
+    },
+  );
+
+  it.effect(
+    "isolates keepWorktree across sequential runs on the reused Auto-route chat, supports legacy suffix fallback, updates modelSelection, and rotates on archive/cap",
+    () => {
+      const world: TestWorld = { commands: [], shells: new Map(), defaultModel: model };
+      const alternateModel: ModelSelection = {
+        instanceId: ProviderInstanceId.make("mock-provider"),
+        model: "mock-model-v2",
+      };
+      const prevMaxIntakeTurns = process.env.T3CODE_VIBE_MAX_INTAKE_THREAD_TURNS;
+      return Effect.ensuring(
+        Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+          const sql = yield* SqlClient.SqlClient;
+          const canonical0 = ThreadId.make(`${VIBE_INTAKE_THREAD_ID_PREFIX}${projectA}`);
+
+          // Run 1 with keepWorktree: true
+          const run1 = yield* boards.autoIntake({
+            projectId: projectA,
+            prompt: "Keep worktree task",
+            keepWorktree: true,
+          });
+          assert.equal(run1.threadId, canonical0);
+          const item1 = yield* boards.createItem(
+            { projectId: projectA, title: "Item 1", description: "From run 1" },
+            { intakeThreadId: canonical0 },
+          );
+          assert.equal(item1.keepWorktree, true);
+          // Second item in the same turn still inherits Run 1's keepWorktree: true
+          const item1b = yield* boards.createItem(
+            { projectId: projectA, title: "Item 1b", description: "Also from run 1" },
+            { intakeThreadId: canonical0 },
+          );
+          assert.equal(item1b.keepWorktree, true);
+
+          // Finish Run 1's turn on canonical0
+          const s1 = world.shells.get(canonical0)!;
+          world.shells.set(canonical0, {
+            ...s1,
+            latestTurn: {
+              ...s1.latestTurn!,
+              state: "completed",
+              completedAt: IsoDateTime.make("2026-01-01T00:01:00.000Z"),
+            },
+            session: { ...s1.session!, status: "ready", activeTurnId: null, lastError: null },
+          });
+
+          // Run 2 with keepWorktree: false and a different model reuses canonical0 without leaking Run 1's keepWorktree
+          const run2 = yield* boards.autoIntake({
+            projectId: projectA,
+            prompt: "Clean worktree task",
+            keepWorktree: false,
+            modelSelection: alternateModel,
+          });
+          assert.equal(run2.threadId, canonical0);
+          assert.equal(world.commands.filter((cmd) => cmd.type === "thread.create").length, 1);
+          assert.deepEqual(world.shells.get(canonical0)?.modelSelection, alternateModel);
+
+          const item2 = yield* boards.createItem(
+            { projectId: projectA, title: "Item 2", description: "From run 2" },
+            { intakeThreadId: canonical0 },
+          );
+          assert.equal(item2.keepWorktree, false);
+
+          // Legacy :keep / :clean thread suffix fallback still works when no run record matches
+          const legacyKeepItem = yield* boards.createItem(
+            { projectId: projectA, title: "Legacy keep", description: "" },
+            {
+              intakeThreadId: ThreadId.make(`${VIBE_INTAKE_THREAD_ID_PREFIX}${projectA}:old1:keep`),
+            },
+          );
+          assert.equal(legacyKeepItem.keepWorktree, true);
+
+          // Complete Run 2 and hit turn cap (2 turns) -> archives canonical0 and rotates to :e1
+          process.env.T3CODE_VIBE_MAX_INTAKE_THREAD_TURNS = "2";
+          const s2 = world.shells.get(canonical0)!;
+          world.shells.set(canonical0, {
+            ...s2,
+            latestTurn: {
+              ...s2.latestTurn!,
+              state: "completed",
+              completedAt: IsoDateTime.make("2026-01-01T00:02:00.000Z"),
+            },
+            session: { ...s2.session!, status: "ready", activeTurnId: null, lastError: null },
+          });
+          const run3 = yield* boards.autoIntake({
+            projectId: projectA,
+            prompt: "Rotate after turn cap",
+          });
+          const canonical1 = ThreadId.make(`${VIBE_INTAKE_THREAD_ID_PREFIX}${projectA}:e1`);
+          assert.equal(run3.threadId, canonical1);
+          assert.equal(world.shells.get(canonical1)?.title, VIBE_INTAKE_THREAD_TITLE);
+          assert.isTrue(
+            world.commands.some(
+              (cmd) => cmd.type === "thread.archive" && cmd.threadId === canonical0,
+            ),
+          );
+
+          // Archiving :e1 manually rotates cleanly to :e2
+          const s3 = world.shells.get(canonical1)!;
+          world.shells.set(canonical1, {
+            ...s3,
+            archivedAt: IsoDateTime.make("2026-01-01T00:03:00.000Z"),
+            latestTurn: {
+              ...s3.latestTurn!,
+              state: "completed",
+              completedAt: IsoDateTime.make("2026-01-01T00:03:00.000Z"),
+            },
+            session: { ...s3.session!, status: "ready", activeTurnId: null, lastError: null },
+          });
+          yield* sql`
+            UPDATE projection_threads SET archived_at = '2026-01-01T00:03:00.000Z' WHERE thread_id = ${canonical1}
+          `;
+          yield* boards.reconcileAutoIntakeRuns();
+          const run4 = yield* boards.autoIntake({
+            projectId: projectA,
+            prompt: "Rotate after archive",
+          });
+          assert.equal(
+            run4.threadId,
+            ThreadId.make(`${VIBE_INTAKE_THREAD_ID_PREFIX}${projectA}:e2`),
+          );
+        }).pipe(Effect.provide(makeTestLayer(world))),
+        Effect.sync(() => {
+          if (prevMaxIntakeTurns === undefined)
+            delete process.env.T3CODE_VIBE_MAX_INTAKE_THREAD_TURNS;
+          else process.env.T3CODE_VIBE_MAX_INTAKE_THREAD_TURNS = prevMaxIntakeTurns;
+        }),
+      );
     },
   );
 

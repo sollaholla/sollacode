@@ -1,4 +1,11 @@
-import { ApprovalRequestId, CommandId, EventId, MessageId, type TurnId } from "@t3tools/contracts";
+import {
+  ApprovalRequestId,
+  CommandId,
+  EventId,
+  MessageId,
+  isVibeThreadId,
+  type TurnId,
+} from "@t3tools/contracts";
 import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
 import { isHeldMessageId } from "@t3tools/shared/heldMessages";
 import { isResumePrompt } from "@t3tools/shared/resumePrompt";
@@ -251,7 +258,10 @@ export function makeTurnStartHandlers(
         ...generationInput,
       }).pipe(Effect.forkScoped);
 
-      if (canReplaceThreadTitle(thread.title, event.payload.titleSeed)) {
+      if (
+        !isVibeThreadId(thread.id) &&
+        canReplaceThreadTitle(thread.title, event.payload.titleSeed)
+      ) {
         yield* maybeGenerateThreadTitleForFirstTurn({
           threadId: event.payload.threadId,
           cwd: generationCwd,

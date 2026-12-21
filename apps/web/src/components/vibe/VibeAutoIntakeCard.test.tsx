@@ -39,13 +39,16 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 
 import {
+  VibeAutoIntakeCard,
   VibeFailedAutoIntakeCard,
+  VibeQueuedAutoIntakeCard,
   describeAutoIntakeFailure,
   describeAutoIntakeStatus,
   formatAutoIntakeFailureTitle,
   formatAutoIntakeTitle,
   selectActiveAutoIntakeThreads,
   selectFailedAutoIntakeRuns,
+  selectQueuedAutoIntakeRuns,
   type VibeAutoIntakeThread,
 } from "./VibeAutoIntakeCard";
 
@@ -253,6 +256,113 @@ describe("selectFailedAutoIntakeRuns", () => {
     ]);
     expect(selected.map((run) => run.intakeId)).toEqual(["intake-a", "intake-b", "intake-old"]);
     expect(selectFailedAutoIntakeRuns(undefined)).toEqual([]);
+  });
+});
+
+describe("selectQueuedAutoIntakeRuns", () => {
+  it("filters only queued runs and sorts FIFO oldest first with deterministic ID tie-break", () => {
+    const first = makeFailedRun("intake-1", {
+      status: "queued",
+      createdAt: IsoDateTime.make("2026-12-10T11:50:00.000Z"),
+    });
+    const secondB = makeFailedRun("intake-2b", {
+      status: "queued",
+      createdAt: IsoDateTime.make("2026-12-10T11:55:00.000Z"),
+    });
+    const secondA = makeFailedRun("intake-2a", {
+      status: "queued",
+      createdAt: IsoDateTime.make("2026-12-10T11:55:00.000Z"),
+    });
+    const running = makeFailedRun("intake-running", { status: "running" });
+
+    expect(
+      selectQueuedAutoIntakeRuns([secondB, running, first, secondA]).map((run) => run.intakeId),
+    ).toEqual(["intake-1", "intake-2a", "intake-2b"]);
+    expect(selectQueuedAutoIntakeRuns(undefined)).toEqual([]);
+  });
+});
+
+describe("VibeAutoIntakeCard and VibeQueuedAutoIntakeCard on reused Auto-route chat", () => {
+  let host: HTMLDivElement;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.append(host);
+  });
+
+  afterEach(() => {
+    host.remove();
+  });
+
+  it("displays the per-request prompt summary instead of the static generic thread title and links to the reused Auto-route chat", async () => {
+    const sharedThreadId = ThreadId.make(`${VIBE_INTAKE_THREAD_ID_PREFIX}proj-1`);
+    const thread = makeIntakeThread(sharedThreadId, {
+      title: "Auto-route chat",
+    });
+    const activeRun = makeFailedRun("intake-active", {
+      status: "running",
+      prompt: "Fix broken header spacing on mobile\nExtra details",
+      threadId: sharedThreadId,
+      failureKind: null,
+      failureMessage: null,
+    });
+    const queuedRun = makeFailedRun("intake-queued", {
+      status: "queued",
+      prompt: "Investigate slow board scroll",
+      threadId: sharedThreadId,
+      failureKind: null,
+      failureMessage: null,
+    });
+    const onCancelQueued = vi.fn();
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <div>
+          <VibeAutoIntakeCard
+            environmentId={ENV_ID}
+            thread={thread}
+            run={activeRun}
+            cancelling={false}
+            onSteer={async () => {}}
+            onCancel={() => {}}
+          />
+          <VibeQueuedAutoIntakeCard
+            environmentId={ENV_ID}
+            run={queuedRun}
+            cancelling={false}
+            onCancel={onCancelQueued}
+          />
+        </div>,
+      );
+    });
+
+    const activeCard = host.querySelector<HTMLElement>('[data-slot="vibe-auto-intake-card"]');
+    expect(activeCard?.textContent).toContain("Fix broken header spacing on mobile");
+    expect(activeCard?.textContent).not.toContain("Auto-route chat");
+    const activeLink = activeCard?.querySelector<HTMLAnchorElement>("a");
+    expect(activeLink?.getAttribute("href")).toBe(
+      `/${encodeURIComponent(ENV_ID)}/${encodeURIComponent(sharedThreadId)}`,
+    );
+
+    const queuedCard = host.querySelector<HTMLElement>(
+      '[data-slot="vibe-queued-auto-intake-card"]',
+    );
+    expect(queuedCard?.textContent).toContain("Investigate slow board scroll");
+    expect(queuedCard?.textContent).toContain("Queued");
+    const queuedLink = queuedCard?.querySelector<HTMLAnchorElement>("a");
+    expect(queuedLink?.getAttribute("href")).toBe(
+      `/${encodeURIComponent(ENV_ID)}/${encodeURIComponent(sharedThreadId)}`,
+    );
+    const cancelBtn = queuedCard?.querySelector<HTMLButtonElement>("button");
+    await act(async () => {
+      cancelBtn?.click();
+    });
+    expect(onCancelQueued).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.unmount();
+    });
   });
 });
 

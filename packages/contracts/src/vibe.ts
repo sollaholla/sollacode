@@ -135,7 +135,13 @@ export const VibeAutoIntakeRunId = TrimmedNonEmptyString.check(Schema.isMaxLengt
 );
 export type VibeAutoIntakeRunId = typeof VibeAutoIntakeRunId.Type;
 
-export const VIBE_AUTO_INTAKE_STATUSES = ["running", "succeeded", "failed", "dismissed"] as const;
+export const VIBE_AUTO_INTAKE_STATUSES = [
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+  "dismissed",
+] as const;
 export const VibeAutoIntakeStatus = Schema.Literals(VIBE_AUTO_INTAKE_STATUSES);
 export type VibeAutoIntakeStatus = typeof VibeAutoIntakeStatus.Type;
 
@@ -1496,6 +1502,8 @@ export const VibeBoardSnapshot = Schema.Struct({
   deviceHardware: Schema.optionalKey(VibeDeviceHardwareSummary),
   /** Durable Auto-route intake runs requiring attention (failed runs for this project, newest first). */
   autoIntakeRuns: Schema.optionalKey(Schema.Array(VibeAutoIntakeRun)),
+  /** Currently running and queued Auto-route intake runs for this project, oldest first. */
+  activeAutoIntakeRuns: Schema.optionalKey(Schema.Array(VibeAutoIntakeRun)),
 });
 export type VibeBoardSnapshot = typeof VibeBoardSnapshot.Type;
 
@@ -2409,6 +2417,10 @@ export const VIBE_DEPLOY_THREAD_ID_PREFIX = "vibe-deploy:";
 export const VIBE_INTAKE_THREAD_ID_PREFIX = "vibe-intake:";
 export const VIBE_TAG_THREAD_ID_PREFIX = "vibe-tag:";
 export const VIBE_STEER_THREAD_ID_PREFIX = "vibe-steer:";
+/** Canonical titles for reusable project-scoped Vibe auto chats. */
+export const VIBE_STEER_THREAD_TITLE = "Steering chat";
+export const VIBE_INTAKE_THREAD_TITLE = "Auto-route chat";
+export const VIBE_DEPLOY_THREAD_TITLE = "Deploy chat";
 /** Message-id prefix of every prompt the Vibe loop sends. */
 export const VIBE_PROMPT_MESSAGE_ID_PREFIX = "vibe:";
 

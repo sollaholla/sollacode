@@ -1,6 +1,9 @@
 import {
   CheckpointRef,
   MessageId,
+  isVibeDeployThreadId,
+  isVibeIntakeThreadId,
+  isVibeSteerThreadId,
   type OrchestrationThreadShell,
   type ProviderRuntimeEvent,
 } from "@t3tools/contracts";
@@ -110,7 +113,13 @@ export function makeRuntimeEventActivityProcessor(ctx: ProviderRuntimeIngestionC
         }
       }
 
-      if (event.type === "thread.metadata.updated" && event.payload.name) {
+      if (
+        event.type === "thread.metadata.updated" &&
+        event.payload.name &&
+        !isVibeSteerThreadId(thread.id) &&
+        !isVibeIntakeThreadId(thread.id) &&
+        !isVibeDeployThreadId(thread.id)
+      ) {
         yield* orchestrationEngine.dispatch({
           type: "thread.meta.update",
           commandId: yield* providerCommandId(event, "thread-meta-update"),

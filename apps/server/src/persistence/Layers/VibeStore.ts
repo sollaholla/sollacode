@@ -1296,8 +1296,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       SELECT ${sql.literal(RELEASE_COLUMNS)} FROM vibe_releases
       WHERE deploy_thread_id = ${threadId}
       ORDER BY
-        CASE WHEN deploy_status IN ('queued', 'running') THEN 0 ELSE 1 END ASC,
-        created_at DESC
+        CASE deploy_status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END ASC,
+        COALESCE(deploy_completed_at, deploy_started_at, created_at) DESC,
+        created_at DESC,
+        release_id DESC
       LIMIT 1
     `,
     });
@@ -3175,14 +3177,21 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           if (ids.length === 0) return [];
           const wanted = new Set(ids);
           const found = new Map<string, ChatImageAttachment>();
-          const intakePrefix = `vibe-intake:${projectId}:%`;
-          const steerPrefix = `vibe-steer:${projectId}:%`;
+          const intakeCanonical = `vibe-intake:${projectId}`;
+          const intakePrefix = `${intakeCanonical}:%`;
+          const steerCanonical = `vibe-steer:${projectId}`;
+          const steerPrefix = `${steerCanonical}:%`;
           const msgRows = yield* sql<{ readonly attachmentsJson: string }>`
           SELECT msg.attachments_json AS "attachmentsJson"
           FROM projection_thread_messages AS msg
           JOIN projection_threads AS t ON t.thread_id = msg.thread_id
           WHERE t.deleted_at IS NULL
-            AND (t.thread_id LIKE ${intakePrefix} OR t.thread_id LIKE ${steerPrefix})
+            AND (
+              t.thread_id = ${intakeCanonical}
+              OR t.thread_id LIKE ${intakePrefix}
+              OR t.thread_id = ${steerCanonical}
+              OR t.thread_id LIKE ${steerPrefix}
+            )
             AND msg.role = 'user'
             AND msg.attachments_json IS NOT NULL
             AND msg.attachments_json != '[]'
@@ -4048,7 +4057,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           AND t.settled_at IS NOT NULL
           AND (
             (
-              (t.thread_id LIKE 'vibe-intake:%' OR t.thread_id LIKE 'vibe-tag:%')
+              (
+                (t.thread_id LIKE 'vibe-intake:%' AND t.thread_id != ('vibe-intake:' || t.project_id))
+                OR t.thread_id LIKE 'vibe-tag:%'
+              )
               AND julianday(t.settled_at) <= julianday(${helperSettledBeforeIso})
             )
             OR (
@@ -4057,10 +4069,15 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                 OR t.thread_id LIKE 'vibe-review:%'
                 OR t.thread_id LIKE 'vibe-advisor:%'
                 OR t.thread_id LIKE 'vibe-release:%:%'
-                OR t.thread_id LIKE 'vibe-deploy:%'
+                OR (t.thread_id LIKE 'vibe-deploy:%' AND t.thread_id != ('vibe-deploy:' || t.project_id))
               )
               AND julianday(t.settled_at) <= julianday(${doneSettledBeforeIso})
             )
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM vibe_auto_intake_runs AS air
+            WHERE air.thread_id = t.thread_id
+              AND air.status IN ('queued', 'running')
           )
           AND NOT EXISTS (
             SELECT 1 FROM vibe_items AS i
@@ -5567,7 +5584,18 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             SELECT ${sql.unsafe(AUTO_INTAKE_RUN_COLUMNS)}
             FROM vibe_auto_intake_runs
             WHERE thread_id = ${id}
-            ORDER BY updated_at DESC
+            ORDER BY
+              CASE status
+                WHEN 'running' THEN 0
+                WHEN 'succeeded' THEN 1
+                WHEN 'failed' THEN 1
+                WHEN 'dismissed' THEN 2
+                WHEN 'queued' THEN 3
+                ELSE 4
+              END ASC,
+              updated_at DESC,
+              created_at DESC,
+              intake_id DESC
             LIMIT 1
           `,
         })(threadId).pipe(
