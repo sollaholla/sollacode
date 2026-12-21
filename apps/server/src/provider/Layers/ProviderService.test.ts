@@ -4,6 +4,7 @@ import {
   AGENT_CONTINUE_PROMPT_WITH_RULES,
   isTerminalProviderRefusal,
 } from "@t3tools/shared/agentMode";
+import { SHARED_CHAT_POLICY } from "../sharedChatPolicy.ts";
 import { getLiveSharedTurn } from "../sharedConversationRegistry.ts";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import { parseVibeChatInactiveDetail } from "@t3tools/shared/vibe";
@@ -778,18 +779,7 @@ it.effect("keeps the independent review role on shared Vibe requests and follow-
       ["request", "followUp", "request"],
     );
     for (const frame of frames) {
-      assert.include(
-        String(frame.protocol),
-        "authorized vibe_board triage, queueing or automatic board processing",
-      );
-      assert.include(
-        String(frame.protocol),
-        "Do not disable schedules or hold ordinary items solely because of shared mode.",
-      );
-      assert.include(String(frame.protocol), "Only with explicit authorization");
-      assert.include(String(frame.protocol), "workspace_consult with an existing threadId");
-      assert.include(String(frame.protocol), "never projectId");
-      assert.include(String(frame.protocol), "handoffs or independent reviews");
+      assert.include(String(frame.protocol), SHARED_CHAT_POLICY);
     }
     for (const frame of frames.slice(0, 2)) {
       assert.include(

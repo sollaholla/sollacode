@@ -150,7 +150,10 @@ function assertDirectWorkAndBoundaryPolicy(text: string) {
     text,
     "Do not disable schedules or hold ordinary items solely because of shared mode.",
   );
-  assert.include(text, "workspace_consult with an existing threadId (never projectId)");
+  assert.include(
+    text,
+    "If explicitly authorized, use workspace_consult with an existing threadId (never projectId)",
+  );
   assert.include(text, "handoffs or independent reviews");
 
   // Direct execution for both review audits (copy/media example) and non-review delegated tasks.
