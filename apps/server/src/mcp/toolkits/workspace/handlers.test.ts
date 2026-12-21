@@ -3,6 +3,8 @@ import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ORCHESTRATOR_CALLER_ID } from "@t3tools/shared/orchestratorCaller";
 import {
+  AGENT_BUILDER_THREAD_ID,
+  AGENTS_PROJECT_ID,
   EnvironmentId,
   ORCHESTRATOR_THREAD_ID,
   ProjectId,
@@ -25,9 +27,16 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import {
+  OrchestrationCommandInvariantError,
+  OrchestrationListenerCallbackError,
+  type OrchestrationDispatchError,
+} from "../../../orchestration/Errors.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
@@ -35,6 +44,7 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import { AgentCalls } from "../../../vm/AgentCalls.ts";
 import { TerminalManager } from "../../../terminal/Manager.ts";
 import { handleWorkspaceOrchestration, summarizeThread } from "./handlers.ts";
+import { WorkspaceOrchestrationInput } from "./types.ts";
 
 const createdAt = "2026-08-16T12:00:00.000Z" as IsoDateTime;
 const projectId = ProjectId.make("project-workspace-test");
@@ -77,6 +87,7 @@ const makeThread = (
 });
 
 const createdAtMs = Date.parse(createdAt);
+const isWorkspaceInput = Schema.is(WorkspaceOrchestrationInput);
 const summarize = (shell: OrchestrationThreadShell) =>
   summarizeThread(shell, { nowMs: createdAtMs });
 
@@ -257,6 +268,10 @@ const makeHarness = (
     readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
     /** Fail activity appends, as when the notice cannot be written. */
     readonly failNotices?: boolean;
+    /** Runs before a command is recorded; failing it rejects the command. */
+    readonly onDispatch?: (
+      command: OrchestrationCommand,
+    ) => Effect.Effect<void, OrchestrationDispatchError>;
   } = {},
 ) => {
   const commands: Array<OrchestrationCommand> = [];
@@ -296,10 +311,12 @@ const makeHarness = (
     dispatch: (command: OrchestrationCommand) =>
       options.failNotices === true && command.type === "thread.activity.append"
         ? Effect.die("activity store unavailable")
-        : Effect.sync(() => {
-            commands.push(command);
-            return { sequence: commands.length };
-          }),
+        : (options.onDispatch?.(command) ?? Effect.void).pipe(
+            Effect.map(() => {
+              commands.push(command);
+              return { sequence: commands.length };
+            }),
+          ),
     readEvents: () => Stream.empty,
     streamDomainEvents: options.events ?? Stream.empty,
     latestSequence: Effect.sync(() => commands.length),
@@ -1603,5 +1620,318 @@ it.layer(NodeServices.layer)("workspace orchestration toolkit", (it) => {
         expect((refused as { message: string }).message).toContain("set_thread_model");
         expect(harness.commands).toHaveLength(0);
       }),
+  );
+});
+
+it.layer(NodeServices.layer)("settling chats", (it) => {
+  const callerId = ThreadId.make("thread-caller");
+  const idleId = ThreadId.make("thread-idle");
+  const otherIdleId = ThreadId.make("thread-idle-2");
+  const steerId = ThreadId.make("vibe-steer:project:abc");
+  const caller = makeThread(callerId, "Caller");
+
+  const change = Effect.fn("test.change")(function* (
+    harness: ReturnType<typeof makeHarness>,
+    threadIds: ReadonlyArray<ThreadId>,
+    options: {
+      readonly action?: "settle_threads" | "unsettle_threads";
+      readonly minIdleMinutes?: number;
+      readonly as?: ThreadId;
+    } = {},
+  ) {
+    const { action = "settle_threads", as = callerId, ...rest } = options;
+    const result = yield* runAs(
+      as,
+      harness,
+      handleWorkspaceOrchestration({ action, threadIds, ...rest }),
+    );
+    if (result.action !== "settle_threads" && result.action !== "unsettle_threads") {
+      throw new Error("wrong action");
+    }
+    return result;
+  });
+
+  it.effect("settles idle main chats and idle Vibe steering chats", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness([
+        caller,
+        makeThread(idleId, "Idle"),
+        makeThread(steerId, "Steering chat"),
+      ]);
+      const result = yield* change(harness, [idleId, steerId]);
+      expect(result).toEqual({
+        action: "settle_threads",
+        results: [
+          { threadId: idleId, title: "Idle", outcome: "settled" },
+          { threadId: steerId, title: "Steering chat", outcome: "settled" },
+        ],
+        changedCount: 2,
+        skippedCount: 0,
+      });
+      expect(harness.commands).toMatchObject([
+        { type: "thread.settle", threadId: idleId },
+        { type: "thread.settle", threadId: steerId },
+      ]);
+    }),
+  );
+
+  const session = (status: "running" | "error", lastError: string | null = null) => ({
+    ...readySession(idleId),
+    status,
+    lastError,
+  });
+  const refusals: ReadonlyArray<
+    readonly [string, Partial<OrchestrationThreadShell>, reason: string]
+  > = [
+    ["a side chat", { isSideChat: true, sideChatParentThreadId: callerId }, "close_side_chat"],
+    ["the orchestrator", { id: ORCHESTRATOR_THREAD_ID }, "permanent"],
+    ["Agent Builder", { id: AGENT_BUILDER_THREAD_ID }, "permanent"],
+    ["a custom agent", { projectId: AGENTS_PROJECT_ID }, "permanent"],
+    ["the chat making the call", { id: callerId }, "making the call"],
+    ["a Vibe builder", { id: ThreadId.make("vibe-item:i:1") }, "Vibe manages"],
+    ["a Vibe reviewer", { id: ThreadId.make("vibe-review:i:1") }, "Vibe manages"],
+    ["a Vibe advisor", { id: ThreadId.make("vibe-advisor:i:1") }, "Vibe manages"],
+    ["a Vibe release chat", { id: ThreadId.make("vibe-release:i:1") }, "Vibe manages"],
+    ["a Vibe deploy chat", { id: ThreadId.make("vibe-deploy:i:1") }, "Vibe manages"],
+    ["a running chat", { session: session("running") }, "still working"],
+    [
+      "a chat with scheduled work",
+      { pendingWork: { kind: "provider-retry", state: "sleeping", since: createdAt } },
+      "still working",
+    ],
+    [
+      "a chat with background tasks running",
+      {
+        session: readySession(idleId),
+        backgroundTasks: { count: 1, startedAt: createdAt, lastActivityAt: createdAt },
+      },
+      "still working",
+    ],
+    ["a chat waiting for approval", { hasPendingApprovals: true }, "approval"],
+    ["a chat waiting for an answer", { hasPendingUserInput: true }, "question"],
+    [
+      "a chat with an open plan",
+      { hasActionableProposedPlan: true, latestTurn: completedTurn },
+      "plan",
+    ],
+    [
+      "a chat paused on a usage limit",
+      { session: session("error", "You've hit your usage limit") },
+      "usage limit",
+    ],
+    ["a pinned chat", { pinnedAt: createdAt }, "pinned"],
+    ["a chat marked active", { settledOverride: "active" }, "marked active"],
+  ];
+  for (const [name, overrides, reason] of refusals) {
+    it.effect(`leaves ${name} alone`, () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(createdAtMs);
+        const target = makeThread(idleId, "Target", overrides);
+        const harness = makeHarness([...(target.id === callerId ? [] : [caller]), target]);
+        const result = yield* change(harness, [target.id]);
+        expect(result).toMatchObject({
+          results: [{ threadId: target.id, outcome: "refused" }],
+          changedCount: 0,
+          skippedCount: 1,
+        });
+        expect(result.results[0]?.reason).toContain(reason);
+        expect(harness.commands).toEqual([]);
+      }),
+    );
+  }
+
+  it.effect("applies minIdleMinutes to the time each chat was last active", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(createdAtMs + 120 * 60_000);
+      const harness = makeHarness([
+        caller,
+        makeThread(idleId, "Two hours"),
+        makeThread(otherIdleId, "Just under", { updatedAt: "2026-08-16T12:00:01.000Z" }),
+        makeThread(steerId, "Unreadable", { updatedAt: "not a date" }),
+      ]);
+      const result = yield* change(harness, [idleId, otherIdleId, steerId], {
+        minIdleMinutes: 120,
+      });
+      expect(result.results.map((entry) => entry.outcome)).toEqual([
+        "settled",
+        "refused",
+        "refused",
+      ]);
+      expect(result.results[1]?.reason).toContain("last 120 minutes");
+      expect(harness.commands).toHaveLength(1);
+    }),
+  );
+
+  it.effect("reports each chat of a mixed batch and handles repeats once", () =>
+    Effect.gen(function* () {
+      const missingId = ThreadId.make("thread-missing");
+      const archivedId = ThreadId.make("thread-archived");
+      const harness = makeHarness([
+        caller,
+        makeThread(idleId, "Idle"),
+        makeThread(settledThreadId, "Settled", {
+          settledOverride: "settled",
+          settledAt: createdAt,
+        }),
+        makeThread(blockedThreadId, "Blocked", { hasPendingApprovals: true }),
+        makeThread(archivedId, "Archived", { archivedAt: createdAt }),
+      ]);
+      const result = yield* change(harness, [
+        blockedThreadId,
+        settledThreadId,
+        missingId,
+        archivedId,
+        idleId,
+        idleId,
+      ]);
+      expect(result.results.map((entry) => [entry.threadId, entry.outcome])).toEqual([
+        [blockedThreadId, "refused"],
+        [settledThreadId, "already_settled"],
+        [missingId, "not_found"],
+        [archivedId, "not_found"],
+        [idleId, "settled"],
+      ]);
+      expect(result).toMatchObject({ changedCount: 1, skippedCount: 3 });
+      expect(harness.commands).toHaveLength(1);
+    }),
+  );
+
+  it.effect("sees a chat that starts working while the batch runs", () =>
+    Effect.gen(function* () {
+      const threads = [caller, makeThread(idleId, "First"), makeThread(otherIdleId, "Second")];
+      const harness = makeHarness(threads, {
+        onDispatch: () =>
+          Effect.sync(() => {
+            threads[2] = makeThread(otherIdleId, "Second", { session: session("running") });
+          }),
+      });
+      const result = yield* change(harness, [idleId, otherIdleId]);
+      expect(result.results.map((entry) => entry.outcome)).toEqual(["settled", "refused"]);
+      expect(harness.commands).toHaveLength(1);
+    }),
+  );
+
+  it.effect("carries on past a chat the server rejects or fails on", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness(
+        [
+          caller,
+          makeThread(idleId, "Rejected"),
+          makeThread(otherIdleId, "Failed"),
+          makeThread(steerId, "Fine"),
+        ],
+        {
+          onDispatch: (command) => {
+            if (command.type !== "thread.settle" || command.threadId === steerId) {
+              return Effect.void;
+            }
+            return Effect.fail(
+              command.threadId === idleId
+                ? new OrchestrationCommandInvariantError({
+                    commandType: command.type,
+                    detail: "has a queued turn start",
+                  })
+                : new OrchestrationListenerCallbackError({
+                    listener: "read-model",
+                    detail: "internal detail",
+                  }),
+            );
+          },
+        },
+      );
+      const result = yield* change(harness, [idleId, otherIdleId, steerId]);
+      expect(result.results.map((entry) => entry.outcome)).toEqual([
+        "refused",
+        "refused",
+        "settled",
+      ]);
+      expect(result.results[0]?.reason).toBe("has a queued turn start");
+      expect(result.results[1]?.reason).not.toContain("internal detail");
+    }),
+  );
+
+  it.effect("un-settles, and leaves alone what it could not have settled", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness([
+        caller,
+        makeThread(settledThreadId, "Settled", {
+          settledOverride: "settled",
+          settledAt: createdAt,
+        }),
+        makeThread(idleId, "Active", { settledOverride: "active" }),
+        makeThread(sideChatThreadId, "Side", { isSideChat: true }),
+      ]);
+      const result = yield* change(harness, [settledThreadId, idleId, sideChatThreadId], {
+        action: "unsettle_threads",
+      });
+      expect(result.results.map((entry) => entry.outcome)).toEqual([
+        "unsettled",
+        "already_active",
+        "refused",
+      ]);
+      expect(result).toMatchObject({ changedCount: 1, skippedCount: 1 });
+      expect(harness.commands).toMatchObject([
+        { type: "thread.unsettle", threadId: settledThreadId, reason: "user" },
+      ]);
+    }),
+  );
+
+  it.effect("lets the orchestrator settle whatever its access mode", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness([
+        makeThread(ORCHESTRATOR_THREAD_ID, "Orchestrator", { runtimeMode: "approval-required" }),
+        makeThread(idleId, "Idle"),
+      ]);
+      const result = yield* change(harness, [idleId], { as: ORCHESTRATOR_THREAD_ID });
+      expect(result.changedCount).toBe(1);
+    }),
+  );
+
+  const outsiders: ReadonlyArray<readonly [string, Partial<OrchestrationThreadShell> | null]> = [
+    ["a chat that asks for approval", { runtimeMode: "approval-required" }],
+    ["a chat in auto mode", { runtimeMode: "auto" }],
+    ["a chat that auto-accepts edits", { runtimeMode: "auto-accept-edits" }],
+    ["a Vibe builder", { id: ThreadId.make("vibe-item:i:1") }],
+    ["a delegated worker", { id: ThreadId.make("delegation-worker:1") }],
+    ["a chat the server does not know", null],
+  ];
+  for (const [name, overrides] of outsiders) {
+    it.effect(`refuses ${name} as the caller`, () =>
+      Effect.gen(function* () {
+        const outsider = makeThread(callerId, "Outsider", overrides ?? {});
+        const harness = makeHarness([
+          ...(overrides === null ? [] : [outsider]),
+          makeThread(idleId, "Idle"),
+          makeThread(settledThreadId, "Settled", { settledOverride: "settled" }),
+        ]);
+        for (const [action, target] of [
+          ["settle_threads", idleId],
+          ["unsettle_threads", settledThreadId],
+        ] as const) {
+          const error = yield* Effect.flip(change(harness, [target], { action, as: outsider.id }));
+          expect(error).toMatchObject({ _tag: "WorkspaceOrchestrationRefusedError" });
+        }
+        expect(harness.commands).toEqual([]);
+      }),
+    );
+  }
+
+  it.effect("needs between 1 and 100 thread ids", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness([caller]);
+      const missing = yield* Effect.flip(
+        runAs(callerId, harness, handleWorkspaceOrchestration({ action: "settle_threads" })),
+      );
+      expect(missing).toMatchObject({
+        _tag: "WorkspaceOrchestrationInvalidInputError",
+        missing: "threadIds",
+      });
+      const accepts = (count: number) =>
+        isWorkspaceInput({
+          action: "settle_threads",
+          threadIds: Array.from({ length: count }, (_, index) => ThreadId.make(`thread-${index}`)),
+        });
+      expect([0, 1, 100, 101].map(accepts)).toEqual([false, true, true, false]);
+    }),
   );
 });

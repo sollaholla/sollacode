@@ -14,6 +14,9 @@ import * as Schema from "effect/Schema";
 
 const BoundedMessage = TrimmedNonEmptyString.check(Schema.isMaxLength(120_000));
 
+/** Settling is a database write per thread; the cap keeps one call short. */
+export const MAX_SETTLE_THREADS_PER_CALL = 100;
+
 // A single flat struct rather than a per-action discriminated union: MCP
 // requires a tool's inputSchema to be a top-level `type: "object"` schema, and
 // the @modelcontextprotocol/sdk client rejects the entire tools/list response
@@ -32,10 +35,27 @@ export const WorkspaceOrchestrationInput = Schema.Struct({
     "call_user",
     "provider_usage",
     "set_thread_model",
+    "settle_threads",
+    "unsettle_threads",
   ]),
   threadId: Schema.optional(ThreadId).annotate({
     description:
       "A thread id returned by list_threads. Required for describe_thread, send_to_thread, interrupt_thread, close_side_chat, read_terminal and write_to_terminal. Optional for list_terminals to restrict to one thread.",
+  }),
+  threadIds: Schema.optional(
+    Schema.Array(ThreadId).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(MAX_SETTLE_THREADS_PER_CALL),
+    ),
+  ).annotate({
+    description:
+      "settle_threads and unsettle_threads only: the threads to change, 1 to 100 per call. Required.",
+  }),
+  minIdleMinutes: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 525_600 })),
+  ).annotate({
+    description:
+      "settle_threads only: leave alone any thread active more recently than this, checked just before each is settled. 120 means idle for two hours.",
   }),
   terminalId: Schema.optional(TrimmedNonEmptyString).annotate({
     description:
@@ -231,6 +251,26 @@ export const ProviderUsageSummary = Schema.Struct({
 });
 export type ProviderUsageSummary = typeof ProviderUsageSummary.Type;
 
+/**
+ * What happened to one thread of a settle_threads or unsettle_threads call.
+ * `not_found` also covers archived threads and threads on other computers.
+ */
+export const WorkspaceSettleOutcome = Schema.Struct({
+  threadId: ThreadId,
+  title: Schema.optional(Schema.String),
+  outcome: Schema.Literals([
+    "settled",
+    "already_settled",
+    "unsettled",
+    "already_active",
+    "refused",
+    "not_found",
+  ]),
+  /** Why it was refused. */
+  reason: Schema.optional(Schema.String),
+});
+export type WorkspaceSettleOutcome = typeof WorkspaceSettleOutcome.Type;
+
 export const WorkspaceOrchestrationResult = Schema.Union([
   Schema.Struct({
     action: Schema.Literal("list_threads"),
@@ -299,6 +339,14 @@ export const WorkspaceOrchestrationResult = Schema.Union([
     /** Whether the notice reached the chat's timeline. */
     noticePosted: Schema.Boolean,
   }),
+  Schema.Struct({
+    action: Schema.Literals(["settle_threads", "unsettle_threads"]),
+    results: Schema.Array(WorkspaceSettleOutcome),
+    /** Threads this call changed, leaving out those already in that state. */
+    changedCount: Schema.Number,
+    /** Threads refused or not found. */
+    skippedCount: Schema.Number,
+  }),
 ]);
 export type WorkspaceOrchestrationResult = typeof WorkspaceOrchestrationResult.Type;
 
@@ -307,6 +355,8 @@ export type WorkspaceOrchestrationResult = typeof WorkspaceOrchestrationResult.T
  * it, ringing them. Only the orchestrator thread may take them. Every chat can
  * use the read actions, close_side_chat, and set_thread_model, which changes
  * only a chat's next-turn model and effort and leaves a notice saying who did.
+ * settle_threads and unsettle_threads take the orchestrator or a Full Access
+ * chat; see settleCallerRefusal.
  */
 export const ORCHESTRATOR_ONLY_WORKSPACE_ACTIONS: ReadonlySet<string> = new Set([
   "send_to_thread",
@@ -352,7 +402,7 @@ export class WorkspaceOrchestrationOperationFailedError extends Schema.TaggedErr
   }
 }
 
-/** Asked to close something that may not be closed; says what to do instead. */
+/** Asked for something that is not allowed; says why, or what to do instead. */
 export class WorkspaceOrchestrationRefusedError extends Schema.TaggedErrorClass<WorkspaceOrchestrationRefusedError>()(
   "WorkspaceOrchestrationRefusedError",
   {
