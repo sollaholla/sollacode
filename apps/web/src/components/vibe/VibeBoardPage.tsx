@@ -31,6 +31,7 @@ import {
 import { selectRunningSubprocessTerminalIds } from "@t3tools/client-runtime/state/terminal";
 import {
   countActiveVibeAgentsFromItems,
+  countVibeWorkingItems,
   resolveVibeBoardDisplayStatus,
 } from "@t3tools/client-runtime/state/vibe-board-status";
 import {
@@ -4549,6 +4550,7 @@ export function VibeBoardPage({
       resolveVibeBoardDisplayStatus({
         boardStatus: board?.status ?? null,
         activeAgents,
+        counts: countVibeWorkingItems(snapshot?.items ?? []),
         activeDeployCount,
         isHeld: Boolean(blocker?.deployRecovery) || failedDeployCount > 0,
         deployMode,
@@ -4557,6 +4559,7 @@ export function VibeBoardPage({
       }),
     [
       activeAgents,
+      snapshot?.items,
       activeDeployCount,
       blocker?.deployRecovery,
       board?.status,

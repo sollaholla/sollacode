@@ -2664,6 +2664,52 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("updates the Working column badge when only waits change and clears the last wait", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      for (const [statuses, label, description] of [
+        [["waiting-resource"], "Waiting", "1 item waiting for host resources"],
+        [["waiting-merge"], "Waiting", "1 item waiting for merge"],
+        [
+          ["waiting-resource", "waiting-merge"],
+          "Waiting",
+          "1 item waiting for host resources · 1 item waiting for merge",
+        ],
+        [
+          ["working", "waiting-resource"],
+          "Running",
+          "1 active agent running · 1 item waiting for host resources",
+        ],
+        [
+          ["working", "waiting-merge"],
+          "Running",
+          "1 active agent running · 1 item waiting for merge",
+        ],
+        [["working"], "Running", "1 active agent running"],
+        [["waiting-resource"], "Waiting", "1 item waiting for host resources"],
+        [["queued"], "Idle", "Board is enabled and idle — no active agents"],
+      ] as const) {
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({
+            status: "running",
+            items: statuses.map((status, i) => makeItem("item-" + i, status)),
+          }),
+        );
+        await render();
+        const badge = container.querySelector('[data-testid="vibe-board-status-badge"]');
+        expect(badge?.textContent?.trim()).toBe(label);
+        expect(badge?.getAttribute("aria-label")).toBe(description);
+        expect(badge?.getAttribute("tabindex")).toBe("0");
+        expect(badge?.hasAttribute("title")).toBe(false);
+      }
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   it("renders Running when an item is working/merging and Pausing when paused while an agent is finishing", async () => {
     fixture.boardResult = AsyncResult.success(
       makeSnapshot({ status: "running", items: [makeItem("item-1", "merging")] }),

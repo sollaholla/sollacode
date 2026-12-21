@@ -1528,6 +1528,66 @@ describe("VibeOverviewPage", () => {
     });
   });
 
+  it("orders Working column waits ahead of queued and empty cards without consuming agent slots", async () => {
+    const cases = [
+      ["Empty", {}],
+      ["Queued", { queued: 1 }],
+      ["Resources", { waitingResource: 11 }],
+      ["Merge", { waitingMerge: 1 }],
+      ["Active", { working: 1, waitingResource: 1, waitingMerge: 1 }],
+    ] as const;
+    fixture.projects = cases.map(([title]) => ({
+      environmentId: "env-1" as EnvironmentId,
+      id: title as ProjectId,
+      title,
+      workspaceRoot: "/projects/" + title,
+    }));
+    fixture.boards = cases.map(([title, counts]) =>
+      makeBoardSummary(title, { counts: { ...makeBoardSummary(title).counts, ...counts } }),
+    );
+    fixture.overviewResult = AsyncResult.success({ boards: fixture.boards });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      const cards = [...container.querySelectorAll("button")].filter((card) =>
+        card.querySelector('[data-testid="vibe-board-status-badge"]'),
+      );
+      const titles = cards.map(
+        (card) => card.querySelector('[data-testid="vibe-overview-project-title"]')?.textContent,
+      );
+      expect(titles.slice(0, 3).sort()).toEqual(["Active", "Merge", "Resources"]);
+      expect(titles.slice(3)).toEqual(["Queued", "Empty"]);
+      for (const [name, label, copy] of [
+        ["Resources", "Waiting", "11 items waiting for host resources"],
+        ["Merge", "Waiting", "1 item waiting for merge"],
+        [
+          "Active",
+          "Running",
+          "1 active agent running · 1 item waiting for host resources · 1 item waiting for merge",
+        ],
+        ["Queued", "Idle", "Board is enabled and idle — no active agents"],
+        ["Empty", "Idle", "Board is enabled and idle — no active agents"],
+      ] as const) {
+        const card = cards[titles.indexOf(name)]!;
+        const badge = card.querySelector('[data-testid="vibe-board-status-badge"]')!;
+        expect(badge.querySelector("span[aria-hidden]")?.textContent).toBe(label);
+        expect(badge.querySelector(".sr-only")?.textContent).toBe(copy);
+        expect(card.textContent).toContain(name === "Active" ? "1/ 2 agents" : "0/ 2 agents");
+      }
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   it("renders Idle, Running (including reviewing/merging), Paused, and Pausing (draining) states with accessible labels and correct ranking", async () => {
     fixture.projects = [
       {
