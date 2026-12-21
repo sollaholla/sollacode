@@ -146,6 +146,17 @@ function SharedProviderSettings({
                     )}
                   </View>
                 ))}
+                {row.fastMode ? (
+                  <View className="min-h-10 flex-row items-center justify-between gap-3">
+                    <Text className="text-sm text-foreground-muted">{row.fastMode.label}</Text>
+                    <Switch
+                      accessibilityLabel={`${row.title} shared fast mode`}
+                      disabled={saving}
+                      value={row.fastMode.enabled}
+                      onValueChange={(checked) => void save(row.fastMode?.patch(checked))}
+                    />
+                  </View>
+                ) : null}
               </View>
             );
           })}

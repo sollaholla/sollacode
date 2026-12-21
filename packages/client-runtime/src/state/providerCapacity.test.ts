@@ -188,4 +188,256 @@ describe("shared provider settings", () => {
       available: true,
     });
   });
+
+  it("exposes Fast Mode for supported Codex and Claude models and preserves or clears it on model, account, and reset transitions", () => {
+    const codexDriver = ProviderDriverKind.make("codex");
+    const claudeDriver = ProviderDriverKind.make("claudeAgent");
+    const cursorDriver = ProviderDriverKind.make("cursor");
+    const codexAlt = ProviderInstanceId.make("codex-alt");
+    const claudePrimary = ProviderInstanceId.make("claudeAgent");
+    const claudeAlt = ProviderInstanceId.make("claudeAgent-alt");
+    const cursorPrimary = ProviderInstanceId.make("cursor");
+
+    const fastCaps = (effortId: "reasoningEffort" | "effort") => ({
+      optionDescriptors: [
+        {
+          id: effortId,
+          label: "Effort",
+          type: "select" as const,
+          options: [
+            { id: "medium", label: "Medium" },
+            { id: "high", label: "High", isDefault: true },
+          ],
+        },
+        {
+          id: "fastMode",
+          label: "Fast Mode",
+          type: "boolean" as const,
+          currentValue: false,
+        },
+      ],
+    });
+    const plainCaps = (effortId: "reasoningEffort" | "effort") => ({
+      optionDescriptors: [
+        {
+          id: effortId,
+          label: "Effort",
+          type: "select" as const,
+          options: [{ id: "high", label: "High", isDefault: true }],
+        },
+      ],
+    });
+
+    const codex1: ServerProvider = {
+      instanceId: primary,
+      driver: codexDriver,
+      displayName: "Codex One",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      slashCommands: [],
+      skills: [],
+      models: [
+        {
+          slug: "gpt-5.4",
+          name: "GPT-5.4",
+          isCustom: false,
+          isDefault: true,
+          capabilities: fastCaps("reasoningEffort"),
+        },
+        {
+          slug: "gpt-5.4-fast-alt",
+          name: "GPT-5.4 Alt",
+          isCustom: false,
+          capabilities: fastCaps("reasoningEffort"),
+        },
+        {
+          slug: "gpt-plain",
+          name: "GPT Plain",
+          isCustom: false,
+          capabilities: plainCaps("reasoningEffort"),
+        },
+      ],
+    };
+    const codex2: ServerProvider = {
+      ...codex1,
+      instanceId: codexAlt,
+      displayName: "Codex Two",
+    };
+    const claude1: ServerProvider = {
+      instanceId: claudePrimary,
+      driver: claudeDriver,
+      displayName: "Claude One",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      slashCommands: [],
+      skills: [],
+      models: [
+        {
+          slug: "claude-opus-4-6",
+          name: "Opus 4.6",
+          isCustom: false,
+          isDefault: true,
+          capabilities: fastCaps("effort"),
+        },
+        {
+          slug: "claude-haiku-plain",
+          name: "Haiku Plain",
+          isCustom: false,
+          capabilities: null,
+        },
+      ],
+    };
+    const claude2: ServerProvider = {
+      ...claude1,
+      instanceId: claudeAlt,
+      displayName: "Claude Two",
+      models: [
+        {
+          slug: "claude-haiku-plain",
+          name: "Haiku Plain",
+          isCustom: false,
+          isDefault: true,
+          capabilities: null,
+        },
+      ],
+    };
+    const cursor1: ServerProvider = {
+      instanceId: cursorPrimary,
+      driver: cursorDriver,
+      displayName: "Cursor",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      slashCommands: [],
+      skills: [],
+      models: [
+        {
+          slug: "cursor-fast",
+          name: "Cursor Fast",
+          isCustom: false,
+          isDefault: true,
+          capabilities: fastCaps("effort"),
+        },
+      ],
+    };
+
+    const providers = [codex1, codex2, claude1, claude2, cursor1];
+    let settings = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      chatMode: "shared-backend",
+      providerInstanceChanges: {
+        [codexAlt]: { driver: codexDriver },
+        [claudeAlt]: { driver: claudeDriver },
+      },
+    });
+    const rowFor = (driver: ProviderDriverKind) =>
+      sharedProviderRows(settings.sharedBackend, providers).find((row) => row.driver === driver)!;
+
+    // Cursor row must not expose Codex/Claude shared Fast Mode control.
+    expect(rowFor(cursorDriver).fastMode).toBeUndefined();
+
+    // Codex starts with Fast Mode off and persists explicit boolean toggle into providerSelections.
+    expect(rowFor(codexDriver).fastMode?.enabled).toBe(false);
+    expect(rowFor(codexDriver).fastMode?.patch(false)).toBeUndefined();
+    settings = applyServerSettingsPatch(settings, rowFor(codexDriver).fastMode!.patch(true)!);
+    expect(rowFor(codexDriver).fastMode?.enabled).toBe(true);
+    expect(sharedProviderDisplay(settings, providers, primary)?.selection).toEqual({
+      instanceId: primary,
+      model: "gpt-5.4",
+      options: [
+        { id: "reasoningEffort", value: "high" },
+        { id: "fastMode", value: true },
+      ],
+    });
+
+    // Switching to another Codex model supporting fastMode preserves fastMode: true.
+    settings = applyServerSettingsPatch(
+      settings,
+      rowFor(codexDriver)
+        .fields.find((f) => f.label === "Model")!
+        .patch("gpt-5.4-fast-alt")!,
+    );
+    expect(rowFor(codexDriver).fastMode?.enabled).toBe(true);
+    expect(settings.sharedBackend.providerSelections?.[codexDriver]?.options).toEqual([
+      { id: "reasoningEffort", value: "high" },
+      { id: "fastMode", value: true },
+    ]);
+
+    // Switching accounts on Codex preserves fastMode when target account's model supports it.
+    settings = applyServerSettingsPatch(
+      settings,
+      rowFor(codexDriver)
+        .fields.find((f) => f.label === "Account")!
+        .patch(codexAlt)!,
+    );
+    expect(rowFor(codexDriver).fastMode?.enabled).toBe(true);
+    expect(settings.sharedBackend.providerSelections?.[codexDriver]).toEqual({
+      instanceId: codexAlt,
+      model: "gpt-5.4-fast-alt",
+      options: [
+        { id: "reasoningEffort", value: "high" },
+        { id: "fastMode", value: true },
+      ],
+    });
+
+    // Toggling Fast Mode off writes explicit fastMode: false so adapters can clear prior fast state.
+    settings = applyServerSettingsPatch(settings, rowFor(codexDriver).fastMode!.patch(false)!);
+    expect(rowFor(codexDriver).fastMode?.enabled).toBe(false);
+    expect(settings.sharedBackend.providerSelections?.[codexDriver]?.options).toEqual([
+      { id: "reasoningEffort", value: "high" },
+      { id: "fastMode", value: false },
+    ]);
+
+    // Switching to a model without fastMode drops fastMode and hides the control.
+    settings = applyServerSettingsPatch(
+      settings,
+      rowFor(codexDriver)
+        .fields.find((f) => f.label === "Model")!
+        .patch("gpt-plain")!,
+    );
+    expect(rowFor(codexDriver).fastMode).toBeUndefined();
+    expect(settings.sharedBackend.providerSelections?.[codexDriver]?.options).toEqual([
+      { id: "reasoningEffort", value: "high" },
+    ]);
+
+    // Claude supports Fast Mode on Opus 4.6, clears it when switching to an account/model without it,
+    // and resets cleanly back to default off on reset.
+    expect(rowFor(claudeDriver).fastMode?.enabled).toBe(false);
+    settings = applyServerSettingsPatch(settings, rowFor(claudeDriver).fastMode!.patch(true)!);
+    expect(rowFor(claudeDriver).fastMode?.enabled).toBe(true);
+    expect(sharedProviderDisplay(settings, providers, claudePrimary)?.selection).toEqual({
+      instanceId: claudePrimary,
+      model: "claude-opus-4-6",
+      options: [
+        { id: "effort", value: "high" },
+        { id: "fastMode", value: true },
+      ],
+    });
+    settings = applyServerSettingsPatch(
+      settings,
+      rowFor(claudeDriver)
+        .fields.find((f) => f.label === "Account")!
+        .patch(claudeAlt)!,
+    );
+    expect(rowFor(claudeDriver).fastMode).toBeUndefined();
+    expect(settings.sharedBackend.providerSelections?.[claudeDriver]).toEqual({
+      instanceId: claudeAlt,
+      model: "claude-haiku-plain",
+    });
+
+    // Resetting clears saved providerSelections and restores default Fast Mode off on Claude.
+    settings = applyServerSettingsPatch(settings, rowFor(claudeDriver).reset!);
+    expect(rowFor(claudeDriver).fastMode?.enabled).toBe(false);
+    expect(settings.sharedBackend.providerSelections?.[claudeDriver]).toBeUndefined();
+  });
 });

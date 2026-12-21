@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
-import { BoxesIcon, GaugeIcon, UserRoundIcon } from "lucide-react";
+import { BoxesIcon, GaugeIcon, UserRoundIcon, ZapIcon } from "lucide-react";
 import {
   sharedProviderRows,
   type SharedProviderRow,
@@ -108,6 +108,20 @@ function ProviderSettings({
           </div>
         );
       })}
+      {row.fastMode && (
+        <div className="flex min-h-10 min-w-0 items-center justify-between gap-2 sm:min-h-9">
+          <span className="inline-flex shrink-0 items-center gap-2 text-[13px] text-muted-foreground">
+            <ZapIcon className="size-3.5" aria-hidden />
+            {row.fastMode.label}
+          </span>
+          <Switch
+            aria-label={`${row.title} shared fast mode`}
+            checked={row.fastMode.enabled}
+            disabled={saving}
+            onCheckedChange={(checked) => void save(row.fastMode?.patch(checked))}
+          />
+        </div>
+      )}
     </section>
   );
 }

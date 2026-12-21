@@ -8,6 +8,7 @@ import {
   type ServerSettingsPatch,
   type SharedBackendSettings,
 } from "@t3tools/contracts";
+import { getProviderOptionBooleanSelectionValue } from "@t3tools/shared/model";
 import {
   defaultSharedProviderSelection,
   sharedProviderSelection,
@@ -16,12 +17,17 @@ import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedactio
 import { providerDriverPreferenceRank, selectModelWithHighEffort } from "./modelSelection.ts";
 import {
   assignEffort,
+  assignFastMode,
   assignableProvider,
   assignProvider,
   effortForSelection,
+  fastModeForSelection,
+  fastModeOptionSupported,
   formatAssignmentAccountName,
   formatAssignmentProviderName,
 } from "./threadProviderAssignments.ts";
+
+const FAST_MODE_SHARED_DRIVERS = new Set<string>(["codex", "claudeAgent"]);
 function selectedEffort(selection: ModelSelection, provider: ServerProvider | undefined) {
   const descriptor = effortForSelection(selection, provider);
   if (!descriptor?.options.length) return undefined;
@@ -102,9 +108,21 @@ function providerRow(
     (id) => {
       const next = account?.models.find((entry) => entry.slug === id);
       if (!next || !account) return undefined;
+      const preservedFastMode =
+        FAST_MODE_SHARED_DRIVERS.has(driver) &&
+        fastModeOptionSupported(next.capabilities) &&
+        selection?.options
+          ? selection.options.find(
+              (option) => option.id === "fastMode" && typeof option.value === "boolean",
+            )
+          : undefined;
       return selectModelWithHighEffort(
         selection,
-        { instanceId: account.instanceId, model: next.slug },
+        {
+          instanceId: account.instanceId,
+          model: next.slug,
+          ...(preservedFastMode ? { options: [preservedFastMode] } : {}),
+        },
         next.capabilities,
       );
     },
@@ -119,12 +137,35 @@ function providerRow(
     (id) => selection && assignEffort(selection, account, id),
     model ? "Not supported" : "Unavailable",
   );
+  const fastModeDescriptor =
+    FAST_MODE_SHARED_DRIVERS.has(driver) && selection
+      ? fastModeForSelection(selection, account)
+      : undefined;
+  const fastMode =
+    fastModeDescriptor && selection
+      ? (() => {
+          const enabled =
+            getProviderOptionBooleanSelectionValue(selection.options, fastModeDescriptor.id) ??
+            fastModeDescriptor.currentValue ??
+            false;
+          return {
+            label: "Fast Mode" as const,
+            enabled,
+            patch: (next: boolean) => {
+              if (next === enabled) return undefined;
+              const updated = assignFastMode(selection, account, next);
+              return updated !== selection ? patch(updated) : undefined;
+            },
+          };
+        })()
+      : undefined;
 
   return {
     driver,
     title,
     selection,
     fields: [accountField, modelField, effortField],
+    ...(fastMode ? { fastMode } : {}),
 
     reset: saved ? patch(null) : undefined,
   };

@@ -1814,6 +1814,108 @@ describe("ProviderCommandReactor", () => {
     );
 
   effectIt.effect(
+    "preserves Codex and Claude fastMode from sharedBackend.providerSelections across shared turn start and toggle handoff",
+    () =>
+      Effect.gen(function* () {
+        for (const spec of [
+          {
+            driver: ProviderDriverKind.make("codex"),
+            instanceId: ProviderInstanceId.make("codex"),
+            effortId: "reasoningEffort",
+            model: "gpt-5.4",
+          },
+          {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            effortId: "effort",
+            model: "claude-opus-4-6",
+          },
+        ]) {
+          const threadId = ThreadId.make("thread-1");
+          const saved = createModelSelection(spec.instanceId, "personal");
+          const fastOn = createModelSelection(spec.instanceId, spec.model, [
+            { id: spec.effortId, value: "high" },
+            { id: "fastMode", value: true },
+          ]);
+          const fastOff = createModelSelection(spec.instanceId, spec.model, [
+            { id: spec.effortId, value: "high" },
+            { id: "fastMode", value: false },
+          ]);
+          const receipts = yield* Queue.unbounded<void>();
+          let turn = 0;
+          const harness = yield* Effect.promise(() =>
+            createHarness({
+              threadModelSelection: saved,
+              serverSettings: {
+                chatMode: "shared-backend",
+                providerInstances: {
+                  [spec.instanceId]: { driver: spec.driver },
+                },
+                sharedBackend: {
+                  maxActiveThreads: 2,
+                  instances: {},
+                  providerSelections: { [spec.driver]: fastOn },
+                },
+              },
+              sendTurnEffect: () =>
+                Queue.offer(receipts, undefined).pipe(
+                  Effect.as({ threadId, turnId: asTurnId(`fast-turn-${++turn}`) }),
+                ),
+            }),
+          );
+          yield* harness.engine.dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make(`shared-fast-start-${spec.driver}`),
+            threadId,
+            message: {
+              messageId: asMessageId(`shared-fast-msg-1-${spec.driver}`),
+              role: "user",
+              text: "Run with fast mode on",
+              attachments: [],
+            },
+            modelSelection: saved,
+            runtimeMode: "approval-required",
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+            createdAt: "2026-01-01T00:00:02.000Z",
+          });
+          yield* Queue.take(receipts);
+          yield* Effect.promise(harness.drain);
+          expect(harness.startSession.mock.lastCall?.[1]).toMatchObject({
+            modelSelection: fastOn,
+          });
+          expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({
+            modelSelection: fastOn,
+          });
+
+          // Toggling fastMode off in shared settings propagates explicit fastMode: false on next turn.
+          yield* harness.policySettings.updateSettings({
+            sharedBackend: { providerSelections: { [spec.driver]: fastOff } },
+          });
+          yield* harness.engine.dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make(`shared-fast-off-${spec.driver}`),
+            threadId,
+            message: {
+              messageId: asMessageId(`shared-fast-msg-2-${spec.driver}`),
+              role: "user",
+              text: "Run with fast mode off",
+              attachments: [],
+            },
+            modelSelection: saved,
+            runtimeMode: "approval-required",
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+            createdAt: "2026-01-01T00:00:03.000Z",
+          });
+          yield* Queue.take(receipts);
+          yield* Effect.promise(harness.drain);
+          expect(harness.sendTurn.mock.lastCall?.[0]).toMatchObject({
+            modelSelection: fastOff,
+          });
+        }
+      }),
+  );
+
+  effectIt.effect(
     "rechecks a queued turn before native admission when effort changed while waiting",
     () =>
       Effect.gen(function* () {

@@ -13,6 +13,7 @@ import { backgroundHeldMessageId, backgroundSendInterruption } from "@t3tools/sh
 import {
   buildProviderOptionSelectionsFromDescriptors,
   findEffortOptionDescriptor,
+  getProviderOptionBooleanSelectionValue,
   getProviderOptionDescriptors,
 } from "@t3tools/shared/model";
 import {
@@ -108,11 +109,68 @@ export function assignProvider(
     );
     return { instanceId: provider.instanceId, model: model.slug, ...(options ? { options } : {}) };
   }
+  const preservedFastMode =
+    fastModeOptionSupported(model.capabilities) && selection.options
+      ? selection.options.find(
+          (option) => option.id === "fastMode" && typeof option.value === "boolean",
+        )
+      : undefined;
   return selectModelWithHighEffort(
     selection,
-    { instanceId: provider.instanceId, model: model.slug },
+    {
+      instanceId: provider.instanceId,
+      model: model.slug,
+      ...(preservedFastMode ? { options: [preservedFastMode] } : {}),
+    },
     model.capabilities,
   );
+}
+
+export function fastModeOptionSupported(
+  capabilities: ServerProvider["models"][number]["capabilities"] | undefined,
+): boolean {
+  return Boolean(
+    capabilities?.optionDescriptors?.some(
+      (descriptor) => descriptor.type === "boolean" && descriptor.id === "fastMode",
+    ),
+  );
+}
+
+export function fastModeForSelection(
+  selection: ModelSelection,
+  provider: ServerProvider | undefined,
+) {
+  return provider?.models
+    .find((model) => model.slug === selection.model)
+    ?.capabilities?.optionDescriptors?.find(
+      (
+        descriptor,
+      ): descriptor is Extract<
+        NonNullable<
+          NonNullable<ServerProvider["models"][number]["capabilities"]>["optionDescriptors"]
+        >[number],
+        { type: "boolean" }
+      > => descriptor.type === "boolean" && descriptor.id === "fastMode",
+    );
+}
+
+export function assignFastMode(
+  selection: ModelSelection,
+  provider: ServerProvider | undefined,
+  enabled: boolean,
+): ModelSelection {
+  const descriptor = fastModeForSelection(selection, provider);
+  if (!descriptor) return selection;
+  const current = getProviderOptionBooleanSelectionValue(selection.options, descriptor.id);
+  const effective = current ?? descriptor.currentValue ?? false;
+  if (effective === enabled) return selection;
+  return {
+    ...selection,
+    options: [
+      ...(selection.options ?? []).filter((option) => option.id !== descriptor.id),
+      { id: descriptor.id, value: enabled },
+    ],
+  };
 }
 
 export function effortForSelection(
